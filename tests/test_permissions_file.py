@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 from pathlib import Path
@@ -48,15 +49,10 @@ def policy(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "body",
     [
-        BAD,
-        b"\xff",
-        b"[]",
-        b"text",
-        b"users: []",
-        b"users: {default: []}",
-        b"users: {default: {allowed: ping}}",
-        b"users: {default: {denied: 0}}",
-        b"users: {default: {allowed: [42]}}",
+        BAD, b"\xff", b"[]", b"text", b"users: []", b"users: {default: []}",
+        b"users: {default: {allowed: ping}}", b"users: {default: {denied: 0}}",
+        b"users: {default: {allowed: [ping: ]}}",
+        b"users: {default: {allowed: ['ping]}}\n\n",
         None,
     ],
 )
@@ -74,6 +70,8 @@ async def test_bad_policy(policy, body, caplog):
         assert path.name in message and "could not" in message and "fix" in message.lower()
         if body == BAD:
             assert "line 2" in message
+        elif body:
+            assert any(words in message for words in ("must be a", "Unicode", "line 1."))
         assert "sensitive-marker" not in message + caplog.text
     assert len([r for r in caplog.records if r.levelno == logging.ERROR and path.name in r.message]) == 1
     if body is None:
@@ -103,9 +101,10 @@ async def test_division_repair(policy, body, caplog):
     if body != BAD:
         assert not (await reg.execute("ping", {}))["is_error"]
     assert caplog.text.count(path.name) == 1
-    await asyncio.to_thread(path.write_bytes, b"divisions: {sales: {denied_mcp_servers: [other]}}")
+    await asyncio.to_thread(
+        path.write_bytes, b"divisions: {sales: {allowed_mcp_servers: [7, books, other], denied_mcp_servers: [other]}}")
     assert await div.check_division_tool(MCP) is None
-    assert not div._mcp_allowed("other", div._yaml_cache["sales"])
+    assert [n for n in ("7", "books", "other", "third") if div._mcp_allowed(n, div._yaml_cache["sales"])] == ["7", "books"]
 
 
 @pytest.mark.asyncio
@@ -130,8 +129,7 @@ async def test_good_policy(policy, body, monkeypatch):
     assert threading.get_ident() not in reads
     manager = await asyncio.to_thread(tr._get_permission_manager)
     assert (manager is not None) == (body == GOOD)
-    if manager is not None:
-        assert not manager.is_allowed("other")
+    assert manager is None or not manager.is_allowed("other")
 
 
 @pytest.mark.asyncio
@@ -144,6 +142,9 @@ async def test_forced(policy, monkeypatch):
     assert "line 2" in result["content"]
     await asyncio.to_thread(path.write_bytes, GOOD)
     assert not (await reg.execute("ping", {}))["is_error"]
+    await asyncio.to_thread(path.unlink)
+    tr.reset_permission_manager_cache()
+    assert (await reg.execute("ping", {}))["refused"]
 
 
 @pytest.mark.asyncio
@@ -159,7 +160,9 @@ async def test_missing(policy, monkeypatch, error):
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", guarded)
-    assert not (await reg.execute("ping", {}))["is_error"]
+    for broken_link in (True, False):
+        monkeypatch.setattr(Path, "is_symlink", lambda self, now=broken_link: now and self == path)
+        assert (await reg.execute("ping", {}))["is_error"] == broken_link
     assert not writes
     await asyncio.to_thread(permissions.PermissionManager(path).load_permissions)
     assert writes
@@ -169,10 +172,10 @@ async def test_missing(policy, monkeypatch, error):
 @pytest.mark.parametrize(
     "body",
     [
-        b"users: # empty\ndivisions:",
-        b"users: {default: }\ndivisions: {sales: }",
+        b"users: # empty\ndivisions:", b"users: {default: }\ndivisions: {sales: }",
         b"users: {default: {allowed: , denied: }}\ndivisions: {sales: {allowed_mcp_servers: , denied_mcp_servers: }}",
         b"users: {default: {allowed: [ping], denied: }}",
+        b"users: {default: {allowed: [ping, 42, ], denied: [~]}, 123: {allowed: ['*']}, yes: }",
     ],
 )
 async def test_empty_keys(policy, body):
@@ -180,7 +183,7 @@ async def test_empty_keys(policy, body):
     await asyncio.to_thread(path.write_bytes, body)
     assert not (await reg.execute("ping", {}))["is_error"]
     assert await div.check_division_tool(MCP) is None
-    assert (tr._PERMISSION_MANAGER is not None) == (b"[ping]" in body)
+    assert (tr._PERMISSION_MANAGER is not None) == (b"[ping" in body)
 
 
 @pytest.mark.asyncio
@@ -222,5 +225,15 @@ async def test_unexpected(policy, monkeypatch, caplog):
 
     monkeypatch.setattr(permissions.PermissionManager, "is_allowed", fail)
     result = await reg.execute("ping", {})
-    assert result["refused"] and not calls and "private" not in result["content"] + caplog.text
+    monkeypatch.setattr(div, "_load_division", fail)
+    said = result["content"] + (await div.check_division_tool(MCP) or "") + caplog.text
+    assert result["refused"] and not calls and "private" not in said and said.count("Nothing ran") == 2
     assert "permissions" in caplog.text.lower()
+
+
+def test_each_mistake_is_logged_once(policy, caplog):
+    for body, logged in ((BAD, 1), (BAD, 1), (GOOD, 1), (BAD, 2), (b"users: [", 3)):
+        policy[0].write_bytes(body)
+        with contextlib.suppress(permissions.PermissionFileError):
+            permissions.read_permission_file()
+        assert len(caplog.records) == logged

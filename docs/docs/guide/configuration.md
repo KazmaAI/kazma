@@ -635,6 +635,7 @@ Local tools use `users.default` when any user has a nonempty `allowed` or
 `denied` list, or when `KAZMA_PERMISSIONS_ENFORCE=1`. Use lists of tool names.
 An explicit denial overrides `allowed: ["*"]`. By default a missing or empty
 file and the shipped example below leave user checks off. An empty key means nothing is set.
+With only `denied`, every local tool is refused; add `allowed: ["*"]` to allow the rest.
 
 With a division configured, its MCP server lists apply to MCP calls.
 If Kazma cannot read the file, it refuses affected calls and logs the error.

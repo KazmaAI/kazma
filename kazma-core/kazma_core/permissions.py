@@ -55,24 +55,42 @@ class PermissionFileError(Exception):
 
 
 _error_lock = threading.Lock()
-_reported: dict[str, Path] = {}
+_reported: dict[tuple[str, Path], str] = {}
 
 
-def _mapping(parent: dict, key: str) -> dict:
+class _WrongShape(ValueError):
+    """Its text is fixed: no key or value of the file."""
+
+
+def _mapping(parent: dict, key: str, what: str) -> dict:
     if parent.get(key) is None:
         parent[key] = {}
     if not isinstance(parent[key], dict):
-        raise ValueError
+        raise _WrongShape(f"{what} must be a map")
     return parent[key]
 
 
 def _validate_rules(rules: Any, fields: tuple[str, str]) -> None:
     for field in fields:
-        if rules.get(field) is None:
-            rules[field] = []
-        names = rules[field]
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            raise ValueError
+        names = [] if rules.get(field) is None else rules[field]
+        if not isinstance(names, list) or any(isinstance(n, (list, dict)) for n in names):
+            raise _WrongShape(f"`{field}` must be a list of names")
+        rules[field] = [str(n) for n in names]
+
+
+def _refusal(exc: Exception, path: Path, section: str) -> PermissionFileError:
+    """Log this mistake once and say it without the file's contents."""
+    # An unclosed quote is reported where it opens.
+    quote = "quoted scalar" in (getattr(exc, "context", None) or "")
+    mark = getattr(exc, "context_mark" if quote else "problem_mark", None)
+    reason = f"YAML mistake at line {mark.line + 1}" if mark else type(exc).__name__
+    reason = str(exc) if isinstance(exc, _WrongShape) else reason
+    message = f"Kazma could not use kazma-permissions.yaml: {reason}. Fix the file, then try again."
+    with _error_lock:
+        if _reported.get((section, path)) != message:
+            _reported[section, path] = message
+            logger.error("%s", message)
+    return PermissionFileError(message)
 
 
 def read_permission_file(
@@ -87,36 +105,23 @@ def read_permission_file(
         if data is None:
             data = {}
         if not isinstance(data, dict):
-            raise ValueError
+            raise _WrongShape("the file must be a map")
         if division is None:
             section = "users"
-            users = _mapping(data, section)
+            users = _mapping(data, section, "`users`")
             for name in users:
-                if not isinstance(name, str):
-                    raise ValueError
-                _validate_rules(_mapping(users, name), ("allowed", "denied"))
+                _validate_rules(_mapping(users, name, "each user"), ("allowed", "denied"))
         else:
             section = "divisions"
-            rules = _mapping(_mapping(data, section), division)
+            rules = _mapping(_mapping(data, section, "`divisions`"), division, "each division")
             _validate_rules(rules, ("allowed_mcp_servers", "denied_mcp_servers"))
-    except FileNotFoundError:
-        data = None
     except Exception as exc:
-        mark = getattr(exc, "problem_mark", None)
-        where = f" at line {mark.line + 1}" if mark is not None else ""
-        message = (
-            f"Kazma could not read kazma-permissions.yaml{where}. "
-            f"Fix the file permissions or YAML ({section}) before trying again."
-        )
-        with _error_lock:
-            if _reported.get(section) != path:
-                _reported[section] = path
-                logger.error("%s", message)
-        raise PermissionFileError(message) from None
+        if not isinstance(exc, FileNotFoundError) or path.is_symlink():
+            raise _refusal(exc, path, section) from None
+        data = None
     with _error_lock:
         for key in ("file", section):
-            if _reported.get(key) == path:
-                del _reported[key]
+            _reported.pop((key, path), None)
     return data
 
 
@@ -149,8 +154,8 @@ class PermissionManager:
             denied: []
 
     Args:
-        config_path: Path to the YAML permissions file.  If the file does
-            not exist it will be created with a safe default.
+        config_path: Path to the YAML permissions file.  A missing file
+            sets nothing; :meth:`load_permissions` creates it by default.
     """
 
     def __init__(self, config_path: str | Path | None = None) -> None:
