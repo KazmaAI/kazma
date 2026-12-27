@@ -256,6 +256,86 @@ def pop_box(monkeypatch):
     return mails, pop
 
 
+async def test_pop_long_row(pop_box) -> None:
+    from io import BytesIO
+
+    mails, pop = pop_box
+    mails[:] = [(str(i).encode(), f"Mail {i}") for i in range(1, 11)]
+    reader = object.__new__(poplib.POP3)
+    reader._debugging = 0
+    reader.file = BytesIO(b"+OK\r\n" + b"x" * 5000 + b"\r\n+OK\r\nFrom: a@example.com\r\nSubject: Wrong\r\n.\r\n")
+    normal = pop.top.side_effect
+    pop.top.side_effect = lambda n, k: reader._getlongresp() if n == 9 or (
+        n < 9 and not pop.close.called and reader.file.tell() < len(reader.file.getvalue())) else normal(n, k)
+    rows = await _listed(provider="pop")
+    assert len(rows) == 9
+    for i, (mid, row) in zip([10, *range(8, 0, -1)], rows.items(), strict=True):
+        assert f"Mail {i}" in row and mid.endswith(str(i).encode().hex())
+    await _call(tools.email_delete, provider="pop", message_id=list(rows)[1], permanent=True)
+    pop.dele.assert_called_once_with(8)
+
+
+async def test_pop_cut_preview(pop_box) -> None:
+    _, pop = pop_box
+    pop.top.side_effect = poplib.error_proto("-ERR EOF")
+    assert "connection" in await tools.email_list(provider="pop", limit=1)
+    assert pop.uidl.call_count == 2
+
+
+async def test_pop_cut(pop_box) -> None:
+    _, pop = pop_box
+    pop.uidl.side_effect = poplib.error_proto("-ERR EOF")
+    assert "connection" in (await tools.email_list(provider="pop")).lower()
+    pop.uidl.side_effect = [(b"+OK", [b"1 a", b"2 b", b"3 c"], 0), (b"+OK", [b"1 b", b"2 c"], 0)]
+    pop.top.side_effect = poplib.error_proto("line too long")
+    assert "changed" in await tools.email_list(provider="pop")
+
+
+@pytest.mark.parametrize("odd", [[b"1 bad\xff"], [b"1 a", b"1 b"]])
+async def test_pop_odd(pop_box, odd) -> None:
+    _, pop = pop_box
+    pop.uidl.side_effect = None
+    pop.uidl.return_value = b"+OK", [*odd, b"2 12", b"3 123"], 0
+    long, short, bad = await _listed(provider="pop")
+    assert bad.startswith("preview-") and short.startswith("pop-")
+    assert long[:-2] != short
+    await tools.email_get(provider="pop", message_id=long[:-2])
+    pop.retr.assert_not_called()
+
+
+async def test_pop_read_error(pop_box, monkeypatch) -> None:
+    from kazma_skills.native.email_manager.router import get_backend
+
+    _, pop = pop_box
+    mid = next(iter(await _listed(provider="pop")))
+    pop.retr.side_effect = poplib.error_proto("line too long")
+    backend = await asyncio.to_thread(get_backend, "pop")
+    with pytest.raises(KeyError, match="line too long"):
+        await backend.get_message(mid)
+    smtp = MagicMock()
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedSMTP", smtp)
+    reply = await _call(tools.email_send, provider="pop", message_id=mid, action="reply", to="a@example.com")
+    _nothing_happened(reply)
+    assert "line too long" in reply["content"]
+    smtp.assert_not_called()
+    pop.pass_.side_effect = poplib.error_proto(b"-ERR invalid password https://me:fake@host")
+    for tool, args in [(tools.email_get, {}), (tools.email_delete, {"permanent": True})]:
+        said = (await _call(tool, provider="pop", message_id=mid, **args))["content"]
+        assert "sign-in" in said and "ref:" in said and "fake" not in said
+
+
+async def test_pop_serial(pop_box) -> None:
+    from kazma_skills.native.email_manager.router import get_backend
+
+    _, pop = pop_box
+    mid = next(iter(await _listed(provider="pop")))
+    boxes = [await asyncio.to_thread(get_backend, "pop") for _ in range(5)]
+    assert all(b._lock is boxes[0]._lock for b in boxes)
+    pop.retr.side_effect = lambda n: pop.top(n, 20) if boxes[0]._lock.locked() else None
+    assert len(await asyncio.gather(*(b.get_message(mid) for b in boxes))) == 5
+    assert not boxes[0]._lock.locked()
+
+
 async def test_pop_delete_after_renumbering(pop_box) -> None:
     mails, pop = pop_box
     mid = list(await _listed(provider="pop"))[1]
@@ -270,7 +350,7 @@ async def test_pop_read_and_reply_after_renumbering(pop_box, monkeypatch) -> Non
     smtp = MagicMock()
     monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedSMTP", smtp)
     mid = list(await _listed(provider="pop"))[1]
-    assert mid == "pop-" + mails[1][0].hex()
+    assert mid == "pop-70-" + mails[1][0].hex()
     mail = {"provider": "pop", "message_id": mid}
     mails.pop(0)
     assert "Chosen" in (await _call(tools.email_get, **mail))["content"]
@@ -348,7 +428,7 @@ async def test_pop_waits_off_loop(pop_box) -> None:
 
 async def test_pop_erases_only_when_asked_to(box, monkeypatch) -> None:
     """POP has no Trash: "Moved to Trash" was told of a mail erased for good, and a star of a mail that has none."""
-    pop, mail = MagicMock(), {"provider": "pop", "message_id": "pop-33"}
+    pop, mail = MagicMock(), {"provider": "pop", "message_id": "pop-1-33"}
     pop.uidl.return_value = b"+OK", [b"3 3"], 3
     monkeypatch.setenv("EMAIL_POP_HOST", "127.0.0.1")
     monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.PopSmtpBackend._pop", lambda self: pop)
