@@ -1253,7 +1253,8 @@ class ConfigStoreProtocol(Protocol):
     def set(self, key: str, value: Any) -> None: ...
     def set_if_absent(self, key: str, value: Any, ttl: float | None = None, category: str = "general") -> bool: ...
     def atomic_update(self, key: str, updater: Callable[[Any], Any], category: str = "general") -> Any: ...
-    def batch_set(self, items: list[tuple[str, Any, str]], *, expected: tuple[str, int] | None = None) -> int: ...
+    def batch_set(self, items: list[tuple[str, Any, str]], *,
+                  expected: tuple[str, int] | dict[str, int] | None = None) -> int: ...
     def transaction(self): ...
     def get_category(self, category: str) -> dict[str, Any]: ...
     def get_all(self) -> dict[str, dict[str, Any]]: ...
@@ -1267,6 +1268,26 @@ class ConfigStoreProtocol(Protocol):
 
 def _import_refused(key: str) -> None:
     logger.warning("[config] YAML import refused setting %r. The previous value was kept.", key)
+
+
+def _expected_revisions(expected: tuple[str, int] | dict[str, int] | None,
+                        items: list[tuple[str, Any, str]]) -> dict[str, int]:
+    """The revisions a conditional batch checks, by key.
+
+    One ``(key, revision)`` pair is moved by exactly one. A dict names several
+    rows that are replaced together; the batch moves each of them forward.
+    """
+    if expected is None:
+        return {}
+    one = isinstance(expected, tuple)
+    revisions = dict([expected]) if one else dict(expected)
+    written = {key: value for key, value, _category in items}
+    for key, revision in revisions.items():
+        value = written.get(key)
+        if (type(revision) is not int or revision < 0 or type(value) is not int
+                or (value != revision + 1 if one else value <= revision)):
+            raise ValueError("A conditional batch must advance its nonnegative integer revision.")
+    return revisions
 
 
 class _InMemoryStore(_ChangeNotices):
@@ -1342,18 +1363,17 @@ class _InMemoryStore(_ChangeNotices):
             return True
     
     @_BATCH_KEYS
-    def batch_set(self, items: list[tuple[str, Any, str]], *, expected: tuple[str, int] | None = None) -> int:
+    def batch_set(self, items: list[tuple[str, Any, str]], *,
+                  expected: tuple[str, int] | dict[str, int] | None = None) -> int:
         for key, _value, _category in items:
             refuse_write("config", key)
-        if expected is not None and (type(expected[1]) is not int or expected[1] < 0
-                                    or not any(key == expected[0] and type(value) is int and value == expected[1] + 1
-                                               for key, value, _category in items)):
-            raise ValueError("A conditional batch must advance its nonnegative integer revision.")
+        revisions = _expected_revisions(expected, items)
         with self._lock:
             self._evict_expired()
-            current = self._data.get(expected[0], 0) if expected is not None else 0
-            if expected is not None and (type(current) is not int or current != expected[1]):
-                raise ConfigRevisionConflict("Settings changed. Reload and review before saving.")
+            for key, revision in revisions.items():
+                current = self._data.get(key, 0)
+                if type(current) is not int or current != revision:
+                    raise ConfigRevisionConflict("Settings changed. Reload and review before saving.")
             for key, value, _category in items:
                 if len(self._data) >= self._max_entries:
                     self._evict_oldest()
@@ -3102,7 +3122,8 @@ class ConfigStore(_ChangeNotices):
 
     @_BATCH_KEYS
     @_secrets_with_the_row()
-    def batch_set(self, items: list[tuple[str, Any, str]], *, expected: tuple[str, int] | None = None,
+    def batch_set(self, items: list[tuple[str, Any, str]], *,
+                  expected: tuple[str, int] | dict[str, int] | None = None,
                   reviewed: dict[str, Any] | None = None, remove: tuple[str, ...] = ()) -> int:
         """Atomically set multiple keys in a single transaction.
 
@@ -3112,6 +3133,8 @@ class ConfigStore(_ChangeNotices):
 
         Args:
             items: List of (key, value, category) tuples.
+            expected: The revision, or several by key, that must still be
+                stored; the batch moves each forward (``_expected_revisions``).
             reviewed: Stored values and categories seen by a restore preview.
                 Missing keys must still be absent, including the undo record.
             remove: Non-secret rows to remove in the same reviewed undo.
@@ -3142,12 +3165,7 @@ class ConfigStore(_ChangeNotices):
         keys = sorted({k for k, _, _ in prepared}.union(remove))
         if not prepared:
             return 0
-        if expected is not None:
-            revision_key, revision = expected
-            if (type(revision) is not int or revision < 0
-                    or not any(key == revision_key and type(value) is int and value == revision + 1
-                               for key, value, _category in prepared)):
-                raise ValueError("A conditional batch must advance its nonnegative integer revision.")
+        revisions = _expected_revisions(expected, prepared)
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3165,7 +3183,8 @@ class ConfigStore(_ChangeNotices):
                                 _check_reviewed_rows(cur.fetchall(), reviewed)
                                 for key in remove:
                                     cur.execute("DELETE FROM kazma_settings WHERE key = %s", (key,))
-                            if expected is not None:
+                            for revision_key, revision in sorted(revisions.items()):
+                                # One order for every batch: two never lock them crosswise.
                                 # Materialize the initial revision so two first saves
                                 # also contend on the same row. The connection context
                                 # rolls this back together with the batch on conflict.
@@ -3175,7 +3194,8 @@ class ConfigStore(_ChangeNotices):
                                     (revision_key, "0", "general", now),
                                 )
                                 cur.execute("SELECT value FROM kazma_settings WHERE key = %s FOR UPDATE", (revision_key,))
-                                current = cur.fetchone()["value"]
+                                row = cur.fetchone()  # None: another program removed it since the insert
+                                current = row["value"] if row else None
                                 current = json.loads(current) if isinstance(current, str) else current
                                 if type(current) is not int or current != revision:
                                     raise ConfigRevisionConflict("Settings changed. Reload and review before saving.")
@@ -3198,7 +3218,7 @@ class ConfigStore(_ChangeNotices):
             else:
                 conn = self._get_conn()
                 try:
-                    conn.execute("BEGIN IMMEDIATE" if expected is not None or reviewed is not None else "BEGIN")
+                    conn.execute("BEGIN IMMEDIATE" if revisions or reviewed is not None else "BEGIN")
                     if reviewed is not None:
                         placeholders = ",".join("?" for _ in keys)
                         rows = conn.execute(
@@ -3206,7 +3226,7 @@ class ConfigStore(_ChangeNotices):
                         )
                         _check_reviewed_rows(rows, reviewed)
                         conn.executemany("DELETE FROM settings WHERE key = ?", [(key,) for key in remove])
-                    if expected is not None:
+                    for revision_key, revision in revisions.items():
                         row = conn.execute("SELECT value FROM settings WHERE key = ?", (revision_key,)).fetchone()
                         current = json.loads(row[0]) if row is not None else 0
                         if type(current) is not int or current != revision:
