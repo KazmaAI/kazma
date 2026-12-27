@@ -8557,9 +8557,7 @@ html.kazma-soft-nav #main-content {
   cursor: pointer;
   text-align: start;
 }
-/* While the turn runs a block is a small window on its newest lines, so a
-   long thought never pushes the answer off the screen. Opened after the end,
-   it is as tall as its text (.is-whole). */
+/* While the turn runs: a small window on the newest lines, so a long thought never pushes the answer away. */
 .turn-flow-think:not(.is-whole) > .turn-flow-think-body { max-height: 16em; overflow-y: auto; }
 .turn-flow-think-body {
   padding-inline-start: 18px;

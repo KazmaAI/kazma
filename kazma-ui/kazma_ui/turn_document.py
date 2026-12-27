@@ -604,7 +604,7 @@ def _part_key(part: dict[str, Any]) -> tuple[Any, ...]:
         # One plan card per turn. A later frame replaces it.
         return ("plan",)
     if kind == "thinking":
-        # One per model call, after a tool or an approval: its thinking text
+        # A new one after a tool or an approval: the model's thinking text
         # (``agent/show_thinking.py``). Mirrors turn_document.js:partKey.
         return ("thinking", str(part.get("segment") or ""))
     if kind == "hitl":
@@ -733,9 +733,9 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
     return n if n > 0 else None
 
 
-#: The most thinking text a turn keeps (§56: nothing a turn stores grows
-#: without bound), and what stands where some was left out. A model can think
-#: for many minutes; the page shows all of it live, a reload shows this much.
+#: The most thinking text a turn keeps, in characters and with its marks (§56),
+#: and the mark where some was left out. The page shows all of it live, a
+#: reload shows this much.
 THINKING_KEEP_CHARS = 16_000
 THINKING_CUT = "\n\n[…]\n\n"
 
@@ -743,30 +743,26 @@ THINKING_CUT = "\n\n[…]\n\n"
 def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*parts* with one limit for the thinking of all the turn's calls and
     runs: the oldest text goes first, and its block says so."""
-    mark = THINKING_CUT.lstrip()
-    left, out = THINKING_KEEP_CHARS + len(THINKING_CUT), []
-    for part in reversed(parts):
-        text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
-        if len(text) > left:
-            part = {**part, "text": mark + text.removeprefix(mark)[-left:] if left else mark.strip()}
-        left = max(0, left - len(text))
-        out.append(part)
-    return out[::-1]
+    mark, out = THINKING_CUT.strip(), [dict(part) for part in parts]
+    blocks = [part for part in out if part.get("type") == "thinking" and part.get("text")]
+    left = THINKING_KEEP_CHARS - sum(len(block["text"][:len(mark)]) for block in blocks)
+    for block in reversed(blocks):
+        text = block["text"]
+        room = max(0, left) + len(text[:len(mark)])  # its own mark always fits
+        if len(text) > room:
+            block["text"] = f"{mark}\n\n{text[len(mark) + 2 - room:]}" if room > len(mark) + 2 else mark
+        left = room - len(block["text"])
+    return out
 
 
 def _is_cut_from(new: str, old: str) -> bool:
-    """Whether *new* is the beginning of *old*, or *old* with some of its text
-    left out (:data:`THINKING_CUT`)."""
-    first, *rest = (piece.strip() for piece in new.split(THINKING_CUT.strip()))
-    old = old.strip()
-    if not old.startswith(first):
-        return False
-    at = len(first)
-    for piece in rest:
-        at = old.find(piece, at)
-        if at < 0:
+    """Whether *new* is the beginning of *old*, or *old* with some of it left out."""
+    old, at = old.strip(), 0
+    for n, piece in enumerate(new.split(THINKING_CUT.strip())):
+        found = old.find(piece.strip(), at)
+        if found < 0 or (n == 0 and found):
             return False
-        at += len(piece)
+        at = found + len(piece.strip())
     return True
 
 
@@ -777,9 +773,9 @@ def _merge_thinking_part(
     """Merge two records of the SAME stretch's thinking text.
 
     It only grows while the stretch runs, and the page may hold more of it
-    than the last checkpoint stored (or the other way round): the longer
-    record of the same text wins, also over one cut to the turn's limit, and
-    otherwise the later one. Mirrors
+    than the last checkpoint stored (or the other way round): the record that
+    holds more of the same text wins, also over one cut to the turn's limit,
+    and otherwise the later one. Mirrors
     ``turn_document.js:mergeThinkingPart``; shared cases in
     ``tests/fixtures/unified_turn/merge/thinking_merge.json``.
     """
@@ -788,7 +784,7 @@ def _merge_thinking_part(
     old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
     new = str(incoming.get("text") or "")
     text = new
-    if len(old) > len(new) and _is_cut_from(new, old):
+    if not new.startswith(old) and _is_cut_from(new, old):
         text = old
     out: dict[str, Any] = {
         "type": "thinking",
@@ -959,6 +955,8 @@ def _merge_ordered(
                 if not part.get("placed"):
                     merged.pop("placed", None)
                 out[at] = merged
+                if held.get("placed") and out[-1].get("type") == "thinking":
+                    out.append(out.pop(at))  # saved after the closer's answer, thought before it
             elif kind == "tool":
                 out[at] = merge_tool_part(out[at], part)
             elif kind == "hitl":

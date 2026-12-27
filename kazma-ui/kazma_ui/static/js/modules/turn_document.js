@@ -279,7 +279,7 @@
     if (kind === 'memory') return 'memory';
     // One plan card per turn. A later task_plan frame replaces it.
     if (kind === 'plan') return 'plan';
-    // One per model call, after a tool or an approval: its thinking text, apart from
+    // A new one after a tool or an approval: the model's thinking text, apart from
     // the answer when the owner asks (agent.show_thinking). Mirrors
     // turn_document.py::_part_key.
     if (kind === 'thinking') return 'thinking:' + String(part.segment || '');
@@ -392,23 +392,20 @@
 
   /** Mirrors turn_document.py:_is_cut_from. */
   function isCutFrom(newT, oldT) {
-    var pieces = newT.split('[\u2026]');
     var at = 0;
     oldT = oldT.trim();
-    for (var i = 0; i < pieces.length; i++) {
-      var piece = pieces[i].trim();
-      at = oldT.indexOf(piece, at);
-      if (at < 0 || (!i && at)) return false;
-      at += piece.length;
-    }
-    return true;
+    return newT.split('[\u2026]').every(function(piece, i) {
+      var found = oldT.indexOf(piece.trim(), at);
+      at = found + piece.trim().length;
+      return i ? found >= 0 : found === 0;
+    });
   }
 
   /**
    * Merge two records of the SAME stretch's thinking text. It only grows
    * while the stretch runs, and the page may hold more of it than the last
-   * checkpoint stored (or the other way round): the longer record of the
-   * same text wins, and otherwise the later one. Mirrors
+   * checkpoint stored (or the other way round): the record that holds more of
+   * the same text wins, and otherwise the later one. Mirrors
    * turn_document.py::_merge_thinking_part; shared cases in
    * tests/fixtures/unified_turn/merge/thinking_merge.json.
    */
@@ -419,7 +416,7 @@
     var oldT = String((existing && existing.text) || '');
     var newT = String(incoming.text || '');
     var text = newT;
-    if (oldT.length > newT.length && isCutFrom(newT, oldT)) text = oldT;
+    if (newT.lastIndexOf(oldT, 0) !== 0 && isCutFrom(newT, oldT)) text = oldT;
     var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);
@@ -730,7 +727,9 @@
           copy.type = 'text';
           copy.stretch = stretchOf(part);
           if (!part.placed) delete copy.placed;
+          var late = out[at].placed && out[out.length - 1].type === 'thinking';
           out[at] = copy;
+          if (late) out.push(out.splice(at, 1)[0]);  // saved after the closer's answer, thought before it
         } else if (part.type === 'tool') out[at] = mergeToolPart(out[at], part);
         else if (part.type === 'hitl') out[at] = mergeHitlPart(out[at], part);
         else if (part.type === 'reasoning') out[at] = mergeReasoningPart(out[at], part);

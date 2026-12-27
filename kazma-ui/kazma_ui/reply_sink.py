@@ -688,11 +688,11 @@ def upsert_reply(
                     existing_parts = [
                         {"type": "text", "text": str(row.get("content") or "")}
                     ]
-                merged = bounded_turn_thinking(merge_parts(
+                merged = merge_parts(
                     existing_parts,
                     parts,
-                ))
-                row["parts"] = merged
+                )
+                row["parts"] = merged = bounded_turn_thinking(merged)
                 derived = text_of(merged)
                 if derived:
                     row["content"] = derived

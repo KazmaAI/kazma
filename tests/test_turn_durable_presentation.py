@@ -177,44 +177,44 @@ def test_a_closed_thinking_stretch_stores_its_seconds(session) -> None:
     assert int(thinking[0].get("seconds") or 0) >= 1
 
 
-def _thoughts(sid: str, turn: str) -> list[str]:
-    return [p["text"] for p in _row(sid, turn).get("parts") or [] if p.get("type") == "thinking"]
-
-
 def test_a_turn_keeps_a_bounded_amount_of_thinking(session) -> None:
-    """The limit is the turn's, however many calls think and however many runs
-    an approval cuts it into: the oldest text goes first, and says so."""
+    """The limit is the turn's, marks included, however many calls think and
+    however many runs an approval cuts it into: the oldest text goes first."""
     from kazma_ui.sse_chat._streaming import THINKING_KEEP_CHARS, DurablePresentation
 
     sid, turn = session
-    said = [f"{n} " + "word " * 1000 for n in range(6)]
-    for run in ("a", "b"):
-        dp = DurablePresentation(sid, turn, sid)
-        for n in range(3) if run == "a" else range(3, 6):
-            dp.note_thinking(f"{run}#{n}", said[n], time.monotonic())
-            assert asyncio.run(dp.commit("", force=True))
-    kept = _thoughts(sid, turn)
-    assert len(kept) == 6 and kept[3:] == said[3:], [len(t) for t in kept]
-    assert kept[0] == kept[1] == "[…]" and kept[2].startswith("[…]\n\n"), kept[:3]
-    assert said[2].endswith(kept[2].removeprefix("[…]\n\n")) and len(kept[2]) > 100
-    assert sum(map(len, kept)) <= THINKING_KEEP_CHARS + 6 * len("\n\n[…]\n\n")
+    said = [f"{n:02} " + "كلمة 😀 " * 140 for n in range(20)]
+    for n, text in enumerate(said):
+        if n in (0, 10):
+            dp = DurablePresentation(sid, turn, sid)
+        dp.note_thinking(f"{n // 10}#{n}", text, time.monotonic())
+        assert asyncio.run(dp.commit("", force=True))
+    kept = [p["text"] for p in _row(sid, turn)["parts"]]
+    cut = next(n for n in range(20) if kept[n] != "[…]")
+    assert cut > 0 and kept[cut + 1:] == said[cut + 1:], [len(t) for t in kept]
+    assert kept[cut].startswith("[…]\n\n") and said[cut].endswith(kept[cut].removeprefix("[…]\n\n")), kept[cut][:20]
+    assert sum(map(len, kept)) == THINKING_KEEP_CHARS
 
 
-def test_a_failed_save_loses_no_call_s_thinking(session, monkeypatch) -> None:
-    """The next call thinks in its own block: it does not take the place of
-    one whose save failed."""
+def test_a_failed_save_keeps_the_order(session, monkeypatch) -> None:
+    """The next try saves it all in place, also when nothing new came."""
     import kazma_ui.turn_runtime as _tr
     from kazma_ui.sse_chat._streaming import DurablePresentation
 
     sid, turn = session
-    dp = DurablePresentation(sid, turn, sid)
-    dp.note_thinking("s", "First.", time.monotonic())
-    with monkeypatch.context() as broken:
-        broken.setattr(_tr, "persist_reply", lambda *a, **kw: 1 / 0)
-        assert asyncio.run(dp.commit("", force=True)) is False
-    dp.note_thinking("s#1", "Second.", time.monotonic())
-    assert asyncio.run(dp.commit("", force=True)) is True
-    assert _thoughts(sid, turn) == ["First.", "Second."]
+    down, save = [True], _tr.persist_reply
+    monkeypatch.setattr(_tr, "persist_reply", lambda *a, **kw: 1 / 0 if down[0] else save(*a, **kw))
+    dp, said = DurablePresentation(sid, turn, sid), ""
+    for call, state in (("c1", "running"), ("c1", "done"), ("c2", "running")):
+        if state == "running":
+            dp.note_thinking(call, f"Why {call}.", time.monotonic())
+            said += f"Now {call}. "
+        dp.note({"type": "tool", "tool_call_id": call, "name": "current_datetime", "state": state})
+        assert asyncio.run(dp.commit(said)) is False
+    down[0] = False
+    assert asyncio.run(dp.commit(said)) is True
+    stored = [p.get("text") or p["state"] for p in _row(sid, turn)["parts"]]
+    assert stored == ["Why c1.", "Now c1.", "done", "Why c2.", "Now c2.", "running"]
 
 
 def test_a_tool_row_advances_rather_than_duplicating(session) -> None:

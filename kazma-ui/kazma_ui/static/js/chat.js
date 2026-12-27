@@ -9505,9 +9505,8 @@
   // Where the view was last known to be: after a scroll event, and after the
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
-  // The chat's height when a turn's end was painted (_paintTurnEnd): until
-  // something is added there is nothing new to follow.
-  var _heightAtEnd = 0;
+  // The chat's height as _paintTurnEnd left it (while it holds, nothing new is there to follow), and the view's.
+  var _heightAtEnd = 0, _viewHeight = 0;
 
   function _jumpToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -9532,6 +9531,17 @@
       else if (top < _lastScrollTop) _userPinnedToBottom = false;
       _lastScrollTop = top;
     }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
+  }
+
+  /** The view got lower (a turned phone, the keyboard): what it lost is taken
+   *  from the room _paintTurnEnd left, and a reader at the end stays there. */
+  function _viewResized() {
+    var lost = _viewHeight - messagesEl.clientHeight, first = messagesEl.firstElementChild;
+    var room = lost > 0 && first ? parseFloat(first.style.marginTop) || 0 : 0;
+    _viewHeight = messagesEl.clientHeight;
+    if (room) first.style.marginTop = Math.max(0, room - lost) + 'px';
+    if (_userPinnedToBottom) _jumpToEnd();
   }
 
   function scrollToBottom() {
@@ -9549,9 +9559,8 @@
   function scrollToBottomForce() {
     _userPinnedToBottom = true;
     if (!messagesEl) return;
-    // The room and the rest that _paintTurnEnd left end here.
     if (messagesEl.firstElementChild) messagesEl.firstElementChild.style.marginTop = '';
-    _heightAtEnd = 0;
+    _heightAtEnd = 0;  // with the room above, all that _paintTurnEnd left
     if (_scrollRafPending) return;
     _scrollRafPending = true;
     requestAnimationFrame(function() {
@@ -10773,15 +10782,19 @@
     btn.addEventListener('click', function () {
       // The reader's own choice: no event opens or closes this block again.
       el._kzOpen = !el.classList.contains('is-open');
-      el.classList.toggle('is-whole', !!el._kzEnded);
       _foldThinking(el, el._kzOpen);
-      body.scrollTop = body.scrollHeight;
+      _toNewestLine(el, body);
     });
     return el;
   }
 
-  /** Open and whole while the turn runs or waits for an approval, closed once
-   *  it has ended (owner, 2026-12-27), unless the reader clicked. */
+  function _toNewestLine(el, body) {
+    body.scrollTop = body.scrollHeight;
+    el._kzNewest = body.scrollTop;
+  }
+
+  /** Open while the turn runs or waits for an approval, closed once it has
+   *  ended (owner, 2026-12-27), unless the reader clicked. */
   function _paintFlowThinking(el, part, doc) {
     var text = String((part && part.text) || '').trim();
     var live = _thinkingIsLive(doc, part);
@@ -10807,41 +10820,40 @@
     var titleEl = el.querySelector('.turn-flow-think-title');
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
-    if (body && body.textContent !== text) {
-      // Follows the newest line, unless the reader scrolled up in the block.
-      var atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-      body.textContent = text;
-      if (atEnd) body.scrollTop = body.scrollHeight;
-    }
-    el._kzEnded = _turnEnded(doc);
+    var ended = _turnEnded(doc);
     el.classList.toggle('is-live', live);
-    var open = el._kzOpen == null ? !el._kzEnded : el._kzOpen;
+    el.classList.toggle('is-whole', ended);
+    var open = el._kzOpen == null ? !ended : el._kzOpen;
     if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
+    var was = body.textContent;
+    if (was === text) return;
+    // Follows the newest line until the reader (not a turned phone) leaves it.
+    var follow = body.scrollTop > (el._kzNewest || 0) - 2 || body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+    // New words join the text node: what the reader marked stays marked.
+    if (was && text.startsWith(was)) body.firstChild.appendData(text.slice(was.length));
+    else body.textContent = text;
+    if (follow) _toNewestLine(el, body);
+    // A new block has no height before it is on the page.
+    if (!el.isConnected) requestAnimationFrame(function() { _toNewestLine(el, body); });
   }
 
-  /** Paints the end of a turn with the answer's words kept where they are on
-   *  the screen, while the thinking above them closes and the header gets
-   *  lower. What a short chat cannot scroll becomes room above its first
-   *  message, until the next message is sent (scrollToBottomForce). */
+  /** Paints a turn's end with the answer's words kept where they are on the
+   *  screen, while the thinking above them closes. What a short chat cannot
+   *  scroll becomes room above its first message, until the next is sent. */
   function _paintTurnEnd(turnId, paint) {
     var bubble = messagesEl && _bubbleForTurn(turnId, false);
     var texts = bubble ? bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration') : [];
     var answer = texts[texts.length - 1];
     if (!answer) return paint();
-    var place = function() {
-      var words = document.createRange();
-      words.selectNodeContents(answer);
-      return words.getBoundingClientRect();
-    };
-    var was = place();
-    var view = messagesEl.getBoundingClientRect();
+    var words = document.createRange();
+    var place = function() { words.selectNodeContents(answer); return words.getBoundingClientRect(); };
+    var was = place(), view = messagesEl.getBoundingClientRect();
     paint();
     if (!answer.isConnected || was.bottom <= view.top || was.top >= view.bottom) return;
     // A reader at the end reads the last line, one who scrolled up the first.
     var line = _userPinnedToBottom && was.bottom <= view.bottom ? 'bottom' : 'top';
     messagesEl.scrollTop -= was[line] - place()[line];
-    var left = was[line] - place()[line];
-    var first = messagesEl.firstElementChild;
+    var left = was[line] - place()[line], first = messagesEl.firstElementChild;
     if (left >= 1) first.style.marginTop = (parseFloat(getComputedStyle(first).marginTop) || 0) + left + 'px';
     _lastScrollTop = messagesEl.scrollTop;
     // Only the answer's frame is still below. More is new text, to be followed.
@@ -11410,8 +11422,7 @@
     if (next === prev) return false;
     _docs[turnId] = next;
     var paint = function() { renderTurn(next, { source: ev.source || ev.type || '' }); };
-    if (_turnEnded(next) && !_turnEnded(prev)) _paintTurnEnd(turnId, paint);
-    else paint();
+    if (_turnEnded(prev) || !_turnEnded(next)) paint(); else _paintTurnEnd(turnId, paint);
     return true;
   }
 

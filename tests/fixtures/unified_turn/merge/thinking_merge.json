@@ -1,5 +1,5 @@
 {
-  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The longer record of the same text wins; a different text is the later record. A record the server cut to its limit ([…]) never replaces the text it was cut from.",
+  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The record that holds more of the same text wins, whatever is counted: the mark […] of a record cut to the server's limit is not text; a different text is the later record.",
   "cases": [
     {"name": "a later checkpoint of the same stretch grows it", "old": "The user asks", "new": "The user asks when.", "expect": "The user asks when."},
     {"name": "an older, shorter record never cuts it", "old": "The user asks when.", "new": "The user asks", "expect": "The user asks when."},
@@ -9,6 +9,10 @@
     {"name": "a different text is the later record", "old": "First idea.", "new": "Second idea.", "expect": "Second idea."},
     {"name": "a cut record never replaces its whole text", "old": "First idea. Second idea.", "new": "[…]\n\nSecond idea.", "expect": "First idea. Second idea."},
     {"name": "nor one with nothing left", "old": "First idea.", "new": "[…]", "expect": "First idea."},
-    {"name": "a cut record of newer text is the later record", "old": "First idea.", "new": "First\n\n[…]\n\nThird idea.", "expect": "First\n\n[…]\n\nThird idea."}
+    {"name": "a cut record of newer text is the later record", "old": "First idea.", "new": "First\n\n[…]\n\nThird idea.", "expect": "First\n\n[…]\n\nThird idea."},
+    {"name": "a cut that is longer only by its mark is still a cut", "old": "أفكر الآن.", "new": "[…]\n\nفكر الآن.", "expect": "أفكر الآن."},
+    {"name": "the whole text replaces its cut record", "old": "[…]\n\nفكر الآن.", "new": "أفكر الآن.", "expect": "أفكر الآن."},
+    {"name": "emoji count the same in both languages", "old": "😀😀😀😀😀😀😀😀😀😀", "new": "[…]\n\n😀😀😀😀😀😀", "expect": "😀😀😀😀😀😀😀😀😀😀"},
+    {"name": "the model's own […] is text it added", "old": "It wrote", "new": "It wrote […]", "expect": "It wrote […]"}
   ]
 }

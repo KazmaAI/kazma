@@ -576,16 +576,14 @@ def test_the_thinking_rule_keeps_real_thinking():
 
 
 def test_two_model_calls_think_in_two_blocks(tmp_path, monkeypatch):
-    """A tool between two model calls: each call's thinking is a block of its
-    own, on the page and in the stored turn, where it was thought (one block
-    held both until 2026-12-27, and the page closed and reopened it)."""
+    """A tool between two model calls: what each of them thought is a block of
+    its own, on the page and in the stored turn, where it was thought."""
     frames, row = _turn(tmp_path, monkeypatch, shown=True,
                         calls=("deepseek reasoning_content", "openrouter reasoning"))
-    want = [THINKING["deepseek reasoning_content"], THINKING["openrouter reasoning"]]
     sent: dict[str, str] = {}
     for frame in _frames_of(frames, "thinking"):
         sent[frame["segment"]] = sent.get(frame["segment"], "") + frame["content"]
-    assert list(sent.values()) == want, sent
+    assert list(sent.values()) == [THINKING["deepseek reasoning_content"], THINKING["openrouter reasoning"]], sent
     parts = row.get("parts") or []
     assert [(p["segment"], p["text"]) for p in parts if p["type"] == "thinking"] == list(sent.items())
     assert [p["type"] for p in parts] == ["thinking", "text", "tool", "thinking", "text"], parts
@@ -653,7 +651,7 @@ def test_the_kept_thinking_is_bounded():
     for i in range(5000):
         text.add(f"step {i}. ")
     kept = text.text
-    assert len(kept) <= THINKING_KEEP_CHARS + 16
+    assert len(kept) <= THINKING_KEEP_CHARS
     assert kept.startswith("step 0. step 1. ") and kept.rstrip().endswith("step 4999.")
     assert "[…]" in kept
     assert _bounded_thinking("short") == "short"

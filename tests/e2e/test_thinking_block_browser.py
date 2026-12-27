@@ -12,9 +12,8 @@ languages:
   text, not markup) in its own direction, with the catalog's label; the
   answer holds none of it; a reload draws the same block from the stored
   turn; it is closed once the answer is finished, and a click opens it;
-- while the turn runs every model call's block is open and whole, nothing
-  shown goes away, and the end closes them without moving the answer
-  (owner, 2026-12-27);
+- while the turn runs every block is open and whole, and its end closes them
+  without moving the answer (owner, 2026-12-27);
 - with the setting off (the negative control), no block and the same
   answer.
 """
@@ -22,6 +21,7 @@ languages:
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from unittest import mock
 
@@ -188,7 +188,6 @@ def test_the_thinking_block_in_each_language(harness: Harness, lang: str) -> Non
             closed = "Thought for" if lang == "en" else "فكّر لمدة"
             assert again["has"] and again["body"] == want and again["label"].startswith(closed), again
             assert again["answer"].strip() == ANSWER, again
-            # Closed at first there too, and one click shows the whole text.
             assert again["collapsed"] is True and not again["bodyVisible"], again
             page.locator(".message-assistant .turn-flow-think-toggle").last.click()
             eventually(page, lambda page: page.evaluate(_BLOCK_JS),
@@ -217,154 +216,146 @@ def test_negative_control_the_setting_off_shows_no_block(harness: Harness, lang:
 
 
 # ── steady while the turn runs, closed at its end (owner, 2026-12-27) ────
-#
-# ``applyTurnEvent`` paints before it returns, so each block is read right
-# after its event: nothing here waits for a frame or a clock.
+# ``applyTurnEvent`` paints before it returns: a block is read right after its event.
 
-CALLS = {
-    "en": ["First I check the date. " * 20, "Now I read the calendar. " * 20, "It is Tuesday, so I answer. " * 20],
-    "ar": ["أتحقق أولاً من التاريخ. " * 20, "الآن أقرأ التقويم. " * 20, "اليوم الثلاثاء، إذن أجيب. " * 20],
-}
+CALLS = {lang: [" ".join([said] * 120) for said in calls] for lang, calls in {
+    "en": ["First I check the date.", "Now I read the calendar.", "It is Tuesday, so I answer."],
+    "ar": ["أتحقق أولاً من التاريخ.", "الآن أقرأ التقويم.", "اليوم الثلاثاء، إذن أجيب."],
+}.items()}
+SIZES = {"phone": (390, 800), "desktop": (1280, 800)}
+WAYS = pytest.mark.parametrize(("lang", "size"), [(lang, size) for lang in CALLS for size in SIZES])
 
 _STEADY_JS = r"""(calls) => {
-  let seq = 0;
-  const problems = [];
-  const bubble = () => [...document.querySelectorAll('.message-assistant')].pop();
-  const toggles = () => [...bubble().querySelectorAll('.turn-flow-think-toggle')];
+  let seq = 0; const problems = [], chat = document.getElementById('chat-messages');
+  const bubble = () => [...chat.querySelectorAll('.message-assistant')].pop();
+  const toggles = () => (bubble() ? [...bubble().querySelectorAll('.turn-flow-think-toggle')] : []);
+  const box = (i) => toggles()[i].parentNode.querySelector('.turn-flow-think-body');
+  const whole = (i) => box(i).scrollHeight <= box(i).clientHeight + 1;
+  const below = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
   // What a reader sees of each block: its text, or '' while it is closed.
-  const shown = () => toggles().map((b) => {
-    const body = b.parentNode.querySelector('.turn-flow-think-body');
-    return body.checkVisibility() ? body.textContent.trim() : '';
-  });
+  const shown = () => toggles().map((b, i) => (box(i).checkVisibility() ? box(i).textContent.trim() : ''));
   const send = (type, more) => window.KazmaChat.applyTurnEvent({ turn_id: 'steady', seq: ++seq, type, ...more });
   // While the turn runs a block's text may only grow.
   const step = (type, more) => {
-    const was = seq ? shown() : [];
-    send(type, more);
-    const now = shown();
-    was.forEach((text, i) => {
-      if (!(now[i] || '').startsWith(text)) problems.push(`${type}: "${text.slice(-24)}" -> "${(now[i] || '').slice(0, 24)}"`);
-    });
+    const was = shown(); send(type, more); const now = shown();
+    was.forEach((text, i) => { if (!(now[i] || '').startsWith(text)) problems.push([type, text.slice(-24), now[i]]); });
   };
-  const think = (call) => {
-    for (let i = 0; i < calls[call].length; i += 60) {
-      step('thinking', { segment: call ? `s#${call}` : 's', content: calls[call].slice(i, i + 60) });
-    }
-  };
+  const think = (call) => calls[call].match(/.{1,60}/g).forEach((content) => step('thinking', { segment: 's#' + call, content }));
   const tool = (call) => {
-    step('token', { content: `Step ${call}. ` });
-    step('tool_start', { tool_name: 'current_datetime', tool_call_id: `c${call}` });
-    step('tool_result', { tool_name: 'current_datetime', tool_call_id: `c${call}`, result: 'ok' });
+    const row = { tool_name: 'current_datetime', tool_call_id: 'c' + call };
+    step('token', { content: `Step ${call}. ` }); step('tool_start', row); step('tool_result', { ...row, result: 'ok' });
   };
-  // The answer's last line: narration until the end makes it the answer.
-  const words = () => {
-    const range = document.createRange();
+  const run = () => { think(0); tool(0); think(1); tool(1); think(2); step('token', { content: 'Tuesday.' }); };
+  const now = () => {
+    // The answer's last line: narration until the end makes it the answer.
+    const range = document.createRange(), room = parseFloat(chat.firstElementChild.style.marginTop) || 0;
     range.selectNodeContents([...bubble().querySelectorAll('.message-text, .turn-narration')].pop());
-    return range.getBoundingClientRect().bottom;
+    return { words: range.getBoundingClientRect().bottom, shown: shown(), below: below(chat), top: chat.scrollTop, room };
   };
-  window.steady = { send, step, think, tool, shown, toggles, words, problems };
+  window.steady = { send, step, think, tool, run, now, shown, toggles, box, whole, below, problems, calls, chat };
 }"""
 
-_RUN_JS = "() => { const s = window.steady; s.think(0); s.tool(0); s.think(1); s.tool(1); s.think(2);" \
-          " s.step('token', { content: 'Tuesday.' }); }"
 
-
-def _same(shown: list[str], want: list[str]) -> bool:
-    return [" ".join(t.split()) for t in shown] == [" ".join(t.split()) for t in want]
+@contextmanager
+def _steady(harness: Harness, lang: str, size: str = "phone") -> Iterator[Any]:
+    from playwright.sync_api import sync_playwright
+    _setting(True)
+    with sync_playwright() as p:
+        browser, page = _open(p, harness, lang, size=SIZES[size])
+        with browser:
+            page.evaluate(_STEADY_JS, CALLS[lang])
+            yield page
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_steady_thoughts_by_events(harness: Harness, lang: str) -> None:
     """Whole and open through text, tools and an approval; closed by the end;
     then one click opens the whole text, and nothing late closes or cuts it."""
-    from playwright.sync_api import sync_playwright
-
-    _setting(True)
     calls = CALLS[lang]
-    with sync_playwright() as p:
-        browser, page = _open(p, harness, lang, size=(390, 800))
-        try:
-            page.evaluate(_STEADY_JS, calls)
-            page.evaluate(_RUN_JS)
-            paused = page.evaluate("""() => { const s = window.steady;
-                s.step('hitl', { state: 'pending', interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } });
-                return { problems: s.problems, shown: s.shown() }; }""")
-            assert not paused["problems"], (len(paused["problems"]), paused["problems"][:6])
-            assert _same(paused["shown"], calls), "a block is not whole while the turn waits for an approval"
-            after = page.evaluate("""(cut) => { const s = window.steady;
-                s.send('hitl', { state: 'approved', interrupt_id: 'i1', tool: 'shell_exec' });
-                s.send('done', { content: 'Tuesday.' });
-                const ended = s.shown();
-                s.toggles()[0].click();
-                const opened = s.shown();
-                const box = s.toggles()[0].parentNode.querySelector('.turn-flow-think-body');
-                const whole = box.scrollHeight <= box.clientHeight + 1;
-                s.send('thinking', { segment: 's#2', content: 'late' });
-                s.send('hydrate', { rev: 9, content: 'Tuesday.', parts: [{ type: 'thinking', segment: 's', text: cut }] });
-                return { ended, opened, whole, late: s.shown() }; }""", "[…]\n\n" + calls[0][-50:])
-            assert after["ended"] == ["", "", ""], "the end did not close every block"
-            assert _same(after["opened"], [calls[0], "", ""]) and after["whole"], after
-            assert after["late"] == after["opened"], "a late event changed what the reader opened"
-        finally:
-            browser.close()
+    with _steady(harness, lang) as page:
+        got = page.evaluate("""(cut) => { const s = window.steady, out = { problems: s.problems };
+            s.run();
+            s.step('hitl', { state: 'pending', interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } });
+            out.paused = s.shown();
+            s.send('hitl', { state: 'approved', interrupt_id: 'i1', tool: 'shell_exec' });
+            s.send('done', { content: 'Tuesday.' }); out.ended = s.shown();
+            s.toggles()[0].click(); out.opened = s.shown(); out.whole = s.whole(0);
+            s.send('thinking', { segment: 's#2', content: 'late' });
+            s.send('hydrate', { rev: 9, content: 'Tuesday.', parts: [{ type: 'thinking', segment: 's#0', text: cut }] });
+            out.late = s.shown(); return out; }""", "[…]\n\n" + calls[0][-50:])
+        assert not got["problems"], (len(got["problems"]), got["problems"][:6])
+        assert got["paused"] == calls, "a block is not whole while the turn waits for an approval"
+        assert got["ended"] == ["", "", ""], "the end did not close every block"
+        assert got["opened"] == [calls[0], "", ""] and got["whole"], got["opened"]
+        assert got["late"] == got["opened"], "a late event changed what the reader opened"
 
 
-def test_the_readers_own_click_wins(harness: Harness) -> None:
+@WAYS
+def test_a_long_thought_stays_on_its_newest_line(harness: Harness, lang: str, size: str) -> None:
+    """From its first frame, also when the phone is turned, until the reader
+    scrolls up in it. What the reader has marked stays marked."""
+    with _steady(harness, lang, size) as page:
+        page.evaluate("() => { const s = window.steady; s.send('thinking', { segment: 's', content: s.calls.join(' ') }); }")
+        at_rest(page)
+        first = page.evaluate("""() => { const s = window.steady, box = s.box(0);
+            getSelection().setBaseAndExtent(box.firstChild, 2, box.firstChild, 12);
+            return [s.whole(0), s.below(box)]; }""")
+        assert first[0] is False and first[1] <= 2, first
+        page.set_viewport_size({"width": 340, "height": 800})
+        at_rest(page)
+        below, marked, reader = page.evaluate("""() => { const s = window.steady, box = s.box(0), got = [];
+            const more = () => s.send('thinking', { segment: 's', content: s.calls[1] });
+            more(); got.push(s.below(box), getSelection().toString().length);
+            box.scrollTop = 40; more(); return [...got, box.scrollTop]; }""")
+        assert below <= 2 and marked == 10 and reader == 40, (below, marked, reader)
+
+
+@WAYS
+def test_the_readers_own_click_wins(harness: Harness, lang: str, size: str) -> None:
     """Folded while the turn runs, a block stays folded; opened by a click, it
-    stays open at the end, which closes only the blocks nobody touched."""
-    from playwright.sync_api import sync_playwright
-
-    _setting(True)
-    calls = CALLS["en"]
-    with sync_playwright() as p:
-        browser, page = _open(p, harness, "en")
-        try:
-            page.evaluate(_STEADY_JS, calls)
-            got = page.evaluate("""() => { const s = window.steady, out = {};
-                s.think(0); s.toggles()[0].click(); s.tool(0);
-                s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2);
-                out.running = s.shown();
-                s.send('stopped'); out.ended = s.shown();
-                return out; }""")
-            assert _same(got["running"], ["", calls[1], calls[2]]), got
-            assert _same(got["ended"], ["", calls[1], ""]), got
-        finally:
-            browser.close()
+    stays open at the end, whole, which closes only the blocks nobody touched."""
+    calls = CALLS[lang]
+    with _steady(harness, lang, size) as page:
+        got = page.evaluate("""() => { const s = window.steady, out = {};
+            s.think(0); s.toggles()[0].click(); s.tool(0);
+            s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2);
+            out.running = s.shown(); out.limited = !s.whole(1);
+            s.send('stopped'); out.ended = s.shown(); out.whole = s.whole(1);
+            return out; }""")
+        assert got["running"] == ["", calls[1], calls[2]] and got["ended"] == ["", calls[1], ""], got
+        assert (got["limited"], got["whole"]) == (True, True)
 
 
-@pytest.mark.parametrize("size", [(1280, 900), (390, 800)], ids=["desktop", "phone"])
+@pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("earlier", [0, 200], ids=["new chat", "long chat"])
-@pytest.mark.parametrize("end", ["done", "stopped"])
-def test_the_end_does_not_move_the_answer(harness: Harness, size: tuple[int, int], earlier: int, end: str) -> None:
-    """The blocks close above the answer; its lines stay where they are."""
-    from playwright.sync_api import sync_playwright
-
-    _setting(True)
-    with sync_playwright() as p:
-        browser, page = _open(p, harness, "en", size=size)
-        try:
-            page.evaluate(_STEADY_JS, CALLS["en"])
-            page.evaluate("""(n) => { if (!n) return; const chat = window.KazmaChat;
-                chat.applyTurnEvent({ turn_id: 'before', seq: 1, type: 'token', content: 'An older line.\\n\\n'.repeat(n) });
-                chat.applyTurnEvent({ turn_id: 'before', seq: 2, type: 'done' }); chat.beginVoiceTurn('And today?'); }""", earlier)
-            page.evaluate(_RUN_JS)
+@pytest.mark.parametrize(("end", "lang"), [("done", "en"), ("done", "ar"), ("stopped", "en")])
+def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: int, end: str, lang: str) -> None:
+    """The blocks close above the answer; its lines stay where they are, and
+    on the screen when the view gets lower (a turned phone, the keyboard)."""
+    with _steady(harness, lang, size) as page:
+        def seen(height: int = 0) -> dict[str, Any]:
+            if height:
+                page.set_viewport_size({"width": SIZES[size][0], "height": height})
             at_rest(page)
-            before = page.evaluate("() => ({ words: window.steady.words(), shown: window.steady.shown() })")
-            assert _same(before["shown"], CALLS["en"]), before
-            page.evaluate("(end) => window.steady.send(end, { content: 'Tuesday.' })", end)
-            at_rest(page)
-            after = page.evaluate("() => ({ words: window.steady.words(), shown: window.steady.shown() })")
-            assert after["shown"] == ["", "", ""], after
-            assert abs(after["words"] - before["words"]) <= 2, (before["words"], after["words"])
-            # An answer that comes only with the end is followed, as ever.
-            page.evaluate("""() => { const send = (seq, type, more) => window.KazmaChat.applyTurnEvent({ turn_id: 'next', seq, type, ...more });
-                window.KazmaChat.beginVoiceTurn('More?'); send(1, 'token', { content: 'Step.' });
-                send(2, 'tool_start', { tool_name: 'current_datetime', tool_call_id: 'n' }); window.sendNext = send; }""")
-            at_rest(page)
-            page.evaluate("() => window.sendNext(3, 'done', { content: 'A new line.\\n\\n'.repeat(60) })")
-            at_rest(page)
-            below = page.evaluate("() => { const m = document.getElementById('chat-messages');"
-                                  " return m.scrollHeight - m.scrollTop - m.clientHeight; }")
-            assert below <= 2, f"the new answer ends {below} px below the screen"
-        finally:
-            browser.close()
+            return page.evaluate("() => window.steady.now()")
+        page.evaluate("""(n) => { const s = window.steady;
+            if (n) { s.send('token', { turn_id: 'before', content: 'An older line.\\n\\n'.repeat(n) });
+              s.send('done', { turn_id: 'before' }); window.KazmaChat.beginVoiceTurn('And today?'); }
+            s.run(); }""", earlier)
+        before = seen()
+        assert before["shown"] == CALLS[lang], before
+        page.evaluate("(end) => window.steady.send(end, { content: 'Tuesday.' })", end)
+        after = seen()
+        assert after["shown"] == ["", "", ""] and abs(after["words"] - before["words"]) <= 2, (before, after)
+        lower = seen(480)
+        assert lower["below"] <= 2 and lower["room"] <= max(0, after["room"] - 300), (after, lower)
+        if earlier:  # A reader further up is not moved.
+            page.evaluate("() => { window.steady.chat.scrollTop = 300; }")
+            assert seen()["top"] == seen(400)["top"] == 300
+        # An answer that comes only with the end is followed, as ever.
+        page.evaluate("""() => { const s = window.steady; window.KazmaChat.beginVoiceTurn('More?');
+            s.send('token', { turn_id: 'next', content: 'Step.' });
+            s.send('tool_start', { turn_id: 'next', tool_name: 'current_datetime', tool_call_id: 'n' }); }""")
+        at_rest(page)
+        page.evaluate("() => window.steady.send('done', { turn_id: 'next', content: 'A new line.\\n\\n'.repeat(60) })")
+        assert seen()["below"] <= 2, "the new answer ends below the screen"
