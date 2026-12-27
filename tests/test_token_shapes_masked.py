@@ -96,9 +96,9 @@ def test_each_shape_is_masked(name):
     assert token_shapes.has_token(text)
 
 
-@pytest.mark.parametrize("suffix", ["_", "\u0639"])
-def test_npm_edge(suffix):
-    assert token_shapes.mask_tokens(TOKENS["npm"][1] + suffix) == "****" + suffix
+@pytest.mark.parametrize("suffix,left", [("_", "_"), ("\u0639", "\u0639"), ("7", ""), ("x", ""), (TOKENS["npm"][1], "")])
+def test_npm_edge(suffix, left):
+    assert token_shapes.mask_tokens(TOKENS["npm"][1] + suffix) == "****" + left
 
 
 def test_an_authorization_scheme_word_stays():
@@ -112,7 +112,7 @@ def test_an_authorization_scheme_word_stays():
     "the basic configuration of the bearer of good news",
     "kazma_core.security.token_shapes",
     "sort_key and public_key are settings",
-    "npm_config_registry", "npm_" + "z" * 35, "npm_" + "z" * 37,
+    "npm_config_registry", "npm_" + "z" * 35,
     "docs/pypi-simple-index-mirror-configuration-guide.md", "pypi-package-index-mirror-configuration-tools",
     "anpm_" + "z" * 36, "pypi-package-index", "mypypi-" + "z" * 90,
     "token 12 of 40",

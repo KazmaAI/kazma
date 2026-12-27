@@ -29,12 +29,14 @@ def _installer_error(name: str, exc: Exception, started: bool) -> str:
         reason = (exc.strerror or str(exc)) if isinstance(exc, OSError) else kind
         reason = redact_secrets(mask_url_userinfo(reason))
         raise RefusedBeforeEffect(f"Error: Could not start the {name} installer: {reason}") from None
-    if isinstance(exc, subprocess.TimeoutExpired):
-        message = f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds ({kind})."
-    else:
-        message = f"Error: Could not confirm {name} installation ({kind})."
     info = safe_error(exc, log=False)
-    logger.warning("[error] ref=%s %s", info.ref, message)
+    if isinstance(exc, subprocess.TimeoutExpired):  # its own words hold the command
+        reason = ""
+        message = f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds ({kind}, ref: {info.ref})."
+    else:
+        reason = redact_secrets(mask_url_userinfo(str(exc)))
+        message = f"Error: Could not confirm {name} installation ({kind}, ref: {info.ref})."
+    logger.warning("[error] ref=%s %s %s", info.ref, message, reason)
     return effect_unknown(ErrorInfo(message, code=info.code, ref=info.ref))
 
 

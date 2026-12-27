@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 
-from kazma_core.errors import redact_secrets
+from kazma_core.errors import ErrorInfo, redact_secrets, safe_error
 from kazma_core.security.url_credentials import mask_url_userinfo
 from kazma_core.agent.tool_scope import resolve_in_scope
 from kazma_core.security.process_budget import OutputLimitExceeded
@@ -86,6 +86,13 @@ def _why(exc: BaseException) -> str:
     return redact_secrets(mask_url_userinfo(exc.strerror or str(exc))) if isinstance(exc, OSError) else type(exc).__name__
 
 
+def _stopped(message: str, exc: BaseException) -> str:
+    """An unknown outcome whose sentence the person reads (ErrorInfo), too."""
+    info = safe_error(exc, log=False)
+    logger.warning("[error] ref=%s %s", info.ref, message)
+    return effect_unknown(ErrorInfo(f"{message} (ref: {info.ref})", code=info.code, ref=info.ref))
+
+
 async def format_code(path: str) -> str:
     """Format source code files using ruff format to maintain styling guidelines.
 
@@ -128,8 +135,8 @@ async def format_code(path: str) -> str:
         if not started.is_set():
             raise RefusedBeforeEffect(f"Error: starting formatter: {_why(exc)}") from None
         if isinstance(exc, (subprocess.TimeoutExpired, OutputLimitExceeded)):
-            return effect_unknown(f"Error: Formatting stopped at a time or output limit.{note}")
-        return effect_unknown(f"Error: formatting code: {type(exc).__name__}.{note}")
+            return _stopped(f"Error: Formatting stopped at a time or output limit.{note}", exc)
+        return _stopped(f"Error: formatting code: {type(exc).__name__}.{note}", exc)
     output = res.stdout.strip() or res.stderr.strip()
     if res.returncode == 0:
         return f"Formatting successfully completed on: {path}\n{output}"
@@ -202,17 +209,17 @@ async def run_unit_tests(test_path: str) -> str:
             if not started.is_set():
                 raise RefusedBeforeEffect(f"Error: starting pytest: {_why(exc)}") from None
             if isinstance(exc, OutputLimitExceeded):
-                return effect_unknown("Error: Test run stopped for excessive output. Use a smaller path or reduce output.")
+                return _stopped("Error: Test run stopped for excessive output. Use a smaller path or reduce output.", exc)
             if isinstance(exc, subprocess.TimeoutExpired):
-                return effect_unknown("Error: Test suite execution timed out (limit: 60s).")
-            return effect_unknown(f"Error: running tests: {type(exc).__name__}")
+                return _stopped("Error: Test suite execution timed out (limit: 60s).", exc)
+            return _stopped(f"Error: running tests: {type(exc).__name__}.", exc)
         output = res.stdout.strip()
         err = res.stderr.strip()
         combined = f"{output}\n{err}".strip()
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
         report = f"Test results (Exit code {res.returncode}):\n{combined}"
-        if res.returncode in (2, 4, 5, 125, 126):  # collection, usage, no tests or launcher refusal
+        if res.returncode in (2, 3, 4, 5, 125, 126):  # collection, a fault around the tests, usage, no tests, launcher refusal
             raise KnownEffectError(f"Error: {report}")
         if res.returncode not in (0, 1):
             return effect_unknown(f"Error: {report}")

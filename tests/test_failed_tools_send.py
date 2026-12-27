@@ -125,6 +125,8 @@ async def test_install_failure(monkeypatch, tmp_path, tool, case, caplog):
         assert "stopped after 90 seconds" in content and "Some packages may be installed." in content
     elif case == "lost":
         assert "Could not confirm" in content and "OSError" in content
+        ref = content.split("ref: ")[1][:8]
+        assert f"ref={ref}" in caplog.text and "Could not verify child job termination" in caplog.text
     elif case == "refusal":
         assert "blocked" in content
     elif case == "long":
