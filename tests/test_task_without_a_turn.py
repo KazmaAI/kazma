@@ -194,7 +194,7 @@ async def test_a_voice_utterance_is_not_steered_into_a_task_nothing_runs(
     try:
         _task_left_running(tl, tid)
         result = await run_voice_user_turn(
-            graph=object(), session=type("S", (), {"id": "s1", "messages": []})(),
+            graph=object(), session=type("S", (), {"id": "s1", "messages": [], "tenant_id": "default"})(),
             thread_id=tid, session_id="s1", user_text=question,
         )
         assert not any(s in str(result.text or "") for s in _STEERED), result

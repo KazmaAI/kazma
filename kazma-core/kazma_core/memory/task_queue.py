@@ -187,8 +187,12 @@ def _task_binding(task_type: str, payload: Any) -> TaskBinding:
     holds, R6) -- or runs as the install's work: a space with no asker is
     half a scope, and ``require_scope`` refused every queued deep pass.
     """
+    from kazma_core.memory.config import memory_auto_store_enabled
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
+    if task_type in _PERSON_TASKS and not memory_auto_store_enabled():
+        # What a turn left to do waits: it was said while memory was on.
+        return TaskBinding(wait="memory is switched off")
     data = payload if isinstance(payload, dict) else {}
     tenant = str(data.get("tenant_id") or "").strip()
     if not spaces_enforced():
@@ -750,7 +754,7 @@ class _MemoryWorker:
     def _put_back(self, task: dict[str, Any], why: str) -> None:
         """Put a person's task back without spending an attempt, asked again
         after :data:`_PERSON_WAIT_S` (they are disabled or past their daily
-        limit: it waits, it did not fail)."""
+        limit, or memory is off: it waits, it did not fail)."""
         from kazma_core.config_store import apply_sqlite_pragmas
         from kazma_core.paths import memory_ops_db
 

@@ -1298,6 +1298,9 @@ def create_sse_chat_router(
             "role": "user", "content": display_text(user_message, _text_att) if _text_att else user_message,
             "ts": _ts,
         }, _turn_uid))
+        from kazma_core.memory.memory_switch import turn_accepted
+
+        await asyncio.to_thread(turn_accepted, _turn_uid, session.tenant_id)
         # CRITICAL: persist immediately so restarts keep the sidebar transcript.
         # AUD-052: appended under the session's transaction, so a reply the
         # previous turn persisted meanwhile is not overwritten by this

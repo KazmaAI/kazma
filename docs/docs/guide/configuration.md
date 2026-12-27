@@ -213,9 +213,9 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `memory.enabled` | bool | `true` | Master switch (per-turn RAG, auto-store, consolidator). ConfigStore overlays yaml. |
+| `memory.enabled` | bool | `true` | Master switch (per-turn RAG, auto-store, consolidator). ConfigStore overlays yaml. While it is off, no chat turn is stored by itself, and what was said meanwhile is not added later. |
 | `memory.per_turn_retrieval` | bool | `true` | Inject top-k memories on every user turn. |
-| `memory.auto_store` | bool | `true` | Heuristic durable / turn writes after each reply. |
+| `memory.auto_store` | bool | `true` | Heuristic durable / turn writes after each reply. While it is off, as for `memory.enabled`; what you ask Kazma to remember is still stored. |
 | `memory.auto_store_mode` | str | `both` | `durable` \| `turns` \| `both`. |
 | `memory.max_context_tokens` | int | `1000000` | The context window: compaction fires at 80 %, the history trim at 95 %. Which window applies, first match wins: `models.context_window.<model>` (one model's own window), Settings → Agent → Context Window (`context.max_context_tokens`), this key, then 1,000,000; the window chosen is capped at the model's own when it is known (Settings → Providers & Connectors → Models → Model details: `models.details`, yours, or the provider's model list; providers stage 3). `agent.trim.token_budget` (settings store) sets the trim budget instead (kept between 4,000 and 95 % of the window). A chat that still outgrows it keeps your earlier requests and Kazma's plain replies, newest first (up to 16, each cut to 1,500 characters), so the conversation's thread survives the trim. |
 | `memory.retrieval_top_k` | int | `5` | Top-K for per-turn RAG and compaction. |

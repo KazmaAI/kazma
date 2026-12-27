@@ -421,6 +421,8 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
 
 
 def memory_auto_store_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Whether memory may store what a chat says by itself, now: the one rule
+    (``memory/memory_switch.py`` says when it is asked)."""
     c = cfg if cfg is not None else read_memory_cfg()
     if not memory_enabled(c):
         return False

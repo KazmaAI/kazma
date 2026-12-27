@@ -2326,8 +2326,11 @@ def create_graph_handler(
 
             # Sync turn start to Web UI so the session appears immediately in
             # sidebar, the message the turn opens with naming its sender.
+            from kazma_core.agent.turn_identity import open_turn
+            from kazma_core.memory.memory_switch import turn_accepted
             from kazma_core.spaces.scope import bound_asker
 
+            await asyncio.to_thread(turn_accepted, open_turn(state), state.get("tenant_id"))
             await asyncio.to_thread(
                 _sync_platform_session_to_web,
                 thread_id,

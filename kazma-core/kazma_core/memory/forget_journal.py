@@ -32,11 +32,12 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kazma_core.spaces.scope import space_named_or_bound
+from kazma_core.spaces.scope import space_named_or_bound, spaces_enforced
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +57,14 @@ __all__ = [
     "journaled_seqs",
     "keep_later_forgets",
     "mark_applied",
+    "note_not_stored",
     "pending",
     "queue_remote_delete",
     "recent_chat_forgets",
     "recorded_keys",
     "retry_remote_deletes",
     "state",
+    "turns_not_stored",
 ]
 
 #: ``entry``: every fact filed under a member's entry in a shared space
@@ -96,6 +99,13 @@ _SCHEMA = (
       tenant_id  TEXT NOT NULL DEFAULT 'default',
       added_at   REAL NOT NULL,
       attempts   INTEGER NOT NULL DEFAULT 0
+    )""",
+    # The turns said while memory stored nothing by itself (memory_switch):
+    # no forgets, here so that a restored memory database never gets them.
+    """CREATE TABLE IF NOT EXISTS turns_not_stored (
+      turn_uid   TEXT NOT NULL,
+      tenant_id  TEXT NOT NULL DEFAULT 'default',
+      PRIMARY KEY (turn_uid, tenant_id)
     )""",
 )
 
@@ -158,6 +168,41 @@ def append(
         return int(cur.lastrowid)
     finally:
         conn.close()
+
+
+#: The notes ``(turn id, space)`` not written yet: they are with the next one, and before any are read.
+_NOTES_WAITING: set[tuple[str, str]] = set()
+_WRITE_NOTE = "INSERT OR IGNORE INTO turns_not_stored (turn_uid, tenant_id) VALUES (?, ?)"
+
+
+def _write_waiting_notes(conn: sqlite3.Connection) -> None:
+    waiting = list(_NOTES_WAITING)
+    conn.executemany(_WRITE_NOTE, waiting)
+    _NOTES_WAITING.difference_update(waiting)
+
+
+def note_not_stored(turn_uid: str, *, tenant_id: str | None) -> None:
+    """Note that the turn *turn_uid* is not memory's to store by itself, now
+    or later. A note that cannot be written waits in this process, and turn
+    reconcile with it (:func:`turns_not_stored`). Blocking."""
+    _NOTES_WAITING.add((turn_uid, space_named_or_bound(tenant_id)))
+    try:
+        with closing(_connect()) as conn:
+            _write_waiting_notes(conn)
+    except (sqlite3.Error, OSError):
+        logger.warning("[forget_journal] a turn said while memory is off is not noted yet; no missing turn is "
+                       "added to memory until it is", exc_info=True)
+
+
+def turns_not_stored(tenant_id: str) -> set[str]:
+    """The ids of the space's noted turns; of all while Spaces is not
+    enforced, when a chat's row and its turn may name two tenants
+    (``memory.tenant_mode``). Raises when they cannot be read or a waiting one
+    written: the caller stores nothing by itself. Blocking."""
+    with closing(_connect()) as conn:
+        _write_waiting_notes(conn)
+        return {str(r[0]) for r in conn.execute(
+            "SELECT turn_uid FROM turns_not_stored WHERE tenant_id = ? OR ?", (tenant_id, not spaces_enforced()))}
 
 
 def keys_detail(keys: list[str]) -> str:
@@ -436,7 +481,8 @@ def keep_later_forgets(installed: str | Path, current: str | Path) -> int:
     """Carry into the journal *installed* -- an older copy a restore or an
     import puts in place: a backup's, a bundle's -- every forget the journal
     *current* (the one in place now) holds and it lacks, in order, and the
-    remote deletes still waiting. How many forgets were carried.
+    remote deletes still waiting. How many forgets were carried. The turns
+    noted as not stored are carried with them.
 
     A universal restore or a migration bundle brought back the journal as it
     was when the copy was taken (2026-12): every forget made since was gone
@@ -457,9 +503,11 @@ def keep_later_forgets(installed: str | Path, current: str | Path) -> int:
     src = connect_read_only(str(current))
     try:
         rows, remote = _journal_rows(src)
+        noted = src.execute("SELECT 1 FROM sqlite_master WHERE name = 'turns_not_stored'").fetchone()
+        notes = src.execute("SELECT turn_uid, tenant_id FROM turns_not_stored").fetchall() if noted else []
     finally:
         src.close()
-    if not rows and not remote:
+    if not rows and not remote and not notes:
         return 0
     dst = sqlite3.connect(str(installed), timeout=30)
     try:
@@ -493,6 +541,7 @@ def keep_later_forgets(installed: str | Path, current: str | Path) -> int:
                 carried += 1
             dst.executemany("INSERT OR IGNORE INTO forget_remote_pending (item_id, tenant_id, added_at, attempts) "
                             "VALUES (?, ?, ?, ?)", remote)
+            dst.executemany(_WRITE_NOTE, notes)
     finally:
         dst.close()
     if carried:

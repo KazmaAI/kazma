@@ -217,7 +217,8 @@ def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool
     """Hand a finished turn to long-term memory. True when it was scheduled.
 
     *values* is the graph's terminal state (``snapshot.values``); the caller
-    has checked the run is finished, not paused. ``respond_node`` marks the
+    has checked the run is finished, not paused, and that memory may store
+    the turn (``memory_switch.may_store``). ``respond_node`` marks the
     turn it finalized with ``_post_turn_memory``; a record whose turn index
     is not the state's current one belongs to an earlier turn (this one
     ended some other way) and is ignored. Never raises.
@@ -462,8 +463,13 @@ def _run_turn_memory(
          misses still get extracted -- just not synchronously.
 
     Returns False when the episode or the facts could not be written (a
-    deferred turn is then retried by the queue).
+    deferred turn is then retried by the queue), or while memory is off (the
+    turn, said before that, waits there).
     """
+    from kazma_core.memory.config import memory_auto_store_enabled
+
+    if not memory_auto_store_enabled():
+        return False
     tenant_id = space_named_or_bound(tenant_id)
     ok = True
     at = time.time() if at is None else float(at)

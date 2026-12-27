@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import sqlite3
 import threading
 from collections import OrderedDict
 from typing import Any
@@ -280,7 +281,7 @@ def persist_reply(
         return False
 
 
-def _remember_finished_turn(snap: Any, thread_id: str) -> None:
+async def _remember_finished_turn(snap: Any, thread_id: str) -> None:
     """Hand a finished turn to long-term memory -- the one call site
     (``consolidator.remember_turn``; AGENTS §15G). Every transport closes its
     turns here, so every conversation is remembered: until 2026-09-26 only
@@ -288,9 +289,12 @@ def _remember_finished_turn(snap: Any, thread_id: str) -> None:
     2026-08-08. A memory problem never stops the reply from being saved."""
     try:
         from kazma_core.memory.consolidator import remember_turn
+        from kazma_core.memory.memory_switch import may_store
 
-        remember_turn(getattr(snap, "values", None) or {}, thread_id=thread_id)
-    except (TypeError, ValueError, KeyError, AttributeError, RuntimeError, ImportError):
+        values = getattr(snap, "values", None) or {}
+        if await asyncio.to_thread(may_store, values):
+            remember_turn(values, thread_id=thread_id)
+    except (TypeError, ValueError, KeyError, AttributeError, RuntimeError, ImportError, sqlite3.Error, OSError):
         logger.warning(
             "[turn] finished turn not handed to memory thread=%s",
             (thread_id or "")[:12],
@@ -503,7 +507,7 @@ async def close_turn(
             interrupted = bool(interrupted) or (bool(paused) and not stale_pause)
 
         if snap is not None and not paused and not interrupted:
-            _remember_finished_turn(snap, thread_id)
+            await _remember_finished_turn(snap, thread_id)
             _learn_from_finished_turn(snap, thread_id)
             _note_finished_turn(snap, thread_id)
 
