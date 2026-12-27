@@ -24,7 +24,9 @@
   --menu-ice: #bae6fd;
   --menu-ice-ink: #d9f1ff;
   --menu-on-ice: #0c243e;
-  --menu-chat-ink: #6ee7bc;
+  --menu-chat: #24406f;
+  --menu-on-chat: #eef3fb;
+  --menu-chat-ink: #a9c7ff;
   --x-hero-start: #102446;
   --x-hero-end: #193f85;
   --x-hero-text: #fff;
@@ -5601,7 +5603,9 @@ details.kazma-working > summary {
   --menu-ice: #a3dbfa;
   --menu-on-ice: #09273c;
   --menu-ice-ink: #075985;
-  --menu-chat-ink: #056348;
+  --menu-chat: #dbe7fd;
+  --menu-on-chat: #0c2350;
+  --menu-chat-ink: #1d4ed8;
   /* Surfaces: the wall is a pale ice blue, a card is white above it
      (overlays follow the card, the chrome the wall); the well is below
      the wall. */
@@ -9919,7 +9923,11 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
   color:var(--on-accent); background:var(--accent); font-weight:750;
 }
 .sidebar .shell-views [data-view=chats][aria-selected=true], .sidebar .chat-sidebar .session-item.active {
-  color:var(--on-success); background:var(--success); font-weight:750;
+  color:var(--menu-on-chat); background:var(--menu-chat); font-weight:750;
+}
+.sidebar .chat-sidebar .session-item.active { border-color:var(--menu-chat-ink); }
+[data-theme="light"] .sidebar .sessions-archive-btn {
+  background:var(--surface-card); border-color:var(--card-hairline);
 }
 .sidebar .shell-views [data-view=settings][aria-selected=true], .sidebar .settings-nav .settings-tab.active {
   color:var(--menu-on-ice); background:var(--menu-ice); font-weight:750;
