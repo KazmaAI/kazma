@@ -21,10 +21,8 @@ _DAY = 86400
 
 
 def _message(current, latest):
-    container = (os.environ.get("KUBERNETES_SERVICE_HOST") or Path("/.dockerenv").is_file()
-                 or Path("/run/.containerenv").is_file())
     news = f"\nhttps://github.com/KazmaAI/kazma/releases/tag/v{latest}"
-    if container:
+    if os.environ.get("KUBERNETES_SERVICE_HOST") or any(Path(p).is_file() for p in ("/.dockerenv", "/run/.containerenv")):
         return operator_message("settings.update_image", current=current, latest=latest) + news
     # PowerShell never runs a quoted path: a space goes in the folder's line.
     here, name = os.path.split(sys.executable)
@@ -42,11 +40,8 @@ _PARTS = (("Kazma", SettingsManager.check_updates, lambda: version.get_version()
 def last_check(store=None):
     store = store or config_store.get_config_store()
     state = {} if store.get(MODE, "all") == "off" else store.get(_STATE) or {}
-    items = []
-    for name, _, installed, newer, _ in _PARTS:
-        part = state.get(name, {})
-        if part.get("latest") and newer(current := installed(), part["latest"]):
-            items.append(dict(name=name, current=current, latest=part["latest"]))
+    items = [dict(name=name, current=installed(), latest=latest) for name, _, installed, newer, _ in _PARTS
+             if (latest := state.get(name, {}).get("latest")) and newer(installed(), latest)]
     return {"items": items, "checked": state.get("checked", ""), "failed": state.get("failed")}
 
 
@@ -84,15 +79,13 @@ def update_sweep(*, now=None):
         return state
 
     def handed_over(saved):
-        state = dict(saved or {})
-        for name, latest in pending.items():
-            if state.get(name, {}).get("latest") == latest:
-                state[name] = dict(state[name], told=latest)
-        return state
+        state = saved or {}
+        return {**state, **{name: dict(state[name], told=latest) for name, latest in pending.items()
+                            if state.get(name, {}).get("latest") == latest}}
 
     store.atomic_update(_STATE, merge, category="system")
     if pending:
         lines = [msg(results[n]["current_version"], pending[n]) for n, *_, msg in _PARTS if n in pending]
         if ops_alerts.alert("install.updates", entry_for("install.updates").title, "\n".join(lines),
-                            severity="info", cooldown_s=0):
+                            severity="info", cooldown_s=0, max_detail=1500):
             store.atomic_update(_STATE, handed_over, category="system")
