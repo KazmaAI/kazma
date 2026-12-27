@@ -548,11 +548,7 @@ def upsert_mcp_server(
         servers[existing_idx] = merged
         server = merged
     else:
-        # A previous removal (including one on an older install) may have
-        # left credentials behind. Never attach them to a newly added server.
-        from kazma_core.mcp.oauth import clear_oauth, oauth_status
-
-        if oauth_status(name) != "none" and not clear_oauth(name):
+        if not forget_unused_logins({name}):
             from kazma_core.config_store import _said
 
             raise ValueError(_said(
@@ -567,6 +563,18 @@ def upsert_mcp_server(
         removed=removed - {name} if name in removed else None,
     )
     return next((s for s in written if s.get("name") == name), server)
+
+
+def forget_unused_logins(names: set[str], store: Any = None) -> bool:
+    from kazma_core.config_store import base_key, get_config_store
+    from kazma_core.mcp.oauth import _config_key as login_key, clear_oauth
+
+    store = store or get_config_store()
+    lists = [v for rows in store.get_all().values() for k, v in rows.items() if base_key(k) == CONFIG_KEY]
+    removed = _removed_names()
+    lists.append([s for s in _read_yaml_servers(getattr(store, "_yaml_path", None)) if s["name"] not in removed])
+    kept = {login_key(str(s["name"])) for raw in lists for s in _normalize_list(raw)}
+    return all([clear_oauth(n, store=store) for n in names if login_key(n) not in kept])
 
 
 def delete_mcp_server(
@@ -595,9 +603,7 @@ def delete_mcp_server(
     )
     from kazma_core.mcp.secrets import forget
 
-    from kazma_core.mcp.oauth import clear_oauth
-
-    cleared = clear_oauth(name)
+    cleared = forget_unused_logins({name})
     for gone in (s for s in current if s.get("name") == name):
         forget(gone)
     return cleared

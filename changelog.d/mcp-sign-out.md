@@ -1,5 +1,5 @@
-## A sign-out from an MCP server lasts (2026-12-27)
+## MCP sign-ins survive restarts (2026-12-27)
 
-**Security** · Removing an MCP server also deletes its saved sign-in, and an answer that arrives late no longer undoes a sign-out or replaces a newer sign-in.
+**Security** · Kazma keeps a shared MCP sign-in until the last server using it is removed, and a late reply cannot replace a newer sign-in.
 
-This holds on the MCP page, in Settings, and when an import or a restore replaces the list of servers. When the saved sign-in can't be deleted, the page says so.
+The MCP and Settings pages warn if cleanup fails. Clearing the sign-in through the API also ends a pending browser login.

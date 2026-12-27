@@ -36,11 +36,12 @@
                 if (data.env && typeof data.env === 'string') {
                     try { data.env = JSON.parse(data.env); } catch { data.env = {}; }
                 }
-                await window.kazmaSave('/api/settings/mcp', {
+                const saved = await window.kazmaSave('/api/settings/mcp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                     body: JSON.stringify(data),
                 });
+                if (saved && saved.error) throw new Error(saved.error);
                 this.showMcpModal = false;
                 await this.loadMcpServers();
                 showToast(_k('settings.int.mcp_server_added', 'MCP server added'), 'success');
