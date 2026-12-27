@@ -32,6 +32,7 @@ from .models import DocumentIR, DocumentResult
 from .mutation import get_mutation_registry
 from .ocr import OcrHealth, get_ocr_health
 from .ocr.neural_models import model_directory
+from .ocr.pipeline import NEURAL_MEMORY_BYTES, NEURAL_MEMORY_EXIT, select_ocr_provider
 from .operations import DocumentOperations, OperationScope
 from .parsers.common import sha256_path
 from .policy import DocumentPolicy, policy_operation
@@ -39,7 +40,7 @@ from .registry import ParserRegistry, get_parser_registry
 from .renderers import RendererRegistry, get_renderer_registry
 from .repository import DocumentAccessError, DocumentRepository
 from .sandbox import SandboxRequest, run_isolated_subprocess
-from .sniff import SniffResult
+from .sniff import SniffResult, ocr_signature
 from .storage import ContentAddressedStorage
 from .worker_container import (
     CONTAINER,
@@ -210,6 +211,16 @@ class DocumentReadResult:
             f"[Document continuation: next_offset={self.continuation['next_offset']}, "
             f"total_chars={self.continuation['total_chars']}]"
         )
+
+
+def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
+    from .ocr.neural import NeuralOcrProvider
+
+    with source.open("rb") as stream:
+        if not ocr_signature(stream.read(12)):
+            return False
+    provider, _ = select_ocr_provider(config, model_dir=models)
+    return isinstance(provider, NeuralOcrProvider)
 
 
 class DocumentService:
@@ -957,13 +968,8 @@ class DocumentService:
         (:meth:`ocr_in_batches`), *on_progress* told as pages are read.
         """
 
-        if not (self.config.ocr_enabled or force_ocr):
-            return self._parse_isolated(
-                Path(source),
-                force_ocr=force_ocr,
-                ocr_language=ocr_language,
-                ocr_pages=ocr_pages,
-            )
+        if not self.config.ocr_enabled:
+            return self._parse_isolated(Path(source))
         return self.ocr_in_batches(
             Path(source), force=force_ocr, language=ocr_language, pages=ocr_pages,
             on_progress=on_progress, check_cancelled=check_cancelled,
@@ -1583,6 +1589,7 @@ class DocumentService:
         source_abs = source.resolve()
         request_abs = request_path.resolve()
         result_abs = result_path.resolve()
+        models = model_directory()
         request = {
             "protocol_version": _PROTOCOL_VERSION,
             "source_path": str(source_abs),
@@ -1601,13 +1608,9 @@ class DocumentService:
                 # The neural engine's models: the worker's environment is
                 # scrubbed, so it is told where they are (a container run
                 # reads the image's own copy instead).
-                "models": str(model_directory()),
+                "models": str(models),
             },
         }
-        request_path.write_text(
-            json.dumps(request, ensure_ascii=False, sort_keys=True),
-            encoding="utf-8",
-        )
         repo_root = Path(__file__).resolve().parents[3]
         core_root = repo_root / "kazma-core"
         python_exe = _resolve_python_executable(repo_root)
@@ -1662,7 +1665,29 @@ class DocumentService:
                 refusal = process_profile_refusal()
                 if refusal is not None:
                     raise refusal
-                result = run_isolated_subprocess(sandbox_request)
+                deadline = time.monotonic() + sandbox_request.timeout_seconds
+                for first in (True, False):
+                    if not first:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise DocumentSandboxError("Document parser exceeded its time limit", code="parser_timeout")
+                        request["retry"] = True
+                        request["config"]["worker_timeout_seconds"] = max(1, int(remaining))
+                        sandbox_request = replace(
+                            sandbox_request, memory_limit_bytes=NEURAL_MEMORY_BYTES, timeout_seconds=remaining,
+                        )
+                    request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+                    result = run_isolated_subprocess(sandbox_request)
+                    if result.timed_out or result.output_limit_exceeded or result.returncode != NEURAL_MEMORY_EXIT:
+                        break
+                    if (not first or sys.platform != "linux" or operation != "parse"
+                            or not config.ocr_enabled or not allow_ocr
+                            or config.worker_memory_mb * 1024 * 1024 >= NEURAL_MEMORY_BYTES
+                            or not _neural_input(source_abs, config, models)):
+                        raise DocumentSandboxError("Document parser produced no result", code="parser_result_missing")
+                    # Rebuild from the parent's request, including the original digest.
+                    shutil.rmtree(run_dir)
+                    run_dir.mkdir()
             if result.resource_limit_degraded_reason:
                 logger.warning(
                     "[documents.service] Parser resource limits were partially "
