@@ -357,11 +357,22 @@ test("cleaning a report's text grows with its length, not its square", () => {
       signatureOf(report(text));
     };
     work(small)(); // warm up
-    const a = fastest(work(small));
-    const b = fastest(work(big));
     // Linear: about 4x for 4x the text; quadratic would be about 16x. The
     // floor only spares a machine so fast that both take under a millisecond.
-    assert.ok(b < a * 9 || b < 1e6, `${name}: 32 KB took ${a} ns, 128 KB took ${b} ns`);
+    // A machine that got busy between the two measurements showed 13x once.
+    // Quadratic work is over the limit in every round, a busy moment is not,
+    // and it never costs the fastest run half a second.
+    const rounds = [];
+    let linear = false;
+    let slow = false;
+    while (!linear && !slow && rounds.length < 4) {
+      const a = fastest(work(small));
+      const b = fastest(work(big));
+      linear = b < a * 9 || b < 1e6;
+      slow = b > 5e8;
+      rounds.push(`32 KB took ${a} ns, 128 KB took ${b} ns`);
+    }
+    assert.ok(linear, `${name}: ${rounds.join("; ")}`);
   }
 });
 
