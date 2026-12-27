@@ -67,7 +67,7 @@ _pending: dict[str, "OAuthPending"] = {}
 # Only worker threads hold this across settings I/O. Network calls stay outside.
 _writes = threading.RLock()
 _revision: dict[str, object] = {}
-_renewals: dict[str, Future] = {}
+_renewals: dict[str, tuple[asyncio.Task, Future, dict[str, Any]]] = {}
 _flights = threading.Lock()
 
 _CONFIG_PREFIX = "mcp.oauth"
@@ -769,7 +769,8 @@ def _save_tokens(
         "expires_at": time.time() + _lifetime(tokens.get("expires_in")) - 60.0,
         "token_type": tokens.get("token_type", "Bearer"),
     }
-    key, store = _config_key(server_name), get_config_store()
+    key = _config_key(server_name)
+    store = get_config_store()
 
     def replace(raw: Any) -> str:
         from kazma_core.config_store import is_vault_ref
@@ -847,30 +848,42 @@ async def get_valid_token(server_name: str, *, resource_url: str | None = None) 
     refresh_token = record.get("refresh_token")
     if not refresh_token:
         return None
-    key, mine = _config_key(server_name), Future()
-    with _flights:
-        flight = _renewals.setdefault(key, mine)
+    key = _config_key(server_name)
 
-    async def renew() -> None:
-        saved = None
+    async def renew() -> dict[str, Any] | None:
         try:
             if await asyncio.to_thread(_load_tokens, server_name) == record:
                 refreshed = await _refresh(record)
                 if refreshed:
-                    saved = await asyncio.to_thread(_save_tokens, server_name, record["resource_url"],
-                                                    record["client_id"], {**record, **refreshed}, record)
+                    return await asyncio.to_thread(_save_tokens, server_name, record["resource_url"],
+                                                   record["client_id"], {**record, **refreshed}, record)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MCP-OAuth] refresh failed (%s)", type(exc).__name__)
-        finally:
-            mine.set_result(saved)
-            with _flights:
-                del _renewals[key]
+        return None
 
-    if flight is mine:
-        spawn_background(renew(), name="mcp-oauth-renew")
-    saved = await asyncio.shield(asyncio.wrap_future(flight))
+    def settle(done: asyncio.Task) -> None:
+        with _flights:
+            if _renewals.get(key) != (done, flight, original):
+                return
+            del _renewals[key]
+        flight.set_result(done.result() if done.done() and not done.cancelled() and not done.exception() else None)
+
+    with _flights:
+        if key not in _renewals:
+            task = spawn_background(renew(), name="mcp-oauth-renew")
+            _renewals[key] = (task, Future(), record)
+            task.add_done_callback(settle)
+        task, flight, original = _renewals[key]
+
+    # A foreign loop can close without running its scheduled done callbacks.
+    waiter = asyncio.wrap_future(flight)
+    while not waiter.done():
+        if task.get_loop().is_closed():
+            settle(task)
+        await asyncio.wait({waiter}, timeout=None if task.get_loop() is asyncio.get_running_loop() else 0.25)
+    saved = waiter.result()
     latest = await asyncio.to_thread(_load_tokens, server_name)
-    if saved and latest in (record, saved):
+    if saved and latest in (original, saved) and _same_resource(saved["resource_url"], resource_url or record["resource_url"]):
         return saved["access_token"]
     if latest and time.time() < float(latest.get("expires_at", 0)):
         if resource_url is None or _same_resource(latest.get("resource_url"), resource_url):
@@ -878,8 +891,8 @@ async def get_valid_token(server_name: str, *, resource_url: str | None = None) 
     return None
 
 
-def clear_oauth(server_name: str, *, store: Any = None) -> bool:
-    """End the browser attempt and forget both the row and its secret."""
+def clear_oauth(server_name: str) -> bool:
+    """Delete stored OAuth state for *server_name*."""
     with _writes:
         _revision.pop(server_name, None)
         pending = _pending.pop(server_name, None)
@@ -892,7 +905,8 @@ def clear_oauth(server_name: str, *, store: Any = None) -> bool:
                 ConfigStore, _try_get_vault, _vault_entry_name, get_config_store, is_vault_ref,
             )
 
-            key, store = _config_key(server_name), store or get_config_store()
+            key = _config_key(server_name)
+            store = get_config_store()
             stored = store._stored_raw if isinstance(store, ConfigStore) else store.get
             vaulted = is_vault_ref(stored(key))
             vault = _try_get_vault()

@@ -548,13 +548,6 @@ def upsert_mcp_server(
         servers[existing_idx] = merged
         server = merged
     else:
-        if not forget_unused_logins({name}):
-            from kazma_core.config_store import _said
-
-            raise ValueError(_said(
-                "settings.mcp_previous_login",
-                "The previous sign-in could not be cleared, so the server was not added.",
-            ))
         servers.append(server)
 
     removed = _removed_names()
@@ -565,24 +558,12 @@ def upsert_mcp_server(
     return next((s for s in written if s.get("name") == name), server)
 
 
-def forget_unused_logins(names: set[str], store: Any = None) -> bool:
-    from kazma_core.config_store import base_key, get_config_store
-    from kazma_core.mcp.oauth import _config_key as login_key, clear_oauth
-
-    store = store or get_config_store()
-    lists = [v for rows in store.get_all().values() for k, v in rows.items() if base_key(k) == CONFIG_KEY]
-    removed = _removed_names()
-    lists.append([s for s in _read_yaml_servers(getattr(store, "_yaml_path", None)) if s["name"] not in removed])
-    kept = {login_key(str(s["name"])) for raw in lists for s in _normalize_list(raw)}
-    return all([clear_oauth(n, store=store) for n in names if login_key(n) not in kept])
-
-
 def delete_mcp_server(
     name: str,
     *,
     config_raw: dict[str, Any] | None = None,
     yaml_path: str | Path | None = None,
-) -> bool:
+) -> None:
     """Remove *name* from the settings store + optional config.raw.
 
     kazma.yaml is not written: a server it lists is recorded in
@@ -603,10 +584,8 @@ def delete_mcp_server(
     )
     from kazma_core.mcp.secrets import forget
 
-    cleared = forget_unused_logins({name})
     for gone in (s for s in current if s.get("name") == name):
         forget(gone)
-    return cleared
 
 
 def set_mcp_server_enabled(

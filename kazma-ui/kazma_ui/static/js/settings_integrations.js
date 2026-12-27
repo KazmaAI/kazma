@@ -36,12 +36,11 @@
                 if (data.env && typeof data.env === 'string') {
                     try { data.env = JSON.parse(data.env); } catch { data.env = {}; }
                 }
-                const saved = await window.kazmaSave('/api/settings/mcp', {
+                await window.kazmaSave('/api/settings/mcp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                     body: JSON.stringify(data),
                 });
-                if (saved && saved.error) throw new Error(saved.error);
                 this.showMcpModal = false;
                 await this.loadMcpServers();
                 showToast(_k('settings.int.mcp_server_added', 'MCP server added'), 'success');
@@ -66,10 +65,6 @@
                     return;
                 }
                 await this.loadMcpServers();
-                if (body.warning === 'oauth_clear_failed') {
-                    showToast(_k('settings.int.mcp_clear_failed', 'Server removed, but its saved sign-in could not be deleted.'), 'error');
-                    return;
-                }
                 showToast(_k('settings.int.server_removed', 'Server removed'), 'success');
             } catch (e) {
                 showToast(_k('settings.int.delete_failed', 'Delete failed: ') + e.message, 'error');

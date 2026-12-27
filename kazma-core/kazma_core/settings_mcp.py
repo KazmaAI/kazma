@@ -138,7 +138,7 @@ class MCPSettingsService:
                 "rather than reading the wrong kazma.yaml",
             }
         try:
-            cleared = delete_mcp_server(
+            delete_mcp_server(
                 name,
                 config_raw=_agent_config_raw(),
                 yaml_path=yaml_path,
@@ -160,8 +160,6 @@ class MCPSettingsService:
                 }
         except Exception:
             pass  # verification is best-effort; the write itself succeeded
-        if cleared is False:
-            return {"status": "ok", "warning": "oauth_clear_failed"}
         return {"status": "ok"}
 
     def toggle_mcp_server(self, name: str, enabled: bool) -> bool:

@@ -7307,14 +7307,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "إزالة",
         "en": "Remove",
     },
-    "settings.mcp_previous_login": {
-        "ar": "تعذّر حذف بيانات تسجيل الدخول السابقة، فلم يُضف الخادم.",
-        "en": "The previous sign-in could not be cleared, so the server was not added.",
-    },
-    "settings.int.mcp_clear_failed": {
-        "ar": "أُزيل الخادم، لكن تعذّر حذف بيانات تسجيل الدخول المحفوظة.",
-        "en": "Server removed, but its saved sign-in could not be deleted.",
-    },
     "settings.int.server_removed": {
         "ar": "أُزيل الخادم",
         "en": "Server removed",

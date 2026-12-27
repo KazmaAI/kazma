@@ -861,7 +861,7 @@ class KazmaAgent:
         from kazma_core.mcp_servers_store import delete_mcp_server
 
         try:
-            cleared = delete_mcp_server(
+            delete_mcp_server(
                 name,
                 config_raw=self.config.raw,
                 yaml_path=self._mcp_yaml_path(),
@@ -869,8 +869,6 @@ class KazmaAgent:
         except Exception as exc:
             logger.warning("[MCP] could not save the removal: %s", exc)
             return {"status": "error", "error": f"Removed in-memory but not persisted: {exc}"}
-        if cleared is False:
-            return {"status": "ok", "warning": "oauth_clear_failed"}
         return {"status": "ok"}
 
     # ── LLM config ─────────────────────────────────────────────────

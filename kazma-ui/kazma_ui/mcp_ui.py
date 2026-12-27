@@ -293,12 +293,13 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
     async def api_remove_server(name: str) -> dict[str, str]:
         """Remove an MCP server from configuration (written in a thread: settings, YAML, vault)."""
         result = await asyncio.to_thread(agent.remove_mcp_server, name)
-        if result.get("status") == "ok":
-            # A removed server's tools leave the agent now, not at the next start.
-            stopped = await agent.stop_mcp_server(name)
-            if stopped.get("status") != "ok":
-                logger.warning("[mcp_api] %s removed but still running: %s", name, stopped.get("error"))
-        return result
+        if result.get("status") != "ok":
+            return result
+        # A removed server's tools leave the agent now, not at the next start.
+        stopped = await agent.stop_mcp_server(name)
+        if stopped.get("status") != "ok":
+            logger.warning("[mcp_api] %s removed but still running: %s", name, stopped.get("error"))
+        return {"status": "ok"}
 
     @router.post("/api/mcp/servers/{name}/start")
     async def api_start_server(name: str) -> dict[str, Any]:
