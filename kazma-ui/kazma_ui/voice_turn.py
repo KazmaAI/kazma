@@ -258,8 +258,8 @@ async def run_voice_user_turn(
     from kazma_core.memory.memory_switch import turn_accepted
 
     turn_uid = new_turn_uid()
-    await asyncio.to_thread(turn_accepted, turn_uid, session.tenant_id)
     user_row = authored(stamp({"role": "user", "content": user_text, "ts": ts}, turn_uid))
+    await asyncio.to_thread(turn_accepted, user_row)
     try:
         stored = await asyncio.to_thread(
             _mutate_session, session_id, lambda sess: sess.messages.append(user_row), session)

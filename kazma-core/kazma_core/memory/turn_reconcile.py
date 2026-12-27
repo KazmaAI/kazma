@@ -213,7 +213,6 @@ def _held_uids(conn: sqlite3.Connection, tenant: str, keys: list[str]) -> set[st
     a forgotten one's too -- and the forget ledger's. A stored turn with one
     of them is in memory or forgotten, whatever its number or question."""
     from kazma_core.memory.forget import TURN_UID, forgotten_turn_uids
-    from kazma_core.memory.forget_journal import turns_not_stored
 
     # A projected transcript keeps the same ids as the original chat.
     # Read the space once per pass, excluding independent tool notes.
@@ -222,8 +221,7 @@ def _held_uids(conn: sqlite3.Connection, tenant: str, keys: list[str]) -> set[st
         "AND session_id != 'memory_store' AND json_valid(metadata_json) "
         f"AND COALESCE(json_extract(metadata_json, '$.{TURN_UID}'), '') != ''",
         (tenant,))}
-    # Said while memory stored nothing by itself (memory/memory_switch.py).
-    return held | forgotten_turn_uids(conn, tenant_id=tenant, keys=keys) | turns_not_stored(tenant)
+    return held | forgotten_turn_uids(conn, tenant_id=tenant, keys=keys)
 
 
 def _in_memory(conn: sqlite3.Connection, tenant: str, keys: list[str],
@@ -271,7 +269,10 @@ def _reconcile_session(
     *, held_by_space: dict[str, set[str]] | None = None,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
-    young). *copied*: the threads copied here from another space, and when."""
+    young or running). *copied*: the threads copied here from another space, and when."""
+    from kazma_core.agent.task_liveness import task_is_driven
+    from kazma_core.agent.turn_identity import not_stored
+    from kazma_core.memory.chat_history import conversations_for
     from kazma_core.memory.dual_write import mirror_episode
 
     thread = row["thread_id"] or row["session_id"]
@@ -285,7 +286,7 @@ def _reconcile_session(
         held_by_space = {}
     if tenant not in held_by_space:
         held_by_space[tenant] = _held_uids(conn, tenant, keys)
-    uids = held_by_space[tenant]
+    uids = held_by_space[tenant] | not_stored(row["messages"])
     held, stubs = _in_memory(conn, row["tenant_id"], keys, {t[6] for t in turns if t[6]})
     fallback = epoch_of(row["updated_at"]) or epoch_of(row["created_at"])
     copied_at = copied.get(thread)
@@ -320,9 +321,14 @@ def _reconcile_session(
         at = when if when is not None else fallback
         if at is None:
             at = settled_before - 1.0  # a legacy row with no time at all: settled
-        if at >= settled_before:
-            young += 1  # the live pipeline's to write; checked again next pass
+        if at >= settled_before or (index == turns[-1][0] and task_is_driven(thread)):
+            young += 1  # the live pipeline's to write, or it still runs; checked again next pass
             continue
+        # Asked again right before the write (memory_switch): the mark, then the rule.
+        if uid and any(uid in not_stored(c["messages"]) for c in conversations_for(row["session_id"], strict=True)):
+            continue
+        if not memory_auto_store_enabled():
+            return written, young + 1
         if mirror_episode(
             session_id=thread,
             turn_number=index,
@@ -386,11 +392,10 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     its space (Spaces S2-12), whose missed turns no later pass would find. A
     turn younger than :data:`_LEAVING_SETTLE_S` is the live pipeline's, which
     holds its own copy of the words. Their facts follow on the next pass.
-    Returns the turns written (0 while memory stores nothing by itself);
-    raises when a store cannot be read."""
+    Returns the turns written; raises when a store cannot be read."""
     from kazma_core.spaces.threads import copied_threads
 
-    conn = _open_primary() if memory_auto_store_enabled() else None
+    conn = _open_primary()
     if conn is None:
         return 0
     try:
@@ -448,7 +453,7 @@ def _extract_facts(
     from kazma_core.memory.outside_source import episode_sources
 
     for rowid, episode_id, session, turn, user, answer, tenant, at, said_by, meta in rows:
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or not memory_auto_store_enabled():
             return report
         messages = [{"role": "user", "content": user or ""}]
         if answer:
@@ -574,8 +579,7 @@ def _write_state(conn: sqlite3.Connection | None, state: dict[str, Any]) -> None
 def run_turn_reconcile_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
     """One reconcile pass (15-minute cadence). The cursors are kept in the
     memory database (:func:`read_state`); the report under :data:`STATE_KEY`.
-    Returns the report (``{}`` without a database, and while memory stores
-    nothing by itself: the cursors stay, for the turns missed before)."""
+    Returns the report (``{}`` without a database, or while memory is off)."""
     from kazma_core.config_store import get_config_store
 
     conn = _open_primary() if memory_auto_store_enabled() else None

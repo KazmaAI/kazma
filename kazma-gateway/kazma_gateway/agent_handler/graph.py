@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
+from kazma_core.memory.memory_switch import turn_accepted, turn_steered
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
 from kazma_gateway.slash_commands import (
@@ -1814,6 +1815,7 @@ def create_graph_handler(
             # Only the turn's asker steers it (S3-06 follow-up, as on the web).
             if await _turn_control_refused(msg, thread_id, "steer", active=True):
                 return
+            await asyncio.to_thread(turn_steered, thread_id)
 
             if _steer_kind == "soft":
                 _taken = await _steer_task(msg, thread_id, _steer_text, "steer")
@@ -2327,10 +2329,10 @@ def create_graph_handler(
             # Sync turn start to Web UI so the session appears immediately in
             # sidebar, the message the turn opens with naming its sender.
             from kazma_core.agent.turn_identity import open_turn
-            from kazma_core.memory.memory_switch import turn_accepted
             from kazma_core.spaces.scope import bound_asker
 
-            await asyncio.to_thread(turn_accepted, open_turn(state), state.get("tenant_id"))
+            if open_turn(state):
+                await asyncio.to_thread(turn_accepted, state["messages"][-1])
             await asyncio.to_thread(
                 _sync_platform_session_to_web,
                 thread_id,

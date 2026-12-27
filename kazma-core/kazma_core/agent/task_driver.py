@@ -244,7 +244,7 @@ async def drive_turn(
 
                 if opened:
                     file_task.bind_driver(thread_id, document_nonce)
-                    await asyncio.to_thread(turn_accepted, opened, graph_input.get("tenant_id"))
+                    await asyncio.to_thread(turn_accepted, graph_input["messages"][-1])
                 ws_ctx = turn_workspace(graph, graph_input, cfg) if wrap_workspace else nullcontext(graph_input)
                 async with ws_ctx as prepared:
                     if surface.streams and sink is not None and hasattr(graph, "astream_events"):

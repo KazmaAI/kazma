@@ -213,7 +213,7 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `memory.enabled` | bool | `true` | Master switch (per-turn RAG, auto-store, consolidator). ConfigStore overlays yaml. While it is off, no chat turn is stored by itself, and what was said meanwhile is not added later. |
+| `memory.enabled` | bool | `true` | Master switch (per-turn RAG, auto-store, consolidator). ConfigStore overlays yaml. While it is off, no chat turn is stored by itself; a turn that began or ended meanwhile, or got more of your words then, is not added later. |
 | `memory.per_turn_retrieval` | bool | `true` | Inject top-k memories on every user turn. |
 | `memory.auto_store` | bool | `true` | Heuristic durable / turn writes after each reply. While it is off, as for `memory.enabled`; what you ask Kazma to remember is still stored. |
 | `memory.auto_store_mode` | str | `both` | `durable` \| `turns` \| `both`. |

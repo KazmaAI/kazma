@@ -1686,7 +1686,7 @@ def normalize_history_messages(raw: list[Any] | None) -> list[dict[str, Any]]:
     its turn's id (``agent/turn_identity.py``) and its author
     (``agent/message_authors.py``); neither is sent to a model."""
     from kazma_core.agent.message_authors import AUTHOR
-    from kazma_core.agent.turn_identity import KEY as TURN_UID
+    from kazma_core.agent.turn_identity import KEY as TURN_UID, NOT_STORED
 
     if not raw:
         return []
@@ -1709,7 +1709,7 @@ def normalize_history_messages(raw: list[Any] | None) -> list[dict[str, Any]]:
         row = {
             k: v
             for k, v in m.items()
-            if k in ("role", "content", "tool_calls", "tool_call_id", "name", TURN_UID, AUTHOR)
+            if k in ("role", "content", "tool_calls", "tool_call_id", "name", TURN_UID, NOT_STORED, AUTHOR)
         }
         out.append(row)
     try:
@@ -1834,7 +1834,7 @@ async def build_turn_messages(
             else:
                 out = [*to_prepend, *out]
 
-    from kazma_core.agent.turn_identity import stamp
+    from kazma_core.agent.turn_identity import NOT_STORED, stamp, without_uids
 
     # Avoid double-appending the same user text if last message is identical
     if out:
@@ -1845,8 +1845,8 @@ async def build_turn_messages(
             and (last.get("content") or "").strip() == (user_text or "").strip()
         ):
             # The same message sent again: the turn now opening is the one
-            # its stored row names.
-            out[-1] = stamp(dict(last), turn_uid)
+            # its stored row names (one marked as not stored was another).
+            out[-1] = stamp(without_uids([last])[0] if last.get(NOT_STORED) else dict(last), turn_uid)
             return out
 
     out.append(stamp({"role": "user", "content": user_text}, turn_uid))

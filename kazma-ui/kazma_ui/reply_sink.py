@@ -172,9 +172,13 @@ def carry_authors(existing: list, out: list, author: str = "", *, one_person: bo
     *one_person*: a question *existing* does not hold as written (the state
     keeps an attachment's rewrite, a steer's note) is that person's too when
     every question of *existing* names the same one. Mutates and returns
-    *out*. No I/O."""
+    *out*. No I/O. A turn *existing* marks as not stored stays so (``memory_switch``)."""
     from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.turn_identity import NOT_STORED, not_stored, uid_of
 
+    kept_out = not_stored(existing)
+    for row in [m for m in out if uid_of(m) in kept_out]:
+        row[NOT_STORED] = True
     users = [i for i, m in enumerate(out) if isinstance(m, dict) and m.get("role") == "user"]
     newest = users[-1] if author and users else None
     if newest is not None and at_pause:

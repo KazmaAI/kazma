@@ -365,13 +365,6 @@ MEMORY_TABLES: tuple[MemoryStore, ...] = (
         export="", excluded="work in flight", retention="until deleted",
         bound="memories forgotten while the remote index was unreachable",
     ),
-    MemoryStore(
-        "turns_not_stored", "journal", "no_turn_text", "ids_only",
-        forget="nothing to take: the ids of the turns said while memory stored nothing by itself "
-               "(memory_switch), which turn reconcile leaves alone",
-        export="", excluded="no memory and no forget: the chat holds the words",
-        retention="kept: a turn stays in its chat", bound="one row per turn said while memory is off",
-    ),
     # ── tables only installs from before 2026-08 have ──────────────────────
     MemoryStore(
         "episodes_archive", "legacy", "forget", "turn_text",

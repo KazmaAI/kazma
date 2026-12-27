@@ -68,6 +68,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from kazma_core.exceptions import sanitize_error
+from kazma_core.memory.memory_switch import turn_accepted, turn_steered
 
 from kazma_ui import reply_sink as _reply_sink
 from kazma_ui.rate_limit import rate_limit
@@ -1298,9 +1299,7 @@ def create_sse_chat_router(
             "role": "user", "content": display_text(user_message, _text_att) if _text_att else user_message,
             "ts": _ts,
         }, _turn_uid))
-        from kazma_core.memory.memory_switch import turn_accepted
-
-        await asyncio.to_thread(turn_accepted, _turn_uid, session.tenant_id)
+        await asyncio.to_thread(turn_accepted, _user_row)
         # CRITICAL: persist immediately so restarts keep the sidebar transcript.
         # AUD-052: appended under the session's transaction, so a reply the
         # previous turn persisted meanwhile is not overwritten by this
@@ -2733,6 +2732,7 @@ def create_sse_chat_router(
         _steer_whose = await _hard_steer_whose(thread_id, text)
         if isinstance(_steer_whose, dict):
             return _steer_whose
+        await asyncio.to_thread(turn_steered, thread_id)
 
         async def record_steer() -> None:
             # Durable transcript so the user can see / edit the steer after refresh.

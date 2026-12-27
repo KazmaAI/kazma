@@ -39,7 +39,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "KEY",
+    "KEY", "NOT_STORED", "not_stored",
     "carry",
     "new_turn_uid",
     "open_turn",
@@ -54,6 +54,9 @@ __all__ = [
 #: the forget ledger's column. Not ``turn_id``: that names the web chat's
 #: reply row (``kazma_ui.reply_sink``) and a log line's turn.
 KEY = "turn_uid"
+
+#: Kept beside it: memory stores nothing of this turn by itself (``memory/memory_switch.py``).
+NOT_STORED = "not_stored"
 
 
 def new_turn_uid() -> str:
@@ -76,8 +79,15 @@ def stamp(message: dict[str, Any], uid: str) -> dict[str, Any]:
     return message
 
 
+def not_stored(messages: Iterable[Any]) -> set[str]:
+    """The ids of the turns *messages* mark :data:`NOT_STORED`."""
+    return {uid_of(m) for m in messages or () if isinstance(m, dict) and m.get(NOT_STORED) and uid_of(m)}
+
+
 def carry(source: Any, target: dict[str, Any]) -> dict[str, Any]:
-    """*target*, a copy made of *source*, keeps *source*'s turn id."""
+    """*target*, a copy made of *source*, keeps *source*'s turn id and mark."""
+    if not_stored([source]):
+        target[NOT_STORED] = True
     return stamp(target, uid_of(source))
 
 
@@ -98,7 +108,7 @@ def without_uids(messages: Iterable[Any]) -> list[Any]:
     """*messages* as a model is sent them: no turn id. A message that holds
     none is passed as it is."""
     return [
-        {k: v for k, v in m.items() if k != KEY} if isinstance(m, dict) and KEY in m else m
+        {k: v for k, v in m.items() if k not in (KEY, NOT_STORED)} if isinstance(m, dict) and KEY in m else m
         for m in messages
     ]
 

@@ -420,13 +420,24 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
     return bool(c.get("per_turn_retrieval", True))
 
 
-def memory_auto_store_enabled(cfg: dict[str, Any] | None = None) -> bool:
+_last_rule: bool | None = None  # what memory_auto_store_enabled read last in this process
+
+
+def memory_auto_store_enabled() -> bool | None:
     """Whether memory may store what a chat says by itself, now: the one rule
-    (``memory/memory_switch.py`` says when it is asked)."""
-    c = cfg if cfg is not None else read_memory_cfg()
-    if not memory_enabled(c):
-        return False
-    return bool(c.get("auto_store", True))
+    (``memory/memory_switch.py``), read past the settings cache. While they
+    cannot be read: what this process read last, None for never. Blocking."""
+    global _last_rule
+    from kazma_core.config_store import get_config_store
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        now, cfg = get_config_store().snapshot("memory"), {**DEFAULT_MEMORY_CFG, **_read_yaml_memory()}
+        cfg = _coerce({**cfg, **{key: now.get(f"memory.{key}", cfg[key]) for key in ("enabled", "auto_store")}})
+        _last_rule = cfg["enabled"] and cfg["auto_store"]
+    except store_errors():
+        logger.warning("[memory.config] the memory switches cannot be read; last known: %s", _last_rule, exc_info=True)
+    return _last_rule
 
 
 def memory_auto_store_mode(cfg: dict[str, Any] | None = None) -> str:
