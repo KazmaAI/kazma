@@ -44,6 +44,7 @@ from kazma_core.documents.worker_bundle import code_fingerprint  # noqa: E402
 from kazma_core.security.process_budget import run_bounded  # noqa: E402
 
 DOCKERFILE = Path("deploy") / "document-worker" / "Dockerfile"
+_ON_WINDOWS = os.name == "nt"
 
 
 def _docker():
@@ -57,10 +58,13 @@ def _docker():
 
 
 def _run(docker, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
-    # run_bounded ends the whole tree: wsl.exe starts a second wsl.exe, and
+    argv = docker_call(docker, list(args))
+    if not _ON_WINDOWS:  # run_bounded's limits there are not made for Docker's client
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",  # nosec B603 - fixed argv, no shell
+                              errors="replace", timeout=timeout)
+    # The whole tree ends in time: wsl.exe starts a second wsl.exe, and
     # subprocess.run waits past its limit for the output that one holds.
-    return run_bounded(docker_call(docker, list(args)), env=dict(os.environ), text=True, timeout=timeout,
-                       output_bytes=8 * 1024 * 1024)
+    return run_bounded(argv, env=dict(os.environ), text=True, timeout=timeout, output_bytes=8 * 1024 * 1024)
 
 
 def _why(exc: Exception) -> str:

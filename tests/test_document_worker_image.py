@@ -530,7 +530,7 @@ def test_cache_cleanup_result(monkeypatch, capsys, command, result):
     else:
         assert len(err.splitlines()) == 1 and len(err.strip()) <= 200
         if result == "timeout":
-            assert "timed out after 300 s" in err
+            assert "timed out after 300 s" in err and "Command" not in err
         else:
             assert "denied" in err
 
@@ -597,7 +597,7 @@ def test_image_timeout_still_allows_cache_cleanup(monkeypatch, capsys, command):
     monkeypatch.setattr(module, "_run", run)
     assert module.main([command]) == int(command == "prune")
     out, err = capsys.readouterr()
-    assert "1GB" in out and "timed out after 120 s" in err
+    assert "1GB" in out and "timed out after 120 s" in err and "Command" not in err
 
 
 @pytest.mark.parametrize("case", ["switched", "gone", "builder"])
@@ -606,8 +606,9 @@ def test_only_kazmas_own_engine_is_cleared(monkeypatch, capsys, case):
     module, _, _, _ = _image_script(monkeypatch, built_now=True)
     sent = []
     monkeypatch.setattr(module, "_run", module._real_run)
-    monkeypatch.setattr(module, "run_bounded", lambda argv, **kw: sent.append(argv) or SimpleNamespace(
-        returncode=0, stdout="", stderr=""))
+    for owner, name in ((module, "run_bounded"), (module.subprocess, "run")):
+        monkeypatch.setattr(owner, name, lambda argv, **kw: sent.append(argv) or SimpleNamespace(
+            returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(module, "docker_argv", docker_cli.docker_argv)
     monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
     monkeypatch.setattr(docker_cli, "_on_windows", lambda: False)
@@ -619,6 +620,18 @@ def test_only_kazmas_own_engine_is_cleared(monkeypatch, capsys, case):
     assert sent == ([["docker", "--context", docker_cli.KAZMA_CONTEXT, "builder", "prune", "--force",
                       "--filter", "until=168h"]] if case == "switched" else [])
     assert failed == int(case == "gone") and ("unavailable" in capsys.readouterr().err) == (case == "gone")
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_bounded_run_is_for_windows_only(monkeypatch, windows):
+    """Its memory limit elsewhere could stop Docker's client before a build."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    used = []
+    monkeypatch.setattr(module, "_ON_WINDOWS", windows)
+    monkeypatch.setattr(module, "run_bounded", lambda argv, **kw: used.append("bounded"))
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kw: used.append("plain"))
+    module._real_run(lambda args: ["docker", *args], "version", timeout=5)
+    assert used == ["bounded" if windows else "plain"]
 
 
 def test_a_docker_that_hangs_behind_another_process_ends_in_time(monkeypatch):
