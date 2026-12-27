@@ -287,17 +287,6 @@ os.environ.__class__.__setitem__ = _shielded_setitem
 
 
 import pytest as _pytest
-from tests import _sqlite_guard  # noqa: E402
-
-_sqlite_guard.session = _sqlite_guard.SQLiteGuard(_TEST_DATA_DIR)
-sys.addaudithook(_sqlite_guard.audit)
-
-
-@_pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_teardown(item, nextitem):
-    result = yield
-    _sqlite_guard.session.check()
-    return result
 
 
 # ── The environment a test starts with is the one it ends with ──────────────

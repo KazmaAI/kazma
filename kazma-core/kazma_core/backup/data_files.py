@@ -37,9 +37,11 @@ def _raw(src: Path, dest: Path) -> None:
         return
     try:
         subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
-                       env=tool_child_env(), stderr=subprocess.DEVNULL)
-    except subprocess.SubprocessError as exc:
-        raise OSError(f"Database recovery copy failed: {exc}") from exc
+                       env=tool_child_env(), capture_output=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        said = (getattr(exc, "stderr", None) or type(exc).__name__.encode()).decode(errors="replace").strip()
+        # Callers skip a file that is gone. A missing /bin/cp must not read as one.
+        raise (OSError if src.exists() else FileNotFoundError)(f"Database recovery copy failed: {said[-160:]}") from exc
 
 
 def copy_asset(src: Path, dest: Path) -> bool:
@@ -63,13 +65,13 @@ def copy_asset(src: Path, dest: Path) -> bool:
         except sqlite3.Error as exc:
             if "locked" in str(exc) or "busy" in str(exc):
                 raise OSError(f"Database snapshot failed: {exc}") from exc
-            for side, target in sides:
-                if side.is_file():
-                    _raw(side, target)
-            with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
-                stage = Path(folder) / "main"
-                _raw(src, stage)
-                os.replace(stage, dest)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as folder:  # every part, or none
+                stage = Path(folder)
+                for part, target in [*sides, (src, dest)]:
+                    if target == dest or part.is_file():
+                        _raw(part, stage / target.name)
+                for part in stage.iterdir():
+                    os.replace(part, dest.with_name(part.name))
         return True
     if src.name.lower().endswith(_DB_SIDECARS) or Path(str(src) + "-shm").exists():
         _raw(src, dest)

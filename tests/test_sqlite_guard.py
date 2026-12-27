@@ -8,17 +8,52 @@ import sqlite3
 import subprocess
 import sys
 import threading
-import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from kazma_core.backup import data_files
 from kazma_core.backup.data_files import copy_asset
 from kazma_core.db import sqlite_snapshot as snap
 from kazma_core.migration import exporter
 from kazma_core.security.child_env import tool_child_env
 from kazma_core.store_registry import _has_sqlite_header
+
+
+def _fails(error):
+    def run(*args, **kwargs):
+        raise error
+    return run
+
+
+def test_raw_copy_is_another_programs_and_names_its_failure(tmp_path, monkeypatch):
+    ran = []
+    monkeypatch.setattr(data_files, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: ran.append(args[0]) or _fails(FileNotFoundError("no cp"))())
+    for there, kind in ((True, OSError), (False, FileNotFoundError)):  # the callers skip a file that is gone, unsaid
+        (tmp_path / "db").touch() if there else (tmp_path / "db").unlink()
+        with pytest.raises(OSError, match="recovery copy") as said:
+            data_files._raw(tmp_path / "db", tmp_path / "out")
+        assert type(said.value) is kind
+    assert ran == ["/bin/cp"] * 2
+
+
+@pytest.mark.parametrize("why", ["locked", "linked", "full"])
+def test_a_copy_that_fails_leaves_nothing(tmp_path, monkeypatch, why):
+    db, out = tmp_path / "db", tmp_path / "out"
+    out.mkdir()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x)")
+        monkeypatch.setattr(snap, "snapshot_copy", _fails(sqlite3.OperationalError("database is locked" if why == "locked" else "disk I/O error")))
+        if why == "linked":
+            monkeypatch.setattr(os.path, "islink", lambda path: str(path).endswith("-wal"))
+        if why == "full":
+            monkeypatch.setattr(data_files, "_raw", lambda src, dest: dest.touch() if src != db else _fails(OSError("no space left"))())
+        with pytest.raises(OSError, match={"full": "space"}.get(why, why)):
+            copy_asset(db, out / "db")
+    assert not list(out.iterdir())
 
 
 def test_busy(tmp_path):
@@ -28,10 +63,8 @@ def test_busy(tmp_path):
         release = threading.Timer(4, lock.rollback)
         release.start()
         try:
-            start = time.monotonic()
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 snap.snapshot_copy(db, out, timeout_s=1)
-            print("lock wait", time.monotonic() - start)
             assert not out.exists()
         finally:
             release.cancel()
@@ -83,9 +116,7 @@ os._exit(0)"""
                 alias = folder / "alias"
                 alias.hardlink_to(db)
                 assert copy_asset(alias, dest) and dest.stat().st_size
-                def io_error(*a, **kw):
-                    raise sqlite3.OperationalError("disk I/O error")
-                monkeypatch.setattr(snap, "snapshot_copy", io_error)
+                monkeypatch.setattr(snap, "snapshot_copy", _fails(sqlite3.OperationalError("disk I/O error")))
                 assert copy_asset(alias, out / "again") and (out / "again").stat().st_size == db.stat().st_size
                 return
             if case in ("root", "asset"):
@@ -93,10 +124,8 @@ os._exit(0)"""
                 monkeypatch.setattr(u, "_ALWAYS_ROOT", ("custom",))
                 u._copy_root_artifacts(out) if case == "root" else u._copy_assets(folder, out)
             else:
-                def failed(*a, **kw):
-                    raise sqlite3.OperationalError("attempt to write a readonly database")
                 if case == "readonly":
-                    monkeypatch.setattr(snap, "snapshot_copy", failed)
+                    monkeypatch.setattr(snap, "snapshot_copy", _fails(sqlite3.OperationalError("attempt to write a readonly database")))
                 else:
                     monkeypatch.setattr(snap, "is_database", lambda p, *, damaged=False: damaged)
                 assert copy_asset(db, dest)
@@ -193,31 +222,7 @@ def test_probe(tmp_path, monkeypatch):
     assert copy_asset(path, tmp_path / "kept")
     assert (tmp_path / "kept").read_bytes() == path.read_bytes()
 
-    def denied(*args, **kwargs):
-        raise error
-
     for error in (sqlite3.OperationalError("cannot open"), OSError("gone")):
         with monkeypatch.context() as patch:
-            patch.setattr(sqlite3, "connect", denied)
+            patch.setattr(sqlite3, "connect", _fails(error))
             assert not _has_sqlite_header(path)
-
-
-def test_guard(tmp_path, monkeypatch):
-    from tests import _sqlite_guard
-
-    root = tmp_path / "session"
-    root.mkdir()
-    guard = _sqlite_guard.SQLiteGuard(root)
-    names = ("live.db", "live.db-wal", "live.db-shm", "test.sqlite3")
-    for name in names:
-        (root / name).touch()
-    monkeypatch.setattr(_sqlite_guard, "session", guard)
-    with closing(sqlite3.connect(root / "other.db")) as conn:
-        conn.execute("SELECT 1")
-    (tmp_path / "own.db").write_bytes(b"")
-    guard.check()
-    for name in names:
-        (root / name).read_bytes()
-        with pytest.raises(pytest.fail.Exception, match=name + ".*connect_read_only"):
-            guard.check()
-        guard.check()

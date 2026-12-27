@@ -48,8 +48,9 @@ def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.
     where it leads, and the copy of that was a success."""
     if Path(src).is_symlink() and not Path(src).exists():
         raise FileNotFoundError(errno.ENOENT, "the link leads nowhere", str(src))
-    if read_only:
-        return sqlite3.connect(Path(src).resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout_s)
+    uri = Path(src).resolve().as_uri()
+    if read_only or uri.startswith("file:///"):  # SQLite takes no address of a network share
+        return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
     return sqlite3.connect(str(src), timeout=timeout_s)
 
 
@@ -81,8 +82,8 @@ def snapshot_copy(
                 s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
                 d.commit()
         except sqlite3.Error:
-            if new and Path(dest).exists() and not Path(dest).stat().st_size:
-                Path(dest).unlink()
+            for left in ("", "-journal") if new else ():  # a full disk leaves a cut copy
+                Path(f"{dest}{left}").unlink(missing_ok=True)
             raise
 
 
