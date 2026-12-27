@@ -425,8 +425,6 @@ async def supervisor_node(
         if cost_breaker and hasattr(cost_breaker, "record_user_interaction"):
             cost_breaker.record_user_interaction()
 
-    checking_answer = bool(state.get("no_plan_bounce") and state.get("task_check_nudge"))
-
     from kazma_core.llm_stream import emit_token_delta
 
     def finish_check(extra: str = "", **usage: Any) -> dict[str, Any]:
@@ -439,6 +437,8 @@ async def supervisor_node(
 
     tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
 
+    checking_answer = (state.get("no_plan_bounce") and state.get("task_check_nudge")
+                       and tail.get("role") == "assistant" and isinstance(tail.get("content"), str))
     # ── Cost breaker gate ──────────────────────────────────────────
     if cost_breaker.should_halt():
         logger.warning("[Supervisor] Cost breaker tripped — forcing respond")
@@ -1926,7 +1926,7 @@ async def supervisor_node(
     if checking_answer:
         # A steer arriving after TASK_CHECK is a new instruction.
         tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
-        checking_answer = tail.get("role") == "assistant" and _active_task_ledger is None
+        checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
@@ -2040,10 +2040,6 @@ async def supervisor_node(
                 _reasoning = await nudge_reasoning_kwargs(turn_llm)
             else:
                 _reasoning = await chat_reasoning_kwargs(turn_llm)
-            if checking_answer:
-                return await invoke_llm_chat(turn_llm, messages=with_source_grounding(_llm_messages),
-                                             tools=effective_tool_definitions or None, model=routed_model,
-                                             max_tokens=_call_max_tokens, emit_deltas=False, **_reasoning)
             for attempt in range(1, cfg["max_attempts"] + 1):
                 try:
                     return await invoke_llm_chat(
@@ -2056,7 +2052,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1),
+                        emit_deltas=(attempt == 1 and not checking_answer),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2254,8 +2250,7 @@ async def supervisor_node(
             report_model_served(_primary_model_name())
             return primary
 
-        # An optional check never needs another provider after failure.
-        response = await _call_llm_with_retry() if checking_answer else await _call_llm_resilient()
+        response = await _call_llm_resilient()
         if _changes_told:
             from kazma_core.memory.changes import mark_noted
 

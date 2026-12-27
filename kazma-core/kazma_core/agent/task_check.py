@@ -741,7 +741,7 @@ def answer_check_prompt(user_text: str) -> dict[str, str]:
 
 def _is_task_confirmation(text: str) -> bool:
     """Only a whole acknowledgement, allowing common wrappers and a full stop."""
-    letters = "".join(c for c in text.casefold() if c.isalpha())
+    letters = "".join(c for c in text.casefold() if c.isalnum())
     return letters in {"done", "تم", "تمت", "yes", "نعم", "allpartswereansweredabove",
                        "تمتالإجابةعلىجميعالأجزاءأعلاه", "تمتالإجابةعنجميعالأجزاءأعلاه"}
 
