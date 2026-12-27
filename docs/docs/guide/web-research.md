@@ -320,6 +320,15 @@ Chromium where needed. Public websites still require network access. Search engi
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
 
+On HTTP 403, Kazma tries its browser once without repeating the plain
+request. If both readers are refused or the browser cannot run, model reads
+and research source saves remember the address for 30 minutes in this process.
+Two different refused addresses without a successful read in between pause
+local reads across that origin for 30 minutes. Cached pages remain available.
+A permitted hosted reader can still try a new address. Knowledge imports,
+crawls and resumed crawls follow their own rules. When a site asks Kazma
+to wait, the error names the site and gives the remaining wait when known.
+
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
 | Env | Purpose |
@@ -453,7 +462,7 @@ are required in addition to the settings below.
 - **Resilience applied transparently** across research + KB scrape paths:
   | Path | How proxy applies |
   |------|-------------------|
-  | `read_url` / `web_acquire.fetch_text` (httpx tier) | `get_scraping_client` + 429/403 retry |
+  | `read_url` / `web_acquire.fetch_text` (httpx tier) | `get_scraping_client` + 429 and transient 5xx retries |
   | **Playwright** recovery (`read_url` + KB ingest) | CDP HTTP broker → `get_scraping_client`; native Chromium traffic goes to a local deny proxy |
   | `crawl_site` link spider | `get_scraping_client` |
   | Deep research pipeline acquires | Same fetch ladder as above |
@@ -465,9 +474,9 @@ are required in addition to the settings below.
   | DuckDuckGo (`ddgs`) | Skipped visibly because its opaque origin fanout cannot enforce the shared origin policy |
   | Jina / Firecrawl **API** calls | **Direct** (third-party fetches the target; keep API keys off residential) |
   | LLM APIs | **Never** (`http_pool`) |
-  - **IP rotation** — a blocked IP retries from a new residential IP.
+  - **IP rotation** — a transient retry may use a different exit address. HTTP 403 never triggers rotation.
   - **UA rotation** — curated pool in `proxy/client.py::USER_AGENT_POOL`.
-  - **429/403 retry with backoff** (1.5 s, 3 s) on the `read_url` httpx path.
+  - **429 and transient 5xx retries with backoff** (three pauses with jitter) on the `read_url` httpx path.
 - **Scraping-scoped only.** The proxy never touches LLM API calls.
 - **The proxy gets a page's address, not its name.** Kazma checks that a site's address is
   public and asks the proxy for a tunnel to exactly that address, with the site's
