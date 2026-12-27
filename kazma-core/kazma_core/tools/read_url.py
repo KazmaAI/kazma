@@ -352,40 +352,39 @@ def _read_key(url):
     from urllib.parse import urlsplit
     from kazma_core.spaces.scope import require_space_id
     from kazma_core.web_acquire.origins import _origin
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
+    url = url if url.startswith(("http://", "https://")) else "https://" + url
     parts = urlsplit(url)
     address = hashlib.sha256(((parts.path or "/") + "?" + parts.query).encode()).digest()
-    return (require_space_id(), _origin(url)), address, hashlib.sha256(parts.path.rstrip("/").encode()).digest()
+    query = "&".join(q for q in parts.query.split("&") if not q.lower().startswith("utm_"))
+    return (require_space_id(), _origin(url)), address, (hash(parts.path.rstrip("/")), hash(query) if query else None)
 
 
-def _refusal(key, *, message=None, success=False, alias=False, tried=False, expires=None):
-    """Exact addresses survive a successful local read. Only final paths count toward closure."""
+def _refusal(key, *, message=None, success=False, alias=False, expires=None):
+    """Count the requested page on same-origin redirects, otherwise the destination."""
     origin, address, path = key
     with _refusal_lock:
         now = time.monotonic()
         entry = _refusals.get(origin)
         if message:
-            if not entry:
-                entry = _refusals[origin] = _Refusal()
-                if len(_refusals) > _REFUSAL_LIMIT:
-                    _refusals.popitem(last=False)
+            entry = _refusals.setdefault(origin, _Refusal())
+            if len(_refusals) > _REFUSAL_LIMIT:
+                _refusals.popitem(last=False)
             _refusals.move_to_end(origin)
             if not alias:
-                if entry.first and entry.first[0] > now and entry.first[1] != path:
-                    entry.closed = now + 1800, message, False
+                if entry.first and entry.first[0] > now:
+                    old, query = entry.first[1]
+                    if old != path[0] or (query and path[1] and query != path[1]):
+                        entry.closed = now + 1800, message
+                    elif not path[1]:
+                        path = entry.first[1]
                 entry.first = now + 1800, path
-            entry.addresses[address] = expires or now + 1800, message, tried
+            entry.addresses[address] = expires or now + 1800, message
             if len(entry.addresses) > 64:
                 entry.addresses.popitem(last=False)
         elif entry and success:
             entry.first = entry.closed = ()
         elif entry:
-            hit = entry.addresses.get(address)
-            if not hit or hit[0] <= now:
-                hit = entry.closed
-            if hit and hit[0] > now:
-                return hit
+            return next((hit for hit in (entry.addresses.get(address), entry.closed) if hit and hit[0] > now), None)
 
 
 def _browser_outcome():
@@ -397,7 +396,7 @@ def _browser_outcome():
     return refused, unavailable, missing
 
 
-def _refusal_result(status, url, recovered):
+async def _refusal_result(status, url):
     refused, unavailable, missing = _browser_outcome()
     trace = active_trace.get()
     remember = trace.remember and (status == 403 or status < 400)
@@ -414,38 +413,39 @@ def _refusal_result(status, url, recovered):
     result = _failed(FetchErrorCode.CHALLENGE, f"{site} refuses automated readers (HTTP {status}). {detail} "
                      "Do not ask this site again for now. Use another source or the search result snippet.")
     if remember and (refused or unavailable):
-        _record_refusal(url, result.error)
-    return _succeeded(recovered, recovery=True) if recovered else result
-
-
-def _record_refusal(url, message, expires=None):
-    trace = active_trace.get()
-    tried = any(a.backend in ("jina", "firecrawl") and (a.http_status or a.error_code in
-                (FetchErrorCode.CONNECT, FetchErrorCode.READ, FetchErrorCode.TIMEOUT)) for a in trace.attempts)
-    if not expires or tried:
-        _refusal(_read_key(url), message=message, tried=tried, alias=bool(expires), expires=expires)
-    if trace.url != url:
-        _refusal(_read_key(trace.url), message=message, tried=tried, alias=True, expires=expires)
+        asked, final = _read_key(trace.url), _read_key(url)
+        _refusal(asked, message=result.error, alias=asked[0] != final[0])
+        if final != asked:
+            _refusal(final, message=result.error, alias=asked[0] == final[0])
+    if remember and (text := await _rescue(url)):
+        return _succeeded(text, recovery=True)
+    return result
 
 
 async def _remembered(url, *, dispatch=False):
     trace = active_trace.get()
     hit = trace.remember and url and _refusal(_read_key(url))
-    if not hit:
-        return None
-    expires, message, tried = hit
-    policy = acquisition_policy()
-    if not tried and (policy.permits("firecrawl") or policy.permits("jina")):
-        if not dispatch:
-            return None
-        recovered = await _hosted_recovery(url)
-        _record_refusal(url, message, expires)
-        if recovered:
-            return _succeeded(recovered, recovery=True)
-    elif dispatch and url != trace.url:
-        _refusal(_read_key(trace.url), message=message, tried=tried, alias=True, expires=expires)
-    until = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() + expires - time.monotonic()))
-    return _failed(FetchErrorCode.CHALLENGE, f"{message} Earlier refusal remembered until {until}.")
+    if hit:
+        expires, message = hit
+        if dispatch and url != trace.url:
+            asked = _read_key(trace.url)
+            _refusal(asked, message=message, alias=asked[0] != _read_key(url)[0], expires=expires)
+        if any(acquisition_policy().permits(p) for p in ("firecrawl", "jina")):
+            if not dispatch:
+                return None
+            if recovered := await _rescue(url):
+                return _succeeded(recovered, recovery=True)
+        until = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() + expires - time.monotonic()))
+        return _failed(FetchErrorCode.CHALLENGE, f"{message} Earlier refusal remembered until {until}.")
+
+
+async def _rescue(url):
+    """The hosted reader; one that waits or is used up has no answer."""
+    try:
+        return await _hosted_recovery(url)
+    except AcquisitionError as exc:
+        if exc.code not in (FetchErrorCode.LIMIT, FetchErrorCode.THROTTLED):
+            raise
 
 
 def clear_url_cache() -> None:
@@ -497,12 +497,12 @@ def _looks_like_bot_block(html: str, status_code: int) -> bool:
         "<html"
     ) or "<html" in html[:500].lower() or "<body" in html[:800].lower()
 
-    if status_code in (429, 503):
+    if status_code in (403, 429, 503):
         html_lower = html[:5000].lower()
         if any(marker in html_lower for marker in _BOT_DETECTION_MARKERS):
             return True
         # Hard deny without body
-        if status_code == 429 and len(html) < 800:
+        if status_code in (403, 429) and len(html) < 800:
             return True
         return False
 
@@ -924,6 +924,9 @@ async def _recover_hard_page(url: str, *, why: str = "") -> str | None:
         source = trace.browser_source
         raise AcquisitionError(source.error_code, source.error or "Browser acquisition was refused.",
                                transient=source.transient)
+    if why.startswith("bot_wall") and getattr(trace, "remember", False) and trace.http_source and (
+            trace.http_source.http_status == 403 or trace.http_source.http_status < 400):
+        return None  # record local refusal before hosted recovery
     return await _hosted_recovery(url)
 
 
@@ -1057,6 +1060,11 @@ async def _bounded_fetch_result(
                 with policy_scope(policy), remote_scope():
                     from kazma_core.web_acquire.robots import require_robots
 
+                    from kazma_core.spaces.scope import NoSpaceBound, require_space_id
+                    try:
+                        require_space_id()
+                    except NoSpaceBound:  # nobody to remember a refusal for: read as before
+                        active_trace.get().remember = False
                     if (blocked := await _remembered(url)) and _cache_result_get(url) is None:
                         return blocked
                     await require_robots(url)  # enforce current rules before cache reuse or admission
@@ -1273,7 +1281,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             # them, the empty extract is misread as a JS shell, and recovery
             # launches Playwright (~10s) for what was a fast API call
             # (RDAP / oEmbed / Twitter info.json). Return the JSON as text.
-            if status_code < 400 and _is_json_payload(_ct, html):
+            if (status_code < 400 or status_code == 403) and _is_json_payload(_ct, html):
                 return _succeeded(html, quality="json")
 
             if (not _ct or "html" in _ct.lower()) and (await parse_document(html, final_url, login_only=True))['login']:
@@ -1281,6 +1289,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                                "Use a public page or an explicitly supported authenticated source.")
 
             if _looks_like_bot_block(html, status_code):
+                if (status_code == 403 or status_code < 400) and (blocked := await _remembered(final_url, dispatch=True)):
+                    return blocked
                 logger.info(
                     "[read_url] Bot detection on %s (status=%s), hard-page recovery",
                     final_url,
@@ -1290,7 +1300,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 recovered = await _recover_hard_page(
                     final_url, why=f"bot_wall status={status_code}"
                 )
-                return _refusal_result(status_code, final_url, recovered)
+                return _succeeded(recovered, recovery=True) if recovered else await _refusal_result(status_code, final_url)
 
             if status_code >= 400 and not _looks_like_bot_block(html, status_code):
                 # JSON APIs answer with status codes: RDAP returns **404 with

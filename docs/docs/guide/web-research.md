@@ -320,13 +320,11 @@ Chromium where needed. Public websites still require network access. Search engi
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
 
-The plain request isn't repeated after HTTP 403. Kazma tries its browser.
-If both are refused or the browser cannot run, model reads and research saves
-remember the requested and final addresses for 30 minutes per space and process.
-Two refused paths on the final origin pause local reads there for 30 minutes.
-Queries and trailing slashes don't distinguish paths. A local success resets the
-count. Hosted recovery doesn't, and a save that disallows it leaves the try
-available. Cached pages, Knowledge imports and crawls keep their own rules.
+A page that answers HTTP 403 is asked once, then Kazma tries its own browser once.
+If that is refused too, or can't run, Kazma remembers the address for 30 minutes,
+for this space and until a restart. Two different refused pages close the whole site
+for that time; a page that opens before that ends the count. A hosted reader that you
+allow is still asked each time. Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
