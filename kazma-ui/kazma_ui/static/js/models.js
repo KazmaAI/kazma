@@ -91,23 +91,6 @@ var ModelsManager = window.ModelsManager = {
     },
 
     /**
-     * Run model comparison — same prompt across multiple models.
-     * @param {string} prompt
-     * @param {Array<string>} models
-     * @param {number} temperature
-     * @param {number} maxTokens
-     * @returns {Promise<Array<Object>>} [{ model, response, latency_ms, tokens, error }]
-     */
-    async compare(prompt, models, temperature = 0.7, maxTokens = 256) {
-        const resp = await fetch('/api/settings/models/compare', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt, models, temperature, max_tokens: maxTokens }),
-        });
-        return await resp.json();
-    },
-
-    /**
      * Get cached models from last discovery.
      * @returns {Array<string>}
      */

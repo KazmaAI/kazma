@@ -1,4 +1,4 @@
-"""Settings' tests of a connection: a model, models side by side, the scraping proxy, the daily crawl check, a tool.
+"""Settings' tests of a connection: a model, the scraping proxy, the daily crawl check, a tool.
 
 What can go wrong for the owner: the answer to a test shows his key or the inside of a failure, or hides why it
 failed; a test asks an address inside his network, or goes out for somebody who is not the admin; the test of a tool
@@ -50,7 +50,6 @@ async def page(monkeypatch):
 
 HELLO = httpx.Response(200, json={"choices": [{"message": {"content": "مرحبا"}}], "model": "glm-5"})
 TEST = ("/api/settings/test-model", {"base_url": MODELS, "api_key": KEY, "model": "glm-5"})
-COMPARE = ("/api/settings/models/compare", {"prompt": "قل مرحبا", "models": ["glm-5"], "temperature": 0.7, "max_tokens": 64})
 
 
 def _refusal(status: int, words: str) -> httpx.Response:
@@ -70,24 +69,20 @@ def _refusal(status: int, words: str) -> httpx.Response:
     (httpx.Response(200, text="<html>Sign in</html>"), "failed (JSONDecodeError)."),
     (httpx.Response(200, json={"choices": []}), "failed (IndexError)."),
 ], ids=["key", "parameter", "organisation", "another key", "trace", "web page", "header", "late", "no way", "sign-in", "empty"])
-@pytest.mark.parametrize("path_and_body", [TEST, COMPARE], ids=["test", "compare"])
-async def test_a_failed_model_test_says_why_without_the_key_or_the_inside(page, caplog, path_and_body, failure, why) -> None:
+async def test_a_failed_model_test_says_why_without_the_key_or_the_inside(page, caplog, failure, why) -> None:
     caplog.set_level(logging.DEBUG, logger="kazma_ui.settings")
     page.answer = failure
-    answer = await page.post(path_and_body[0], json=path_and_body[1])
-    said = answer.json()[0] if path_and_body is COMPARE else answer.json()
+    answer = await page.post(TEST[0], json=TEST[1])
+    said = answer.json()
     assert answer.status_code == 200 and said["error"].endswith(why) and not said.get("success"), said
     assert KEY not in answer.text and KEY not in caplog.text, "the key is on the page or in the log"
 
 
-async def test_the_models_answer_and_one_that_fails_hides_no_other(page) -> None:
+async def test_the_model_answers_at_the_address_and_with_the_key_of_the_form(page) -> None:
     page.answer = HELLO
     assert (await page.post(TEST[0], json=TEST[1])).json() == {"success": True, "response": "مرحبا", "model": "glm-5"}
-    page.answer = lambda request: httpx.Response(404) if b"gone" in request.content else HELLO
-    first, gone, last = (await page.post(COMPARE[0], json={**COMPARE[1], "models": ["glm-5", "gone", "qwen"]})).json()
-    assert first["response"] == last["response"] == "مرحبا" and "no such model" in gone["error"]
-    for request in page.asked:
-        assert str(request.url) == f"{MODELS}/chat/completions" and request.headers["authorization"] == f"Bearer {KEY}"
+    [request] = page.asked
+    assert str(request.url) == f"{MODELS}/chat/completions" and request.headers["authorization"] == f"Bearer {KEY}"
 
 
 INSIDE = f"GET https://layla:{KEY}@proxy/?password={KEY} for C:/Users/layla/knowledge.db"
@@ -147,7 +142,7 @@ async def test_a_tool_is_tested_only_with_the_owners_yes_and_its_failure_shows_n
 
 
 @pytest.mark.parametrize(("path", "body"), [
-    TEST, COMPARE, ("/api/settings/proxy/test", None), ("/api/settings/acquisition/canary/run", None),
+    TEST, ("/api/settings/proxy/test", None), ("/api/settings/acquisition/canary/run", None),
     ("/api/settings/tools/file_read/test", {"arguments": {"path": "a.txt"}}),
 ])
 async def test_only_the_owner_makes_kazma_ask(page, monkeypatch, path, body) -> None:
@@ -199,7 +194,6 @@ def _refused_twice() -> Exception:
     return failure
 
 
-@pytest.mark.parametrize("path_and_body", [TEST, COMPARE], ids=["test", "compare"])
 @pytest.mark.parametrize(("failure", "why"), [
     (httpx.Response(400, json={"error": f"{WHY} {PLAIN}"}), f"{WHY} <redacted>"),
     (httpx.Response(400, json={"message": f"{WHY}\nkey {quote(PLAIN, safe='')}"}), f"{WHY} key <redacted>"),
@@ -212,32 +206,24 @@ def _refused_twice() -> Exception:
     (httpx.Response(200, json=[PLAIN]), "failed"), (httpx.Response(200, content=b"\xff" + PLAIN.encode()), "failed"),
     (UnicodeEncodeError("ascii", PLAIN, 0, 1, PLAIN), "failed"), (_refused_twice(), "HTTP 401"),
 ], ids=["a word", "a message", "a detail", "google", "plain text", "long", "nested", "sent on", "a list", "bytes", "arabic key", "a cause"])
-async def test_no_shape_of_a_refusal_shows_the_key_or_hides_the_reason(page, caplog, path_and_body, failure, why) -> None:
+async def test_no_shape_of_a_refusal_shows_the_key_or_hides_the_reason(page, caplog, failure, why) -> None:
     caplog.set_level(logging.DEBUG, logger="kazma_ui.settings")
     get_config_store().set("llm.api_key", PLAIN, category="llm")
     page.answer = failure
-    answer = await page.post(path_and_body[0], json={**path_and_body[1], "api_key": PLAIN})
-    said = (answer.json()[0] if path_and_body is COMPARE else answer.json())["error"]
+    answer = await page.post(TEST[0], json={**TEST[1], "api_key": PLAIN})
+    said = answer.json()["error"]
     assert answer.status_code == 200 and why in said and len(said) < 400, said
     for form in (PLAIN, quote(PLAIN, safe="")):
         assert form not in said and form not in caplog.text, "the key is on the page or in the log"
 
 
-@pytest.mark.parametrize("path_and_body", [TEST, COMPARE], ids=["test", "compare"])
-async def test_a_key_pasted_with_a_space_or_a_line_break_is_known_again(page, path_and_body) -> None:
+async def test_a_key_pasted_with_a_space_or_a_line_break_is_known_again(page) -> None:
     pasted = f" {PLAIN}\n"
     get_config_store().set("llm.api_key", pasted, category="llm")
     page.answer = _refusal(401, f"Incorrect API key provided: {PLAIN}")
-    answer = (await page.post(path_and_body[0], json={**path_and_body[1], "api_key": pasted})).json()
-    said = (answer[0] if path_and_body is COMPARE else answer)["error"]
+    answer = (await page.post(TEST[0], json={**TEST[1], "api_key": pasted})).json()
+    said = answer["error"]
     assert said.endswith("provided: <redacted>"), said
-
-
-async def test_an_address_out_of_reach_is_named_without_its_password_and_query(page) -> None:
-    get_config_store().set("llm.base_url", f"https://layla:{PLAIN[:8]}@93.184.216.34/v1?sig={KEY}", category="llm")
-    page.answer = httpx.ConnectError("no way")
-    [said] = (await page.post(COMPARE[0], json=COMPARE[1])).json()
-    assert said["error"].endswith(f"could not be reached: {MODELS}"), said
 
 
 async def _asks_nothing(*_page, **_options):
@@ -263,10 +249,3 @@ async def test_a_failed_page_and_a_reason_kept_from_before_show_no_key(page, mon
     assert passed["ok"] is True and [said[0] for said in alerts] == ["acquisition.canary_failed", "acquisition.canary_recovered"]
     told = str((failed, passed, alerts))
     assert "an older one" in told and KEY not in told and "layla" not in told, told
-
-
-async def test_an_address_that_is_none_fails_its_models_and_not_the_page(page) -> None:
-    get_config_store().set("llm.base_url", "http://[bad/v1", category="llm")
-    page.answer = httpx.ConnectError("no way")
-    answer = await page.post(COMPARE[0], json=COMPARE[1])
-    assert answer.status_code == 200 and "could not be reached" in answer.json()[0]["error"], answer.text
