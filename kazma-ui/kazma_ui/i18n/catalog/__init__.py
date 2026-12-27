@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from kazma_core.documents.arabic import mark_ltr_names
+from kazma_core.arabic.direction import mark_ltr_names
 from kazma_ui.i18n.catalog import activity as _activity
 from kazma_ui.i18n.catalog import agents as _agents
 from kazma_ui.i18n.catalog import alerts as _alerts

@@ -49,6 +49,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from kazma_core.arabic.direction import _LRM, _is_strong_ltr, _is_strong_rtl
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -142,14 +144,6 @@ _WS_RE = re.compile(r"\s+")
 # ── classification (bidi-class based, never a codepoint block) ────────────
 
 
-def _is_strong_rtl(char: str) -> bool:
-    return unicodedata.bidirectional(char) in ("R", "AL")
-
-
-def _is_strong_ltr(char: str) -> bool:
-    return unicodedata.bidirectional(char) == "L"
-
-
 def has_rtl(text: str) -> bool:
     """True when *text* contains any strong right-to-left character."""
     return any(_is_strong_rtl(c) for c in text or "")
@@ -224,7 +218,6 @@ def strip_bidi_controls(text: str) -> str:
     return _BIDI_CONTROL_RE.sub("", text or "")
 
 
-_LRM = "\u200e"
 _ISOLATE_RE = re.compile("[\u2066-\u2069]")
 #: Bidi classes a left-to-right run may carry between its strong characters.
 _LTR_RUN_INNER = frozenset({"L", "EN", "ES", "ET", "CS", "ON", "WS", "NSM", "BN"})
@@ -234,69 +227,6 @@ _LTR_RUN_EDGE = frozenset({"L", "EN"})
 
 #: Sentence punctuation that belongs to the left-to-right run it follows.
 _LTR_TRAILING_PUNCT = frozenset(".!?,;:")
-
-
-_NAME_SIGNS = frozenset("./~-@#\\")
-
-
-def mark_ltr_names(text: str) -> str:
-    """Anchor signed Latin names in RTL labels, leaving document runs alone.
-
-    Only visible letters set the preceding direction. Skip template fields,
-    markup and Markdown destinations without rewriting their contents. A sign
-    right after an Arabic letter separates two words and stays between them.
-    """
-    if _NAME_SIGNS.isdisjoint(text):
-        return text
-    parts: list[str] = []
-    left = False
-    start = i = 0
-    while i < len(text):
-        char = text[i]
-        if char == "<" and i + 1 < len(text) and text[i + 1].isascii() and (
-            text[i + 1].isalpha() or text[i + 1] == "/"
-        ):
-            quote = ""
-            i += 1
-            while i < len(text):
-                c = text[i]
-                i += 1
-                if quote:
-                    if c == quote:
-                        quote = ""
-                elif c in "\"'":
-                    quote = c
-                elif c == ">":
-                    break
-            continue
-        if char == "{" or text.startswith("](", i):
-            end = text.find("}" if char == "{" else ")", i + 1)
-            if end < 0:
-                break
-            i = end + 1
-            continue
-        if text.startswith("//", i):
-            # An address can itself contain RTL path segments or host names.
-            while i < len(text) and not text[i].isspace() and text[i] != "<":
-                i += 1
-            continue
-        if char in _NAME_SIGNS or text.startswith("*.", i):
-            j = i + 1
-            while j < len(text) and text[j] in _NAME_SIGNS:
-                j += 1
-            if (not left and j < len(text) and text[j].isalpha()
-                    and unicodedata.name(text[j], "").startswith("LATIN ")
-                    and not (i and (text[i - 1].isdigit() or _is_strong_rtl(text[i - 1])))):
-                parts.extend((text[start:i], _LRM))
-                start = i
-            i = j
-            continue
-        if _is_strong_ltr(char) or char in "\u2066\u2067\u2068":
-            left = True
-        elif _is_strong_rtl(char) or unicodedata.bidirectional(char) in ("B", "AN", "PDI"):
-            left = False
-        i += 1
-    return "".join([*parts, text[start:]]) if parts else text
 
 
 def script_runs(text: str, *, rtl: bool) -> list[tuple[str, bool]]:
