@@ -879,4 +879,5 @@ def register_filesystem_tools(registry: Any) -> None:
         except RefusedBeforeEffect:
             raise
         except Exception as exc:
-            return effect_unknown(described_error("Error: Could not confirm file delivery", exc))
+            logger.warning("[ToolRegistry] send_file failed: %s", exc)
+            return effect_unknown(f"Error: could not confirm that the file was sent: {exc}")
