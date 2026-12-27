@@ -1581,9 +1581,9 @@ def register_misc_routes(self: Any) -> None:
                 _req_iid = _body_interrupt_id(body)
                 # The transcript's last card may be an older question's: the
                 # decision is recorded on the one that is carried out.
-                if not _req_iid and _stored_iid and await gate_names_interrupt(
+                if _stored_iid and (_stored_iid == _live_iid or await gate_names_interrupt(
                     thread_id, _stored_iid, _live_iid, _live_payload
-                ):
+                )):
                     _stamp_payload["interrupt_id"] = _stored_iid
                 elif _req_iid or _live_iid:
                     _stamp_payload["interrupt_id"] = _req_iid or _live_iid

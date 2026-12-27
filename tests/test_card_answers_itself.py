@@ -6,9 +6,11 @@ import json
 import sqlite3
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from kazma_core.spaces.scope import bind_scope
 from kazma_ui import i18n
 from tests.test_approvals_reach_the_asker import _as, chat_paused, team  # noqa: F401
 
@@ -20,21 +22,27 @@ def _answer(world, group, gate, action="approve"):
                              json={"action": action, "interrupt_id": gate})
 
 
+def _sql(world, statement, *values):
+    conn = world.gates._connect()
+    try:
+        with conn:
+            conn.execute(f"{statement} WHERE gate_id = ?", (*values, world.gate))
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("lang", ["en", "ar"])
 @pytest.mark.parametrize("locked", [False, True])
 def test_named_card_must_be_read(team, monkeypatch, locked, lang):
     monkeypatch.setattr(i18n, "current_language", lambda: lang)
     with chat_paused(team) as world:
         if locked:
-            read = world.gates.gate_for_async
-            calls = 0
+            read, fails = world.gates.gate_for_async, iter([False, True])
 
-            async def unavailable(_gate):
-                nonlocal calls
-                calls += 1
-                if calls != 2:
-                    return await read(_gate)
-                raise sqlite3.OperationalError("database is locked")
+            async def unavailable(gate):
+                if next(fails, False):
+                    raise sqlite3.OperationalError("database is locked")
+                return await read(gate)
 
             monkeypatch.setattr(world.gates, "gate_for_async", unavailable)
         response = _answer(world, team, world.gate if locked else "lost")
@@ -50,38 +58,26 @@ def test_the_waiting_card_without_its_own_row_is_answered(team, known_by):
 
     with chat_paused(team) as world:
         name = world.gate if known_by == "no row" else _alias_for(world.thread, world.card)
-        conn = world.gates._connect()
-        try:
-            with conn:
-                if known_by == "no row":
-                    conn.execute("DELETE FROM hitl_gates WHERE gate_id = ?", (world.gate,))
-                else:
-                    conn.execute("UPDATE hitl_gates SET gate_id = ?, alias_id = '' WHERE gate_id = ?",
-                                 (name, world.gate))
-        finally:
-            conn.close()
+        if known_by == "no row":
+            _sql(world, "DELETE FROM hitl_gates")
+        else:
+            _sql(world, "UPDATE hitl_gates SET gate_id = ?, alias_id = ''", name)
         assert _answer(world, team, name).status_code == 200
         assert world.resumed and world.gates.gate_for(name).decision == "approve"
 
 
-def _replace_payload(world, payload):
-    conn = world.gates._connect()
-    try:
-        with conn:
-            conn.execute("UPDATE hitl_gates SET payload_json = ? WHERE gate_id = ?",
-                         (json.dumps(payload), world.gate))
-    finally:
-        conn.close()
+def _cut(world):
+    _sql(world, "UPDATE hitl_gates SET payload_json = ?",
+         json.dumps({**world.card, "card_notes": [{"code": "text_missing"}]}))
 
 
 @pytest.mark.parametrize("source", ["registry", "live"])
 def test_missing_text_allows_only_denial(team, source):
     with chat_paused(team) as world:
-        notes = [{"code": "text_missing"}]
         if source == "registry":
-            _replace_payload(world, {**world.card, "card_notes": notes})
+            _cut(world)
         else:
-            world.card["card_notes"] = notes
+            world.card["card_notes"] = [{"code": "text_missing"}]
         response = _answer(world, team, world.gate)
         assert response.status_code == 409
         assert response.json()["reason"] == "text_missing"
@@ -91,8 +87,6 @@ def test_missing_text_allows_only_denial(team, source):
 
 @pytest.mark.parametrize("mechanism", ["swarm_bus", "bus_bridge"])
 def test_incomplete_worker_and_bridge_cards(team, monkeypatch, mechanism):
-    from unittest.mock import AsyncMock
-
     from kazma_core.swarm import shared_approvals
     from kazma_ui.routes_direct import misc
 
@@ -106,44 +100,69 @@ def test_incomplete_worker_and_bridge_cards(team, monkeypatch, mechanism):
         if worker:
             shared_approvals.open_request(gate, tool="other", args="{}", space=team.space,
                                           asker=team.accounts["reem"], deadline=time.time() + 60)
-        try:
-            response = _answer(world, team, gate)
-            assert response.status_code == 409 and response.json()["reason"] == "text_missing"
-            assert world.gates.gate_for(gate).state == "pending"
-            if worker:
-                assert shared_approvals.get(gate)["status"] == "pending"
-            assert _answer(world, team, gate, "deny").status_code == 200
-            assert world.gates.gate_for(world.gate).state == "pending" and not world.resumed
-        finally:
-            if worker:
-                shared_approvals.close(gate)
+        response = _answer(world, team, gate)
+        assert response.status_code == 409 and response.json()["reason"] == "text_missing"
+        assert world.gates.gate_for(gate).state == "pending"
+        assert not worker or shared_approvals.get(gate)["status"] == "pending"
+        assert _answer(world, team, gate, "deny").status_code == 200
+        assert world.gates.gate_for(world.gate).state == "pending" and not world.resumed
 
 
 def test_chat_button_cannot_record_an_incomplete_card(team):
-    from kazma_core.spaces.scope import bind_scope
     from kazma_gateway.agent_handler.hitl import _not_recorded
     from kazma_ui.hitl_decision import record_gate_decision
 
     with chat_paused(team) as world, bind_scope(team.space, team.accounts["reem"]):
-        _replace_payload(world, {**world.card, "card_notes": [{"code": "text_missing"}]})
-        for lang in ("en", "ar"):
-            message, gate = asyncio.run(_not_recorded(record_gate_decision(
-                world.thread, decision="approved", actor="telegram:42", payload=world.card,
-                interrupt_id=world.gate, require_durable=True), lang))
-            assert message and not gate
+        _cut(world)
+        for lang, decision in (("en", "approved"), ("ar", "approved"), ("en", "denied")):
             assert world.gates.gate_for(world.gate).state == "pending"
-        message, gate = asyncio.run(_not_recorded(record_gate_decision(
-            world.thread, decision="denied", actor="telegram:42", payload=world.card,
-            interrupt_id=world.gate, require_durable=True), "en"))
-        assert message is None and gate == world.gate
+            message, gate = asyncio.run(_not_recorded(record_gate_decision(
+                world.thread, decision=decision, actor="telegram:42", payload=world.card,
+                interrupt_id=world.gate, require_durable=True), lang))
+            assert (message is None, gate == world.gate) == ((decision == "denied"),) * 2
 
 
-def test_registry_refuses_incomplete_claim(team):
+def test_registry_refuses_incomplete_claim_but_records_what_ran(team):
+    from kazma_core.swarm.safety import SafetyMiddleware
+
     with chat_paused(team) as world:
-        _replace_payload(world, {"card_notes": [{"code": "text_missing"}]})
+        _cut(world)
         with pytest.raises(world.gates.TransitionConflict):
             world.gates.claim_gate(world.gate, "approve", "button")
-        assert world.gates.claim_gate(world.gate, "deny", "button").decision == "deny"
+        SafetyMiddleware._record_gate(world.gate, {"status": "approved", "actor": "telegram:42"})
+        row = world.gates.gate_for(world.gate)
+        assert (row.decision, row.actor) == ("approve", "telegram:42")
+
+
+def test_a_long_card_shown_whole_is_approved(team):
+    text = json.dumps({"content": "x" * 200_000})
+    with chat_paused(team) as world:
+        card = {**world.card, "batch": [{"name": "file_write", "arguments": text}] * 4}
+        world.gates.register_gate(world.gates.GateRow(
+            gate_id="long", thread_id=world.thread, tool="file_write", args_json=text, payload_json=json.dumps(card)))
+        assert not world.gates.gate_for("long").text_missing()
+
+
+def test_an_answer_by_another_id_marks_the_card_the_chat_holds(team, monkeypatch):
+    from kazma_ui import hitl_status
+    from kazma_ui.hitl_gate_bridge import _alias_for
+
+    with chat_paused(team) as world:
+        monkeypatch.setattr(hitl_status, "persisted_hitl_for_thread",
+                            lambda _: {"state": "pending", "interrupt_id": world.gate})
+        name = _alias_for(world.thread, world.card)
+        _sql(world, "UPDATE hitl_gates SET gate_id = ?, alias_id = ''", name)
+        assert _answer(world, team, name).json()["interrupt_id"] == world.gate
+
+
+def test_the_time_limit_denies_only_the_card_that_waited(team, monkeypatch):
+    from kazma_ui import hitl_timeout as wd
+
+    with chat_paused(team) as world:
+        world.gates.register_gate(world.gates.GateRow(gate_id="old", thread_id=world.thread, tool="other"))
+        asyncio.run(wd._auto_deny(world.hitl_state["graph"], world.thread, 6, "old"))
+        assert world.gates.gate_for(world.gate).state == "pending" and not world.resumed
+        assert world.gates.gate_for("old").state == "settled"
 
 
 def test_nonfinite_arguments_leave_both_cards_visible(team):
@@ -171,12 +190,7 @@ def test_new_card_gets_its_own_window(team, monkeypatch):
         monkeypatch.setattr(hitl, "get_hitl_config", lambda: {"enabled": True, "approval_timeout_seconds": 6})
         clock = SimpleNamespace(now=0)
         monkeypatch.setattr(wd, "time", SimpleNamespace(monotonic=lambda: clock.now))
-        expired = []
-
-        async def window(tid, item, age_s):
-            expired.append((item["interrupt_id"], age_s))
-            return "parked"
-
+        window = AsyncMock(return_value="parked")
         monkeypatch.setattr(wd, "_handle_task_approval_window", window)
 
         def tick(now):
@@ -192,9 +206,9 @@ def test_new_card_gets_its_own_window(team, monkeypatch):
             gate_id="next", tool="other", thread_id=world.thread, tenant_id=team.space, asker=team.accounts["reem"]))
         tick(5)
         tick(7)
-        assert not expired
+        window.assert_not_awaited()
         tick(11)
-        assert expired == [("next", 6)]
+        assert [(call.args[1]["interrupt_id"], call.kwargs["age_s"]) for call in window.await_args_list] == [("next", 6)]
         world.gates.settle_gate("next", "deny")
         tick(12)
         assert not wd._first_seen

@@ -130,6 +130,9 @@ async def _auto_deny(graph: Any, thread_id: str, timeout_s: float, expected_id: 
         if expected_id != _intr_id and not await gate_names_interrupt(
             thread_id, expected_id, _intr_id, _intr_payload
         ):
+            from kazma_core.safety.hitl_gates import settle_gate_async
+
+            await settle_gate_async(expected_id, "orphaned")  # its question is no longer asked
             return
     _resume_cmd = build_resume_command(
         _intr_payload, approved=False, scope="once",
