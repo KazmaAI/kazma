@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -12,9 +13,33 @@ from kazma_core.tools.file_write import _get_workspace
 
 # 90s pip/npm installs used to run ON the event loop (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
+from kazma_core.errors import described_error, redact_secrets
+from kazma_core.security.url_credentials import mask_url_userinfo
 
 logger = logging.getLogger(__name__)
+
+
+def _installer_error(name: str, exc: Exception) -> str:
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return effect_unknown(described_error(
+            f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds.", exc))
+    # Windows launch refusals carry winerror. The runner's own containment
+    # and cleanup errors are plain OSErrors and can follow a successful start.
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError, PermissionError)) or (
+        isinstance(exc, OSError) and getattr(exc, "winerror", None) is not None
+    ):
+        reason = redact_secrets(mask_url_userinfo(exc.strerror or str(exc)))
+        raise RefusedBeforeEffect(f"Error: Could not start the {name} installer: {reason}") from exc
+    return effect_unknown(described_error(f"Error: Could not confirm {name} installation", exc))
+
+
+def _installer_output(res: subprocess.CompletedProcess[str]) -> str:
+    output = "\n".join(part for part in (res.stderr.strip(), res.stdout.strip()) if part)
+    output = redact_secrets(mask_url_userinfo(output))
+    if len(output) > 12000:
+        output = output[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + output[-6000:]
+    return output
 
 
 def _refuse_bad_package_args(packages: list[str]) -> None:
@@ -57,7 +82,7 @@ async def install_python_packages(packages: list[str]) -> str:
     # one -- so the install could land somewhere other than the runtime the
     # tool says it installs into.
     venv_python = Path(sys.prefix) / "Scripts" / "python.exe" if os.name == "nt" else Path(sys.prefix) / "bin" / "python"
-    interpreter = str(venv_python) if venv_python.exists() else sys.executable
+    interpreter = str(venv_python) if await asyncio.to_thread(venv_python.exists) else sys.executable
 
     # That environment is Kazma's own install (safety/install_edits, live
     # 2026-12-01): a package added there is a change to the install, and the
@@ -80,18 +105,22 @@ async def install_python_packages(packages: list[str]) -> str:
         cmd = [uv_path, "pip", "install", "--no-config", "--python", interpreter] + packages
     else:
         cmd = [interpreter, "-P", "-m", "pip", "install", "--isolated"] + packages
-    neutral = tempfile.gettempdir()
+    neutral = await asyncio.to_thread(tempfile.gettempdir)
 
     try:
-        logger.info("Executing Python package install: %s", " ".join(cmd))
+        logger.info("Executing Python package install")
         res = await run_off_loop(cmd, cwd=neutral, capture_output=True, text=True, timeout=90)
-        output = res.stdout.strip() or res.stderr.strip()
-        if res.returncode == 0:
-            return f"Successfully installed packages: {', '.join(packages)}\n\nOutput:\n{output}"
-        return f"Failed to install packages (Exit code {res.returncode}):\n{output}"
-    except Exception as e:
-        logger.error("Error installing Python packages: %s", e)
-        return f"Error installing Python packages: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as exc:
+        return _installer_error("Python", exc)
+    output = await asyncio.to_thread(_installer_output, res)
+    if res.returncode == 0:
+        return f"Successfully installed packages: {', '.join(packages)}\n\nOutput:\n{output}"
+    raise KnownEffectError(
+        f"Error: Failed to install Python packages (Exit code {res.returncode}). "
+        f"Some packages may be installed.\n{output}"
+    )
 
 
 async def install_npm_packages(packages: list[str]) -> str:
@@ -137,15 +166,19 @@ async def install_npm_packages(packages: list[str]) -> str:
 
     cmd = await asyncio.to_thread(low_command, cmd, tool="npm", cwd=str(cwd), home=True)
     try:
-        logger.info("Executing npm install: %s", " ".join(cmd))
+        logger.info("Executing npm install")
         res = await run_off_loop(cmd, cwd=cwd, capture_output=True, text=True, timeout=90)
-        output = res.stdout.strip() or res.stderr.strip()
-        if res.returncode == 0:
-            return f"Successfully installed npm packages: {', '.join(packages)}\n\nOutput:\n{output}"
-        return f"Failed to install npm packages (Exit code {res.returncode}):\n{output}"
-    except Exception as e:
-        logger.error("Error installing npm packages: %s", e)
-        return f"Error installing npm packages: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as exc:
+        return _installer_error("npm", exc)
+    output = await asyncio.to_thread(_installer_output, res)
+    if res.returncode == 0:
+        return f"Successfully installed npm packages: {', '.join(packages)}\n\nOutput:\n{output}"
+    raise KnownEffectError(
+        f"Error: Failed to install npm packages (Exit code {res.returncode}). "
+        f"Some packages may be installed.\n{output}"
+    )
 
 
 async def check_environment() -> str:

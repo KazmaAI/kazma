@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import pytest
 
 from kazma_gateway.routers.github_client import (
     GitHubClient,
@@ -228,3 +229,36 @@ class TestGraphQL(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 304, 307, 308])
+@pytest.mark.parametrize("call", [
+    *(lambda gh, m=method: gh.request(m, "/repos/old/name/issues") for method in ("GET", "POST", "PUT", "PATCH", "DELETE")),
+    lambda gh: gh.paginate("/repos/old/name/issues"),
+    lambda gh: gh.graphql("query { viewer { login } }"),
+])
+async def test_a_moved_repository_is_an_error_and_never_an_empty_answer(status: int, call: Any) -> None:
+    """The answer has no list in it, and the client follows no address."""
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(status, json={"message": "Moved Permanently"},
+                              headers={"Location": "https://api.github.com/repositories/7/issues"})
+
+    gh = GitHubClient(token="")
+    async with httpx.AsyncClient(base_url="https://api.github.com", transport=httpx.MockTransport(answer)) as gh._client:
+        with pytest.raises(GitHubError, match="may have moved") as caught:
+            await call(gh)
+    assert caught.value.status_code == status and len(asked) == 1
+    assert caught.value.location == "https://api.github.com/repositories/7/issues"
+
+
+async def test_the_issue_list_of_a_moved_repository_is_no_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.git_github_manager import tools
+
+    monkeypatch.setattr(tools, "_get_shared_client", lambda: GitHubClient(token=""))
+    moved = httpx.Response(301, json={"message": "Moved Permanently"})
+    monkeypatch.setattr(httpx.AsyncClient, "request", AsyncMock(return_value=moved))
+    answer = await tools.github_list_issues("old/name")
+    assert answer.startswith("Error") and "may have moved" in answer, answer

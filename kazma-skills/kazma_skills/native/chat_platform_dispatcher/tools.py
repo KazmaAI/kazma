@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from kazma_core.tools.send_message import send_failed
+from kazma_core.tools.send_message import SendResult, send_failed
 from kazma_core.tools.send_message import send_message as _core_send_message
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
+from kazma_core.errors import described_error
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +31,10 @@ async def dispatch_notification(channel: str, recipient_id: str, text: str) -> s
     if chan not in allowed_channels:
         raise RefusedBeforeEffect(f"Error: Channel '{channel}' not supported. Supported: {', '.join(allowed_channels)}")
 
-    try:
-        res = await _core_send_message(target_id=recipient_id, text=text, backend=chan)
-        if send_failed(res):
-            return res  # "Error: ...": a failed call, never "dispatch status"
-        return f"Message dispatch status: {res}"
-    except Exception as e:
-        logger.error("Error dispatching message to %s: %s", recipient_id, e)
-        return f"Error dispatching notification: {e}"
+    res = await send_message(recipient_id, text, chan)
+    if send_failed(res):
+        return res
+    return f"Message dispatch status: {res}"
 
 
 #: The longest review question, and the most answers and their length: the
@@ -105,22 +102,13 @@ async def send_approval_request(title: str, actions: list[str] | None = None) ->
         f"nothing by itself: a tool that needs your approval asks with its own card."
     )
 
-    try:
-        res = await _core_send_message(
-            target_id=recipient_id,
-            text=notice,
-            backend=chan,
-        )
-        if send_failed(res):
-            # It said "dispatched" before the status that said it was not.
-            return res
-        return (
-            f"Review request sent (a question, not an approval: the answer, if any, "
-            f"comes as the operator's next message). Status: {res}"
-        )
-    except Exception as e:
-        logger.error("Error sending approval request card: %s", e)
-        return f"Error sending approval card: {e}"
+    res = await send_message(recipient_id, notice, chan)
+    if send_failed(res):
+        return res
+    return (
+        f"Review request sent (a question, not an approval: the answer, if any, "
+        f"comes as the operator's next message). Status: {res}"
+    )
 
 
 async def send_message(
@@ -144,7 +132,13 @@ async def send_message(
         The delivery status response.
     """
     try:
-        return await _core_send_message(target_id=target_id, text=text, backend=backend)
-    except Exception as e:
-        logger.error("Error sending message to %s: %s", target_id, e)
-        return f"Error sending message: {e}"
+        res = await _core_send_message(target_id=target_id, text=text, backend=backend)
+    except RefusedBeforeEffect:
+        raise
+    except Exception as exc:
+        return effect_unknown(described_error("Error: Could not confirm message delivery", exc))
+    if send_failed(res):
+        if SendResult(res).outcome == "not_sent":
+            raise RefusedBeforeEffect(res)
+        return effect_unknown(res)
+    return res

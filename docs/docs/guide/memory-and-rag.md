@@ -691,7 +691,8 @@ days by default), migration bundles until you delete them, the copy kept
 before an embedding rebuild, the copies the operator's repair scripts keep
 before they change the database (`memory_state.db.pre_entity_key`,
 `memory_state.db.pre_relabel`, `memory_state.db.pre_reopen`, until removed; a
-migration never carries them), the search vectors Kazma's first memory system
+migration never carries them), volume archives from uninstall (`volume-*.tar`, until removed),
+the search vectors Kazma's first memory system
 left with their text on an install from before August 2026 (`vector.db`, and
 its own collection in `vector_memory/`; nothing reads them), and space the
 database has freed but not yet reused. What that first system kept in
