@@ -1,5 +1,5 @@
-## Speech services no longer hold up Kazma while they read their key (2026-12-27)
+## Speech and model lists no longer hold up Kazma while they read a saved key (2026-12-27)
 
-**Chat** · Speaking to Kazma and hearing its answers no longer makes other chats and pages wait while the speech service's saved key is read.
+**Chat** · Speaking to Kazma, hearing its answers and opening a list of models no longer makes other chats and pages wait while the saved settings are read.
 
-This affected OpenAI, Groq, Cohere and NVIDIA when the key was not handed over by the caller or set as an environment variable. While the settings answered slowly, everything else stood still.
+This showed when the settings answered slowly. It concerns OpenAI, Groq, Cohere and NVIDIA speech when no key was handed over or set as an environment variable, and the model lists of Ollama, Groq and one chosen service.

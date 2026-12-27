@@ -95,7 +95,7 @@ async def discover_ollama_models(base_url: str | None = None) -> ProviderInfo:
     Returns:
         ProviderInfo with model list (e.g. ["ollama/llama3.2", "ollama/qwen2.5"]).
     """
-    base = _ollama_native_base(base_url or _ollama_base_from_registry())
+    base = _ollama_native_base(base_url or await asyncio.to_thread(_ollama_base_from_registry))
     tags_url = f"{base}/api/tags"
     info = ProviderInfo(
         name="ollama",
@@ -430,7 +430,7 @@ async def check_ollama_health(base_url: str | None = None) -> dict[str, Any]:
     Returns:
         Dict with "online" (bool), "models" (int), "error" (str|None).
     """
-    base = _ollama_native_base(base_url or _ollama_base_from_registry())
+    base = _ollama_native_base(base_url or await asyncio.to_thread(_ollama_base_from_registry))
     tags_url = f"{base}/api/tags"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(2.0, connect=1.0), verify=shared_ssl_context()) as client:
@@ -610,7 +610,7 @@ async def get_model_base_url(model_name: str) -> str | None:
     if "/" in model_name:
         prefix = model_name.split("/")[0]
         if prefix == "ollama":
-            base = _ollama_native_base(_ollama_base_from_registry())
+            base = _ollama_native_base(await asyncio.to_thread(_ollama_base_from_registry))
             return f"{base}/v1"
         if prefix == "openai":
             return "https://api.openai.com/v1"

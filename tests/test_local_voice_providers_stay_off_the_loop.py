@@ -21,6 +21,7 @@ import asyncio
 import threading
 import types
 
+import httpx
 import pytest
 from kazma_core.voice import stt as stt_mod
 from kazma_core.voice import tts as tts_mod
@@ -179,3 +180,43 @@ def test_a_saved_key_is_read_off_the_loop(monkeypatch, module, make):
 
     loop_thread = asyncio.run(run())
     assert len(threads) == 1 and loop_thread not in threads
+
+
+@pytest.mark.parametrize("who", ["groq voices", "ollama list", "ollama check", "models page"])
+def test_a_saved_provider_is_read_off_the_loop(monkeypatch, who):
+    """The model lists read the saved provider's row: a settings read too."""
+    from kazma_core import model_registry
+    from kazma_core.models import discovery
+    from kazma_ui import models_route, routes_voice
+
+    threads: list[int] = []
+
+    class Registry:
+        def __init__(self, *_):
+            pass
+
+        def get_provider(self, name):
+            threads.append(threading.get_ident())
+            return None
+
+    async def nothing(*args, **kwargs):
+        raise RuntimeError("no network in this test")
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(model_registry, "ModelRegistry", Registry)
+    monkeypatch.setattr(model_registry, "get_model_registry", Registry)
+    monkeypatch.setattr(httpx.AsyncClient, "get", nothing)
+    page = next(r.endpoint for r in models_route.create_models_router().routes if r.path == "/api/models")
+    call = {
+        "groq voices": routes_voice._discover_groq_stt_models,
+        "ollama list": discovery.discover_ollama_models,
+        "ollama check": discovery.check_ollama_health,
+        "models page": lambda: page(provider="lm-studio", base_url="http://127.0.0.1:9", api_key=None),
+    }[who]
+
+    async def run():
+        await call()
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+    assert threads and loop_thread not in threads
