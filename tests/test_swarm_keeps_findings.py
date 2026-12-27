@@ -174,8 +174,9 @@ async def test_command_partial(monkeypatch, platform):
         assert warning in expected and "Final Aggregated Output" not in expected
     for rows in ([("a", "success", "step one"), ("b", "success", "step two"), ("c", "timeout", "")],
                  [("a", "timeout", "")]):
-        engine.dispatch.return_value = TaskResult("id", "timeout", error="Worker 'c' timed out", worker_results=[
-            WorkerResult(name, "id", status, text) for name, status, text in rows])
+        engine.dispatch.return_value = TaskResult(
+            "id", "timeout", error="Worker 'c' timed out", aggregated_output="step two" * (len(rows) > 1),
+            worker_results=[WorkerResult(name, "id", status, text) for name, status, text in rows])
         await chat._dispatch_swarm_from_chat(msg, None, None, "t", engine, ["a", "c"], "Read this", "pipeline")
         said = send.await_args.args[4]
         assert "Partial result" not in said and all(text in said for *_, text in rows)
