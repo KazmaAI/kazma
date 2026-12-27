@@ -1166,8 +1166,10 @@ def run_deep_drill(pg_dump: str | Path | None = None) -> DrillResult:
     nothing. This reads the data.
     """
     res = DrillResult(backup_dir="(deep)")
-    dump = Path(pg_dump) if pg_dump else _latest_pg_dump()
-    if dump is None:
+    damaged: list[Path] = []
+    dump = Path(pg_dump) if pg_dump else _latest_pg_dump(damaged)
+    _report_damage(res, damaged, dump)
+    if dump is None and not damaged:
         try:
             from kazma_core.db.pg_backup import pg_backup_enabled
 
@@ -1179,7 +1181,7 @@ def run_deep_drill(pg_dump: str | Path | None = None) -> DrillResult:
         except Exception:  # noqa: BLE001
             logger.debug("[restore-drill] pg_backup_enabled check failed", exc_info=True)
             res.add("postgres:configuration", None, "could not determine whether PostgreSQL verification is required")
-    else:
+    elif dump is not None:
         _check_pg_data_section(dump, res)
         # Reading every block is not restoring. The rehearsal restores into a
         # scratch database -- opt-in, off by default, see restore_rehearsal.py.
@@ -1218,31 +1220,21 @@ def run_deep_drill(pg_dump: str | Path | None = None) -> DrillResult:
     return res
 
 
-def _latest_pg_dump() -> Path | None:
-    """The newest Postgres dump, or None if there genuinely is not one.
+def _latest_pg_dump(damaged: list[Path] | None = None) -> Path | None:
+    """Choose exactly what restore --latest would use."""
+    from kazma_core.db.pg_backup import latest_pg_backup
 
-    This imported ``_dump_dir``, which does not exist in ``pg_backup`` -- the
-    accessor is ``pg_backup_dir``. The bare ``except`` turned that
-    AttributeError into None, ``run_drill`` passed ``pg_dump=None``, and
-    ``_check_pg_dump`` was never called. So the drill verified 25 SQLite
-    databases and silently skipped the 1.67 GB main database, reporting
-    "29/29 checks passed" while never looking at it.
-
-    The failure is worth naming: a broad except around an import turns a code
-    defect into an absence, and an absence into a clean bill of health.
-    """
     try:
-        from kazma_core.db.pg_backup import pg_backup_dir
-
-        dumps = sorted(
-            (f for f in Path(pg_backup_dir()).glob("pg_shared_*.dump") if f.is_file()),
-            key=lambda f: f.stat().st_mtime,
-        )
-        return dumps[-1] if dumps else None
-    except Exception:  # noqa: BLE001
-        logger.warning("[restore-drill] could not locate the Postgres dumps",
-                       exc_info=True)
+        return latest_pg_backup(damaged=damaged)
+    except OSError:
+        logger.warning("[restore-drill] could not locate the Postgres dumps", exc_info=True)
         return None
+
+
+def _report_damage(res: DrillResult, damaged: list[Path], dump: Path | None) -> None:
+    if damaged:
+        detail = f"Newer dumps are damaged (checking {dump.name})" if dump else "All dumps are damaged"
+        res.add("postgres:damaged", False, detail + ": " + ", ".join(p.name for p in damaged))
 
 
 def run_drill(backup_dir: str | Path | None = None) -> DrillResult:
@@ -1286,15 +1278,17 @@ def run_drill(backup_dir: str | Path | None = None) -> DrillResult:
             if resolved.is_dir():
                 backup_dir = resolved
 
-    pg_dump = _latest_pg_dump()
+    damaged: list[Path] = []
+    pg_dump = _latest_pg_dump(damaged)
     res = verify_backup(backup_dir, pg_dump=pg_dump)
+    _report_damage(res, damaged, pg_dump)
     if in_flight:
         _missing_copy(res, "backup:newest", f"backup {in_flight} has no manifest", copying)
 
     # A missing dump is only "nothing to check" on a SQLite install. Where
     # Postgres IS the backend, no dump means the main database is in no
     # backup at all -- which must fail loudly rather than pass by omission.
-    if pg_dump is None:
+    if pg_dump is None and not damaged:
         try:
             from kazma_core.db.pg_backup import pg_backup_enabled
 

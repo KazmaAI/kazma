@@ -508,10 +508,13 @@ def _sweep_orphaned_tmp(out_dir: Path) -> int:
     return removed
 
 
-def latest_pg_backup() -> Path | None:
-    """Path of the most-recent valid PG dump, or None if none exists yet."""
-    files = valid_pg_backups()
-    return files[0] if files else None
+def latest_pg_backup(*, damaged: list[Path] | None = None) -> Path | None:
+    """Newest valid dump. Optionally collect damage newer than it, or all if none."""
+    good, bad = _scan_dumps(pg_backup_dir())
+    if damaged is not None:
+        damaged.extend(path for stamp, path in sorted(bad, reverse=True)
+                       if not good or stamp > good[0][0])
+    return good[0][1] if good else None
 
 
 @install_statements("which of Kazma's tables the database has")

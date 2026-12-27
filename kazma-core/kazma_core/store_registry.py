@@ -1701,21 +1701,7 @@ def kazma_paths_inside(root: str | Path) -> tuple[list[Path], list[Path]]:
         base = Path(root).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         return [], []
-    found: list[Path] = []
-    try:
-        from kazma_core import paths as _paths
-    except ImportError:
-        _paths = None
-    for getter in ("data_dir", "user_home"):
-        fn = getattr(_paths, getter, None) if _paths is not None else None
-        if fn is None:
-            continue
-        try:
-            folder = Path(fn()).expanduser().resolve()
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if folder != base and _under(folder, base) and folder.is_dir():
-            found.append(folder)
+    found = [f for f in _kazma_folders() if f != base and _under(f, base) and f.is_dir()]
     folders = [
         f for f in dict.fromkeys(found) if not any(o != f and _under(f, o) for o in found)
     ]
@@ -1865,9 +1851,27 @@ def is_kazma_config_file(path: str | Path) -> bool:
         return False
 
 
+_MOVED_FOLDERS = ("KAZMA_VECTOR_PATH", "KAZMA_BACKUPS_DIR", "KAZMA_EXPORTS_DIR")
+
+
+def _moved_folders() -> list[Path]:
+    """The same override paths as paths.py, without creating any directories."""
+    return [Path(value).expanduser().resolve() for key in _MOVED_FOLDERS
+            if (value := os.environ.get(key))]
+
+
+def _in_the_copy_repository(path: str | Path) -> bool:
+    """In the restic repository of the folder the owner chose for copies. By
+    its fixed name: other things in that folder are the owner's, and no
+    setting is read before every file tool."""
+    from kazma_core.backup.folder_copy import REPO_FOLDER
+
+    return REPO_FOLDER in re.split(r"[\\/]", os.path.normcase(str(path)))
+
+
 def _kazma_folders() -> list[Path]:
-    """Folders that are Kazma's own throughout: the data dir and Kazma's home."""
-    folders: list[Path] = []
+    """Default and relocated roots for workspace walks and mounts."""
+    folders = _moved_folders()
     try:
         from kazma_core import paths as _paths
     except ImportError:
@@ -1934,7 +1938,7 @@ def kazma_owned_paths() -> list[Path]:
     add(os.environ.get("KAZMA_USER_HOME"))
     for getter in _STORE_FILE_GETTERS:
         add(getattr(_paths, getter)())
-    for variable in ("KAZMA_VECTOR_PATH", "KAZMA_RESEARCH_DIR"):
+    for variable in (*_MOVED_FOLDERS, "KAZMA_RESEARCH_DIR"):
         add(os.environ.get(variable))
     from kazma_core.documents.config import get_document_storage_root
 
@@ -1992,6 +1996,8 @@ def kazma_file_under(
         return None
     if not base.is_dir():
         return None
+    if _in_the_copy_repository(base):
+        return base
     if not recursive:
         found = kazma_files_in(base, write=write, budget=budget, limit=1)
         return found[0] if found else None
@@ -2040,6 +2046,8 @@ def kazma_file_under(
         kept = []
         for name in dirnames:
             child = here / name
+            if _in_the_copy_repository(name):
+                return child
             if name.lower() in skip or any(child == f for f in kazma_folders):
                 continue
             if _links_out(child):
@@ -2185,8 +2193,7 @@ def _store_link_roots() -> list[tuple[Path, bool]]:
     except (ImportError, OSError, RuntimeError):
         pass  # no data dir: the other folders are still looked in
     roots.extend((path.parent, False) for path in _moved_stores())
-    if os.environ.get("KAZMA_VECTOR_PATH"):
-        roots.append((Path(_paths.vector_memory_path()), True))
+    roots.extend((folder, True) for folder in _moved_folders())
     roots.extend((folder, True) for folder in _secret_folders())
     roots.extend((folder, False) for folder in dict.fromkeys(_install_env_dirs() + _kazma_config_dirs()))
     for variable in ("KAZMA_ENV_FILE", "KAZMA_DOCUMENT_BROKER_TOKEN_FILE"):
@@ -2213,11 +2220,8 @@ def _is_store_here(resolved: Path, write: bool) -> bool:
     moved = _moved_stores()
     if resolved in moved or (name and resolved.with_name(resolved.name[:len(name)]) in moved):
         return True
-    if os.environ.get("KAZMA_VECTOR_PATH"):
-        from kazma_core.paths import vector_memory_path
-
-        if _under(resolved, Path(vector_memory_path())):
-            return True
+    if _in_the_copy_repository(resolved) or any(_under(resolved, folder) for folder in _moved_folders()):
+        return True
     try:
         return _in_kazmas_folders(resolved, name, write)
     except ImportError:
@@ -2668,6 +2672,7 @@ def kazma_paths_among(root: str | Path, rel_paths: Iterable[str]) -> list[str]:
         env_file = os.path.normcase(str(Path(named).expanduser().resolve())) if named else ""
     except (OSError, RuntimeError, ValueError):
         env_file = ""
+    moved = [os.path.normcase(str(folder)) for folder in _moved_folders()]
     linked: dict[str, bool] = {}
 
     def under_a_link(rel: str) -> bool:
@@ -2694,6 +2699,8 @@ def kazma_paths_among(root: str | Path, rel_paths: Iterable[str]) -> list[str]:
             or name.endswith(_DB_SUFFIXES)
             or bool(_DB_COPY_NAME.search(name))
             or (bool(data) and (full == data or full.startswith(data + os.sep)))
+            or any(full == root or full.startswith(root + os.sep) for root in moved)
+            or _in_the_copy_repository(full)
             or (bool(env_file) and full == env_file)
             or under_a_link(rel)
             or bool(_SHORT_NAME.search(rel))
@@ -2759,7 +2766,7 @@ def _excluded_places(top: str | Path) -> list[str]:
         base = Path(top).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         base = Path(top)
-    places: list[Path] = []
+    places = _moved_folders()
     try:
         from kazma_core.paths import data_dir
 
