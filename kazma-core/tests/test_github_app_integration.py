@@ -131,11 +131,11 @@ async def test_git_push_pull_upstream():
         res = await git_push_pull(action="push")
         assert "Everything up-to-date" in res
 
-        # Verify the push call included --set-upstream origin feature/my-branch
+        # Verify the push call included --set-upstream, origin and the branch's full name on both sides
         push_call_args = mock_run.call_args_list[3][0][0]
         assert "--set-upstream" in push_call_args
         assert "origin" in push_call_args
-        assert "feature/my-branch" in push_call_args
+        assert "refs/heads/feature/my-branch:refs/heads/feature/my-branch" in push_call_args
 
 
 @pytest.mark.asyncio
