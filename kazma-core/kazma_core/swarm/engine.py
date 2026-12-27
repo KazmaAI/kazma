@@ -79,7 +79,7 @@ from kazma_core.metrics import record_swarm_failure, record_swarm_handoff
 from kazma_core.swarm.task_store import TaskStore
 from kazma_core.swarm.wait_clock import WaitClock, bind_deadline
 from kazma_core.swarm.tracing import TracingEmitter
-from kazma_core.swarm.worker import SwarmWorker
+from kazma_core.swarm.worker import DeadlineFindings, SwarmWorker, deadline_findings
 from kazma_core.swarm.worker_factory import create_worker as _create_worker_impl
 from kazma_core.swarm.worker_factory import register_worker as _register_worker
 from kazma_core.swarm.worker_factory import unregister_worker as _unregister_worker
@@ -695,12 +695,13 @@ class SwarmEngine:
         status, error, cause = self._interrupts.pop(
             task.id, ("cancelled", "Cancelled by user", "cancelled_by_user"))
         evidence, note = self._effect_evidence(task.id, cause)
+        findings = deadline_findings.get() if status == "timeout" else None
         if task_span is not None:
             self._tracing_emitter.end_span(task_span, status="cancelled" if status == "cancelled" else "error",
                                            status_msg=error)
         return self._finalize_task(
             task,
-            worker_results=[],
+            worker_results=findings.results() if findings else [],
             status=status,
             error=error + note,
             duration_seconds=perf_counter() - started,
@@ -1185,6 +1186,7 @@ class SwarmEngine:
         whole-task deadline; the watchdog covers the rest
         (``task_budget_s``). A broadcast keeps its workers' own timeouts."""
         async with self._task_clock(task):
+            token = deadline_findings.set(DeadlineFindings(asyncio.current_task()) if task.type == TaskType.DISPATCH else None)
             try:
                 if task.type == TaskType.BROADCAST:
                     return await self._broadcast_task(task)
@@ -1207,9 +1209,10 @@ class SwarmEngine:
                         status_msg=f"Task timed out after {float(task.timeout or 0):.1f}s",
                     )
                 evidence, note = self._effect_evidence(task.id, "deadline")
+                findings = deadline_findings.get()
                 return self._finalize_task(
                     task,
-                    worker_results=[],
+                    worker_results=findings.results() if findings else [],
                     status="timeout",
                     error=f"Task timed out after {float(task.timeout or 0):.1f}s." + note,
                     duration_seconds=perf_counter() - started,
@@ -1234,6 +1237,9 @@ class SwarmEngine:
                     error=str(exc),
                     duration_seconds=perf_counter() - started,
                 )
+
+            finally:
+                deadline_findings.reset(token)
 
     def approval_wait_seconds(self, task_id: str) -> float:
         """Include the open card so a watchdog check during the wait is accurate."""

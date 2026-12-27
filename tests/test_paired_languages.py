@@ -1116,7 +1116,22 @@ def _help_lists_the_topics(rest: str) -> bool:
     return rest.strip().lower() in TOPIC_WORDS
 
 
+def _swarm_timeout(case: tuple[str, str]) -> bool:
+    from kazma_core.swarm.chat_delivery import _delivery_message
+    from kazma_core.swarm.task import SwarmTask, TaskResult
+
+    prompt, reason = case
+    task = SwarmTask(prompt=prompt)
+    result = TaskResult(task_id=task.id, status="timeout", aggregated_output="42",
+                        metadata={"approval_wait_seconds": 17})
+    message, _ = _delivery_message(task, result)
+    return reason in message and "17" in message and "42" in message
+
+
 PAIRS: list[Pair] = [
+    Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
+         ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
+         _swarm_timeout, True),
     Pair("mail_trash_by_its_name", ("kazma-skills/kazma_skills/native/email_manager/imap_mailbox.py",),
          "Deleted Items", "العناصر المحذوفة", _is_the_mailboxs_trash, True),
     Pair("mail_folder_that_is_no_trash", ("kazma-skills/kazma_skills/native/email_manager/imap_mailbox.py",),
@@ -2361,6 +2376,7 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "

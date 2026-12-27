@@ -172,11 +172,12 @@ def test_a_model_that_refuses_is_a_failure_and_says_so(world, monkeypatch, capsy
     world.model.fails = dict.fromkeys(range(1, 50), 401)
     ran = _ask(world, monkeypatch, capsys, _Terminal(""), "--json", "--no-stream")
     said = json.loads(ran.out)
-    assert "API key" in said["text"] and said["ok"] is False and ran.code == 1, f"a failure passed for an answer: {ran}"
+    # Asked in Arabic, told in Arabic.
+    assert "مفتاح API" in said["text"] and said["ok"] is False and ran.code == 1, f"a failure passed for an answer: {ran}"
     ran = _ask(world, monkeypatch, capsys, _Terminal(""))
-    assert ran.code == 1 and (ran.out + ran.err).count("API key") == 1, f"said twice, or not at all: {ran}"
+    assert ran.code == 1 and (ran.out + ran.err).count("مفتاح API") == 1, f"said twice, or not at all: {ran}"
     editor = _edit(world, _choose("allow-once"))
-    assert "API key" in editor.text(), f"the editor shows nothing: {editor.sent[-3:]}"
+    assert "مفتاح API" in editor.text(), f"the editor shows nothing: {editor.sent[-3:]}"
     assert editor.sent[-1]["result"] == {"stopReason": "refusal"}
 
 

@@ -405,7 +405,7 @@ class ChatPanel(Vertical):
                     self.write("system", word("turn.partial") + " · " + turn.draft)
                 self.write("system", handoff("turn.wait" if turn.state == "wait" else "turn.recover"))
                 if turn.state in ("failed", "empty"):
-                    self.write("error", word("turn." + turn.state))
+                    self.write("error", turn.error or word("turn." + turn.state))
         except Exception as exc:
             logger.warning("Terminal turn unavailable (%s)", type(exc).__name__)
             self.write("error", handoff("turn.recover"))

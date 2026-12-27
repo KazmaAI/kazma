@@ -523,6 +523,20 @@ def json_card(value: Any) -> Any:
     return value
 
 
+def worker_tip(row: Any) -> str:
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.safety.yolo import yolo_allowed
+    from kazma_ui.i18n import current_language, t
+    from kazma_ui.routes_direct.misc import worker_may_use_yolo
+
+    try:
+        if worker_may_use_yolo(row) and yolo_allowed():
+            return t("chat.worker_yolo_tip", current_language())
+    except (*store_errors(), LookupError) as exc:
+        logger.warning("Worker hint unavailable (%s)", type(exc).__name__)
+    return ""
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -570,13 +584,14 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
         item["answered_by"] = list(payload["answered_by"])
         item["answered_by_names"] = list(payload.get("answered_by_names") or [])
     if item["mechanism"] == "swarm_bus":
-        item.update(always_ask=True, yolo_allowed=False)
+        item.update(always_ask=True, yolo_allowed=False, worker_tip=payload.get("worker_tip", ""))
     return json_card(item)
 
 
 def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
     item = gate_row_to_pending_item_fields(row)
     if item["mechanism"] == "swarm_bus":
+        item["worker_tip"] = worker_tip(row)
         return item
     # Countdown surface: an unattended card auto-denies at the watchdog
     # deadline — show it counting down instead of dropping silently.
