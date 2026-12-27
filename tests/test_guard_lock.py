@@ -71,6 +71,21 @@ def test_when_the_holder_is_killed_one_of_those_that_wait_begins(tmp_path, monke
         os.kill(int(_lines(kazma, 1)[0]), signal.SIGTERM)
 
 
+def test_a_second_probe_is_not_a_hung_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    with guard._take_guard_lock() as held:
+        monkeypatch.setattr(guard.time, "sleep", lambda seconds: held.close())
+        assert not guard._reload_blocked(lambda *a, **kw: None)
+
+
+def test_old_number_cannot_name_an_unrelated_program(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    guard._state_path().with_suffix(".lock").write_bytes(b"1234\n")
+    monkeypatch.setattr(guard, "_windows_image_name", lambda pid: "editor.exe")
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, "editor"))
+    assert "1234" not in guard._guard_recovery()
+
+
 def test_only_the_holder_records_its_pid(tmp_path, monkeypatch):
     monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
     path = guard._state_path().with_suffix(".lock")

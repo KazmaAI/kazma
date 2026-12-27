@@ -94,8 +94,8 @@ def check_supervisor() -> None:
         "Kazma is running without its guard",
         f"The guard that started this server gives no sign of life ({since}). A crash or a "
         "hang will not be restarted until it is back. If it stopped, start it: "
-        "schtasks /Run /TN KazmaAgent. If it hung, end only the guard process or restart "
-        "the PC. Then run python scripts/service/kazma_guard.py --reload.",
+        "schtasks /Run /TN KazmaAgent. If it hung, end only the guard process and run "
+        "kazma_guard.py --reload, or restart the PC.",
         severity="critical",
         cooldown_s=6 * 3600,
     )

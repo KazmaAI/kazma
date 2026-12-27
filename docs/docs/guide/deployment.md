@@ -338,13 +338,14 @@ starts the code on disk. The command waits for the new build to answer
 MCP and Postgres). `--when-idle` first waits until no chat turn is running;
 exit code 3 means one still was at `--idle-timeout` (default 900 s) and
 nothing was touched. `--status` says whether a guard is running (from its
-heartbeat) and whether the server answers `/health/ready`. With no guard
-running, `--reload` starts the `KazmaAgent` task, and the new guard clears
-the old server with its own rights, so a reload never needs an elevated
-shell. If a silent guard still holds the lock, the command exits with code 1
-and leaves Kazma running on the old code. Let a guard that is stopping finish.
-If it has hung, end only that guard process or restart the PC, then retry the
-command. A change to the guard itself needs the task restarted
+heartbeat) and whether the server answers `/health/ready`. If no guard answers,
+`--reload` asks Windows to start `KazmaAgent` or systemd to restart the user
+unit. It waits for a starting guard or a moving heartbeat. While the guard
+holds the lock the shell never stops the server. If the guard stays silent,
+check `--status`. Let a stopping guard finish. If it has hung, end only that
+guard and retry the command, or restart the PC. Without a working task or
+unit, a guard without a lock cannot protect the server from a fallback stop.
+A change to the guard itself needs the task restarted
 (`schtasks /End /TN KazmaAgent`, then `schtasks /Run /TN KazmaAgent`).
 
 **The task.** `python scripts/service/install_service.py --install`

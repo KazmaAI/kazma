@@ -147,7 +147,9 @@ class _Pc:
             out = {"version": "29.0", "inspect": "/kazma-searxng|running"}.get(cmd[2], "") if self.engine else ""
         return SimpleNamespace(returncode=code, stdout=out, stderr="")
 
-    def lock(self) -> io.BytesIO | None:
+    def lock(self, *, probe=False) -> io.BytesIO | None:
+        if probe and not self.holder:
+            return io.BytesIO()
         if self.no_lock:
             raise OSError(38, "no locks here")
         if self.holder and self.holder.returncode is None and not getattr(self.file(), "closed", self.file() is None):
@@ -244,6 +246,17 @@ def pc(monkeypatch, tmp_path):
         json.dumps({"engine": "kazma", "containers": [{"name": "kazma-searxng"}]}), encoding="utf-8")
     yield one
     assert not one.refused, one.refused
+
+
+def test_reload_after_guard_exit_starts_a_real_replacement(pc, monkeypatch):
+    guard._update_state(heartbeat=pc.wall() - 30)
+    monkeypatch.setattr(guard, "_kick_os_supervisor", lambda log: pc.guard(pc.now + 100) == 0)
+    monkeypatch.setattr(guard, "_live_commit", lambda url: "abc")
+    monkeypatch.setattr(guard, "_wait_for_new_boot", lambda *args: 0 if pc.kazma else 2)
+    monkeypatch.setattr(guard, "_stop_recorded_child", lambda *a, **kw: pytest.fail("shell stop"))
+    monkeypatch.setattr(guard, "reap_port_holder", lambda *a: pytest.fail("shell reap"))
+    assert guard._cmd_reload() == 0
+    assert len(pc.kazma) == 1
 
 
 def test_control_the_stand_in_refuses_what_it_does_not_know(pc):

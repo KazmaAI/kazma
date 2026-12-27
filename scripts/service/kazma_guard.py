@@ -403,8 +403,13 @@ def _guard_recovery() -> str:
         path = _state_path().with_suffix(".lock")
         record = _read_shared_text(path, "ascii") if path.stat().st_size <= 11 else ""
         if record.endswith("\n") and record[:-1].isdigit() and 0 < int(record) <= 0xFFFFFFFF:
-            return f"End process {int(record)} only after checking it is kazma_guard.py, or restart the PC."
-    except (OSError, UnicodeError):
+            pid = int(record)
+            name = _windows_image_name(pid) if os.name == "nt" else subprocess.run(
+                ["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True, timeout=5,
+                check=False).stdout.strip()
+            if re.fullmatch(r"pythonw?(?:[0-9]+(?:\.[0-9]+)?)?(?:\.exe)?", Path(name).name.lower()):
+                return f"End process {pid} only after checking it is this install's kazma_guard.py, or restart the PC."
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         pass
     return "End the kazma_guard.py guard process for this install. If unsure, restart the PC."
 
@@ -7742,18 +7747,17 @@ def _reload_blocked(log: GuardLog) -> bool:
     """Probe briefly. A guard starting alongside this retries for REFUSE_AFTER_S."""
     try:
         lock = _take_guard_lock(probe=True)
+        if lock is None:
+            time.sleep(2.0)  # another reload may be probing too
+            lock = _take_guard_lock(probe=True)
         if lock is not None:
             lock.close()
             return False
     except OSError as exc:
         log("warn", "reload.lock_unavailable", error=type(exc).__name__)
-        print("Kazma could not check the guard lock. Check access to the lock file.")
+        print(f"Kazma could not check the guard lock at {_state_path().with_suffix('.lock')}.")
     else:
         log("warn", "reload.guard_unresponsive")
-        print("A guard holds the lock but is not answering. If it is starting or stopping, "
-              "wait for it to finish. If it is hung, follow these steps.")
-        print(_guard_recovery())
-    print("Kazma keeps running on the old code. Afterwards run python scripts/service/kazma_guard.py --reload")
     return True
 
 
@@ -7770,10 +7774,10 @@ def _cmd_reload(*, when_idle: bool = False, idle_timeout_s: float = 900.0,
 
       1. with --when-idle, waits until no chat turn is running;
       2. lifts a leftover pause and writes the reload request;
-      3. starts the KazmaAgent task if no guard is alive (the new guard
+      3. asks the OS to start supervision if no guard answers (the new guard
          clears the old server with its own rights);
       4. waits for a guard to take the request -- and only if none does
-         and the guard lock is free, stops the server from here;
+         and the OS did not start one and the lock is free, stops the server from here;
       5. while the guard checks that the new code can start on this PC
          (its preflight), waits; when it kept the running server, says why
          and returns RELOAD_WAITS_EXIT;
@@ -7789,44 +7793,78 @@ def _cmd_reload(*, when_idle: bool = False, idle_timeout_s: float = 900.0,
         return 3
     before = _live_commit(health)
     alive = _guard_alive()
-    if not alive and _reload_blocked(log):
-        return 1
     pause = read_pause()
     cleared = clear_pause()
     if cleared:
         print("Cleared leftover pause so the supervisor can respawn.")
         log("info", "reload.cleared_pause")
+    beat = _read_state().get("heartbeat")
     requested_at = request_reload() if check else request_reload(check=False)
     log("info", "reload.requested", check=check)
 
-    ack_wait = GUARD_ACK_S
-    if alive:
-        print("Asked the running guard to restart Kazma; it stops the server itself.")
-    else:
-        print("No guard is running for this install. Starting the KazmaAgent task: "
-              "its guard clears the old server and starts the new code.")
-        log("warn", "reload.no_guard")
-        if _kick_os_supervisor(log):
-            # A fresh guard reaps the old server and spawns before it acks.
-            ack_wait = max(GUARD_ACK_S, 90.0)
+    def working() -> bool:
+        pending = read_reload_request() or {}
+        return (_read_state().get("heartbeat") != beat or pending.get("ts") != requested_at
+                or pending.get("pid") != os.getpid())
 
-    def fallback_blocked() -> bool:
-        if not _reload_blocked(log):
-            return False
-        pending = read_reload_request()
-        if pending and pending["ts"] == requested_at and not consume_reload_request():
-            print("Could not withdraw the reload request. Check the request file.")
+    def finish() -> int:
+        kept = _wait_for_preflight(requested_at, log)
+        if kept is not None:
+            return _say_update_waits(kept, log)
+        return _wait_for_new_boot(health, requested_at, before, log)
+
+    def before_stop() -> int | None:
+        locked = _reload_blocked(log)
+        if working():  # the guard may have taken it during the last probe
+            return finish()
+        if not locked and not kicked:
+            return None
+        boot = server_started_at(_recorded_health(health), 5.0)
+        if working() or (boot is not None and boot > requested_at):
+            return finish()
+        if not consume_reload_request():
+            print("Could not confirm withdrawal. Waiting for the guard.")
+            return finish()
         if cleared and pause and not read_pause():
             try:
                 _write_json_atomic(_pause_path(), pause)
                 print("Restored the previous pause with its original expiry.")
             except OSError:
                 print("Could not restore the previous pause. Set it again with --pause.")
-        return True
+        if boot is None:
+            reply = probe(_recorded_health(health), 5.0)
+            status = "answered without a start time" if getattr(reply, "answered", reply[0]) else "did not answer"
+            print(f"Kazma {status}. Check {_command_here()} --status")
+        else:
+            print("Kazma keeps running on the old code.")
+        print(f"No restart confirmed. Check the guard lock at {_state_path().with_suffix('.lock')}.")
+        if locked:
+            print("If the guard has hung, follow these steps.", _guard_recovery())
+            print("schtasks /End /TN KazmaAgent (may need an administrator window)" if os.name == "nt"
+                  else "systemctl --user stop kazma")
+        print(f"Retry with {_command_here()} --reload. A PC restart needs no reload.")
+        return 1
 
-    if not _wait_for_reload_ack(requested_at, ack_wait):
-        if fallback_blocked():
-            return 1
+    deadline = time.monotonic() + _NOTIFY_LOOKUP_TIMEOUT_S + START_TIMEOUT_S
+    kicked = False
+    ack_wait = GUARD_ACK_S
+    taken = alive and _wait_for_reload_ack(requested_at, ack_wait)
+    if not taken and not working():
+        print("No guard has answered. Asking the OS to start supervision.")
+        kicked = _kick_os_supervisor(log)
+        ack_wait = _NOTIFY_LOOKUP_TIMEOUT_S if kicked else HEARTBEAT_EVERY_S
+        taken = _wait_for_reload_ack(requested_at, ack_wait)
+    if not taken and (working() or (beat is None and _reload_blocked(log))):
+        taken = _wait_for_reload_ack(requested_at, max(0.0, deadline - time.monotonic()))
+        if not taken and working():
+            boot = server_started_at(_recorded_health(health), 5.0)
+            if boot is not None and boot > requested_at:
+                return finish()
+            print(f"Reload still pending. Check {_command_here()} --status")
+            return 2
+    if not taken and not working():
+        if (result := before_stop()) is not None:
+            return result
         # Nobody took the request: a guard from before guard-side reloads
         # (it only notices a child that died), or no guard at all. Stop the
         # OLD server from here, the way this command used to -- it works
@@ -7838,8 +7876,8 @@ def _cmd_reload(*, when_idle: bool = False, idle_timeout_s: float = 900.0,
         if stopped:
             print(f"Stopped recorded server pid {stopped}.")
         if _old_server_serving(health, requested_at):
-            if fallback_blocked():
-                return 1
+            if (result := before_stop()) is not None:
+                return result
             reap_port_holder(health, log)
         deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline and _old_server_serving(health, requested_at):
@@ -7847,7 +7885,8 @@ def _cmd_reload(*, when_idle: bool = False, idle_timeout_s: float = 900.0,
         if _old_server_serving(health, requested_at):
             # Never leave a request no guard will act on: a guard from
             # before this change wakes on it every second, forever.
-            consume_reload_request()
+            if working() or not consume_reload_request():
+                return finish()
             print("Could not stop the running server: it runs with more rights "
                   "than this shell (the KazmaAgent task runs elevated).")
             print("  Run this command from an elevated terminal, or restart the "
@@ -7856,10 +7895,7 @@ def _cmd_reload(*, when_idle: bool = False, idle_timeout_s: float = 900.0,
             log("error", "reload.not_applied",
                 note="old server still serving; request withdrawn")
             return 1
-    kept = _wait_for_preflight(requested_at, log)
-    if kept is not None:
-        return _say_update_waits(kept, log)
-    return _wait_for_new_boot(health, requested_at, before, log)
+    return finish()
 
 
 def _guard_alive() -> bool:
