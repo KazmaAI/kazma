@@ -75,11 +75,11 @@ def _bootstrap_bind_and_secret() -> str:
         if not _is_loopback(host):
             print(
                 "\n  [SECURITY] Non-loopback bind requires KAZMA_SECRET.\n"
+                "  An empty KAZMA_SECRET= in the install's .env overrides the shell value.\n"
                 "  Set a strong secret, or bind loopback: KAZMA_HOST=127.0.0.1\n",
                 file=sys.stderr,
             )
             sys.exit(1)
-        print("  To sign in locally, use KAZMA_SECRET from the install's .env file.")
 
     # The secret check above asks "is there a secret?"; kazma_ui.auth asks
     # "is this labelled production?". Neither asks "are you exposed?", so an

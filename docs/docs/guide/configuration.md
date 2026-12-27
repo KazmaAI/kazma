@@ -505,16 +505,16 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `ANTHROPIC_API_KEY` | **Declared in `.env.example` but not read by code.** | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
-| `KAZMA_SECRET` | Required for non-loopback binds. Set the address separately with `KAZMA_HOST`. | generated on loopback |
+| `KAZMA_SECRET` | Owner sign-in, API authentication, approvals and skill signing. Required off loopback. `KAZMA_HOST` selects the address. | generated on loopback |
 | `KAZMA_VECTOR_PATH` | Vector memory dir. | `~/.kazma/vector_memory` |
 | `KAZMA_VECTOR_COLLECTION` | ChromaDB collection name. | `agent_memory` |
 | `KAZMA_VECTOR_MODEL` | Embedding model (legacy alias — prefer `KAZMA_EMBED_MODEL`). | `BAAI/bge-m3` |
 
-### 3.2 Read in code, not in `.env.example`
+### 3.2 Sign-in and other environment variables
 
 | Variable | Purpose | Location |
 |---|---|---|
-| `KAZMA_AUTH_DISABLED` | A configured or generated `KAZMA_SECRET` takes priority. Refused off loopback or behind a declared proxy. | unset |
+| `KAZMA_AUTH_DISABLED` | A configured or generated `KAZMA_SECRET` takes priority. Refused off loopback or behind a declared proxy. | `config_store.py`, `security/boot_guard.py` |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py:95` |
 | `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py:142` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling (default `$0.50`). | `cost_breaker.py:42` |

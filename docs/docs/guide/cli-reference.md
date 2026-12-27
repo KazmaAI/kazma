@@ -102,7 +102,7 @@ kazma serve 8080       # 127.0.0.1:8080
 KAZMA_HOST=0.0.0.0 kazma serve   # Set KAZMA_SECRET in the installation's .env first
 ```
 
-> **Security:** On localhost, use the generated `KAZMA_SECRET` in the installation’s `.env` file to sign in. Keep the value out of shell history.
+> **Security:** On localhost, if prompted, use the generated `KAZMA_SECRET` in the installation’s `.env` file to sign in. Keep the value out of shell history.
 
 ### `kazma open` {#kazma-open}
 

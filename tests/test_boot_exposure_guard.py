@@ -304,18 +304,83 @@ def test_local_sign_in_modes(monkeypatch, first_start, tmp_path, mode, detail):
     assert not check.passed
 
 
-def test_local_first_sign_in(launcher, first_start, capsys, caplog):
+@pytest.mark.parametrize("saved", [True, False])
+def test_local_first_sign_in(launcher, first_start, capsys, caplog, saved, monkeypatch, tmp_path):
+    import logging
     import os
 
     from kazma_ui.app import _ensure_generated_secrets
 
+    caplog.set_level(logging.INFO)
+    path = tmp_path / "install.env"
+
+    def persist(name, value):
+        if not saved:
+            raise PermissionError(13, "Access denied")
+        first_start[name] = value
+        return path
+
+    monkeypatch.setattr("kazma_core.env_files.persist_generated_secret", persist)
+    monkeypatch.setattr("kazma_core.env_files._install_env_file", lambda: path)
     assert launcher._bootstrap_bind_and_secret() == "127.0.0.1"
+    assert "sign in" not in capsys.readouterr().out
     _ensure_generated_secrets()
     secret = os.environ["KAZMA_SECRET"]
     output = capsys.readouterr()
     assert secret and secret not in output.out + output.err + caplog.text
-    assert first_start["KAZMA_SECRET"] == secret
-    assert ".env" in output.out and "sign in" in output.out.lower()
+    assert str(path) in output.out and "KAZMA_SECRET" in output.out
+    if saved:
+        assert first_start["KAZMA_SECRET"] == secret
+        assert "If Kazma asks you to sign in" in output.out
+    else:
+        assert "cannot sign in" in output.out and "restart" in output.out
+        assert "Permission denied" in caplog.text
+
+
+@pytest.mark.parametrize("secret", ["", "kazma-local-dev-secret"])
+def test_cli_checks_before_marking_bind(cli, first_start, monkeypatch, secret, capsys):
+    monkeypatch.setenv("KAZMA_HOST", "192.0.2.1")
+    monkeypatch.setenv("KAZMA_SECRET", secret)
+    monkeypatch.setattr("kazma_core.security.boot_guard.note_launcher_checked",
+                        lambda host: pytest.fail("unchecked bind"))
+    with pytest.raises(SystemExit) as stop:
+        cli(8000)
+    assert stop.value.code == 1
+    if not secret:
+        assert "shell" in capsys.readouterr().out
+
+
+def test_busy_writer_exits_two(cli, first_start):
+    import sys
+
+    from kazma_core.runtime_writer import RuntimeWriterBusy
+
+    def busy():
+        raise RuntimeWriterBusy("busy")
+
+    sys.modules["kazma_ui.app"].create_app = busy
+    with pytest.raises(SystemExit) as stop:
+        cli(8000)
+    assert stop.value.code == 2
+
+
+@pytest.mark.parametrize(("flags", "detail"), [
+    ("KAZMA_AUTH_DISABLED", "Sign-in is on"),
+    ("KAZMA_DEV_WS_BYPASS", "KAZMA_DEV_WS_BYPASS"),
+    ("KAZMA_AUTH_DISABLED KAZMA_PRODUCTION", "KAZMA_AUTH_DISABLED"),
+    ("KAZMA_DEMO_MODE", "demo visitors"),
+])
+def test_report_switches(flags, detail, first_start, monkeypatch, tmp_path):
+    from kazma_core.security.hardening import SecurityHardeningRunner
+
+    for flag in flags.split():
+        monkeypatch.setenv(flag, "1")
+    if "WS" in flags:
+        monkeypatch.setenv("KAZMA_SECRET", "test-owner-credential-for-launcher")
+    check = SecurityHardeningRunner(tmp_path)._access()
+    assert detail in check.message and "(local)" not in check.message
+    assert check.passed == (flags == "KAZMA_AUTH_DISABLED")
+    assert check.severity == "high"
 
 
 def test_serve_py_refuses_the_reported_combination(launcher) -> None:

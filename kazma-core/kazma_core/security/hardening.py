@@ -500,19 +500,32 @@ class SecurityHardeningRunner:
         demo = env_flag("KAZMA_DEMO_MODE")
         disabled = env_flag("KAZMA_AUTH_DISABLED")
         if env_flag("KAZMA_PRODUCTION") and (disabled or demo):
+            switches = ", ".join(name for name, active in (
+                ("KAZMA_AUTH_DISABLED", disabled), ("KAZMA_DEMO_MODE", demo),
+            ) if active)
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message="Production rejects these sign-in switches with HTTP 503",
-                recommendation="Unset KAZMA_AUTH_DISABLED and KAZMA_DEMO_MODE.",
+                message=f"Production rejects {switches} with HTTP 503. يرفض وضع الإنتاج هذه الخيارات.",
+                recommendation=f"Unset {switches}.",
+            )
+        if env_flag("KAZMA_DEV_WS_BYPASS"):
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message="KAZMA_DEV_WS_BYPASS allows WebSockets without sign-in outside production. "
+                        "يسمح باتصالات WebSocket دون تسجيل الدخول خارج وضع الإنتاج.",
+                recommendation="Unset KAZMA_DEV_WS_BYPASS.",
             )
         if warning or demo:
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message=f"KAZMA_DEMO_MODE allows demo visitors without sign-in ({reached or 'local'})",
+                message="KAZMA_DEMO_MODE allows demo visitors without sign-in. "
+                        "يسمح الوضع التجريبي للزوار بالدخول دون تسجيل.",
                 recommendation="Demo mode is for a throwaway instance with no real data, keys or vault.",
             )
         secret = os.environ.get("KAZMA_SECRET", "").strip()
@@ -531,7 +544,8 @@ class SecurityHardeningRunner:
             if secret:
                 message = "Sign-in is on: KAZMA_SECRET takes priority over KAZMA_AUTH_DISABLED"
             else:
-                message = "Sign-in is off (KAZMA_AUTH_DISABLED); Kazma is reachable from this machine only"
+                message = ("Sign-in is on at startup. Kazma generates a missing secret even with "
+                           "KAZMA_AUTH_DISABLED. ينشئ كاظمه سرًا عند التشغيل ويبقى تسجيل الدخول مفعّلًا.")
         elif reached:
             message = f"Every API request from another machine needs a credential (reached through {reached})"
         else:

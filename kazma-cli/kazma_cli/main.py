@@ -388,11 +388,11 @@ def _run_serve(port: int) -> None:
         if not is_loopback:
             print(
                 "\n  [SECURITY] Non-loopback bind requires KAZMA_SECRET.\n"
+                "  An empty KAZMA_SECRET= in the install's .env overrides the shell value.\n"
                 "  Set a strong secret, or use: KAZMA_HOST=127.0.0.1\n"
                 "  For webhooks/LAN: KAZMA_HOST=0.0.0.0 and pin KAZMA_SECRET.\n"
             )
             sys.exit(1)
-        print("  To sign in locally, use KAZMA_SECRET from the install's .env file.")
     elif not is_loopback:
         print(
             f"\n  [SECURITY] Binding {host} — ensure KAZMA_SECRET is strong "

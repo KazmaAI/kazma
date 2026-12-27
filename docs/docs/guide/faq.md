@@ -219,7 +219,7 @@ Your own files in the install folder (notes, research, downloads), the data fold
 
 ### Do I need `KAZMA_SECRET`?
 
-For a non-loopback address, set `KAZMA_SECRET` before starting `kazma serve`. On localhost, Kazma generates a missing secret. To sign in, use its value in the installation’s `.env` file.
+For a non-loopback address, set `KAZMA_SECRET` before starting `kazma serve`. On localhost, Kazma generates a missing secret. If prompted to sign in, use its value in the installation’s `.env` file.
 
 ### Are skills cryptographically signed?
 
