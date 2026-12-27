@@ -301,9 +301,10 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
         assert abs(after["words"] - before["words"]) <= 2, (before, after)
         lower = seen(480)
         assert lower["below"] <= 2 and lower["room"] <= max(0, after["room"] - 300), (after, lower)
-        if earlier:  # A reader further up is not moved.
-            page.evaluate("() => { window.steady.chat.scrollTop = 300; }")
-            assert seen()["top"] == seen(400)["top"] == 300
+        for up in (40, 900) if earlier else ():  # A reader further up is not moved.
+            top = seen()["top"] - up
+            page.evaluate("(top) => { window.steady.chat.scrollTop = top; }", top)
+            assert [seen(height)["top"] for height in (800, 400, 800)] == [top] * 3, up
         page.evaluate("() => { const s = window.steady; s.next('late'); s.tool(0); }")
         at_rest(page)
         page.evaluate("() => window.steady.send('done', { content: 'A new line.\\n\\n'.repeat(60) })")

@@ -9505,12 +9505,13 @@
   // Where the view was last known to be: after a scroll event, and after the
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
-  // The chat's height as _paintTurnEnd left it (while it holds, nothing new is there to follow), and the view's.
-  var _heightAtEnd = 0, _viewHeight = 0;
+  // The chat's height as _paintTurnEnd left it (nothing new to follow), the view's, and: at the very end, not 80 px up.
+  var _heightAtEnd = 0, _viewHeight = 0, _atEnd = true;
 
   function _jumpToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
     _lastScrollTop = messagesEl.scrollTop;
+    _atEnd = true;
   }
 
   function _isNearBottom() {
@@ -9529,19 +9530,19 @@
       var top = messagesEl.scrollTop;
       if (_isNearBottom()) _userPinnedToBottom = true;
       else if (top < _lastScrollTop) _userPinnedToBottom = false;
+      if (top !== _lastScrollTop) _atEnd = messagesEl.scrollHeight - top - messagesEl.clientHeight < 2;
       _lastScrollTop = top;
     }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
   }
 
-  /** The view got lower (a turned phone, the keyboard): what it lost is taken
-   *  from the room _paintTurnEnd left, and a reader at the end stays there. */
+  /** A lower view (a turned phone, the keyboard) keeps a reader at the end there and takes from _paintTurnEnd's room. */
   function _viewResized() {
     var lost = _viewHeight - messagesEl.clientHeight, first = messagesEl.firstElementChild;
-    var room = lost > 0 && first ? parseFloat(first.style.marginTop) || 0 : 0;
     _viewHeight = messagesEl.clientHeight;
-    if (room) first.style.marginTop = Math.max(0, room - lost) + 'px';
-    if (_userPinnedToBottom) _jumpToEnd();
+    if (!_atEnd) return;
+    if (lost > 0 && first && first.style.marginTop) first.style.marginTop = Math.max(0, parseFloat(first.style.marginTop) - lost) + 'px';
+    _jumpToEnd();
   }
 
   function scrollToBottom() {
@@ -10787,8 +10788,7 @@
     return el;
   }
 
-  /** Open while the turn runs or waits for an approval, closed once it has
-   *  ended (owner, 2026-12-27), unless the reader clicked. */
+  /** Open while the turn runs or waits, closed once it ended (owner, 2026-12-27), unless the reader clicked. */
   function _paintFlowThinking(el, part, doc) {
     var text = String((part && part.text) || '').trim();
     var live = _thinkingIsLive(doc, part);
@@ -10824,9 +10824,8 @@
     else body.textContent = text;
   }
 
-  /** Paints a turn's end with the answer's words kept where they are on the
-   *  screen, while the thinking above them closes. What a short chat cannot
-   *  scroll becomes room above its first message, until the next is sent. */
+  /** Paints a turn's end, the thinking closing, with the answer's words kept in place. What a
+   *  short chat cannot scroll becomes room above its first message, until the next is sent. */
   function _paintTurnEnd(turnId, paint) {
     var bubble = messagesEl && _bubbleForTurn(turnId, false);
     var answer = bubble && Array.from(bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration')).pop();
