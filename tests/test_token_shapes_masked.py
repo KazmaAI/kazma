@@ -65,7 +65,7 @@ def _tokens() -> dict[str, tuple[str, str]]:
         "slack_app": "xa" + "pp-1-A0" + "12345678-" + "9" * 13 + "-" + "abc123" * 8,
         "slack_bot": "xo" + "xb-1234567890-" + "abc" * 8,
         "npm": "np" + "m_" + "9aB" * 12,
-        "pypi": "py" + "pi-" + "Ab_9-z" * 18,
+        "pypi": "py" + "pi-AgE" + "Ab_9-z" * 18,
         "github": "gh" + "p_" + _PAD + "1234",
         "gitlab": "gl" + "pat-" + _PAD,
         "huggingface": "h" + "f_" + _PAD,
@@ -96,6 +96,11 @@ def test_each_shape_is_masked(name):
     assert token_shapes.has_token(text)
 
 
+@pytest.mark.parametrize("suffix", ["_", "\u0639"])
+def test_npm_edge(suffix):
+    assert token_shapes.mask_tokens(TOKENS["npm"][1] + suffix) == "****" + suffix
+
+
 def test_an_authorization_scheme_word_stays():
     text, secret = TOKENS["authorization"]
     assert "Bearer ****" in token_shapes.mask_tokens(text)
@@ -108,7 +113,8 @@ def test_an_authorization_scheme_word_stays():
     "kazma_core.security.token_shapes",
     "sort_key and public_key are settings",
     "npm_config_registry", "npm_" + "z" * 35, "npm_" + "z" * 37,
-    "pypi-package-index", "mypypi-" + "z" * 90,
+    "docs/pypi-simple-index-mirror-configuration-guide.md", "pypi-package-index-mirror-configuration-tools",
+    "anpm_" + "z" * 36, "pypi-package-index", "mypypi-" + "z" * 90,
     "token 12 of 40",
     "C:\\Users\\me\\Documents\\notes.md",
     "https://api.example.com/v1/models?page=2",

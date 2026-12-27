@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import threading
 
+from kazma_core.errors import redact_secrets
+from kazma_core.security.url_credentials import mask_url_userinfo
 from kazma_core.agent.tool_scope import resolve_in_scope
 from kazma_core.security.process_budget import OutputLimitExceeded
 from kazma_core.tools.file_write import _get_workspace
@@ -81,7 +83,7 @@ async def lint_code(path: str) -> str:
 
 def _why(exc: BaseException) -> str:
     """The system's own words for a program that did not start, else the kind."""
-    return (isinstance(exc, OSError) and exc.strerror) or type(exc).__name__
+    return redact_secrets(mask_url_userinfo(exc.strerror or str(exc))) if isinstance(exc, OSError) else type(exc).__name__
 
 
 async def format_code(path: str) -> str:
@@ -210,7 +212,7 @@ async def run_unit_tests(test_path: str) -> str:
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
         report = f"Test results (Exit code {res.returncode}):\n{combined}"
-        if res.returncode in (4, 5):  # usage error or no tests collected
+        if res.returncode in (2, 4, 5, 125, 126):  # collection, usage, no tests or launcher refusal
             raise KnownEffectError(f"Error: {report}")
         if res.returncode not in (0, 1):
             return effect_unknown(f"Error: {report}")

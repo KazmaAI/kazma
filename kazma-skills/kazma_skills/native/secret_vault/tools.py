@@ -30,6 +30,7 @@ from kazma_core.db.pg_helpers import store_errors
 from kazma_core.security import vault as _vault
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
 from kazma_core.spaces.connected_accounts import connecting
+from kazma_core.spaces.scope import NoSpaceBound
 
 
 def _refuse_kazma_owned(name: str) -> None:
@@ -84,6 +85,8 @@ async def vault_store(
         raise KnownEffectError("Error: The vault key does not match the stored secrets.") from None
     except RefusedBeforeEffect:
         raise
+    except (PermissionError, NoSpaceBound, ValueError, TypeError) as exc:
+        raise RefusedBeforeEffect(f"Error: Vault write refused ({type(exc).__name__}).") from None
     except sqlite3.Error as exc:
         raise KnownEffectError(f"Error: storing secret failed ({type(exc).__name__}).") from None
     except Exception as exc:
@@ -170,8 +173,10 @@ async def vault_delete(name: str) -> str:
         deleted = await asyncio.to_thread(vault.delete, name)
     except RefusedBeforeEffect:
         raise
+    except (PermissionError, NoSpaceBound, ValueError, TypeError) as exc:
+        raise RefusedBeforeEffect(f"Error: Vault write refused ({type(exc).__name__}).") from None
     except sqlite3.Error as exc:
-        # Local single-statement failure. A remote connection loss can follow commit.
+        # The SQLite vault deletes with one statement.
         raise KnownEffectError(f"Error: Deleting the secret failed ({type(exc).__name__}).") from None
     except store_errors() as exc:
         return effect_unknown(f"Error: Could not confirm deletion ({type(exc).__name__}).")

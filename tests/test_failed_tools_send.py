@@ -22,7 +22,21 @@ async def _check(monkeypatch, tool, args, uncertain):
     monkeypatch.setattr("kazma_core.swarm.safety.get_safety", lambda: SimpleNamespace(enabled=False))
     registry = LocalToolRegistry()
     registry.register()(tool)
-    result = await registry.execute(tool.__name__, args)
+    if uncertain and tool.__module__ == setup.__name__:
+        from kazma_core.agent.effect_journal import EffectUncertain, execute_effect
+        state = {"thread_id": "install", "created_at": "turn", "tenant_id": "default"}
+        async def run(name, params):
+            nonlocal result
+            result = await registry.execute(name, params)
+            return result
+        with pytest.raises(EffectUncertain) as caught:
+            await execute_effect(SimpleNamespace(execute=run), state, {"name": tool.__name__, "id": "1"}, args)
+        from kazma_core.agent.unknown_outcome import unknown_outcome_answer
+        error = caught.value
+        assert error.reason and error.reason == result["content"]
+        assert error.reason.rstrip(".") in unknown_outcome_answer(error.tool, args, error.kind, reason=error.reason)
+    else:
+        result = await registry.execute(tool.__name__, args)
     assert result["is_error"] is True, result
     assert result["content"].startswith("Error:"), result
     assert result.get("effect_uncertain", False) is uncertain, result
@@ -53,10 +67,11 @@ async def test_send_failure(monkeypatch, tool, args, case):
 
 @pytest.mark.parametrize("tool", [setup.install_python_packages, setup.install_npm_packages])
 @pytest.mark.parametrize("case", [
-    "exit", "timeout", "lost", "refusal", "missing", "denied", "folder", 267, 216, 4551, 1260, 740, "long", "late", "early", "success",
+    "exit", "timeout", "lost", "refusal", "missing", "denied", "folder", 267, 216, 4551, 1260, 740, "long", "late", "early", "success", "bad", "option", "masked",
 ])
 async def test_install_failure(monkeypatch, tmp_path, tool, case, caplog):
     monkeypatch.setattr("kazma_core.safety.call_preflight.call_refusal", AsyncMock(return_value=None))
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(setup, "_get_workspace", lambda: tmp_path)
     monkeypatch.setattr("kazma_core.safety.install_edits.refuse_install_path", Mock())
     monkeypatch.setattr("kazma_core.safety.install_edits.refuse_reached_install", Mock())
@@ -65,6 +80,16 @@ async def test_install_failure(monkeypatch, tmp_path, tool, case, caplog):
     monkeypatch.setattr("kazma_core.security.low_integrity.low_command", lambda cmd, **kw: cmd)
     runner = AsyncMock(return_value=SimpleNamespace(returncode=1, stdout="checking demo", stderr="install failed"))
     address = "https://onlytoken@host/demo"
+    if case in ("bad", "option", "masked"):
+        runner.side_effect = OSError("cannot start " + address)
+        monkeypatch.setattr(setup, "run_off_loop", runner)
+        with pytest.raises(RefusedBeforeEffect) as caught:
+            await tool([{"bad": address + ";", "option": "--url=" + address, "masked": address}[case]])
+        assert "onlytoken" not in str(caught.value)
+        assert {"bad": "Invalid", "option": "option", "masked": "cannot start"}[case] in str(caught.value)
+        if case == "masked":
+            assert caught.value.__suppress_context__ and caught.value.__cause__ is None
+        return
     if case == "success":
         runner.return_value.returncode = 0
     elif isinstance(case, int):
@@ -98,6 +123,10 @@ async def test_install_failure(monkeypatch, tmp_path, tool, case, caplog):
             assert "onlytoken" not in message and "private-command" not in message
             assert "TimeoutExpired" in message and "stopped after 90 seconds" in message
         assert "stopped after 90 seconds" in content and "Some packages may be installed." in content
+    elif case == "lost":
+        assert "Could not confirm" in content and "OSError" in content
+    elif case == "refusal":
+        assert "blocked" in content
     elif case == "long":
         assert len(content) < 12300 and "failed https" in content and content.endswith("end")
         assert "TRUNCATED" in content
@@ -147,7 +176,7 @@ async def test_workspace_refusal(monkeypatch):
 
 
 @pytest.mark.parametrize("error", [
-    "internal_error", "fatal_error", "request_timeout", "service_unavailable", "invalid_auth", None, "", " ", {}, {"ok": False},
+    "internal_error", "fatal_error", "request_timeout", "service_unavailable", "invalid_auth", 42, None, "", " ", {}, {"ok": False},
 ])
 async def test_slack_delivery(monkeypatch, error):
     from kazma_gateway import send_report

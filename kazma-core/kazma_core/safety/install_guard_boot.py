@@ -59,7 +59,7 @@ _sys.path.insert(0, _os.getcwd())  # as ``python -m pytest``: the project's modu
 try:
     import pytest as _pytest
     _status = _pytest.main(_sys.argv[1:])
-except (Exception, SystemExit, KeyboardInterrupt):
+except BaseException:  # pytest skips and cancellation must not look like exit 1
     import traceback
     traceback.print_exc()
     raise SystemExit(3)

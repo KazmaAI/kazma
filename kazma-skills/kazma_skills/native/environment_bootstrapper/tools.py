@@ -15,7 +15,7 @@ from kazma_core.tools.file_write import _get_workspace
 # 90s pip/npm installs used to run ON the event loop (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
-from kazma_core.errors import redact_secrets
+from kazma_core.errors import ErrorInfo, redact_secrets, safe_error
 from kazma_core.security.url_credentials import mask_url_userinfo
 
 logger = logging.getLogger(__name__)
@@ -33,8 +33,9 @@ def _installer_error(name: str, exc: Exception, started: bool) -> str:
         message = f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds ({kind})."
     else:
         message = f"Error: Could not confirm {name} installation ({kind})."
-    logger.warning("%s", message)
-    return effect_unknown(message)
+    info = safe_error(exc, log=False)
+    logger.warning("[error] ref=%s %s", info.ref, message)
+    return effect_unknown(ErrorInfo(message, code=info.code, ref=info.ref))
 
 
 def _installer_output(res: subprocess.CompletedProcess[str]) -> str:
