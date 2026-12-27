@@ -2382,6 +2382,9 @@ DECLARED: dict[str, str] = {
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",
+    "kazma-core/kazma_core/arabic/direction.py":
+        "only an Arabic text runs from right to left, so only there a Latin name needs a mark before its sign; "
+        "the one Arabic word is the conjunction written against that name; tests/test_catalog_direction.py",
     "kazma-core/kazma_core/agent/task_preset.py":
         "the /long status lines, one English string and one Arabic string; "
         "language_lock.in_their_language picks by what the person wrote; nothing is decided "
