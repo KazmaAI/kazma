@@ -1119,7 +1119,7 @@ class FallbackChain:
             return primary_result
 
         # Lazy import to avoid circular dependency.
-        from kazma_core.swarm.task import HandoffRecord as _HandoffRecord
+        from kazma_core.swarm.task import HandoffRecord as _HandoffRecord, WorkerResult
 
         # Track all attempted results for the caller to inspect.
         self.attempted_results = []

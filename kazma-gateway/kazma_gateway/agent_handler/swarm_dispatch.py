@@ -569,9 +569,10 @@ async def _dispatch_swarm_from_chat(
     try:
         result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
-        # Format result for chat
+        # Format result for chat. One worker's findings; a pattern of several
+        # workers keeps its full report, with every step.
         partial = (getattr(result, "status", "") == "timeout"
-                   and any(wr.output for wr in result.worker_results))
+                   and len(result.worker_results) == 1 and bool(result.worker_results[0].output))
         if partial:
             from kazma_core.swarm.chat_delivery import partial_message
 

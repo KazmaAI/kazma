@@ -13,10 +13,11 @@ from kazma_core.llm_provider import ToolCall
 from kazma_core.swarm import SwarmConfig, SwarmTask
 from kazma_core.swarm.chat_delivery import INLINE_MAX_CHARS, _delivery_message
 from kazma_core.swarm.engine import SwarmEngine
-from kazma_core.swarm.reliability import RetryPolicy
+from kazma_core.swarm.reliability import FallbackChain, RetryPolicy
 from kazma_core.swarm.task import TaskResult, TaskStatus, TaskType, WorkerResult
 from kazma_core.swarm.wait_clock import current_clock
-from kazma_core.swarm.worker import InProcessWorker, deadline_findings
+from kazma_core.swarm.worker import DeadlineFindings, InProcessWorker, deadline_findings
+from kazma_core.swarm.worker_dispatch import _timeout_with_findings
 
 
 @pytest.mark.asyncio
@@ -98,13 +99,15 @@ async def test_rounds_and_scope(monkeypatch):
         calls = [ToolCall(id=str(index), name="file_read", arguments={"path": str(index)})] if index else []
         return SimpleNamespace(content=text, tool_calls=calls, cost_usd=0.01, usage={"prompt_tokens": 2})
 
-    chat = AsyncMock(side_effect=[reply("first", 1), reply("first", 2), reply("second"),
-                                  reply("   "), reply("other")])
+    chat = AsyncMock(side_effect=[reply("first", 1), reply("first", 2), reply("second"), reply("nested"),
+                                  reply("   "), reply("other"), reply("kept", 1), reply("  ", 2), reply("")])
     monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", chat)
 
     async def after_reply(task, started, span):
         answer = await worker.dispatch(task.prompt)
         assert answer["output"] == task.prompt
+        if task.prompt == "second":
+            await asyncio.create_task(worker.dispatch("nested"))  # another task's words are not this one's
         raise TimeoutError
 
     monkeypatch.setattr(engine, "_dispatch_inner", after_reply)
@@ -112,10 +115,31 @@ async def test_rounds_and_scope(monkeypatch):
     assert deadline_findings.get() is None
     assert [wr.output for wr in first.worker_results] == ["first\n\nsecond"]
     assert first.total_tokens == 6 and first.total_cost == pytest.approx(0.03)
+    assert first.worker_results[0].duration_seconds < 60
     for prompt, kind in [("   ", TaskType.DISPATCH), ("other", TaskType.PIPELINE)]:
         result = await engine._run_admitted(SwarmTask(prompt=prompt, type=kind), perf_counter(), None)
         assert result.status == "timeout" and not result.worker_results
-    assert chat.await_count == 5 and registry.execute.await_count == 2
+    assert (await worker.dispatch("read"))["output"] == "kept"
+    assert chat.await_count == 9 and registry.execute.await_count == 4
+
+
+def test_only_a_found_text_ends_the_retries():
+    progress = DeadlineFindings(None)
+    token = deadline_findings.set(progress)
+    try:
+        assert not _timeout_with_findings({"status": "timeout"})
+        progress.texts["found"] = None
+        assert _timeout_with_findings({"status": "timeout"}) and not _timeout_with_findings({"status": "error"})
+    finally:
+        deadline_findings.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_that_raises_leaves_the_next_one():
+    asked = AsyncMock(side_effect=[TimeoutError("late"), WorkerResult("two", "id", "success", "done")])
+    chain = FallbackChain(["one", "two"])
+    assert (await chain.execute(WorkerResult("w", "id", "error", ""), dispatch_worker=asked)).output == "done"
+    assert chain.attempted_results[0].error == "late"
 
 
 @pytest.mark.parametrize(("seconds", "en", "ar"), [
@@ -148,17 +172,37 @@ async def test_command_partial(monkeypatch, platform):
         expected = _delivery_message(engine.dispatch.await_args.args[0], result)[0]
         assert send.await_args.args[4] == expected
         assert warning in expected and "Final Aggregated Output" not in expected
+    for rows in ([("a", "success", "step one"), ("b", "success", "step two"), ("c", "timeout", "")],
+                 [("a", "timeout", "")]):
+        engine.dispatch.return_value = TaskResult("id", "timeout", error="Worker 'c' timed out", worker_results=[
+            WorkerResult(name, "id", status, text) for name, status, text in rows])
+        await chat._dispatch_swarm_from_chat(msg, None, None, "t", engine, ["a", "c"], "Read this", "pipeline")
+        said = send.await_args.args[4]
+        assert "Partial result" not in said and all(text in said for *_, text in rows)
+
+
+@pytest.mark.parametrize("prompt,limit,changed", [("read", "time limit", "changed"), ("اقرأ", "المهلة", "غيّرت")])
+def test_partial_without_a_limit(prompt, limit, changed):
+    result = TaskResult("id", "partial", worker_results=[WorkerResult("w", "id", "success", "finding")])
+    task = SwarmTask(prompt=prompt)
+    said = _delivery_message(task, result)[0]
+    assert "finding" in said and limit not in said and changed not in said
+    result.metadata["execution_outcome"] = "unknown"
+    assert changed in _delivery_message(task, result)[0]
 
 
 @pytest.mark.asyncio
-async def test_partial_export(monkeypatch):
+@pytest.mark.parametrize(("status", "heading"), [
+    ("timeout", "Partial result"), ("partial", "Partial result"), ("success", "Research Summary"),
+])
+async def test_partial_export(monkeypatch, status, heading):
     from kazma_ui.research_panel import routes
 
     task = SwarmTask(prompt="read")
-    task.result = TaskResult(task.id, "timeout", worker_results=[WorkerResult("w", "id", "timeout", "finding")])
+    task.result = TaskResult(task.id, status, worker_results=[WorkerResult("w", "id", status, "finding")])
     monkeypatch.setattr(routes, "_find_task", lambda _: (None, task))
     generate = AsyncMock(return_value="Saved to: report.md")
     monkeypatch.setattr(routes, "_generate", generate)
     export = next(r.endpoint for r in routes.create_research_router().routes if r.name == "export_research")
     await export(task.id, {})
-    assert generate.await_args.args[2][0] == {"heading": "Partial result", "body": "finding"}
+    assert generate.await_args.args[2][0] == {"heading": heading, "body": "finding"}
