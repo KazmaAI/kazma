@@ -129,32 +129,48 @@ def _engine_with_writer(store: TaskStore) -> tuple[SwarmEngine, asyncio.Event]:
     return engine, wrote
 
 
+async def _ran_out_of_time(store: TaskStore, kind: str) -> SwarmTask:
+    """A run its own deadline ended after its tool had run.
+
+    A busy machine can spend 0.3 s before the tool starts. Then nothing ran
+    and there is nothing to record, so the same run gets a longer deadline.
+    """
+    task_type, workers, meta = _TYPES[kind]
+    for deadline in (0.3, 3.0, 15.0):
+        engine, wrote = _engine_with_writer(store)
+        task = SwarmTask(prompt="p", id=_id(kind), type=task_type, workers=workers, timeout=deadline,
+                         metadata=dict(meta))
+        await asyncio.wait_for(engine.dispatch(task), deadline + 10)
+        if wrote.is_set():
+            return task
+    raise AssertionError("the tool never ran before the deadline, not even within 15 seconds")
+
+
 @pytest.mark.parametrize("cause", _CAUSES)
 @pytest.mark.parametrize("kind", sorted(_TYPES))
 async def test_every_interruption_records_the_tools_that_ran(store: TaskStore, kind: str, cause: str) -> None:
-    task_type, workers, meta = _TYPES[kind]
-    engine, wrote = _engine_with_writer(store)
-    deadline = 0.3 if cause == "deadline" else 60.0
-    task = SwarmTask(prompt="p", id=_id(kind), type=task_type, workers=workers, timeout=deadline,
-                     metadata=dict(meta))
-    caller = asyncio.create_task(engine.dispatch(task))
-    if cause == "caller":
-        await asyncio.wait_for(wrote.wait(), 5)
-        caller.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await caller  # the caller's own stop is raised, never a user's cancel
-    elif cause == "deadline":
-        await asyncio.wait_for(caller, 10)
+    if cause == "deadline":
+        task = await _ran_out_of_time(store, kind)
     else:
+        task_type, workers, meta = _TYPES[kind]
+        engine, wrote = _engine_with_writer(store)
+        task = SwarmTask(prompt="p", id=_id(kind), type=task_type, workers=workers, timeout=60.0,
+                         metadata=dict(meta))
+        caller = asyncio.create_task(engine.dispatch(task))
         await asyncio.wait_for(wrote.wait(), 5)
-        if cause == "cancel":
-            assert await engine.cancel_task(task.id) is True
-        elif cause == "reap":
-            task.started_at = (datetime.now(UTC) - timedelta(seconds=100_000)).isoformat()
-            assert engine.reap_stale_tasks() == 1
+        if cause == "caller":
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller  # the caller's own stop is raised, never a user's cancel
         else:
-            assert await engine.stop_all_runs() == 1
-        await asyncio.wait_for(caller, 10)
+            if cause == "cancel":
+                assert await engine.cancel_task(task.id) is True
+            elif cause == "reap":
+                task.started_at = (datetime.now(UTC) - timedelta(seconds=100_000)).isoformat()
+                assert engine.reap_stale_tasks() == 1
+            else:
+                assert await engine.stop_all_runs() == 1
+            await asyncio.wait_for(caller, 10)
 
     stored = store.get_task(task.id)
     meta_out = {**(stored.result.metadata or {})}
@@ -214,10 +230,13 @@ async def test_without_the_flush_the_row_still_reads_running(store: TaskStore, m
 
 async def test_a_caller_deadline_raises_timeout_not_a_user_cancel(store: TaskStore) -> None:
     """The SW-E04 witness inverted."""
-    engine, wrote = _engine_with_writer(store)
-    task = SwarmTask(prompt="p", id=_id("callerdeadline"), workers=["w"])
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(engine.dispatch(task), timeout=0.3)
+    for deadline in (0.3, 3.0, 15.0):  # longer when a busy machine hasn't reached the tool
+        engine, wrote = _engine_with_writer(store)
+        task = SwarmTask(prompt="p", id=_id("callerdeadline"), workers=["w"])
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(engine.dispatch(task), timeout=deadline)
+        if wrote.is_set():
+            break
     stored = store.get_task(task.id)
     assert stored.result.error != "Cancelled by user"
     assert stored.result.metadata["interrupted_by"] == "caller_stopped"
