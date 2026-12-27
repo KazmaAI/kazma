@@ -73,10 +73,11 @@ _REDACTED = "<redacted>"
 # Consume web URLs first. Known roots also occur glued to words and flags.
 _KNOWN_ROOT = r"(?i:/(?:home|users|root|etc|var|opt)/)"
 _PRIVATE_ROOT = re.compile(_KNOWN_ROOT)
+_ROOT_IN_ADDRESS = re.compile(r"(?<=[=,])" + _KNOWN_ROOT + r"[^\s'\"&]*+")
 _REDACT_PATHS = re.compile(
     r"""(?P<web>(?i:https?://)[^\s'"]++)|"""
     r"""(?P<quote>(?P<single>')|")?(?P<path>"""
-    r"""(?:\b(?i:file|sqlite(?:\+aiosqlite)?):|\b[A-Za-z]:[\\/]|"""
+    r"""(?:\b(?i:file|sqlite(?:\+aiosqlite)?):(?=[\\/])|\b[A-Za-z]:[\\/]|"""
     + _KNOWN_ROOT +
     r"""|(?<![\w\\/])(?:/(?=[^\W_]|[.~])|\\\\))"""
     r"""(?(quote)(?(single)[^'\r\n]*+|[^"\r\n]*+)|[^\s'"]*+))(?(quote)(?P=quote))"""
@@ -277,7 +278,7 @@ class _Redactor:
     def sub(self, replacement: str, text: str) -> str:
         def hide_path(match: re.Match[str]) -> str:
             if match["web"]:
-                return match[0]
+                return _ROOT_IN_ADDRESS.sub(lambda _: replacement, match[0])
             path = match["path"]
             if not path.startswith("/") or _PRIVATE_ROOT.search(path):
                 return replacement
@@ -361,13 +362,15 @@ def tool_error_reason(message: str) -> str:
     from kazma_core.security.url_credentials import mask_url_userinfo
 
     def filename(match: re.Match[str]) -> str:
-        if match["web"]:
+        # A match glued to a word is the tail of a relative path (src/home/page.tsx).
+        if match["web"] or (match.start() and safe[match.start() - 1].isalnum()):
             return match[0]
         quote = match["quote"] or ""
         name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
         return quote + (name or "<path>") + quote
 
-    return _REDACT_PATHS.sub(filename, redact_secrets(mask_url_userinfo(message)))
+    safe = redact_secrets(mask_url_userinfo(message))
+    return _REDACT_PATHS.sub(filename, safe)
 
 
 def verbose_errors() -> bool:

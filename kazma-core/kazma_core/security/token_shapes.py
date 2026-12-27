@@ -41,11 +41,11 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
                    r"\\?/(?:services|workflows|triggers|actions|commands)\\?/" + _HOOK_TAIL + ")"),
     ("discord_hook", r"(?i:(?P<keep_discord>" + _HTTP + r"(?:(?:canary|ptb|www)\.)?discord(?:app)?\.com(?::443)?)"
                      r"\\?/api\\?/(?:v\d++\\?/)?webhooks\\?/\d++\\?/" + _HOOK_TAIL + ")"),
-    ("teams_hook", r"(?i:(?P<keep_teams>" + _HTTP + r"(?:[\w-]++\.webhook|outlook)\.office\.com)"
+    ("teams_hook", r"(?i:(?P<keep_teams>" + _HTTP + r"(?:[\w-]++\.webhook|outlook)\.office\.com(?::443)?)"
                    r"\\?/webhook(?:b2)?\\?/" + _HOOK_TAIL + ")"),
     ("workflow", r"(?i:(?P<keep_flow>" + _HTTP + r"[\w.-]+?\.(?:logic\.azure|api\.powerplatform)\.com)"
                  r"(?=\\?/|\?)" + _HOOK_TAIL + ")"),
-    ("signature", r"(?i:(?P<keep_sig>[?&]sig=)(?:[-a-z0-9._~%/?=+:@!*]|\\/)++)"),
+    ("signature", r"(?i:(?P<keep_sig>(?:[?&]|\\u0026|%26)(?:amp;)*+sig(?:=|%3d))(?:[-a-z0-9._~%/?=+:@!*]|\\/)++)"),
     # An Authorization header's credential: Bearer/Basic/Token, 16+ with a
     # digit or 24+ ("basic configuration" is prose); Discord's "Bot" carries
     # its dotted token.

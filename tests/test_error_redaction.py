@@ -75,6 +75,24 @@ def test_repair_provider_sentence():
     )
 
 
+@pytest.mark.parametrize("words", ["No such file: report.txt", "sqlite: database is locked"])
+def test_a_word_before_a_colon_is_no_path(words):
+    assert validation_error(ValueError(words)) == words
+
+
+@pytest.mark.parametrize("glue", ["?file=", "?a=1&f=", ","])
+def test_a_private_path_inside_an_address(glue):
+    words = f"see https://example.com/users/list{glue}/home/private/x"
+    assert validation_error(ValueError(words)) == words.replace("/home/private/x", "<redacted>")
+
+
+def test_a_relative_path_keeps_its_name_for_the_model():
+    from kazma_core.errors import tool_error_reason
+
+    words = "bad JSON path: 'src/home/page.tsx' in shop/users/list"
+    assert tool_error_reason(words) == words
+
+
 def test_validation_instructions_survive():
     words = ("chat_id must be an integer, use either a/b or c/d, 24/7 and/or 27/12/2026. "
              "See https://example.com/a/b or /api/chat/stream and try /swarm.")

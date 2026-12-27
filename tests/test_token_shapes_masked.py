@@ -90,6 +90,7 @@ _HOOKS = [
     ("www.discord.com", "/api/webhooks/456/"),
     ("discord.com:443", "/api/webhooks/789/"),
     ("outlook.office.com", "/webhook/example/"),
+    ("outlook.office.com:443", "/webhook/other/"),
     ("prod.region.logic.azure.com", "/workflows/test?sig="),
     ("x.api.powerplatform.com", "/run?x=1&sig="),
     ("x.environment.api.powerplatform.com", "/other/"),
@@ -121,7 +122,7 @@ def test_repair_hook_scheme(scheme):
     assert token_shapes.mask_tokens(host + slash + "services" + slash + "T" + slash + _PAD) == host + "****"
 
 
-@pytest.mark.parametrize("query", ["?sig=", "?other=1&sig="])
+@pytest.mark.parametrize("query", ["?sig=", "?other=1&sig=", r"?a=1\u0026sig=", "?a=1&amp;amp;sig=", "?a=1%26sig%3D"])
 def test_repair_signature(query):
     prefix = "https://example.org/a" + query
     assert token_shapes.mask_tokens(prefix + _PAD + "&end=2") == prefix + "****&end=2"
