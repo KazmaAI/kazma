@@ -902,6 +902,9 @@ class LocalToolRegistry:
                 # Preserve the uncertainty through output hooks. A returned
                 # failure does not prove that a mutator made no changes.
                 payload["effect_uncertain"] = True
+            elif _invoked and not _read_only:
+                # Swarm passes raw registry results to the loop breaker.
+                payload["tool_name"] = tool_name
             # What a swarm task has read: its next fetch is judged by it (a
             # call that fetched an address read outside text, receipt or not).
             from kazma_core.safety.outside_text_fetch import record_registry_result

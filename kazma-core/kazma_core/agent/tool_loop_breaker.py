@@ -45,7 +45,7 @@ HARD_FAILURE_THRESHOLD = 3
 # rounds of refusals with no successful call in between -- instead of the
 # three hard rounds that ended a turn after three honest typos (resilience
 # plan D1, live 2026-11-04). The SAME call refused again with the same
-# arguments is a loop, not a correction, and stops at once.
+# arguments stops at once unless a successful change intervened.
 REFUSAL_ALLOWANCE = 6
 _REFUSED_SIGNATURES_KEPT = 48
 
@@ -288,7 +288,7 @@ def classify_tool_result(result: dict[str, Any]) -> ToolOutcome:
     if _SILENT_DEATH.search(words):
         return ToolOutcome.HARD
 
-    # Refused before anything ran (the registry marks it): correctable. A
+    # The registry also marks repeat-safe KnownEffectError as correctable. A
     # result whose effects are unknown is never a refusal, whatever it says.
     if result.get("refused") and not result.get("effect_uncertain"):
         inferred = (
@@ -523,12 +523,13 @@ def update_breaker(
       - Pure policy / empty / user_deny rounds → reset consecutive to 0
         (control-plane signals, not tool health death).
       - Cap +1 per call regardless of parallel sibling count.
-      - REFUSED (refused before anything ran) never credits the hard counter
+      - REFUSED (including KnownEffectError) never credits the hard counter
         and never resets it: a round with a refusal and no OK adds 1 to its
         own count, which trips at ``refusal_allowance``; an OK resets it. A
         call refused again with the same arguments (``signatures_by_id``:
         tool_call_id -> ``tool_signature``, kept across the turn in
-        ``previous_refused_signatures``) trips at once.
+        ``previous_refused_signatures``) trips at once unless a successful
+        non-read-only call intervened.
     """
     stamped: list[dict[str, Any]] = []
     outcomes: list[ToolOutcome] = []
@@ -561,6 +562,24 @@ def update_breaker(
 
     refusals = 0 if has_ok else previous_refusals + (1 if has_refused else 0)
     known = list(previous_refused_signatures or ())
+    if known and has_ok:
+        from kazma_core.safety.side_effects import is_read_only
+
+        # Parallel results have no reliable order. Expire only older rounds,
+        # then remember every refusal from this batch.
+        for result in stamped:
+            name = result.get("name") or result.get("tool_name")
+            if (
+                result["outcome"] == ToolOutcome.OK
+                and name
+                and not result.get("is_error")
+                and not result.get("effect_uncertain")
+                and not result.get("not_run")
+                and not result.get("refused")
+                and not is_read_only(name)
+            ):
+                known.clear()
+                break
     repeated: list[str] = []
     for tr2, outcome in zip(stamped, outcomes, strict=True):
         if outcome != ToolOutcome.REFUSED:
