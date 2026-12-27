@@ -136,12 +136,21 @@ def test_research_restarts(lang, tmp_path, monkeypatch):
             assert sessions.update_session(sid, status="running").status == "running"
         monitor.tick()
         assert [p.link for p in open_problems._acquisition(lang)] == ["/research?session=" + other]
+        unknown = [dict(row, job_status=None) for row in monitor.recent_alerts(lang)]
+        with monkeypatch.context() as no_record:  # the monitor has no word on the job: keep the problem
+            no_record.setattr(monitor, "recent_alerts", lambda _lang: unknown)
+            assert "/research?session=" + good in [p.link for p in open_problems._acquisition(lang)]
+        sessions.update_session(bad, status="interrupted")  # cut off a second time: listed once
+        monitor.tick()
+        assert [p.link for p in open_problems._acquisition(lang)].count("/research?session=" + bad) == 1
+        sessions._claim_session(bad, sessions._process_owner(), tmp_path)
         sessions.update_session(good, status="done")
+        sessions.update_session(bad, status="running")
         sessions.update_session(bad, status="error")
         monitor.tick()
         assert sorted(p.link for p in open_problems._acquisition(lang)) == sorted(
             "/research?session=" + sid for sid in (bad, other))
-        assert sum(r["status"] == "interrupted" for r in monitor.recent_alerts(lang)) == 2
+        assert sum(r["status"] == "interrupted" for r in monitor.recent_alerts(lang)) == 3
     finally:
         store.close()
 
