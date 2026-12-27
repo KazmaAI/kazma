@@ -33,6 +33,14 @@ _RELEASE_REPO = "KazmaAI/kazma"
 _RELEASE_API = f"https://api.github.com/repos/{_RELEASE_REPO}/releases/latest"
 
 
+def fetch_release(url: str):
+    from kazma_core.eventloop import run_coroutine_sync
+    from kazma_core.security.pinned_request import pinned_request
+
+    return run_coroutine_sync(pinned_request("GET", url, timeout=10, max_bytes=524288),
+                              name="kazma-release")
+
+
 def _release_key(version: str) -> tuple[int, ...]:
     """A version's numbers, pre-release and ``+local`` parts ignored.
 
@@ -1153,7 +1161,8 @@ class SettingsManager:
         """Full reset of all settings."""
         return self._cs.reset_all()
 
-    def check_updates(self) -> dict[str, Any]:
+    @staticmethod
+    def check_updates(*, fetch=None) -> dict[str, Any]:
         """Is a newer Kazma release out? Asks GitHub, the one channel Kazma ships through.
 
         Never PyPI: no Kazma package is published there, so ``kazma`` is
@@ -1173,17 +1182,8 @@ class SettingsManager:
             "update_available": False,
         }
         try:
-            import httpx
-
-            resp = httpx.get(
-                _RELEASE_API,
-                timeout=10.0,
-                headers={"Accept": "application/vnd.github+json"},
-                follow_redirects=True,
-                verify=shared_ssl_context(),
-            )
+            resp = (fetch or fetch_release)(_RELEASE_API)
         except Exception as exc:
-            logger.warning("Update check could not reach GitHub: %s", exc)
             result["error"] = f"GitHub could not be reached ({type(exc).__name__})"
             return result
         if resp.status_code != 200:
@@ -1193,13 +1193,17 @@ class SettingsManager:
             data = resp.json()
         except ValueError:
             data = None
-        tag = str(data.get("tag_name") or "").strip() if isinstance(data, dict) else ""
+        tag = data.get("tag_name") if isinstance(data, dict) else None
+        tag = tag.strip() if isinstance(tag, str) else ""
         latest = tag[1:] if tag.startswith("v") else tag
-        if not latest:
+        from packaging.version import Version
+
+        # The updater accepts only stable vMAJOR.MINOR.PATCH tags.
+        if not re.fullmatch(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag):
             result["error"] = "GitHub listed no release"
             return result
         result["latest_version"] = latest
-        result["update_available"] = _release_key(latest) > _release_key(get_base_version())
+        result["update_available"] = Version(latest) > Version(get_base_version())
         result["release_url"] = f"https://github.com/{_RELEASE_REPO}/releases/tag/{tag}"
         return result
 

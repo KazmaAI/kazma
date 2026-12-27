@@ -603,18 +603,19 @@ def test_force_on_the_latest_version_reinstalls(github, monkeypatch):
 
 @pytest.fixture
 def settings_github(monkeypatch):
-    import httpx
+    from kazma_core.security import pinned_request
 
     seen: list[str] = []
 
     def install(answer: Any) -> list[str]:
-        def fake_get(url: str, **_kw: Any) -> _Resp:
+        async def fake_get(method: str, url: str, **_kw: Any) -> _Resp:
+            assert method == "GET"
             seen.append(url)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
-        monkeypatch.setattr(httpx, "get", fake_get)
+        monkeypatch.setattr(pinned_request, "pinned_request", fake_get)
         return seen
 
     return install

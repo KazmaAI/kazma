@@ -152,6 +152,18 @@ A verified checkout alone does not establish that installation finished.
 
 State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off.
 
+## Daily update alerts
+
+Beside **Check for Updates** in Settings, choose all updates (the default) or
+off. Off stops automatic requests. The button still checks Kazma on demand.
+The page shows the saved results on your next visit.
+
+Once a day Kazma reads the public GitHub release and, if it uses PostgreSQL,
+the PostgreSQL version list. It sends neither installed versions nor identifiers.
+It reports repairs for the installed PostgreSQL major version and flags ended
+support. Checks install nothing. Unavailable sources are retried after an hour.
+One alert groups new results. Each new version is told once.
+
 ## Commands
 
 ```bash
