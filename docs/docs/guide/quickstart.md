@@ -342,11 +342,11 @@ Copy-Item .env.example .env
 ```
 
 ```dotenv
-# Required for the OpenAI provider:
-OPENAI_API_KEY=sk-...
+OPENAI_API_KEY=...
 
-# Or, for DeepSeek (key stored via provider config, not a dedicated env var —
-# see Configuration). Local servers (Ollama/LM Studio) need no key.
+# For DeepSeek, use these two lines instead
+# KAZMA_PROVIDER=deepseek
+# DEEPSEEK_API_KEY=...
 
 # Optional: Telegram gateway
 # TELEGRAM_BOT_TOKEN=123456:ABC...
@@ -355,7 +355,7 @@ OPENAI_API_KEY=sk-...
 # KAZMA_SECRET=generate-a-long-random-string
 ```
 
-> **Important:** Only `OPENAI_API_KEY` and `KAZMA_API_KEY` are read as generic env-var fallbacks by the LLM provider. Other providers (DeepSeek, Anthropic, xAI, …) are keyed through the ConfigStore provider list / `kazma.yaml` — there are **no** dedicated `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` env vars read by the code. See [Configuration → API keys](configuration#api-keys).
+For saved keys, provider variables and local servers, see [API keys](configuration#api-keys).
 
 ### Check `kazma.yaml`
 

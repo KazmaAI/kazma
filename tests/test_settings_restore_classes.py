@@ -166,7 +166,6 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
         "the TUI's Settings panel saves the settings it shows, through the server's "
         "single-setting route, or locally through the same settings_validation check"
     ),
-    "kazma-ui/kazma_ui/app.py::_bootstrap_services": ("llm.",),
     "kazma-ui/kazma_ui/providers.py::_purge": ("connectors.",),
     "kazma-ui/kazma_ui/routes_direct/settings.py::_save": ("memory.v2.", "knowledge."),
     "kazma-ui/kazma_ui/settings.py::api_save_document_settings": ("documents.",),

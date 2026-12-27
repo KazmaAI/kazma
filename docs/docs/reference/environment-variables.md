@@ -225,7 +225,8 @@ after.
 
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
-| `OPENAI_API_KEY` | unset | One provider key | OpenAI-compatible key; also used for the `dall-e` image-gen backend (OpenAI GPT Image). |
+| `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
+| `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
 | `KAZMA_API_KEY` | unset | Fallback | Generic API key fallback. |
 | `KAZMA_PROVIDER` | unset | Optional boot | Provider id at startup. |
 | `KAZMA_MODEL` | unset | Optional boot | Model id at startup. |
