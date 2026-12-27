@@ -284,6 +284,7 @@
             if (data.session) {
               var status = data.session.status;
               toast(status === 'cancelling' ? i18n('research.ui.cancelling') :
+                status === 'done' ? i18n('research.start_done') :
                 status === 'cancelled' ? i18n('research.cancelled') : stateLabel(status), 'info');
             }
             return;
@@ -300,7 +301,7 @@
     },
 
     resumeSession: function (id) {
-      var seq = ++liveSeq;
+      var seq = liveSeq;
       id = String(id || '').replace(/^session:/, '');
       fetch('/api/research/sessions/' + encodeURIComponent(id) + '/resume', {
         method: 'POST', credentials: 'same-origin',
@@ -309,7 +310,8 @@
           toast(data.error || i18n('research.ui.resume_failed'), 'error');
           return;
         }
-        if (left || seq !== liveSeq) return;
+        if (left || (seq !== liveSeq && liveSessionId !== data.session.id)) return;
+        ++liveSeq;
         liveSessionId = data.session.id;
         showLivePanel();
         applyLiveSession(data.session);
@@ -332,6 +334,7 @@
       var depth = depthEl ? depthEl.value : 'deep';
       var maxSources = srcEl ? parseInt(srcEl.value, 10) || 8 : 8;
       var seq = ++liveSeq;
+      liveSessionId = null;
       var btn = $('research-start-btn');
       var startLabel = (window.KAZMA_I18N && window.KAZMA_I18N.research_start_btn) || 'Start';
       if (btn) {
@@ -792,7 +795,7 @@
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
           if (seq === detailSeq) page.backToList();
-          page.load();
+          window.KazmaResearch.load();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -807,7 +810,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          page.load();
+          window.KazmaResearch.load();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -822,7 +825,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          page.loadArchived();
+          window.KazmaResearch.loadArchived();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -836,10 +839,11 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.archive_failed', 'Archive failed: ') + data.error, 'error'); return; }
           toast(i18n('research.archived_msg'), 'success');
-          page.load();
+          window.KazmaResearch.load();
           // If the archived panel is visible, refresh it too.
-          if ($('panel-archived') && $('panel-archived').style.display !== 'none') {
-            page.loadArchived();
+          var archived = document.getElementById('panel-archived');
+          if (archived && archived.style.display !== 'none') {
+            window.KazmaResearch.loadArchived();
           }
         })
         .catch(function () { toast(i18n('research.ui.archive_failed_2', 'Archive failed'), 'error'); });
@@ -854,7 +858,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.restore_failed', 'Restore failed: ') + data.error, 'error'); return; }
           toast(i18n('research.restored_msg'), 'success');
-          page.loadArchived();
+          window.KazmaResearch.loadArchived();
         })
         .catch(function () { toast(i18n('research.ui.restore_failed_2', 'Restore failed'), 'error'); });
     },
@@ -871,7 +875,7 @@
           if (data.error) { toast(i18n('research.ui.archive_failed', 'Archive failed: ') + data.error, 'error'); return; }
           toast(i18n('research.archived_msg'), 'success');
           if (seq === detailSeq) page.backToList();
-          page.load();
+          window.KazmaResearch.load();
         })
         .catch(function () { toast(i18n('research.ui.archive_failed_2', 'Archive failed'), 'error'); });
     },
@@ -888,7 +892,7 @@
           if (data.error) { toast(i18n('research.ui.restore_failed', 'Restore failed: ') + data.error, 'error'); return; }
           toast(i18n('research.restored_msg'), 'success');
           if (seq === detailSeq) page.backToList();
-          page.load();
+          window.KazmaResearch.load();
         })
         .catch(function () { toast(i18n('research.ui.restore_failed_2', 'Restore failed'), 'error'); });
     },
@@ -943,7 +947,7 @@
     },
   };
 
-  // Late actions refresh only the visit that requested them.
+  // Detail navigation and live updates belong to this visit.
   var page = window.KazmaResearch;
 
   function showLivePanel(s) {
@@ -1028,7 +1032,7 @@
           'error',
         );
       }
-      if (s.status === 'cancelled') toast(i18n('research.cancelled', i18n('research_cancelled', 'Cancelled')), 'info');
+      if (s.status === 'cancelled') toast(i18n('research.cancelled'), 'info');
     }
   }
 
