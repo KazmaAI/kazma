@@ -613,7 +613,7 @@ def update_breaker(
 
     if tripped_by in ("repeated_refusal", "refusals"):
         why = (
-            "You repeated a call that was already refused "
+            "You repeated a call that had failed or was already refused "
             f"({', '.join(sorted(set(repeated)))}) with the same arguments."
             if tripped_by == "repeated_refusal"
             else f"{refusals} rounds of tool calls in a row were refused."

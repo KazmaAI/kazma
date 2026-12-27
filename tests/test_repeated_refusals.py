@@ -12,7 +12,7 @@ from kazma_core.agent.tool_loop_breaker import (
     tool_signature,
     update_breaker,
 )
-from kazma_core.agent.tool_refusal import KnownEffectError
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 from kazma_core.agent.tool_registry import LocalToolRegistry
 
 _TEST = {"id": "t", "name": "run_unit_tests", "arguments": {"test_path": "test_a.py"}}
@@ -129,6 +129,40 @@ async def test_chat_worker_retry(monkeypatch, forbidden):
         await tool_worker_node(state, tool_executor=registry, tracer=Mock(), hitl_config={"enabled": True})
     assert ran == (["memory", "edit"] if forbidden else ["test", "edit", "test"])
     assert sum(c.args[0]["tool"] == call["name"] for c in approve.call_args_list) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error, trips", [(RefusedBeforeEffect, True), (KnownEffectError, False)])
+async def test_a_refusal_inside_a_tool_is_not_retried_after_an_edit(error, trips):
+    registry = LocalToolRegistry(include_builtins=False)
+
+    async def run(test_path: str):
+        raise error("test_path must name a file")
+
+    registry.register_function("run_unit_tests", run, description="stub")
+    answer = await registry.execute("run_unit_tests", _TEST["arguments"])
+    state, _ = _step(BreakerState(), _TEST, answer)
+    state, _ = _step(state, _EDIT, _OK)
+    state, results = _step(state, _TEST, answer)
+    assert (state.tripped_by == "repeated_refusal") == trips
+    assert ("had failed or was already refused" in results[0]["content"]) == trips
+
+
+@pytest.mark.anyio
+async def test_the_chat_worker_says_that_a_call_was_held(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from kazma_core.agent.graph_tool_worker import tool_worker_node
+    from kazma_core.agent.state import initial_supervisor_state
+
+    monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
+    registry = LocalToolRegistry(include_builtins=False)
+    registry.register_function("memory_store", lambda text: text, description="stub")
+    monkeypatch.setattr(registry, "execute", AsyncMock(return_value={**_OK, "not_run": True}))
+    state = initial_supervisor_state()
+    state["tool_calls_pending"] = [{"name": "memory_store", "arguments": {"text": "x"}, "id": "m"}]
+    state.update(await tool_worker_node(state, tool_executor=registry, tracer=Mock(), hitl_config={"enabled": True}))
+    assert state["tool_calls_done"][0]["not_run"] is True
 
 
 def test_known_errors_use_the_refusal_allowance():
