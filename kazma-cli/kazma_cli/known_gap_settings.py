@@ -189,13 +189,15 @@ RULES: tuple[GapRule, ...] = (
         title_en="The reads of a trusted MCP server can skip the approval gate",
         title_ar="قراءات خادم MCP موثوق يمكنها تخطي بوابة الموافقة",
         detail_en=(
-            "On this install the ordinary reads of a server marked trust: trusted skip the executor gate; its changes ask. "
-            "Production ignores that mark unless KAZMA_MCP_TRUSTED_IN_PROD is set. "
+            "On this install the ordinary reads of a server marked trust: trusted skip the executor gate, judged by their "
+            "names; everything else asks. With Spaces on, every call outside the admin's own space asks. "
+            "Production ignores that mark unless KAZMA_MCP_TRUSTED_IN_PROD is on. "
             "Known gaps: the MCP bridge."
         ),
         detail_ar=(
-            "في هذا التثبيت، القراءات العادية لخادم معلّم بأنه موثوق تتخطى بوابة التنفيذ، أما تغييراته فتطلب الموافقة. "
-            "وضع الإنتاج يتجاهل هذه العلامة ما لم يُضبط KAZMA_MCP_TRUSTED_IN_PROD. "
+            "في هذا التثبيت، القراءات العادية لخادم معلّم بأنه موثوق تتخطى بوابة التنفيذ بحسب أسمائها، وكل ما عداها "
+            "يطلب الموافقة. ومع تشغيل المساحات، كل استدعاء خارج المساحة الخاصة بالمسؤول يطلب الموافقة. "
+            "وضع الإنتاج يتجاهل هذه العلامة ما لم يُفعَّل KAZMA_MCP_TRUSTED_IN_PROD. "
             "الثغرات المعروفة: جسر MCP."
         ),
         applies=_trusted_mcp_skips_the_gate,

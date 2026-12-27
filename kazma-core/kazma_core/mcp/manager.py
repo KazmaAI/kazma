@@ -445,6 +445,26 @@ def _gate_mcp_path_access(
     return None
 
 
+#: How the name of an ordinary read begins. ``query`` and ``check`` are not
+#: here: a query can change a database, and ``check_out`` is no look.
+_READ_VERBS = frozenset({
+    "cat", "count", "describe", "exists", "find", "get", "help", "info", "list", "read", "search", "show",
+    "status", "tree", "view",
+})
+
+
+def _is_ordinary_read(tool_name: str) -> bool:
+    """What ``trust: trusted`` lets pass the gate: a safe label, a name that
+    begins with a read verb and names one thing, and no credential."""
+    if classify_mcp_tool(tool_name) != "safe" or mcp_leaf_is_credential_shaped(tool_name):
+        return False
+    leaf = _mcp_raw_tool_name(tool_name).lower()
+    words = [word for word in re.split(r"[^a-z0-9]+", leaf) if word]
+    if leaf in ("directory_tree", "file_tree"):
+        return True
+    return words[0] in _READ_VERBS and not {"and", "or", "then"} & set(words)
+
+
 def classify_mcp_tool(tool_name: str) -> str:
     """Classify an MCP tool by name pattern.
 
@@ -2570,8 +2590,7 @@ class UnifiedToolExecutor:
                 _server_trusted = (
                     not _asks_here
                     and self._mcp.get_server_trust(server_name) == "trusted"
-                    and classify_mcp_tool(tool_name) == "safe"
-                    and not mcp_leaf_is_credential_shaped(tool_name)
+                    and _is_ordinary_read(tool_name)
                 )
                 _allowlisted = not _asks_here and mcp_safe_allowlisted(tool_name)
                 if _unasked_by and not _server_trusted and not _allowlisted:

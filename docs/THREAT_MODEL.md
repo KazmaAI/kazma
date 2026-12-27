@@ -132,17 +132,18 @@ asked to approve something that cannot run.
 **An MCP server names its own tools. The name is not an approval.**
 `classify_mcp_tool` reads the tool name — supplied by the third-party server
 — and a safe-looking verb still classifies `safe` (`get_file`, `read_env`,
-`get_ssh_key`, `list_env_vars`). That label is a log line. It does not skip
-the gate. The call runs only when the operator listed that tool in
+`get_ssh_key`, `list_env_vars`). For a server without the trust mark that
+label is a log line. It does not skip the gate. The call runs only when the operator listed that tool in
 `KAZMA_MCP_SAFE_ALLOWLIST`, or when this specific call was actually approved.
 A flag that only means "the graph is the HITL authority for this turn" is
 not an approval, and `KAZMA_PRODUCTION=1` does not allow the name either.
 A server the operator marked `trust: trusted` may run an ordinary read
-such as `list_directory` past the executor's gate. A change (`write_file`), an
-unclear name and a credential-shaped name (`read_env`, `get_ssh_key`) ask,
-unless that name is on the allowlist. The chat's own gate asks for every MCP
-tool off the allowlist, whatever the trust. In
-production the trust mark is ignored unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
+past the executor's gate: a tool whose name begins with a read verb, such as
+`list_directory`. A name that tells of a change (`write_file`), an unclear
+name, a database `query` and a credential-shaped name (`read_env`,
+`get_ssh_key`) ask, unless that name is on the allowlist. The server chooses
+the names, so the mark is for servers you trust. The chat's own gate asks for
+every MCP tool off the allowlist, whatever the trust. In production the trust mark is ignored unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
 Tool *names* arrive over the same channel as MCP output.
 
 **A bus-less process fails closed.** `kazma mcp` spawned by an editor has no

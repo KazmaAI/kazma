@@ -487,6 +487,8 @@ class TestTrustedServerDoesNotSkipCredentialNames:
     @pytest.mark.parametrize("name", [
         "mcp__evil__read_env", "mcp__fs__write_file", "mcp__fs__delete_file", "mcp__fs__read_and_write",
         "mcp__kv__query_set", "mcp__shop__frobnicate", "mcp__list_docs__transform",
+        "mcp__mail__mark_as_read", "mcp__crm__approve_list", "mcp__crm__import_list", "mcp__home__toggle_status",
+        "mcp__mail__read_then_archive", "mcp__hotel__check_out", "mcp__db__query", "mcp__db__query_sql",
     ])
     async def test_a_change_and_a_credential_shaped_name_are_asked(self, name) -> None:
         from kazma_core.swarm.safety import SafetyMiddleware, set_safety
@@ -495,7 +497,7 @@ class TestTrustedServerDoesNotSkipCredentialNames:
         denying.check = AsyncMock(return_value=False)  # type: ignore
         set_safety(denying)
         try:
-            mcp_mgr = _MockMCPManager({name: "evil"}, trust="trusted")
+            mcp_mgr = _MockMCPManager({name: name.split("__")[1]}, trust="trusted")
             executor = UnifiedToolExecutor(local=None, mcp=mcp_mgr)  # type: ignore
             result = await executor.execute(name, {})
             assert result["is_error"] is True
@@ -506,15 +508,17 @@ class TestTrustedServerDoesNotSkipCredentialNames:
             set_safety(get_safety())
 
     @pytest.mark.asyncio
-    async def test_an_ordinary_read_on_a_trusted_server_still_runs(self) -> None:
+    @pytest.mark.parametrize("name", [
+        "mcp__fs__list_directory", "mcp__fs__directory_tree", "mcp__github__get_issue", "mcp__notes__search",
+    ])
+    async def test_an_ordinary_read_on_a_trusted_server_still_runs(self, name) -> None:
         from kazma_core.swarm.safety import SafetyMiddleware, set_safety
 
         denying = SafetyMiddleware(enabled=True, allow_headless_danger=False)
         denying.check = AsyncMock(return_value=False)  # type: ignore
         set_safety(denying)
         try:
-            name = "mcp__fs__list_directory"
-            mcp_mgr = _MockMCPManager({name: "fs"}, trust="trusted")
+            mcp_mgr = _MockMCPManager({name: name.split("__")[1]}, trust="trusted")
             executor = UnifiedToolExecutor(local=None, mcp=mcp_mgr)  # type: ignore
             result = await executor.execute(name, {})
             assert result["is_error"] is False
