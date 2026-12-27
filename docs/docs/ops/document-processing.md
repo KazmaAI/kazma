@@ -458,11 +458,10 @@ on Windows):
    .venv\Scripts\python.exe scripts\document_worker_image.py build
    ```
 
-   Each build then removes the builds of older code, keeping the newest one
-   besides (an update you take back finds its image), the one the broker is
-   serving, and any a running document job still uses. `--no-prune` keeps
-   them all; `scripts\document_worker_image.py prune --keep N` removes them by
-   hand. On Kazma’s own engine only, a successful build and `prune` also ask
+   Each build then removes the builds of older code, except the one the broker
+   is serving and any a running document job still uses; the next build removes
+   those. `--no-prune` keeps them all. `scripts\document_worker_image.py prune`
+   removes them by hand, and `--keep N` leaves the N newest. On Kazma’s own engine only, a successful build and `prune` also ask
    Docker to clear build cache unused for a week. `--no-prune` keeps the cache.
    A cleanup failure warns you and leaves the build successful; `prune` alone
    then exits 1.

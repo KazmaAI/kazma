@@ -553,16 +553,15 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
 @pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
 def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now):
     """Every build used to stay: one per deploy, 34 on the live engine
-    (2026-11-14). A build now removes the others, keeping this code's, what
-    the guard's broker serves, the newest other one (a revert finds its
-    image) and one a job's container still uses -- said, never a failed
-    build."""
+    (2026-11-14). A build now removes every other one, keeping this code's,
+    what the guard's broker serves (a revert finds its image) and one a job's
+    container still uses -- said, never a failed build."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=built_now)
     assert module.main(["build"]) == 0
-    assert removed == ["kazma-document-worker:src-0000000000000002",
+    assert removed == ["kazma-document-worker:src-0000000000000001",
+                       "kazma-document-worker:src-0000000000000002",
                        "kazma-document-worker:src-0000000000000005"]
-    assert images == [tag, "kazma-document-worker:src-0000000000000001",
-                      "kazma-document-worker:src-0000000000000003",
+    assert images == [tag, "kazma-document-worker:src-0000000000000003",
                       "kazma-document-worker:src-0000000000000004"]
     assert "kept kazma-document-worker:src-0000000000000003: conflict" in capsys.readouterr().out
 
@@ -575,11 +574,12 @@ def test_control_a_build_without_the_prune_keeps_every_build(monkeypatch):
     assert removed == [] and images == before
 
 
-def test_prune_alone_says_a_kept_build_failed(monkeypatch):
+@pytest.mark.parametrize(("keep", "gone"), [([], True), (["--keep", "1"], False)])
+def test_prune_alone_says_a_kept_build_failed(monkeypatch, keep, gone):
     """``prune`` run by hand still exits 1 when a removal was refused."""
     module, _tag, _images, removed = _image_script(monkeypatch, built_now=True)
-    assert module.main(["prune", "--keep", "0"]) == 1
-    assert "kazma-document-worker:src-0000000000000001" in removed
+    assert module.main(["prune", *keep]) == 1
+    assert ("kazma-document-worker:src-0000000000000001" in removed) is gone
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])
