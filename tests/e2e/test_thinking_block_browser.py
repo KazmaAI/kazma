@@ -284,8 +284,7 @@ def test_steady_thoughts_by_events(harness: Harness, lang: str) -> None:
 @pytest.mark.parametrize("earlier", [0, 200], ids=["new chat", "long chat"])
 @pytest.mark.parametrize(("end", "lang"), [("done", "en"), ("done", "ar"), ("stopped", "en")])
 def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: int, end: str, lang: str) -> None:
-    """The blocks close above the answer; its lines stay where they are, and
-    on the screen when the view gets lower (a turned phone, the keyboard)."""
+    """The blocks close above the answer; its lines stay where they are. A click that opens one moves no reader, nor a lower view."""
     with _steady(harness, lang, size) as page:
         def seen(height: int = 800) -> dict[str, Any]:
             page.set_viewport_size({"width": SIZES[size][0], "height": height})
@@ -299,9 +298,12 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
         after = seen()
         assert (before["shown"], before["below"] <= 2, after["shown"]) == (CALLS[lang], True, ["", "", ""]), (before, after)
         assert abs(after["words"] - before["words"]) <= 2, (before, after)
-        lower = seen(480)
-        assert lower["below"] <= 2 and lower["room"] <= max(0, after["room"] - 300), (after, lower)
-        for up in (40, 900) if earlier else ():  # A reader further up is not moved.
+        click = "() => window.steady.toggles().pop().click()"
+        opened = [page.evaluate(click) or seen(), seen(480), seen()]
+        lower = page.evaluate(click) or seen(480)
+        assert [one["top"] for one in (*opened, lower)] == [after["top"]] * 4, (after, opened, lower)
+        assert lower["room"] <= max(0, after["room"] - 300), (after, lower)
+        for up in (40, 900) if earlier else ():
             top = seen()["top"] - up
             page.evaluate("(top) => { window.steady.chat.scrollTop = top; }", top)
             assert [seen(height)["top"] for height in (800, 400, 800)] == [top] * 3, up

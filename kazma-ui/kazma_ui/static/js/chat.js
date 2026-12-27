@@ -9505,13 +9505,11 @@
   // Where the view was last known to be: after a scroll event, and after the
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
-  // The chat's height as _paintTurnEnd left it (nothing new to follow), the view's, and: at the very end, not 80 px up.
-  var _heightAtEnd = 0, _viewHeight = 0, _atEnd = true;
+  var _heightAtEnd = 0, _viewHeight = 0;  // the chat's as _paintTurnEnd left it (nothing new to follow), the view's
 
   function _jumpToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
     _lastScrollTop = messagesEl.scrollTop;
-    _atEnd = true;
   }
 
   function _isNearBottom() {
@@ -9530,19 +9528,16 @@
       var top = messagesEl.scrollTop;
       if (_isNearBottom()) _userPinnedToBottom = true;
       else if (top < _lastScrollTop) _userPinnedToBottom = false;
-      if (top !== _lastScrollTop) _atEnd = messagesEl.scrollHeight - top - messagesEl.clientHeight < 2;
       _lastScrollTop = top;
     }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
   }
 
-  /** A lower view (a turned phone, the keyboard) keeps a reader at the end there and takes from _paintTurnEnd's room. */
+  /** A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room; no reader is moved. */
   function _viewResized() {
     var lost = _viewHeight - messagesEl.clientHeight, first = messagesEl.firstElementChild;
     _viewHeight = messagesEl.clientHeight;
-    if (!_atEnd) return;
     if (lost > 0 && first && first.style.marginTop) first.style.marginTop = Math.max(0, parseFloat(first.style.marginTop) - lost) + 'px';
-    _jumpToEnd();
   }
 
   function scrollToBottom() {
@@ -10832,7 +10827,10 @@
     if (!answer) return paint();
     var words = document.createRange();
     var place = function() { words.selectNodeContents(answer); return words.getBoundingClientRect(); };
-    var was = place(), view = messagesEl.getBoundingClientRect();
+    var was = place(), view = messagesEl.getBoundingClientRect(), chat = messagesEl.style;
+    // Else Chromium remembers the place before and goes back to it once there is room (a block is opened).
+    chat.overflowAnchor = 'none';
+    requestAnimationFrame(function() { chat.overflowAnchor = ''; });
     paint();
     if (!answer.isConnected || was.bottom <= view.top || was.top >= view.bottom) return;
     // A reader at the end reads the last line, one who scrolled up the first.
