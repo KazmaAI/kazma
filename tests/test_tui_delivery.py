@@ -169,6 +169,8 @@ async def test_route_refusal(monkeypatch, case):
     monkeypatch.setattr(sse_chat, "_steer_chat_task", AsyncMock(return_value=refused if case == "steer" else False))
     mutate = Mock(return_value=None)
     monkeypatch.setattr(sse_chat, "_mutate_session", mutate)
+    persist = Mock()
+    monkeypatch.setattr(sse_chat, "_persist_instant_turn", persist)
     breaker = Mock()
     breaker.should_halt.return_value = case == "budget"
     app = FastAPI()
@@ -187,7 +189,7 @@ async def test_route_refusal(monkeypatch, case):
                 context.enter_context(scope.bind_scope("team", "member"))
             response = await http.post("/api/chat/stream", json=body)
     assert response.status_code == 200
-    assert mutate.call_count == int(case == "deleted_at_write")
+    assert mutate.call_count == int(case == "deleted_at_write") and not persist.called
     event, = sse_frames(response)
     if case == "attach":
         assert event["data"]["code"] == "chat_deleted" and "taken" not in event["data"]
@@ -198,6 +200,30 @@ async def test_route_refusal(monkeypatch, case):
                                  base_url="http://test") as http:
         await turn._read(http, {"message": msg}, lambda: None)
     assert turn.state == "unsent" and turn.reason == event["data"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_fails_after_the_save_is_not_given_back(monkeypatch):
+    """The message is saved: sending it again would run it twice."""
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import FastAPI
+    from kazma_ui import session_manager, sse_chat
+
+    async def attach(*_args, **_kwargs):
+        raise RuntimeError("broker gone")
+        yield
+
+    monkeypatch.setattr(sse_chat, "_drive_graph_to_journal", AsyncMock())
+    monkeypatch.setattr(sse_chat, "_sse_attach_stream", attach)
+    app, sid = FastAPI(), new_session_id()
+    app.include_router(sse_chat.create_sse_chat_router(graph=Mock(aget_state=AsyncMock(return_value=None))))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        response = await http.post("/api/chat/stream", json={"message": "hi", "session_id": sid})
+    event = [e for e in sse_frames(response) if e["event"] == "error"][-1]
+    assert event["data"]["content"] and "taken" not in event["data"]
+    rows = session_manager.get_session_manager().get(sid).messages
+    assert [r["content"] for r in rows if r["role"] == "user"] == ["hi"]
 
 
 @pytest.mark.asyncio
@@ -259,3 +285,4 @@ async def test_error_reason_and_history(monkeypatch, case):
             elif case != "http":
                 assert "[bold]رفض[/bold]" in shown and "hidden123" not in shown
                 assert len(chat._turn.reason) <= 600 and chat._turn.reason.isprintable()
+                assert ("Your message is back" in shown) is returned

@@ -113,6 +113,12 @@ def chat_gone_text() -> str:
     return t("chat.chat_gone", current_language())
 
 
+def _in_page_language(key: str, **values: str) -> str:
+    from kazma_ui.i18n import current_language, t
+
+    return t(key, current_language(), **values)
+
+
 def _refusal_frame(data: dict[str, Any], *, attaching: bool = False) -> str:
     """Only before storage or execution. An attach cannot speak for the original send."""
     if attaching:
@@ -693,7 +699,7 @@ def create_sse_chat_router(
             return StreamingResponse(
                 iter([
                     _refusal_frame({
-                        "content": "Message too large (over 512,000 characters). Split it into parts.",
+                        "content": _in_page_language("chat.message_too_large"),
                     }, attaching=_attach_raw is not None)
                 ]),
                 media_type="text/event-stream",
@@ -724,7 +730,7 @@ def create_sse_chat_router(
                 _attach_seq = None
         if not user_message and not raw_attachments and _text_att is None and _attach_seq is None:
             return StreamingResponse(
-                iter([_refusal_frame({"content": "Empty message"}, attaching=_attach_raw is not None)]),
+                iter([_refusal_frame({"content": _in_page_language("chat.message_empty")}, attaching=_attach_raw is not None)]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -1217,12 +1223,7 @@ def create_sse_chat_router(
         # a `vault://` pointer reaching a cloud endpoint is a 401 with a worse
         # message than this one; refuse it here instead.
         if not _key_is_usable(_cur_key) and _is_cloud_url(_cur_url):
-            _help_msg = (
-                "⚠️ No API key configured for "
-                f"{_cur_url}. "
-                "Please go to Settings > Models, enter your API key, "
-                "and click Save before chatting."
-            )
+            _help_msg = _in_page_language("chat.no_api_key", url=_cur_url)
             return StreamingResponse(
                 iter([_refusal_frame({"content": _help_msg})]),
                 media_type="text/event-stream",
@@ -1239,7 +1240,7 @@ def create_sse_chat_router(
             cost_breaker.record_user_interaction()
         if cost_breaker and cost_breaker.should_halt():
             return StreamingResponse(
-                iter([_refusal_frame({"content": "Session budget exceeded. Please restart."})]),
+                iter([_refusal_frame({"content": _in_page_language("chat.budget_used_up")})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )

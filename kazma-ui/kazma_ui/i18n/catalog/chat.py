@@ -1428,6 +1428,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "حُذفت هذه المحادثة أو نُقلت إلى مساحة أخرى، فلم تُرسل رسالتك. أرسلها في محادثة جديدة.",
         "en": "This chat was deleted or moved to another space, so your message was not sent. Send it in a new chat.",
     },
+    # Why a message was refused before it was saved.
+    "chat.message_too_large": {
+        "ar": "الرسالة طويلة جدًا (أكثر من 512,000 حرف). قسّمها إلى أجزاء.",
+        "en": "Message too large (over 512,000 characters). Split it into parts.",
+    },
+    "chat.message_empty": {"ar": "الرسالة فارغة.", "en": "Empty message"},
+    "chat.no_api_key": {
+        "ar": "⚠️ لا يوجد مفتاح API للعنوان {url}. افتح الإعدادات > النماذج، وأدخل المفتاح، ثم اضغط حفظ قبل بدء المحادثة.",
+        "en": "⚠️ No API key configured for {url}. Please go to Settings > Models, enter your API key, and click Save before chatting.",
+    },
+    "chat.budget_used_up": {
+        "ar": "استُهلكت ميزانية هذه الجلسة. أعد تشغيل كاظمه.",
+        "en": "Session budget exceeded. Please restart.",
+    },
     # Spaces S2-03: a model the person may not use is refused before the
     # turn runs.
     "chat.model_not_allowed": {

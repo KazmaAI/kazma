@@ -204,6 +204,8 @@ CATALOG = {
     "turn.refused_503": ("Kazma cannot take messages right now, so the message was not sent.", "لا تستطيع كاظمه استقبال الرسائل الآن، فلم تُرسل الرسالة."),
     "turn.back": ("It is back in the box below.", "وهي الآن في الخانة أدناه."),
     "turn.back_in_front": ("It is back in the box below, in front of what you typed since.", "وهي الآن في الخانة أدناه، قبل ما كتبته بعدها."),
+    "turn.message_back": ("Your message is back in the box below.", "رسالتك الآن في الخانة أدناه."),
+    "turn.message_back_in_front": ("Your message is back in the box below, in front of what you typed since.", "رسالتك الآن في الخانة أدناه، قبل ما كتبته بعدها."),
     "turn.recover": ("Check the reply or continue in web Chat (/chat).", "تحقّق من الرد أو تابع في محادثة الويب (/chat)."),
     "turn.wait": ("Waiting for a decision in web Chat (/chat).", "بانتظار قرار في محادثة الويب (/chat)."),
     "turn.draft": ("Draft", "مسودة"),

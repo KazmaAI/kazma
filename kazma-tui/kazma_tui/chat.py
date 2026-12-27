@@ -397,8 +397,8 @@ class ChatPanel(Vertical):
                 self._messages[:] = [row for row in self._messages if row is not pending]
                 box = self.query_one("#chat-input", Input)
                 since = box.value  # typed while this one was on its way
-                reason = turn.reason or word(turn.why)
-                self.write("error", reason + " " + word("turn.back_in_front" if since else "turn.back"))
+                note = "turn.message_back" if turn.reason else "turn.back"  # the server's reason may not name it
+                self.write("error", (turn.reason or word(turn.why)) + " " + word(note + ("_in_front" if since else "")))
                 back = (typed or prompt) + (" " if since else "")
                 cursor = box.cursor_position + len(back)
                 box.value = back + since
