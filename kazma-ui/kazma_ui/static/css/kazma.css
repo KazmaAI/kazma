@@ -24,7 +24,9 @@
   --menu-ice: #bae6fd;
   --menu-ice-ink: #d9f1ff;
   --menu-on-ice: #0c243e;
-  --menu-chat-ink: #6ee7bc;
+  --menu-chat: #24406f;
+  --menu-on-chat: #eef3fb;
+  --menu-chat-ink: #a9c7ff;
   --x-hero-start: #102446;
   --x-hero-end: #193f85;
   --x-hero-text: #fff;
@@ -5610,7 +5612,9 @@ details.kazma-working > summary {
   --menu-ice: #a3dbfa;
   --menu-on-ice: #09273c;
   --menu-ice-ink: #075985;
-  --menu-chat-ink: #056348;
+  --menu-chat: #dbe7fd;
+  --menu-on-chat: #0c2350;
+  --menu-chat-ink: #1d4ed8;
   /* Surfaces: the wall is a pale ice blue, a card is white above it
      (overlays follow the card, the chrome the wall); the well is below
      the wall. */
@@ -6452,10 +6456,6 @@ canvas { display: block; border-radius: 4px; }
   z-index: 100; /* Elevate open/hovered item so dropdown renders on top of adjacent items */
 }
 .session-item:hover { background: var(--bg-hover); }
-.session-item.active {
-  border-left: 3px solid var(--accent);
-  padding-left: 9px;
-}
 .session-item.pinned .session-title { color: var(--accent); }
 .session-info { flex: 1; min-width: 0; overflow: hidden; }
 .session-info .session-title {
@@ -6467,7 +6467,7 @@ canvas { display: block; border-radius: 4px; }
   text-overflow: ellipsis;
 }
 .session-info .session-title mark {
-  color: inherit;
+  color: var(--text-primary);
   border-radius: 2px;
   padding: 0 1px;
 }
@@ -9928,7 +9928,12 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
   color:var(--on-accent); background:var(--accent); font-weight:750;
 }
 .sidebar .shell-views [data-view=chats][aria-selected=true], .sidebar .chat-sidebar .session-item.active {
-  color:var(--on-success); background:var(--success); font-weight:750;
+  color:var(--menu-on-chat); background:var(--menu-chat); font-weight:750;
+}
+.sidebar .chat-sidebar .session-item.active { border-color:var(--menu-chat-ink); }
+.sidebar .chat-sidebar .session-item.active .session-platform-dot { box-shadow:0 0 0 1px var(--menu-on-chat); }
+[data-theme="light"] .sidebar .sessions-archive-btn {
+  background:var(--surface-card); border-color:var(--card-hairline);
 }
 .sidebar .shell-views [data-view=settings][aria-selected=true], .sidebar .settings-nav .settings-tab.active {
   color:var(--menu-on-ice); background:var(--menu-ice); font-weight:750;
