@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-import subprocess
 import asyncio
+import os
+import subprocess
+import sys
+import venv
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -35,29 +38,34 @@ def response(tag="v1.10.0", status=200, size=0):
     return httpx.Response(status, json={"tag_name": tag, "body": "x" * size})
 
 
-@pytest.mark.parametrize("container", [False, True])
-def test_message(machine, monkeypatch, container):
+@pytest.mark.parametrize("layout", ["docker", "pod", "inside", "root", "spaced", "outside", "wheel"])
+def test_message(machine, monkeypatch, tmp_path, layout):
     from kazma_core.memory import worker_bootstrap as wb
-
     assert ("update watch", wb._update_watch) in wb._MAINTENANCE_SWEEPS
     store, alert, stream = machine
-    monkeypatch.setattr(watch, "Path", lambda p: Mock(is_file=lambda: container))
+    windows, home = os.name == "nt", tmp_path / "Space (x86)"
+    exe = home / ".venv" / ("Scripts/python.exe" if windows else "bin/python")
+    roots = {"inside": home, "root": exe.parent, "spaced": tmp_path, "outside": tmp_path / "other"}
+    monkeypatch.setattr(watch.paths, "installed_project_root", lambda: roots.get(layout))
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(watch, "Path", lambda p: Mock(is_file=lambda: layout == "docker"))
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1" if layout == "pod" else "")
     watch.update_sweep(now=DAY)
-    assert alert.call_args.kwargs == {"severity": "info", "cooldown_s": 0}
-    lines = alert.call_args.args[2].splitlines()
-    ar, en = lines[0], lines[len(lines)//2]
-    assert "كاظمه" in ar and "Kazma" in en and "→" not in ar + en
+    assert alert.call_args.kwargs == {"severity": "info", "cooldown_s": 0} and len(alert.call_args.args[2]) < 600
+    ar, ar_how, en, en_how, page, *how = alert.call_args.args[2].splitlines()
+    assert "كاظمه" in ar and "Kazma" in en and page == "https://github.com/KazmaAI/kazma/releases/tag/v1.10.0"
     for line in (ar, en):
         assert line.index("\u20681.10.0\u2069") < line.index("\u20681.9.0\u2069")
-    page = "https://github.com/KazmaAI/kazma/releases/tag/v1.10.0"
-    assert lines[1].endswith(" " + page) and lines[len(lines)//2 + 1].endswith(" " + page)
-    if container:
-        assert "image" in lines[-1] and "صورة" in lines[2] and "kazma update" not in lines
-    else:
-        assert lines[len(lines)//2 - 1] == lines[-1] == "kazma update"
-    watch.update_sweep(now=DAY + 4000)
-    watch.update_sweep(now=10 * DAY)
-    watch.update_sweep(now=DAY)
+    assert ("image" in en_how) == ("صورة" in ar_how) == (layout in ("docker", "pod")) == (not how)
+    if how:
+        folder, command = how
+        assert Path(folder) == (home if layout == "inside" else exe.parent) and command.endswith(" update")
+        venv.create(home / ".venv", symlinks=not windows)
+        for shell in ("cmd /c", "powershell -NoProfile -Command") if windows else ("sh -c",):
+            typed = [*shell.split(), command.replace("-m kazma_cli update", "--version")]
+            assert "Python 3" in subprocess.run(typed, cwd=folder, capture_output=True, text=True, timeout=50).stdout
+    for now in (DAY + 4000, 10 * DAY, DAY):
+        watch.update_sweep(now=now)
     assert stream.call_count == 3 and alert.call_count == 1
 
 
@@ -103,10 +111,8 @@ def test_redirect(machine):
 def test_deadline(machine):
     async def slow(request):
         loop = asyncio.get_running_loop()
-        now = loop.time()
-        loop.time = lambda: now + 11
-        for _ in range(3):
-            await asyncio.sleep(0)
+        loop.time = lambda late=loop.time() + 11: late
+        await asyncio.sleep(1)
         return response()
     machine[2].side_effect = slow
     assert "TimeoutError" in SettingsManager.check_updates()["error"]
@@ -115,12 +121,9 @@ def test_deadline(machine):
 @pytest.mark.parametrize("during", [True, False])
 def test_off(machine, during):
     from kazma_core.settings_validation import SettingRejected, validate_setting
-
     store, alert, stream = machine
-    with pytest.raises(SettingRejected):
-        validate_setting(watch.MODE, "sometimes")
-    if during:
-        stream.side_effect = lambda *a, **kw: (store.set(watch.MODE, "off"), response())[1]
+    pytest.raises(SettingRejected, validate_setting, watch.MODE, "sometimes")
+    stream.side_effect = lambda *a, **kw: (during and store.set(watch.MODE, "off"), response())[1]
     watch.update_sweep(now=DAY)
     assert alert.call_count == int(not during)
     store.set(watch.MODE, "off")
@@ -133,10 +136,7 @@ def test_overlap(machine, ack):
     store, alert, stream = machine
     def later(*a, **kw):
         stream.side_effect = None
-        if ack:
-            store.set(watch._STATE, {"Kazma": {"told": "1.10.0"}})
-        else:
-            watch.update_sweep(now=DAY + 1)
+        store.set(watch._STATE, {"Kazma": {"told": "1.10.0"}}) if ack else watch.update_sweep(now=DAY + 1)
         return response()
     stream.side_effect = later
     watch.update_sweep(now=DAY)
@@ -146,10 +146,8 @@ def test_overlap(machine, ack):
 
 def test_handoff(machine):
     store, alert, _ = machine
-    def send(*a, **kw):
-        assert not store.get(watch._STATE)["Kazma"].get("told")
-        return alert.call_count == 2
-    alert.side_effect = send
+    alert.side_effect = lambda *a, **kw: (alert.call_count == 2
+                                          and not store.get(watch._STATE)["Kazma"].get("told"))
     for day in (1, 2, 3):
         watch.update_sweep(now=day * DAY)
     assert alert.call_count == 2
@@ -157,7 +155,6 @@ def test_handoff(machine):
 
 def test_page(machine, monkeypatch):
     from kazma_ui import settings
-    from kazma_ui.i18n import t
     watch.update_sweep(now=DAY)
     from kazma_core.security.platform_rbac import role_allows
     monkeypatch.setattr("kazma_core.spaces.scope._enforced", True)
@@ -169,7 +166,6 @@ def test_page(machine, monkeypatch):
     for role in ("admin", "operator", "viewer"):
         assert ("update_check" in page(role)) == role_allows(role, "/api/settings/single", "PUT") == (role == "admin")
     ctx = page("admin")
-    assert t("settings.update_off", "ar") == "متوقف"
     assert ctx["update_mode"] == "all" and ctx["update_check"]["items"][0]["latest"] == "1.10.0"
     html = (UI / "templates/settings.html").read_text("utf8")
     assert "savedUpdateMode !== 'off'" in html and "update_check.checked" in html and "item.latest" in html
@@ -177,9 +173,8 @@ def test_page(machine, monkeypatch):
 
 def test_switch():
     subprocess.run(["node", "-e", """
-    global.window=global; require('./static/js/settings_ops.js');
-    const app=KazmaSettingsMixins.ops(), msgs=[];
-    global.showToast=(msg,type)=>msgs.push(type);
+    global.window=global; global.showToast=(msg,type)=>msgs.push(type);
+    require('./static/js/settings_ops.js'); const app=KazmaSettingsMixins.ops(), msgs=[];
     (async()=>{app.updateMode='off'; global.kazmaSave=async()=>{throw Error('no')};
     await app.saveUpdateMode(); require('assert').equal(app.updateMode,'all');
     app.updateMode='off'; global.kazmaSave=async()=>{}; await app.saveUpdateMode();

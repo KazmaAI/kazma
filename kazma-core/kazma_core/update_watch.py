@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kazma_core import config_store, version
+from kazma_core import config_store, paths, version
+from kazma_core.install_requirements import _install_python
 from kazma_core.language_lock import operator_message
 from kazma_core.settings_manager import SettingsManager
 
@@ -17,9 +21,19 @@ _DAY = 86400
 
 
 def _message(current, latest):
-    container = Path("/.dockerenv").is_file() or Path("/run/.containerenv").is_file()
-    return operator_message("settings.update_image" if container else "settings.update_command",
-                            current=current, latest=latest)
+    container = (os.environ.get("KUBERNETES_SERVICE_HOST") or Path("/.dockerenv").is_file()
+                 or Path("/run/.containerenv").is_file())
+    news = f"\nhttps://github.com/KazmaAI/kazma/releases/tag/v{latest}"
+    if container:
+        return operator_message("settings.update_image", current=current, latest=latest) + news
+    # PowerShell never runs a quoted path: a space goes in the folder's line.
+    here, name = os.path.split(sys.executable)
+    folder = paths.installed_project_root() or here
+    python = _install_python(folder)
+    if os.path.isabs(python) or not re.fullmatch(r"[\w.\\/-]+", python):
+        folder, python = here, name
+    return (operator_message("settings.update_command", current=current, latest=latest)
+            + f"{news}\n{folder}\n{os.path.join('.', python)} -m kazma_cli update")
 
 
 _PARTS = (("Kazma", SettingsManager.check_updates, lambda: version.get_version(), SettingsManager.newer, _message),)

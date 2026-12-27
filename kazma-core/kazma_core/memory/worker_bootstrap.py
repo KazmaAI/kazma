@@ -1498,9 +1498,8 @@ def _malware_signatures() -> None:
 
 
 def _update_watch() -> None:
-    from kazma_core.update_watch import update_sweep
-
-    update_sweep()
+    from kazma_core import update_watch
+    update_watch.update_sweep()
 
 
 def _dependency_advisories() -> None:

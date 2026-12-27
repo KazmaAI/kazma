@@ -226,7 +226,6 @@ class SettingsRouterBuilder:
                     "timeout": config_store.get("llm.timeout", llm_cfg["timeout"]),
                 }
             from kazma_core.update_watch import MODE, last_check
-
             agent_settings = {
                 "name": config_store.get("agent.name", agent.config.name),
                 "language": config_store.get("agent.language", agent.config.language),

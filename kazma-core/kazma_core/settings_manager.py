@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -1153,8 +1154,6 @@ class SettingsManager:
         ``kazma_core.__version__`` that does not exist, so it said "0.5.0".
         A check that cannot read GitHub says so in ``error``.
         """
-        import asyncio
-
         from kazma_core.eventloop import run_coroutine_sync
         from kazma_core.version import get_version
 
