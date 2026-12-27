@@ -787,16 +787,28 @@ def register_filesystem_tools(registry: Any) -> None:
         # model which files exist there.
         from kazma_core.safety.file_task import input_path
 
-        verified = input_path(file_path, send=True)
+        from kazma_core.agent.tool_refusal import KnownEffectError
+        from kazma_core.errors import described_error
+
+        verified = await asyncio.to_thread(input_path, file_path, send=True)
         p, scope_err = (verified, None) if verified else await resolve_in_scope(file_path, "file sends")
         if scope_err:
             raise RefusedBeforeEffect(scope_err)
-        if not p.exists():
-            raise RefusedBeforeEffect(f"Error: file not found: {file_path}")
-        if not p.is_file():
-            raise RefusedBeforeEffect(f"Error: not a file: {file_path}")
-        if p.stat().st_size > 50 * 1024 * 1024:
-            raise RefusedBeforeEffect(f"Error: file too large ({p.stat().st_size // 1024 // 1024} MB; max 50 MB)")
+
+        def checked_size() -> int:
+            if not p.exists():
+                raise RefusedBeforeEffect(f"Error: file not found: {file_path}")
+            if not p.is_file():
+                raise RefusedBeforeEffect(f"Error: not a file: {file_path}")
+            size = p.stat().st_size
+            if size > 50 * 1024 * 1024:
+                raise RefusedBeforeEffect(f"Error: file too large ({size // 1024 // 1024} MB; max 50 MB)")
+            return size
+
+        try:
+            size = await asyncio.to_thread(checked_size)
+        except OSError as exc:
+            raise RefusedBeforeEffect(described_error("Error: could not inspect file", exc)) from exc
 
         # A web conversation gets the file in the chat itself. Its delivery
         # target is the operator's Telegram (where reminders booked there
@@ -860,13 +872,11 @@ def register_filesystem_tools(registry: Any) -> None:
             )
             result = SendResult.from_backend(answer, target_id, caption or p.name)
             if send_failed(result):
-                if SendResult(result).unconfirmed:
+                if result.unconfirmed:
                     return effect_unknown(str(result))
-                # "File sent: ... -> Error: ..." until 2026-10-02: the model
-                # told the user a file went out that never did.
-                return effect_unknown(f"Error: {p.name} was not sent: {result}")
-            size = (await asyncio.to_thread(p.stat)).st_size
+                raise KnownEffectError(f"Error: {p.name} was not sent: {result}")
             return f"File sent: {p.name} ({size // 1024} KB) → {result}"
+        except RefusedBeforeEffect:
+            raise
         except Exception as exc:
-            logger.warning("[ToolRegistry] send_file failed: %s", exc)
-            return f"Error: could not send the file: {exc}"
+            return effect_unknown(described_error("Error: Could not confirm file delivery", exc))
