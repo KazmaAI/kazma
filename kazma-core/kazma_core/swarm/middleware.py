@@ -11,7 +11,7 @@ from typing import Any
 
 from kazma_core.safety.outside_text_fetch import SEARCH_TOOLS
 from kazma_core.safety.prompt_fence import fence_spans, whole_fences
-from kazma_core.safety.side_effects import is_read_only
+from kazma_core.safety.side_effects import is_plain_read
 
 __all__ = ["MAX_TOKENS", "ToolHistory", "ToolOutput", "TruncationMiddleware"]
 
@@ -36,6 +36,7 @@ _WINDOW = re.compile(r"\[chars (\d{1,16}):(\d{1,16}) of \d+[^\n]{0,160}\]\n\n")
 _CHUNK = re.compile(r"\[chunk \d+/\d+ chars (\d{1,16}):\d+ of \d+[^\n]{0,80}\]\n\n")
 _PAGE = 16_000
 _HISTORY = 60_000
+_READERS = {"ocr_document", "digest_research_file", "summarize_research_file"}  # write tier, but asked again they give the same
 
 
 def _bounds(text: str) -> tuple[int, int, str]:
@@ -114,11 +115,8 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int, tools: set[
             return (text[chunk.end():end] + tail + f"\n[truncated; resume at character {position} "
                     f"with chunk_size=500, chunk_index={index}; skip {skip} characters]")
         if name == "file_read" and whole_fences(text, source="document"):
-            hint = "file_read cannot read the rest of this document"
-            if "read_document" in tools:
-                hint = f"continue with read_document on the same path at offset={_PAGE}"
-            elif "file_search" in tools:
-                hint += "; file_search is available"
+            hint = (f"continue with read_document on the same path at offset={_PAGE}" if "read_document" in tools
+                    else "file_read cannot read the rest of this document")
             return text[:end] + tail + f"\n[truncated; {hint}]"
         if name == "x_status":
             return _posts(text, offset, end, tail)
@@ -153,7 +151,7 @@ class ToolHistory:
     def __init__(self) -> None:
         self.size = 0
         self.full: deque[tuple[dict, dict, str]] = deque()
-        self.heads: deque[tuple[dict, dict]] = deque()
+        self.heads: deque[tuple[dict, dict, bool]] = deque()
         self.reread: set[str] = set()
 
     def add(self, messages: list[dict], assistant: dict, key: str) -> None:
@@ -162,15 +160,15 @@ class ToolHistory:
         self.full.append((message, assistant, key))
         while self.size >= _HISTORY and len(self.full) > 2:
             old, owner, old_key = self.full.popleft()
-            self.heads.append((old, owner))
+            name = old_key.partition(":")[0]
+            read = is_plain_read(name) or name in _READERS
+            self.heads.append((old, owner, read))
             text = old["content"]
             start, _, tail = _bounds(text)
             header = _WINDOW.match(text, start)
             end = (header.end() if header else start) + 500
-            name = old_key.partition(":")[0]
-            read = is_read_only(name)
             hint = (f"To read again, repeat {name} with the same arguments as call {old['tool_call_id']} for the cached result."
-                    if read else "shortened; this action already ran, do not run it again")
+                    if read else "shortened; do not make this call again")
             head = text[:end] + tail + f"\n[{hint}]"
             if len(head) < len(text):
                 self.size -= len(text) - len(head)
@@ -179,11 +177,13 @@ class ToolHistory:
                     self.reread.add(old_key)
 
         # Even heads can fill the budget on a 400-round run. Retire the
-        # oldest call and reply together, preserving the provider protocol.
+        # oldest call and reply together, preserving the provider protocol:
+        # reads first, or the worker forgets what it did and does it again.
         while self.size >= _HISTORY and self.heads:
-            old, owner = self.heads.popleft()
+            old, owner, _ = gone = next((head for head in self.heads if head[2]), self.heads[0])
+            self.heads.remove(gone)
             self.size -= len(old["content"])
             messages.remove(old)
-            owner["tool_calls"].pop(0)
+            owner["tool_calls"][:] = [call for call in owner["tool_calls"] if call["id"] != old["tool_call_id"]]
             if not owner["tool_calls"]:
                 messages.remove(owner)

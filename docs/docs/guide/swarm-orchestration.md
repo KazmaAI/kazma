@@ -172,7 +172,7 @@ Workers normally read 16,000 characters per page, up to 8,000 for either web sea
 `/unrestricted`, and 2,000 for other tools (16,000 unrestricted).
 To stay below 60,000 characters, workers shorten older results first, keeping the latest two.
 In a batch of more than about three full pages, earlier pages may first appear as previews with
-rereading instructions. When previews fill the budget, the oldest replies and calls leave together.
+rereading instructions. When previews fill the budget, the oldest reads leave with their calls, then other calls.
 
 ### 1.0f What a fault leaves (chaos runs)
 

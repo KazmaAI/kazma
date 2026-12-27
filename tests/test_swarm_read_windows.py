@@ -111,8 +111,18 @@ def test_heads_alone_can_fill_history():
         history.add(messages, batch, f"shell_exec:{i}")
     assert sum(len(m["content"]) for m in messages[1:]) < 60000
     assert [m["tool_call_id"] for m in messages[1:]] == [c["id"] for c in batch["tool_calls"]]
-    assert "do not run it again" in messages[1]["content"] and not history.reread
+    assert "do not make this call again" in messages[1]["content"] and not history.reread
     assert messages[-2]["content"] == messages[-1]["content"] == "z" * 16000
+
+
+def test_reads_leave_before_what_the_worker_did():
+    history, messages = ToolHistory(), []
+    for i, name in enumerate(["send_message", *["read_url"] * 100, "read_url_to_file", "read_url", "read_url"]):
+        owner = {"role": "assistant", "tool_calls": [{"id": i}]}
+        messages += [owner, {"role": "tool", "tool_call_id": i, "content": "z" * 16000 if i else "Message sent."}]
+        history.add(messages, owner, f"{name}:{i}")
+    assert [m["role"] for m in messages] == ["assistant", "tool"] * (len(messages) // 2) and len(messages) < 120
+    assert messages[1]["content"] == "Message sent." and "do not make this call again" in messages[-5]["content"]
 
 
 def test_other_paging_units():
@@ -165,7 +175,6 @@ async def test_document(document, workspace, allow_all_paths):
     cut = trim.process("file_read", raw, paged=True, tools={"read_document"}).output
     assert "read_document" in cut and "offset=16000" in cut and whole_fences(cut, source="document")
     assert observation_text(cut)[:16000] + observation_text(await read_document(document, offset=16000))[:100] == body[:16100]
-    assert "file_search" in trim.process("file_read", raw, paged=True, tools={"file_search"}).output
 
 def test_fenced_pages():
     from kazma_core.documents.service import ocr_continuation_note
