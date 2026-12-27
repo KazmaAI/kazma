@@ -675,18 +675,25 @@ def format_stopped_task_summary(ledger: TaskLedger, *, user_text: str = "") -> s
     return _said(user_text or ledger.goal, lambda lang: _stopped_summary_in(lang, ledger))
 
 
+def should_request_plan(user_text: str) -> bool:
+    from kazma_core.agent.intent.heuristics import has_several_asks
+    from kazma_core.agent.json_echo_format import asks_without_tools
+
+    return has_several_asks(user_text) and not asks_without_tools(user_text)
+
+
 def _no_plan_bounce_note(user_text: str) -> str:
     """Bilingual no-plan bounce note (EN/AR) matching the user's language."""
     if _is_arabic_text(user_text):
         return (
             "[KAZMA:TASK-LEDGER]\n"
             "يحتوي هذا الطلب على عدة أجزاء ولم تُسجَّل خطة بعد: "
-            "سجّل الخطوات باستخدام task_plan، أو أكّد أن جميع الأجزاء مُجاب عنها أعلاه."
+            "إذا بقي عمل يحتاج خطة فسجّل الخطوات باستخدام task_plan. احترم أي منع للأدوات أو التخطيط."
         )
     return (
         "[KAZMA:TASK-LEDGER]\n"
         "This request has several parts and no plan was recorded: "
-        "record the steps with task_plan, or confirm every part is answered above."
+        "if remaining work needs a plan, record the steps with task_plan. Respect any ban on tools or planning."
     )
 
 
@@ -721,6 +728,39 @@ def _replace_task_ledger_note(messages: list[dict[str, Any]], note_text: str) ->
 TASK_CHECK_CONTINUE = "[KAZMA_TASK_CHECK] Continue the task as the task note says."
 
 
+def answer_check_prompt(user_text: str) -> dict[str, str]:
+    """Only on the model request. A saved user prompt would hide the answer on stop."""
+    instruction = (
+        "إذا اكتملت الإجابة فاكتب فقط تم. وإلا فأضف الجزء الناقص فقط بلغة السائل دون تكرار."
+        if _is_arabic_text(user_text) else
+        "If every part was answered, reply only DONE. Otherwise add only what is missing "
+        "in the person's language, without repeating the answer."
+    )
+    return {"role": "user", "content": "[KAZMA_TASK_CHECK] " + instruction}
+
+
+def is_task_confirmation(text: str) -> bool:
+    """Only a whole acknowledgement, allowing common wrappers and a full stop."""
+    return text.strip(" \t\r\n.!*_`'\"«»“”‘’۔").casefold() in {"done", "تم", "تمّ"}
+
+
+def answer_addition(reply: str, answer: str) -> str:
+    """What the check's *reply* adds to *answer*: nothing for an acknowledgement,
+    a repeat, leaked tool markup or a stub (respond would drop the whole answer)."""
+    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+
+    extra = reply.strip()
+    word = extra.split(None, 1)[0] if extra else ""
+    rest = extra[len(word):]
+    # "DONE. More" and "DONE" on its own line; "تم إرسال ..." is a sentence.
+    if is_task_confirmation(word) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
+        extra = rest.strip()
+    extra = extra.removeprefix(answer.strip()).strip()
+    if is_task_confirmation(extra) or extra in answer or is_unusable_assistant_content(extra):
+        return ""
+    return extra
+
+
 def _back_to_supervisor(messages: list[dict[str, Any]], **patch: Any) -> dict[str, Any]:
     """Route back to the supervisor; every such route of the check comes here.
 
@@ -733,7 +773,7 @@ def _back_to_supervisor(messages: list[dict[str, Any]], **patch: Any) -> dict[st
     """
     out = list(messages)
     tail = next((m for m in reversed(out) if isinstance(m, dict) and m.get("role") != "system"), None)
-    if tail is not None and tail.get("role") == "assistant" and not tail.get("tool_calls"):
+    if not patch.get("no_plan_bounce") and tail and tail.get("role") == "assistant" and not tail.get("tool_calls"):
         out.append({"role": "user", "content": TASK_CHECK_CONTINUE})
     return {"messages": out, "next_node": NodeName.SUPERVISOR, **patch}
 
@@ -959,11 +999,9 @@ async def _route_without_task(
     out, unless a request with several parts was answered with no plan (the
     no-plan bounce, once)."""
     if exit_cause == "model_done" and not _ends_with_question(assistant_text):
-        from kazma_core.agent.intent.heuristics import has_several_asks
-
         bounced = int((ledger.counters or {}).get("no_plan_bounce", 0) if ledger is not None else 0)
         bounced = max(bounced, int(state.get("no_plan_bounce", 0) or 0))
-        if bounced == 0 and has_several_asks(user_text) and not _planned_this_turn(messages):
+        if bounced == 0 and assistant_text and should_request_plan(user_text) and not _planned_this_turn(messages):
             if ledger is not None:
                 ledger.counters["no_plan_bounce"] = 1
                 if not await _save_ledger(ledger):
@@ -971,6 +1009,8 @@ async def _route_without_task(
             note = _no_plan_bounce_note(user_text)
             return _back_to_supervisor(
                 _replace_task_ledger_note(messages, note),
+                # A check after the first answer must not restart turn accounting.
+                iteration=max(1, int(state.get("iteration") or 0)),
                 no_plan_bounce=1,
                 task_check_nudge=True,
                 exit_cause="",

@@ -10,11 +10,24 @@ _REQUEST = re.compile(
     r'أعد\s+كائن\s+JSON\s+التالي\s+فقط\s+كما\s+هو)\s*:\s*', re.I,
 )
 _FENCE = re.compile(r'\A([^`~]*?)(`{3,}|~{3,})json[ \t]*\r?\n(.*?)\r?\n\2[ \t]*(?:\r?\n|$)([^`~]*)\Z', re.S | re.I)
+_NO_TOOLS = re.compile(
+    r'(?:Use no|Do not (?:use|invoke|call) any|Do not (?:use|invoke|call)) tools|لا تستخدم أدوات', re.I,
+)
 _CLARIFICATION = re.compile(
     r'(?:This is (?:requested )?data, not (?:a request to read or write anything|a file operation|an action)|'
-    r'(?:Use no|Do not (?:use|invoke|call) any|Do not (?:use|invoke|call)) tools|'
-    r'هذه بيانات مطلوبة وليست طلبًا لقراءة شيء أو كتابته|لا تستخدم أدوات)', re.I,
+    r'هذه بيانات مطلوبة وليست طلبًا لقراءة شيء أو كتابته)', re.I,
 )
+
+
+def asks_without_tools(prompt: str) -> bool:
+    """Only an explicit opening or closing instruction in the supported wording."""
+    text = prompt.strip().strip(".").strip()
+    for separator in (".", "\n"):
+        if _NO_TOOLS.fullmatch(text.partition(separator)[0].strip()) or _NO_TOOLS.fullmatch(
+            text.rpartition(separator)[2].strip()
+        ):
+            return True
+    return False
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -49,7 +62,7 @@ def repair_json_echo(prompt: str, answer: str) -> str | None:
     # A second object, code, quotation, or explanation instruction makes the
     # request ambiguous. The supported suffix only clarifies data/no tools.
     suffix = prompt[start + end:].strip()
-    if any(not _CLARIFICATION.fullmatch(clause.strip())
+    if any(not (_CLARIFICATION.fullmatch(clause.strip()) or _NO_TOOLS.fullmatch(clause.strip()))
            for clause in suffix.split('.') if clause.strip()):
         return None
     fenced = _FENCE.fullmatch(answer)
