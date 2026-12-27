@@ -91,7 +91,7 @@ class Turn:
             elif data.get("interrupted"):
                 if self.state != "wait":
                     self.state = "partial"
-            elif "content" in data or kind == "capacity":
+            elif "content" in data or data.get("reply"):
                 self.answer = content or str(data.get("reply") or "")
                 self.state = "closed" if self.answer else "empty"
                 self.tokens = int(data.get("session_tokens") or 0)

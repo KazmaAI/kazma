@@ -2638,6 +2638,15 @@ tbody tr:last-child td {
 }
 
 /* ── 12. Toast ──────────────────────────────────────────────────── */
+#yolo-notice:not(:empty) {
+  flex: none;
+  max-height: 18dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+}
 /* The reference's toast: the wall's colour with the overlay shadow (no
    wash), the status in a 28px tinted circle, the message in ink, a ghost
    action. Its corner is the reading end. */

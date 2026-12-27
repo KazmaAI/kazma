@@ -1104,6 +1104,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الجلسة {id}",
         "en": "Session {id}",
     },
+    "chat.yolo_timeout": {
+        "en": "No reply yet. The YOLO switch may still take effect.",
+        "ar": "لم يصل رد بعد. قد يسري تغيير وضع YOLO لاحقًا.",
+    },
     "chat.yolo_active": {
         "ar": "YOLO مفعّل",
         "en": "YOLO on",
