@@ -1043,7 +1043,7 @@ class LLMProvider:
             return cause
         other = httpx.ConnectError if never_connected(cause) else RuntimeError
         known = (ConnectionRefusedError, ConnectionError, TimeoutError)
-        return next((k for k in known if isinstance(cause, k)), other)(f"{type(cause).__name__}: {self._log_text(cause)}")
+        return next((k for k in known if isinstance(cause, k)), other)(f"{self._log_text(cause)} ({type(cause).__name__})")
 
     def _trace(self) -> str:
         exc = sys.exc_info()[1]

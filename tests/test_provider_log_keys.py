@@ -107,21 +107,21 @@ async def test_echo(provider, case, monkeypatch, caplog):
     if case == "quota":
         assert key_failure(caught.value)[0] == "no_credit"
     if case in ("html", "empty"):
-        assert ("an HTML page" if case == "html" else "an empty body") in str(caught.value)
+        assert ("an HTML page" if case == "html" else "an empty body") in str(caught.value) and str(cause).endswith("(JSONDecodeError)")
     if case in ("body", "stream"):
         assert "503" in str(caught.value) and caught.value.transient
-    for secret in (FIRST, NEXT, "hiddenword"):
-        assert secret not in caplog.text + str(caught.value) + "".join(traceback.format_exception(caught.value))
+    said = caplog.text + str(caught.value) + "".join(traceback.format_exception(caught.value))
+    assert not [secret for secret in (FIRST, NEXT, "hiddenword") if secret in said]
     assert all(len(r.getMessage().splitlines()) == 1 and not r.exc_info
                for r in caplog.records if r.name.startswith("kazma_core.") and "llm" in r.name)
 
 
 def test_key_forms():
     from kazma_core.errors import redact_provider_keys as mask
-    for dummy in ("ollama", "lm-studio", "null", "EMPTY", "test", "local", "localhost", "1"):
-        assert mask(dummy, dummy) == dummy
-    for word in ("fake\npart", "fake\tpart", "fake\\part"):
-        assert mask(repr(word)[1:-1], word) == "<redacted>"
+    with pytest.raises(LLMError) as bare, LLMProvider(LLMConfig(api_key=FIRST))._call_key():
+        raise LLMError("no cause")
+    assert bare.value.__cause__ is None and all(mask(d, d) == d for d in ("ollama", "lm-studio", "null", "EMPTY", "test", "local", "localhost", "1"))
+    assert all(mask(repr(w)[1:-1], w) == "<redacted>" for w in ("fake\npart", "fake\tpart", "fake\\part"))
     assert mask("fake%2bword/part%3dtail", "fake+word/part=tail") == "<redacted>"
 
     assert mask("prefox fox_fox fox2", "fox") == "prefox <redacted>_<redacted> fox2"
