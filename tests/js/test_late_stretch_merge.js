@@ -38,16 +38,14 @@ for (const c of fixture.cases) {
   for (const write of c.writes) parts = TD.mergeParts(parts, write);
   ok(c.name, same(texts(parts), c.texts) && same(parts.map((p) => p.type), c.order), JSON.stringify(parts));
   if (c.reloadBetweenWrites) {
-    let saved = [];
-    const rows = c.writes.map((write, i) => {
+    let saved = []; const rows = c.writes.map((write, i) => {
       saved = TD.mergeParts(saved, write);
       return {type:"hydrate", role:"assistant", turn_id:"late", rev:i+1, parts:saved, content:TD.textOf(saved)};
     });
     const final = rows[rows.length - 1];
     for (const row of rows) {
       const replay = TD.applyEvent(TD.applyEvent(TD.fromMessage(row), final), final);
-      ok("reload at revision " + row.rev, same(texts(replay.parts), c.texts)
-        && same(replay.parts.map((p) => p.type), c.order), JSON.stringify(replay.parts));
+      ok("reload at revision " + row.rev, same(texts(replay.parts), c.texts) && same(replay.parts.map((p) => p.type), c.order), JSON.stringify(replay.parts));
     }
   }
 }
@@ -112,15 +110,13 @@ for (const draft of ["All finished.\n\nI checked everything.", "One file remains
 for (const tool of [true, false]) {
   const words = "Still working. ".repeat(41).trim();
   const parts = (tool ? [{type:"tool", name:"file_list", call_id:"a"}] : []).concat({type:"text", stretch:0, text:words});
-  const saved = {role:"assistant", content:"Failed", rev:3,
-    parts:parts.concat({type:"text", stretch:1, text:"Failed", notice:true})};
+  const saved = {role:"assistant", content:"Failed", rev:3, parts:parts.concat({type:"text", stretch:1, text:"Failed", notice:true})};
   let live = TD.fromMessage({role:"assistant", open:true, parts});
   for (const type of ["error","done","turn_complete"]) {
     live = TD.applyEvent(live, {type, content:"Failed", notice:"Failed"});
     ok(type+" keeps partial", same(texts(live.parts), [words,"Failed"]));
   }
-  for (const doc of [TD.applyEvent(live,{...saved,type:"hydrate"}), TD.fromMessage(saved)])
-    ok("cut read", same(texts(doc.parts), [words,"Failed"]));
+  for (const doc of [TD.applyEvent(live,{...saved,type:"hydrate"}), TD.fromMessage(saved)]) ok("cut read", same(texts(doc.parts), [words,"Failed"]));
 }
 const gate = TD.fromMessage({role:"assistant", open:true, parts:card("denied").concat({type:"text",text:"Draft",stretch:0})});
 ok("gate alone steps", TD.applyEvent(gate,{type:"done",content:"Answer"}).parts.every(p=>p.type!=="reasoning"));

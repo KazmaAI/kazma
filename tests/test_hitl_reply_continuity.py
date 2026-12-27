@@ -248,8 +248,7 @@ def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=F
             if tool:
                 yield {"event": "on_tool_start", "name": "file_list", "run_id": "a", "data": {}}
                 yield {"event": "on_tool_end", "name": "file_list", "run_id": "a", "data": {"output": "ok"}}
-            yield {"event": "on_chat_model_stream", "name": "llm",
-                   "data": {"chunk": {"content": task or (PARTIAL if failure else "All finished.\n\nI checked everything.")}}}
+            yield {"event": "on_chat_model_stream", "name": "llm", "data": {"chunk": {"content": task or (PARTIAL if failure else "All finished.\n\nI checked everything.")}}}
             if failure in ("stop", "error"):
                 self.snap = _Snap("", False)
                 if failure == "error":
@@ -258,8 +257,7 @@ def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=F
                 assert cancel_turn("thread-1") is not None
                 await asyncio.sleep(0)
     if failure == "stop":
-        from kazma_ui import turn_runtime
-        monkeypatch.setattr(turn_runtime, "astream_events", Corrected.astream_events)
+        monkeypatch.setattr("kazma_ui.turn_runtime.astream_events", Corrected.astream_events)
     async def run():
         events = _stream_langgraph_events(Corrected(), {"messages": []}, {"configurable": {"thread_id": "thread-1"}},
                                           thread_id="thread-1", session_id="sess-1", reply_turn_id=reply_sink.open_reply_turn("thread-1"))
