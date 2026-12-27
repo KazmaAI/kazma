@@ -200,7 +200,7 @@ Token streaming is `LLMProvider.chat_stream()` consumed by `invoke_llm_chat()` (
 | Concern | Mechanism | Location |
 |---|---|---|
 | Per-call cost | `(prompt_tokens * in_cost/1M) + (completion_tokens * out_cost/1M)` | `llm_provider.py` |
-| Cost ceiling | `CostCircuitBreaker` (default $0.50, 5-min silence) — env `KAZMA_MAX_COST`, `KAZMA_SILENCE_WINDOW` | `cost_breaker.py` |
+| Cost ceiling | `CostCircuitBreaker` defaults to a $5.00 soft ceiling after 15 minutes without user interaction and a $15.00 immediate hard ceiling. Configure `KAZMA_MAX_COST`, `KAZMA_SILENCE_WINDOW` and `KAZMA_HARD_MAX_COST`. | `cost_breaker.py` |
 | Retries | Supervisor: transient `LLMError` only (`graph_supervisor.py`). Provider: 429 + network. Permanent 4xx fail fast. | `graph_supervisor.py`, `llm_provider.py` |
 | Rate-limit (429) handling | Retry-After + 3-attempt exponential backoff; exhausted 429 is `transient=True` + `kind=rate_limit_exhausted` (supervisor skips same-provider re-retry; failover still fires) | `llm_provider.py`, `anthropic_llm.py` |
 
@@ -258,7 +258,7 @@ flowchart TB
     PIPE -.->|hitl_checkpoints| CK[CheckpointManager]
 ```
 
-Handoffs between workers are guarded against infinite recursion: `MAX_HANDOFF_DEPTH = 5` and `MAX_VISITS = 2` (per-worker visit count, not a boolean set) live in `swarm/handoff_guards.py`. Swarm FanOut HITL is **tri-state** (`True` settles; `False` is a vote until `expected_voters` or deadline) — not first-boolean-wins. See [Swarm Orchestration](swarm-orchestration) for the full pattern catalog.
+Handoffs between workers are guarded against infinite recursion: `MAX_HANDOFF_DEPTH = 5` and `MAX_VISITS = 2` (per-worker visit count, not a boolean set) live in `swarm/handoff_guards.py`. A shared swarm approval records the first valid approval or denial; a denial is final. See [Swarm Orchestration](swarm-orchestration) for the full pattern catalog.
 
 The engine also exposes `get_autoscaler()` (lazy) — when a task has no matching registered worker, it auto-spawns one from `swarm_templates.json` and selects the best available model for the task kind. See [Swarm Orchestration §14](swarm-orchestration#14-dynamic-autoscaler--worker-templates).
 
@@ -410,8 +410,8 @@ Two cross-cutting subsystems sit across the supervisor and the tools:
   in `graph_tool_worker.tool_worker_node` before the HITL split so it can rewrite
   tool args first. Dedicated guide: [Commitment Layer](./commitment-layer).
 - **HITL Gate Registry.** One row per ask in `hitl_gates.db` (`pending → claimed
-  → resuming → settled`). Surfaces render; they never mint. Swarm FanOut is
-  tri-state; web `claim_gate` is first-claim 200 / second 409.
+  → resuming → settled`). Surfaces render; they never mint. A shared swarm
+  approval records the first valid decision; web `claim_gate` is first-claim 200 / second 409.
 - **Approval cards.** Web chat has **no card rate limit** — every gate surfaces
   immediately. Distinct proposal-backed posts (`x_post`/`x_schedule_post` with
   a `proposal_id`) always surface their card on every path; the gateway's

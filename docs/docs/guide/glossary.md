@@ -16,7 +16,7 @@ description: Kazma Glossary — code-audited reference (unified docs, v0.9+)
 A class that translates a platform's native events (Telegram updates, Discord gateway events, Slack socket events) into Kazma's `IncomingMessage` and renders `OutboundMessage` back. All extend `BaseAdapter` (`kazma-gateway/.../gateway.py:239`). Distinct from **bus adapter**.
 
 **Adapter (bus)**
-A separate adapter for swarm HITL approvals (`TelegramBusAdapter`, `DiscordBusAdapter`, `SlackBusAdapter`), all subclassing `BusAdapter` (`kazma_core/swarm/bus.py:66`). Only one is active at a time; priority Telegram > Discord > Slack.
+A separate adapter for swarm human approvals. `TelegramBusAdapter`, `DiscordBusAdapter` and `SlackBusAdapter` subclass `BusAdapter` (`kazma_core/swarm/bus.py`). `kazma_gateway/chat_adapters.py` selects one available sender directly, combines multiple senders with `FanOutBusAdapter`, or uses `NullBusAdapter` when none is available. The first valid decision settles a shared approval.
 
 **Agent handler**
 The bridge between platform adapters and the supervisor graph. Now an `agent_handler/` **package** (decomposed from the old `agent_handler.py` file). Owns platform isolation.
@@ -50,7 +50,7 @@ The shared scratchpad object passed between pipeline/fan-out/consult workers; ea
 `CircuitBreaker` (`reliability.py:238`) — three-state (CLOSED/OPEN/HALF_OPEN) failure isolator. The half-open state allows exactly one probe (`_probe_in_flight`).
 
 **Bus (message)**
-The singleton (`get_message_bus()`, `bus.py:282`) that routes swarm HITL approval requests to the active platform bus adapter.
+The singleton (`get_message_bus()`, `bus.py:428`) that routes swarm HITL approval requests to the active platform bus adapter.
 
 ---
 
@@ -63,7 +63,7 @@ The LangGraph persistence layer (`AsyncSqliteSaver` on `kazma-data/checkpoints.d
 `swarm/checkpoint_manager.py` — owns paused-pipeline state, arms auto-reject timeouts, persists to SQLite, restores on restart.
 
 **Classify (MCP tool)**
-`classify_mcp_tool()` (`mcp/manager.py:71`) — classifies a runtime-discovered MCP tool as `danger`/`safe`/`unknown` by name pattern. Unknown defaults to danger.
+`classify_mcp_tool()` (`mcp/manager.py:448`) classifies a runtime-discovered MCP tool by its underlying tool name as `danger`, `safe` or `unknown`. Unknown tools require approval by default.
 
 **Code-switch token**
 An English/Latin run embedded inside Arabic text, tagged `CODE_SWITCH` by the dual tokenizers so it is preserved rather than transliterated or stemmed.
@@ -84,7 +84,7 @@ A swarm pattern: gather parallel opinions from multiple workers, then LLM-synthe
 See *Authority*.
 
 **CostCircuitBreaker**
-`cost_breaker.py` — trips when spend exceeds a ceiling (default $0.50) after a silence window (default 5 min). Not auto-wired into `chat()`.
+`cost_breaker.py` checks cumulative spend. By default, the soft limit trips at $5.00 after 15 minutes without user interaction. The hard limit trips immediately at $15.00. Both limits and the silence window are configurable.
 
 ---
 
@@ -181,7 +181,7 @@ The Gulf cultural conversational protocol (`majlis.py`) — 4-phase: GREETING �
 Model Context Protocol. External tool servers (stdio or SSE) proxied into the agent. SSE supports bearer auth; stdio does not.
 
 **ModelRegistry**
-The process-wide singleton (`model_registry.py:81`) managing providers, models, discovery, and the active selection. Alias: `UnifiedModelRegistry`.
+The process-wide singleton (`model_registry.py:199`) managing providers, models, discovery, and the active selection. Alias: `UnifiedModelRegistry`.
 
 ---
 
@@ -224,7 +224,7 @@ Reciprocal Rank Fusion — a rank-blending algorithm. The V1 `UnifiedMemoryAdapt
 ## S
 
 **SafetyMiddleware**
-`swarm/safety.py:47` — the swarm bus HITL gate. `check_sync()` is fail-closed. (There is no class named `SafetyGate`/`SafetyChecker`.)
+`SafetyMiddleware` (`swarm/safety.py:139`) handles swarm tool approvals. Its synchronous `check_sync()` path declines danger tools by default because it cannot wait for an interactive decision.
 
 **SessionStore**
 The platform ID ↔ thread_id mapping (`gateway.py:185`). SQLite or in-memory. Never holds graph state.

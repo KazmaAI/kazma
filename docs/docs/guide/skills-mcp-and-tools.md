@@ -162,7 +162,7 @@ The hub REST API that once lived in this repository (`kazma_core/hub/api.py`) wa
 - `kazma hub badge &lt;skill_ref>` — show a certification badge.
 - `kazma hub check-certification &lt;path>` — check a skill against certification criteria.
 
-> **"Trust tiers" do NOT exist as a cryptographic/security feature.** The only "trust" references in the codebase are (a) the hub's plain `certified: bool` flag and (b) an MCP server's `trust` setting: `trusted` skips the approval card for that server's tools (refused in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`); anything else, the default `approval_required` included, keeps it. This is explicitly flagged because older docs implied a tiered trust model.
+> **"Trust tiers" do NOT exist as a cryptographic/security feature.** The only "trust" references in the codebase are (a) the hub's plain `certified: bool` flag and (b) an MCP server's `trust` setting. The default `approval_required` keeps the approval card. `trusted` is governed by the installation's production policy (which requires explicit authorization), the active space and the tool's credential requirements. This is explicitly flagged because older docs implied a tiered trust model.
 
 ### 4.3 Finding & installing skills (consumer workflow)
 
@@ -203,13 +203,13 @@ skill or give the agent its tools. Install an Agent Skill instead.
 
 ### 5.2 Tool classification (`classify_mcp_tool`)
 
-MCP tools are runtime-discovered, so they can't be on a static danger list. `classify_mcp_tool()` (`manager.py:71-88`) classifies by **name-pattern substring matching**:
+MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:448–478`) examines the underlying tool name. Execution policy separately determines the approval required for a call.
 
-| Category | Matched keywords |
+| Category | Meaning |
 |---|---|
-| **`danger`** | `write, delete, remove, exec, run, shell, bash, command, kill, terminate, install, deploy, upload, download, fetch, request, post, put, patch` |
-| **`safe`** | `read, list, search, get, info, status, check, describe, query, count, exists, help` |
-| **`unknown`** | (neither set matched) |
+| **`danger`** | Recognized changes or access to sensitive information |
+| **`safe`** | Recognized read operations with no danger classification |
+| **`unknown`** | Names that match neither category |
 
 The gate at `UnifiedToolExecutor.execute()` (`manager.py:725-727`) treats **both `danger` and `unknown` as requiring approval** — i.e. unknown defaults to danger (fail-safe).
 
@@ -220,7 +220,7 @@ mcp:
   servers:
     - name: filesystem
       transport: stdio
-      trust: approval_required  # `trusted` skips the approval card for this server's tools
+      trust: approval_required  # `trusted` is governed by production, space and credential rules
       command:
         - npx
         - '-y'
@@ -318,13 +318,13 @@ The Secret Vault is a native skill that provides **encrypted-at-rest** storage f
 | **Encryption** | AES-256-GCM with 12-byte random nonce per record. Auth tag built into GCM. |
 | **Storage** | Separate encrypted SQLite DB at `kazma-data/vault.db` (NOT the plaintext `settings.db`). |
 | **Tenant isolation** | Uses `get_current_tenant_id()` ContextVar. Tenant-specific secrets + global fallback. |
-| **HITL gating** | `vault_retrieve` and `vault_delete` require human approval before execution. |
+| **HITL gating** | `vault_store`, `vault_retrieve` and `vault_delete` require human approval before execution. |
 
 ### 6.3 Tools
 
 | Tool | HITL? | Description |
 |---|---|---|
-| `vault_store(name, value, category, metadata)` | No | Store (or update) a secret. Encrypted before persistence. |
+| `vault_store(name, value, category, metadata)` | **always** | Store or update an encrypted secret. Like retrieval and deletion, each operation requires one-time approval. |
 | `vault_retrieve(name)` | **Yes** | Retrieve and decrypt a secret. Returns `[SECRET — handle with care]\n&lt;value>`. |
 | `vault_list()` | No | List all secret names + categories (values NOT shown). |
 | `vault_delete(name)` | **Yes** | Permanently delete a secret. |
@@ -387,6 +387,6 @@ Register it during startup (or via a skill's entry point). The supervisor will e
 ## Documentation Audit Notes
 
 - **HMAC skill signing is real and fail-closed** — contrary to what one might assume from the mix of subsystems, the loader genuinely refuses tampered/unsigned-by-required skills.
-- **"Trust tiers" are NOT a code feature.** Documented explicitly to counter any implication of a tiered trust model. Only the hub's boolean `certified` flag and an MCP server's `trust: trusted` (which skips the approval card for its tools) exist.
+- **"Trust tiers" are NOT a code feature.** Documented explicitly to counter any implication of a tiered trust model. Only the hub's boolean `certified` flag and an MCP server's `trust` setting (governed by production policy, the active space and credential requirements) exist.
 - **MCP stdio transport has no auth.** SSE and Streamable HTTP support bearer/custom-header auth. A stdio server starts with the allowlisted basics (PATH, the temp and home folders, the locale, proxy settings) plus its own `env`, never Kazma's secrets (audit H-4; the Test button's client joined it on 2026-09-30; `KAZMA_MCP_INHERIT_ENV=1` passes the whole environment).
 - **`classify_mcp_tool` unknown → danger** is the safe default and should be preserved.

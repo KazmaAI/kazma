@@ -50,7 +50,7 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 
 1. Platform IDs never enter LangGraph state (gateway restores them on reply).  
 2. Model **and** provider switch together (`model_registry`).  
-3. Danger tools pass **one of** three HITL **execution** paths; **decision** truth is `hitl_gates.db`. Swarm FanOut is **tri-state**, not first-wins.  
+3. Danger tools pass **one of** three HITL **execution** paths; **decision** truth is `hitl_gates.db`. A shared swarm approval records the first valid approval or denial.  
 4. Workspace root has **one** resolver: `workspace.binding.resolve_active_root()` (also `file_write._get_workspace`).  
 5. Runtime settings SoT is **ConfigStore** (`get_config_store()`), not ad-hoc files.  
 6. Turn Delivery: `close_turn` is the only closer; the client **projects**. No second painter.  
@@ -63,12 +63,12 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Symptom | Check first | Then | Related element |
 |---------|-------------|------|-----------------|
 | Web UI stuck on **Stop** / Enter dead | `chat.js` turn machine + `agentStore` `idle`/`stream_end` | Prefer WS vs SSE path; missing end event | §2 Chat transports |
-| YOLO “on” but still asks approval | `thread_id` ContextVar vs session_id | WS resume uses `ainvoke` + `enable_yolo(thread)` | §2, §4 HITL A |
+| YOLO “on” but still asks approval | `thread_id` ContextVar vs session_id | Web turns run over HTTP/SSE; WebSocket observes events and recovery | §2, §4 HITL A |
 | Danger tools run with **no** prompt | Which **graph** is live (`_graph_holder` recompiled?) | `hitl_config` omitted at a build site | §3 Graph build |
 | Approve button does nothing | Resume **thread_id** matches interrupt; registry **claim** 409? | Checkpointer present; `Command(resume=…)`; `hitl_gates.db` row state | §4 HITL A, gate registry |
 | Ghost / pre-stamped **Approved** card / second question only on dashboard | `resolve_gate_views` + `gate_views`; `pending` is the only interactive state | Join `/messages` + `/status` before paint; never infer Approved from a missing row | §4 HITL view, gate registry |
 | Double approval / hang after Approve | `_graph_hitl_gate_ctx` / `_hitl_approved_ctx` | Bus should skip when graph already approved; **H-8** no second gate from `execute()` | §4 double-gate |
-| IDE write **denied by HITL** | IDE uses **bus** (HITL B), not graph interrupt | NullBus fail-closed without platform bus | §4 B, §7 Tools |
+| IDE write **denied by HITL** | IDE uses **bus** (HITL B), not graph interrupt | With no platform sender, check whether the dashboard received a bridged approval request and whether a decision was recorded | §4 B, §7 Tools |
 | Chats freeze 15–70 s; guard restarts with `unhealthy (probe error: timed out)` | `.kazma/stall-*.txt` — the event-loop thread's top Kazma frame names a sync helper doing I/O from async code | Add it to `_LOOP_STALL_HELPERS` (`tests/test_static_gates.py`); wrap every async call site in `asyncio.to_thread` | AGENTS §35; weekly report "event loop stall" |
 | Health probes fail with `WinError 10048` / `10055` | The **machine** is out of ports, not Kazma: `guard.log` `health.probe_unrunnable` + `health.port_exhaustion` (socket owners) | Windows System log, Tcpip 4231 / 4227 / 4266; widen the range (`netsh int ipv4 set dynamicport tcp start=10000 num=55535`) | Guard — these probes never count toward a restart |
 | Weekly resilience report says a mechanism is "silent" | Did the code log a **success** line? Does the signature match it (`test_every_ledger_signature_matches_a_line_the_code_emits`)? | The report reads rotated logs; search `kazma.log.*` for the line yourself | AGENTS §27C |
@@ -123,7 +123,7 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Graph source | `_graph_holder` (post-recompile) | same holder; read only (the HITL card on connect) |
 | `recursion_limit` | long-task budgets | same helper (the connect-time HITL scan) |
 | Turn end | SSE `event: done` | `idle` + `stream_end` (journaled) |
-| HITL emit | SSE `hitl` frame carries `view` | telemetry `hitl_approval` (scan) |
+| HITL emit | SSE `approval_required` event carries the approval view | telemetry `hitl_approval` (scan) |
 | HITL resume | `POST /api/approve/{thread_id}` (200/409 carry `view` + `gate_id`) | none — `approve_tool` is refused |
 | YOLO | `/yolo` slash in stream | none (no turns) |
 | Env context | per-turn `build_env_context()` | none (no turns) |
@@ -157,10 +157,10 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 
 | Site | hitl_config | checkpointer | snapshot_recorder | Used by |
 |------|-------------|--------------|-------------------|---------|
-| `agent_runner.get_streaming_graph` | yes + **`auto_deny`** | **no** (sync, checkpointer-less) | yes | Voice / boot-window only — cannot resume `interrupt()` |
+| `agent_runner.get_streaming_graph` | yes + **`auto_deny`** | **no** (sync, checkpointer-less) | yes | Sync fallback (boot window); live voice uses the shared resumable graph |
 | `agent_runner._ensure_graph` | yes | yes | yes | CLI / agent `run()` |
-| `app.py` startup recompile | yes (or None if disabled) | yes (`checkpoints.db`) | reuse agent’s | Live Web SSE/WS |
-| `build_child_graph` / sub-agent | auto-deny danger | no | yes | Child agents |
+| `app.py` startup recompile | yes (current approval config) | yes (`checkpoints.db`) | reuse agent’s | Live Web SSE/WS |
+| `build_child_graph` / sub-agent | auto-deny danger | caller-supplied checkpointer, if provided | yes | Child agents |
 | Gateway handler | injected prebuilt graph | via graph | slash recorder | TG/Discord/Slack |
 
 ### Invariants
@@ -204,9 +204,9 @@ After graph Approve, ContextVars prevent a second bus prompt. Breaking this = ha
 
 ### Bus topology
 
-- 0 platforms → `NullBusAdapter` (danger **fail-closed** unless headless).  
+- 0 eligible senders → `NullBusAdapter`; an available dashboard can receive a bridged approval request.  
 - 1 platform → that adapter.  
-- 2+ platforms → **`FanOutBusAdapter`** (**tri-state**: `True` settles; `False` is a vote until `expected_voters` or deadline — not first-boolean-wins; not web `claim_gate`).
+- 2+ platforms → **`FanOutBusAdapter`**; the first valid approval or denial settles the shared request (one shared row, decided once — not web `claim_gate`).
 
 ### View — join before paint, one resolver, one submit
 
@@ -219,11 +219,11 @@ After graph Approve, ContextVars prevent a second bus prompt. Breaking this = ha
 | Web bubble | `gate_views` / `part.view` → TurnView | `POST /api/approve/{thread_id}` |
 | Dashboard | `/api/pending-approvals`, dedup by `gate_id` / alias | same POST |
 | TUI | same list; shown-set keyed by gate id | same POST |
-| Telegram / Discord / Slack | native keyboard | `hitl approve {thread_id}` (graph has one open interrupt) |
-| Swarm FanOut | in-memory Events | **tri-state** — do not retarget web `claim_gate` |
+| Telegram / Discord / Slack / WhatsApp | native keyboard | `/hitl approve <thread>~<gate>` — the typed decision names the card |
+| Swarm FanOut | persisted approval record (`swarm.approval.<id>`) | first valid decision settles the shared row |
 | Pipeline checkpoints | swarm panel | `approve_checkpoint` + `settle_gate` |
 
-Do not flatten mouths that are already honest. Gateway sequential approve-by-thread is correct. FanOut first-wins was a named incident (H-12).
+Do not flatten mouths that are already honest. Gateway typed approvals identify the thread and gate together. A shared swarm approval records the first valid approval or denial; diagnose delivery and decision problems by checking the persisted approval record and its status.
 
 ### Related files
 
@@ -242,7 +242,7 @@ Do not flatten mouths that are already honest. Gateway sequential approve-by-thr
 |--------|------------|
 | Active model | **Must** update provider via `find_provider_for_model` / `set_active_model` |
 | Dispatch | **Four** special classes: Google, Anthropic, Azure, Bedrock |
-| Generic path | `LLMProvider` → Bearer `/chat/completions` only |
+| Generic path | `LLMProvider` → `/chat/completions`; check the selected provider's endpoint, authentication configuration and request adapter |
 | Entry points | `get_client`, `get_model`, `get_client_by_provider` — **all three** need the same branches |
 
 **Symptom of desync:** model name points at OpenAI-compatible API but provider is Anthropic (or reverse).
@@ -282,7 +282,7 @@ Never construct `ConfigStore()` in app code — only `get_config_store()`.
 | IDE mutating ops | `get_tool_registry()` → `LocalToolRegistry` | **no** | B (bus) |
 | Swarm worker helpers | often LocalToolRegistry | depends | B |
 | Native skills | registered onto LocalToolRegistry | n/a | as tools |
-| `python_exec` runtime | E2B (if keyed) → Docker jail → local blocklist | n/a | A or B before run |
+| `python_exec` runtime | Configured execution policy and available isolation backend (E2B, Docker jail, local) | n/a | A or B before run |
 | Codebase search | `code_index` SQLite symbols + live `rg` (Python grep fallback) | n/a | read |
 
 **Invariants**
@@ -300,11 +300,12 @@ Never construct `ConfigStore()` in app code — only `get_config_store()`.
 
 Precedence (high → low):
 
-1. Per-task `workspace_scope` ContextVar (`SwarmTask.workspace_id`)  
-2. Active **WorkspaceStore** row (Switch Repo / clone — user intent)  
-3. `configure_workspace()` process pin  
-4. `KAZMA_WORKSPACE` env  
-5. Default `{data_dir}/workspace` (project sandbox, not monorepo cwd)
+1. A sandboxed space's own folder (Spaces), before any other root  
+2. Per-task `workspace_scope` ContextVar (`SwarmTask.workspace_id`), checked against the space's rules  
+3. Active **WorkspaceStore** row (Switch Repo / clone — user intent); a host space other than the owner's works in its own folder  
+4. `configure_workspace()` process pin  
+5. `KAZMA_WORKSPACE` env  
+6. Default `{data_dir}/workspace` (project sandbox, not monorepo cwd)
 
 **Binding bus:** `WorkspaceStore.set_active_workspace` → `notify_root_changed`  
 → process pin + MCP rebind for `workspace_bound` servers  
@@ -377,8 +378,8 @@ Audit: [`AUDIT_MEMORY_SYSTEM_2026-08-24.md`](https://github.com/KazmaAI/kazma/bl
 
 | Element | Cascade / order | Config |
 |---------|-----------------|--------|
-| `web_search` | SearXNG → DDG → Bing → Wikipedia | `KAZMA_SEARXNG_URL`, ConfigStore `search.searxng_url`, compose profile `search` :8088 |
-| `read_url` / KB ingest | SSRF-validate → local httpx (pin-IP) → local Chromium → permitted hosted fallback | `KAZMA_ACQUISITION_MODE` + `KAZMA_ACQUISITION_REMOTE_PROVIDERS`; credentials are separate; never pin through permitted `proxy=` |
+| `web_search` | SearXNG → permitted and configured Tavily → Bing → Wikipedia | `KAZMA_SEARXNG_URL`, ConfigStore `search.searxng_url`, compose profile `search` :8088 |
+| `read_url` / KB ingest | SSRF-validate → local httpx (pin-IP) → local Chromium → permitted hosted fallback | `KAZMA_ACQUISITION_MODE` + `KAZMA_ACQUISITION_REMOTE_PROVIDERS`; credentials are separate; permitted `proxy=` requests tunnel to the checked origin address |
 
 KB ingest and research use **`kazma_core.web_acquire`** (`fetch_text` / `search` / `crawl` profiles) over the shared recovery ladder in `read_url` — one I/O stack, product sinks stay separate.
 
@@ -418,9 +419,9 @@ Deleting “a session” may need **both** SessionManager **and** checkpoint thr
 
 | Injected content | Sites | Fence / guard |
 |------------------|-------|---------------|
-| Env / workspace block | agent init, SSE/WS per-turn, swarm worker, IDE swarm send | honesty about host |
+| Env / workspace block | agent init, SSE per-turn, swarm worker, IDE swarm send | honesty about host |
 | Soul / self-improvement | agent_runner, sse_chat, gateway graph | `format_untrusted_block` + `is_override_delta`; kill-switch `KAZMA_SELF_IMPROVEMENT=0` |
-| Knowledge context | gateway (+ other chat paths as added) | untrusted fence |
+| Knowledge context | shared supervisor path, subject to Knowledge settings and access permissions | untrusted fence |
 
 Adding a **fourth** site without the fence is a security regression.
 
@@ -432,7 +433,7 @@ Adding a **fourth** site without the fence is a security regression.
 |---------|------|------------------|
 | `kazma-core` | Graph, tools, swarm, ConfigStore, IDE service, safety | HTTP UI, platform APIs |
 | `kazma-ui` | FastAPI, SSE/WS chat, settings, IDE page, static JS | Platform adapters |
-| `kazma-gateway` | TG/Discord/Slack adapters, slash, session isolation | Web SessionManager |
+| `kazma-gateway` | Telegram, Discord, Slack and WhatsApp adapters, slash, session isolation | Web SessionManager |
 | `kazma-tui` | Textual UI over core APIs | Separate agent brain |
 | `kazma-cli` | `kazma` commands | Long-running gateway |
 | `kazma-skills` | Native skill packages | Runtime HITL policy |
@@ -467,9 +468,9 @@ When you **merge** two paths into one, add a test that would have failed under t
 | 2026-07 | Settings `require_approval_for` → `get_hitl_config` | Do not re-dead the Settings control plane |
 | 2026-07 | Hard-page recovery shared by KB | Keep fetch in `read_url._fetch_full_text` |
 | 2026-09 | HITL Gate Registry | Decision = `hitl_gates.db`; execution = checkpoint. No inferred Approved |
-| 2026-09 | FanOut tri-state | Do not restore first-boolean-wins; web `claim_gate` stays 200/409 |
+| 2026-09 | FanOut tri-state | The shared row now records the first valid decision; web `claim_gate` stays 200/409 |
 | 2026-09 | Turn Delivery V2 | `close_turn` only closer; no second `chat.js` painter |
-| 2026-09 | HITL view model | Join before paint; `resolve_gate_views` only; submit through `POST /api/approve/{thread_id}` (gateway slash stays thread-id) |
+| 2026-09 | HITL view model | Join before paint; `resolve_gate_views` only; submit through `POST /api/approve/{thread_id}` (gateway typed approvals name the card: `<thread>~<gate>`) |
 
 ---
 
@@ -505,9 +506,9 @@ When you **merge** two paths into one, add a test that would have failed under t
 | `file_write._get_workspace` | IdeService, env_context, workspace_scope |
 | `CANONICAL_DANGER_TOOLS` | kazma.yaml, Settings default, swarm alias, MCP patterns |
 | `ConfigStore` safety keys | `get_hitl_config`, SettingsManager flat keys |
-| `build_env_context` | agent_runner, SSE, WS, worker dispatch |
+| `build_env_context` | agent_runner, SSE, worker dispatch |
 | Soul / self_improvement | all inject sites + prompt_fence |
-| Swarm bus adapter | FanOut **tri-state** vs Null, IDE fail-closed UX |
+| Swarm bus adapter | FanOut shared decision vs Null + dashboard bridge, IDE approval UX |
 | `read_url` recovery | knowledge_ingest, crawl, web_research |
 | Document durable path | Web API, tools, gateway `/documents`, TUI — all → `DocumentIngestionService` only |
 | Document parse execution | `DocumentService` (workers + chat transient attachments) — never import `documents.parsers` from gateway/UI |

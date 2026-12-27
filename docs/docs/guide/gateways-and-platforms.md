@@ -38,7 +38,7 @@ flowchart LR
     GH -->|OutboundMessage| TG & DC & SL & WA
 ```
 
-- **Adapters** (`adapters/`) — one per platform; all extend `BaseAdapter` (`gateway.py:239`). Each translates platform-native events into Kazma's `IncomingMessage` and renders `OutboundMessage` back.
+- **Adapters** (`adapters/`) — one per platform; all extend `BaseAdapter` (`gateway.py:351`). Each translates platform-native events into Kazma's `IncomingMessage` and renders `OutboundMessage` back.
 - **agent_handler package** — the bridge between adapters and the supervisor graph.
 - **Bus adapters** (`adapters/*_bus.py`) — a *separate* set of adapters for swarm HITL approvals (Telegram/Discord/Slack). See [Security & Safety](security-and-safety#the-swarm-bus-gate).
 
@@ -50,7 +50,7 @@ flowchart LR
 
 | Aspect | Detail |
 |---|---|
-| Class | `TelegramAdapter` (`telegram.py:70`), `name = "telegram"`. |
+| Class | `TelegramAdapter` (`telegram.py:90`), `name = "telegram"`. |
 | Receive | Manual `getUpdates` **long-polling** (HTTP), 1-3 s jitter; optional webhook router `telegram_webhook_router()` mounted at `/api/webhooks/telegram`, which resolves the running adapter on every request. |
 | Send | `POST /sendMessage` with HTML `parse_mode`, 429 retry, message chunking. |
 | Context keys | `chat_id` (int), `user_id` (int), `username` (str), `message_id` (int), `chat_type` (str). |
@@ -63,26 +63,26 @@ Telegram is the **most feature-complete** adapter.
 
 | Aspect | Detail |
 |---|---|
-| Class | `DiscordAdapter` (`discord.py:50`), `name = "discord"`. |
+| Class | `DiscordAdapter` (`discord.py:124`), `name = "discord"`. |
 | Receive | Discord **Gateway WebSocket** (`wss://gateway.discord.gg/?v=10&encoding=json`). |
 | Send | REST `POST /channels/\{channel_id\}/messages`, 429 retry, 2000-char chunking. |
 | Context keys | `channel_id`, `guild_id`, `user_id`, `message_id`, `username`, `guild_name`. |
 | Markdown | Plain text (Discord's own markdown is not generated). |
 
-> **Slash commands:** Discord reserves `/`-prefixed commands for its own interaction system. Kazma receives them as plain text and parses internally.
+> **Slash commands:** Discord supports native slash-command interactions as well as commands parsed from chat messages.
 
 ### 2.3 Slack (`adapters/slack.py`)
 
 | Aspect | Detail |
 |---|---|
-| Class | `SlackAdapter` (`slack.py:47`). |
+| Class | `SlackAdapter` (`slack.py:94`). |
 | Receive | **Socket Mode** (when `xapp-` app_token present) OR fallback polling of `conversations.history`. |
 | Send | REST Slack API `POST`. |
 | Context keys | `channel_id`, `user_id`, `team_id`, `thread_ts`, `message_ts`, `username`. |
 
-> **Slash commands:** Slack blocks bot-issued slash commands, so the HITL approval prompt is issued as `hitl approve|deny &lt;id>` **without** the `/` prefix (`graph.py:184`).
+> **Slash commands:** Slack supports the `/kazma` command entry point and supported text commands. Use the approval buttons or the command shown on the card; a typed approval identifies the thread and gate together.
 
-**Documents:** all platforms that reach the agent handler support `/documents` (alias `/docs`) for list/status/read/convert/pdf-info/redact/search/health against the shared Document Intelligence service. Every chat acts as the install's operator, as the Web **Documents** page and the agent's document tools do, so a document uploaded on the page is listed and read here and the reverse (since 2026-10-13; chat used an `agent` principal that saw none of the page's documents). With platform users (multi-user mode) the commands refuse: which user a chat message is has not been built. An id another tenant holds answers exactly like an unknown one. Chat attachments may auto-parse document types into fenced excerpts: a transient read in the isolated worker that stores nothing in the platform, creates no `document_id` and never goes to a remote parser. See [Slash commands — Documents](../reference/slash-commands.md#documents) and [Document Intelligence](./document-intelligence.md).
+**Documents:** all platforms that reach the agent handler support `/documents` (alias `/docs`) for list/status/read/convert/pdf-info/redact/search/health against the shared Document Intelligence service. Document commands use the authorized document identity for the current chat and space. On a single-owner installation they share the operator's document library, as the Web **Documents** page and the agent's document tools do, so a document uploaded on the page is listed and read here and the reverse (since 2026-10-13; chat used an `agent` principal that saw none of the page's documents). Legacy multi-user installations have separate restrictions. An id another tenant holds answers exactly like an unknown one. Chat attachments may auto-parse document types into fenced excerpts: a transient read in the isolated worker that stores nothing in the platform, creates no `document_id` and never goes to a remote parser. See [Slash commands — Documents](../reference/slash-commands.md#documents) and [Document Intelligence](./document-intelligence.md).
 
 **Tables:** an answer's markdown tables are rewritten as lines before they go to Telegram, Discord or Slack (`kazma_gateway/chat_tables.py`), so they read on a phone. Code blocks are left as they are.
 
@@ -117,12 +117,12 @@ A platform switched off in Settings stays off at boot and on every rebuild. **Re
 
 ### 2.6 Who a chat app answers {#who-it-answers}
 
-Each platform's **Allowed User IDs** (Settings → Adapters & Routes) decides who may talk to Kazma through its bot. With the list set, only the users on it. With the list empty, the bot is **private** (since 2026-11-11): it answers only its owner's own account that Kazma already knows, and refuses everyone else. Kazma knows the owner's account from:
+With Spaces enforced, chat access follows linked accounts. Otherwise, configure **Allowed User IDs** (**Allowed numbers** for WhatsApp) under **Settings → Providers & Connectors → Platform Connectors**. The following allowlist and owner-account rules apply when Spaces is off. With the list set, only the users on it. With the list empty, the bot is **private** (since 2026-11-11): it answers only its owner's own account that Kazma already knows, and refuses everyone else. Kazma knows the owner's account from:
 
 - on Telegram, a private chat Kazma already uses to reach you: the guard's alert chat (`guard.telegram.chat_id`, Settings → Alerts) or the delivery chat (`connectors.telegram.swarm_chat_id`). A group or channel id is never taken as a person;
 - on any platform, a `platform:id` entry of `KAZMA_GATEWAY_ADMINS` (for example `discord:123456789012345678` or `slack:U0123ABCD`).
 
-Discord and Slack keep no owner's user id anywhere else, so with an empty list and no admin entry they answer no one until you add yourself. The owner's account Kazma knows is also an admin there (approvals, `/config`), as a listed user is.
+Discord and Slack keep no owner's user id anywhere else, so with an empty list and no admin entry they answer no one until you add yourself. With Spaces enforced, linked accounts and assigned permissions determine access. Otherwise, the gateway's administrator and platform allowlist rules apply: the owner's account Kazma knows is an admin there (approvals, `/config`), as a listed user is.
 
 A refused sender writing to the bot in a direct message is told, at most once a day, that the bot is private, what their user id is, and where the owner adds it, in the language they wrote in. In a group, a server channel or a Slack channel the refusal is silent. A native `/kazma` command answers the same words privately (only the person who ran it sees them). Every refusal is recorded and logged with its reason, as in [2.4](#connector-test).
 
@@ -138,7 +138,7 @@ Kazma talks on WhatsApp through Meta's **WhatsApp Cloud API**, with a business p
 |---|---|
 | Class | `WhatsAppAdapter`, `name = "whatsapp"`. |
 | Receive | A **webhook**: Meta sends every message to `/api/webhooks/whatsapp` on Kazma's public address (`KAZMA_PUBLIC_URL`). There is no polling, so Kazma must be reachable from the internet, for example through a Cloudflare Tunnel. |
-| Who is calling | Meta signs every call with the Meta app's secret (`X-Hub-Signature-256`). Kazma checks the signature before it reads anything and answers 401 to a call without it. With no app secret saved it answers no call at all. |
+| Who is calling | Meta verifies the webhook with a GET challenge and verify token. Kazma checks the `X-Hub-Signature-256` signature on incoming POST notifications using the Meta app secret, before it reads anything, and answers 401 to a call without a valid one. With no app secret saved it answers no call at all. |
 | Send | Graph API `POST /<phone number id>/messages`, with the access token in a header, never in an address. Answers are converted to WhatsApp's own marks (`*bold*`, `_italic_`, code kept as written) and split at 4,096 characters. Links get no preview. |
 | Reads | Text, photos, documents (downloaded and handed on as files), voice notes (transcribed by the same speech-to-text as the other chat apps), and Kazma's own buttons. A sticker, location, contact or reaction is recorded and not answered. |
 | Approvals | Reply buttons: **Approve**, **Deny** and **Approve for task**. A question with more than three choices is a list. A public action (an X post) names itself on its button and has no task approval, as on every chat app. |
@@ -154,7 +154,7 @@ Kazma talks on WhatsApp through Meta's **WhatsApp Cloud API**, with a business p
 2. Under **WhatsApp → API Setup**, copy the **Phone number ID** (not the phone number itself) and an access token. The temporary token lasts 24 hours; for one that lasts, make a **system user** in Meta Business settings, give it the app and your WhatsApp account, and generate its token with the `whatsapp_business_messaging` permission.
 3. With Meta's test number, add your own phone under **To** as a recipient: the test number writes only to numbers listed there.
 4. Under **App settings → Basic**, copy the **App secret**.
-5. In Kazma, **Settings → Providers & Connectors → Platform Connectors → WhatsApp**: paste the access token, the Phone number ID and the app secret; press **Make one** for a webhook verify token (it is copied for the next step); put your number in **Allowed numbers**; **Save**. The card shows the webhook address to give Meta.
+5. In Kazma, **Settings → Providers & Connectors → Platform Connectors → WhatsApp**: paste the access token, the Phone number ID and the app secret; press **Make one** for a webhook verify token (it is copied for the next step); with Spaces off, put your number in **Allowed numbers** (with Spaces enforced, link your WhatsApp account to the appropriate space); **Save**. The card shows the webhook address to give Meta.
 6. Back in Meta, **WhatsApp → Configuration → Webhook → Edit**: the callback URL is the address the card shows, the verify token is the one you made. **Verify and save**, then subscribe the **messages** field.
 7. **Subscribe your WhatsApp account to the app.** Meta sends a number's messages only to the apps its WhatsApp Business Account is subscribed to, whatever the webhook says: with none, nothing reaches Kazma (Meta's own webhook test still does). Adding your own number in the app's API Setup does not always do it. Check in the Graph API Explorer with your token: `GET <WhatsApp Business Account ID>/subscribed_apps` must list your app; if not, run `POST <WhatsApp Business Account ID>/subscribed_apps`. The account ID is under **WhatsApp accounts** in Meta Business settings.
 8. **Publish the app** once you use a real number: an unpublished app may only receive messages from people with a role on it. Under **App settings → Basic** give a privacy policy URL, terms of service URL, category and icon, then **Publish**.
@@ -172,47 +172,53 @@ This is the single most important contract in the gateway. **The LangGraph state
 
 ### 3.1 The forbidden keys
 
-`_PLATFORM_KEYS` (`agent_handler/store.py:16-31`) is the authoritative frozen set:
+`_PLATFORM_KEYS` (`agent_handler/store.py:18–36`) is the authoritative frozen set:
 
 ```python
 _PLATFORM_KEYS = frozenset({
     # Telegram
     "chat_id", "user_id", "message_id", "update_id", "chat_type",
+    "message_thread_id",
     # Discord / Slack
     "channel_id", "guild_id", "team_id", "thread_ts", "message_ts",
+    "discord_thread_id", "thread_hint",
 })
 ```
 
 ### 3.2 How isolation is enforced
 
-`_build_initial_state(msg, store)` (`store.py:95`):
+`_build_initial_state(msg, store)` (`store.py:191`):
 
-1. Resolves a `thread_id` via `_resolve_thread` (`store.py:34`):
+1. Resolves a `thread_id` via `_resolve_thread` (`store.py:105`):
    - existing `thread_id` in context_metadata, else
+   - a platform-native topic / thread (Telegram forum, Slack thread, Discord thread), else
+   - the durable session directory's mouth pointer, else
    - deterministic from sender id (e.g. `"telegram:12345"` → `"gw-telegram-12345"`), else
-   - fresh `UUID4`.
-2. Persists **full** platform context to the SessionStore: `await store.put(thread_id, dict(ctx))`.
-3. Builds a **minimal** graph state with only a `_gateway` block:
+   - a fresh shortened `gw-` id.
+2. Merges the incoming platform context with the existing session context and saves the result in the session store.
+3. Builds the graph state with the user message and an internal `_gateway` block:
 
 ```python
 state["_gateway"] = {
     "thread_id": thread_id,
     "display_name": ctx.get("username") or "unknown",
     "platform": msg.platform,
+    "delivery_target": _build_target_id(msg.platform, msg.context_metadata),
 }
 ```
 
-4. A defense-in-depth pass strips any leaked `_PLATFORM_KEYS` (`store.py:139-141`).
+4. A defense-in-depth pass strips any leaked `_PLATFORM_KEYS` (`store.py:297`).
 
 ### 3.3 How replies route back
 
-After `graph.ainvoke()` completes (`agent_handler/graph.py:316`), the handler does `ctx = await _store.get(thread_id)` to **rehydrate** platform IDs, then routes via `_build_target_id(platform, ctx)` (`store.py:146`):
+After `graph.ainvoke()` completes (`agent_handler/graph.py:2574`), the handler does `ctx = await _store.get(thread_id)` to **rehydrate** platform IDs, then routes via `_build_target_id(platform, ctx)` (`store.py:304`):
 
-- Telegram → `chat_id`
-- Discord/Slack → `channel_id`
+- `chat_id` when available (Telegram)
+- a Discord thread ID where present
+- otherwise `channel_id` (Discord/Slack)
 - Produces platform-prefixed IDs like `"telegram:12345"`.
 
-> **Persistence by design:** Session entries are **not** deleted after a reply (`graph.py:312-315`) so crash-recovery routing can rehydrate context. Stale entries are evicted lazily by a 300-second TTL (`graph.py:98`, `_session_ttl_seconds`).
+> **Persistence by design:** Session entries are **not** deleted after a reply (`graph.py:2569-2574`) so crash-recovery routing can rehydrate context. Stale entries are evicted lazily by a 300-second TTL (`graph.py:52,2722`, `sessions/ttl.py:23`).
 
 ---
 
@@ -222,12 +228,12 @@ The SessionStore holds platform IDs ↔ thread_id mappings — **never** the gra
 
 | Implementation | Location | Use |
 |---|---|---|
-| `SessionStore` (abstract) | `gateway.py:185` | `get`, `put`, `delete`, optional `evict_older_than`. |
-| `_InMemoryStore` | `agent_handler/store.py:63` | Testing/fallback; tracks monotonic timestamps for TTL. |
+| `SessionStore` (abstract) | `gateway.py:257` | `get`, `put`, `delete`, optional `evict_older_than`. |
+| `_InMemoryStore` | `agent_handler/store.py:158` | Testing/fallback; tracks monotonic timestamps for TTL. |
 | SQLite `SessionStore` | `stores/sqlite.py` | Persistent. |
 | LangGraph checkpointer | `stores/checkpoint.py` | Used by the UI for conversation state (`app.py:724`). |
 
-The `IncomingMessage` docstring (`gateway.py:62-66`) states it plainly: *"The Brain never touches platform-specific fields. Raw platform IDs live inside context_metadata."*
+The `IncomingMessage` docstring (`gateway.py:114`) states it plainly: *"The Brain never touches platform-specific fields. Raw platform IDs live inside context_metadata."*
 
 ---
 
@@ -237,7 +243,7 @@ The Web UI uses **Server-Sent Events** as the graph transport.
 
 - **Endpoint:** `POST /api/chat/stream` (`sse_chat/`) — accepts `{message, session_id, model}`, returns a `StreamingResponse` (`text/event-stream`).
 - **Telemetry WebSocket:** `/ws/chat/{session_id}` is the Turn Delivery V2 cursor / live-frame bus. It does **not** run the graph and takes no turn control.
-- **Client wiring:** `chat.js` always calls `KS.sse('/api/chat/stream', …)` for turns and `POST /api/approve/{thread_id}` for HITL.
+- **Client wiring:** Web chat uses the HTTP streaming interface (`/api/chat/stream`) for turns and `POST /api/approve/{thread_id}` for approval decisions.
 
 The full SSE event contract (`token`, `tool_call`, `tool_result`, `approval_required`, `done`, `error`) is documented in [API & Extension Points](api-and-extension-points#sse-event-contract).
 
@@ -247,20 +253,21 @@ The full SSE event contract (`token`, `tool_call`, `tool_result`, `approval_requ
 
 | Platform | Mechanism | Callback id pattern | Handler |
 |---|---|---|---|
-| **Telegram** | Inline keyboard buttons | `hitl:approve:\{id\}` / `hitl:deny:\{id\}` | `telegram.py:733` |
-| **Discord** | Components v2 buttons | `swarm_approve_\{task_id\}` / `swarm_reject_\{task_id\}` | `discord.py:312` |
-| **Slack** | Interactive callback | swarm approval block | `slack.py:401` |
+| **Telegram** | Inline keyboard buttons | `hitl:approve:\{id\}` / `hitl:deny:\{id\}` | `telegram.py:1446` |
+| **Discord** | Components v2 buttons | `swarm_approve_\{task_id\}` / `swarm_reject_\{task_id\}` | `discord.py:654` |
+| **Slack** | Interactive callback | swarm approval block | `slack.py:1165` |
 | **WhatsApp** | Reply buttons (a list past three) | `hitl:approve:\{id\}` / `hitl:deny:\{id\}` / `hitl:approve_task:\{id\}` | `adapters/whatsapp.py` |
 | **Web UI** | Button → `POST /api/approve/\{thread_id\}` + `approval_required` SSE event | — | `routes_direct/misc.py` |
 
 The Discord and Slack rows are the swarm bus's approvals. Chat approval cards
 use the same `hitl:approve:<id>` / `hitl:deny:<id>` / `hitl:approve_task:<id>`
-actions on all three platforms. An X card names its action and has no
+actions on Telegram, Discord, Slack and WhatsApp, each through its own
+interactive controls. An X card names its action and has no
 "Approve for task". An expired card is announced in the chat, and the turn is
 delivered there. A button on a chat that was deleted does not run the call
 ([When a chat goes away](running-work.md#when-a-chat-goes-away)).
 
-> The **bus adapter singleton** priority is Telegram > Discord > Slack (only one active at a time, wired in `app.py:506-556`). See [Security & Safety](security-and-safety#bus-adapter-priority).
+`kazma_gateway/chat_adapters.py` selects the swarm bus adapter from the available senders. One sender uses its adapter directly, multiple senders use `FanOutBusAdapter`, and no sender uses `NullBusAdapter`. A shared approval accepts the first valid approval or denial. See [Security & Safety](security-and-safety#bus-adapter-priority).
 
 ---
 
@@ -268,28 +275,28 @@ delivered there. A button on a chat that was deleted does not run the call
 
 | Feature | Telegram | Discord | Slack | WhatsApp | Web UI | TUI |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Receive mechanism | HTTP long-poll | Gateway WS | Socket Mode / poll | Meta webhook | HTTP POST (SSE) | local |
+| Receive mechanism | HTTP long-poll | Gateway WS | Socket Mode / poll | Meta webhook | HTTP POST (SSE) | HTTP POST (SSE) |
 | HITL approval buttons | ✅ | ✅ | ✅ | ✅ reply buttons | ✅ | modal |
 | Markdown rendering | → Telegram HTML | plain text | plain text | → WhatsApp marks | client-side | plain |
-| Slash commands | full set (registered) | plain-text parse | `hitl` w/o `/` | plain-text parse | UI buttons | — |
+| Slash commands | full set (registered) | native commands + text | `/kazma` + text commands | plain-text parse | UI buttons | supported slash commands |
 | Voice / STT (inbound transcribe) | ✅ | ✅ | ✅ | ✅ | ✅ `/api/voice/stt` | — |
 | Voice / TTS (outbound reply) | ✅ | ✅ | ✅ | ❌ | ✅ `/api/voice/tts` | — |
 | Media in/out (photo/doc/video) | ✅ | ✅ | ✅ | photo/doc in, files out | ✅ `/api/chat/upload` | — |
 | Typing indicator | ✅ | ✅ | ✅ | ❌ (read ticks) | n/a | n/a |
 | Reactions | ✅ ✅/🎯/❌ | ❌ | ❌ | ❌ | n/a | n/a |
-| Model selector UI | ✅ inline keyboard | ❌ | ❌ | ❌ | ✅ settings | read-only |
+| Model selector UI | ✅ inline keyboard | ❌ | ❌ | ❌ | ✅ settings | picker (select + pin) |
 
 ---
 
 ## 8. The Textual TUI (`kazma-tui`)
 
-A read-mostly observability dashboard over the same core singletons.
+A read-mostly observability dashboard that connects to the running Kazma server.
 
 | Aspect | Detail |
 |---|---|
 | Entry point | `kazma_tui.app:main` → `KazmaTUI().run()`. |
 | Tabs | Dashboard (`MetricsDashboard`), Memory (`MemoryTab`), Chat (`ChatPanel`), Files (`FilesPanel`), Traces (`TracesPanel`), Swarm (`SwarmPanel`), Settings (`SettingsPanel`), Documents (`DocumentsPanel`). |
-| Singleton init | `_initialize_core()` initializes `ModelRegistry` and `SwarmEngine` if launched standalone. |
+| Singleton init | The TUI initializes its client and connects to the running Kazma server; swarm information comes from the API. |
 | HITL | Approval modal (`widgets/hitl_modal.py`); `_check_pending_approvals`, `_submit_hitl_decision`. |
 | RTL | `update_localization()` toggles an `rtl-mode` CSS class and translates the tab labels, in the web UI's words (`TAB_LABELS`). |
 
@@ -297,7 +304,7 @@ A read-mostly observability dashboard over the same core singletons.
 
 ## 9. Telegram command registration
 
-`_register_bot_commands` (`telegram.py:961`) calls Telegram's `setMyCommands` across three scopes (default, all_private_chats, all_group_chats). The registered list includes the standard slash commands **plus `/swarm`**. It does **not** register `/hitl` (because Slack needs the bare `hitl` form, and the registration is shared logic).
+`_register_bot_commands()` (`telegram.py:1932`) registers Telegram commands from the shared catalog (`kazma_core/agent/command_catalog.py`) via `setMyCommands`, across three scopes (default, all_private_chats, all_group_chats) in English and Arabic. The registered list includes the standard slash commands **plus `/swarm` and `/hitl`**.
 
 ---
 
