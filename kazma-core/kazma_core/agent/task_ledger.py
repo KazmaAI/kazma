@@ -55,7 +55,6 @@ from kazma_core.spaces.threads import keys_of_space, require_thread, thread_refu
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "GIT_WRITE_RE",
     "LedgerStep",
     "MAX_EVIDENCE_SUMMARY_CHARS",
     "MAX_GOAL_PROMPT_CHARS",
@@ -1733,19 +1732,106 @@ def resolve_continuation(
 
 # ── Blast radius: git-write commands ──────────────────────────────────
 
-# Git mutations that must NEVER run under YOLO auto-approval — a misread
-# intent must cost a confirmation dialog, not a repo mutation (the
-# 2026-08-27 incident: "proceed with next" → git commit).
-GIT_WRITE_RE = re.compile(
-    r"\bgit\s+(?:commit|push|merge|rebase|revert|reset|checkout\s+(?:--|\.)|"
-    r"restore|clean|rm|branch\s+(?:-d|-D)|tag\s+-d|cherry-pick|stash\s+(?:drop|pop)|"
-    r"apply|am|swap|subtree|filter-branch|update-ref| symbolic-ref)\b",
-    re.IGNORECASE,
-)
+def _git_read(args: list[str]) -> bool:
+    from kazma_core.safety.shell_arguments import matches_blocked, split_subcommand
+    from kazma_core.safety.shell_paths import GIT_READ_SUBCOMMANDS
+
+    if args in (["--version"], ["-v"]):
+        return True
+    index, sub = split_subcommand("git", args, approval=True)
+    if any(arg in ("--paginate", "-p", "--help") for arg in args[:index]):
+        return False
+    words = args[index + 1:]
+    for word in words:
+        if word == "--":
+            break
+        flag = word.partition("=")[0]
+        if flag in {"--filter", "--text"}:  # Complete options, not abbreviations.
+            continue
+        if matches_blocked(flag, (
+            "--output", "--ext-diff", "--open-files-in-pager", "--textconv", "--filters",
+            "--exec", "--show-signature", "--recurse-submodules", "--help",
+        )) or (sub == "grep" and word.startswith("-") and not word.startswith("--") and "O" in word):
+            return False
+    if sub in GIT_READ_SUBCOMMANDS:
+        return True
+    if sub in {"branch", "tag"}:
+        listing = {"--list", "-l", "--sort", "--format", "--column", "--no-column", "--color", "--no-color"}
+        if sub == "branch":
+            listing.update({"-a", "-r", "-v", "-vv", "-av", "-avv", "-rv", "--all", "--remotes",
+                            "--verbose", "--show-current", "--contains", "--merged", "--no-merged"})
+        patterns = "--list" in words or "-l" in words
+        return all(w.partition("=")[0] in listing or (patterns and not w.startswith("-")) for w in words)
+    if sub == "remote":
+        return words in ([], ["-v"], ["--verbose"]) or words[:1] == ["get-url"]
+    if sub in {"stash", "worktree", "reflog"}:
+        return (not words and sub == "reflog") or words[:1] == ["list"] or (
+            sub != "worktree" and words[:1] == ["show"])
+    if sub == "config":
+        rest = [w for w in words if w not in {
+            "--global", "--local", "--system", "--worktree", "--show-origin", "--show-scope", "--includes",
+        }]
+        return rest in (["--list"], ["-l"], ["list"]) or (
+            len(rest) == 2 and rest[0] in {"--get", "--get-all", "--get-regexp", "get"}
+            and not rest[1].startswith("-")
+        ) or (len(rest) == 1 and "." in rest[0] and not rest[0].startswith("-"))
+    return False
 
 
-def is_git_write_command(command: str) -> bool:
-    """True for git mutations (commit/push/reset/…) — even under YOLO these
-    require an explicit approval card. Read-only git (status/log/diff) is
-    exempt."""
-    return bool(GIT_WRITE_RE.search(str(command or "")))
+def _program(word: str) -> str:
+    return word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+
+
+def _git_in_line(command: str, depth: int) -> bool:
+    from kazma_core.safety.side_effects import command_segments, git_write_call
+
+    if depth > 6 or "\x00" in command:
+        return True
+    for segment in command_segments(command, strict=True):
+        # Quoted substitutions are still executable inside a command argument.
+        for word in segment:
+            if "$(" in word or "\x60" in word:
+                if _git_in_line(word, depth + 1):
+                    return True
+        for i, word in enumerate(segment):
+            program = _program(word)
+            if program == "git" and (i == 0 or i + 1 < len(segment)):
+                if not _git_read(segment[i + 1:]):
+                    return True
+                break
+            if program in {"python", "python3", "py"}:
+                code = segment[segment.index("-c", i) + 1:][:1] if "-c" in segment[i:] else []
+                if code and git_write_call("python_exec", code[0]):
+                    return True
+                break
+            if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash"}:
+                for j in range(i + 1, len(segment)):
+                    if segment[j].lower() in {"/c", "/k", "-command", "-c", "-lc"}:
+                        if _git_in_line(" ".join(segment[j + 1:]), depth + 1):
+                            return True
+                        break
+                else:
+                    if program in {"powershell", "pwsh"} and _git_in_line(" ".join(segment[i + 1:]), depth + 1):
+                        return True
+                break
+    return False
+
+
+def is_git_write_command(command: str | list[str | None]) -> bool:
+    """Only known Git reads may use a standing approval."""
+    if isinstance(command, list):
+        if not command or not command[0]:
+            return False
+        program = _program(command[0])
+        if program == "git":
+            try:
+                return None in command or not _git_read([w for w in command[1:] if w is not None])
+            except ValueError:
+                return True
+        if program not in {"powershell", "pwsh", "cmd", "sh", "bash", "zsh", "dash", "sudo", "env", "time", "xargs"}:
+            return False
+        command = " ".join(w or "" for w in command)
+    try:
+        return _git_in_line(command, 0)
+    except ValueError:
+        return "git" in command.lower()

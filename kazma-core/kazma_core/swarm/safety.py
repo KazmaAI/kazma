@@ -80,7 +80,9 @@ _DEFAULT_APPROVAL_TIMEOUT = 300.0  # seconds
 
 # Defensive fallback when safety.hitl cannot be imported (mirrors the ALWAYS
 # set — YOLO must never widen beyond this on an import failure).
+_GIT_CHANGES = frozenset({"git_commit", "git_push", "git_pull", "git_merge", "git_checkout"})
 _ALWAYS_HITL_FALLBACK: frozenset[str] = frozenset({
+    *_GIT_CHANGES,
     "x_post",
     "x_delete_post",
     "x_schedule_post",
@@ -278,8 +280,13 @@ class SafetyMiddleware:
         async and sync paths enforce consistently — previously the async
         path silently auto-approved via ``NullBusAdapter.request_approval``.
         """
-        if not self.enabled:
-            return True  # development mode
+        git_change = False
+        if not self.enabled or self.allow_headless_danger:
+            from kazma_core.safety.side_effects import git_write_call
+
+            git_change = tool_name in _GIT_CHANGES or git_write_call(tool_name, tool_args)
+            if not self.enabled:
+                return not git_change
 
         from kazma_core.safety.hitl import get_current_thread_id
         tid = get_current_thread_id()
@@ -321,7 +328,7 @@ class SafetyMiddleware:
         # future change can't reintroduce silent auto-approve for headless
         # danger tools. (Comment corrected — it claimed True/auto-approve.)
         if isinstance(bus.adapter, NullBusAdapter):
-            if self.allow_headless_danger:
+            if self.allow_headless_danger and not git_change:
                 self._approved_count += 1
                 logger.info("[Safety] A danger tool call was APPROVED headless (allow_headless_danger=True)")
                 return True
@@ -424,17 +431,9 @@ class SafetyMiddleware:
             # require_approval_for list omits them.
             force_danger = True
 
-        # Blast radius (2026-08-27 incident): git WRITE commands (commit/
-        # push/reset/…) always gate — YOLO must never auto-approve a repo
-        # mutation born from a misread intent. Read-only git is exempt.
-        _git_write = False
-        try:
-            if tool_name in ("exec", "shell_exec", "run_command") and tool_args:
-                from kazma_core.agent.task_ledger import is_git_write_command
+        from kazma_core.safety.side_effects import git_write_call
 
-                _git_write = is_git_write_command(str(tool_args))
-        except Exception:
-            _git_write = False
+        _git_write = git_write_call(tool_name, tool_args)
         if _git_write:
             force_danger = True
 
@@ -670,6 +669,8 @@ class SafetyMiddleware:
         Returns True only when allow_headless_danger is True and no real
         bus adapter is present (test/dev escape hatch).
         """
+        if tool_name in _GIT_CHANGES:
+            return False  # Synchronous callers cannot collect a one-time approval.
         if not self.enabled:
             return True
         if not force_danger and not self.is_danger_tool(tool_name):

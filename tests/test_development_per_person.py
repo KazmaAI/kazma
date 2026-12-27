@@ -293,9 +293,8 @@ def test_the_admin_answers_only_for_a_non_admin_holder_in_a_project_space(spaces
                            (spaces["dev"], WRITER),            # no Development: their own cards (N4)
                            (spaces["plain"], CODER)):          # a plain space: no Development there
         assert approvals._answerers(space, account, ["x_post"]).accounts == {account}, (space, account)
-    # Their git and file cards stay their own (N21 is the always-ask ones).
-    for name in ("git_push", "file_write"):
-        assert approvals._answerers(spaces["dev"], CODER, [name]).accounts == {CODER}, name
+    assert approvals._answerers(spaces["dev"], CODER, ["git_push"]).accounts == {OWNER_ACCOUNT_ID}
+    assert approvals._answerers(spaces["dev"], CODER, ["file_write"]).accounts == {CODER}
 
 
 def test_with_spaces_off_nothing_is_refused(spaces, monkeypatch) -> None:

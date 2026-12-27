@@ -116,8 +116,12 @@ GitHub users on the linked account, one card for the whole list --,
 `request_path_access`, which
 widens what the file tools may read or write, the vault's `vault_retrieve`,
 `vault_store` and `vault_delete`, and `memory_forget_mentions`, which forgets
-every memory holding some words, for good) or git write commands, which
-still show their card under YOLO. But for everything else, YOLO means the
+every memory holding some words, for good, and the Git tools `git_commit`,
+`git_push`, `git_pull`, `git_merge` and `git_checkout`). Git changes, aliases
+and unknown Git commands require a fresh approval even under YOLO or a task
+or tool grant. The same rule applies when Python runs Git.
+Known reads such as `git log` follow the usual tool rules.
+But for everything else, YOLO means the
 boundary above is not in place.
 
 The approval of an always-ask tool is one-time only: there is no session

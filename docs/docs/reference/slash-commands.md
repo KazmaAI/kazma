@@ -407,7 +407,10 @@ the behavior that matters in chat:
 
 Skips the approval card for danger tools **in this chat only**, for an hour
 (`KAZMA_YOLO_TTL_SECONDS`) or until `/yolo off`; turning it on and off is
-logged. X posts and git writes still ask, and the exec denylist still
+logged. X posts and Git changes still ask. Neither YOLO nor a task or tool
+grant skips a Git change, alias or unknown Git command. The same rule applies when Python runs Git.
+Known reads such as
+`git status` follow the usual tool rules. The exec denylist still
 refuses catastrophic commands. It does not raise the tool-round budget —
 `/long` does. Refused where `KAZMA_ALLOW_YOLO=0`, and in production unless
 `KAZMA_ALLOW_YOLO=1`, with the reason.

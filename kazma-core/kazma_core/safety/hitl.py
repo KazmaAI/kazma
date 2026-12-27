@@ -489,6 +489,7 @@ CANONICAL_DANGER_TOOLS: tuple[str, ...] = (
 # a task grant, the card's own "allow for this chat" or HITL turned off ran
 # it with no card.
 ALWAYS_HITL_TOOLS: frozenset[str] = frozenset({
+    "git_commit", "git_push", "git_pull", "git_merge", "git_checkout",
     "x_post",
     "x_delete_post",
     "x_schedule_post",

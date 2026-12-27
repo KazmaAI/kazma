@@ -14,8 +14,7 @@ description: Durable task state that intent resolves against — continuation bi
 > had just been truncated to a 158-char fragment by a mid-stream stop, so
 > the loudest signal left in the prompt was the ambient workspace
 > ("uncommitted changes…") — and the model resolved "next" to a
-> `git commit` of unrelated config. No approval card appeared because a
-> 4-hour YOLO window was still active.
+> `git commit` of unrelated config. A commit requires its own approval.
 >
 > The ledger makes that entire class structurally impossible: **short
 > continuations resolve against durable task state, never the transcript;
@@ -77,11 +76,11 @@ When your message is a short continuation ("proceed", "next", "continue",
 
 Two hard limits so even a genuine misunderstanding stays cheap:
 
-- **Git write commands always gate.** `git commit`, `push`, `merge`,
-  `rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm`, and friends
-  require an approval card on **every** execution path (graph tool worker
-  and swarm/IDE registry) — **YOLO cannot auto-approve them**. Read-only
-  git (`status`, `log`, `diff`) is exempt.
+- **Git changes ask every time.** Both the chat graph and the swarm or IDE
+  ask for one approval per change, even under YOLO or a task or tool grant.
+  This includes commits, pushes, pulls, merges, checkouts, aliases and unknown
+  Git commands. The same rule applies when Python runs Git.
+  Known reads such as `git status` follow the usual tool rules.
 - **YOLO windows are 1 hour by default** (was 4). Override with
   `KAZMA_YOLO_TTL_SECONDS` (`0`/`off` = no expiry) if you truly need
   longer.

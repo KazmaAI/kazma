@@ -25,6 +25,8 @@ Design
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -37,7 +39,7 @@ __all__ = [
     "SemanticTier", "UNCARDED_EFFECTS",
     "ToolEffectProfile", "get_effect_profile", "classify_mcp_tool_effect",
     "DESTINATIONS", "MCP_DESTINATION_FIELDS", "REACH", "destination_defaults",
-    "destination_fields", "is_plain_read", "is_read_only", "reach",
+    "command_segments", "git_write_call", "destination_fields", "is_plain_read", "is_read_only", "reach",
     "read_only_arguments", "requires_semantic_check",
     "requires_security_approval", "writes_only_working_state",
 ]
@@ -555,20 +557,111 @@ _GH_CHANGES = frozenset({"create", "merge", "close", "reopen", "edit", "delete",
 _PUBLISHES = {"npm": "publish", "twine": "upload", "docker": "push", "cargo": "publish", "gem": "push"}
 
 
-def _segments(command: str) -> list[list[str]]:
+_OS_LAUNCHERS = {prefix + suffix for prefix in ("os.exec", "os.spawn")
+                 for suffix in ("v", "ve", "vp", "vpe", "l", "le", "lp", "lpe")}
+
+
+def _python_git_write(code: str) -> bool:
+    """Inspect literal program calls without evaluating the snippet."""
+    from kazma_core.agent.task_ledger import is_git_write_command
+
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix = (node.module or "") + "." if isinstance(node, ast.ImportFrom) else ""
+            for item in node.names:
+                aliases[item.asname or item.name] = prefix + item.name
+
+    def text(value: ast.AST) -> str | None:
+        return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
+        if isinstance(func, ast.Name):
+            name = aliases.get(func.id, "")
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            name = aliases.get(func.value.id, func.value.id) + "." + func.attr
+        else:
+            continue
+        args = call.args
+        if name in _OS_LAUNCHERS:
+            rest = args[1:] if name.startswith("os.spawn") else args
+            if not rest:
+                continue
+            argv = rest[1:]
+            if "v" in name:
+                argv = argv[0].elts if argv and isinstance(argv[0], (ast.List, ast.Tuple)) else []
+            elif name.endswith("e"):
+                argv = argv[:-1]
+            if is_git_write_command([text(rest[0]), *(text(a) for a in argv[1:])]):
+                return True
+        elif name in {
+            "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+            "subprocess.Popen", "subprocess.getoutput", "subprocess.getstatusoutput", "os.system", "os.popen",
+        }:
+            arg = args[0] if args else next(
+                (k.value for k in call.keywords if k.arg in {"args", "cmd", "command"}), None)
+            if isinstance(arg, (ast.List, ast.Tuple)):
+                if is_git_write_command([text(a) for a in arg.elts]):
+                    return True
+            elif arg and is_git_write_command(text(arg) or ""):
+                return True
+    return False
+
+
+def git_write_call(tool: str, arguments: Any) -> bool:
+    """Read the graph arguments or the registry's JSON (also raw bus commands)."""
+    if tool not in _COMMANDS and tool not in {"exec", "run_command"}:
+        return False
+    from kazma_core.agent.task_ledger import is_git_write_command
+
+    python = tool in {"python_exec", "code_exec"}
+    check = _python_git_write if python else is_git_write_command
+    if isinstance(arguments, str):
+        if not arguments.lstrip().startswith(("{", '"')):
+            return check(arguments)
+        try:
+            arguments = json.loads(arguments)
+        except (ValueError, RecursionError):
+            return (not python and arguments.lstrip().startswith("{")) or check(arguments)
+        if isinstance(arguments, str):
+            return check(arguments)
+    if arguments is None:
+        return False
+    if not isinstance(arguments, dict):
+        return True
+    return any(not isinstance(arguments[k], str) or check(arguments[k])
+               for k in ("command", "cmd", "code") if k in arguments)
+
+
+def command_segments(command: str, *, strict: bool = False) -> list[list[str]]:
     """*command*'s simple commands (split at ``;``, ``&&``, ``||`` and
     ``|``), each its words. Linear: one pass over the text."""
     import shlex
 
     try:
-        lexer = shlex.shlex(str(command or ""), posix=True, punctuation_chars=";&|")
+        separators = ";&|()\r\n\x60" if strict else ";&|"
+        lexer = shlex.shlex(str(command or ""), posix=True, punctuation_chars=separators)
         lexer.whitespace_split = True
+        if strict:
+            # Retain Windows paths and inspect every line, including substitutions.
+            lexer.whitespace = " \t"
+            lexer.commenters = ""
+            lexer.escape = ""
         tokens = list(lexer)
     except ValueError:
+        if strict:
+            raise
         tokens = str(command or "").split()
     out: list[list[str]] = [[]]
     for token in tokens:
-        if token and set(token) <= set(";&|"):
+        if token and set(token) <= set(separators):
             out.append([])
         else:
             out[-1].append(token)
@@ -578,7 +671,7 @@ def _segments(command: str) -> list[list[str]]:
 def _command_reaches_out(command: str) -> bool:
     """Whether a shell command sends, pushes or publishes outside this
     machine (module table above). Unknown words are local."""
-    for seg in _segments(command):
+    for seg in command_segments(command):
         program = seg[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
         rest = [w.lower() for w in seg[1:]]
         if program == "git" and "push" in rest:

@@ -662,24 +662,9 @@ def mark_proposals_posted(
 
 
 def _tc_is_git_write(tc: "PendingToolCall") -> bool:
-    """A git WRITE (commit/push/reset/checkout --/…) must always require an
-    approval card — even under YOLO. Blast-radius rule from the 2026-08-27
-    incident: a misread intent ("proceed with next") must cost a
-    confirmation dialog, never a repo mutation. Read-only git (status/log/
-    diff) is exempt. Also honored by the swarm/IDE registry path via the
-    same kazma_core.agent.task_ledger.is_git_write_command predicate."""
-    try:
-        if str(tc.get("name", "")) not in ("exec", "shell_exec", "run_command"):
-            return False
-        args = tc.get("arguments") or {}
-        cmd = str(args.get("command") or args.get("cmd") or "")
-        if not cmd:
-            return False
-        from kazma_core.agent.task_ledger import is_git_write_command
+    from kazma_core.safety.side_effects import git_write_call
 
-        return is_git_write_command(cmd)
-    except Exception:
-        return False
+    return git_write_call(tc.get("name", ""), tc.get("arguments"))
 
 
 def _reasons(tc: PendingToolCall, *, repeat: Any = None, unread: bool = False, fetch_host: str = "",
