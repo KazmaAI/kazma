@@ -513,7 +513,7 @@ class DurablePresentation:
             return True
         return bool(text) and (now - self._last_at) >= DURABLE_TEXT_INTERVAL_S
 
-    async def commit(self, text: str = "", *, force: bool = False, settled: bool = False) -> bool:
+    async def commit(self, text: str = "", *, force: bool = False, settled: bool = False, notice: str = "") -> bool:
         """Write queued parts (and optionally *text*) durably.
 
         Returns True when something was written. Off the event loop: the
@@ -529,6 +529,8 @@ class DurablePresentation:
         body = str(text or "")
         flow = [dict(p) for p in self._flow]
         closed, rest = self._closed, self._open_text(body)
+        if settled and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
+            rest = body  # the answer only begins with the same words
         if self._arm_close:
             stretch = rest.strip()
             if stretch:
@@ -545,10 +547,12 @@ class DurablePresentation:
             self._freeze_thinking(time.time())
         self._apply_think_secs(flow)
         parts = [dict(p) for p in flow]
-        if open_text:
+        if open_text and open_text != notice.strip():
             parts.append({"type": "text", "text": open_text, "stretch": self._next_stretch(parts)})
             if settled:
                 parts[-1]["settled"] = True
+        if notice:
+            parts.append({"type": "text", "text": notice, "stretch": self._next_stretch(parts), "notice": True})
         if not parts:
             return False
         try:
@@ -1651,12 +1655,10 @@ async def _stream_langgraph_events(
                 yield await emit_j("done", _shutdown_done_payload())
                 return
 
-            # Stream crashed mid-turn (or failed immediately) — surface a
-            # sanitized error frame BEFORE any fallback text so the client
-            # shows the failure instead of a silent blank turn. The raw
-            # exception never reaches the client.
-            if stream_error:
-                yield await emit_j("error", {"content": stream_error})
+            # A cut or failed run keeps the words the person saw; what
+            # happened to it is saved, and shown, as its own part below them.
+            partial = content_acc
+            failed = bool(_timed_out_reply or stream_error)
 
             # ── Post-stream: HITL + backfill assistant text ────────────
             # Tokens now stream via synthetic on_chat_model_stream (llm_stream).
@@ -1699,6 +1701,7 @@ async def _stream_langgraph_events(
                 _snap_next = getattr(snapshot, "next", None) or ()
                 try:
                     vals = getattr(snapshot, "values", None) or {}
+                    failed = failed or bool(vals.get("turn_failed"))
                     _lm = vals.get("last_model") if isinstance(vals, dict) else None
                     if isinstance(_lm, str) and _lm.strip():
                         _answered_by = _lm.strip()
@@ -1964,7 +1967,11 @@ async def _stream_langgraph_events(
                     )
                 except Exception:
                     logger.debug("[SSE] add_usage skipped for %s", session_id, exc_info=True)
+            if stream_error and not interrupted:
+                content_acc = stream_error
+            notice = content_acc if failed and not interrupted else ""
             _done_payload = {
+                "notice": notice,
                 "tokens": total_tokens,
                 "cost": round(total_cost, 6),
                 "cost_known": _cost_known,
@@ -1983,8 +1990,10 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
-            settled = not interrupted and not _run_cut
-            written = await _durable.commit(content_acc, force=True, settled=settled)
+            settled = not interrupted and not _run_cut and not failed
+            written = await _durable.commit(
+                partial if notice else content_acc, force=True, settled=settled, notice=notice,
+            )
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
                 # them; a stretch-0 copy of the whole accumulator duplicates
@@ -1999,7 +2008,7 @@ async def _stream_langgraph_events(
                     _hitl_payload_saved,
                     # The numbered stretches already preserve the steps.
                     # The superseded draft is not model thinking.
-                    streamed="" if settled and written and _durable.holds_text else _narration_acc,
+                    streamed="" if (settled or notice) and written and _durable.holds_text else _narration_acc,
                 )
             # ── Durable write, BEFORE the client is told the turn is over ──
             # Ordering matters: a user who refreshes the instant the answer
@@ -2035,6 +2044,8 @@ async def _stream_langgraph_events(
                 # emit terminal done. Attached clients wait; approve JSON
                 # resumes into the same journal.
                 mark_thread_paused(thread_id)
+                if stream_error:
+                    yield await emit_j("error", {"content": stream_error})
                 # A reader can disconnect or approve at the first frame. Finish
                 # the pause write before either can race the pending row.
                 if _hitl_payload_saved:
@@ -2077,6 +2088,8 @@ async def _stream_langgraph_events(
                     "steps": _pp["steps"],
                     "waiting": _pp["waiting"],
                 })
+            if stream_error:  # sanitized: the raw exception never reaches the client
+                yield await emit_j("error", {"content": stream_error, "notice": stream_error})
             yield await emit_j("done", _done_payload)
             yield await emit_j("turn_complete", _done_payload)
             logger.info(
@@ -2115,6 +2128,7 @@ async def _stream_langgraph_events(
             # BEFORE the raw error. The bare error frame used to leave the
             # chat showing only a blank "K" bubble — the user thought the
             # agent died. Now they get an explanation + the error inline.
+            error_notice = sanitize_error(exc) if content_acc else ""
             if not content_acc and not interrupted:
                 recovery = (
                     "⚠️ The agent hit an error before producing a reply. "
@@ -2132,7 +2146,7 @@ async def _stream_langgraph_events(
             # it managed to say; without this the transcript reloads blank.
             # What is still queued (the thinking text since its last
             # checkpoint, a tool row) goes first, as on the normal end.
-            await _durable.commit(content_acc, force=True)
+            await _durable.commit(content_acc, force=True, notice=error_notice)
             await asyncio.to_thread(
                 _turn_runtime.persist_reply,
                 session_id,
@@ -2146,7 +2160,7 @@ async def _stream_langgraph_events(
                 # was kept beside them.
                 parts=[] if _durable.holds_text else None,
             )
-            yield await emit_j("error", {"content": sanitize_error(exc)})
+            yield await emit_j("error", {"content": sanitize_error(exc), "notice": error_notice})
     finally:
         if token is not None:
             reset_current_thread_id(token)

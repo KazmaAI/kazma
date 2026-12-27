@@ -855,6 +855,11 @@ def _same_stretch(a: Any, b: Any) -> bool:
     return one.startswith(other) or other.startswith(one)
 
 
+def _finished_text(parts: list[dict[str, Any]]) -> bool:
+    last = next((p for p in reversed(parts) if p.get("type") == "text"), {})
+    return bool(last.get("settled") or last.get("notice"))
+
+
 def _merge_ordered(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -957,11 +962,17 @@ def _merge_ordered(
 
     # The run knows the final number. Discard any provisional position
     # the closer guessed for this answer while the steps were arriving.
-    final = next((_stretch_of(p) for p in reversed(incoming) if p.get("settled")), None)
+    final = next((_stretch_of(p) for p in reversed(incoming) if p.get("settled") or p.get("notice")), None)
     for part in existing:
         if final is not None and part.get("placed") and (_stretch_of(part) or 0) >= final:
             continue
         _add(part, replace=False)
+    # An unnumbered closer can supply missing tools, not another answer.
+    if _finished_text(out) and _unkeyed_text(incoming) and not _any_stretch(incoming):
+        for part in incoming:
+            if part.get("type") == "tool":
+                _add(part, replace=False)
+        return out
     for part in incoming:
         _add(part, replace=True)
 
@@ -984,7 +995,7 @@ def _merge_ordered(
         if str(out[index].get("text") or "").strip()
     ]
     prefix = "\n\n".join(earlier)
-    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix) else bare
+    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare
     if not use:
         return out
     current = str(out[last].get("text") or "").strip()

@@ -120,4 +120,21 @@ for (const draft of ["All finished.\n\nI checked everything.", "One file remains
   ok("read after correction", same(texts(read.parts), [answer.text]), texts(read.parts));
 }
 
+for (const tool of [true, false]) {
+  const words = "Still working. ".repeat(41).trim();
+  const steps = tool ? [{type:"tool", name:"file_list", call_id:"a"}] : [];
+  const parts = steps.concat({type:"text", stretch:0, text:words});
+  const saved = {role:"assistant", content:"Failed", rev:3,
+    parts:parts.concat({type:"text", stretch:1, text:"Failed", notice:true})};
+  let live = TD.fromMessage({role:"assistant", open:true, parts});
+  for (const type of ["error","done","turn_complete"]) {
+    live = TD.applyEvent(live, {type, content:"Failed", notice:"Failed"});
+    ok(type+" keeps partial", same(texts(live.parts), [words,"Failed"]));
+  }
+  for (const doc of [TD.applyEvent(live,{...saved,type:"hydrate"}), TD.fromMessage(saved)])
+    ok("cut read", same(texts(doc.parts), [words,"Failed"]));
+}
+const gate = TD.fromMessage({role:"assistant",open:true,parts:[{type:"hitl",interrupt_id:"g",state:"denied"},
+  {type:"text",text:"Draft",stretch:0}]});
+ok("gate alone steps", TD.applyEvent(gate,{type:"done",content:"Answer"}).parts.every(p=>p.type!=="reasoning"));
 process.exit(fail ? 1 : 0);

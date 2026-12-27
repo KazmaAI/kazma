@@ -751,11 +751,18 @@
     // A settled stretch supersedes the closer's provisional position.
     var finalNumber = null;
     for (i = incoming.length - 1; i >= 0; i--) {
-      if (incoming[i] && incoming[i].settled) { finalNumber = stretchOf(incoming[i]); break; }
+      if (incoming[i] && (incoming[i].settled || incoming[i].notice)) { finalNumber = stretchOf(incoming[i]); break; }
     }
     for (i = 0; i < existing.length; i++) {
       if (finalNumber != null && existing[i] && existing[i].placed && stretchOf(existing[i]) >= finalNumber) continue;
       add(existing[i], false);
+    }
+    if (unkeyedText(incoming) && !anyStretch(incoming)) {
+      for (i = out.length - 1; i >= 0 && out[i].type !== 'text'; i--) {}
+      if (i >= 0 && (out[i].settled || out[i].notice)) {
+        incoming.forEach(function (p) { if (p.type === 'tool') add(p, false); });
+        return out;
+      }
     }
     for (i = 0; i < incoming.length; i++) add(incoming[i], true);
     if (finalNumber != null) return out;
@@ -780,7 +787,7 @@
     }
     var prefix = earlier.join('\n\n');
     var use = bare;
-    if (prefix && bare.indexOf(prefix) === 0) use = bare.slice(prefix.length).trim();
+    if (prefix && bare.indexOf(prefix + '\n\n') === 0) use = bare.slice(prefix.length).trim();
     if (!use) return out;
     var cur = String(out[last].text || '').trim();
     // A tool already sits after this narration. The checkpoint's answer is
@@ -1379,7 +1386,7 @@
     }
     var prefix = earlier.join('\n\n');
     var use = finalText;
-    if (prefix && finalText.indexOf(prefix) === 0) use = finalText.slice(prefix.length).trim();
+    if (prefix && finalText.indexOf(prefix + '\n\n') === 0) use = finalText.slice(prefix.length).trim();
     if (!use) return;
     // Trimmed, as the final text is: a live stretch after a tool starts with
     // a blank line, and read with it the final copy of the same answer
@@ -1639,7 +1646,7 @@
       }
       return next;
     }
-    if (type === 'done' || type === 'turn_complete') {
+    if (type === 'done' || type === 'turn_complete' || (type === 'error' && ev.notice)) {
       var doneMs = Number(ev.duration_ms);
       if (isFinite(doneMs) && doneMs > 0) {
         var doneS = doneMs / 1000;
@@ -1658,7 +1665,12 @@
         next.liveAck = 0;
         return next;
       }
-      settleAnswer(next, String(ev.content || next.stream || ''));
+      if (!ev.notice) settleAnswer(next, String(ev.content || next.stream || ''));
+      else if (textOf(next.parts) !== ev.notice) {
+        // A cut or failed turn: the words stay, the notice stands below them.
+        next.parts.push({ type: 'text', text: ev.notice, stretch: nextStretch(next.parts), notice: true });
+        next.stream = ev.notice;
+      }
       next.liveAck = 0;
       next.status = 'done';
       return next;
