@@ -155,17 +155,17 @@ def _begin_again(thread_id: str) -> None:
 
 
 def _clear_web_chat(thread_id: str) -> None:
-    """/reset: the web chat of the thread is emptied. Blocking (the chat
-    store: a list and a save)."""
+    """/reset: every web chat of the thread is emptied, also one that a save
+    which failed left empty in memory alone. Blocking (the chat store: a list
+    and a save)."""
     from kazma_ui.session_manager import get_session_manager
 
     store = get_session_manager()
-    for sess in store.list_all(include_archived=True):
+    for sess in store.list_all(include_archived=True, include_empty=True):
         if thread_id in (sess.thread_id, sess.session_id):
             sess.messages = []
             sess.title = ""
             store.put(sess)
-            break
 
 
 def _forget_mouth(sender: str) -> None:
@@ -1500,40 +1500,43 @@ def create_graph_handler(
 
             await end_chat_runs(thread_id, reason="chat_cleared")
             async with cmd_lock:
-                # 1. Delete checkpoints
-                if hasattr(graph, "checkpointer") and graph.checkpointer:
+                from kazma_ui.i18n import current_language, t
+
+                # The checkpoints are what the next answer is built from, the web chat
+                # holds the messages. While one is left, both pointers stay, so that the
+                # next /reset reaches the same chat. The platform's store holds no words.
+                whole = True
+                if getattr(graph, "checkpointer", None):
                     try:
                         await graph.checkpointer.adelete_thread(thread_id)
                     except Exception as exc:
-                        logger.error("[agent-handler] Failed to delete checkpoints on /reset: %s", exc)
+                        whole = False
+                        logger.warning("[agent-handler] /reset checkpoints failed for thread=%s (%s)", thread_id, type(exc).__name__)
 
-                # 2. Delete ConfigStore active mapping. The chat's own key
-                # in its space (S3-03), never the platform sender's: in a
-                # space that pointer is another chat (the stage 3 review, L10).
-                pointer = chat_key or sender
-                try:
-                    from kazma_core.config_store import get_config_store
-                    await asyncio.to_thread(get_config_store().delete, f"active_thread.{pointer}")
-                except Exception as exc:
-                    logger.debug("[agent-handler] ConfigStore delete active_thread failed: %s", exc)
-
-                # 3. Clear in-memory session cache
-                async with _sessions_lock:
-                    _sessions.pop(pointer, None)
-
-                # 4. Delete from Web UI SessionManager
                 try:
                     await asyncio.to_thread(_clear_web_chat, thread_id)
                 except Exception as exc:
-                    logger.debug("[agent-handler] Web UI session clear failed on /reset: %s", exc)
-
-                # 5. Delete from platform session store
+                    whole = False
+                    logger.warning("[agent-handler] /reset web chat failed for thread=%s (%s)", thread_id, type(exc).__name__)
                 try:
                     await _store.delete(thread_id)
                 except Exception as exc:
-                    logger.debug("[agent-handler] _store.delete failed: %s", exc)
+                    logger.warning("[agent-handler] /reset platform store failed for thread=%s (%s)", thread_id, type(exc).__name__)
 
-                reply_msg = "🔄 Conversation cleared and reset to default. Starting fresh!"
+                if whole:
+                    # The chat's own key in its space (S3-03), never the platform sender's:
+                    # in a space that pointer is another chat (the stage 3 review, L10).
+                    pointer = chat_key or sender
+                    step = "settings"
+                    try:
+                        await asyncio.to_thread(_forget_mouth, pointer)
+                        step = "cache"
+                        async with _sessions_lock:
+                            _sessions.pop(pointer, None)
+                    except Exception as exc:
+                        logger.warning("[agent-handler] /reset %s failed for thread=%s (%s)", step, thread_id, type(exc).__name__)
+
+                reply_msg = t("chat.reset_done" if whole else "chat.reset_partial", current_language())
                 ctx = msg.context_metadata
                 out_text, out_ctx = _prepare_tg_outbound(msg, reply_msg, ctx)
                 await manager.send(OutboundMessage(
@@ -1541,7 +1544,7 @@ def create_graph_handler(
                     text=out_text,
                     context_metadata=out_ctx,
                 ))
-                logger.info("[agent-handler] /reset completed for thread=%s", thread_id)
+                logger.info("[agent-handler] /reset %s for thread=%s", "completed" if whole else "left a part", thread_id)
             return
 
         # ── /compact: Force manually triggered context compaction ─

@@ -966,6 +966,7 @@ def create_sse_chat_router(
             from kazma_ui.chat_runs_end import end_chat_runs
 
             await end_chat_runs(thread_id, reason="chat_cleared", title=str(getattr(session, "title", "") or ""))
+            fresh = True
             if live_graph and hasattr(live_graph, "checkpointer") and live_graph.checkpointer:
                 try:
                     # The thread's checkpoint-mutation lock (TT-04).
@@ -974,7 +975,8 @@ def create_sse_chat_router(
                     async with thread_mutation(thread_id):
                         await live_graph.checkpointer.adelete_thread(thread_id)
                 except Exception as exc:
-                    logger.debug("[SSE] failed to delete thread checkpoints on /reset: %s", exc)
+                    fresh = False
+                    logger.warning("[SSE] /reset checkpoints failed for thread=%s (%s)", thread_id, type(exc).__name__)
             
             def _clear(sess: Any) -> None:
                 sess.messages = []
@@ -984,10 +986,11 @@ def create_sse_chat_router(
             # copy read before the checkpoint delete's await.
             try:
                 await asyncio.to_thread(_mutate_session, session.session_id, _clear, session)
-            except Exception:
-                logger.exception("[SSE] failed to persist /reset")
+            except Exception as exc:
+                fresh = False
+                logger.warning("[SSE] /reset web chat failed for thread=%s (%s)", thread_id, type(exc).__name__)
 
-            confirmation = "🔄 Conversation cleared. Starting fresh."
+            confirmation = _in_page_language("chat.reset_done" if fresh else "chat.reset_partial")
 
             async def _reset_generator() -> AsyncGenerator[str, None]:
                 yield _sse_frame("token", {"content": confirmation})

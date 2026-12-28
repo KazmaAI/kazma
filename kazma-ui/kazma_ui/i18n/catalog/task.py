@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "chat.reset_done": {
+        "en": "🔄 Conversation cleared. Starting fresh.",
+        "ar": "🔄 مسحتُ المحادثة. لنبدأ من جديد.",
+    },
+    "chat.reset_partial": {
+        "en": "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again.",
+        "ar": "لم أتمكن من مسح المحادثة بالكامل. قد أظلّ متذكّرةً رسائلك السابقة. أرسل /reset مجددًا.",
+    },
     "task.checkpoint_unavailable": {
         "en": "I couldn't read the saved progress after {tool}, so I stopped without repeating it. {check}",
         "ar": "تعذّرت قراءة التقدّم المحفوظ بعد {tool}، فتوقفت دون تكرارها. {check}",
