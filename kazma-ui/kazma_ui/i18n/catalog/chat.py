@@ -46,6 +46,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تعد هذه المحادثة متاحة، فلم يُنفَّذ ردك ولم يُشغَّل أي إجراء.",
         "en": "This chat is no longer available, so your answer was not carried out and nothing was run.",
     },
+    "chat.card_gone": {"en": "This approval card is gone. Refresh the chat to see what’s waiting.",
+        "ar": "لم تعد بطاقة الموافقة هذه متاحة. حدّث المحادثة لرؤية الطلبات المعلّقة."},
+    "chat.card_read_retry": {"en": "Couldn’t read this approval card. Please try again.",
+        "ar": "تعذّرت قراءة بطاقة الموافقة هذه. حاول مرة أخرى."},
     # An Approve that names no card (/api/approve's 409 ``names_no_card``):
     # it answered whatever card was live, so a retry approved the next one.
     "chat.approve_names_no_card": {

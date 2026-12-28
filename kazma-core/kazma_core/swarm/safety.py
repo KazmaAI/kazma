@@ -635,7 +635,7 @@ class SafetyMiddleware:
                 actor = str(row.get("actor") or "") or f"{row.get('platform') or 'chat'} user"
                 try:
                     claim_gate(gate_id, "approve" if status == "approved" else "deny", actor,
-                               allow_reclaim=False)
+                               allow_reclaim=False, carried_out=True)
                 except TransitionConflict:
                     pass
                 settle_gate(gate_id)
