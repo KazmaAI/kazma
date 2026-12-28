@@ -452,7 +452,7 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     def run(docker, *args, timeout=60.0):
         if args[:2] == ("image", "rm"):
-            ref = args[2]
+            (ref,) = args[2:]  # never --force: Docker itself keeps one in use
             if ref.endswith("0003"):  # a document job's container still uses it
                 return SimpleNamespace(returncode=1, stdout="", stderr="conflict: image is being used by running container")
             removed.append(ref)
@@ -465,8 +465,8 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
-    monkeypatch.setattr(module, "_guard_broker", lambda: {
-        "image": "kazma-document-worker:src-0000000000000004", "image_requested": "kazma-document-worker:src-0000000000000005"})
+    module.guard = {"heartbeat": time.time(), "document_broker": {"state": "running", "image": images[4], "image_requested": images[5]}}
+    monkeypatch.setattr(module, "read_shared_text", lambda path: json.dumps(module.guard))
     monkeypatch.setattr(module.subprocess, "call", call)
     return module, tag, images, removed
 
@@ -494,7 +494,7 @@ def test_cache_respects_build_deadline(monkeypatch, capsys, elapsed, expected):
     module, _, images, _ = _image_script(monkeypatch, built_now=True)
     images.clear()
     ticks = iter([0, elapsed])
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(ticks)))
     monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
     calls = []
 
@@ -576,22 +576,19 @@ def test_control_a_build_without_the_prune_keeps_every_build(monkeypatch):
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])
-def test_without_a_guards_record_the_newest_older_build_stays(monkeypatch, command):
+@pytest.mark.parametrize("guard,broker,kept", [
+    (None, {}, "13"), ({}, {"image": None}, "135"), ({}, {"state": "idle"}, "1345"),
+    ({"heartbeat": 1.0}, {}, "1345"), ({}, {"image": "kazma-document-worker:src-0000000000000009"}, "135"),
+], ids=["no guard", "nothing served yet", "broker stopped", "guard gone", "served image is gone"])
+def test_without_a_served_image_the_newest_older_build_stays(monkeypatch, command, guard, broker, kept):
     """A second checkout on the same engine can't know what the live install
-    serves, and a revert may need the build before: the newest one stays."""
+    serves, and a stopped guard may start with an older build again."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=True)
-    monkeypatch.setattr(module, "_guard_broker", dict)
+    module.guard = {} if guard is None else {**module.guard, **guard, "document_broker": {**module.guard["document_broker"], **broker}}
     module.main([command])
-    assert images[:2] == [tag, "kazma-document-worker:src-0000000000000001"] and len(removed) == 3
+    assert (images[0], "".join(ref[-1] for ref in images[1:])) == (tag, kept)
     module.main(["prune", "--keep", "0"])
     assert "kazma-document-worker:src-0000000000000001" in removed
-
-
-def test_a_record_with_only_a_requested_image_keeps_the_newest_too(monkeypatch):
-    module, _tag, images, _removed = _image_script(monkeypatch, built_now=True)
-    monkeypatch.setattr(module, "_guard_broker", lambda: {"image_requested": "kazma-document-worker:src-0000000000000005"})
-    module.main(["prune"])
-    assert [ref[-1] for ref in images[1:]] == ["1", "3", "5"]
 
 
 def test_a_list_that_docker_refuses_is_said(monkeypatch, capsys):

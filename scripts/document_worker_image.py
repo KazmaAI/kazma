@@ -43,6 +43,8 @@ from kazma_core.documents import worker_image  # noqa: E402
 from kazma_core.documents.worker_bundle import code_fingerprint  # noqa: E402
 from kazma_core.security.process_budget import run_bounded  # noqa: E402
 
+#: A guard whose heartbeat is older is gone (``supervisor_watch.STALE_AFTER_S``).
+_GUARD_STALE_S = 300.0
 DOCKERFILE = Path("deploy") / "document-worker" / "Dockerfile"
 _ON_WINDOWS = os.name == "nt"
 
@@ -112,7 +114,8 @@ def _python_here() -> str:
 
 
 def _guard_broker() -> dict:
-    """What the guard's state file says its broker serves (or {})."""
+    """What the guard's state file says its broker serves (or {}); ``serving``:
+    now, not what a guard wrote before it stopped."""
     named = os.environ.get("KAZMA_GUARD_STATE")
     home = Path(os.environ.get("KAZMA_USER_HOME") or REPO / ".kazma")
     path = Path(named) if named else home / "guard.state.json"
@@ -121,7 +124,11 @@ def _guard_broker() -> dict:
     except (OSError, ValueError):
         return {}
     broker = data.get("document_broker") if isinstance(data, dict) else None
-    return broker if isinstance(broker, dict) else {}
+    if not isinstance(broker, dict):
+        return {}
+    beat = data.get("heartbeat")
+    alive = isinstance(beat, (int, float)) and time.time() - beat < _GUARD_STALE_S
+    return {**broker, "serving": alive and broker.get("state") == "running"}
 
 
 def _fingerprints() -> tuple[str, str]:
@@ -165,8 +172,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(f"{tag} was built but does not carry this code's label.", file=sys.stderr)
         return 1
     print(f"Built {tag} ({built['id'][:19]}).")
-    print("The guard's broker switches to it by itself within a minute when it serves an "
-          "older one, or starts with it the next time it starts.")
+    print("A broker that serves an older image because this one was missing switches within "
+          "a minute. Otherwise it starts with this one the next time it starts, unless its "
+          "image is fixed by a setting.")
     if not args.no_prune:
         _prune_older(docker, tag, deadline=deadline)
     return 0
@@ -241,11 +249,11 @@ def _prune_cache(docker, deadline: float | None) -> int:
 def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
     guard's broker serves or asks for, and the *keep_older* newest others: by
-    default none, or one where the guard has no record of a served image (a
-    second checkout can't know what the install serves). Setup makes one
-    supervised install per computer, so no other guard is asked. An image still
-    in use (a job's container) is kept and said. Returns the number of removals
-    that failed.
+    default none while a running guard serves an image that is still there, else
+    one (a stopped guard, a second checkout: the next start may need it). Setup
+    makes one supervised install per computer, so no other guard is asked. An
+    image still in use (a job's container) is kept and said. Returns the number
+    of removals that failed.
 
     Every build used to stay: one per deploy, 34 of them (about 7.7 GB) on
     the live engine by 2026-11-14, and nothing ran ``prune``."""
@@ -254,10 +262,11 @@ def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: f
     for key in ("image", "image_requested"):
         if broker.get(key):
             keep.add(str(broker[key]))
-    if keep_older is None:
-        keep_older = 0 if broker.get("image") else 1
     try:
-        older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
+        built = _built(docker)
+        if keep_older is None:
+            keep_older = 0 if broker.get("serving") and broker.get("image") in built else 1
+        older = [ref for ref in built if ref not in keep][max(0, keep_older):]
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"Could not list older builds: {_why(exc)}"[:200], file=sys.stderr)
         return 1 + _prune_cache(docker, deadline)
@@ -299,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     status.set_defaults(func=cmd_status)
     prune = sub.add_parser("prune", help="remove older builds and week-old unused cache on Kazma's engine")
     prune.add_argument("--keep", type=int, default=None,
-                       help="older builds to keep besides (default 0, or 1 without a guard's record)")
+                       help="older builds to keep besides (default 0 while a guard's broker serves, else 1)")
     prune.set_defaults(func=cmd_prune)
     args = parser.parse_args(argv)
     return int(args.func(args))
