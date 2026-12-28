@@ -274,7 +274,7 @@ def main() -> None:
         print("  vault      The vault's key: vault check-key (what KAZMA_VAULT_KEY opens; --reseal)")
         print("  setup      Set up what Kazma runs on (setup postgres: PostgreSQL as an OS service)")
         print("  restore    Restore the database to a point in time (restore postgres --to TIME)")
-        print("  maintenance  An update window: begin (pause the guard when idle), end (resume and check)")
+        print("  maintenance  An update window: begin (wait for idle and stop Kazma), end (resume and check)")
         print("  serve      Start the WebUI server (on KAZMA_PORT; kazma setup port shows it)")
         print("  open       Open Kazma's page in the browser (this install's port)")
         print("  wizard     Start interactive skill installation wizard")

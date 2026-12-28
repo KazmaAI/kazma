@@ -7269,7 +7269,11 @@ def _cmd_pause(
     rec = write_pause(reason, ttl)
     log("warn", "maintenance.pause_requested", reason=rec["reason"], ttl_s=ttl)
     until = float(rec.get("until") or 0.0)
-    print("Supervision PAUSED. Kazma will not be auto-restarted.")
+    live_guard = _guard_alive()
+    if live_guard:
+        print("Supervision PAUSED. Kazma will not be auto-restarted.")
+    else:
+        print("No guard is running, so the pause applies if one starts before it expires.")
     print(f"  reason  : {rec['reason']}")
     print("  expires : " + (
         datetime.fromtimestamp(until, UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -7278,28 +7282,29 @@ def _cmd_pause(
 
     if stop_now:
         health = health_url(of_running_guard=True)
-        if _guard_alive():
+        if live_guard:
             # The guard stops its own child the moment it sees the pause, and
             # gracefully; this shell may not have the rights to (the same
             # "Access is denied" as --reload, 2026-09-26).
             print("  the guard is stopping the server…")
-            if _wait_until_down(health, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 15.0):
+            if _wait_until_held(rec, health, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 15.0):
                 log("info", "maintenance.server_stopped", by="guard")
                 print("  server stopped.")
             else:
                 log("error", "maintenance.server_still_up", by="guard")
-                print("  the server is still answering; check --status.")
+                print("  Could not confirm the server stopped. Run python scripts/service/kazma_guard.py --status.")
+                return 5
         else:
             # No guard to do it: stop the recorded child from here, the whole
             # tree, including the uvicorn grandchild that would otherwise keep
             # holding the port -- and say so only if it worked.
             stopped = _stop_recorded_child(log)
+            if probe(health, 5.0).answered:
+                print("  could not stop the server. Run python scripts/service/kazma_guard.py --status.")
+                return 5
             if stopped:
                 log("info", "maintenance.server_stopped", pid=stopped)
                 print(f"  server stopped (pid {stopped}).")
-            elif probe(health, 5.0)[0]:
-                print("  could not stop the server: it runs with more rights than "
-                      "this shell. Run this from an elevated terminal.")
             else:
                 print("  no running server; nothing to stop.")
     print("")
@@ -7327,7 +7332,10 @@ def _cmd_resume() -> int:
     log = GuardLog(_default_log_path())
     if clear_pause():
         log("info", "maintenance.resume_requested")
-        print("Supervision RESUMED. The guard will restart Kazma within ~10s.")
+        if _guard_alive():
+            print("Supervision RESUMED. The guard will restart Kazma within ~10s.")
+        else:
+            print("Pause lifted. No guard runs now. If no guard starts it, start Kazma by hand.")
     else:
         print("Not paused; nothing to resume.")
     return 0
