@@ -133,6 +133,34 @@ def test_a_cut_call_keeps_both_the_reason_and_the_warning(monkeypatch):
     assert result["row"].text_missing()
 
 
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_invisible_characters_in_reasons_are_marked(lang):
+    notes = [dict(HOST, host="sou\u200brce.invalid"),
+             {"code": "git_programs", "items": ["gi\u200bt", "ordinary"]}]
+    result = _ask("read_url", {"url": "https://source.invalid"}, notes, lang)
+    expected = [dict(HOST, host="sou⟨U+200B⟩rce.invalid"),
+                {"code": "git_programs", "items": ["gi⟨U+200B⟩t", "ordinary"]}]
+    for page in ("chat", "dashboard", "swarm"):
+        assert result[page]["card_notes"] == expected
+    for line in note_lines(expected, lang):
+        assert line in result["posted"]
+
+
+def test_open_reason_survives_a_temporarily_unavailable_record(monkeypatch):
+    describe = shared_approvals.describe
+
+    def while_unavailable(gate_id):
+        with monkeypatch.context() as patch:
+            patch.setattr(hitl_gates, "gate_for", lambda *args, **kwargs: None)
+            return describe(gate_id)
+
+    monkeypatch.setattr(shared_approvals, "describe", while_unavailable)
+    result = _ask("read_url", {"url": "https://source.invalid/path"}, [HOST])
+    assert result["row"].payload()["card_notes"] == [HOST]
+    assert result["swarm"]["arguments"] is None
+    assert result["swarm"]["card_notes"] == [HOST]
+
+
 def test_only_display_fields_go_on_the_card():
     notes = [dict(HOST, extra="fake-private-value"),
              {"code": "git_programs", "items": ["https://test:fake-private-value@source.invalid"]}]

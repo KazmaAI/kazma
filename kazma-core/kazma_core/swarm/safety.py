@@ -489,15 +489,18 @@ class SafetyMiddleware:
     ) -> list[dict[str, Any]]:
         """The display fields the registry supplies. Never copy arguments into a note."""
         from kazma_core.safety.card_notes import REASON_CODES
-        from kazma_core.security.approval_args import redact_text
+        from kazma_core.security.approval_args import redact_text, visible_marks
+
+        def display(value: Any) -> str:
+            return visible_marks(redact_text(value))[0]
 
         shown: list[dict[str, Any]] = []
         for note in notes or ():
             code = note.get("code")
             if code == "outside_fetch":
-                shown.append({"code": code, "host": redact_text(note.get("host"))})
+                shown.append({"code": code, "host": display(note.get("host"))})
             elif code == "git_programs":
-                shown.append({"code": code, "items": [redact_text(item) for item in note.get("items") or ()]})
+                shown.append({"code": code, "items": [display(item) for item in note.get("items") or ()]})
             elif code in REASON_CODES:
                 shown.append({"code": code})
         # Direct callers such as MCP do not pass the registry's notes.
@@ -607,7 +610,7 @@ class SafetyMiddleware:
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
             asker=_asking_account(), one_time=always_ask or not tid,
-            fallback_card=None if gate_id else details,
+            fallback_card=details,
         )
         row: dict[str, Any] = {"status": "cancelled"}
         _lines = note_lines(notes, _lang)

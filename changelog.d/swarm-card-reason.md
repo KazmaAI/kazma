@@ -2,4 +2,4 @@
 
 **Swarm** · Web chat, the Dashboard and the Swarm page show the worker’s reason in English or Arabic.
 
-The Swarm page keeps the reason with the decision. For example, a request to open an address from outside text names the host.
+When the approval registry is on, the Swarm page keeps the reason with the decision. For example, a request to open an address from outside text names the host.
