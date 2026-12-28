@@ -303,12 +303,9 @@ def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id
     """After recovery, move the checked answer to the final message exactly once."""
     from kazma_core.agent.task_check import answer_addition
     from kazma_core.llm_stream import emit_token_delta
-    for i in range(len(messages) - 2, -1, -1):
-        m = messages[i]
-        if m.get("role") == "user":
-            break
+    for i, m in enumerate(reversed(running_turn(messages[:-1])), 2):
         if m.get("role") == "assistant" and not m.get("tool_calls") and m.get("content") == first:
-            del messages[i]
+            del messages[-i]
             break
     first = first.strip()
     last = str(messages[-1].get("content") or "").strip()

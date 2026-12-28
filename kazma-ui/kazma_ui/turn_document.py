@@ -366,15 +366,18 @@ def merge_hitl_part(
     return out
 
 
-def text_of(parts: list[dict[str, Any]] | None) -> str:
-    """Last ``text`` part, else empty."""
-    text = ""
+def text_of(parts: list[dict[str, Any]] | None, *, answer: str = "", closed: str = "") -> str:
+    """Last text, or the full answer when it spans several stretches."""
+    texts = []
     for p in parts or []:
         if isinstance(p, dict) and p.get("type") == "text":
             t = str(p.get("text") or "").strip()
             if t:
-                text = t
-    return text
+                texts.append(t)
+    if not texts:
+        return ""
+    answer = answer.strip() or closed.strip()
+    return answer if answer and _spans_texts(texts[:-1], texts[-1], answer) else texts[-1]
 
 
 def _stale_running_twin(parts: list[dict[str, Any]], i: int) -> bool:
@@ -885,7 +888,7 @@ def _same_stretch(a: Any, b: Any) -> bool:
     return one.startswith(other) or other.startswith(one)
 
 
-def spans_texts(earlier: list[str], last: str, answer: str) -> bool:
+def _spans_texts(earlier: list[str], last: str, answer: str) -> bool:
     prefix = "\n\n" + "\n\n".join(earlier)
     return any((prefix + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
 
@@ -1014,12 +1017,8 @@ def _merge_ordered(
         out.append({"type": "text", "text": bare})
         return out
     last = stretches[-1]
-    earlier = [
-        str(out[index].get("text") or "").strip()
-        for index in stretches[:-1]
-        if str(out[index].get("text") or "").strip()
-    ]
-    if bare in earlier or spans_texts(earlier, str(out[last].get("text", "")).strip(), bare):
+    earlier = list(filter(None, (str(out[i].get("text") or "").strip() for i in stretches[:-1])))
+    if bare in earlier or _spans_texts(earlier, str(out[last].get("text", "")).strip(), bare):
         return out
     prefix = "\n\n".join(earlier)
     use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare

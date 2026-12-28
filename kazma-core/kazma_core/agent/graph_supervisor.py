@@ -1950,9 +1950,7 @@ async def supervisor_node(
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     checked = state.get("checked_answer") if iteration else ""
-    if checked and (_active_task_ledger is not None or any(
-        m.get("role") == "user" for m in messages[before_steer:]
-    )):
+    if checked and (_active_task_ledger is not None or any(m.get("role") == "user" for m in messages[before_steer:])):
         checked = ""
         breaker_reset["checked_answer"] = ""
 

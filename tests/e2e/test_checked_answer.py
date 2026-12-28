@@ -35,12 +35,10 @@ def test_checked_answer(case, words):
                 const doc = live ? td.applyEvent({...td.empty('t'), parts}, {type:'done',content})
                     : td.fromMessage({role:'assistant', turn_id:'t', parts, content});
                 document.body.innerHTML = '<div class="message-assistant"><div class="message-content"></div></div>';
-                const view = window.KazmaTurnView.create({document, turnDocument:td});
-                view.render(document.body.firstElementChild, doc, {
+                window.KazmaTurnView.create({document, turnDocument:td}).render(document.body.firstElementChild, doc, {
                     build: entry => document.createElement(['text','narration'].includes(entry.kind) ? 'p' : 'div'),
                     paint(entry, node) {
-                        if (entry.kind === 'text') node.textContent = td.textOf(doc.parts);
-                        if (entry.kind === 'narration') node.textContent = entry.part.text;
+                        if (node.tagName === 'P') node.textContent = entry.kind === 'text' ? td.textOf(doc.parts) : entry.part.text;
                     }
                 });
             }""", [parts, final, live])

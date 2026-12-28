@@ -609,7 +609,9 @@ def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]
         last = next((p for p in reversed(existing_parts) if p.get("type") == "text"), {})
         if not last.get("notice"):
             n = next_stretch(existing_parts)
-            if partial and partial != notice["text"]:
+            if partial and partial.split() == notice["text"].split():
+                notice["text"] = notice["text"].removeprefix(str(last.get("text") or "").strip() + "\n\n")
+            elif partial:
                 if existing_parts and existing_parts[-1] is last and not last.get("settled"):
                     n = max(0, n - 1)
                 parts.append({"type": "text", "text": partial, "stretch": n})
@@ -698,7 +700,7 @@ def upsert_reply(
                         row["content"] = text
 
             if parts is not None:
-                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, spans_texts, text_of
+                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, text_of
 
                 existing_parts = (
                     row.get("parts") if isinstance(row.get("parts"), list) else []
@@ -712,14 +714,10 @@ def upsert_reply(
                     _number_failure(existing_parts, parts),
                 )
                 row["parts"] = merged = bounded_turn_thinking(merged)
-                derived = text_of(merged)
+                closed = str(row.get("content") or "") if existing_state == _CLOSED else ""
+                derived = text_of(merged, answer="" if open_turn else text, closed=closed)
                 if derived:
-                    # A late activity-only write must keep the terminal answer too.
-                    whole = text.strip() if not open_turn else ""
-                    if not whole and existing_state == _CLOSED:
-                        whole = str(row.get("content", "")).strip()
-                    texts = [str(p.get("text") or "").strip() for p in merged if p.get("type") == "text"]
-                    row["content"] = whole if spans_texts(texts[:-1], derived, whole) else derived
+                    row["content"] = derived
                 derived_act = activity_of(merged)
                 if derived_act:
                     row["activity"] = derived_act

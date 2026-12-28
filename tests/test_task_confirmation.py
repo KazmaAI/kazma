@@ -162,11 +162,10 @@ def expected_reply(model, second):
     if isinstance(second, tuple):
         ordinary, final = second
         assert len(model.calls) == 3 - ordinary + (not final) and "ok:web_search" in str(model.calls[-1])
-        if not final:
-            return model.first + "\n\n58 km."
+        final = final or "58 km."
         if ordinary or final.startswith(model.first):
             return final
-        return model.first if final in ("", "DONE", "تم", "Done ✅") else model.first + "\n\n" + final
+        return model.first if final in ("DONE", "تم", "Done ✅") else model.first + "\n\n" + final
     if second in ("retry", "backup"):
         assert len(model.calls) == 3
         return model.first + ("\n\n٥٨" if model.first.startswith("ع") else "\n\n58")
@@ -197,10 +196,16 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
         with TestClient(app) as client:
             body = client.post("/api/chat/stream", json={"message": prompt, "session_id": "check"}).text
             rows = get_session_manager().get("check").messages
+            texts = [p["text"].strip() for p in rows[-1]["parts"] if p["type"] == "text"]
             if second == (False, "failure"):
                 assert model.first not in next(json.loads(f.split("data: ", 1)[1])["notice"] for f in body.split("\n\n") if "event: done\n" in f)
                 assert rows[-1]["content"].startswith(model.first + "\n\n")
-                assert str([p["text"] for p in rows[-1]["parts"] if p["type"] == "text"]).count(model.first) == 1
+                from kazma_ui.reply_sink import _number_failure
+                assert texts[0] == model.first and len(texts) == 2 and rows[-1]["parts"][-1]["notice"]
+                saved = [dict(type="text", stretch=0, text=model.first), dict(type="tool", name="web_search")]
+                warning = dict(type="text", text="\n\n".join(texts), partial="\n\n\n\n".join(texts), notice=True)
+                assert _number_failure(saved, [warning]) == [dict(type="text", text=texts[1], notice=True, placed=True, stretch=1)]
+                assert rows[-1]["content"] == "\n\n".join(texts) and model.first not in texts[1]
                 return
             if second == "prior":
                 assert commits.await_args.args[1].startswith("Looking.")
@@ -210,13 +215,10 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
             tokens = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
                              for frame in body.split("\n\n") if "event: token\n" in frame)
             if second in (*BESIDE, "prior", "later"):
-                texts = [p["text"].strip() for p in rows[-1]["parts"] if p["type"] == "text"]
                 assert "\n\n".join(texts) == ("Looking.\n\n" if second == "prior" else "") + expected
                 assert tokens.count(model.first) == 1
             elif isinstance(second, tuple):
-                parts = [p["text"] for p in rows[-1]["parts"] if p["type"] == "text"]
-                shown = " ".join(t.strip() for t in parts)
-                assert shown == ("Let me check. " if second[0] else "") + expected.replace("\n\n", " ")
+                assert " ".join(texts) == ("Let me check. " if second[0] else "") + expected.replace("\n\n", " ")
                 if not second[0]:
                     assert tokens == expected.replace(model.first, model.first + ("\n\n" if expected != model.first else ""), 1)
             else:
@@ -361,9 +363,7 @@ async def test_after_checked_tool(runtime, monkeypatch, last):
     monkeypatch.setattr(turn_token_budget, "effective_limit", lambda *_: 160 if last == "tokens" else None)
     sent = []
     monkeypatch.setattr("kazma_core.llm_stream.emit_token_delta", lambda t, **_: sent.append(t))
-    state = question(EN)
-    if last == "limit":
-        state["max_iterations"] = 2
+    state = dict(question(EN), max_iterations=2) if last == "limit" else question(EN)
     result = await _build_real_graph(model).ainvoke(state, config(15))
     if last == "limit":
         assert "".join(sent).count("The step limit was reached.") == 1
