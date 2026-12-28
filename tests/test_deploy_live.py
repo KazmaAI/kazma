@@ -1168,6 +1168,20 @@ def _record_bytes(live: Path) -> bytes:
     return (live / ".kazma" / "install_deploy.json").read_bytes()
 
 
+@pytest.mark.parametrize("fails", [None, "reload", "checks"])
+def test_older_worker_images_go_only_after_the_checks_passed(installs, live_code, stub, fails, monkeypatch):
+    """A deploy that is taken back needs the image it had: no step before the end may remove one."""
+    dev, live = installs
+    handler, url = stub
+    after = _ship(dev, 2, packages=False)
+    if fails:
+        _fail_once(fails, live_code, handler, monkeypatch)
+    done = deploy_live.deploy(live, dev=dev, server=_server(live, url, handler, after), revert=False)
+    images = [args[1:] for args in live_code["live"] if args[0] == "scripts/document_worker_image.py"]
+    assert (done, images) == ((1, [("build", "--no-prune")]) if fails else (0, [("build", "--no-prune"), ("prune",)]))
+    assert fails or live_code["live"][-1][1] == "prune"
+
+
 def test_resume_pulled_finishes_a_deploy_that_pulled_and_never_recorded(installs, live_code, stub):
     dev, live = installs
     handler, url = stub
@@ -1186,7 +1200,7 @@ def test_resume_pulled_finishes_a_deploy_that_pulled_and_never_recorded(installs
     assert resumed["from"] == recorded and resumed["to"] == after
     # Carried on from the recorded commit: the build the stopped deploy never
     # finished ran, then the reload.
-    assert ("scripts/document_worker_image.py", "build") in live_code["live"]
+    assert ("scripts/document_worker_image.py", "build", "--no-prune") in live_code["live"]
     assert _drift("--check") == (0, "")
 
 

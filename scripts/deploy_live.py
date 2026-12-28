@@ -861,10 +861,12 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
                  " environment is right, record it (<live python> -P -m kazma_core.safety.install_drift --record)"
                  " and deploy again: the next deploy carries this one on.")
             return 1
-    if any(path.startswith(DOCUMENT_PATHS) for path in changed):
+    image = any(path.startswith(DOCUMENT_PATHS) for path in changed)
+    if image:
         progress(live, run, "image")
         say("-> Kazma's core changed: building the document worker image for it")
-        code, out = run_live(live, "scripts/document_worker_image.py", "build", timeout=3600)
+        # The older images stay until the checks pass: a revert serves one of them.
+        code, out = run_live(live, "scripts/document_worker_image.py", "build", "--no-prune", timeout=3600)
         if code != 0:
             return fail(live, dev, shipped, after, f"the worker image build failed: {essential(out)}", revert,
                         packages=packages, run=run)
@@ -907,6 +909,13 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
         return fail(live, dev, shipped, after, f"{len(errors)} ERROR/CRITICAL line(s) in the log since the boot",
                     revert, packages=packages, run=run)
     progress(live, run, "checks", finished=True)
+    if image:
+        try:
+            code, out = run_live(live, "scripts/document_worker_image.py", "prune", timeout=1200)
+        except (OSError, subprocess.SubprocessError) as exc:
+            code, out = -1, str(exc)
+        if code != 0:
+            say(f"   older document worker images could not all be removed: {essential(out)}")
     say(f"Deployed {after[:12]}: healthy, the test turn answered, the log is clean.")
     return 0
 

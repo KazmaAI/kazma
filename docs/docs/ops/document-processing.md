@@ -460,8 +460,10 @@ on Windows):
 
    Each build then removes the builds of older code, except the ones the
    guard's broker serves or asks for and any a running document job still uses.
-   Where no running guard serves an image (a stopped Kazma, a second checkout),
-   the newest older one stays too: the next start may need it.
+   Where no running guard serves an image (a second checkout, a guard that has been
+   silent for five minutes), the newest older one stays too: the next start may need it.
+   `scripts/deploy_live.py` removes them only after its checks passed, so a deploy
+   that is taken back finds its image.
    Setup makes one supervised Kazma per computer. If you run a second one by hand
    on the same Docker engine, build in both with `--no-prune`.
    `--no-prune` keeps them all. `scripts\document_worker_image.py prune`

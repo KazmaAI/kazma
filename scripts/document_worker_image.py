@@ -16,7 +16,8 @@ fingerprint of everything the build reads
 Run it in the install folder with the install's Python. A build takes a few
 minutes the first time (the engines) and seconds after that (only the code
 layer changes). A broker that serves an older image because this code's was
-missing switches to the new one by itself within a minute.
+missing switches to the new one by itself: it looks every minute and waits for a
+running document job.
 
 Exit codes: 0 done, 1 the build failed (for ``prune``: a removal failed), 2
 Docker or the checkout is missing.
@@ -172,8 +173,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(f"{tag} was built but does not carry this code's label.", file=sys.stderr)
         return 1
     print(f"Built {tag} ({built['id'][:19]}).")
-    print("A broker that serves an older image because this one was missing switches within "
-          "a minute. Otherwise it starts with this one the next time it starts, unless its "
+    print("A broker that serves an older image because this one was missing looks every minute "
+          "and switches when no document job runs. Otherwise it starts with this one the next time it starts, unless its "
           "image is fixed by a setting.")
     if not args.no_prune:
         _prune_older(docker, tag, deadline=deadline)
