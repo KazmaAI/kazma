@@ -341,7 +341,7 @@ def test_transcript_titles(mem, monkeypatch, caplog, first, later, case):
 
 
 @pytest.mark.parametrize(("lang", "first", "later"), [("en", "sapphire", "orchard"), ("ar", "ياقوت", "بستان")])
-@pytest.mark.parametrize("case", ["step", "grown", "nested", "ids", "legacy"])
+@pytest.mark.parametrize("case", ["step", "grown", "nested", "ids", "legacy", "retained", "renamed"])
 def test_fork_or_tool(mem, monkeypatch, lang, first, later, case):
     import asyncio
 
@@ -355,21 +355,25 @@ def test_fork_or_tool(mem, monkeypatch, lang, first, later, case):
 
     store = SessionManager(db_path=str(mem.dir / "chat_sessions.db"))
     monkeypatch.setattr("kazma_ui.session_manager.get_session_manager", lambda: store)
-    uid = {} if case in ("legacy", "nested") else {"turn_uid": "old"}
+    uid = {} if case in ("legacy", "nested", "retained", "renamed") else {"turn_uid": "old"}
     try:
         rows = [{**_u(first), **uid}, _a("SECRET"), {**_u(later), "turn_uid": "new"}]
         chat = ChatSession(session_id="original", thread_id="original", tenant_id="default", messages=rows)
         store.put(chat)
-        if case in ("step", "grown", "nested"):
+        if case in ("step", "grown", "nested", "retained", "renamed"):
             title = _fork_title("original", 2, lang)
-            chat = ChatSession(session_id="fork", thread_id="fork", tenant_id="default",
-                               title=title, messages=rows[2:])
+            copied = rows if case in ("retained", "renamed") else rows[2:]
+            if case == "renamed":
+                title += " - work"
+            key = "fork-test" if case == "renamed" else "fork"
+            chat = ChatSession(session_id=key, thread_id=key, tenant_id="default",
+                               title=title, messages=copied)
             store.put(chat)
             if case == "grown":
                 chat.messages = rows + [_u(later), _a("ok")] * 100
                 chat.trim_messages()
             if case == "nested":
-                chat.title = _fork_title("fork", 3, lang)
+                chat.title = _fork_title(chat.thread_id, 3, lang)
             store.put(chat)
             assert len(search_transcripts(first, tenant_id="default")) == 2
         eid = mirror_episode(session_id="original", turn_number=1, user_text=first, assistant_text="SECRET",
@@ -390,6 +394,17 @@ def test_fork_or_tool(mem, monkeypatch, lang, first, later, case):
         assert later in opened and '"ok": false' in missing
         output = opened + missing + asyncio.run(tool())
         assert first not in output and "SECRET" not in output
+        if case == "retained":
+            # Same wording in an unrelated chat or a new identified turn stays readable.
+            for key, question in [("other", _u(first)), ("fork-new", {**_u(first), "turn_uid": "distinct"})]:
+                store.put(ChatSession(session_id=key, thread_id=key, tenant_id="default", messages=[question]))
+                assert first in own_chats.read_chat(key, store)["text"]
+            found = {hit["session_id"] for hit in search_transcripts(first, tenant_id="default")}
+            assert found == {"other", "fork-new"}
+            monkeypatch.setattr("kazma_core.memory.tenant_view.spaces_enforced", lambda: True)
+            _, own, _ = forget.forgotten_uids_in_chat("default", [key])
+            _, other, _ = forget.forgotten_uids_in_chat("another-space", [key])
+            assert forget.question_sha(first) in own and not other
         if case == "step":
             store.put(ChatSession(session_id="safe", thread_id="safe", tenant_id="default", messages=[_u(later)]))
             safe = _fork_title("safe", 1, lang)

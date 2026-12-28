@@ -382,6 +382,7 @@ class _Reader:
         self.enough = len(terms) // 2 + 1
         self._copied: dict[str, float] | None = None
         self._any_forgotten = False
+        self._legacy: frozenset[str] = frozenset()
         self._forgotten_ids: set[str] | None = None
 
     def hit(self, row: dict[str, Any]) -> dict[str, Any] | None:
@@ -485,18 +486,20 @@ class _Reader:
 
     def readable(self, row: dict[str, Any], stored: str) -> tuple[str, list[dict[str, Any]], str]:
         """The searchable text, readable rows and safe name for either chat reader."""
-        kept, restricted = self._kept(str(row.get("session_id") or ""), str(row.get("thread_id") or ""), stored)
+        title = str(row.get("title") or "")
+        session, thread = str(row.get("session_id") or ""), str(row.get("thread_id") or "")
+        fork = session.startswith("fork-") or thread.startswith("fork-") or bool(_FORK.match(title))
+        kept, restricted = self._kept(session, thread, stored, fork=fork)
         raw = json.loads(kept) if kept else []
         if not isinstance(raw, list):
             raise ValueError("Invalid chat messages")
         items = [m for m in raw if isinstance(m, dict) and m.get("role")]
         if len(items) != len(raw):
             kept = json.dumps(items, ensure_ascii=False)
-        title = str(row.get("title") or "")
-        restricted |= self._any_forgotten and bool(_FORK.fullmatch(title))
+        restricted |= self._any_forgotten and fork
         return kept, items, _readable_title(title, items, restricted)
 
-    def _kept(self, session_id: str, thread_id: str, messages: str) -> tuple[str, bool]:
+    def _kept(self, session_id: str, thread_id: str, messages: str, *, fork: bool = False) -> tuple[str, bool]:
         """Readable messages and whether the title needs proof, even after trimming."""
         from kazma_core.memory.forget import forgotten_in_chat, forgotten_uids_in_chat
 
@@ -504,7 +507,7 @@ class _Reader:
         # memory is skipped, a forgotten turn is not read -- by its id too
         # (2026-12), whatever number or words this copy gives it.
         if self._forgotten_ids is None:
-            self._forgotten_ids, self._any_forgotten = forgotten_uids_in_chat(
+            self._forgotten_ids, self._legacy, self._any_forgotten = forgotten_uids_in_chat(
                 self.tenant_id, (session_id, thread_id))
         forgotten: set[tuple[int, str]] = set()
         # Only the tool (no search terms) already checked whole-chat exclusions.
@@ -513,8 +516,11 @@ class _Reader:
             if whole:
                 return "", True
         stored = messages
-        if forgotten or self._forgotten_ids:
-            messages = _without_turns(messages, forgotten, self._forgotten_ids)
+        # A fork can predate the forget. Only compare legacy questions, never
+        # a different chat's turn numbers or a turn with its own stable id.
+        copies = self._legacy if fork else frozenset()
+        if forgotten or self._forgotten_ids or copies:
+            messages = _without_turns(messages, forgotten, self._forgotten_ids, copies=copies)
         since = self._copied_here().get(thread_id or session_id)
         if since is not None:
             # A chat copied here from another space (Spaces S2-12): what was
@@ -667,7 +673,7 @@ def _without_system(messages: str) -> str:
 
 
 def _without_turns(messages: str, forgotten: set[tuple[int, str]], uids: set[str] | frozenset[str] = frozenset(),
-                   ) -> str:
+                   *, copies: frozenset[str] = frozenset()) -> str:
     """The chat's stored messages without the turns the user forgot.
 
     A turn is left out when its id (*uids*, 2026-12), its number OR its
@@ -717,7 +723,7 @@ def _without_turns(messages: str, forgotten: set[tuple[int, str]], uids: set[str
                            [rows[i] for i in said[1:] if is_steer_row(rows[i])])
         uid = uid_of(group[said[0]]) or uid_of(opening)
         hidden = uid in uids if uid else (
-            bool(numbers.intersection(numbered)) or any(held_question(forgotten, form) for form in forms))
+            bool(numbers.intersection(numbered)) or any(held_question(forgotten, form, copies=copies) for form in forms))
         if not hidden:
             kept.extend(group)
     return json.dumps(kept, ensure_ascii=False) if len(kept) != len(items) else messages
