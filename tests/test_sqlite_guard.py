@@ -286,6 +286,9 @@ def test_failed_plain_copy(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         copy_asset(src, dest)
     assert not dest.exists()
+    monkeypatch.setattr(Path, "unlink", _fails(PermissionError("held")))
+    with pytest.raises(OSError, match="disk full"):
+        copy_asset(src, dest)
 
 
 @pytest.mark.parametrize("name", ["notes.txt", "app-wal", "data", "مخزن"])
@@ -340,6 +343,19 @@ def test_a_side_file_is_known_by_the_links_own_name(tmp_path):
     (other / "note").write_bytes(b"n")
     _junction(tmp_path / "custom-wal", other / "note")
     assert not copy_asset(tmp_path / "custom-wal", tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="only POSIX drops a lock when another handle closes")
+def test_a_link_to_shared_memory_keeps_its_lock(tmp_path):
+    db, link = tmp_path / "live.db", tmp_path / "other-shm"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x)")
+        link.symlink_to(f"{db}-shm")
+        assert copy_asset(link, tmp_path / "out")
+        # Byte 128 is the one every open connection holds.
+        code = "import fcntl, sys; fcntl.lockf(open(sys.argv[1], 'r+b'), fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 128)"
+        taken = subprocess.run([sys.executable, "-I", "-c", code, link], capture_output=True, timeout=15, env=tool_child_env())
+        assert b"BlockingIOError" in taken.stderr
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows extended path syntax")

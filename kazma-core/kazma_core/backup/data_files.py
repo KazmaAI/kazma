@@ -77,7 +77,8 @@ def copy_asset(src: Path, dest: Path) -> bool:
             return False
     # SQLite on Windows keeps the log beside the link. POSIX uses the target.
     src = src if os.name == "nt" else src.resolve()
-    if is_database(src, damaged=True):
+    # Shared memory isn't read here: closing a plain handle would drop the database's locks.
+    if not src.name.lower().endswith("-shm") and is_database(src, damaged=True):
         sides = [(Path(str(src) + suffix), Path(str(dest) + suffix)) for suffix in ("-journal", "-wal")]
         if any(os.path.islink(p) for p, _ in sides):
             raise OSError("Cannot snapshot a database with a linked recovery file")
