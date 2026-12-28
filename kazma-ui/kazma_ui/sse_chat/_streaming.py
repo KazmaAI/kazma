@@ -517,7 +517,7 @@ class DurablePresentation:
             return True
         return bool(text) and (now - self._last_at) >= DURABLE_TEXT_INTERVAL_S
 
-    async def commit(self, text: str = "", *, force: bool = False) -> bool:
+    async def commit(self, text: str = "", *, force: bool = False, settled: bool = False, notice: str = "") -> bool:
         """Write queued parts (and optionally *text*) durably.
 
         Returns True when something was written. Off the event loop: the
@@ -535,6 +535,8 @@ class DurablePresentation:
         if thinking is not None:  # a call thinks before it speaks or asks for a tool
             self._place(flow, thinking)
         closed, rest = self._closed, self._open_text(body)
+        if settled and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
+            rest = body  # the answer only begins with the same words
         if self._arm_close:
             stretch = rest.strip()
             if stretch:
@@ -549,8 +551,12 @@ class DurablePresentation:
             self._freeze_thinking(time.time())
         self._apply_think_secs(flow)
         parts = [dict(p) for p in flow]
-        if open_text:
+        if open_text and open_text != notice.strip():
             parts.append({"type": "text", "text": open_text, "stretch": self._next_stretch(parts)})
+            if settled:
+                parts[-1]["settled"] = True
+        if notice:
+            parts.append({"type": "text", "text": notice, "stretch": self._next_stretch(parts), "notice": True})
         if not parts:
             return False
         # In their places before the save: what comes after a refused one stands after them.
@@ -1470,6 +1476,7 @@ async def _stream_langgraph_events(
 
                         # ── on_tool_start: tool execution beginning ────────────
                         elif kind == "on_tool_start":
+                            _first_token_of_model_call = True
                             _thinking.new_call()
                             _hb["phase"] = "tool"
                             _hb["current"] = str(name)
@@ -1650,12 +1657,10 @@ async def _stream_langgraph_events(
                 yield await emit_j("done", _shutdown_done_payload())
                 return
 
-            # Stream crashed mid-turn (or failed immediately) — surface a
-            # sanitized error frame BEFORE any fallback text so the client
-            # shows the failure instead of a silent blank turn. The raw
-            # exception never reaches the client.
-            if stream_error:
-                yield await emit_j("error", {"content": stream_error})
+            # A cut or failed run keeps the words the person saw; what
+            # happened to it is saved, and shown, as its own part below them.
+            partial = content_acc
+            failed = bool(_timed_out_reply or stream_error)
 
             # ── Post-stream: HITL + backfill assistant text ────────────
             # Tokens now stream via synthetic on_chat_model_stream (llm_stream).
@@ -1674,7 +1679,7 @@ async def _stream_langgraph_events(
                 # Cut by the turn's time limit (kazma_core.agent.turn_budget):
                 # the run is cancelled, nothing is paused, and the honest reply
                 # is the answer -- the checkpoint already ends with it, so the
-                # closer agrees. Streamed narration stays, as reasoning.
+                # closer agrees. Closed stretches preserve earlier steps.
                 if content_acc.strip() and content_acc.strip() != _timed_out_reply:
                     _narration_acc = content_acc
                 if not content_acc:
@@ -1698,18 +1703,17 @@ async def _stream_langgraph_events(
                 _snap_next = getattr(snapshot, "next", None) or ()
                 try:
                     vals = getattr(snapshot, "values", None) or {}
+                    failed = failed or _turn_runtime.ends_with_notice(vals)
                     _lm = vals.get("last_model") if isinstance(vals, dict) else None
                     if isinstance(_lm, str) and _lm.strip():
                         _answered_by = _lm.strip()
                     msgs = vals.get("messages") if isinstance(vals, dict) else None
-                    ckpt_text = _this_turn_assistant_text(msgs or [])
+                    ckpt_text = _this_turn_assistant_text(msgs or [], notice=failed)
                     if ckpt_text and not _snap_next:
                         chosen = _user_facing_reply(ckpt_text)
                     else:
                         chosen = _user_facing_reply(ckpt_text, content_acc)
                     if chosen and chosen != content_acc:
-                        # Superseded narration → reasoning part on the final
-                        # persist (audit trail, CoT accordion — not lost).
                         _narration_acc = content_acc
                         # Do NOT re-yield as tokens when we already streamed —
                         # the client applies done.content as a replace paint.
@@ -1963,7 +1967,11 @@ async def _stream_langgraph_events(
                     )
                 except Exception:
                     logger.debug("[SSE] add_usage skipped for %s", session_id, exc_info=True)
+            if stream_error and not interrupted:
+                content_acc = stream_error
+            notice = content_acc if failed and not interrupted else ""
             _done_payload = {
+                "notice": notice,
                 "tokens": total_tokens,
                 "cost": round(total_cost, 6),
                 "cost_known": _cost_known,
@@ -1982,7 +1990,10 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
-            await _durable.commit(content_acc, force=True)
+            settled = not interrupted and not _run_cut and not failed
+            written = await _durable.commit(
+                partial if notice else content_acc, force=True, settled=settled, notice=notice,
+            )
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
                 # them; a stretch-0 copy of the whole accumulator duplicates
@@ -1995,7 +2006,7 @@ async def _stream_langgraph_events(
                     content_acc,
                     interrupted,
                     _hitl_payload_saved,
-                    streamed=_narration_acc,
+                    streamed="" if (settled or notice) and written and _durable.holds_text else _narration_acc,
                 )
             # ── Durable write, BEFORE the client is told the turn is over ──
             # Ordering matters: a user who refreshes the instant the answer
@@ -2073,6 +2084,8 @@ async def _stream_langgraph_events(
                     "steps": _pp["steps"],
                     "waiting": _pp["waiting"],
                 })
+            if stream_error:  # sanitized: the raw exception never reaches the client
+                yield await emit_j("error", {"content": stream_error, "notice": stream_error})
             yield await emit_j("done", _done_payload)
             yield await emit_j("turn_complete", _done_payload)
             logger.info(
@@ -2111,6 +2124,7 @@ async def _stream_langgraph_events(
             # BEFORE the raw error. The bare error frame used to leave the
             # chat showing only a blank "K" bubble — the user thought the
             # agent died. Now they get an explanation + the error inline.
+            error_notice = sanitize_error(exc) if content_acc else ""
             if not content_acc and not interrupted:
                 recovery = (
                     "⚠️ The agent hit an error before producing a reply. "
@@ -2128,7 +2142,7 @@ async def _stream_langgraph_events(
             # it managed to say; without this the transcript reloads blank.
             # What is still queued (the thinking text since its last
             # checkpoint, a tool row) goes first, as on the normal end.
-            await _durable.commit(content_acc, force=True)
+            await _durable.commit(content_acc, force=True, notice=error_notice)
             await asyncio.to_thread(
                 _turn_runtime.persist_reply,
                 session_id,
@@ -2142,7 +2156,7 @@ async def _stream_langgraph_events(
                 # was kept beside them.
                 parts=[] if _durable.holds_text else None,
             )
-            yield await emit_j("error", {"content": sanitize_error(exc)})
+            yield await emit_j("error", {"content": sanitize_error(exc), "notice": error_notice})
     finally:
         if token is not None:
             reset_current_thread_id(token)

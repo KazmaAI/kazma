@@ -170,6 +170,7 @@ def test_pause_then_approve_leaves_one_bubble_holding_the_final_answer(store):
         rows = _assistant_rows(store)
         assert len(rows) == 1, f"pause must not duplicate: {rows}"
         assert rows[0]["content"] == NARRATION
+        assert not any(p.get("settled") for p in rows[0]["parts"])
         assert rows[0]["open"] is True, "a paused turn stays open for its resume"
         hitl_parts = [
             p for p in (rows[0].get("parts") or [])
@@ -202,8 +203,122 @@ def test_pause_then_approve_leaves_one_bubble_holding_the_final_answer(store):
     rows = _assistant_rows(store)
     assert len(rows) == 1, f"one question must leave one bubble, got {len(rows)}"
     assert rows[0]["content"] == FINAL.strip(), "the reload must show the FINAL answer"
+    assert any(p.get("settled") and p.get("text") == FINAL.strip() for p in rows[0]["parts"])
     assert "open" not in rows[0], "a completed turn must not stay open"
     assert "pending" not in rows[0]
+
+
+@pytest.mark.parametrize("before", ["", "Checking the folder.", "One file"])
+def test_replaced_claim_is_not_saved_as_thoughts(store, before, monkeypatch):
+    _run_stream(store, monkeypatch, before=before)
+    said = [p["text"] for p in _assistant_rows(store)[0]["parts"] if p["type"] in ("text", "reasoning")]
+    assert said == ([before] if before else []) + ["One file remains."]
+
+PARTIAL = "Still working. " * 41
+def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=False, disconnect=None, task=""):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from kazma_core.agent import turn_budget
+    from kazma_ui.sse_chat import _streaming as stream
+    closed, closer = asyncio.Event(), stream._persist_detached_reply
+    async def finish(*args, **kw):
+        await closer(*args, **kw)
+        closed.set()
+    @asynccontextmanager
+    async def budget(*args, **kw):
+        yield turn_budget.TurnSegment(expired=failure == "timeout", text="Limit reached.")
+    monkeypatch.setattr(stream, "_persist_detached_reply", finish)
+    monkeypatch.setattr(turn_budget, "turn_segment_budget", budget)
+    if fallback:
+        monkeypatch.setattr(stream.DurablePresentation, "commit", AsyncMock(return_value=False))
+    class Corrected(_Graph):
+        async def aget_state(self, config):
+            await asyncio.sleep(0.05)
+            return self.snap
+        async def astream_events(self, state, *args, **kwargs):
+            final = task or ("Limit reached." if failure else "One file remains.") if disconnect is None else disconnect
+            self.snap = _Snap(final, False)
+            self.snap.values.update(workspace_root=state.get("workspace_root", ""), turn_failed=bool(failure))
+            if task:
+                from kazma_core.agent.graph_respond import _say_task
+                led = SimpleNamespace(task_state="stopped", stop_reason="no_progress", steps=[], spend={})
+                await _say_task(led, self.snap.values["messages"], task)
+            if before:
+                yield {"event": "on_chat_model_stream", "name": "llm", "data": {"chunk": {"content": before}}}
+            if tool:
+                yield {"event": "on_tool_start", "name": "file_list", "run_id": "a", "data": {}}
+                yield {"event": "on_tool_end", "name": "file_list", "run_id": "a", "data": {"output": "ok"}}
+            yield {"event": "on_chat_model_stream", "name": "llm", "data": {"chunk": {"content": task or (PARTIAL if failure else "All finished.\n\nI checked everything.")}}}
+            if failure in ("stop", "error"):
+                self.snap = _Snap("", False)
+                if failure == "error":
+                    raise RuntimeError("Stream broke")
+                from kazma_ui.active_turns import cancel_turn
+                assert cancel_turn("thread-1") is not None
+                await asyncio.sleep(0)
+    if failure == "stop":
+        monkeypatch.setattr("kazma_ui.turn_runtime.astream_events", Corrected.astream_events)
+    async def run():
+        events = _stream_langgraph_events(Corrected(), {"messages": []}, {"configurable": {"thread_id": "thread-1"}},
+                                          thread_id="thread-1", session_id="sess-1", reply_turn_id=reply_sink.open_reply_turn("thread-1"))
+        frames = []
+        async for frame in events:
+            frames.append(frame)
+            if disconnect is not None and "event: token" in frame:
+                await events.aclose()
+                break
+        await asyncio.wait_for(closed.wait(), 5)
+        return frames
+    return asyncio.run(run())
+
+@pytest.mark.parametrize("answer", ["It is **Tuesday**.", "اليوم **الثلاثاء**."])
+def test_task_summary_keeps_answer(store, monkeypatch, answer):
+    frames = _run_stream(store, monkeypatch, task=answer)
+    row = _assistant_rows(store)[0]
+    assert [p["text"] for p in row["parts"] if p["type"] == "text"] == [answer, row["content"]]
+    assert row["parts"][-1].get("notice") and any("event: done" in f for f in frames)
+
+@pytest.mark.parametrize("tool", [True, False])
+@pytest.mark.parametrize("failure", ["timeout", "provider"])
+def test_cut_keeps_words(store, monkeypatch, tool, failure):
+    frames = _run_stream(store, monkeypatch, tool=tool, failure=failure)
+    parts = _assistant_rows(store)[0]["parts"]
+    assert [p["text"] for p in parts if p["type"] == "text"] == [PARTIAL.strip(), "Limit reached."]
+    assert not any(p.get("settled") or p["type"] == "reasoning" for p in parts) and any('"notice"' in f for f in frames if "event: done" in f)
+
+@pytest.mark.parametrize("failure", ["stop", "error"])
+def test_unfinished_stream(store, monkeypatch, failure):
+    _run_stream(store, monkeypatch, failure=failure, before="Checking the folder.")
+    words = [p["text"] for p in _assistant_rows(store)[0]["parts"] if p["type"] == "text" and not p.get("settled")]
+    assert words[:2] == ["Checking the folder.", PARTIAL.strip()] and len(words) == (3 if failure == "error" else 2)
+
+@pytest.mark.parametrize("closer", [None, "One file remains."])
+@pytest.mark.parametrize("added", ["[KAZMA STEER] More", "[KAZMA STEER!] More", "[KAZMA_TASK_CHECK] Go on", "More"])
+def test_answer_before_an_added_message(store, monkeypatch, added, closer):
+    def snap(text, paused, make=_Snap):
+        made = make(text, paused)
+        made.values["messages"][1:1] = [{"role": "assistant", "content": "It is Tuesday."}, {"role": "user", "content": added}]
+        return made
+    monkeypatch.setitem(globals(), "_Snap", snap)
+    _run_stream(store, monkeypatch, before="It is Tuesday.", tool=False, disconnect=closer)
+    first = "It is Tuesday.\n\n" if "STEER" in added else ""
+    assert [p["text"] for p in _assistant_rows(store)[0]["parts"]] == [first + "One file remains."]
+
+@pytest.mark.parametrize("words", ["", "Let me look."])
+def test_a_tool_closes_the_answer_before_an_added_message(words):
+    from kazma_ui.sse_chat._helpers import _this_turn_assistant_text as said
+    rows = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}, {"role": "user", "content": "[KAZMA STEER] More"}]
+    call, last = {"role": "assistant", "content": words, "tool_calls": [{"id": "a"}]}, {"role": "assistant", "content": "B"}
+    assert said([*rows, last]) == "A\n\nB" and said([*rows, call, {"role": "tool", "content": "ok"}, last]) == "B"
+
+def test_missing_checkpoint_keeps_fallback(store, monkeypatch):
+    _run_stream(store, monkeypatch, fallback=True)
+    assert any(p["type"] == "reasoning" for p in _assistant_rows(store)[0]["parts"])
+
+@pytest.mark.parametrize("answer", ["", "Corrected."])
+def test_closer_alone(store, answer, monkeypatch):
+    assert "event: token" in _run_stream(store, monkeypatch, tool=False, disconnect=answer)[-1]
+    assert [p["text"] for p in _assistant_rows(store)[0]["parts"]] == [answer or "All finished.\n\nI checked everything."]
 
 
 def test_resume_without_a_session_is_loud_not_silent(store):
