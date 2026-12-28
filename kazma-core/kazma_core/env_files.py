@@ -28,6 +28,8 @@ import os
 import re
 from pathlib import Path
 
+from kazma_core.utf16 import looks_utf16
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["CHAT_TOKEN_VARIABLES", "env_credential", "env_file_ladder",
@@ -190,8 +192,6 @@ _UTF16 = "Save this settings file as UTF-8, not UTF-16. احفظ ملف الإع
 
 
 def _is_utf16(raw: bytes) -> bool:
-    from kazma_core.tools.text_newlines import looks_utf16
-
     return raw.startswith((b"\xff\xfe", b"\xfe\xff")) or looks_utf16(raw)
 
 
@@ -281,7 +281,7 @@ def load_env_files(*, override: bool = True, include_cwd: bool = True) -> list[s
             raw = path.read_bytes()
             if _is_utf16(raw):
                 raise ValueError(f"{path}: {_UTF16}")
-            load_dotenv(stream=io.StringIO(raw.decode("utf-8", "replace")), override=override)
+            load_dotenv(stream=io.StringIO(raw.decode("utf-8", "replace"), newline=None), override=override)
             loaded.append(str(path))
         except OSError:
             continue

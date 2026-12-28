@@ -388,14 +388,14 @@ def test_an_env_file_with_an_old_comment_keeps_its_keys(tmp_path, monkeypatch):
     from kazma_core.env_files import load_env_files, set_env_values
 
     path = tmp_path / ".env"
-    path.write_bytes("# تعليق\r\nOTHER_VALUE=mine\r\n".encode("cp1256") + b"# a\0b\r\n")
+    path.write_bytes("# تعليق\r\nOTHER_VALUE='two\r\nlines'\r\n".encode("cp1256") + b"# a\0b\r\n")
     monkeypatch.setattr("kazma_core.env_files.env_file_ladder", lambda **kw: [path])
     monkeypatch.setattr(dotenv, "load_dotenv", dotenv.main.load_dotenv)
     for name in ("OTHER_VALUE", "NEW_VALUE"):
         monkeypatch.setenv(name, "")
     set_env_values(path, {"NEW_VALUE": "kept"})
     assert load_env_files() == [str(path)]
-    assert (os.environ["OTHER_VALUE"], os.environ["NEW_VALUE"]) == ("mine", "kept")
+    assert (os.environ["OTHER_VALUE"], os.environ["NEW_VALUE"]) == ("two\nlines", "kept")
     assert _env_file_value(path, "NEW_VALUE") == "kept"
     monkeypatch.delenv("NEW_VALUE")
     assert not ensure_secret(path, "NEW_VALUE")

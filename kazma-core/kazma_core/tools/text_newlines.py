@@ -21,19 +21,11 @@ import codecs
 import stat
 from pathlib import Path
 
+from kazma_core.utf16 import looks_utf16
+
 __all__ = ["existing_newline", "in_newline_style", "newline_of", "read_exact", "write_new_text"]
 
 _SNIFF_BYTES = 65536
-
-
-def looks_utf16(raw: bytes) -> bool:
-    """UTF-16 without its mark: every second byte is the letter's block, below 9
-    for English (0), Greek, Cyrillic, Hebrew and Arabic (6). A lone NUL is text."""
-    sample = raw[:8192]
-    if b"\0" not in sample:
-        return False
-    even, odd = (sum(byte < 9 for byte in sample[lane::2]) for lane in (0, 1))
-    return max(even, odd) >= 2 and abs(even - odd) * 4 >= len(sample)
 
 
 def save_problem(path: Path) -> str:

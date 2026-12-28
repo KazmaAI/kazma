@@ -25,7 +25,7 @@ from pathlib import Path
 # Shared workspace configuration (re-exported for convenience so callers
 # can import ``configure_workspace`` from either module).
 import kazma_core.tools.file_write as _fw
-from kazma_core.tools.text_newlines import looks_utf16
+from kazma_core.utf16 import looks_utf16
 
 __all__ = ["MAX_CHARS", "MAX_READ_BUDGET", "clear_read_cache", "enter_read_scope", "file_read", "leave_read_scope"]
 
