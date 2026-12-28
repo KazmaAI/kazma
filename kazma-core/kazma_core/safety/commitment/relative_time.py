@@ -125,6 +125,8 @@ _COUNTS_EN.update({"a": 1, "an": 1, "a couple of": 2, "half an": .5, "half a": .
 _COUNTS_AR: dict[str, float] = {word: n for word, n in AR.items() if 0 < n <= 90}
 _COUNTS_AR.update({"ست": 6, "نص": .5, "نصف": .5, "ربع": .25,
                    "حدعش": 11, "احدعشر": 11, "اثنعش": 12, "اثنعشر": 12})
+_TENS_AR = {word: n for word, n in _COUNTS_AR.items() if 20 <= n <= 80}
+_AND_TENS_AR = {"و" + word: n for word, n in _TENS_AR.items()}
 _TEEN_STEMS = {"احد": 1, "احدي": 1, "اثنا": 2, "اثني": 2, "اثنتا": 2, "اثنتي": 2}
 
 
@@ -136,7 +138,7 @@ def _arabic_count(raw: str) -> float:
         return _COUNTS_AR[first]
     if rest[0] in ("عشر", "عشره"):
         return 10 + (_TEEN_STEMS.get(first) or _COUNTS_AR[first])
-    return _COUNTS_AR[first] + _COUNTS_AR[rest[-1].removeprefix("و")]
+    return _COUNTS_AR[first] + _AND_TENS_AR["".join(rest)]
 
 
 def _alternatives(words) -> str:
@@ -145,13 +147,12 @@ def _alternatives(words) -> str:
 
 def _arabic_counts() -> str:
     ones = [w for w, n in _COUNTS_AR.items() if 1 <= n <= 9]
-    tens = [w for w, n in _COUNTS_AR.items() if 20 <= n <= 80]
     for word in ones:
         if _COUNTS_AR[word] >= 3:
             for suffix in ("طعش", "طعشر", "تعش", "تعشر"):
                 _COUNTS_AR[word + suffix] = _COUNTS_AR[word] + 10
     return (rf"(?:{_alternatives(_TEEN_STEMS)}|{_alternatives(ones)})\s++عشر[هة]?"
-            rf"|(?:{_alternatives(ones)})\s++و\s*+(?:{_alternatives(tens)})"
+            rf"|(?:{_alternatives(ones)})\s++و\s*+(?:{_alternatives(_TENS_AR)})"
             rf"|{_alternatives(_COUNTS_AR)}")
 
 
