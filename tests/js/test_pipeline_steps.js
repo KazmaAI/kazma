@@ -15,9 +15,8 @@ const context = {
   window: {KAZMA_WORKERS: [{name:"a"}, {name:"quiet", enabled:false}, {name:"b"}]},
   $: id => ({"pipeline-steps-container":container, "pipeline-prompt":{value:"Work"},
              "pipeline-validation-status":panel, "btn-pipeline-run":run})[id],
-  icon: String, t: String, workerLabel: String, esc: String, console,
+  icon: String, t: String, workerLabel: String, esc: String, console, setInterval() {}, clearInterval() {},
   updateMetrics() {}, updateBreakerBadges() {}, updateSwarmControls() {},
-  setInterval() {}, clearInterval() {},
   fetch(url, options) {
     if (options) requests[url] = JSON.parse(options.body);
     if (options) return new Promise(resolve => { oldest ||= resolve; });
@@ -25,12 +24,10 @@ const context = {
   }
 };
 vm.runInNewContext(source.slice(source.indexOf("  var pipelineStages"), source.indexOf("  function addPipelineTerminalLine")), context);
-context.updatePipelineDiagram = () => {};
-context.loadPipelineExample();
+context.updatePipelineDiagram = () => {}; context.loadPipelineExample();
 setImmediate(() => {
   context.addPipelineStage();
-  const selects = container.children.map(card => card.children.find(c => c.tag === "select"));
-  assert.equal(selects.length, 3);
+  const selects = container.children.map(card => card.children.find(c => c.tag === "select")); assert.equal(selects.length, 3);
   context.showError = text => { context.refusal = text; };
   context.dispatchVisualPipeline();
   assert.match(context.refusal, /swarm.pipeline_choose/);
@@ -58,15 +55,17 @@ setImmediate(() => {
     oldest({ok:true, json:async () => ({valid:true})});
     setImmediate(() => assert.equal(panel.innerHTML, undefined));
     context.pipelineStages[0].worker = "a";
+    context.pipelineInterval = run.disabled = true;
+    assert(context.renderPipelineStages() || run.disabled, "a run is going");
     context.window.KAZMA_WORKERS = [];
     context.pipelineInterval = null;
-    context.renderPipelineStages();
-    assert(run.disabled);
+    assert(context.renderPipelineStages() || run.disabled);
     assert.equal(context.pipelineStages[0].worker, "");
     assert.equal(panel.textContent, "swarm.pipeline_no_workers");
     vm.runInNewContext(source.slice(source.indexOf("  function refreshStatus()"), source.indexOf("  function updateSwarmControls")), context);
     context.window.kazmaGetJson = async () => ({workers:[{name:"added"}]});
     context.refreshStatus();
-    setImmediate(() => assert(!run.disabled && container.children[0].children[2].children[1].value === "added"));
+    const again = card => context.refreshStatus() || setImmediate(() => assert.equal(container.children[0], card));
+    setImmediate(() => again(container.children[0], assert(!run.disabled && container.children[0].children[2].children[1].value === "added")));
   });
 });

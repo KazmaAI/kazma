@@ -2334,7 +2334,6 @@
       return;
     }
 
-    $('pipeline-validation-status').style.display = 'none';
     if (pipelineStages.length === 0) {
       validateCurrentPipeline();
       container.innerHTML = '<div style="text-align:center;padding:24px;color:var(--text-muted);font-size:0.8rem;">' + esc(t('swarm.no_steps_added')) + '</div>';
@@ -2779,18 +2778,18 @@
             connectPipelineSSE(data.task_id);
           } else {
             addPipelineTerminalLine('', esc(t('swarm.no_task_id')));
-            resetPipelineRunBtn();
+            cleanupPipelineSession();
           }
         } else {
           ++pipelineValidation;
           $('pipeline-validation-status').style.display = 'none';
           addPipelineTerminalLine('', esc(t('swarm.dispatch_failed_msg', {msg: dispatchRefusalText(data, '')})));
-          resetPipelineRunBtn();
+          cleanupPipelineSession();
         }
       })
       .catch(function(err) {
         addPipelineTerminalLine('', esc(t('swarm.network_error') + err.message));
-        resetPipelineRunBtn();
+        cleanupPipelineSession();
       });
   }
 
