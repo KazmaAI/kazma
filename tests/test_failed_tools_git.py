@@ -339,6 +339,17 @@ def test_partial_push():
         assert not git._push_known(1, refused, detail)
 
 
+@pytest.mark.parametrize("end", ["", "\nfatal: the remote end hung up unexpectedly"])
+@pytest.mark.parametrize("why", [
+    "fatal: could not read from remote repository.", "error: failed to push some refs to '../x'", "fatal: transport 'file' not allowed",
+])
+def test_a_push_that_began_with_a_submodule_is_never_known(why, end):
+    """Git pushes the submodules first: one may have arrived before the next failed. The last line comes
+    from another process, sometimes too late to be read."""
+    assert not git._push_known(1, "", f"Pushing submodule 'mod'\n{why}{end}")
+    assert git._push_known(1, "", why)
+
+
 @pytest.mark.parametrize("mode", ["mirror", "force", "force-new", "only", "only-new", "submodule", "submodule-branch", "blocked"])
 def test_push_settings(local_git, mode, monkeypatch):
     run = local_git

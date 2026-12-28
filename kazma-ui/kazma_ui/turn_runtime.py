@@ -371,6 +371,12 @@ def _note_finished_turn(snap: Any, thread_id: str) -> None:
         )
 
 
+def ends_with_notice(values: dict[str, Any]) -> bool:
+    last = (values.get("messages") or [None])[-1]
+    return bool(values.get("turn_failed") or values.get("turn_budget_stopped") or values.get("exit_cause") == "budget"
+                or (isinstance(last, dict) and last.get("task_notice")))
+
+
 async def close_turn(
     graph: Any = None,
     config: dict[str, Any] | None = None,
@@ -405,7 +411,7 @@ async def close_turn(
                 if snap and getattr(snap, "values", None):
                     from kazma_ui.sse_chat._helpers import _this_turn_assistant_text
 
-                    asst = _this_turn_assistant_text(snap.values.get("messages") or [])
+                    asst = _this_turn_assistant_text(snap.values.get("messages") or [], notice=ends_with_notice(snap.values))
             except Exception:
                 logger.debug("[turn] close_turn aget_state failed", exc_info=True)
         paused = _snapshot_paused(snap)
@@ -539,13 +545,18 @@ async def close_turn(
             return False
         from kazma_ui.turn_document import parts_from_stream
 
-        # The visible row is always ``text``. Distinct streamed notes that
-        # lost the resolve (a short final hop) become ``reasoning``.
+        failed = ends_with_notice(getattr(snap, "values", None) or {})
+        if asst and not (interrupted or cut or failed):
+            streamed_text = ""
         parts = parts_from_stream(
             streamed=streamed_text,
             final=text,
             activity=activity,
         )
+        if failed and asst and not interrupted:
+            # The sink numbers the fallback against the row under its lock.
+            parts = [p for p in parts if p["type"] == "tool"]
+            parts.append({"type": "text", "text": text, "notice": True, "partial": streamed_text})
         # The chat-store write (the session's lock, then Postgres): off the
         # loop, which every other stream is waiting on.
         return await asyncio.to_thread(

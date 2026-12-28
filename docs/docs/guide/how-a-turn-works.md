@@ -46,7 +46,7 @@ sequenceDiagram
     W->>S: tool result
     S->>M: messages + result
     M-->>S: "Done: emailed Sara."
-    S-->>G: final answer (turn closed, memory written)
+    S-->>G: final answer (turn closed, memory work scheduled)
     G-->>U: "Done: emailed Sara."
 ```
 
@@ -54,14 +54,14 @@ sequenceDiagram
 
 The Telegram adapter receives the message and records what happens to it:
 handed on, or dropped with a reason (not on the allowed-user list, a bot, the
-flood guard of 30 messages a minute). Every message ends up in one of those
+flood guard of 30 messages a minute by default). Every message ends up in one of those
 two states, so Settings' Test can tell you what became of the last one.
 
 The gateway keeps Telegram's chat id and message id in its own session store.
-They never enter the agent's state. The graph sees a thread id and a platform
-name, and the reply address is restored only when the answer is sent. This
-keeps platform details out of saved conversations, and stops one chat's
-address from leaking into another's turn. One lock per thread keeps two
+The graph gets a thread id, the platform's name, the sender's display name and one
+address: the chat a later reminder should go to. The reply itself is addressed from
+the session store, which keeps a separate entry for each conversation, so one chat's
+address does not end up in another's turn. One lock per thread keeps two
 messages from the same chat from running over each other.
 
 **Where:** `kazma_gateway/adapters/telegram.py`, `kazma_gateway/receive_log.py`,
@@ -79,7 +79,9 @@ switched away from.
 
 The turn also records the workspace it starts in. If it later pauses for
 approval, it resumes in that same folder even if someone switches repositories
-in between. An optional time limit (Settings → System) bounds each running part
+in between. If that folder is gone, the turn does not go on: Kazma says so, and you
+restore the folder or ask again. An optional time limit (Settings →
+System) bounds each running part
 of the turn. Once Kazma creates a tracked plan, its task budget takes over,
 even in the first part of the turn. Selecting `/long` alone keeps the turn
 limit in place. Time spent waiting for approval or offline does not count
@@ -94,7 +96,9 @@ toward the task’s active time.
 The supervisor is the LangGraph node that calls the model. On every call it
 puts Kazma's base prompt first, with today's date in your time zone. On the
 first call of a turn it also asks memory for anything about the question, and
-the Knowledge Library for matching passages. A memory is injected only when
+the Knowledge Library for matching passages. Both can be switched off, and memory
+is left out in a chat you keep out of it, when you say that you change the topic,
+and when you ask for a read-only check. A memory is injected only when
 its evidence clears a floor. The evidence is how much closer in meaning it is
 to the question than the background, plus the share of the question's words it
 holds. Here, it might find who Sara is. The web chat shows which memories a
@@ -104,13 +108,15 @@ The model call goes through the model registry, which always switches model
 *and* provider together. A model name sent to the wrong provider's endpoint
 fails. System notes are moved to the head of the message list, because strict
 local servers refuse a system message after the first user message. Network
-errors and rate limits are retried; anything else fails fast. If Kazma has to
-fall back to another model, you are told.
+errors, timeouts, rate limits and the provider's own server errors are retried, and a
+chat that is too long for the model is shortened and sent once more; most other errors
+fail fast. If Kazma has to fall back to another model, you are told: in the reply
+itself when the first model's own filter refused the message, otherwise by an alert.
 
 **Where:** `kazma_core/agent/graph_supervisor.py` (`supervisor_node`),
 `kazma_core/agent/graph_helpers.py`, `kazma_core/memory/recall.py`,
 `kazma_core/model_registry.py`, `kazma_core/llm_provider.py`
-(`hoist_system_messages`).
+(`hoist_system_messages`), `kazma_core/observability/model_fallback.py`.
 
 ## 4. The model asks for a tool
 
@@ -138,7 +144,8 @@ The tool worker handles it in this order:
 
 You press Approve. The press claims the gate row by compare-and-set, and the
 first decision on any surface wins. A second press, or a stale web tab, gets
-the decision already made instead of making another. The graph resumes with a command
+the decision already made, or a note that the card no longer counts, instead of
+making another. The graph resumes with a command
 keyed by that question's interrupt id. If you had not answered within the
 approval timeout (300 seconds by default), the call would not run, and the
 answer would say the approval *expired*, not that you refused it. If the
@@ -191,8 +198,9 @@ In a chat or group several people write in, once Spaces is enforced, each
 person's calls are asked about their own earlier sends only, and only that
 person or the space's owner answers about them.
 
-A new message that continues no long task asks nothing about earlier sends:
-five emails to Bob in five ordinary messages go without a card, and the model
+A new message that continues no long task asks nothing about earlier sends that
+were done: five emails to Bob in five ordinary messages go without this card (each
+still asks for its usual approval), and the model
 sees what it sent before in the chat. The card says when the earlier one ran
 and which tool, and where it went when that is where this one goes, never what
 it returned. Only its own answer, from the person whose task it is or the
@@ -219,7 +227,7 @@ those actions. The person whose send it was answers it, or the space's owner
 may. Settled, the move or fork is asked again. From a chat app, `/fork` says
 to settle it on either page. A swarm job's Retry is your own new run: its sends are its
 own, never held as repeats of the first run's. Two sends the model made in one
-turn, with the first's result in front of it, both go, and a file write or a
+turn, with the first's result in front of it, both go once approved, and a file write or a
 test run is always done again, so its result is the one on disk now. Text that
 comes back from outside (a web page, an email you received, a document) is
 fenced as data before the model reads it.
@@ -250,12 +258,14 @@ phone.
 
 One function, `close_turn`, decides that a turn is finished: graph done, no
 approval pending. It saves the reply. If the database refuses the save, the
-reply goes to a separate spool file instead of being held only in memory. It
-also hands the question and answer to memory. Memory writes the conversation
+reply goes to a separate spool file instead of being held only in memory (if that
+file cannot be written either, the log says so). It also hands the question and
+answer to memory, unless you keep this chat out of it. Memory writes the conversation
 right after the turn, then extracts facts in two passes: a quick rule-based one, and a
-model-based one queued to run later. Both carry the time the turn happened,
+model-based one queued to run later (small talk gets no second pass). Both carry the time
+the turn happened,
 so a late pass cannot overwrite something you said afterwards. The turn's
-tokens and cost come from the per-call ledger, so a turn that paused counts
+tokens and cost come from the per-call ledger (on by default), so a turn that paused counts
 all of its parts.
 
 **Where:** `kazma_ui/turn_runtime.py` (`close_turn`),
@@ -267,8 +277,9 @@ all of its parts.
 The run supervisor watches the turn like any other work. A chat turn with no
 step for 10 minutes gets an incident card in the chat, with buttons to close it
 or ask Kazma to diagnose it ([Running work](running-work.md)). Above all of
-this, `kazma_guard.py` watches the server itself. It restarts it only when it
-stops answering. A reload with `--when-idle` waits for turns, scheduled work
+this, `kazma_guard.py` watches the server itself. It restarts it when it exits or stops
+answering, and when it has said "not ready" for 10 minutes, unless Kazma is waiting for
+its own database to come back. A reload with `--when-idle` waits for turns, scheduled work
 and tasks waiting on children during startup. If the server answers health
 checks but cannot report activity, the guard retries until the deadline and
 then skips the reload. A server that does not answer health checks can reload.

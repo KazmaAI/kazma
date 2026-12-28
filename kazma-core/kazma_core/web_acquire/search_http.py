@@ -88,9 +88,10 @@ def run_http_search(backend, query, count, *, base=None, local=False, key=None):
         with scheduler.request_sync(endpoint, cancel_event=search_cancel.get()):
             return _run_http_search(backend, query, count, base=base, local=local, key=key)
     except AcquisitionError as exc:
-        # A clock rollback also uses THROTTLED and must stop the entire search.
-        if exc.code == FetchErrorCode.THROTTLED and str(exc).startswith('Durable HTTP origin cooldown active;'):
-            raise SearchCooldown(_saved_delay([origin])) from exc
+        # A clock rollback also uses THROTTLED and must stop the entire search: it saves no pause.
+        if (exc.code == FetchErrorCode.THROTTLED and not isinstance(exc, SearchCooldown)
+                and scheduler.durable and (delay := _saved_delay([origin]))):
+            raise SearchCooldown(delay) from exc
         raise
 
 

@@ -167,8 +167,12 @@ One command, from the install folder, with the install's own Python
 python -m kazma_cli update
 ```
 
-It pulls `main` (your local edits are set aside and put back), installs the
-package versions the new code requires and keeps your optional extras. On an
+In a git copy it pulls `main`: your local edits are set aside and put back. If
+they clash with the new code, they stay in the git stash and the update prints
+the command that brings them back. An install from the Windows installer gets
+the newest release: Kazma's own files are replaced, `kazma.yaml` too, and the
+old ones stay in `.kazma/update/` until the next update. Either way it installs
+the package versions the new code requires and keeps your optional extras. On an
 install the guard supervises, it waits until no chat is running, stops the
 server, installs, and starts it again. Add `-y` to skip its question.
 
@@ -202,7 +206,7 @@ Scheduled Task, systemd or launchd), apply a `git pull` with one command
 instead of killing `python` by hand, which the guard would fight:
 
 ```bash
-.venv/bin/python scripts/service/kazma_guard.py --reload   # Windows: .venv\Scripts\python.exe
+.venv/bin/python scripts/service/kazma_guard.py --reload --when-idle   # Windows: .venv\Scripts\python.exe
 .venv/bin/python scripts/service/kazma_guard.py --status
 ```
 
@@ -265,7 +269,7 @@ Sending mail waits for your approval. → [Email and calendar](https://kazma.ai/
 **Your code, with a Web IDE.** Workspace-scoped files, git, GitHub branches
 and pull requests, a code index and patch review with per-hunk rollback, all
 behind the same approval gate. Steer a running task with `/steer`, stop it
-with `/abort`, or rewind or branch a conversation from any earlier step with
+with `/abort`, or rewind or branch a conversation from an earlier step with
 `/replay` and `/fork`.
 → [Skills, MCP and tools](https://kazma.ai/docs/skills-mcp-and-tools/)
 
@@ -302,8 +306,8 @@ render correctly, block by block and table by table, in one house style
 Gemini, Azure OpenAI, AWS Bedrock, DeepSeek, OpenRouter and more), any
 OpenAI-compatible endpoint, local models through Ollama and LM Studio, and
 tools from any MCP server. Pick a model per chat and see the cost of every
-answer; a cost breaker stops runaway spending, and a fallback to another model
-is always announced. → [Configuration](https://kazma.ai/docs/configuration/)
+answer; a cost breaker stops runaway spending, and you are told when another
+model has to step in. → [Configuration](https://kazma.ai/docs/configuration/)
 
 **English and Arabic as equals.** A full Arabic interface laid out right to
 left, text that follows its own language in either interface, Gulf and

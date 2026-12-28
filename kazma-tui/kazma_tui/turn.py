@@ -134,7 +134,12 @@ class Turn:
         if workspace_id:
             body["workspace_id"] = workspace_id
         path = f"/api/chat/sessions/{quote(self.session, safe='')}"
-        http = await client.http_client()
+        try:
+            http = await client.http_client()
+        except (Unavailable, httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+            # Only discovery reads have run. No message could have left.
+            self.state, self.why = "unsent", "turn.unreachable"
+            return
         for attempt in range(2):
             try:
                 await self._read(http, body, paint)

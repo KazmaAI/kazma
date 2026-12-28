@@ -13,7 +13,7 @@ Kazma talks to LLMs over plain HTTP (no SDK lock-in). Most providers speak the
 native class** because their auth or request schema differs — those are
 called out below and dispatched in `model_registry.py`.
 
-Configure providers in **Web UI → Settings → Providers**, or in `kazma.yaml`,
+Configure providers in **Web UI → Settings → Providers & Connectors**, or in `kazma.yaml`,
 or via environment variables. See [Configuration → Provider
 presets](../guide/configuration#52-built-in-provider-presets).
 
@@ -28,29 +28,35 @@ Voice](../guide/voice-and-media).
 
 | Tier | How it works | Providers |
 |---|---|---|
-| **OpenAI-compatible** (generic `LLMProvider`) | One httpx client, `Bearer` auth, `/v1/chat/completions` | OpenAI, DeepSeek, Groq, xAI, OpenRouter, Mistral, Together, Cohere, Fireworks, Perplexity, AI21, NVIDIA NIM, Ollama, LM Studio, Custom |
-| **Native class** (auth/schema differs) | Dedicated provider class + a branch in `model_registry.get_client()` | Anthropic, Azure, Bedrock, Google Gemini |
+| **OpenAI-compatible** (generic `LLMProvider`) | One httpx client, usually `Bearer` auth, `/chat/completions` under the base URL | OpenAI, DeepSeek, Groq, xAI, OpenRouter, Mistral, Together, Cohere, Fireworks, Perplexity, AI21, NVIDIA NIM, Ollama, LM Studio, Custom |
+| **Native class** (auth/schema differs) | Dedicated provider class + dispatch through `provider_adapters.build_client()` | Anthropic, Azure, Bedrock, Google Gemini |
 
-> The generic `LLMProvider` always sends `Authorization: Bearer` to
+> The generic `LLMProvider` sends `Authorization: Bearer` (for Google Agent
+> Platform `x-goog-api-key` instead) to
 > `/chat/completions`. It **cannot** reach Anthropic-native (`/messages`),
 > Azure (`api-key` header + `api-version`), or Bedrock (SigV4). Those need
-> their native classes — adding one means a new class + a branch in all three
-> client-building sites (`get_client`, `get_model`, `get_client_by_provider`),
-> not just a preset entry.
+> their native classes — adding one means a new class + a line in the table
+> `_ADAPTERS` (`provider_adapters.py`), which all three client-building sites
+> (`get_client`, `get_model`, `get_client_by_provider`) use, not just a preset
+> entry.
 
 ### Optional LiteLLM proxy
 
 Set `KAZMA_LITELLM_URL` (or `llm.gateway.url`) to send **OpenAI-compatible**
-calls through a LiteLLM proxy (spend, keys, fallbacks live in the proxy).
-This is not exclusive: Anthropic / Azure / Bedrock / Gemini stay native.
-Loopback Ollama / LM Studio stay direct unless `KAZMA_LITELLM_LOCAL=1`.
+calls through a LiteLLM proxy (spend, keys, fallbacks live in the proxy). A
+proxy on another computer needs its own key (`LITELLM_MASTER_KEY`, or
+`llm.gateway.api_key`); without one Kazma calls the provider directly.
+This is not exclusive: Anthropic / Azure / Bedrock / Gemini stay native, and
+Google Agent Platform is always called directly.
+Loopback Ollama / LM Studio stay direct unless `KAZMA_LITELLM_LOCAL=1` (or
+`llm.gateway.include_local`).
 `KAZMA_LITELLM=0` disables the proxy. Kazma does not `import litellm`.
 
 ## OpenAI-compatible providers
 
 All work with a single API key env var (or configured in the UI). No code
 changes — just set the base URL + key. Settings → Providers & Connectors →
-Add provider offers every one below, from the same list the server and the
+Add Provider offers every one below, from the same list the server and the
 setup guide read (`GET /api/providers/catalog`).
 
 | Provider | `base_url` | Env var |
@@ -95,7 +101,7 @@ it is not listed or added back at the next start until you add it again.
 
 ### Adding one, step by step
 
-**Add provider** asks one thing at a time:
+**Add Provider** asks one thing at a time:
 
 1. **Provider**: search the list (cloud APIs, model hosts, cloud platforms,
    servers on your network), or paste a key and Kazma says whose it looks
@@ -106,7 +112,9 @@ it is not listed or added back at the next start until you add it again.
    and a custom address last. A value that is missing or malformed is said
    before anything is sent.
 3. **Key**: with a link to the page where the provider makes one. The key is
-   kept in Kazma's vault when you save, and sent to that provider alone:
+   kept in Kazma's vault when you save, once the vault is set up (Kazma does
+   that at its first start), and sent to that provider alone, or through your
+   own [LiteLLM proxy](#optional-litellm-proxy) if you use one:
    choosing another provider, or another host, clears it.
 4. **Check**: Kazma lists the models, then sends one test message when you
    press **Send one test message** (never your chat), and shows the answer and
@@ -138,8 +146,10 @@ sign-in.
 Under **Advanced** in the setup's key step, and in **Edit**:
 
 - **Headers** are sent with every request to the provider: a gateway's own
-  sign-in, an organisation id, OpenRouter's app name. Their values are kept
-  as secrets (encrypted, shown masked).
+  sign-in, an organisation id, OpenRouter's app name. A header with the name of
+  one Kazma sends takes its place (for Google Agent Platform an `Authorization`
+  header is left out: Google refuses it). Their values are kept
+  as secrets (encrypted once the vault is set up, shown masked).
 - **Use this address exactly as typed** stops Kazma adding `/v1` to an
   address that names no version, for a server whose path has none.
 - **This provider serves speech, not chat** keeps a speech-to-text service
@@ -154,7 +164,7 @@ Under **Advanced** in the setup's key step, and in **Edit**:
 ### Model servers on this computer or your network
 
 A model server on this computer or on your own network needs no key, and its
-calls cost nothing. That means Ollama, LM Studio, vLLM, llama.cpp, LocalAI,
+calls count as free unless you set a price. That means Ollama, LM Studio, vLLM, llama.cpp, LocalAI,
 Jan or any other OpenAI-compatible server, at any of these addresses:
 
 - this computer (`localhost`, `127.0.0.1`);
@@ -224,8 +234,9 @@ OpenRouter reports what each call cost (`usage.cost`), and that wins.
 ### Newer OpenAI models
 
 OpenAI's own API is sent `max_completion_tokens` (its reasoning models refuse
-`max_tokens`). Any other endpoint that refuses `max_tokens`, or any
-temperature but the default, is asked once more without it, and the fix is
+`max_tokens`). Any other endpoint that refuses `max_tokens` and names
+`max_completion_tokens` in its answer is asked once more with that one. One that
+refuses any temperature but the default is asked once more without it. The fix is
 remembered for that endpoint and model.
 
 ---
@@ -254,10 +265,11 @@ OpenAI-compatible payload but with Azure-specific routing: `api-key` header
 (`.../openai/deployments/<deployment>/chat/completions`), and a required
 `api-version` query parameter.
 
-Set up in Settings → Providers & Connectors → Add provider → Azure OpenAI:
+Set up in Settings → Providers & Connectors → Add Provider → Azure OpenAI:
 the endpoint, the key, the API version and the deployment names (Azure routes
 by deployment, so a deployment name is the model name). The environment still
-works for an install configured by it; Settings' values win.
+works for an install configured by it; Settings' values win. PowerShell has no
+`export`: on Windows put these lines, with your values, in Kazma's `.env`.
 
 ```bash
 export AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
@@ -273,7 +285,7 @@ Uses the **Converse API** for a uniform interface across Bedrock-hosted models
 `boto3` credential chain (env vars, shared-credentials file, or IAM role).
 Requires `pip install boto3` — degrades with a clear message when absent.
 
-Set up in Settings → Providers & Connectors → Add provider → AWS Bedrock:
+Set up in Settings → Providers & Connectors → Add Provider → AWS Bedrock:
 the region and an access key id and secret (a session token for temporary
 credentials). Left empty, the AWS credentials of this computer are used
 (environment, shared credentials file, or an IAM role):
@@ -320,7 +332,8 @@ come from:
    limit, whether it sees images, whether it uses tools, and its price per
    million tokens (input and output, and cached input if you like). The price
    a row shows is the one a call is charged at: yours, free on your network,
-   the provider's list, or Kazma's catalog with its date -- or not known;
+   the provider's list, or Kazma's catalog with its date -- or not known (for a
+   call through OpenRouter, the cost it reports wins);
 2. **the provider's own model list**: OpenRouter states each model's
    context length, output limit, input kinds, tool support and price; Groq,
    Mistral, vLLM and Gemini state context windows and limits;
@@ -341,11 +354,11 @@ that one lists it.
 
 - **The default model** is the one new chats and chat apps with no model of
   their own use: Settings → Providers & Connectors → Models, or
-  `/model default` in a chat app (admin). The side menu has no model list.
+  `/model default <model>` in a chat app (admin). The side menu has no model list.
 - **The chat's picker**, in the message box, sets the model of the chat it
   is in, and no other.
   A chat opened again shows the model it runs with.
-- **In a chat app**, `/model` sets that chat's model; `/model reset` makes it
+- **In a chat app**, `/model <model>` sets that chat's model; `/model reset` makes it
   follow the default again ([slash commands](./slash-commands#model)).
 
 The registry auto-corrects provider/model mismatches: calling a model owned
@@ -359,7 +372,7 @@ each with a label of your own. When a call fails for its key -- the key is
 refused, out of credit, or out of requests after Kazma's own waits -- that
 key rests and Kazma sends the call again with the next key, and tells you
 once. A refused key rests a day, one out of credit six hours, one out of
-requests fifteen minutes or as long as the provider asked.
+requests for at least fifteen minutes, longer if the provider asks.
 
 ## Checked in the background
 
@@ -368,7 +381,7 @@ sign-in needs for its model list: no model call, no tokens. A provider that
 does not answer twice in a row is shown as Unreachable, and when it is the
 provider in use you are told once, and again when it answers. A key the
 provider refused gives way to its next key, if it has one. Providers with no
-model list (Azure, Bedrock, Vertex) are not checked this way.
+model list endpoint (Azure, Bedrock, Google Gemini and Google Agent Platform) are not checked this way.
 
 **A refusal by a provider's content filter** (Qwen's `data_inspection_failed`,
 Azure's and OpenAI's content policy, DeepSeek's "Content Exists Risk",

@@ -1527,6 +1527,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.update_image": {
         "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069. The link says what’s new.\nTo update, get the new release’s source, rebuild the image and recreate the container.",
         "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
+    "settings.pg_release": {
+        "en": "PostgreSQL \u2068{latest}\u2069 is available. The server runs \u2068{current}\u2069.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من PostgreSQL، ويعمل الخادم بالإصدار \u2068{current}\u2069."},
+    "settings.pg_ended": {
+        "en": "Support for PostgreSQL \u2068{major}\u2069 has ended. Plan the move to a newer major version.",
+        "ar": "انتهى دعم الإصدار \u2068{major}\u2069 من PostgreSQL. خطّط للانتقال إلى إصدار رئيسي أحدث."},
+    "settings.pg_service": {
+        "en": "Update the PostgreSQL that kazma setup postgres installed with the same package manager: winget on Windows, Homebrew on a Mac, apt or dnf on Linux.",
+        "ar": "حدّث PostgreSQL الذي ثبّته الأمر kazma setup postgres بمدير الحزم نفسه: winget في ويندوز، أو Homebrew في ماك، أو apt أو dnf في لينكس."},
+    "settings.pg_compose": {
+        "en": "The database runs in a container. Give it the newer version of the same image (in the Compose file, if it was started with one) and create the container again with the same data volume.",
+        "ar": "تعمل قاعدة البيانات في حاوية. حدّد لها الإصدار الأحدث من الصورة نفسها (في ملف Compose إن شُغّلت به) ثم أنشئ الحاوية من جديد مع وحدة تخزين البيانات نفسها."},
+    "settings.pg_external": {
+        "en": "Ask whoever runs the PostgreSQL server to update it.",
+        "ar": "اطلب من مسؤول خادم PostgreSQL تحديثه."},
+    "settings.pg_checked": {"en": "Last PostgreSQL check", "ar": "آخر تحقق من PostgreSQL"},
     "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
     "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {

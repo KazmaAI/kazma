@@ -451,6 +451,8 @@ READS_ITS_ADDRESS = {
         "setup writes the new address into .env only when the one there differs",
     "scripts/postgres_suite.py::_own_database":
         "the test server's address, to name a new throwaway database on it",
+    "kazma-core/kazma_core/update_watch.py::_pg_action":
+        "the server's host and port, to say how this install's PostgreSQL is updated",
 }
 
 

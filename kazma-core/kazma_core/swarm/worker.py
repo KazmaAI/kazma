@@ -31,12 +31,14 @@ from kazma_core.swarm.handoff import (
     handoff_policy_refusal,
     handoff_tool_definition,
 )
-from kazma_core.swarm.middleware import TruncationMiddleware
+from kazma_core.swarm.middleware import ToolHistory, TruncationMiddleware
 from kazma_core.swarm.task import WorkerCapabilities, WorkerResult
+from kazma_core.swarm.wait_clock import bind_deadline, time_to_answer
 
 __all__ = ["InProcessWorker", "SwarmWorker"]
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class DeadlineFindings:
@@ -150,9 +152,7 @@ class _Spending:
 #: out of the 40 Research rounds in six minutes (live 2026-11-14). The task's
 #: time limit still bounds it.
 UNRESTRICTED_WORKER_ROUNDS = 400
-#: How much of each tool result such a worker reads (the default is
-#: ``middleware.MAX_TOKENS``): at 2,000 characters it read every page and
-#: file in pieces, again and again.
+#: Unrestricted allowance for tools without a paging or search limit.
 UNRESTRICTED_TOOL_RESULT_CHARS = 16000
 
 
@@ -769,11 +769,18 @@ class InProcessWorker(SwarmWorker):
             user_content = task
             if context_text:
                 user_content = f"{task}\n\n--- Context ---\n{context_text}"
+            functions = [td["function"] for td in tool_defs]
+            paged = {fn["name"] for fn in functions if "offset" in fn.get("parameters", {}).get("properties", {})}
+            offered = {fn["name"] for fn in functions}
+            if "read_url_to_file" in offered:
+                messages.append({"role": "system", "content": "Use read_url to read pages. "
+                                 "Use read_url_to_file only when the task asks for a saved file."})
+            history = ToolHistory()
             messages.append({"role": "user", "content": user_content})
 
             # ── ReAct loop ────────────────────────────────────────────
             final_output = ""
-            executed_tools: dict[str, str] = {}  # Track "tool_name:sorted_json_args" -> result_content
+            executed_tools: dict[str, tuple[str, bool]] = {}
             _circuit_breaker_tripped = False
             _consecutive_tool_failures = 0
             # Refused before anything ran: counted on their own allowance
@@ -781,7 +788,12 @@ class InProcessWorker(SwarmWorker):
             _consecutive_refusals = 0
             _refused_signatures: list[str] = []
 
+            early = False
+            final_iteration = None
             for iteration in range(1, MAX_ITERATIONS + 1):
+                if iteration > 1 and time_to_answer():
+                    final_iteration = iteration
+                    break
                 # Resilient LLM call: transient retries + model failover chain
                 # + per-call ledger (audit: swarm workers previously had only
                 # a fixed 2s/4s retry and no failover).
@@ -853,6 +865,8 @@ class InProcessWorker(SwarmWorker):
                 batch_meta: list[tuple[Any, dict[str, Any]]] = []
 
                 for tc in response.tool_calls:
+                    if time_to_answer():
+                        break
                     effect_state["iteration"] = iteration
                     if handoff_targets and tc.name == HANDOFF_TOOL_NAME:
                         # Not a registry tool: the worker stops here and the
@@ -875,8 +889,12 @@ class InProcessWorker(SwarmWorker):
                         tc_key = f"{tc.name}:{tc_args_str}"
 
                         # 1. Loop-Prevention Intercept
-                        if tc_key in executed_tools:
-                            prev_res = executed_tools[tc_key]
+                        if tc_key in executed_tools and tc_key in history.reread:
+                            history.reread.remove(tc_key)
+                            cached, failed = executed_tools[tc_key]
+                            result = {"content": cached, "is_error": failed}
+                        elif tc_key in executed_tools:
+                            prev_res, _ = executed_tools[tc_key]
                             logger.warning(
                                 "[InProcessWorker:%s] Loop detected! Tool '%s' called with identical args.",
                                 self.name, tc.name
@@ -910,9 +928,10 @@ class InProcessWorker(SwarmWorker):
                                     import asyncio as _aio
 
                                     from kazma_core.agent.graph_helpers import _resolve_tool_timeout
-                                    from kazma_core.swarm.wait_clock import bind_deadline
 
                                     _t = await _aio.to_thread(_resolve_tool_timeout, tc.name)  # audit 2026-10-26 AUD-111
+                                    if time_to_answer():
+                                        break
                                     if _t and _t > 0:
                                         async with _aio.timeout(_t) as timer:
                                             with bind_deadline(timer):
@@ -923,7 +942,7 @@ class InProcessWorker(SwarmWorker):
                                     else:
                                         result = await execute_effect(tool_registry, effect_state,
                                                                       {"id": tc.id, "name": tc.name}, tc.arguments)
-                                    executed_tools[tc_key] = result.get("content", "")
+                                    executed_tools[tc_key] = (result.get("content", ""), bool(result.get("is_error")))
                                 except EffectUncertain as exc:
                                     raise exc.for_call(tc.name, tc.arguments)
                                 except TimeoutError:
@@ -961,6 +980,15 @@ class InProcessWorker(SwarmWorker):
                     batch_meta.append((tc, result))
 
                 # 3. Typed breaker — max +1 hard credit per iteration batch
+                if len(batch_meta) < len(response.tool_calls):
+                    # Only advertise calls that have a matching tool response.
+                    final_iteration = iteration + 1
+                    if batch_meta:
+                        assistant_msg["tool_calls"] = assistant_msg["tool_calls"][:len(batch_meta)]
+                    elif (assistant_msg["content"] or "").strip():
+                        del assistant_msg["tool_calls"]
+                    else:
+                        messages.pop()
                 if batch_results and not _circuit_breaker_tripped:
                     _keyed = [
                         {**r, "tool_call_id": r.get("tool_call_id") or str(tc.id or i)}
@@ -994,29 +1022,40 @@ class InProcessWorker(SwarmWorker):
                     ]
 
                 for tc, result in batch_meta:
-                    # Audit AC6: centrally truncate tool results before they
-                    # enter the worker's ReAct loop. TruncationMiddleware caps
-                    # at MAX_TOKENS chars so an unbounded tool output (file
-                    # read, web crawl) can't overflow the worker context or
-                    # cause a re-compact loop. The supervisor path already
-                    # truncates via truncate_tool_result; this brings the swarm
-                    # worker to parity.
-                    _raw = result.get("content", "")
-                    _truncated = truncator.process(tc.name, _raw)
+                    args = tc.arguments or {}
+                    offset = str(args.get("start_line") or args.get("offset") or 0).strip()
+                    _truncated = truncator.process(
+                        tc.name, result.get("content", ""), paged=tc.name in paged, tools=offered,
+                        offset=int(offset) if offset.isdecimal() and len(offset) < 19 else 0,
+                    )
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "content": _truncated.output,
                     })
+                    history.add(messages, assistant_msg, f"{tc.name}:{_json.dumps(tc.arguments, sort_keys=True)}",
+                                bool(result.get("is_error")))
 
             else:
-                # Iteration limit exhausted — make one final LLM call WITHOUT
-                # tools to force a text answer from whatever was collected.
                 logger.info("[InProcessWorker:%s] Max iterations hit — forcing final synthesis", self.name)
-                from kazma_core.agent.resilient_chat import resilient_chat
+                final_iteration = MAX_ITERATIONS + 1
 
+            if final_iteration is not None:
+                from kazma_core.agent.resilient_chat import resilient_chat
+                from kazma_core.web_acquire.research_llm import FrozenFailover
+
+                early = time_to_answer()
+                fallback = last_content or "Max tool-use iterations reached without a final answer."
                 try:
-                    _final_msgs = list(messages) + [{"role": "user", "content": "Provide your complete final answer now based on all the research above. Do not call any tools. Write the full report."}]
+                    instruction = (
+                        "Little time remains. Give a complete but short answer from the evidence so far. "
+                        "Any requested tools without results did not run. Do not claim they were done. "
+                        "Do not call any tools."
+                        if early else
+                        "Provide your complete final answer now based on all the research above. "
+                        "Do not call any tools. Write the full report."
+                    )
+                    _final_msgs = [*messages, {"role": "user", "content": instruction}]
                     # Through resilient_chat like every turn of the loop:
                     # the per-call ledger row (the task's id as thread),
                     # transient retries and the failover chain. A bare
@@ -1030,10 +1069,11 @@ class InProcessWorker(SwarmWorker):
                         messages=_final_msgs,
                         tools=None,
                         model=self.model or None,
-                        max_attempts=3,
+                        max_attempts=1 if early else 3,
+                        frozen_failover=FrozenFailover((), 0) if early else None,
                         backoff_base=2.0,
                         thread_id=task_id,
-                        iteration=MAX_ITERATIONS + 1,
+                        iteration=final_iteration,
                         label=f"InProcessWorker:{self.name}:final",
                         # The whole report is the answer: hidden reasoning
                         # spent half of a 16,384-token limit and cut it off
@@ -1041,23 +1081,32 @@ class InProcessWorker(SwarmWorker):
                         # only to a client that takes it.
                         reasoning="off",
                     )
-                    final_output = _final_resp.content or last_content or "Max tool-use iterations reached without a final answer."
+                    final_output = _final_resp.content or fallback
                     account(_final_resp)
+                    if early and not (_final_resp.content or "").strip():
+                        raise ValueError("Worker returned no final answer")
                 except _SpendingStopped:
                     raise
                 except Exception as exc:
+                    if early:
+                        last_content = "\n\n".join(
+                            m["content"] for m in messages
+                            if m["role"] == "assistant" and (m.get("content") or "").strip()
+                        )
+                        raise
                     logger.warning(
-                        "[InProcessWorker:%s] final answer at the iteration limit failed (%s); "
+                        "[InProcessWorker:%s] final answer at the limit failed (%s); "
                         "returning the last partial answer",
                         self.name, type(exc).__name__,
                     )
-                    final_output = last_content or "Max tool-use iterations reached without a final answer."
+                    final_output = fallback
 
             return {
                 "worker": self.name,
                 "task_id": task_id,
                 "status": "success",
                 "output": final_output,
+                "stopped_early": early,
                 "error": None,
                 "tokens_used": total_tokens,
                 "cost": total_cost,

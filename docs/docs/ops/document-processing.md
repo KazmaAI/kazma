@@ -458,12 +458,18 @@ on Windows):
    .venv\Scripts\python.exe scripts\document_worker_image.py build
    ```
 
-   Each build then removes the builds of older code, keeping the newest one
-   besides (an update you take back finds its image), the one the broker is
-   serving, and any a running document job still uses. `--no-prune` keeps
-   them all; `scripts\document_worker_image.py prune --keep N` removes them by
-   hand. On Kazma’s own engine only, a successful build and `prune` also ask
-   Docker to clear build cache unused for a week. `--no-prune` keeps the cache.
+   Each build then removes the builds of older code, except the ones the
+   guard's broker serves or asks for and any a running document job still uses.
+   Where no running guard serves an image (a second checkout, a guard that has been
+   silent for five minutes), the newest older one stays too: the next start may need it.
+   `scripts/deploy_live.py` removes them only when its checks passed and the deploy
+   is recorded as finished: one that fails still has the image it goes back to.
+   Setup makes one supervised Kazma per computer. If you run a second one by hand
+   on the same Docker engine, build in both with `--no-prune`.
+   `--no-prune` keeps them all. `scripts\document_worker_image.py prune`
+   removes them by hand, and `--keep N` leaves N instead. On Kazma’s own engine only, a successful build and `prune` also ask
+   Docker to clear build cache unused for a week, unless `BUILDX_BUILDER` names
+   another builder. `--no-prune` keeps the cache.
    A cleanup failure warns you and leaves the build successful; `prune` alone
    then exits 1.
 
@@ -549,7 +555,7 @@ events. To turn it off, set `KAZMA_GUARD_START_DEPENDENCIES=off` in the
 
 `python scripts/document_worker_image.py status` says which tag this code
 needs, which are built, and what the guard's broker serves;
-`... prune` removes older builds (never this code's or the one serving).
+`... prune` removes older builds, as above.
 
 ### Deploy (Docker Compose)
 

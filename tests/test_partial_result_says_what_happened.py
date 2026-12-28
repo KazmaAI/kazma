@@ -313,3 +313,16 @@ def test_a_call_cut_off_twice_ends_the_turn_through_the_real_graph(monkeypatch):
     # Negative control: without the rule the model is asked again and again.
     asked_before, _ = run(stop_rule=False)
     assert asked_before > 3, asked_before
+
+@pytest.mark.parametrize("path", ["step", "provider", "export"])
+def test_internal_notice(monkeypatch, path):
+    from kazma_core.agent.graph_respond import respond_node
+    from kazma_core.agent.turn_identity import without_uids
+    from kazma_core.tools.export_session import _export_json
+    from tests._no_models import keep_models_out
+    keep_models_out(monkeypatch, llm=False)
+    if path == "step":
+        assert asyncio.run(respond_node(_state(*_chat(), iteration=15), llm=_Synth()))["messages"][-1].get("task_notice")
+    else:
+        rows = [{"role": "assistant", "content": "Limit", "task_notice": True}]
+        assert "task_notice" not in (_export_json(rows) if path == "export" else str(without_uids(rows)))

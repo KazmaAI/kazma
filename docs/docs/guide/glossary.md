@@ -31,7 +31,7 @@ How fan-out results are combined: `collect`, `first_valid`, `merge_all`, `vote`,
 `ContextAuthority` (`authority.py`) — decides when to compact the conversation (at 80% of the context window) and invokes the `CompactionEngine`.
 
 **AutoScaler**
-Spawns `\{name\}-pool-\{n\}` workers from templates when `auto` routing finds no capable worker; reaps idle instances.
+Spawns `\{name\}-pool-\{tag\}-\{n\}` workers (the tag changes at every start) from templates when `auto` routing finds no capable worker or a task names a template; reuses idle instances and later reaps them.
 
 ---
 
@@ -57,25 +57,25 @@ The singleton (`get_message_bus()`, `bus.py:428`) that routes swarm HITL approva
 ## C
 
 **Checkpointer**
-The LangGraph persistence layer (`AsyncSqliteSaver` on `kazma-data/checkpoints.db`) that stores conversation state and HITL pauses.
+The LangGraph persistence layer (`AsyncSqliteSaver` on `kazma-data/checkpoints.db`, or `AsyncPostgresSaver` on Postgres) that stores conversation state and HITL pauses.
 
 **CheckpointManager**
-`swarm/checkpoint_manager.py` — owns paused-pipeline state, arms auto-reject timeouts, persists to SQLite, restores on restart.
+`swarm/checkpoint_manager.py` — owns paused-pipeline state, arms auto-reject timeouts, persists to the task store (SQLite or Postgres) and restores saved pauses on restart.
 
 **Classify (MCP tool)**
-`classify_mcp_tool()` (`mcp/manager.py:448`) classifies a runtime-discovered MCP tool by its underlying tool name as `danger`, `safe` or `unknown`. Unknown tools require approval by default.
+`classify_mcp_tool()` (`mcp/manager.py:507`) classifies a runtime-discovered MCP tool by its underlying tool name as `danger`, `safe` or `unknown`. Unknown tools require approval by default.
 
 **Code-switch token**
 An English/Latin run embedded inside Arabic text, tagged `CODE_SWITCH` by the dual tokenizers so it is preserved rather than transliterated or stemmed.
 
 **CommandConsole**
-The TUI's vim-style `:`-activated command bar (enter ex-style commands such as `:theme`, `:lang`).
+The TUI's vim-style `:`-activated command bar (enter ex-style commands such as `:theme`, `:tab logs`).
 
 **Compaction**
 `CompactionEngine` (`compaction.py`) — summarises the conversation when it nears the context window. In the default wiring, only the LLM summarise step runs (memory retrieval + checkpointing are no-ops).
 
 **ConfigStore**
-The SQLite-backed runtime settings store (`config_store.py`) that overrides `kazma.yaml`. Singleton via `get_config_store()`. WAL + `busy_timeout=5000`.
+The SQLite- or Postgres-backed runtime settings store (`config_store.py`) that overrides `kazma.yaml`. Singleton via `get_config_store()`. SQLite uses WAL + `busy_timeout=5000`.
 
 **CONSULT**
 A swarm pattern: gather parallel opinions from multiple workers, then LLM-synthesize.
@@ -125,7 +125,7 @@ document broker runs each job in a fresh attested container with no network
 and no mounts; there is no fallback to `process`.
 
 **Dormant gate**
-A HITL gate that is inactive because `hitl_config` was not passed at graph build time (all tools go to `safe_tools`).
+A HITL gate that is inactive because `hitl_config` was not passed at graph build time (all tools go to `safe_tools`, except those that always need a person's approval: Kazma refuses them).
 
 ---
 
@@ -195,10 +195,10 @@ The process-wide singleton (`model_registry.py:199`) managing providers, models,
 ## P
 
 **Phonebook**
-`swarm/phonebook.py` — direct summon-and-dispatch bypassing the reliability layer; used by topology/DAG executors. Injects episodic memory from the V2 recall path.
+`swarm/phonebook.py` — looks up a saved worker by its name in the **WorkerRegistry** and builds it, ready to run. A task sent with `SwarmEngine.dispatch_by_name` also gets what memory (V2 recall) holds about similar work.
 
 **PermissionLevel**
-The swarm tool-access tier: `READ_ONLY`, `SYSTEM_EXEC`, `FULL_ACCESS`. Assigned per worker role.
+*Removed.* The former tool-access tiers of swarm workers (`READ_ONLY`, `SYSTEM_EXEC`, `FULL_ACCESS`). A worker's tools are now the `tools` list of its **WorkerCapabilities**.
 
 **Pipeline**
 A swarm pattern: ordered stages sharing a blackboard, with optional HITL checkpoints.
@@ -290,7 +290,7 @@ Kazma's single memory stack (`kazma-core/kazma_core/memory/`). Bi-temporal belie
 *Removed in the V1→V2 cutover.* The former ChromaDB-backed memory singleton (`memory/vector_store.py`) used for boot / health / tool fallback. V2 uses `memory/vector_engine.py` (sqlite-vec native + guarded NumPy fallback) instead.
 
 **Consolidator**
-Post-turn librarian (`memory/consolidator.py`): extracts durable facts + SPO triples (LLM + heuristic), prompt-fenced, deduped vs auto_store, writes adapter + L2 graph.
+Post-turn librarian (`memory/consolidator.py`). After each turn it keeps the exchange as a memory and picks out lasting facts as subject–predicate–object triples: at once with fixed rules, then in the background with the LLM (prompt-fenced; small talk skips this second step).
 
 ---
 
@@ -307,7 +307,7 @@ Built-in search/scrape/research stack: `web_search`, `read_url` (paging), `read_
 ## W
 
 **Worker**
-A swarm execution unit (`SwarmWorker`). Registered in `_workers`; resolved via the registry or phonebook.
+A swarm execution unit (`SwarmWorker`), registered in `_workers`. A task finds it there by its name; for an unknown name Kazma makes a worker from the template of that name, if there is one (see **AutoScaler**).
 
 **WorkerCapabilities**
 A `\{role, expertise, tools, model_specialty\}` object describing what a worker can do; used by `UnifiedRouter` and the AutoScaler to match tasks to workers.

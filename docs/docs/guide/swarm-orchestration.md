@@ -155,6 +155,8 @@ model).
 
 ### 1.0e Limits
 
+Except in broadcasts, a worker reserves the last fifth of its active limit (up to 30 seconds) for a short answer without tools. An answer written this way counts as partial even if it would have finished in time, unless it only selects a conditional route.
+
 | Limit | Value | Where |
 |---|---|---|
 | Task timeout (per step for patterns) | 1–3600 s | `swarm/limits.py` |
@@ -174,6 +176,13 @@ The Web API refuses an out-of-range request with `422`; the engine refuses one
 from any other entry before admission. A full swarm answers `429
 swarm_at_capacity` with `Retry-After`. A stored result keeps each large worker
 output once, referenced from its other places.
+
+Workers normally read 16,000 characters per page, up to 8,000 for either web search even under
+`/unrestricted`, and 2,000 for other tools (16,000 unrestricted). To stay below 60,000 characters, workers
+shorten older results first, keeping the latest two. In a batch of more than about three full pages, earlier
+pages may first appear as previews with rereading instructions. When previews fill the budget, the oldest
+shrink to one line, which also says when a call ended with an error. When lines fill it, the oldest reads
+leave, other calls last.
 
 ### 1.0f What a fault leaves (chaos runs)
 
@@ -401,7 +410,7 @@ before a refusal too. A task the autoscaler took records it there
   one step more. A Refiner that fails, has no model or runs out of
   time leaves the unrefined result: a WARNING and
   `kazma_swarm_failures_total{site="refiner"}`, `metadata.refiner.status =
-  "failed"`. A failed or partial pipeline is not refined (no report over a
+  "failed"`. A pipeline with a step that did not finish is not refined (no report over a
   broken run). Before, its output never reached the stored result and, on
   failure, a "raw report" stood in for it.
 
@@ -527,6 +536,8 @@ The breaker is read off the event loop (`ReliabilityRegistry.breaker_for_dispatc
 Exponential backoff: `base_delay * 2**(attempt-1)`. One taxonomy with the LLM layer (`_is_retryable_exception`): an `LLMError` says itself (`transient`); otherwise 401/403, auth/unauthorized/forbidden, api key, not found, quota and billing are **permanent**, and a 429 / rate limit is **transient**. Retries on exceptions and on `status in ("error","timeout")` dicts, except a result marked `retryable: false` (a tool that changes things had run). A dispatch is **one** in-flight count however many attempts it makes.
 
 ### 5.3 TimeoutGuard (`swarm/reliability.py`)
+
+If the last request for a short answer (§1.0e) fails or returns no text, normal failure and fallback rules apply. A schema rejection can start another attempt when retries are configured.
 
 | Field | Default |
 |---|---|
