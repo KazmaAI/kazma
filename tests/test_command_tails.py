@@ -198,6 +198,19 @@ def test_card_choice(monkeypatch):
         assert recorder.await_args.kwargs["decision"] == expected
 
 
+@pytest.mark.parametrize("repeat", [True, False])
+def test_only_an_offered_id_decides_a_card(monkeypatch, repeat):
+    card = dict(_card("en"), effect_card={"answers": ["again", "cancel"]}) if repeat else dict(
+        _card("en"), kind="semantic_clarify", items=[{"options": [{"id": "again"}, {"id": "cancel"}]}])
+    for token in ("again،لا", "again,no", "again,", "again.لا", "unknown", "cancel,no"):
+        said, recorder = _typed(monkeypatch, "/hitl opt thread~gate-1 " + token, card)
+        recorder.assert_not_awaited()
+        assert said
+    for token in ("again", "cancel"):
+        _, recorder = _typed(monkeypatch, "/hitl opt thread~gate-1 " + token, card)
+        recorder.assert_awaited_once()
+
+
 def test_control_ignoring_the_tail_decides_the_card(monkeypatch):
     original = command_catalog.command_ending
     monkeypatch.setattr(command_catalog, "command_ending",
@@ -234,13 +247,36 @@ def test_capacity_word_separators(separator):
         assert result.action == "error" and not result.rewrite_user_text
 
 
-@pytest.mark.parametrize("prefix", ["/long mission", "/long yolo research", "/long yolo", "/unrestricted"])
+@pytest.mark.parametrize("prefix", ["/long mission", "/long yolo research", "/long yolo auto", "/long yolo ٢", "/long yolo", "/unrestricted"])
 def test_pasted_task(monkeypatch, prefix):
     monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")
     for task in ("Review the notes", "راجعي الملاحظات"):
         result = apply_capacity_command("tails-paste", prefix + "\n\n" + task)
         assert result.rewrite_user_text == task
         apply_capacity_command("tails-paste", "/unrestricted off")
+
+
+@pytest.mark.parametrize("word", ["٠", "０", "١", "１", "００", "2", "٨", "auto", "full", "research"])
+def test_complete_yolo_controls(monkeypatch, word):
+    from kazma_core.agent import capacity_commands
+
+    enable = Mock(side_effect=AssertionError("unexpected grant"))
+    monkeypatch.setattr(capacity_commands, "_enable", enable)
+    for tail in (" لا", " do not", "؟", ",no"):
+        command = f"/long yolo {word}{tail}"
+        assert not capacity_command_enables_yolo(command)
+        assert not apply_capacity_command("tails-controls", command).yolo_active
+        enable.assert_not_called()
+
+
+@pytest.mark.parametrize("prefix", ["/long yolo", "/unrestricted"])
+def test_numeric_switches(monkeypatch, prefix):
+    monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")
+    for one, zero in (("١", "٠"), ("１", "０")):
+        assert capacity_command_enables_yolo(f"{prefix} {one}")
+        assert apply_capacity_command("tails-numbers", f"{prefix} {one}").yolo_active
+        assert apply_capacity_command("tails-numbers", f"{prefix} {zero} لا").action == "off_both"
+        assert not is_yolo_active("tails-numbers")
 
 
 def test_unrestricted_switches(monkeypatch):

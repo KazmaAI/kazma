@@ -136,6 +136,10 @@ def _capacity_request(text: str) -> tuple[str, str, dict[str, Any] | None]:
         return command, body, _parse(command)
 
     word, extra = command_ending(text.lower().split(), index)
+    if word.isdigit():
+        from unicodedata import digit
+
+        word = "".join(str(digit(c)) for c in word).lstrip("0") or "0"
     prefix = "/unrestricted" if unrestricted else "/long yolo"
     if word in _ON | _OFF | _STATUS:
         command = f"{prefix} {word}"
@@ -144,6 +148,12 @@ def _capacity_request(text: str) -> tuple[str, str, dict[str, Any] | None]:
         return command, "", _parse(command)
     if unrestricted:
         return prefix, "", {"action": "incomplete"}
+    if word in _MISSION_ALIASES | _PRESETS or word.isdigit():
+        # A task preset permits a pasted body, never an inline continuation.
+        if command_ending(line, index)[1]:
+            return prefix, "", {"action": "incomplete"}
+        command = f"{prefix} {word}"
+        return command, _command_line(text)[1].strip(), _parse(command)
     return command, body, _parse(command)
 
 

@@ -1767,6 +1767,20 @@ async def _chat_approval_stopped(
     return False
 
 
+def _offered_choice(pending: dict[str, Any], option: str | None) -> bool:
+    """Match the IDs on the same repeat or question card as the buttons."""
+    if option in (None, "cancel"):
+        return True
+    effect = pending.get("effect_card")
+    if isinstance(effect, dict):
+        answers = effect.get("answers")
+        return isinstance(answers, (list, tuple)) and option in answers
+    items = pending.get("items") or []
+    if pending.get("kind") not in ("semantic_clarify", "semantic_confirm") or not items or not isinstance(items[0], dict):
+        return False
+    return any(isinstance(o, dict) and option == o.get("id") for o in items[0].get("options") or ())
+
+
 def _answer_words(parts: list[str], thread_id: str) -> tuple[bool, str, str | None, bool]:
     """Approval, named card, choice and whether to leave the decision open."""
     from kazma_core.agent.command_catalog import command_ending
@@ -1909,7 +1923,7 @@ async def _handle_hitl_resume_here(
             # The presser's language (the card's, when they asked it).
             lang = await _presser_language(pending)
             card_lang = lang_of(pending)
-            if incomplete:
+            if incomplete or not _offered_choice(pending, semantic_option):
                 await manager.send(OutboundMessage(
                     target_id=_build_target_id(msg.platform, ctx),
                     text=say_key("gateway.hitl.complete_decision", lang),
