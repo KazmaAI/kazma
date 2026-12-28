@@ -207,15 +207,17 @@ async def _rendered_crawl(tmp_path, monkeypatch, pages, *, before_render=None):
         store.close()
 
 
-def _time_passes(monkeypatch):
+def _time_passes(monkeypatch, relaunched=None):
     """Page 4 finds 100 seconds of the browser's half hour left; page 7 comes
-    half an hour later. The driver's clock moves, so a slow machine changes nothing."""
+    half an hour later. The driver's clock moves, so a slow start uses up nothing."""
     ahead = [0.0]
     monkeypatch.setattr(bd, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
 
-    async def before_render(rendered, _owner):
+    async def before_render(rendered, owner):
         if rendered in (4, 7):
             ahead[0] += bd._LIFETIME - 100
+        if rendered == 5 and relaunched is not None:
+            relaunched.append(owner.relaunches)
 
     return before_render
 
@@ -231,11 +233,13 @@ def _old_rule(monkeypatch):
 async def test_a_crawl_longer_than_the_browsers_lifetime_stores_every_page(
         chromium, broker_transport, journal, tmp_path, monkeypatch):  # noqa: F811
     broker_transport(_served)
+    relaunched = []
     projection, stored, urls, owners = await _rendered_crawl(
-        tmp_path, monkeypatch, 10, before_render=_time_passes(monkeypatch))
+        tmp_path, monkeypatch, 10, before_render=_time_passes(monkeypatch, relaunched))
     assert stored == sorted(urls), projection["pages"]
     assert projection["acquisition"]["status"] == "completed"
-    assert owners[0].relaunches >= 1  # the crawl outlived at least one browser
+    assert relaunched[0] >= 1  # near its end, before the watchdog had to end it
+    assert owners[0].relaunches >= 2  # and once more half an hour later
 
 
 @pytest.mark.asyncio
@@ -246,7 +250,7 @@ async def test_without_the_relaunch_the_same_crawl_loses_its_pages(
     _old_rule(monkeypatch)
     projection, stored, urls, _owners = await _rendered_crawl(
         tmp_path, monkeypatch, 10, before_render=_time_passes(monkeypatch))
-    assert len(stored) < len(urls)
+    assert set(urls[:6]) <= set(stored) and len(stored) < len(urls)  # lost from the end of its life on
     assert projection["acquisition"]["status"] == "partial"
 
 
