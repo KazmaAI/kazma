@@ -2409,6 +2409,9 @@ DECLARED: dict[str, str] = {
         "the /long and /yolo replies, fixed strings in both languages; "
         "language_lock.in_their_language picks by what the person wrote; nothing is decided "
         "by Arabic text; tests/test_capacity_commands.py",
+    "kazma-gateway/kazma_gateway/adapters/slack_parse.py":
+        "the comma, colon or semicolon after the bot's own mention, Latin and Arabic in one strip: "
+        "the same rule for both languages; tests/test_slack_adapter.py",
     "kazma-gateway/kazma_gateway/adapters/whatsapp.py":
         "two short notes (a file it could not download, an approval only the owner may answer) "
         "written in both languages; WhatsAppAdapter._say passes the pair to "

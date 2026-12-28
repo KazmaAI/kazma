@@ -288,14 +288,28 @@ def _unbound_reply(platform: str, group: str, user_text: str | None) -> str:
         _unbound_said[key] = now
         if len(_unbound_said) > 5000:
             _unbound_said.clear()
-    return _say(
-        user_text,
-        "This group works in no space yet. A member of a shared space binds it: send /space and "
-        "the space's name. Then everyone's messages here run in that space; people who are not "
-        "its members are not answered.",
-        "هذه المجموعة لا تعمل في أي مساحة بعد. يربطها عضو في مساحة مشتركة: أرسل /space واسم المساحة. "
-        "بعدها تُنفَّذ رسائل الجميع هنا في تلك المساحة، ولا يُرد على من ليس عضوًا فيها.",
-    )
+    return _group_help(platform, user_text)
+
+
+def _group_help(platform: str, user_text: str | None) -> str:
+    en = "Send Kazma a direct message to start right away. "
+    ar = "أرسل رسالة خاصة إلى كاظمه لتبدأ فورًا. "
+    if platform == "discord":
+        return _say(
+            user_text,
+            en + "To set up this group, a member of a shared space chooses /kazma here and types "
+            "the word space, then the space's name, in the command field. In a direct message, use /space to list your spaces.",
+            ar + "لتفعيل هذه المجموعة، يختار عضو في مساحة مشتركة /kazma هنا ويكتب في خانة الأمر "
+            "كلمة space ثم اسم المساحة. أرسل /space في رسالة خاصة لترى مساحاتك.",
+        )
+    en += "To set up this group, a member of a shared space sends /space followed by its name here. "
+    ar += "لتفعيل هذه المجموعة، يرسل عضو في مساحة مشتركة هنا /space ثم اسم المساحة. "
+    en += "Send /space in a direct message to list your spaces."
+    ar += "أرسل /space في رسالة خاصة لترى مساحاتك."
+    if platform == "slack":
+        en += " Slack keeps a message that starts with a slash for its own commands, so type a blank before the slash."
+        ar += " يحتفظ Slack بالرسالة التي تبدأ بشرطة مائلة لأوامره، فاكتب فراغًا قبل الشرطة."
+    return _say(user_text, en, ar)
 
 
 def _group_space(reg: dict[str, Any], binding: Any) -> str:
@@ -526,9 +540,7 @@ def space_command(platform: str, meta: dict[str, Any], sender_id: str, text: str
         if bound_ok:
             return _say(text, f"This group works in {_space_name(reg, bound, False)}.",
                         f"تعمل هذه المجموعة في {_space_name(reg, bound, True)}.")
-        return _unbound_reply(plat, group, text) or _say(
-            text, "This group works in no space yet: a member of a shared space sends /space and its name.",
-            "هذه المجموعة لا تعمل في أي مساحة بعد: يرسل عضو في مساحة مشتركة /space واسمها.")
+        return _unbound_reply(plat, group, text) or _group_help(plat, text)
     if bound_ok and not _member(reg, account, bound):
         return _say(text, "Only a member of the space this group works in may move it.",
                     "لا ينقل هذه المجموعة إلا عضو في المساحة التي تعمل فيها.")
