@@ -153,6 +153,8 @@ async def test_engine_watchdog_counts_work(time_at, monkeypatch, kind):
     monkeypatch.setattr(patterns, "_refine", AsyncMock(return_value=("ok", 0, 0, {})))
     monkeypatch.setattr("kazma_core.swarm.memory.pipeline_logger._pipeline_logger", MagicMock())
     engine = module.SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    for name in ("first", "second"):
+        engine.add_worker(module.WorkerConfig(name, "in_process"))
     engine._result_aggregator.aggregate = AsyncMock(return_value=MagicMock(metadata={}))
     engine._result_aggregator.synthesize_with_usage = AsyncMock(return_value=MagicMock(record=None))
     task_type = TaskType.PIPELINE if kind in ("resume", "busy") else TaskType(kind)

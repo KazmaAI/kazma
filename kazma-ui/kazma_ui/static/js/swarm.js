@@ -2214,19 +2214,10 @@
   function loadPipelineExample() {
     function useFallback() {
       pipelineStages = [
-        { id: 1, worker: "ResearchWorker", hitl: false, timeout: 300 },
-        { id: 2, worker: "ReviewWorker", hitl: true, timeout: 300 },
-        { id: 3, worker: "SynthesizeWorker", hitl: false, timeout: 300 }
+        { id: 1, worker: "", hitl: false, timeout: 300 },
+        { id: 2, worker: "", hitl: true, timeout: 300 },
+        { id: 3, worker: "", hitl: false, timeout: 300 }
       ];
-      
-      if (window.KAZMA_WORKERS && window.KAZMA_WORKERS.length) {
-        var availableNames = window.KAZMA_WORKERS.map(function(w) { return w.name; });
-        pipelineStages.forEach(function(stage, idx) {
-          if (availableNames.indexOf(stage.worker) === -1) {
-            stage.worker = availableNames[idx % availableNames.length];
-          }
-        });
-      }
       renderPipelineStages();
       updatePipelineDiagram();
     }
@@ -2246,19 +2237,11 @@
           pipelineStages = data.nodes.map(function(node, idx) {
             return {
               id: node.id || (idx + 1),
-              worker: node.worker_name || "auto",
+              worker: node.worker_name || "",
               hitl: idx === 1,
               timeout: 300
             };
           });
-          if (window.KAZMA_WORKERS && window.KAZMA_WORKERS.length) {
-            var availableNames = window.KAZMA_WORKERS.map(function(w) { return w.name; });
-            pipelineStages.forEach(function(stage, idx) {
-              if (stage.worker !== "auto" && availableNames.indexOf(stage.worker) === -1) {
-                stage.worker = availableNames[idx % availableNames.length];
-              }
-            });
-          }
           renderPipelineStages();
           updatePipelineDiagram();
         } else {
@@ -2271,7 +2254,9 @@
       });
   }
 
+  var pipelineValidation = 0;
   function validateCurrentPipeline() {
+    var revision = ++pipelineValidation;
     var panel = $('pipeline-validation-status');
     if (!panel) return;
 
@@ -2284,8 +2269,8 @@
     var nodes = pipelineStages.map(function(stage, index) {
       return {
         id: "Step" + (index + 1),
-        worker_name: stage.worker || "auto",
-        task_description: "Step " + (index + 1) + " of pipeline sequence.",
+        worker_name: stage.worker,
+        task_description: t('swarm.step_n', {n: index + 1}),
         dependencies: index > 0 ? ["Step" + index] : []
       };
     });
@@ -2303,6 +2288,7 @@
       });
     })
     .then(function(result) {
+      if (revision !== pipelineValidation) return;
       var valid = result.ok && result.data && result.data.valid;
       var errors = (result.data && result.data.errors) || [];
       panel.style.display = 'block';
@@ -2320,6 +2306,7 @@
         '</div>';
     })
     .catch(function(err) {
+      if (revision !== pipelineValidation) return;
       console.warn("Validation request failed:", err);
       panel.style.display = 'block';
       panel.innerHTML = 
@@ -2334,8 +2321,20 @@
     var container = $('pipeline-steps-container');
     if (!container) return;
     container.innerHTML = '';
-    
+    var choices = (window.KAZMA_WORKERS || []).filter(function(w) {
+      return w.enabled !== false && w.name && w.name.toLowerCase() !== 'auto';
+    });
+    if (!choices.length) {
+      ++pipelineValidation;
+      $('btn-pipeline-run').disabled = true;
+      var panel = $('pipeline-validation-status');
+      panel.style.display = 'block';
+      panel.textContent = t('swarm.pipeline_no_workers');
+      return;
+    }
+
     if (pipelineStages.length === 0) {
+      validateCurrentPipeline();
       container.innerHTML = '<div style="text-align:center;padding:24px;color:var(--text-muted);font-size:0.8rem;">' + esc(t('swarm.no_steps_added')) + '</div>';
       return;
     }
@@ -2379,24 +2378,24 @@
       workerSelect.className = 'form-select';
       workerSelect.style.cssText = 'flex:1;height:32px;font-size:13px;padding:2px 6px;min-width:110px;';
       
-      if (window.KAZMA_WORKERS && window.KAZMA_WORKERS.length) {
-        window.KAZMA_WORKERS.forEach(function(w) {
-          var opt = document.createElement('option');
-          opt.value = w.name;
-          opt.textContent = workerLabel(w.name);
-          if (w.name === stage.worker) opt.selected = true;
-          workerSelect.appendChild(opt);
-        });
-      } else {
+      if (!choices.some(function(w) { return w.name === stage.worker; })) stage.worker = '';
+      workerSelect.setAttribute('aria-label', stepBadge.textContent);
+      var empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = t('swarm.choose_worker');
+      empty.selected = !stage.worker;
+      workerSelect.appendChild(empty);
+      choices.forEach(function(w) {
         var opt = document.createElement('option');
-        opt.value = stage.worker;
-        opt.textContent = workerLabel(stage.worker);
-        opt.selected = true;
+        opt.value = w.name;
+        opt.textContent = workerLabel(w.name);
+        opt.selected = w.name === stage.worker;
         workerSelect.appendChild(opt);
-      }
-      
+      });
+
       workerSelect.onchange = function() {
         stage.worker = workerSelect.value;
+        validateCurrentPipeline();
         updatePipelineDiagram();
       };
       card.appendChild(workerSelect);
@@ -2531,7 +2530,7 @@
   function addPipelineStage() {
     var newStage = {
       id: Date.now() + Math.random(),
-      worker: window.KAZMA_WORKERS && window.KAZMA_WORKERS.length ? window.KAZMA_WORKERS[0].name : "Worker",
+      worker: '',
       hitl: false,
       timeout: 300
     };
@@ -2559,7 +2558,7 @@
     var lines = ['graph TD'];
     pipelineStages.forEach(function(stage, index) {
       var stepNum = index + 1;
-      var label = t('swarm.step_n', {n: stepNum}) + ': ' + escapeMermaidLabel(stage.worker);
+      var label = t('swarm.step_n', {n: stepNum}) + ': ' + escapeMermaidLabel(stage.worker || t('swarm.choose_worker'));
       if (stage.hitl) {
         label = ' ' + label;
       }
@@ -2696,6 +2695,14 @@
     }
 
     var workers = pipelineStages.map(function(s) { return s.worker; });
+    var unfinished = [];
+    workers.forEach(function(name, i) {
+      if (!name) unfinished.push(t('swarm.pipeline_choose', {n: i + 1}));
+    });
+    if (unfinished.length) {
+      showError(unfinished.join(' '));
+      return;
+    }
     var hitlCheckpoints = [];
     pipelineStages.forEach(function(s, idx) {
       if (s.hitl) {
@@ -2773,6 +2780,8 @@
             resetPipelineRunBtn();
           }
         } else {
+          ++pipelineValidation;
+          $('pipeline-validation-status').style.display = 'none';
           addPipelineTerminalLine('', esc(t('swarm.dispatch_failed_msg', {msg: dispatchRefusalText(data, '')})));
           resetPipelineRunBtn();
         }

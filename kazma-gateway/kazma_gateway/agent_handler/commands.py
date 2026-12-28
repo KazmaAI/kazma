@@ -265,6 +265,8 @@ async def _try_swarm_command(
                 )
 
             split_idx = _find_worker_prompt_split(task_body)
+            if sub == "pipeline" and task_body.partition(" ")[0].endswith(","):
+                split_idx = len(task_body.partition(" ")[0])
             if split_idx is None:
                 await _send_swarm_reply(msg, store, manager, thread_id,
                     f"⚠️ Usage: /swarm {sub} <worker1,worker2,...> <prompt>")
@@ -272,7 +274,7 @@ async def _try_swarm_command(
 
             workers_str = task_body[:split_idx].strip()
             prompt = task_body[split_idx:].strip()
-            workers = [w.strip() for w in workers_str.split(",") if w.strip()]
+            workers = [w.strip() for w in workers_str.removesuffix(",").split(",") if sub == "pipeline" or w.strip()]
             if not workers or not prompt:
                 await _send_swarm_reply(msg, store, manager, thread_id,
                     f"⚠️ Usage: /swarm {sub} <worker1,worker2,...> <prompt>")

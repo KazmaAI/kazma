@@ -6,6 +6,7 @@ fan-out / consult / conditional), and single-worker dispatch + fallbacks.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
@@ -46,7 +47,8 @@ async def dispatch_inner(
     # The task names only the workers that run (Swarm audit SW-E10): a
     # DISPATCH runs the best candidate, so the others stay in the routing
     # diagnostics, never in task.workers.
-    if list(task.workers) == ["auto"]:
+    automatic = len(task.workers) == 1 and str(task.workers[0]).lower() == "auto"
+    if automatic:
         try:
             routed = await engine._routing_engine.route(
                 task,
@@ -87,6 +89,15 @@ async def dispatch_inner(
 
     if task.type == TaskType.PIPELINE:
         try:
+            from kazma_core.language_lock import detect_user_language
+            from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+            if not automatic:
+                lang = "ar" if detect_user_language(task.prompt) == "ar" else "en"
+                workers, errors = await asyncio.to_thread(pipeline_steps, engine, task.workers, lang=lang, on_demand=True)
+                if errors:
+                    raise PipelineConfigurationError(" ".join(errors))
+                task.workers = workers
             pattern_result = await execute_pipeline(
                 task,
                 dispatch_worker_by_name=engine._dispatch_worker_by_name,
