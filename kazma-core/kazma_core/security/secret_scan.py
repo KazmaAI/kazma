@@ -2,8 +2,8 @@
 
 The security report's source scan and the skill-manifest scan each asked it
 with their own patterns: keyword regexes that flagged any quoted string after
-``token =`` -- an environment variable's name, a settings key, the known-bad
-default ``serve.py`` keeps in order to refuse it -- and missed a credential in
+``token =`` -- an environment variable's name, a settings key, an example
+listed in ``boot_guard.py`` -- and missed a credential in
 a known format written without a keyword (a token inside a URL, a PEM
 block). The report counted 48 "hardcoded secrets" on the live install, none
 of them a credential: the install's own code held one false hit and the rest

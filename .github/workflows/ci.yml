@@ -442,7 +442,7 @@ jobs:
         run: python scripts/refresh_repository.py --check-pr "$BASE_SHA" "$HEAD_SHA"
       - name: README metrics gate
         # Collect on every PR and validate both the published figures and
-        # regeneration. The daily sync checks freshness against main.
+        # regeneration. The weekly sync checks freshness against main.
         run: python scripts/generate_metrics.py --check-readme
       - name: Check registration and delivery rules before deep tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

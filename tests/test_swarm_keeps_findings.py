@@ -179,7 +179,10 @@ async def test_command_partial(monkeypatch, platform):
             worker_results=[WorkerResult(name, "id", status, text) for name, status, text in rows])
         await chat._dispatch_swarm_from_chat(msg, None, None, "t", engine, ["a", "c"], "Read this", "pipeline")
         said = send.await_args.args[4]
-        assert "Partial result" not in said and all(text in said for *_, text in rows)
+        assert ("Partial result" in said) == (len(rows) > 1)
+        assert all(text in said for *_, text in rows)
+        if len(rows) > 1:
+            assert said.count("Worker 'c' timed out") == 1
 
 
 @pytest.mark.parametrize("prompt,limit,changed", [("read", "time limit", "changed"), ("اقرأ", "المهلة", "غيّرت")])

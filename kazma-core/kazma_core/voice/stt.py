@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 
 
 def _get_provider_api_key_from_db(provider_name: str) -> str | None:
-    """Fallback helper to fetch API key from unified providers database."""
+    """The provider's saved key. Reads the settings: call it off the loop."""
     try:
         from kazma_core.config_store import get_config_store
         from kazma_core.model_registry import ModelRegistry
@@ -340,7 +340,10 @@ def _openai_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai"))
+        key = header_key(
+            api_key or os.environ.get("OPENAI_API_KEY")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
+        )
         if not key:
             _note_error("OpenAI API key not configured")
             logger.error("[STT/openai] No API key")
@@ -385,7 +388,10 @@ def _groq_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(api_key or os.environ.get("GROQ_API_KEY") or _get_provider_api_key_from_db("groq"))
+        key = header_key(
+            api_key or os.environ.get("GROQ_API_KEY")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "groq")
+        )
         if not key:
             _note_error("Groq API key not configured")
             logger.error("[STT/groq] No API key")
@@ -436,7 +442,10 @@ def _cohere_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(api_key or os.environ.get("COHERE_API_KEY") or _get_provider_api_key_from_db("cohere"))
+        key = header_key(
+            api_key or os.environ.get("COHERE_API_KEY")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "cohere")
+        )
         if not key:
             _note_error("Cohere API key not configured")
             logger.error("[STT/cohere] No API key")
@@ -569,7 +578,7 @@ def _nvidia_stt() -> STTProvider:
             api_key
             or os.environ.get("NVIDIA_API_KEY")
             or os.environ.get("NGC_API_KEY")
-            or _get_provider_api_key_from_db("nvidia")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
         )
         ext = audio_format or "ogg"
         mime = {

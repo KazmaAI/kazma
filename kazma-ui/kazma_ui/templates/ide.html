@@ -378,13 +378,18 @@
     <template x-for="file in review.files" :key="file.path">
       <div class="ide-review-file" x-show="file.changed" x-cloak>
         <div class="ide-review-path">
-          <span translate="no" x-text="file.path"></span>
+          <span translate="no" dir="ltr" x-text="file.displayPath"></span>
           <button class="btn btn-xs btn-danger" @click="rejectFile(file.path)" :disabled="busy">{{ t('ide.review_reject_file') }}</button>
         </div>
+        <p class="ide-review-note" x-show="file.omission" x-cloak x-text="file.omission"></p>
+        <p class="ide-review-note" x-show="file.endings" x-cloak x-text="file.endings"></p>
         <template x-for="hunk in file.hunks" :key="hunk.index">
           <div class="ide-review-hunk">
-            <button class="btn btn-xs btn-danger" @click="rejectHunk(file.path, hunk.index)" :disabled="busy">{{ t('ide.review_reject_hunk') }}</button>
-            <div class="hitl-diff" x-html="hunk.html"></div>
+            <button class="btn btn-xs btn-danger" @click="rejectHunk(file.path, hunk.index, file.review_digest)" :disabled="busy">{{ t('ide.review_reject_hunk') }}</button>
+            <button type="button" class="btn btn-xs btn-secondary" x-show="hunk.more" x-cloak
+                    :aria-expanded="hunk.expanded" @click="toggleReview(hunk)"
+                    x-text="hunk.expanded ? t('ide.review_less') : hunk.more"></button>
+            <div class="hitl-diff" translate="no" dir="ltr" x-html="hunk.html"></div>
           </div>
         </template>
       </div>

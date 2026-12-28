@@ -14,7 +14,6 @@ from kazma_core.constants import (
     TELEGRAM_MAX_CHAT_ID,
     VALID_OUTPUT_PLATFORMS,
 )
-from kazma_core.english_count import count_noun
 from kazma_core.exceptions import sanitize_error
 from kazma_gateway.gateway import IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import format_swarm_task_result, md_to_tg_html
@@ -85,6 +84,10 @@ async def _dispatch_auto_route(
         })
 
     if not available:
+        from kazma_core.swarm.registry import worker_refusal
+        if reason := worker_refusal("generalist", task, engine):
+            await _send_swarm_reply(msg, store, manager, thread_id, reason)
+            return True
         # Auto-create a default worker from the active model so the swarm
         # works out-of-the-box with zero pre-registered workers.
         try:
@@ -537,6 +540,8 @@ async def _dispatch_swarm_from_chat(
         "source_delivery_target": _build_target_id(msg.platform, ctx),
     }
 
+    from kazma_core.swarm.registry import worker_refusal
+    off = [reason for name in dict.fromkeys(workers or ()) if (reason := worker_refusal(name, task, engine))]
     swarm_task = SwarmTask(
         prompt=task,
         workers=workers,
@@ -545,9 +550,11 @@ async def _dispatch_swarm_from_chat(
     )
 
     # Send "dispatching" notification
-    worker_label = ", ".join(workers) if workers else "all workers"
+    from kazma_core.swarm.chat_delivery import worker_label
+
+    worker_names = ", ".join(map(worker_label, workers)) if workers else "all workers"
     await _send_swarm_reply(msg, store, manager, thread_id,
-        f"🐝 Dispatching to {worker_label} ({pattern})...")
+        f"🐝 Dispatching to {worker_names} ({pattern})...")
 
     # Whole-task wait budget (audit M-S3): a flat 300s cap cancelled
     # legitimate multi-step patterns — the engine deliberately budgets
@@ -569,19 +576,15 @@ async def _dispatch_swarm_from_chat(
     try:
         result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
-        # Format result for chat. When the time ran out: one worker's findings,
-        # or every step of several workers, never the last step as the answer.
-        timed_out = getattr(result, "status", "") == "timeout" and bool(result.worker_results)
-        partial = timed_out and len(result.worker_results) == 1 and bool(result.worker_results[0].output)
-        from kazma_core.swarm.task import answer_stopped_early
+        from kazma_core.swarm.chat_delivery import STOPPED, _delivery_message, partial_message, stopped_findings
 
-        if getattr(result, "status", "") == "partial" and answer_stopped_early(swarm_task, result.worker_results):
-            partial = True
+        partial = stopped_findings(result, task)
+        stopped = getattr(result, "status", "") in STOPPED
         if partial:
-            from kazma_core.swarm.chat_delivery import partial_message
-
-            reply = partial_message(swarm_task, result)
-        elif result and result.aggregated_output and not timed_out:
+            reply = partial_message(swarm_task, result, output=partial)
+        elif stopped:
+            reply, _ = _delivery_message(swarm_task, result)
+        elif result and result.aggregated_output:
             reply = result.aggregated_output
         elif result and result.worker_results:
             lines = []
@@ -595,9 +598,10 @@ async def _dispatch_swarm_from_chat(
             reply = f"⚠️ Task failed: {result.error}"
         else:
             reply = "⚠️ No result returned from swarm."
+        reply = "\n\n".join([reply, *(reason for reason in off if reason not in reply)])
 
         # Telegram gets rich quoted report formatting; other platforms use plain text.
-        if msg.platform == "telegram" and result is not None and not partial:
+        if msg.platform == "telegram" and result is not None and not stopped:
             worker_rows = [wr.to_dict() for wr in getattr(result, "worker_results", [])]
             telegram_reply = format_swarm_task_result(
                 task_id=getattr(result, "task_id", "") or "",
@@ -638,12 +642,9 @@ async def _dispatch_swarm_from_chat(
         # The engine stops the work when this wait ends and records the
         # ending with what had run (Swarm audit SW-E04). Nothing is undone:
         # a tool that changed something before the stop did change it.
-        error_reply = (
-            f"⚠️ Swarm task stopped after "
-            f"{count_noun(round(wait_budget), 'second') if wait_budget < 120 or pattern == 'broadcast' else count_noun(round(wait_budget / 60), 'minute')} "
-            "(gateway wait budget). Anything its workers had already done stays done: "
-            "check the task in the Swarm page's Task History before running it again."
-        )
+        from kazma_core.swarm.chat_delivery import gateway_timeout
+
+        error_reply = gateway_timeout(task, wait_budget, pattern == "broadcast")
         delivered = await _send_swarm_reply(msg, store, manager, thread_id, error_reply)
         await _maybe_send_to_output_target(
             manager, error_reply, target_override,

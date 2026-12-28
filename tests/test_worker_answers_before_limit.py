@@ -206,6 +206,7 @@ async def test_engine_records_partial(worker, monkeypatch, backup):
 ])
 async def test_answer_contributors(monkeypatch, pattern, expected):
     from kazma_core.swarm import SwarmConfig, SwarmTask
+    from kazma_core.swarm.chat_delivery import stopped_findings
     from kazma_core.swarm.engine import SwarmEngine
     from kazma_core.swarm.task import TaskType
 
@@ -228,5 +229,7 @@ async def test_answer_contributors(monkeypatch, pattern, expected):
     result = await engine.dispatch(task)
     assert result.status == expected
     assert result.aggregated_output == ("no" if routing else "yes")
+    # The answer alone, not a list of steps: nothing of this run is missing.
+    assert stopped_findings(result) == ("yes" if expected == "partial" else "")
     if pattern == "vote":
         assert result.metadata["vote_tally"] == {"yes": 2, "no": 1}

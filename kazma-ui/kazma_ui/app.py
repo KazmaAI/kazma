@@ -29,7 +29,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from kazma_core.security.boot_guard import env_flag
+from kazma_core.security.boot_guard import env_flag, secret_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +254,13 @@ class KazmaAppBuilder:
             logger.debug("[env] Failed to load .env: %s", e)
             # Logging has no file yet; _adopt_process_environment repeats it.
             self._env_load_error = f"{type(e).__name__}: {e}"[:300]
+        # The installation file can override the factory's process environment.
+        if refusal := secret_refusal():
+            import sys
+
+            print(refusal, file=sys.stderr)
+            raise SystemExit(1)
+
         from kazma_core.paths import data_dir
         from kazma_core.runtime_ownership import RuntimeOwnership
 
@@ -1121,12 +1128,14 @@ class KazmaAppBuilder:
             # Load persisted workers from WorkerRegistry (swarm_registry.json)
             try:
                 from kazma_core.swarm.config import WorkerConfig as _WC
-                from kazma_core.swarm.registry import get_worker_registry
+                from kazma_core.swarm.registry import get_worker_registry, worker_refusal
                 from kazma_core.swarm.task import WorkerCapabilities as _Caps
 
                 _reg = get_worker_registry()
                 _yaml_count = len(self.swarm_manager.worker_names)
                 for entry in _reg.list_all():
+                    if worker_refusal(entry):
+                        continue
                     if self.swarm_manager.engine.get_worker(entry.name) is None if hasattr(self.swarm_manager.engine, "get_worker") else entry.name not in getattr(self.swarm_manager.engine, "_workers", {}):
                         self.swarm_manager.engine.add_worker(
                             _WC(
@@ -1150,7 +1159,7 @@ class KazmaAppBuilder:
                         _total - _yaml_count,
                     )
             except Exception as e:
-                logger.warning("[Swarm] Failed to load persisted workers: %s", e)
+                logger.warning("[Swarm] Failed to load persisted workers: %s", type(e).__name__)
 
             try:
                 self.swarm_manager.engine.restore_paused_tasks()

@@ -70,15 +70,20 @@ _CODES: tuple[tuple[type[BaseException], str], ...] = (
 )
 
 _REDACTED = "<redacted>"
-#: Windows and POSIX paths. The trailing run is possessive, so a long path
-#: cannot be re-scanned. ``(?![\\/])`` keeps the ``s://`` of a URL.
+# Consume web URLs first. Known roots also occur glued to words and flags.
+_KNOWN_ROOT = r"(?i:/(?:home|users|root|etc|var|opt)/)"
+_PRIVATE_ROOT = re.compile(_KNOWN_ROOT)
+_ROOT_IN_ADDRESS = re.compile(r"(?<=[=,])" + _KNOWN_ROOT + r"[^\s'\"&]*+")
 _REDACT_PATHS = re.compile(
-    r"""(?ix)
-    \b[A-Za-z]:[\\/](?![\\/])[^\s'"]*+
-    | /(?:home|Users|root|etc|var|opt)/[^\s'"]*+
-    """,
-    re.IGNORECASE | re.VERBOSE,
+    r"""(?P<web>(?i:https?://)[^\s'"]++)|"""
+    r"""(?P<quote>(?P<single>')|")?(?P<path>"""
+    r"""(?:\b(?i:file|sqlite(?:\+aiosqlite)?):(?=[\\/])|\b[A-Za-z]:[\\/]|"""
+    + _KNOWN_ROOT +
+    r"""|(?<![\w\\/])(?:/(?=[^\W_]|[.~])|\\\\))"""
+    r"""(?(quote)(?(single)[^'\r\n]*+|[^"\r\n]*+)|[^\s'"]*+))(?(quote)(?P=quote))"""
 )
+_CLOSING = ".,!?:;)،؛؟\x60\u200e\u200f\u2066\u2067\u2068\u2069"
+_ROUTE = re.compile(r"/(?:api/|health/|openai/|v[0-9]++(?:beta)?(?:/|$)|(?:settings/\w++$))")
 #: How a value is told from an ordinary word. One rule, used by
 #: :func:`redact_secrets` and by :func:`redact_prose_secrets` (the log writer
 #: reads it through ``mask_urls_in_text``). A colon, an equals sign, or a
@@ -271,7 +276,21 @@ class _Redactor:
     token shape (``security.token_shapes``)."""
 
     def sub(self, replacement: str, text: str) -> str:
-        stripped = _REDACT_PATHS.sub(replacement, str(text))
+        def hide_path(match: re.Match[str]) -> str:
+            if match["web"]:
+                return _ROOT_IN_ADDRESS.sub(lambda _: replacement, match[0])
+            path = match["path"]
+            if not path.startswith("/") or _PRIVATE_ROOT.search(path):
+                return replacement
+            # Provider diagnostics name routes, and quoted commands can include arguments.
+            if ".." in path.replace("\\", "/").split("/"):
+                return replacement
+            clean = path.rstrip(_CLOSING)
+            if _ROUTE.match(clean) or ("/" not in clean[1:] and clean[1:].partition(" ")[0].isidentifier()):
+                return match[0]
+            return replacement
+
+        stripped = _REDACT_PATHS.sub(hide_path, str(text))
         return _redact_secret_text(stripped, _REDACT_SECRETS, replacement)
 
 
@@ -338,24 +357,22 @@ def redact_secrets(text: str) -> str:
     return mask_tokens(_mask_labels(text, _REDACT_SECRETS, _REDACTED), _REDACTED)
 
 
-# Each quoted run stops at the next quote, each bare run at whitespace.
-# A slash inside a word or a URL is not the start of a server path.
-_TOOL_PATH = re.compile(
-    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
-    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
-)
-
-
 def tool_error_reason(message: str) -> str:
     """Keep the diagnostic, hiding credentials and absolute directories."""
     from kazma_core.security.url_credentials import mask_url_userinfo
 
     def filename(match: re.Match[str]) -> str:
+        if match["web"]:
+            return _ROOT_IN_ADDRESS.sub(lambda root: root[0].replace("\\", "/").rsplit("/", 1)[-1] or "<path>", match[0])
+        # A match glued to a word is the tail of a relative path (src/home/page.tsx).
+        if not match["quote"] and match.start() and safe[match.start() - 1].isalnum():
+            return match[0]
         quote = match["quote"] or ""
         name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
         return quote + (name or "<path>") + quote
 
-    return _TOOL_PATH.sub(filename, redact_secrets(mask_url_userinfo(message)))
+    safe = redact_secrets(mask_url_userinfo(message))
+    return _REDACT_PATHS.sub(filename, safe)
 
 
 def verbose_errors() -> bool:
