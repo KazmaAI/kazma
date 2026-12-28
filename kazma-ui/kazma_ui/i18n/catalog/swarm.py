@@ -7,7 +7,13 @@ One slice of the translation catalog, extracted from the former
 
 from __future__ import annotations
 
+from kazma_core.swarm.pipeline_steps import PIPELINE_WORDS
+
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    **PIPELINE_WORDS,
+    "swarm.pipeline_no_workers": {"en": "No workers yet. Add one in the Worker Registry.",
+                                  "ar": "لا يوجد عمال بعد. أضف عاملًا في سجل العمال."},
+    "swarm.choose_worker": {"en": "Choose a worker", "ar": "اختر عاملًا"},
     "swarm.accumulated_cost": {
         "ar": "التكلفة المتراكمة",
         "en": "Accumulated Cost",

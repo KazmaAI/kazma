@@ -7,9 +7,10 @@ vault, and it is allowed to touch your files, your shell and your repo. A
 release you cannot verify is a release you are taking on trust, and "trust me"
 is the one thing this project is not willing to ask for.
 
-So every release artifact is **signed**, carries **build provenance**, and
+So every release from 0.21.2 on is **signed**, carries **build provenance**, and
 ships an **SBOM**. This page is how you check all three. None of it requires
-an account, a vendor, or a paid service.
+a paid service, and only step 1 needs an account: a free one at GitHub, for
+`gh auth login`.
 
 ---
 
@@ -46,7 +47,8 @@ installs it only when the file's SHA-256 matches the release's `SHA256SUMS`
 and, where GitHub reports one, GitHub's own digest of the asset, and (since
 2026-11) the wheel's Sigstore bundle verifies: chained to Sigstore, recorded
 in its transparency log, over the wheel's SHA-256, and naming
-`.github/workflows/release.yml` of `KazmaAI/kazma` run from `main` or a `v*`
+`.github/workflows/release.yml` of `KazmaAI/kazma` (or of `Mubder/kazma`, its
+name through v0.22.1) run from `main` or a `v*`
 tag (`kazma_cli/release_signature.py`). The checksums live in the same release
 as the wheel, so whoever could change its files could change them too; the
 signature cannot be made without running the release workflow here. A release
@@ -169,6 +171,8 @@ say `@refs/tags/v...`. Check the run if you are unsure which one applies.
 sha256sum -c SHA256SUMS
 ```
 
+If you downloaded only some of the files, add `--ignore-missing`.
+
 Weakest of the three on its own — a checksum file can be replaced alongside
 the artifacts. It is worth running because `SHA256SUMS` is *also* signed, so
 verifying its Sigstore bundle first makes the checksums meaningful.
@@ -179,7 +183,8 @@ verifying its Sigstore bundle first makes the checksums meaningful.
 
 `kazma-<version>.cdx.json` is CycloneDX 1.6, generated from `uv.lock` rather
 than from the build machine's environment. That distinction matters: it
-describes the exact pinned set that `uv sync` installs for you, not whatever
+describes the exact pinned set that a plain `uv sync` installs for you (the
+optional extras come on top), not whatever
 the CI runner happened to resolve on the day. The generator itself is one
 release too (`cyclonedx-bom==9.0.2`), as is every tool a workflow or build
 script runs through `uvx` or `npx`: with no version they run whatever the
@@ -188,7 +193,7 @@ registry serves that day.
 Feed it to whatever your organisation already uses. For a quick look:
 
 ```bash
-# Component count and licences
+# Component count and CycloneDX version
 python - <<'PY'
 import json
 d = json.load(open("kazma-0.23.0.cdx.json", encoding="utf-8"))
@@ -291,7 +296,8 @@ project:
    `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`
    (empty for the project's default), and `KAZMA_WINDOWS_SIGNING` =
    `signpath`.
-3. Signed releases carry the line SignPath Foundation's terms ask for:
+3. Write the line SignPath Foundation's terms ask for into each signed
+   release's notes (the workflow does not add it):
    "Free code signing provided by SignPath.io, certificate by SignPath
    Foundation".
 

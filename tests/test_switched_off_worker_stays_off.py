@@ -92,7 +92,7 @@ def test_pipeline(saved):
     from kazma_gateway.routers.pipeline import create_pipeline_router
     validate = next(r.endpoint for r in create_pipeline_router().routes if r.path.endswith("/validate"))
     node = {"id": "a", "worker_name": "quiet", "task_description": "work"}
-    assert json.loads(validate({"nodes": [node]}).body)["errors"] == [OFF]
+    assert json.loads(validate({"nodes": [node]}).body)["errors"] == [f"Step 1. {OFF}"]
 
 @pytest.mark.parametrize("path", ["dispatch", "workers", "workers/spawn", "workers/quiet/start"])
 def test_page(saved, client, path):

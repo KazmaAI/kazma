@@ -6,7 +6,7 @@ sidebar_position: 3
 
 > This page is published at [kazma.ai/docs/hub/finding-skills/](https://kazma.ai/docs/hub/finding-skills/) ([Arabic](https://kazma.ai/ar/docs/hub/finding-skills/)).
 
-Discover and install skills from the Hub registry and built-in natives.
+Find skills in the Hub registry and among the built-in natives.
 
 ## Search
 
@@ -20,9 +20,9 @@ kazma hub search --author "kazma-team"
 ## Browse installed
 
 ```bash
-kazma hub list
-kazma hub info author/skill-name
-kazma hub stats
+kazma hub list     # installed skills; find a registered one with search
+kazma hub info "kazma-hub://author/skill-name@1.0.0"
+kazma hub stats    # needs a reachable hub API
 ```
 
 ## Install
@@ -31,12 +31,12 @@ Installing a hub skill is not implemented. `kazma hub install` (and the
 `kazma wizard` installer, and the Skills page for a `kazma-hub://` id) says so
 and installs nothing: the hub registry lists skills but cannot fetch one or
 give the agent its tools. Install an Agent Skill instead (an `owner/repo` or a
-GitHub URL, from the Skills page or `kazma agent-skills`).
+GitHub URL, from the Skills page).
 
-Uninstall:
+Remove a skill from the registry (its files stay on your disk):
 
 ```bash
-kazma hub uninstall author/skill-name
+kazma hub uninstall "kazma-hub://author/skill-name@1.0.0"
 ```
 
 ## Built-in native skills
