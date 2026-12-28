@@ -33,7 +33,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from kazma_core.memory import forget, forget_journal
+from kazma_core.memory import backup, forget, forget_journal, topic_summaries
+from kazma_core.memory.worker_bootstrap import _converge_forgets
 
 from tests._memory_plant import open_mem
 
@@ -414,7 +415,6 @@ def test_negative_control_the_old_restore_and_import_are_caught():
 @pytest.mark.parametrize("refuse", [True, False])
 def test_queued_forget_in_private_copy(mem, monkeypatch, refuse):
     from kazma_core.db import sqlite_snapshot
-    from kazma_core.memory import backup, topic_summaries
     from kazma_core.memory.consolidator import _defer_turn_memory
 
     live = mem.dir / "memory_state.db"
@@ -450,7 +450,6 @@ def test_queued_forget_in_private_copy(mem, monkeypatch, refuse):
 
 
 def test_private_restore(mem, monkeypatch):
-    from kazma_core.memory import backup
     from kazma_core.memory.recall import recall
     from kazma_core.security.file_access import readable_by_others
 
@@ -489,7 +488,6 @@ def test_private_restore(mem, monkeypatch):
     assert not stage.exists()
     stage.mkdir()
     (stage / live.name).write_bytes(b"interrupted")
-    from kazma_core.memory.worker_bootstrap import _converge_forgets
 
     with backup._restore_lock:
         _converge_forgets()
@@ -505,8 +503,6 @@ def test_private_restore(mem, monkeypatch):
 @pytest.mark.parametrize("held", [False, True])
 def test_late_forget(mem, monkeypatch, held):
     """A forget of the last moment counts, also while another program holds the private copy open."""
-    from kazma_core.memory import backup
-    from kazma_core.memory.worker_bootstrap import _converge_forgets
 
     ids = _turns(mem)
     stage = mem.dir / ".memory_state.db.restore"
@@ -544,8 +540,6 @@ def test_late_forget(mem, monkeypatch, held):
 @pytest.mark.parametrize("stop", ["room", "link"])
 def test_a_restore_that_cannot_prepare_changes_nothing(mem, monkeypatch, stop):
     from kazma_core import data_folder
-    from kazma_core.memory import backup
-    from kazma_core.memory.worker_bootstrap import _converge_forgets
     from tests.test_file_moves import _junction
 
     _turns(mem)
@@ -569,13 +563,12 @@ def test_a_restore_that_cannot_prepare_changes_nothing(mem, monkeypatch, stop):
 @pytest.mark.parametrize("name", ["memory_state.db", "notes.db", "ذاكرة العمل.db", "custom/notes.db", "../external/notes.db"])
 def test_the_private_copy_is_declared_and_in_no_backup(tmp_path, name, monkeypatch):
     from kazma_core.backup.universal import selectable_databases
-    from kazma_core.memory.backup import _private_folder
     from kazma_core.store_registry import DATA_DIR_ENTRIES, carried_in_bundle, is_kazma_store
 
     data = tmp_path / "data"
     monkeypatch.setenv("KAZMA_DATA_DIR", str(data))
     monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(data / name))
-    folder = _private_folder()
+    folder = backup._private_folder()
     folder.mkdir(parents=True)
     stage = folder / "memory_state.db"
     stage.touch()

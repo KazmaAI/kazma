@@ -470,7 +470,7 @@ def test_the_memory_restore_reads_every_spaces_chats_as_the_install(monkeypatch:
     space's: their turns never reach memory (§15 F)."""
     from kazma_core.memory import backup, forget
 
-    monkeypatch.setattr(backup, "_is_memory_backup", lambda path: True)
+    monkeypatch.setattr(backup, "_memory_backup_bytes", lambda path: 4096)
     monkeypatch.setattr("kazma_core.db.sqlite_snapshot.snapshot_copy", lambda src, dest: None)
     monkeypatch.setattr(backup, "_bring_schema_up_to_date", lambda path: None)
     monkeypatch.setattr("kazma_core.memory.graph_sync.mark_full_due", lambda why: None)

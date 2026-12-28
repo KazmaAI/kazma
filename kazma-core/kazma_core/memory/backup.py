@@ -201,15 +201,6 @@ def is_memory_backup_name(name: str) -> bool:
     return _memory_backup_stamp(name) is not None
 
 
-def memory_backup_files() -> list[Path]:
-    """List and restore only regular copies found directly in the backup directory."""
-    from kazma_core.paths import backups_dir
-
-    root = Path(backups_dir()).resolve()
-    return [p for p in root.glob("*_*.db") if is_memory_backup_name(p.name)
-            and not p.is_symlink() and p.is_file() and p.resolve().parent == root]
-
-
 def memory_backup_path(name: str) -> Path | None:
     """Where the memory database's backup a request names is, or None.
 
@@ -225,24 +216,20 @@ def memory_backup_path(name: str) -> Path | None:
     return Path(backups_dir()) / f"{_memory_backup_prefix()}_{stamp}.db"
 
 
-def _is_memory_backup(path: Path) -> bool:
-    """Whether the file at *path* holds the memory database's own tables,
-    read without writing anything (``immutable=1``)."""
+def _memory_backup_bytes(path: Path) -> int:
+    """Size of the SQLite pages to copy, or zero for an unreadable or unrelated file."""
     import sqlite3
+    from contextlib import closing
+    from kazma_core.db.sqlite_session import connect_read_only
 
     try:
-        from kazma_core.db.sqlite_session import connect_read_only
-
-        conn = connect_read_only(path, snapshot=True)  # a backup file: no one writes it
+        with closing(connect_read_only(path, snapshot=True)) as conn:
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if _MEMORY_TABLES <= names:
+                return conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
     except (OSError, ValueError, sqlite3.Error):
-        return False
-    try:
-        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    except sqlite3.Error:
-        return False
-    finally:
-        conn.close()
-    return _MEMORY_TABLES <= names
+        return 0
+    return 0
 
 
 class ForgetsPending(RuntimeError):
@@ -274,8 +261,7 @@ def _remove_private_copy(folder: Path) -> None:
 
 
 def _drop_private_copy(folder: Path) -> None:
-    """Remove the copy when that works now. Another program may hold it open; memory
-    doesn't depend on it, and the next pass tries again (:func:`clear_unfinished_restore`)."""
+    """Maintenance retries if another program holds the copy open."""
     try:
         _remove_private_copy(folder)
     except OSError as exc:
@@ -291,7 +277,7 @@ def clear_unfinished_restore() -> None:
             _restore_lock.release()
 
 
-def _prepare_and_copy(src: Path, live: Path) -> int:
+def _prepare_and_copy(src: Path, live: Path, needed: int) -> int:
     """Bring *src* up to date in a private copy, forgets first, then put it over *live*
     in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
     The copy has a folder of its own, so that SQLite's side files are private too."""
@@ -308,7 +294,6 @@ def _prepare_and_copy(src: Path, live: Path) -> int:
     stage = folder / "memory_state.db"
     with _restore_lock:
         _remove_private_copy(folder)
-        needed = 2 * src.stat().st_size
         if any((free := _free_bytes(path)) is not None and free < needed for path in {folder.parent, live.parent}):
             raise OSError("Insufficient space for a private memory copy")
         folder.mkdir(mode=0o700)
@@ -360,10 +345,11 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
 
     from kazma_core.memory.graph_sync import mark_full_due
 
-    if not _is_memory_backup(Path(src)):
+    size = _memory_backup_bytes(Path(src))
+    if not size:
         raise NotAMemoryBackup(f"{Path(src).name} is not a backup of the memory database")
     started = time.monotonic()
-    applied = _prepare_and_copy(Path(src), Path(primary_memory_db()))
+    applied = _prepare_and_copy(Path(src), Path(primary_memory_db()), 2 * size)
     # The Neo4j copy holds the facts written since the backup: the next graph
     # sync pass compares every fact (the queue knows nothing of them).
     mark_full_due("memory restored")

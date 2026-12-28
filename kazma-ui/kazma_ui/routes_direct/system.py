@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from fastapi import Request
@@ -18,6 +19,15 @@ from kazma_core.errors import described_error, safe_error
 logger = logging.getLogger(__name__)
 
 __all__ = ["register_system_routes"]
+
+
+def _memory_backup_files() -> list[Path]:
+    """List and restore only regular copies found directly in the backup directory."""
+    from kazma_core.memory.backup import is_memory_backup_name
+    from kazma_core.paths import backups_dir
+    root = Path(backups_dir()).resolve()
+    return [p for p in root.glob("*_*.db") if is_memory_backup_name(p.name)
+            and not p.is_symlink() and p.is_file() and p.resolve().parent == root]
 
 
 def register_system_routes(self: Any) -> None:
@@ -292,11 +302,9 @@ def register_system_routes(self: Any) -> None:
     def _list_memory_backups():
         from contextlib import suppress
 
-        from kazma_core.memory.backup import memory_backup_files
-
         try:
             backups: list[dict[str, Any]] = []
-            for f in sorted(memory_backup_files(), reverse=True):
+            for f in sorted(_memory_backup_files(), reverse=True):
                 with suppress(OSError):
                     st = f.stat()
                     backups.append({
@@ -837,10 +845,7 @@ def register_system_routes(self: Any) -> None:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="invalid backup name")
         import sqlite3
-        from pathlib import Path
-
         from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, memory_backup_path
-        from kazma_core.memory.backup import memory_backup_files
         from kazma_core.paths import primary_memory_db
 
         # Only a backup of the memory database, never the operations
@@ -853,7 +858,7 @@ def register_system_routes(self: Any) -> None:
             raise HTTPException(status_code=400, detail="not_a_memory_backup")
 
         try:
-            src = next((p for p in memory_backup_files() if p.name == named.name), None)
+            src = next((p for p in _memory_backup_files() if p.name == named.name), None)
             if src is None:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=404, detail=f"backup {backup_name!r} not found")

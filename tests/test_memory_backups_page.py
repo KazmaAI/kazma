@@ -106,12 +106,12 @@ def test_restoring_the_operations_copy_is_refused_and_memory_stays(mem):
 
 
 def test_a_copy_renamed_like_a_memory_backup_is_refused_by_its_tables(mem):
-    from kazma_core.memory.backup import NotAMemoryBackup, _is_memory_backup, restore_memory_backup
+    from kazma_core.memory.backup import NotAMemoryBackup, _memory_backup_bytes, restore_memory_backup
 
     state, ops = _backups(mem)
     disguised = ops.with_name("memory_state_1.db")
     shutil.copy2(ops, disguised)
-    assert _is_memory_backup(state) and not _is_memory_backup(disguised)
+    assert _memory_backup_bytes(state) == state.stat().st_size > 0 and not _memory_backup_bytes(disguised)
     with pytest.raises(NotAMemoryBackup):
         restore_memory_backup(disguised)
     resp = _client().post("/api/system/memory/restore", json={"backup_name": disguised.name})
@@ -181,28 +181,23 @@ def test_restore_pending_words_and_counts(mem, monkeypatch, stem):
     client = _client()
     assert [b["name"] for b in client.get("/api/system/memory/backups").json()["backups"]] == [state.name]
 
-    def restore():
-        return client.post("/api/system/memory/restore", json={"backup_name": state.name})
-
-    def request_forget(name):
-        forget_journal.append("summary", tenant_id="default", summary_id=name)
-
+    request = {"backup_name": state.name}
     def unavailable(*args, **kwargs):
         raise RuntimeError("unavailable")
 
-    request_forget("first")
+    forget_journal.append("summary", tenant_id="default", summary_id="first")
     with monkeypatch.context() as patch:
         patch.setattr(topic_summaries, "forget_summary", unavailable)
-        response = restore()
+        response = client.post("/api/system/memory/restore", json=request)
         assert response.status_code == 409
         assert response.json() == {"detail": "forgets_pending", "forgets_pending": 1}
 
     def late(why):
-        request_forget("late")
+        forget_journal.append("summary", tenant_id="default", summary_id="late")
         monkeypatch.setattr(topic_summaries, "forget_summary", unavailable)
 
     monkeypatch.setattr(graph_sync, "mark_full_due", late)
-    result = restore().json()
+    result = client.post("/api/system/memory/restore", json=request).json()
     assert result["status"] == "success" and result["forgets_pending"] == 1
     js = (Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui/static/js/memory_console.js").read_text("utf-8")
     for key, words in (("restore_refused", ("Try again", "المحاولة")), ("restore_pending", ("restored", "استُعيدت"))):
