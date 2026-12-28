@@ -21,12 +21,12 @@ kazma hub check-certification ./my-skill --json
 
 ## Levels (guidance, not separate CLI flags)
 
-Documentation and badge assets describe Basic / Standard / Premium tiers. **There is no** `kazma hub submit --level standard` flag. Levels are product/guidance labels; local scoring is pass/fail per requirement, not a CLI enum.
+Documentation and badge assets describe Basic / Standard / Premium tiers. **There is no** `kazma hub submit --level standard` flag. `check-certification` shows each of its six checks and, at the end, whether the skill qualifies for the basic and the standard badge. Premium is only a label.
 
 | Label | Intent |
 |-------|--------|
-| Basic | Manifest valid, tools load, basic tests |
-| Standard | + security lint pass, docs |
+| Basic | At least three of the six checks met and a security score of 80 or more |
+| Standard | All six checks met and a security score of 90 or more |
 | Premium | + deeper review / benchmarks (operator-defined process) |
 
 ## Remote submit (optional)
@@ -36,7 +36,7 @@ kazma hub submit ./my-skill --source-url https://github.com/org/skill
 kazma hub status <submission_id>
 ```
 
-Requires a reachable hub API. If the POST fails, the skill is still usable after local `register`.
+Requires a reachable hub API. If the POST fails, the entry that local `register` made stays as it is.
 
 ## Badges in manifests
 
