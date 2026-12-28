@@ -1647,7 +1647,8 @@ async def tool_worker_node(
                 with _graph_authority, turn_scope(_turn_seen, _user_text):
                     from kazma_core.swarm.wait_clock import bind_deadline, step_deadline
 
-                    async with file_task.scope(_steps.get(id(tc)), human), asyncio.timeout(None) as timer:
+                    timer = asyncio.timeout(None)  # a waiting card pauses it
+                    async with file_task.scope(_steps.get(id(tc)), human):
                         with bind_deadline(timer) as clock:
                             async with heartbeat_ticker(
                                 str(state.get("thread_id") or ""),

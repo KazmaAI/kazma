@@ -189,12 +189,12 @@ async def test_finished_at_limit(monkeypatch, case):
 
     if case != "cleanup":
         monkeypatch.setattr(asyncio, "wait", same_tick)
+    timer = asyncio.timeout(None)
     with pytest.raises(asyncio.CancelledError) if case == "stop" else nullcontext():
-        async with asyncio.timeout(None) as timer:
-            assert await bounded_cancel.wait_for_bounded(done(), 1, what="write", deadline=timer) == "saved"
-            if case == "cleanup":
-                assert timer.when() is None
-                await asyncio.sleep(0)
+        assert await bounded_cancel.wait_for_bounded(done(), 1, what="write", deadline=timer) == "saved"
+    if case != "stop":  # what the caller still has to do isn't cut off by the limit
+        await asyncio.sleep(0)
+        assert asyncio.current_task().cancelling() == 0
 
 
 @pytest.mark.asyncio
