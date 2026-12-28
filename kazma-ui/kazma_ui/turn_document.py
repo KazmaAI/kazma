@@ -734,6 +734,37 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
     return n if n > 0 else None
 
 
+#: The most thinking text a turn keeps, its marks included (§56), and the mark where some was left out.
+THINKING_KEEP_CHARS = 16_000
+THINKING_CUT = "\n\n[…]\n\n"
+
+
+def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*parts* with one limit for all the turn's thinking, the newest first: the
+    text it falls in keeps its end behind a mark, older ones none (no block)."""
+    out, room = [dict(part) for part in parts], THINKING_KEEP_CHARS
+    for part in reversed(out):
+        text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
+        if len(text) > room:
+            start = len(text) + len(THINKING_CUT) - room
+            # An older mark that begins before the cut and ends after it goes whole.
+            mark = text.find(THINKING_CUT, start - len(THINKING_CUT) + 1, start + len(THINKING_CUT))
+            text, room = text[start if mark < 0 else mark + len(THINKING_CUT):], 0
+            part["text"] = THINKING_CUT + text if text else ""
+        room = max(0, room - len(text))
+    return out
+
+
+def _thought_rank(part: dict[str, Any], other: dict[str, Any]) -> tuple[bool, bool, int, int]:
+    """How much of a thought *part* holds: any words, all of *other*'s (also a row
+    without ``total`` cut less), the length before any cut, and its own words."""
+    text, theirs = str(part.get("text") or ""), str(other.get("text") or "")
+    words, total = text.replace(THINKING_CUT, ""), int(part.get("total") or 0)
+    holds = text.startswith(theirs) or (
+        not total and words != text and words.endswith(theirs.replace(THINKING_CUT, "")))
+    return bool(words), holds, total or len(words), len(words)
+
+
 def _merge_thinking_part(
     existing: dict[str, Any] | None,
     incoming: dict[str, Any] | None,
@@ -748,16 +779,15 @@ def _merge_thinking_part(
     """
     if not isinstance(incoming, dict):
         return dict(existing) if isinstance(existing, dict) else {}
-    old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
-    new = str(incoming.get("text") or "")
-    text = new
-    if not new or (old.startswith(new) and len(old) > len(new)):
-        text = old
+    old = existing if isinstance(existing, dict) else {}
+    kept = old if _thought_rank(old, incoming) > _thought_rank(incoming, old) else incoming
     out: dict[str, Any] = {
         "type": "thinking",
         "segment": str(incoming.get("segment") or ""),
-        "text": text,
+        "text": str(kept.get("text") or ""),
     }
+    if kept.get("total"):
+        out["total"] = kept["total"]
     # The closed duration ("Thought for N s") survives a later text-only
     # checkpoint. A reload paints it; the live page no longer has the clock.
     secs = _closed_seconds(incoming)
@@ -922,6 +952,8 @@ def _merge_ordered(
                 if not part.get("placed"):
                     merged.pop("placed", None)
                 out[at] = merged
+                if held.get("placed") and out[-1].get("type") == "thinking":
+                    out.append(out.pop(at))  # saved after the closer's answer, thought before it
             elif kind == "tool":
                 out[at] = merge_tool_part(out[at], part)
             elif kind == "hitl":

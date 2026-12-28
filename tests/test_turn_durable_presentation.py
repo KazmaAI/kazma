@@ -25,9 +25,11 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from kazma_ui.turn_document import THINKING_CUT, THINKING_KEEP_CHARS, bounded_turn_thinking
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -175,6 +177,79 @@ def test_a_closed_thinking_stretch_stores_its_seconds(session) -> None:
     ]
     assert len(thinking) == 1, thinking
     assert int(thinking[0].get("seconds") or 0) >= 1
+
+
+def test_a_turn_keeps_a_bounded_amount_of_thinking(session) -> None:
+    """The limit is the turn's, marks included, however many calls and runs think in it. The newest text stays."""
+    from kazma_ui.sse_chat._streaming import DurablePresentation, _ThinkingText
+    sid, turn = session
+    def kept(piece: str) -> list[str]:
+        thought.add(piece)
+        dp.note_thinking(thought.segment, thought.text, time.monotonic(), thought.total)
+        assert asyncio.run(dp.commit("", force=True))
+        return [p["text"] for p in _row(sid, turn)["parts"]]
+    said = [f"{n:02} " + "كلمة 😀 " * 140 for n in range(20)]
+    for n, text in enumerate(said):
+        dp, thought = dp if n % 10 else DurablePresentation(sid, turn, sid), _ThinkingText(str(n))
+        texts = kept(text)
+    cut = next(n for n in range(20) if texts[n])
+    assert texts[cut][:7] == THINKING_CUT and said[cut].endswith(texts[cut][7:]) and texts[cut + 1:] == said[cut + 1:], texts[cut][:20]
+    assert cut > 0 and sum(map(len, texts)) == THINKING_KEEP_CHARS, list(map(len, texts))
+    assert len(kept("a" * (15_999 - len(said[19])))[19]) == 15_999
+    *older, last = kept("b" * 20_001 + ".")
+    assert older == [""] * 19 and last.startswith(said[19]) and last.endswith("b.") and len(last) == THINKING_KEEP_CHARS
+    assert _row(sid, turn)["parts"][19]["total"] == 36_001
+
+
+def test_the_newest_thinking_has_the_first_right_to_the_room() -> None:
+    """Wherever the limit falls in an older text, also in its mark: the total is strict and no mark is split or doubled."""
+    from kazma_ui.sse_chat._streaming import _bounded_thinking
+    def kept(*texts: str) -> list[str]:
+        return [p["text"] for p in bounded_turn_thinking([{"type": "thinking", "text": text} for text in texts])]
+    whole = "".join(f"{n} فكرة " for n in range(100))
+    for room in range(420):
+        older, twice, newest = kept("OK", _bounded_thinking(whole, 400), "x" * (THINKING_KEEP_CHARS - room))
+        assert older == ("OK" if room >= 402 else "") and len(older + twice) <= room == THINKING_KEEP_CHARS - len(newest)
+        assert all(piece in whole for piece in twice.split(THINKING_CUT)), (room, twice)
+    assert kept("OK", _bounded_thinking("y" * 17_005))[0] == ""
+    assert kept("[" * 50, "x" * (THINKING_KEEP_CHARS - 40))[0] == THINKING_CUT + "[" * 33
+    assert sum(map(len, kept(*["abc"] * 5_334))) <= THINKING_KEEP_CHARS
+
+
+def test_a_refused_save_keeps_the_order_and_is_tried_again(session, monkeypatch, caplog) -> None:
+    """Not at every token but after the interval, with all that is open. The
+    turn's last save does not wait, tries a few times and says when it failed."""
+    from kazma_ui.sse_chat import _streaming
+    sid, turn = session
+    clock, fails, calls, save, more = [0.0], [], [], _streaming._turn_runtime.persist_reply, "x" * _streaming.DURABLE_TEXT_CHARS
+    refused, raised = (lambda: False), (lambda: 1 / 0)
+    def store(*args: Any, **kw: Any) -> bool:
+        calls.append(1)
+        return fails.pop()() if fails else save(*args, **kw)
+    def commit(at: float, text: str, **kw: Any) -> tuple[bool, int, int]:
+        clock[0], before = at, len(calls)
+        return asyncio.run(dp.commit(text, **kw)), len(calls) - before, dp.writes
+    monkeypatch.setattr(_streaming._turn_runtime, "persist_reply", store)
+    monkeypatch.setattr(_streaming, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    dp, said = _streaming.DurablePresentation(sid, turn, sid), ""
+    fails += [raised]
+    for n, (call, state) in enumerate((("c1", "running"), ("c1", "done"), ("c2", "running"))):
+        if state == "running":
+            dp.note_thinking(call, f"Why {call}.", clock[0])
+            said += f"Now {call}.\n\n"
+        dp.note({"type": "tool", "tool_call_id": call, "name": "current_datetime", "state": state})
+        assert commit(n / 10, said) == (False, n == 0, 0) and not dp.holds_text
+    for n in range(3, 8):
+        said += more
+        assert not dp.text_is_due(said, n / 10) and not dp.note_thinking("c2", said, n / 10) and commit(n / 10, said) == (False, 0, 0)
+    assert commit(2.1, said) == (True, 1, 1)
+    assert [p.get("text") or p["state"] for p in _row(sid, turn)["parts"]] == [
+        "Why c1.", "Now c1.", "done", said, "Now c2.", "running", more * 5]
+    fails += [raised, refused]
+    assert commit(10.0, said + "The end.") == (False, 1, 1)
+    assert commit(10.1, said + "The end.", force=True) == (True, 2, 2) and _row(sid, turn)["content"].endswith("The end.")
+    fails += [refused] * 9
+    assert commit(10.2, said + "Late.", force=True) == (False, 3, 2) and "last save was refused" in caplog.text
 
 
 def test_a_tool_row_advances_rather_than_duplicating(session) -> None:

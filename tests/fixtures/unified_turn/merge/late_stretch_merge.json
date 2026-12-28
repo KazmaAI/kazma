@@ -294,6 +294,7 @@
     "tool",
     "text"
    ]
-  }
+  },
+  {"name": "a short thought saved after the answer stands before it", "texts": ["Looking.", "Done."], "order": ["text", "tool", "thinking", "text"], "writes": [[{"type": "text", "text": "Looking.", "stretch": 0}, {"type": "tool", "name": "file_list", "call_id": "a", "state": "done"}], [{"type": "text", "text": "Done."}], [{"type": "thinking", "segment": "s#1", "text": "Why."}, {"type": "text", "text": "Done.", "stretch": 1}]]}
  ]
 }

@@ -679,7 +679,7 @@ def upsert_reply(
                         row["content"] = text
 
             if parts is not None:
-                from kazma_ui.turn_document import activity_of, merge_parts, text_of
+                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, text_of
 
                 existing_parts = (
                     row.get("parts") if isinstance(row.get("parts"), list) else []
@@ -692,7 +692,7 @@ def upsert_reply(
                     existing_parts,
                     parts,
                 )
-                row["parts"] = merged
+                row["parts"] = merged = bounded_turn_thinking(merged)
                 derived = text_of(merged)
                 if derived:
                     row["content"] = derived

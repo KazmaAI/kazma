@@ -391,6 +391,14 @@
     return found;
   }
 
+  /** Mirrors turn_document.py:_thought_rank; characters, not UTF-16 units. */
+  function thoughtRank(part, other) {
+    var shown = function(p) { return String(p.text || '').split('\n\n[\u2026]\n\n').join(''); };
+    var text = String(part.text || ''), mine = shown(part), size = Array.from(mine).length;
+    var holds = text.startsWith(String(other.text || '')) || (!part.total && mine !== text && mine.endsWith(shown(other)));
+    return [mine ? 1 : 0, holds ? 1 : 0, Number(part.total) || size, size];
+  }
+
   /**
    * Merge two records of the SAME stretch's thinking text. It only grows
    * while the stretch runs, and the page may hold more of it than the last
@@ -403,11 +411,11 @@
     if (!incoming || typeof incoming !== 'object') {
       return existing && typeof existing === 'object' ? existing : {};
     }
-    var oldT = String((existing && existing.text) || '');
-    var newT = String(incoming.text || '');
-    var text = newT;
-    if (!newT || (oldT.indexOf(newT) === 0 && oldT.length > newT.length)) text = oldT;
-    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
+    var a = thoughtRank(existing || {}, incoming), b = thoughtRank(incoming, existing || {});
+    var differs = [0, 1, 2, 3].find(function(n) { return a[n] !== b[n]; });
+    var kept = a[differs] > b[differs] ? existing : incoming;
+    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: String(kept.text || '') };
+    if (kept.total) out.total = kept.total;
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);
     if (!(secs > 0) && existing) secs = Number(existing.seconds);
@@ -717,7 +725,9 @@
           copy.type = 'text';
           copy.stretch = stretchOf(part);
           if (!part.placed) delete copy.placed;
+          var late = out[at].placed && out[out.length - 1].type === 'thinking';
           out[at] = copy;
+          if (late) out.push(out.splice(at, 1)[0]);  // saved after the closer's answer, thought before it
         } else if (part.type === 'tool') out[at] = mergeToolPart(out[at], part);
         else if (part.type === 'hitl') out[at] = mergeHitlPart(out[at], part);
         else if (part.type === 'reasoning') out[at] = mergeReasoningPart(out[at], part);
@@ -1590,14 +1600,15 @@
       var thought = String(ev.content || '');
       if (!thought) return doc;
       var segment = String(ev.segment || '');
-      var sofar = '';
+      var sofar = '', total = 0;
       for (var ti = 0; ti < next.parts.length; ti++) {
         var tp = next.parts[ti];
         if (tp && tp.type === 'thinking' && String(tp.segment || '') === segment) {
           sofar = String(tp.text || '');
+          total = thoughtRank(tp, tp)[2];  // never what the page holds of a cut one
         }
       }
-      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought }]);
+      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought, total: total + Array.from(thought).length }]);
       return next;
     }
     if (type === 'turn_heartbeat') {

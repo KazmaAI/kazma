@@ -225,6 +225,7 @@ from kazma_ui.sse_chat._persistence import (
 #: __init__). This module was the only module-level binding, and the only one
 #: that could go stale.
 from kazma_ui import turn_runtime as _turn_runtime
+from kazma_ui.turn_document import THINKING_CUT as _THINKING_CUT, THINKING_KEEP_CHARS
 
 __all__: list[str] = []
 
@@ -294,6 +295,7 @@ DURABLE_TEXT_INTERVAL_S = float(
 DURABLE_TEXT_CHARS = int(
     os.environ.get("KAZMA_TURN_DURABLE_CHARS", "600") or 600
 )
+LAST_SAVE_WAITS_S = (0.2, 0.8)  # between the tries of a turn's last save
 
 
 class DurablePresentation:
@@ -359,6 +361,7 @@ class DurablePresentation:
         # the stretch so the tool lands after it, not instead of it.
         self._flow: list[dict[str, Any]] = []
         self._pending: list[dict[str, Any]] = []
+        self._unsaved = False  # refused by the store: only the time brings the next try, not each token
         self._closed = ""
         self._arm_close = False
         # Whether the model has said something since the last closed stretch.
@@ -492,7 +495,7 @@ class DurablePresentation:
             ]
         return parts
 
-    def note_thinking(self, segment: str, text: str, now: float) -> bool:
+    def note_thinking(self, segment: str, text: str, now: float, total: int = 0) -> bool:
         """Record this stretch's thinking text so far; True when it is due a
         commit (the answer text's rule: :data:`DURABLE_TEXT_CHARS` new
         characters or :data:`DURABLE_TEXT_INTERVAL_S` seconds)."""
@@ -501,15 +504,16 @@ class DurablePresentation:
         seg = str(segment or "")
         if seg not in self._think_wall:
             self._think_wall[seg] = time.time()
-        self._thinking = {"type": "thinking", "segment": seg, "text": text}
-        return (len(text) - self._thinking_len >= DURABLE_TEXT_CHARS
+            self._thinking_len = 0
+        self._thinking = {"type": "thinking", "segment": seg, "text": text, **({"total": total} if total else {})}
+        return (len(text) - self._thinking_len >= DURABLE_TEXT_CHARS and not self._unsaved
                 or (now - self._thinking_at) >= DURABLE_TEXT_INTERVAL_S)
 
     def text_is_due(self, text: str, now: float) -> bool:
         if not self.enabled:
             return False
         self._open_text(text)  # notes that the model is speaking
-        if len(text) - self._last_len >= DURABLE_TEXT_CHARS:
+        if len(text) - self._last_len >= DURABLE_TEXT_CHARS and not self._unsaved:
             return True
         return bool(text) and (now - self._last_at) >= DURABLE_TEXT_INTERVAL_S
 
@@ -522,12 +526,14 @@ class DurablePresentation:
         if not self.enabled:
             return False
         now = time.monotonic()
-        wants_text = force or self.text_is_due(text, now)
+        wants_text = force or self._unsaved or self.text_is_due(text, now)
         thinking = self._thinking
         if not self._pending and not wants_text and thinking is None and not self._arm_close:
             return False
         body = str(text or "")
         flow = [dict(p) for p in self._flow]
+        if thinking is not None:  # a call thinks before it speaks or asks for a tool
+            self._place(flow, thinking)
         closed, rest = self._closed, self._open_text(body)
         if self._arm_close:
             stretch = rest.strip()
@@ -536,8 +542,6 @@ class DurablePresentation:
             closed, rest = (body or closed), ""
         for part in self._pending:
             self._place(flow, part)
-        if thinking is not None:
-            self._place(flow, thinking)
         open_text = ""
         if wants_text and body:
             open_text = rest.strip()
@@ -549,9 +553,32 @@ class DurablePresentation:
             parts.append({"type": "text", "text": open_text, "stretch": self._next_stretch(parts)})
         if not parts:
             return False
+        # In their places before the save: what comes after a refused one stands after them.
+        self._flow, self._pending, self._thinking, self._closed = flow, [], None, closed
+        self._speaking, self._arm_close = self._speaking and not self._arm_close, False
+        if self._unsaved and not force and now - self._last_at < DURABLE_TEXT_INTERVAL_S:
+            return False
+        self._unsaved = True
+        for wait in (*LAST_SAVE_WAITS_S, 0) if force else (0,):
+            if await self._save(body if wants_text else "", parts):
+                break
+            await asyncio.sleep(wait)
+        else:  # only the time of this try is kept
+            self.failures += 1
+            self._last_at = self._thinking_at = time.monotonic()
+            if force:
+                logger.warning("[SSE] the last save was refused thread=%s turn=%s", self.thread_id[:12], self.reply_turn_id[:12])
+            return False
+        self._written, self._unsaved, self.writes = parts, False, self.writes + 1
+        if thinking := next((p for p in reversed(flow) if p.get("type") == "thinking"), None):
+            self._thinking_at, self._thinking_len = now, len(str(thinking.get("text") or ""))
+        if wants_text:
+            self._last_at, self._last_len = now, len(body)
+        return True
+
+    async def _save(self, text_out: str, parts: list[dict[str, Any]]) -> bool:
         try:
-            text_out = body if wants_text else ""
-            await asyncio.to_thread(
+            return await asyncio.to_thread(
                 _turn_runtime.persist_reply,
                 self.session_id,
                 self.reply_turn_id,
@@ -570,68 +597,39 @@ class DurablePresentation:
                 pending=not text_out.strip(),
                 thread_id=self.thread_id,
                 parts=parts,
-            )
-            self._flow = flow
-            self._written = parts
-            self._pending = []
-            self._closed = closed
-            if self._arm_close:
-                self._speaking = False
-            self._arm_close = False
-            if thinking is not None:
-                self._thinking = None
-                self._thinking_at = now
-                self._thinking_len = len(str(thinking.get("text") or ""))
-            self.writes += 1
-            if wants_text:
-                self._last_at = now
-                self._last_len = len(body)
-            return True
+            ) is not False
         except Exception:
-            self.failures += 1
             logger.warning(
                 "[SSE] durable presentation checkpoint failed thread=%s turn=%s",
                 self.thread_id[:12],
                 self.reply_turn_id[:12],
                 exc_info=True,
             )
-            # Pending parts stay queued: the next checkpoint carries them.
-            # `_flow` is unchanged, so a failed write is not applied twice.
             return False
 
 
-#: The most of one stretch's thinking text the turn keeps (§56: nothing a
-#: turn stores grows without bound): its first and last halves, an ellipsis
-#: between. A model can think for many minutes; the page shows all of it
-#: live, a reload shows this much.
-THINKING_KEEP_CHARS = 16_000
-_THINKING_CUT = "\n\n[…]\n\n"
-
-
 def _bounded_thinking(text: str, keep: int = THINKING_KEEP_CHARS) -> str:
-    """*text* with at most *keep* characters of its own: the first and last
+    """One segment's *text* in at most *keep* characters: its first and last
     halves around :data:`_THINKING_CUT`. Stable under appending: bounding
     ``_bounded_thinking(a) + b`` keeps the same head and the newest tail."""
-    if len(text) <= keep + len(_THINKING_CUT):
+    if len(text) <= keep:
         return text
-    half = keep // 2
-    return text[:half] + _THINKING_CUT + text[-(keep - half):]
+    half = (keep - len(_THINKING_CUT)) // 2
+    return text[:half] + _THINKING_CUT + text[half + len(_THINKING_CUT) - keep:]
 
 
 class _ThinkingText:
-    """One running stretch's thinking text, as the page gets it and the turn
-    keeps it (``agent/show_thinking.py``). A new model call's thinking (after
-    a tool) starts its own paragraph -- as :func:`_paragraph_break` does for
-    the answer -- or two calls' thinking ran together ("...search the
-    web.The results show...")."""
+    """The running stretch's thinking text, as the page gets it and the turn
+    keeps it. What is thought after a tool is a segment of its own."""
 
     def __init__(self, segment: str) -> None:
-        self.segment = segment
+        self.segment = self._run = segment
         self.text = ""
+        self._calls = self.total = 0  # total: all of its characters, also those not kept
         self._new_call = False
 
     def new_call(self) -> None:
-        """A model call starts after a tool: its thinking is a new paragraph."""
+        """A tool starts: what is thought after it is a new segment."""
         self._new_call = True
 
     def add(self, piece: str) -> str:
@@ -639,8 +637,11 @@ class _ThinkingText:
         if not piece:
             return ""
         if self._new_call and self.text.strip():
-            piece = "\n\n" + piece.lstrip()
+            self._calls += 1
+            self.segment = f"{self._run}#{self._calls}"
+            self.text, self.total, piece = "", 0, piece.lstrip()
         self._new_call = False
+        self.total += len(piece)
         self.text = _bounded_thinking(self.text + piece)
         return piece
 
@@ -1112,7 +1113,7 @@ async def _stream_langgraph_events(
                                 _piece = _thinking.add(str(_d.get("text") or ""))
                                 if _piece:
                                     if _durable.note_thinking(
-                                        _thinking.segment, _thinking.text, time.monotonic()
+                                        _thinking.segment, _thinking.text, time.monotonic(), _thinking.total
                                     ):
                                         await _durable.commit(content_acc)
                                     yield await emit_j("thinking", {
@@ -1436,7 +1437,7 @@ async def _stream_langgraph_events(
                             _piece = _thinking.add(str((data or {}).get("text") or ""))
                             if _piece:
                                 if _durable.note_thinking(
-                                    _thinking.segment, _thinking.text, time.monotonic()
+                                    _thinking.segment, _thinking.text, time.monotonic(), _thinking.total
                                 ):
                                     await _durable.commit(content_acc)
                                 yield await emit_j("thinking", {
@@ -2067,7 +2068,7 @@ async def _stream_langgraph_events(
                     "steps": list(_pp["steps"]),
                     "waiting": bool(_pp["waiting"]),
                 })
-                await _durable.commit(content_acc)
+                await _durable.commit(content_acc, force=True)
                 yield await emit_j("task_plan", {
                     "steps": _pp["steps"],
                     "waiting": _pp["waiting"],
