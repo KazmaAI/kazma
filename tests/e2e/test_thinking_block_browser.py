@@ -219,6 +219,7 @@ CALLS = {lang: [" ".join([said] * 120) for said in calls] for lang, calls in {
     "ar": ["أتحقق أولاً من التاريخ.", "الآن أقرأ التقويم.", "اليوم الثلاثاء، إذن أجيب."],
 }.items()}
 SIZES = {"phone": (390, 800), "desktop": (1280, 800)}
+TURNED = {"phone": (800, 390), "desktop": (700, 500)}
 
 _STEADY_JS = r"""(calls) => {
   let seq = 0, turn = 'steady'; const problems = [], chat = document.getElementById('chat-messages');
@@ -226,6 +227,7 @@ _STEADY_JS = r"""(calls) => {
   const toggles = () => [...last('.turn-flow-think-toggle')];
   const box = (i) => toggles()[i].parentNode.querySelector('.turn-flow-think-body');
   const shown = () => toggles().map((b, i) => (box(i).checkVisibility() ? box(i).textContent.trim() : ''));  // '' while closed
+  const whole = (i) => box(i).scrollHeight <= box(i).clientHeight + 1;
   const send = (type, more) => window.KazmaChat.applyTurnEvent({ turn_id: turn, seq: ++seq, type, ...more });
   const next = (id) => { turn = id; window.KazmaChat.beginVoiceTurn('And today?'); };
   const step = (type, more) => {  // while the turn runs, a block's text only grows
@@ -236,13 +238,20 @@ _STEADY_JS = r"""(calls) => {
   const tool = (call, row = { tool_name: 'current_datetime', tool_call_id: 'c' + call }) => [['token', { content: `Step ${call}. ` }],
     ['tool_start', row], ['tool_result', { ...row, result: 'ok' }]].forEach((one) => step(...one));
   const run = () => { think(0); tool(0); think(1); tool(1); think(2); step('token', { content: 'Tuesday.' }); };
+  const below = () => chat.scrollHeight - chat.scrollTop - chat.clientHeight;
   const now = () => {  // of the answer, its last line: narration until the end
     const range = document.createRange(), room = parseFloat(chat.firstElementChild.style.marginTop) || 0;
     range.selectNodeContents([...last('.message-text, .turn-narration')].pop());
-    const below = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
-    return { words: range.getBoundingClientRect().bottom, shown: shown(), below, top: chat.scrollTop, room };
+    return { words: range.getBoundingClientRect().bottom, shown: shown(), below: below(), top: chat.scrollTop, room };
   };
-  window.steady = { send, next, step, think, tool, run, now, shown, toggles, box, problems, chat };
+  const view = () => {  // Of the first block, by its letters: what is under its window (nothing: < 0), and how far its text has gone up.
+    const text = box(0).firstChild, frame = box(0).getBoundingClientRect(), one = document.createRange();
+    const letter = (at) => { one.setStart(text, at); one.setEnd(text, at + 1); return one.getBoundingClientRect(); };
+    return { under: letter(text.length - 1).bottom - frame.bottom, up: frame.top - letter(0).top, below: below() };
+  };
+  const more = (length = 240) => { send('thinking', { segment: 's', content: calls[0].slice(0, length) + ' ' }); return view(); };
+  const older = (n) => { next('before'); send('token', { content: 'An older line.\n\n'.repeat(n) }); send('done'); next('steady'); };
+  window.steady = { send, next, step, think, tool, run, older, more, now, view, below, shown, toggles, box, whole, problems, chat };
 }"""
 
 
@@ -268,16 +277,173 @@ def test_steady_thoughts_by_events(harness: Harness, lang: str) -> None:
             const card = { interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } };
             s.run(); s.step('hitl', { state: 'pending', ...card }); out.paused = s.shown();
             s.send('hitl', { state: 'approved', ...card }); s.send('done', { content: 'Tuesday.' }); out.ended = s.shown();
-            s.toggles()[0].click(); out.opened = s.shown(); s.send('thinking', { segment: 's#2', content: 'late' });
+            s.toggles()[0].click(); out.opened = s.shown(); out.whole = [s.whole(0)]; s.send('thinking', { segment: 's#2', content: 'late' });
             s.send('hydrate', { rev: 9, content: 'Tuesday.', parts }); out.late = s.shown();
             s.next('stored'); s.send('hydrate', { rev: 1, content: 'Tuesday.', parts }); out.stored = s.toggles().length;
             s.next('clicks'); s.think(0); s.toggles()[0].click(); s.tool(0);
-            s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2); out.running = s.shown();
+            s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2); out.running = s.shown(); out.whole.push(s.whole(1));
             const text = s.box(2).firstChild; getSelection().setBaseAndExtent(text, 2, text, 12);
             s.step('thinking', { segment: 's#2', content: ' More.' }); out.marked = getSelection().toString().length;
-            s.send('stopped'); out.stopped = s.shown(); return out; }""", stored)
+            s.send('stopped'); out.stopped = s.shown(); out.whole.push(s.whole(1)); return out; }""", stored)
         assert got == {"problems": [], "paused": calls, "ended": ["", "", ""], "opened": [one, "", ""], "late": [one, "", ""], "stored": 2,
-                       "running": ["", two, three], "marked": 10, "stopped": ["", two, ""]}
+                       "running": ["", two, three], "marked": 10, "stopped": ["", two, ""], "whole": [True, False, True]}
+
+
+def _turn(page, size: tuple[int, int]) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    at_rest(page)
+
+
+def _left(page, script: str, arg: Any = None) -> float:
+    """What is below the chat's view after *script*."""
+    page.evaluate(script, arg)
+    at_rest(page)
+    return page.evaluate("window.steady.below()")
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("lang", CALLS)
+def test_a_long_thought_stays_on_its_newest_line(harness: Harness, lang: str, size: str) -> None:
+    """In the same moment as its words, and in a new size of the screen. A reader who went up in it, be it
+    two pixels, keeps their lines until they are back at its very end or open the block again."""
+    with _steady(harness, lang, size) as page:
+        view, more, both = "window.steady.view()", "window.steady.more()", (TURNED[size], SIZES[size])
+        def follows(why: str) -> None:
+            assert page.evaluate(more)["under"] <= 0, why
+            for shape in both:
+                _turn(page, shape)
+                got = page.evaluate(view)
+                assert got["under"] <= 0, (why, "the thought left its newest line", shape, got)
+                assert got["below"] <= 2, (why, "the chat left its end", shape, got)
+                for _ in range(3):
+                    assert page.evaluate(more)["under"] <= 0, (why, "new words in a new size", shape)
+        def stays(why: str, before: dict[str, float]) -> None:
+            for _ in range(2):  # The second time also after the scroll event.
+                assert abs(page.evaluate(more)["up"] - before["up"]) <= 2, (why, before, page.evaluate(view))
+                at_rest(page)
+            assert page.evaluate(view)["below"] <= 2, (why, "the chat left its end")
+        page.evaluate("window.steady.more(2880)")
+        page.evaluate("(([text]) => getSelection().setBaseAndExtent(text, 2, text, 12))(window.steady.box(0).childNodes)")
+        follows("a new block")
+        assert not page.evaluate("window.steady.whole(0)")
+        page.locator(".turn-flow-think-body").hover()
+        for wheel in ([-90], [-10, 8], []):
+            for by in wheel:
+                page.mouse.wheel(0, by)
+                at_rest(page)
+            before = page.evaluate(view) if wheel else page.evaluate(  # With the next words in one task, before any scroll event.
+                "() => { const s = window.steady; s.box(0).scrollTop -= 2; const seen = s.view(); s.more(); return seen; }")
+            stays(f"wheel {wheel}", before)
+            for shape in both:
+                _turn(page, shape)
+                stays(f"wheel {wheel}, turned to {shape}", page.evaluate(view))
+            if wheel:
+                page.mouse.wheel(0, 20_000)
+                at_rest(page)
+            else:
+                page.evaluate("() => { const [toggle] = window.steady.toggles(); toggle.click(); toggle.click(); }")
+            follows(f"back after wheel {wheel}")
+        page.evaluate("""() => { const box = window.steady.box(0), { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+            let end = -1; Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => get.call(box) || end, set: (top) => { set.call(box, top); end = 0; } }); }""")
+        follows("a browser whose end is -1 until somebody scrolls, as Safari's can be")
+        assert page.evaluate("delete window.steady.box(0).scrollTop && getSelection().toString().length") == 10
+        _left(page, "() => { document.body.style.zoom = 1.25; }")
+        page.mouse.wheel(0, -90)
+        at_rest(page)
+        before = page.evaluate(view)
+        page.evaluate("() => { for (let n = 0; n < 60; n++) window.steady.more(48); }")
+        stays("60 times new words, at a zoom that needs parts of pixels", before)
+
+
+_ROOM = "([side, size]) => { window.steady.chat.style[side] = size; }"
+# The browser's own scroll: a higher or wider view for a moment, whose end is further up. In Safari a turn is that.
+_LESS_ROOM = """([side, size]) => { const { chat } = window.steady;
+  chat.style[side] = ''; void chat.scrollTop; chat.style[side] = size; chat.dispatchEvent(new Event('scroll')); }"""
+
+
+@pytest.mark.parametrize("lang", CALLS)
+def test_a_new_size_keeps_the_chat_at_its_end_while_it_works(harness: Harness, lang: str) -> None:
+    """And moves no reader who went up in the chat, also when both come in one frame."""
+    with _steady(harness, lang) as page:
+        _left(page, "() => { window.steady.older(60); window.steady.run(); }")
+        now, up_by = "window.steady.now()", "(up) => { window.steady.chat.scrollTop -= up; }"
+        for up in (0, 40, 600):
+            for shape in ((800, 390), (390, 480), (390, 800)):
+                _turn(page, shape)
+                assert page.evaluate(now)["below"] <= 2, (up, shape)
+            _left(page, up_by, up)
+            if up:
+                before = page.evaluate(now)["words"]
+                for height in (480, 800):
+                    _turn(page, (390, height))
+                    assert abs(page.evaluate(now)["words"] - before) <= 1, (up, height)
+                _turn(page, (800, 390))
+                assert page.evaluate(now)["below"] > 20, (up, "the reader was pulled to the end")
+            _left(page, up_by, -9999)
+        _turn(page, SIZES["phone"])
+        for side, size in (("maxHeight", "300px"), ("maxWidth", "150px")):
+            # The event of an earlier scroll comes when there is new text already, and again when the size is new.
+            assert _left(page, """(side) => { const { chat } = window.steady, late = () => chat.dispatchEvent(new Event('scroll'));
+                chat.lastElementChild.append(Object.assign(document.createElement('div'), { style: 'height: 90px' })); late();
+                chat.style[side] = '200px'; late(); }""", side) <= 2, side
+            assert _left(page, _LESS_ROOM, [side, size]) <= 2, (side, "moved by the browser")
+            _left(page, _ROOM, [side, ""])
+            page.locator(".turn-narration, .message-text").last.hover()  # not a window, which would scroll itself
+            page.evaluate("""(side) => { const { chat, now } = window.steady; chat.addEventListener('scroll', () => {
+                window.steady.seen = now(); chat.style[side] = '250px'; }, { capture: true, once: true }); }""", side)
+            page.mouse.wheel(0, -600)
+            at_rest(page)
+            seen, got = page.evaluate("[window.steady.seen, window.steady.now()]")
+            assert seen["below"] > 500 and got["below"] > 100, (side, "the reader was pulled to the end", seen, got)
+            _left(page, _ROOM, [side, ""])
+            page.wait_for_timeout(250)  # The wheel's moment is over.
+            _left(page, up_by, -9999)
+        # The turn ends in the same frame: the older lines in view stay.
+        _left(page, up_by, 1200)
+        assert _left(page, """() => { const s = window.steady, top = (el) => el.getBoundingClientRect().top;
+            const line = [...s.chat.querySelectorAll('p')].find((p) => top(p) >= top(s.chat)), was = top(line); s.moved = () => top(line) - was;
+            s.chat.style.maxHeight = '350px'; s.send('done', { content: 'Tuesday.' }); }""") > 100
+        assert abs(page.evaluate("window.steady.moved()")) <= 1
+
+
+_HANDS_JS = """async (lower) => { const s = window.steady, { chat } = s, text = chat.lastElementChild, box = s.box(2), out = [];
+  const wait = (ms) => new Promise((done) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), ms));
+  const on = (el, type, Kind = Event, more = {}) => el.dispatchEvent(new Kind(type, { bubbles: type !== 'scroll', ...more }));
+  const wheel = (deltaY, el = text, ctrlKey = false) => on(el, 'wheel', WheelEvent, { deltaY, ctrlKey }), key = (el, name) => on(el, 'keydown', KeyboardEvent, { key: name });
+  const press = (el, type = 'pointerdown') => on(el, type, PointerEvent, { pointerType: 'mouse' }), field = text.appendChild(document.createElement('input'));
+  const hands = { /* So little that WebKit, which scrolls by them, stays. */ wheel: () => wheel(-0.1), finger: () => on(text, 'touchmove'), key: () => key(document.body, 'PageUp'), 'key in the chat': () => key(s.toggles()[0], 'ArrowUp'),
+    'scrollbar, held': () => { press(chat); return wait(300); }, 'wheel down': () => wheel(9), zoom: () => wheel(-0.1, text, true), 'wheel in a thought': () => { wheel(-0.1, box); on(box, 'scroll'); },
+    'wheel, a while ago': () => { wheel(-0.1); return wait(300); }, 'scrollbar, let go': () => { press(chat); press(chat, 'pointerup'); }, 'scrollbar, cancelled': () => { press(chat); press(chat, 'pointercancel'); }, 'press on a message': () => press(text),
+    'letter': () => key(document.body, 'a'), 'key in the composer': () => key(document.getElementById('chat-input'), 'PageUp'), 'key in a field of the chat': () => key(field, 'Home') };
+  for (const [name, hand] of Object.entries(hands)) {
+    press(chat, 'pointerup'); chat.style.maxHeight = '350px'; chat.scrollTop = chat.scrollHeight; await wait(250);
+    await hand(); (0, eval)(lower)(['maxHeight', '250px']); await wait(250); chat.style.maxHeight = '240px'; await wait(0);  // and later once more
+    if (s.below() > 2) out.push(name); } return out; }"""
+
+
+@pytest.mark.parametrize("lang", CALLS)
+def test_only_a_reader_or_a_jump_of_the_page_leaves_the_chats_end(harness: Harness, lang: str) -> None:
+    """When the size changes in the same frame: a hand on the chat's own scrolling, while it is there. No other input."""
+    with _steady(harness, lang) as page:
+        _left(page, "() => { window.steady.older(60); window.steady.run(); }")
+        for what, act in (("typing", lambda: page.locator("#chat-input").press("a")), ("a wheel in a thought", lambda: page.mouse.wheel(0, -30))):
+            _left(page, _ROOM, ["maxHeight", "350px"])
+            page.locator(".turn-flow-think-body").last.hover()
+            act()
+            at_rest(page)
+            assert _left(page, _LESS_ROOM, ["maxHeight", "250px"]) <= 2, what
+        assert page.evaluate(_HANDS_JS, _LESS_ROOM) == ["wheel", "finger", "key", "key in the chat", "scrollbar, held"]
+        # The page's own jumps, and less room in the same task: to the second approval, and to the end.
+        page.evaluate("""() => { const s = window.steady, jump = Element.prototype.scrollIntoView, view = { state: 'pending', interactive: true, slot: 'live' };
+            s.ask = (id) => s.send('hitl', { state: 'pending', view, interrupt_id: id, tool: 'shell_exec', payload: { interrupt_id: id, tool: 'shell_exec' } });
+            Element.prototype.scrollIntoView = function (how) { jump.call(this, how); s.chat.style.maxHeight = '350px'; s.jumped = true; }; }""")
+        for later in (20, 0):  # Without later lines the approval is at the end already.
+            page.evaluate("""(n) => { const s = window.steady; s.chat.style.maxHeight = ''; s.jumped = false; s.next('ask' + n);
+                s.think(0); s.tool(0); s.think(1); s.ask('a' + n); s.ask('b' + n); if (n) s.send('token', { content: 'A later line.\\n\\n'.repeat(n) }); }""", later)
+            page.wait_for_function("window.steady.jumped")
+            assert (_left(page, "() => {}") > 100) == bool(later), later
+        assert _left(page, """() => { const s = window.steady; s.chat.scrollTop = 0; s.next('again'); s.think(0);
+            requestAnimationFrame(() => { s.chat.style.maxHeight = '200px'; }); }""") <= 2, "back to the end"
 
 
 @pytest.mark.parametrize("size", SIZES)

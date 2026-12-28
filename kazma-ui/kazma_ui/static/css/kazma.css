@@ -8557,6 +8557,15 @@ html.kazma-soft-nav #main-content {
   cursor: pointer;
   text-align: start;
 }
+/* While the turn runs, a window whose scrolling starts at its end (0; less is further up): the browser itself
+   keeps it on the newest line, also in a new size, until the reader goes up (chat.js, _paintFlowThinking). */
+.turn-flow-think:not(.is-whole) > .turn-flow-think-body:not([hidden]) {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 16em;
+  overflow-y: auto;
+  overflow-anchor: none;  /* it holds on to the text's beginning, and a turned phone would bring the reader to the end */
+}
 .turn-flow-think-body {
   padding-inline-start: 18px;
   color: var(--text-muted);
