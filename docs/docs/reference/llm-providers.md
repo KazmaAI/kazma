@@ -170,8 +170,11 @@ addresses (`169.254.169.254`, Alibaba Cloud's `100.100.100.200`) never count
 as yours.
 
 **An address is used as you give it** when it already names a version
-anywhere in its path (DeepInfra's `/v1/openai`, Z.AI's `/api/paas/v4`);
-`/v1` is added only to an address with none (`https://openrouter.ai/api`).
+anywhere in its path (DeepInfra's `/v1/openai`, Z.AI's `/api/paas/v4`), when
+it is a shipped preset address or marked **as typed**, and for Ollama (port
+11434 or an `ollama` host), LiteLLM (port 4000 or a `litellm` host) and
+`googleapis.com` hosts. `/v1` is added only to an address with none of these
+(`https://openrouter.ai/api`).
 
 ### Test, before saving
 
