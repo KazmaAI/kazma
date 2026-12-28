@@ -60,6 +60,20 @@ def test_articles_are_not_deadlines(beliefs):
         assert resolve_remind(text, request_at=NOW).time_expressions[0].lead == timedelta(hours=hours)
 
 
+@pytest.mark.parametrize("text,hours", [
+    ("remind me tomorrow at 9am to take two days off", 23),
+    ("remind me next week to request two days off", 168),
+    ("remind me a day after tomorrow", 48),
+    ("ذكرني الأسبوع القادم أطلب إجازة ثلاث أيام", 168),
+    ("remind me in two days to book next week", 48),
+    ("ذكرني بعد ثلاث أيام أحجز للأسبوع القادم", 72),
+])
+def test_calendar_and_duration(text, hours):
+    for beliefs in ([], _memory(NOW)):
+        result = resolve_remind(text, request_at=NOW, memory_beliefs=beliefs, zone=timezone.utc)
+        assert result.fire_at == NOW + timedelta(hours=hours)
+
+
 def test_fractional_minutes():
     for text in ("in a minute and a half", "بعد دقيقة ونص"):
         assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(seconds=90)

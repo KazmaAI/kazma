@@ -749,7 +749,7 @@ _RE_MONTH_NAME_DATE = re.compile(
 )
 
 
-def _parse_ar(norm: str) -> list[TimeExpression]:
+def _parse_ar(norm: str, bare: list[TimeExpression]) -> list[TimeExpression]:
     """Parse Arabic time phrases (singular / dual / plural + بـ prefix).
 
     Direction is bound to the nearest preceding بعد/قبل so both structures
@@ -781,7 +781,8 @@ def _parse_ar(norm: str) -> list[TimeExpression]:
             nearest = pending[1]
             pending = next(directions, None)
         direction = "before" if nearest == "قبل" else "after"
-        out.append(TimeExpression(
+        target = bare if num and not num.isdigit() and not nearest else out
+        target.append(TimeExpression(
             phrase=um.group(0),
             kind="relative_before_event" if direction == "before" else "relative_from_now",
             lead=timedelta(seconds=count * per_unit), direction=direction,
@@ -789,10 +790,8 @@ def _parse_ar(norm: str) -> list[TimeExpression]:
     return out
 
 
-def _article_duration(m: re.Match[str], standalone: str) -> bool:
+def _duration_cue(m: re.Match[str]) -> bool:
     """An article can describe an errand (a day pass) or frequency (once a week)."""
-    if m[1].lower() not in ("a", "an") or m.end() > m.end(2) or m[0] == standalone:
-        return True
     before = m.string[max(0, m.start() - 24):m.start()].lower()
     after = m.string[m.end():m.end() + 24].lower()
     return bool(re.search(r"\b(?:after|within)\s++$", before)
@@ -810,22 +809,34 @@ def parse_time_expressions(
     exprs: list[TimeExpression] = []
 
     # --- Arabic (singular/dual/plural + بـ prefix) ---
-    exprs.extend(_parse_ar(norm))
+    # Bare words can describe the task ("next week to take two days off").
+    # Explicit dates and directed delays have priority over those candidates.
+    bare: list[TimeExpression] = []
+    exprs.extend(_parse_ar(norm, bare))
 
     # Prefer "in N units" to bare offsets as before, retaining the user's phrase.
     standalone = norm.strip()
     seen = {e.phrase for e in exprs}
     for pattern in (_RE_IN_N_EN, _RE_N_UNITS_EN):
         for m in pattern.finditer(norm):
-            if pattern is _RE_N_UNITS_EN and (m[0] in seen or not _article_duration(m, standalone)):
-                continue
+            target = exprs
+            if pattern is _RE_N_UNITS_EN:
+                if m[0] in seen:
+                    continue
+                if not m[1].isdigit():
+                    if m[2].lower() == "day" and _RE_CALENDAR_EN.match(norm, m.start(2)):
+                        continue
+                    if not _duration_cue(m):
+                        if m[1].lower() in ("a", "an") and m.end() == m.end(2) and m[0] != standalone:
+                            continue
+                        target = bare
             seen.add(m[0])
             count = int(m[1]) if m[1].isdigit() else _COUNTS_EN[" ".join(m[1].lower().split())]
             if m.end() > m.end(2):  # "and a half"
                 count += .5
             secs = _lead_seconds(count, m[2])
             if secs is not None:
-                exprs.append(TimeExpression(
+                target.append(TimeExpression(
                     phrase=m[0], kind="relative_from_now", lead=timedelta(seconds=secs),
                 ))
 
@@ -899,7 +910,7 @@ def parse_time_expressions(
                 phrase=phrase, kind="absolute", absolute=d, direction="after",
             ))
 
-    return exprs
+    return exprs + bare
 
 
 # ──────────────────────────────────────────────────────────────────────────
