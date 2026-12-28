@@ -23,7 +23,7 @@ You cannot easily freeze Hyper-V’s WSL IP forever. Instead, pin a **stable Win
 
 ## After reboot (short checklist)
 
-Do this after **Windows reboot** or **`wsl --shutdown`**:
+Do this after **Windows reboot** or **`wsl --shutdown`**. In the commands, put your own Windows folder and distro name in place of `G:\GitHubRepos\kazma` and `Hermes_API_1`. The first time, do the two **Once** steps at the end of this page before you start.
 
 ### 1. Windows — pin localhost (Admin PowerShell, once per boot)
 
@@ -53,11 +53,11 @@ Uvicorn running on http://0.0.0.0:9090
 - or **http://localhost:9090/**  
 - or **http://kazma.wsl:9090/**
 
-If APIs return **401**, open **/login** and enter `KAZMA_SECRET`, or ensure `KAZMA_TRUST_LAN=1` in `.env`.
+The first time, Kazma shows its sign-in page: choose **Secret**, enter `KAZMA_SECRET`, and then your second-factor code if you set one up. If APIs return **401**, open **/login** and do the same.
 
 | You do **not** need every time | Only when |
 |--------------------------------|-----------|
-| Re-type secrets | First setup (use `.env`) |
+| Re-type secrets | First setup (use `.env`), and on **/login** when your sign-in has ended (after 14 days) |
 | `git pull` | You want code updates |
 | Manual `export KAZMA_HOST=…` | Missing from `.env` / start script |
 
@@ -79,7 +79,7 @@ What it does:
 3. Sets hosts: `kazma.wsl` → `<wsl-ip>` (skipped if hosts file is locked)  
 4. Prints fixed URLs  
 
-**Re-run after every reboot or `wsl --shutdown`** unless you automated it (see above).
+**Re-run after every reboot or `wsl --shutdown`**. If you automated it (see above), that covers a reboot, but not `wsl --shutdown`.
 
 ---
 
@@ -99,12 +99,12 @@ chmod +x scripts/start-web.sh   # once
 # ~/kazma/.env  (do not commit real secrets)
 KAZMA_HOST=0.0.0.0
 KAZMA_SECRET=your-strong-secret-here
-KAZMA_TRUST_LAN=1
+KAZMA_TRUST_LAN=0
 ```
 
 - **`KAZMA_HOST=0.0.0.0`** — required so Windows → WSL eth IP / portproxy can connect  
 - **`KAZMA_SECRET`** — required for non-loopback bind  
-- **`KAZMA_TRUST_LAN=1`** — optional single-operator auto-cookie for private clients (e.g. Windows host `172.28.224.1`)
+- **`KAZMA_TRUST_LAN`** — leave it at `0` and sign in with `KAZMA_SECRET`. `1` is only for a single-operator lab that nobody else can reach: private clients (e.g. Windows host `172.28.224.1`) are then signed in without the secret. It has no effect once you have a second factor, and Kazma does not start with it once another person has an account
 
 The start script sources `.env` if present, then runs `.venv/bin/kazma serve`.
 
@@ -114,7 +114,7 @@ Manual equivalent without the script:
 cd ~/kazma
 export KAZMA_HOST=0.0.0.0
 export KAZMA_SECRET='your-strong-secret'
-export KAZMA_TRUST_LAN=1
+export KAZMA_TRUST_LAN=0
 .venv/bin/kazma serve 9090
 ```
 
@@ -153,7 +153,7 @@ powershell.exe -ExecutionPolicy Bypass -File G:\GitHubRepos\kazma\scripts\wsl_fi
 ### Windows shortcut → start WSL Kazma
 
 ```text
-wsl -d Hermes_API_1 -- bash -lc 'cd ~/kazma && ./scripts/start-web.sh'
+wsl -d Hermes_API_1 -- bash -lc "cd ~/kazma && ./scripts/start-web.sh"
 ```
 
 ---
@@ -185,4 +185,4 @@ Not officially supported for normal WSL2. Prefer **portproxy + hosts + start-web
 3. **Each boot (Windows Admin):** `wsl_fixed_access.ps1` (or Task Scheduler)  
 4. **Each boot (WSL):** `./scripts/start-web.sh`  
 5. **Browser:** **http://127.0.0.1:9090/**  
-6. If 401s: **/login** with secret, or confirm `KAZMA_TRUST_LAN=1`  
+6. If 401s: **/login** with secret, and your second-factor code if you set one up  

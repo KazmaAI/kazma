@@ -31,7 +31,7 @@ injection aimed at them changes nothing.
 
 | Target | Where it lands |
 |---|---|
-| `llm_provider` | Every attempt inside `resilient_chat`: a model call. An injected 408, 429 or 5xx is marked transient, so the real retry and failover logic runs on it |
+| `llm_provider` | Every attempt on the chosen model inside `resilient_chat` (swarm workers, the council, research, the email and Arabic skills); not the backup models it tries afterwards, and not a chat turn's own model call. An injected 408, 429 or 5xx is marked transient, so the real retry and failover logic runs on it |
 | `tool_executor` | `UnifiedToolExecutor.execute` (`kazma_core/mcp/manager.py`) |
 | `database` | `reply_sink.upsert_reply`: saving a chat reply |
 | `message_bus`, `swarm_engine`, `gateway_adapter`, `webhook_handler`, `cache`, `external_api` | No injection point: nothing happens |
@@ -64,20 +64,22 @@ Each runs for its duration, then its injection expires.
 |---|---|
 | `GET /api/chaos/experiments` | The ready-made experiments |
 | `POST /api/chaos/experiments/{name}/run` | Start one |
-| `GET /api/chaos/injections` | Injections now active |
+| `GET /api/chaos/injections` | Registered injections; an expired one can still be listed (see `expires_at`) |
 | `DELETE /api/chaos/injections/{injection_id}` | Stop one |
 | `DELETE /api/chaos/injections` | Stop all |
 | `POST /api/chaos/injections/custom` | Start your own |
 
 A custom injection takes `failure_type`, `target`, `probability` (0 to 1) and
-`duration_seconds` (above 0), plus optional `params`: `latency_ms`,
-`error_code`, `error_message`, `severity`, `metadata`. Anything else is
-refused with a 400.
+`duration_seconds` (whole seconds, at least 1), plus optional `params`:
+`latency_ms`, `error_code`, `error_message`, `severity`, `metadata`. An unknown
+type or target, a number outside these limits and any other key in `params` are
+refused with a 400. An unknown key outside `params` is ignored.
 
 ## From Python
 
 `chaos_experiment(...)` is an async context manager that injects for the
-duration of a block, `chaos_injection(target)` is the decorator that makes a
+duration of a block (at most `duration_seconds`, 60 unless you set it),
+`chaos_injection(target)` is the decorator that makes a
 function an injection point, and `get_injector()` gives the process's
 injector. `run_predefined_experiment(name)`, `list_predefined_experiments()`
 and `list_active_injections()` are what the routes call.
