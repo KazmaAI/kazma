@@ -55,11 +55,12 @@ async def test_wait_for_child_run_research_waits_stamps_heartbeat_and_records_ch
         finisher = asyncio.create_task(_finish_soon())
         raw = await crt.wait_for_child_run_impl("research", sess.id, timeout_s=5.0)
         await finisher
-        data = json.loads(raw)
+        from kazma_core.safety.prompt_fence import fence_spans
+        data = json.loads(raw.splitlines()[0])
         assert data["kind"] == "research"
         assert data["id"] == sess.id
         assert data["state"] == "done"
-        assert "400 Wh/kg" in data["summary"]
+        assert "400 Wh/kg" in raw and len(fence_spans(raw)) == 1
         assert any(t == tid and ph == "waiting:research" for t, ph in heartbeats)
 
         updated = store.active_for(tid)
@@ -386,7 +387,7 @@ async def test_wait_refuses_unless_a_runtime_task_is_active(tmp_path, monkeypatc
             raw = await crt.wait_for_child_run_impl("research", sess.id, timeout_s=5.0)
         finally:
             _current_thread_id.reset(tok)
-        data = json.loads(raw)
+        data = json.loads(raw.splitlines()[0])
         assert data["state"] == "done"
         recorded = store.active_for("t-live-task")
         assert any(c.get("id") == sess.id and c.get("kind") == "research" for c in recorded.child_runs)
