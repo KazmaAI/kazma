@@ -56,6 +56,11 @@ def test_kb_and_skill_work_vs_list():
     assert rewrite_work_slash("/skill install owner/repo") is not None
 
 
+_REPORTED = (
+    "Let the swarm of bees settle on the branch.", "Let swarm intelligence guide the design.",
+    "Use the swarm to translate, she said.", "use swarm to translate، قالت لي.",
+    "use swarm to to", "let swarm to to...", "let swarm to…", "let the swarm to.", "Let swarm to،",
+)
 _PROSE = (
     "Do not use swarm to translate", "ترجم use swarm to analyse",
     "Swarm intelligence is fascinating", "Swarm intelligence تعني ذكاء السرب",
@@ -65,13 +70,14 @@ _PROSE = (
     "Could I use swarm to translate?", "هل يمكنني قول use swarm to analyse؟",
     "use swarm to translate?", "ask the swarm to summarise؟", "swarm: ترجمة؟",
     "let swarm review this?  ", "use swarm to", "ask the swarm to  ", "tell swarm to...",
-    "let the swarm", "let swarm to", "swarm:  ", "swarm: ...", "swarm: -> telegram:42",
+    *_REPORTED, "let the swarm", "let swarm to", "swarm:  ", "swarm: ...", "swarm: -> telegram:42",
 )
 _DIRECT = (
     ("use the swarm to review this PR", "review this PR"),
     ("USE swarm TO paint", "paint"), ("ask the swarm to راجعي النص", "راجعي النص"),
     ("tell swarm to compare A and B", "compare A and B"),
-    ("let the swarm check this", "check this"), ("let swarm اقرئي النص", "اقرئي النص"),
+    ("let the swarm review this", "review this"), ("let swarm to analyse this", "analyse this"),
+    ("let the swarm راجعي هذا", "راجعي هذا"), ("let the swarm check this", "check this"), ("let swarm اقرئي النص", "اقرئي النص"),
     ("Swarm: اعرضي النتائج", "اعرضي النتائج"),
     ("  swarm : review this\nand preserve the layout  ", "review this\nand preserve the layout"),
     ("swarm: عد", "عد"), ("Swarm: go", "go"),
@@ -158,7 +164,7 @@ async def test_message_at_the_gateway_and_terminal():
     manager = SimpleNamespace(send=AsyncMock(return_value=True), adapters=[])
     handler = create_graph_handler(graph=SimpleNamespace(checkpointer=None), manager=manager,
                                    store=_InMemoryStore(), cost_breaker=budget)
-    for text in (*_PROSE[:3], _DIRECT[0][0], _DIRECT[6][0]):
+    for text in (*_PROSE[:3], *_REPORTED, _DIRECT[0][0], _DIRECT[6][0]):
         expected = rewrite_work_slash(text) if text not in _PROSE else text
         msg = IncomingMessage("telegram", "telegram:1", text, context_metadata={"chat_id": 42})
         await handler(msg)
@@ -174,7 +180,7 @@ async def test_message_at_the_gateway_and_terminal():
 
 
 def test_chat_route_keeps_conversation_intact(_sessions, monkeypatch):
-    for index, text in enumerate((*_PROSE[:3], _DIRECT[0][0], _DIRECT[6][0])):
+    for index, text in enumerate((*_PROSE[:3], *_REPORTED, _DIRECT[0][0], _DIRECT[6][0])):
         state, rows = _send(monkeypatch, f"swarm-words-{index}", {"message": text})
         if text in _PROSE:
             assert _model_user_text(state) == text

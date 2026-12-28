@@ -30,10 +30,20 @@ _SKILL_WORK: Final[frozenset[str]] = frozenset({
 
 _BARE_SWARM_PREFIX = re.compile(
     r"(?:(?:use|ask|tell)\s+(?:the\s+)?swarm\s+to\s+|"
-    r"let\s+(?:the\s+)?swarm\s+(?:to\s+)?|"
+    r"(?P<let>let\s+(?:the\s+)?swarm\s+)(?P<to>to\s+)?|"
     r"swarm\s*:\s*)",
     re.IGNORECASE,
 )
+
+
+# Without "to", the words after "let the swarm" may describe the swarm.
+# Accept only explicit actions in this form. Other tasks can use "swarm:".
+_LET_ACTIONS = frozenset("""
+    analyse analyze audit build check compare create explain find fix list paint read research
+    review run search show summarise summarize test translate verify write
+    افحص افحصي راجع راجعي اكتب اكتبي ترجم ترجمي اقرأ اقرئي قارن قارني ابحث ابحثي اعرض اعرضي
+    حلل حللي لخص لخصي اختبر اختبري نفذ نفذي
+""".split())
 
 
 def bare_swarm_task(text: str) -> str:
@@ -46,9 +56,14 @@ def bare_swarm_task(text: str) -> str:
     if not prefix:
         return ""
     task = raw[prefix.end():]
-    if not task or not task[0].isalnum() or "?" in task or "؟" in task or task.lower() == "to":
+    if not task or not task[0].isalnum() or "?" in task or "؟" in task:
         return ""
-    return task
+    # A comma can introduce a speaker after the quoted request.
+    if "," in task or "،" in task:
+        return ""
+    if prefix["let"] and not prefix["to"] and task.split(None, 1)[0].casefold() not in _LET_ACTIONS:
+        return ""
+    return task if not re.fullmatch(r"to[^\w]*", task, re.IGNORECASE) else ""
 
 
 def _first_token(text: str) -> tuple[str, str, str]:
