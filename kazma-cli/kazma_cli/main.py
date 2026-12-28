@@ -79,8 +79,11 @@ def main() -> None:
     from kazma_core.diagnostic_scope import read_only_diagnostic
 
     _diag = read_only_diagnostic("kazma self-check") if _sub == "self-check" else nullcontext()
+    from kazma_core.server_port import configured_port
+
+    shell_port = configured_port([]) if _sub == "setup" else None
     with _diag:
-        load_env_files(include_cwd=_sub not in ("mcp", "ask"))
+        loaded = load_env_files(include_cwd=_sub not in ("mcp", "ask", "acp"))
 
     # An install whose data is in PostgreSQL, with no database address for
     # this command: it would read empty local stores, Spaces off. Stop first.
@@ -165,9 +168,14 @@ def main() -> None:
         sys.exit(_run_account(sys.argv[2:]))
 
     elif cmd == "setup":
+        from kazma_cli.port_setup import setup_ports
         from kazma_cli.setup import run as _run_setup
 
-        sys.exit(_run_setup(sys.argv[2:]))
+        token = setup_ports.set((shell_port, [Path(name) for name in loaded or ()]))
+        try:
+            sys.exit(_run_setup(sys.argv[2:]))
+        finally:
+            setup_ports.reset(token)
 
     elif cmd == "restore":
         from kazma_cli.setup import run_restore as _run_restore
@@ -274,7 +282,7 @@ def main() -> None:
         print("  vault      The vault's key: vault check-key (what KAZMA_VAULT_KEY opens; --reseal)")
         print("  setup      Set up what Kazma runs on (setup postgres: PostgreSQL as an OS service)")
         print("  restore    Restore the database to a point in time (restore postgres --to TIME)")
-        print("  maintenance  An update window: begin (pause the guard when idle), end (resume and check)")
+        print("  maintenance  An update window: begin (wait for idle and stop Kazma), end (resume and check)")
         print("  serve      Start the WebUI server (on KAZMA_PORT; kazma setup port shows it)")
         print("  open       Open Kazma's page in the browser (this install's port)")
         print("  wizard     Start interactive skill installation wizard")

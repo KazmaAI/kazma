@@ -364,7 +364,7 @@ def test_control_the_pause_s_sync_without_its_asker(world, monkeypatch) -> None:
 
     real = gw._sync_platform_session_to_web
     monkeypatch.setattr(gw, "_sync_platform_session_to_web",
-                        lambda *a, author="", at_pause=False: real(*a, author="" if at_pause else author))
+                        lambda *a, author="", at_pause=False, **_k: real(*a, author="" if at_pause else author))
     with pytest.raises(AssertionError, match="the paused turn passed to another member"):
         test_a_paused_turn_stays_its_asker_s(world, "discord", "trimmed")
 

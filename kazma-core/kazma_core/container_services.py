@@ -86,7 +86,7 @@ def by_part(part: str) -> ContainerService | None:
 def _file_value(path: Path, name: str) -> str | None:
     """*name*'s value in the dotenv file *path* (the last line naming it), or None."""
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
     found = None

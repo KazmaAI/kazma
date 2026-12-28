@@ -950,6 +950,14 @@ _ANSWER_WORDS = {
 }
 
 
+def _closed_card_words(tool: str, user_text: str, reason: str) -> str:
+    from kazma_core.language_lock import in_their_language
+    from kazma_ui.i18n import t
+
+    key = f"swarm.approval.tool_{reason}"
+    return in_their_language(user_text, t(key, "en", tool=tool), t(key, "ar", tool=tool))
+
+
 def _repeat_answer_words(why: str, tool: str, user_text: str) -> str:
     """Why an answer to the repeat card about *tool* ran nothing, in the
     language of the message the turn answers (both when it says none)."""
@@ -1588,9 +1596,9 @@ async def tool_worker_node(
                     duration_ms=_dur,
                     refused=True,
                 )
-            # Per-tool wall-clock timeout (audit B: fault isolation). A hung
+            # Per-call timeout excludes approval waits (audit B). A hung
             # tool (deadlocked MCP server, wedged subprocess) previously
-            # blocked the whole turn until the outer KAZMA_TURN_TIMEOUT
+            # blocked the whole turn until the outer KAZMA_TURN_TIMEOUT_SECONDS
             # fired. Bound each call individually; a timeout is returned as
             # a HARD tool error so the loop breaker can trip after repeated
             # hangs. Config: ConfigStore agent.tool_timeout_seconds or
@@ -1653,19 +1661,33 @@ async def tool_worker_node(
                     else contextlib.nullcontext()
                 )
                 with _graph_authority, turn_scope(_turn_seen, _user_text):
-                    async with file_task.scope(_steps.get(id(tc)), human), heartbeat_ticker(
-                        str(state.get("thread_id") or ""),
-                        f"tool:{tc['name']}",
-                        deadline_s=_tool_timeout,
-                    ):
-                        if _tool_timeout and _tool_timeout > 0:
-                            result = await wait_for_bounded(
-                                execute_effect(tool_executor, state, tc, _args),
-                                timeout=_tool_timeout,
-                                what=f"tool {tc['name']}",
-                            )
-                        else:
-                            result = await execute_effect(tool_executor, state, tc, _args)
+                    from kazma_core.swarm.wait_clock import bind_deadline, step_deadline
+
+                    timer = asyncio.timeout(None)  # a waiting card pauses it
+                    async with file_task.scope(_steps.get(id(tc)), human):
+                        with bind_deadline(timer) as clock:
+                            async with heartbeat_ticker(
+                                str(state.get("thread_id") or ""),
+                                f"tool:{tc['name']}",
+                                deadline_s=_tool_timeout,
+                                card_clock=clock,
+                            ):
+                                async def run_tool() -> dict[str, Any]:
+                                    # Link just this child to its caller's timer.
+                                    async with step_deadline(None, clock):
+                                        return await execute_effect(tool_executor, state, tc, _args)
+
+                                if _tool_timeout and _tool_timeout > 0:
+                                    result = await wait_for_bounded(
+                                        run_tool(), timeout=_tool_timeout, what=f"tool {tc['name']}", deadline=timer,
+                                    )
+                                else:
+                                    result = await run_tool()
+                reason = result.get("card_reason")
+                if result.get("refused") and reason in ("denied", "timeout", "unavailable"):
+                    words = await asyncio.to_thread(_closed_card_words, tc["name"], _user_text, reason)
+                    # Preserve the plan's existing stop on any bus denial.
+                    result = dict(result, not_run=True, content=words, outcome="user_deny")
             except RefusedBeforeEffect as exc:
                 # A verified input copy can be refused before the registry
                 # is entered. Record the same non-execution as a tool refusal.
@@ -1798,7 +1820,7 @@ async def tool_worker_node(
                     final[flag] = True
             if result.get("not_run"):
                 # Held by its receipts, so it proves no plan step.
-                final["outcome"] = "policy"
+                final["outcome"] = result.get("outcome") or "policy"
             return final
 
         def _denied_result(tc: PendingToolCall, answer: Any = None) -> ToolResult:
@@ -2523,11 +2545,14 @@ async def tool_worker_node(
                 research_on_here,
                 should_nudge_more_sources,
                 should_prefer_pipeline,
+                turn_sources,
             )
 
             already = bool(state.get("_research_depth_nudged"))
             already_pipe = bool(state.get("_research_pipeline_nudged"))
-            turn_tools = [str(tc.get("name") or "") for tc in (safe_tools + danger_tools)]
+            from kazma_core.agent.plan_fence import running_turn
+
+            turn_tools = turn_sources(running_turn(messages), [*(state.get("tool_results") or {}).values(), *results])
             # Neither nudge for a person whose Research is off: "more sources"
             # by hand is the stand-in the feature-off note forbids (M3). One
             # identity read, off the loop, only for a research request.

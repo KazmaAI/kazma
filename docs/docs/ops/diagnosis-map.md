@@ -42,13 +42,13 @@ User surfaces          Identity                 Brain                    Executi
 ─────────────          ────────                 ─────                    ─────────              ──────
 Web SSE                session_id               build_supervisor_graph   UnifiedToolExecutor    HITL A graph interrupt
 Web WS    ──►          ≠ thread_id   ──►        (LangGraph)       ──►    LocalToolRegistry ──►  HITL B swarm bus
-Telegram/Discord/Slack gw-{platform}-…          checkpointer             IdeService._call_tool  HITL C pipeline
+TG/Discord/Slack/WA    gw-{platform}-…          checkpointer             IdeService._call_tool  HITL C pipeline
 TUI / CLI              active_thread.*          agent_runner             MCP + native skills    YOLO / grants
 ```
 
 **Golden rules**
 
-1. Platform IDs never enter LangGraph state (gateway restores them on reply).  
+1. Platform IDs never enter LangGraph state as fields of their own (gateway restores them on reply); only `_gateway.delivery_target` carries one, for later delivery.
 2. Model **and** provider switch together (`model_registry`).  
 3. Danger tools pass **one of** three HITL **execution** paths; **decision** truth is `hitl_gates.db`. A shared swarm approval records the first valid approval or denial.  
 4. Workspace root has **one** resolver: `workspace.binding.resolve_active_root()` (also `file_write._get_workspace`).  
@@ -62,9 +62,9 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 
 | Symptom | Check first | Then | Related element |
 |---------|-------------|------|-----------------|
-| Web UI stuck on **Stop** / Enter dead | `chat.js` turn machine + `agentStore` `idle`/`stream_end` | Prefer WS vs SSE path; missing end event | §2 Chat transports |
-| YOLO “on” but still asks approval | `thread_id` ContextVar vs session_id | Web turns run over HTTP/SSE; the WebSocket only shows events and helps a page catch up | §2, §4 HITL A |
-| Danger tools run with **no** prompt | Which **graph** is live (`_graph_holder` recompiled?) | `hitl_config` omitted at a build site | §3 Graph build |
+| Web UI stuck on **Stop** / Enter dead | `chat.js` turn machine + `agentStore` `idle`/`stream_end` | Check for a missing end event on SSE or the WS journal replay | §2 Chat transports |
+| YOLO “on” but still asks approval | `ALWAYS_HITL_TOOLS` and Git changes always ask; else `thread_id` ContextVar vs session_id | Web turns run over HTTP/SSE; the WebSocket only shows events and helps a page catch up | §2, §4 HITL A |
+| Danger tools run with **no** prompt | Which **graph** is live (`_graph_holder` recompiled?) | YOLO or a grant on this chat, `safety.hitl_enabled` off, or `hitl_config` omitted at a build site | §3 Graph build |
 | Approve button does nothing | Resume **thread_id** matches interrupt; registry **claim** 409? | Checkpointer present; `Command(resume=…)`; `hitl_gates.db` row state | §4 HITL A, gate registry |
 | Ghost / pre-stamped **Approved** card / second question only on dashboard | `resolve_gate_views` + `gate_views`; `pending` is the only interactive state | Join `/messages` + `/status` before paint; never infer Approved from a missing row | §4 HITL view, gate registry |
 | Double approval / hang after Approve | `_graph_hitl_gate_ctx` / `_hitl_approved_ctx` | Bus should skip when graph already approved; **H-8** no second gate from `execute()` | §4 double-gate |
@@ -73,14 +73,14 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Health probes fail with `WinError 10048` / `10055` | The **machine** is out of ports, not Kazma: `guard.log` `health.probe_unrunnable` + `health.port_exhaustion` (socket owners) | Windows System log, Tcpip 4231 / 4227 / 4266; widen the range (`netsh int ipv4 set dynamicport tcp start=10000 num=55535`) | Guard — these probes never count toward a restart |
 | Weekly resilience report says a mechanism is "silent" | Did the code log a **success** line? Does the signature match it (`test_every_ledger_signature_matches_a_line_the_code_emits`)? | The report reads rotated logs; search `kazma.log.*` for the line yourself | AGENTS §27C |
 | Weekly report: **"Needs a look"** | A symptom that fired (restarts with their reasons, loop stalls) or a scheduled job below its schedule ("daily digest (2 of 7 scheduled)") | "The event loop was blocked in: …" names the function; that is the next `_LOOP_STALL_HELPERS` entry | AGENTS §27C, §35 |
-| Guard page **"Kazma is up, but not ready"** | The dependency the page names — usually the database: `docker logs kazma-db-win` ("was interrupted", "not properly shut down"), Docker Desktop updates | The guard rides it out and restarts only after `KAZMA_GUARD_DEPENDENCY_OUTAGE_S` (10 min) | AGENTS §44 |
+| Guard page **"Kazma is up, but not ready"** | The dependency the page names — usually the database: `docker logs kazma-db-win` ("was interrupted", "not properly shut down"), Docker Desktop updates | The guard rides it out and restarts only after `KAZMA_GUARD_DEPENDENCY_OUTAGE_S` (10 min), or not at all while Kazma itself waits for the database (`health.restart_held`) | AGENTS §44 |
 | Guard page **"Kazma stopped: process exited (code N)"** | Its last lines are in the page; the whole of it in `.kazma/server.stderr.log` | A native crash writes every thread's stack there (`faulthandler`) | AGENTS §39 |
-| Agent "forgot" an old conversation | `episodes.tier = 'archived'` — only the `summary_text` stub remains | Archival needs created **and** unrecalled past `episodic_ttl_days`; restore text from a backup taken before the archive date | §9 Memory; `memory-and-rag` "Episode lifecycle" |
+| Agent "forgot" an old conversation | `episodes.tier = 'archived'` — recall weighs it a little less; the text is kept | Archival needs created **and** unrecalled past `episodic_ttl_days`. Only the `summary_text` stub left? It was archived before 2026-09-26: restore the text from a backup taken before the archive date | §9 Memory; `memory-and-rag` "Episode lifecycle" |
 | Backup repository keeps growing | `restic forget` grouping — must be `--group-by host,tags` | `[restic] maintenance ok` in the log? | `ops/disaster-recovery` Retention |
 | Settings toggle has **no effect** | Key names: YAML nested vs ConfigStore flat | Consumer function actually reads the key | §6 Config layers |
 | Wrong model / 401 after switch | All **three** `model_registry` entry points | Provider class branch (not generic Bearer) | §5 Providers |
 | File tools “outside workspace” | `_get_workspace()` precedence only | Do not reimplement in IdeService | §8 Workspace |
-| Memory forgets / search ≠ chat recall | `recall()` empty / FTS drift / embedder down | Dashboard V2 health; `fts_health`; not a V1 adapter | §9 Memory |
+| Memory forgets / search ≠ chat recall | `recall()` empty / FTS drift / embedder down | Memory → Health and maintenance; `fts_health`; not a V1 adapter | §9 Memory |
 | Empty `web_search` | SearXNG URL + JSON format | Backend chain notes in tool output | §10 Research |
 | Thin `read_url` / bot wall | HTTP → local Chromium → explicitly allowed hosted recovery | Acquisition mode + allowlist; keys alone grant nothing; pin-IP when direct | §10 Research |
 | Stale KB hits after docs shrink | Smart re-index skips unchanged pages and replaces changed content; missing discovery alone preserves retained pages | `KnowledgeIndex.index` / `purge_source`; inspect discovery errors and coverage | §10 Knowledge |
@@ -93,13 +93,13 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Telegram: **approval expired after final answer** | Duplicate/late `approve_task` callback after resume | Soft message / debounce in `hitl.py` — work usually already ran | §4 HITL A |
 | **Tool loop / recursion limit** (bilingual stop card) | `recursion_limit` vs `agent.max_iterations` misaligned | Settings `agent.max_iterations`; `resolve_turn_budgets()` | §11 Long-task |
 | **Proceed** redoes same work after budget hit | A Partial used to inject a "do not re-do" directive | Nothing stores that directive. A new command is not a continuation (`is_short_continuation`). An old copy in a checkpoint is stripped | §11 Long-task |
-| Long audit dies with YOLO on | YOLO only skips HITL; still needs capacity | Enable **both** `/long on` and `/yolo` | §4, §11 |
+| Long audit dies with YOLO on | YOLO only skips HITL; still needs capacity | `/long on` before the task starts; `/long status` shows its budget | §4, §11 |
 | Bot acks **"Saved. Ready…"** instead of executing commands | Stale mission after a **Partial**: a "do not re-do" directive ahead of a NEW command | Since stage 6 nothing stores that directive and a Partial does not pause the preset. A new command is not a continuation. An older checkpoint's copy is stripped | §11 Long-task |
 | Reminder / HITL card **never delivers** after ~5 min | SessionStore TTL is **300s** — do **not** look up `chat_id` at fire time | Cron uses `delivery_target` captured at schedule. Helper: `kazma_core.sessions.ttl.refuse_session_lookup_for_durable_job` | §2 Sessions, AGENTS.md §16 |
 | Prompt with **"barcode"** routes to the coding model | `ModelRouter.classify` used to substring-match `code` | Word-boundary classify; `models.defaults.<kind>` wins over YAML keywords | §5 Providers |
 | MCP resource text **obeyed as instructions** | Resource body must be fenced | `mcp_read_resource` → `format_untrusted_block(source=mcp_resource:…)` | §12 Injection |
 | MCP server asked Kazma to **sample** (call our LLM) | `sampling/createMessage` must not auto-run | Denied without HITL; `KAZMA_MCP_SAMPLING` default off | §4 HITL |
-| Plan drawn, **no reply** (memory save / tools) | `plan_fence.py` split/normalize; supervisor plan-only continue | SSE/WS `done.content` SoT; chat.js strip + always applyFinal | §2 Chat transports |
+| Plan drawn, **no reply** (memory save / tools) | `plan_fence.py` split/normalize; supervisor plan-only continue | SSE `done.content` and WS journal frames → `chat.js` `applyJournalFrame` / `renderTurn` | §2 Chat transports |
 | Thoughts visible live, **gone after the turn** | Live Task Card was a second CoT that unmounted; `_answerFromDoc` stole reasoning as the answer | One workbench fold in the bubble; task card is a bar; thoughts are `reasoning` parts | `docs/plans/COT_AND_THOUGHTS.md` |
 
 ---
@@ -111,7 +111,7 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Browser chat | **SSE graph** (`sse_chat/` package + `static/js/chat.js` projector) + **WS telemetry** (`routes/ws_chat.py`) |
 | Preferred transport | **SSE** for turns and HITL. WS is cursor resume / live frames. |
 | Turn control on WS | None: `send_prompt` / `approve_tool` / `stop` / `steer` / `abort` are refused with the HTTP route (`ws_chat._HTTP_ROUTE_FOR`). The `KAZMA_WS_GRAPH` escape hatch was removed 2026-09-30 (AUD-026). |
-| Session store | **One** `SessionManager` / `chat_sessions.db` for both |
+| Session store | **One** `SessionManager` / `chat_sessions.db` or Postgres for both |
 | LangGraph thread | `ChatSession.thread_id` (may **≠** `session_id` for plain web UUIDs) |
 | Platform-linked web sessions | `session_id == thread_id` when `gw-*` |
 
@@ -159,14 +159,14 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 |------|-------------|--------------|-------------------|---------|
 | `agent_runner.get_streaming_graph` | yes + **`auto_deny`** | **no** (sync, checkpointer-less) | yes | Sync fallback (boot window); live voice uses the shared resumable graph |
 | `agent_runner._ensure_graph` | yes | yes | yes | CLI / agent `run()` |
-| `app.py` startup recompile | yes (current approval config) | yes (`checkpoints.db`) | reuse agent’s | Live Web SSE/WS |
+| `app.py` startup recompile | yes (current approval config) | yes (`checkpoints.db` or Postgres) | reuse agent’s | Live Web SSE/WS |
 | `build_child_graph` / sub-agent | auto-deny danger | caller-supplied checkpointer, if provided | yes | Child agents |
-| Gateway handler | injected prebuilt graph | via graph | slash recorder | TG/Discord/Slack |
+| Gateway handler | injected prebuilt graph | via graph | slash recorder | TG/Discord/Slack/WhatsApp |
 
 ### Invariants
 
 - After startup, Web traffic **must** use the recompiled graph in `_graph_holder`.  
-- Time travel empty ⇒ recorder missing at a build site **or** supervisor not calling `capture`.  
+- Time travel empty ⇒ recorder missing at a build site **or** `capture_after_supervisor` missing from the supervisor step in `graph_builder.py`.
 - Pre-startup / failed recompile ⇒ HITL/state may not persist.
 
 ### Related
@@ -184,7 +184,7 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Mechanism | When | Gate location | Resume |
 |-----------|------|---------------|--------|
 | **A. Graph interrupt** | Single-agent chat danger tools | `graph_tool_worker.tool_worker_node` | HTTP approve / gateway slash (never the WebSocket) |
-| **B. Swarm bus** | Swarm tools + **IDE** `LocalToolRegistry.execute` | `tool_registry.execute` → `SafetyMiddleware` | Platform buttons / bus callbacks |
+| **B. Swarm bus** | Swarm tools + **IDE** `LocalToolRegistry.execute` | `tool_registry.execute` → `SafetyMiddleware` | Platform buttons / Swarm approval panel / dashboard bridge |
 | **C. Pipeline checkpoint** | Swarm PIPELINE tasks | `checkpoint_manager` (+ `_gate_register_pipeline`) | `approve_checkpoint` + `settle_gate` |
 | **Registry** | All of the above | `hitl_gates.db` CAS | Decision truth; checkpoint is execution truth |
 
@@ -199,7 +199,7 @@ After graph Approve, ContextVars prevent a second bus prompt. Breaking this = ha
 | `CANONICAL_DANGER_TOOLS` | Code SoT |
 | `kazma.yaml` `safety.hitl.require_approval_for` | File defaults (parity-tested) |
 | ConfigStore `safety.require_approval_for` | Settings UI override → **`get_hitl_config()`** |
-| `_EXTENDED_DANGER` | **Alias** of CANONICAL (not a longer list) |
+| `_EXTENDED_DANGER` | **Copy** of CANONICAL (not a longer list) |
 | MCP `classify_mcp_tool` | Name heuristics → UnifiedToolExecutor |
 
 ### Bus topology
@@ -243,7 +243,7 @@ Do not flatten mouths that are already honest. Gateway typed approvals identify 
 | Active model | **Must** update provider via `find_provider_for_model` / `set_active_model` |
 | Dispatch | **Four** special classes: Google, Anthropic, Azure, Bedrock |
 | Generic path | `LLMProvider` → `/chat/completions`; check the selected provider's endpoint, authentication configuration and request adapter |
-| Entry points | `get_client`, `get_model`, `get_client_by_provider` — **all three** need the same branches |
+| Entry points | `get_client`, `get_model`, `get_client_by_provider` — **all three** go through `provider_adapters.build_client` |
 
 **Symptom of desync:** model name points at OpenAI-compatible API but provider is Anthropic (or reverse).
 
@@ -256,7 +256,7 @@ Do not flatten mouths that are already honest. Gateway typed approvals identify 
 | Layer | Examples | Loaded by |
 |-------|----------|-----------|
 | Product YAML | `kazma.yaml` / `kazma.local.yaml` | `config_loader` at boot |
-| ConfigStore | `settings.db` flat keys (`safety.hitl_enabled`) | Runtime UI + `get_config_store()` |
+| ConfigStore | `settings.db` or Postgres, flat keys (`safety.hitl_enabled`) | Runtime UI + `get_config_store()` |
 | Environment | `KAZMA_*` | Process env (often overrides / features) |
 
 ### Key naming traps
@@ -313,7 +313,7 @@ Precedence (high → low):
 
 | Related module | Must |
 |----------------|------|
-| `IdeService._resolve_workspace_root` | **Delegate** same rules |
+| `ide/service.py` `_resolve_workspace_root` | **Delegate** same rules |
 | `workspace_api` | **Delegate** `resolve_active_root` (no second ladder) |
 | `env_context.build_env_context` | Same root awareness |
 | `worker_dispatch` | Wrap with `workspace_scope` when task has id |
@@ -329,11 +329,11 @@ V2 is the **only** chat memory stack (`recall()` in `memory/recall.py`). The V1
 
 | Layer | Role |
 |-------|------|
-| Recall | content-word FTS5 + dense (sqlite-vec, or **pgvector** when a Postgres DSN is set) candidates, ranked on evidence (`recall._rank_by_evidence`: nothing injected below the floor; `scripts/memory_bench.py` measures it) + session bias |
+| Recall | content-word FTS5 + dense (local: sqlite-vec or NumPy; **pgvector** or Qdrant when configured and up) candidates, ranked on evidence (`recall._rank_by_evidence`: nothing injected below the floor; `scripts/memory_bench.py` measures it) + session bias |
 | Write | `mutate_belief` (single INSERT choke) + optional PG mirror + Neo4j dual-write |
-| Per-turn | Supervisor inject when `memory.per_turn_retrieval` (ConfigStore ← yaml) |
+| Per-turn | Supervisor inject when `memory.enabled`, `memory.v2.use_new_stack` and `memory.per_turn_retrieval` are on (ConfigStore ← yaml); a chat kept out of memory gets none |
 | Post-turn | `turn_runtime.close_turn` → `consolidator.remember_turn` → extractor → `mutate_belief` + ego-anchor; missed turns: `turn_reconcile` |
-| Health | `build_memory_health()` / `build_v2_health()` on Dashboard |
+| Health | `build_memory_health()` / `build_v2_health()` on Memory → Health and maintenance |
 | Graph UI | `GET /api/memory/v2/graph` · `/memory` · `memory_console.js` |
 | Entity rename / hub | `POST …/entities/{id}/rename` · `memory/self_hub.py` (User shells → hub `user`) |
 | Belief edit | `PATCH /api/memory/v2/beliefs/{id}` |
@@ -359,15 +359,18 @@ compares `*_docsize` vs base and rebuilds (`fts_health.fts_drift_check`).
 
 **Postgres mirror would resurrect dead facts on `role=primary`:** invalidate /
 supersede / archive / graph-clear now tombstone the mirror, and the 15-minute
-mirror sync pushes what differs (memory health: `mirror`). A one-off full
-reconcile: `python scripts/reconcile_memory_mirror.py`.
+mirror sync pushes what differs (memory health: `mirror`). A one-off repair,
+look first: `python scripts/reconcile_memory_mirror.py --dry-run` changes
+nothing. Check that `SoT:` names this install's own database and that you want
+the `deleted_mirror_only` facts gone from the mirror; then run it without
+`--dry-run` ([Memory & RAG](../guide/memory-and-rag)).
 
 **“Could not deliver your message after several retries” (Web, V2 cursor):**
 not a memory bug — a function-local `get_active_turn` import shadowed the
 module binding on `?last_seq=` sockets (`ws_chat.py`, audit M-01). Fixed; restart.
 
-If chat recall is empty: install `.[rag]`, check Dashboard health (embedder / V2),
-confirm `memory.enabled`.  
+If chat recall is empty: install `.[rag]`, check Memory → Health and maintenance (embedder / V2),
+confirm `memory.enabled`, `memory.v2.use_new_stack` and `memory.per_turn_retrieval`.
 If chat ≠ tool results: both should hit `recall()`; look for fail-closed empty
 store or DEMO mode.  
 Audit: [`AUDIT_MEMORY_SYSTEM_2026-08-24.md`](https://github.com/KazmaAI/kazma/blob/main/docs/audits/AUDIT_MEMORY_SYSTEM_2026-08-24.md).
@@ -391,7 +394,7 @@ KB ingest and research use **`kazma_core.web_acquire`** (`fetch_text` / `search`
 | `federated_search(..., kb_mode=inject\|all_active)` | Chat merge + tools; labels `store=knowledge` (no schema merge with V2) |
 | `build_knowledge_inject` | Same RRF via `kb_mode=inject`; the supervisor fences and injects it once per turn (`graph_supervisor`) |
 | Re-index | Unchanged page → skip; changed page → replaced in one transaction; a URL missing from discovery is kept |
-| Isolation | Own `knowledge.db`; per-lib Chroma `kazma_kb_*`; archive on list/inject; single-operator installs only |
+| Isolation | Own `knowledge.db`; per-lib Chroma `kazma_kb_*`; archive on list/inject; with Spaces on, each space has its own libraries; with Spaces off, single-operator installs only |
 
 Live smoke: `scripts/smoke_research_stack.py`.
 
@@ -403,13 +406,13 @@ Live smoke: `scripts/smoke_research_stack.py`.
 |---------|---------|---------|
 | `session_id` | Web UI chat session key | SessionManager |
 | `thread_id` | LangGraph checkpoint + YOLO + HITL | Must match resume |
-| `gw-{platform}-{sender}` | Gateway mint; often `session_id == thread_id` on web mirrors | SessionStore |
-| `chat_sessions.db` | Web messages / sessions | SSE + WS |
+| `gw-{platform}-{sender}` or `gw-{platform}-{sender}-{suffix}` | Gateway mint; often `session_id == thread_id` on web mirrors | `sessions/directory.py` |
+| `chat_sessions.db` or Postgres | Web messages / sessions | SSE + WS |
 | `sessions.db` | Gateway platform sessions | adapters |
-| `checkpoints.db` | LangGraph durable state | HITL pause/resume |
+| `checkpoints.db` or Postgres | LangGraph durable state | HITL pause/resume |
 | `snapshots.db` | Time travel | recorder |
-| `settings.db` | ConfigStore | Settings UI |
-| `swarm_tasks.db` | Swarm TaskStore | engine |
+| `settings.db` or Postgres | ConfigStore | Settings UI |
+| `swarm_tasks.db` or Postgres | Swarm TaskStore | engine |
 
 Deleting “a session” may need **both** SessionManager **and** checkpoint thread cleanup.
 
@@ -478,13 +481,13 @@ When you **merge** two paths into one, add a test that would have failed under t
 
 | Matter | SoT |
 |--------|-----|
-| Per-chat **preset** | ConfigStore `long_task.{holder}` via `/long` — preset, actor, since. It does not raise the turn |
+| Per-chat **preset** | ConfigStore `long_task.{holder}` via `/long` — preset, actor, since. It does not raise `max_iterations` |
 | Baseline tool rounds | `agent.max_iterations` (Settings → Agent), clamped 5–100 |
-| LangGraph step cap | `resolve_turn_budgets()` → `baseline_recursion_limit` (iterations × 5 + 20, from 100 to 500). A task turn uses `task_recursion_limit` |
+| LangGraph step cap | `resolve_turn_budgets()` → `baseline_recursion_limit` (iterations × 5 + 20, from 100 to 500), or the chat preset's `task_recursion_limit` when that is higher. A task turn uses `task_recursion_limit` |
 | Continue after a budget stop | The next message is a new turn. A short "continue" / "كمّل" is a continuation of the open task (`turn_input.is_short_continuation`), not a stored directive |
 | Partial behavior | A recursion Partial says the turn stopped, with the salvaged text in the reply. It does not store a continue blob and does not pause the chat's preset |
 | Metrics | Prometheus `kazma_long_task_events_total{kind=…}` |
-| HITL vs capacity | `/yolo` = danger bypass; `/long` chooses the next task's preset, not the turn's tool rounds |
+| HITL vs capacity | `/yolo` = danger bypass (never for always-ask calls); `/long` chooses the next task's preset, not the turn's tool rounds |
 
 **Invariant:** raising Max tool rounds without the hop count reintroduces `GraphRecursionError`. A turn that is not a task turn goes through `resolve_turn_budgets`. A task turn uses `task_recursion_limit`.
 
@@ -504,7 +507,7 @@ When you **merge** two paths into one, add a test that would have failed under t
 | `tool_registry.execute` | IDE service, swarm safety, MCP executor |
 | `model_registry` one method | the other two methods + provider classes |
 | `file_write._get_workspace` | IdeService, env_context, workspace_scope |
-| `CANONICAL_DANGER_TOOLS` | kazma.yaml, Settings default, swarm alias, MCP patterns |
+| `CANONICAL_DANGER_TOOLS` | kazma.yaml, Settings default, swarm copy, MCP patterns |
 | `ConfigStore` safety keys | `get_hitl_config`, SettingsManager flat keys |
 | `build_env_context` | `graph_supervisor.py`, SSE, voice, swarm worker, IDE service |
 | Soul / self_improvement | all inject sites + prompt_fence |
@@ -563,8 +566,8 @@ Guide: [Document Intelligence](../guide/document-intelligence) · Ops: [Document
 - Model ignores system-prompt tool guidance
 
 **Diagnosis:**
-1. Check supervisor log for `[Supervisor] Intent Engine: focus=X route=Y acts=Z reason=W`
-2. Verify kill-switches: `KAZMA_INTENT_ENGINE`, `KAZMA_INTENT_EXECUTE`, `KAZMA_INTENT_TIER2` are not `0`
+1. Check supervisor log for `[Supervisor] Intent Engine: focus=X route=Y acts=Z reason=W source=S`
+2. Verify kill-switches: `KAZMA_INTENT_ENGINE`, `KAZMA_INTENT_EXECUTE`, `KAZMA_INTENT_TIER2` are not `0`, and `agent.intent.enabled`, `agent.intent.execute_enabled`, `agent.intent.tier2_enabled` are not off
 3. Test classification: `python -c "from kazma_core.agent.intent.classify import classify_turn_sync; d = classify_turn_sync('reproduce this PDF'); print(d.route, [a.kind for a in d.acts], d.reason)"`
 4. If route is unexpected → check `heuristics.py` regex patterns
 5. If execute but no result → check handler registration in `registry.py`
@@ -591,7 +594,7 @@ done while a question was outstanding → `kazma_core/safety/hitl_gates.py`
   `gate_id`, not `thread_id`.
 - A pending row + paused checkpoint ⇒ the turn stays OPEN (silence rule).
   Paused + no covering row ⇒ backfill from the snapshot and stay open.
-  A pending row + NOT paused ⇒ orphan, settled in `close_turn`.
+  A pending row + neither paused nor running ⇒ orphan, settled in `close_turn`.
 - Claim races: CAS — one winner, 409 carries the actual state/decision;
   same decision twice is 200.
 - Watch `kazma_hitl_gate_reconciled_total`. Kill-switch

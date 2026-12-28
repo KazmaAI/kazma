@@ -32,7 +32,7 @@ The live file is `Dockerfile` at the repo root — do not copy-paste a snapshot 
 
 - Base: `python:3.14-slim`, pinned by digest (`@sha256:...`), as every Kazma Dockerfile is: a tag is whatever the registry serves that day. Dependabot proposes a new digest as a pull request. 3.14 is the newest Python every package Kazma's images install has wheels for (3.15 has no onnxruntime or Chroma yet); the document worker and broker images use the same one.
 - System deps: git, libpq, Noto Arabic fonts, LibreOffice, Tesseract (`eng`+`ara`), ClamAV, build-essential, curl.
-- Python: `pip install -e ".[rag,postgres,document-platform]"`.
+- Python: Kazma with the `rag`, `postgres` and `document-platform` extras, at the versions `uv.lock` names; pip checks the hash of every file it downloads.
 - Runs as non-root **`kazma`**. Listens on **container port 8000**.
 - Entrypoint: `scripts/docker-entrypoint.sh`.
 
@@ -44,7 +44,7 @@ Live file: `docker-compose.yml`. Accurate facts (do not restore the old `8000:80
 
 - Host port **9090** → container **8000** (`HOST_PORT` to override) so bookmarks match `kazma serve`.
 - Every published port is on **127.0.0.1** by default. Put a TLS reverse proxy on the same host in front of Kazma. To publish on another address, set `PUBLISH_HOST` (Kazma) or `SEARXNG_PUBLISH_HOST` (SearXNG), for example to `0.0.0.0`, on purpose. A port written without an address (`"5433:5432"`) is reachable from the whole network; `tests/test_compose_ports_loopback.py` refuses one in a shipped compose file.
-- Volumes: `kazma_data` → `/app/kazma-data`; `kazma_vectors` → `/home/kazma/.kazma/vector_memory` (the `kazma` user home, not `/root`).
+- Volumes: `kazma_data` → `/app/kazma-data`; `kazma_vectors` → `/home/kazma/.kazma/vector_memory` (the `kazma` user home, not `/root`); `kazma_projects` → `/home/kazma/kazma-workspace`.
 - `KAZMA_VECTOR_PATH=/home/kazma/.kazma/vector_memory` is set in compose.
 - Health check: `curl -f http://localhost:8000/health/ready` every 30 s, **300 s** start period (cold start loads embeddings + MCP).
 - `restart: unless-stopped` survives host reboots (it does **not** restart on unhealthy).
@@ -52,10 +52,12 @@ Live file: `docker-compose.yml`. Accurate facts (do not restore the old `8000:80
 ### 2.3 Deploy steps
 
 ```bash
-cp .env.example .env
-# Edit .env: set OPENAI_API_KEY, KAZMA_SECRET, any platform tokens
-# Generate a strong secret:
-#   openssl rand -hex 32   # → put in KAZMA_SECRET
+if [ ! -e .env ]; then cp .env.example .env; fi
+# Edit .env: set OPENAI_API_KEY, KAZMA_SECRET, KAZMA_VAULT_KEY, any platform tokens
+# (Compose runs Kazma in production mode, and it does not start without KAZMA_VAULT_KEY)
+# Generate a strong value for each of the two, not the same one:
+#   openssl rand -hex 32
+# Never change KAZMA_VAULT_KEY afterwards: the saved keys are locked with it. Keep a copy.
 
 docker compose up -d --build
 docker compose logs -f kazma
@@ -93,7 +95,7 @@ health:
 ```
 
 Unknown or malformed requirements refuse readiness. Supported additions are
-`mcp`, `swarm_engine`, `cron`, `schedulers`, `temporal`, and `code_execution`.
+`mcp`, `swarm_engine`, `cron`, `schedulers`, `knowledge_vectors`, `temporal`, and `code_execution`.
 Required Temporal also needs its running worker. Code execution checks the
 Docker daemon without pulling an image, or reports E2B SDK/credential presence;
 the latter does not verify the remote service. Run a controlled execution
@@ -134,7 +136,7 @@ closing a request in flight.
 
 ### 2.5 `.dockerignore`
 
-Excludes `archive/`, `__pycache__/`, `.venv/`, `.git/`, `tests/`, `kazma-data/`, `docs/`, `*.md`, `.env`, `*.db`, build caches and `secrets/` (the document broker token, below) — keeping the image lean and secrets out.
+Excludes `archive/`, `__pycache__/`, `.venv/`, `.git/`, `tests/`, `kazma-data/`, `docs/`, `*.md` except `README.md`, `.env`, `*.db`, build caches and `secrets/` (the document broker token, below) — keeping the image lean and secrets out.
 
 ### 2.6 Isolated document workers (optional overlay)
 
@@ -188,7 +190,7 @@ kazma serve
 >
 > Without it, `request.client.host` is the proxy for every request. A same-host proxy makes every internet visitor look like `127.0.0.1`, which Kazma treats as the local operator and auto-issues an admin session to — a complete auth bypass over both HTTP and WebSocket (audit F-01, fixed 2026-08-29). With it set, Kazma reads the real client from `X-Forwarded-For` and stops trusting peer address as a credential.
 >
-> Your proxy **must** set the forwarded headers, and must overwrite rather than append a client-supplied value. The shipped `deploy/nginx-ha.conf` already does:
+> Your proxy **must** send the forwarded headers, and must add or overwrite the visitor's address itself, never pass on unchanged the header a visitor sent. The shipped `deploy/nginx-ha.conf` already does:
 >
 > ```nginx
 > proxy_set_header Host              $host;
@@ -196,6 +198,8 @@ kazma serve
 > proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
 > proxy_set_header X-Forwarded-Proto $scheme;
 > ```
+>
+> `$proxy_add_x_forwarded_for` adds the visitor's address at the end of the header. Kazma reads the header from the end and takes the first address that is not a declared proxy, so an address a visitor sends along is never taken.
 >
 > Kazma applies this variable itself, in the app, so uvicorn must **not** rewrite forwarded headers: `serve.py`, `kazma serve` and `kazma-web` start it with `proxy_headers=False`. If you launch uvicorn yourself, pass `--no-proxy-headers` — its default trusts `127.0.0.1` and hides the proxy's address from Kazma's undeclared-proxy check, which then raises a false alarm naming your visitor's IP (seen live behind Cloudflare Tunnel, 2026-09-23 to 2026-09-25).
 
@@ -300,12 +304,12 @@ runs `setup.ps1` with the policy bypassed for that one process, from
 PowerShell or Command Prompt, changing no setting. It:
 
 1. Opens an administrator window for itself in a terminal (`-NoElevate` stays).
-2. Installs `uv` when it is missing, and through it a Python when there is none.
+2. Installs `uv` when it is missing. For a new install it looks for a signed python.org Python (3.11.5 to 3.14) and offers to install one with winget; if you say no, `uv` chooses the Python.
 3. Syncs Kazma's base packages from `pyproject.toml`.
 4. Runs `kazma setup install`: Express (the default), Full or Custom
    ([Quickstart](quickstart)): every problem first, one plan, one question,
    a record that lets the next run continue where this one stopped.
-5. Runs a foundation integrity check (core imports + test collection).
+5. Runs a foundation integrity check (core imports, and test collection when pytest is installed).
 
 ```powershell
 .\setup.cmd
@@ -325,7 +329,7 @@ code with **one** command. Do not kill `python`/`uvicorn` by hand — that
 fights the guard.
 
 ```powershell
-cd <kazma-install>
+cd 'C:\path\to\kazma'  # replace with your install folder
 & '.venv\Scripts\python.exe' scripts\service\kazma_guard.py --reload --when-idle
 ```
 
@@ -346,8 +350,8 @@ reported as hung after about 140 to 170 seconds. If the guard stays silent,
 check `--status`. Let a stopping guard finish. If it has hung, end only that
 guard and retry the command, or restart the PC. Without a working task or
 unit, a guard without a lock cannot protect the server from a fallback stop.
-A change to the guard itself needs the task restarted
-(`schtasks /End /TN KazmaAgent`, then `schtasks /Run /TN KazmaAgent`).
+A change to the guard itself needs the task restarted; the four commands, which stop Kazma
+first, are in [Restart the guard](../ops/document-processing#restart-the-guard).
 
 **The task.** `python scripts/service/install_service.py --install`
 registers `KazmaAgent`: at boot with nobody logged on (S4U, highest
@@ -405,13 +409,16 @@ restarting Kazma cannot free a port.
 **A database outage is ridden out, not restarted.** When Kazma answers but
 says it is not ready — a 503 naming a failing dependency, such as the
 database — a restart cannot bring the database back. The guard logs
-`health.dependency_down`, pages once ("Kazma is up, but not ready"), and
+`health.dependency_down`, and one page tells you (Kazma's own about the
+database, or the guard's "Kazma is up, but not ready"). As long as Kazma itself
+sees that the database is away, the guard does not restart it. Otherwise it
 restarts only if the outage lasts `KAZMA_GUARD_DEPENDENCY_OUTAGE_S` (default
 10 minutes), in case the database is back and Kazma's own connections are
 what is stuck. One failure is restarted after the usual 3 probes instead:
-when Kazma says only a restart clears it (`restart_required` — the settings
-store fell back to memory at a boot while the database was away, and stays
-there for the life of the process). `/health/ready` runs its checks at once, each capped, so it
+when Kazma says only a restart clears it (`restart_required`). When the database
+is still away a minute into a start, Kazma starts read-only from a saved copy of
+its settings, when there is one (`KAZMA_READ_ONLY_START=0` turns that off).
+`/health/ready` runs its checks at once, each capped, so it
 answers within ~5 s whatever its dependencies do; the Postgres pools connect
 with a 5 s timeout and replace a connection the server closed when it is
 handed out, so Kazma is back seconds after the database is.
@@ -439,10 +446,10 @@ without a guard the server restarts itself as before.
 
 | Endpoint | Purpose | Location |
 |---|---|---|
-| `GET /health/live` | Liveness | `health.py:94` |
-| `GET /health/ready` | Readiness | `health.py:104` |
-| `GET /health/details` | Detailed health | `health.py:148` |
-| `GET /api/gateway/status` | Gateway/adapter status (used by Docker healthcheck + `kazma status`) | gateway router |
+| `GET /health/live` | Liveness | `health.py`, `liveness` |
+| `GET /health/ready` | Readiness | `health.py`, `readiness` |
+| `GET /health/details` | Detailed health | `health.py`, `health_details` |
+| `GET /api/gateway/status` | Gateway/adapter status (used by `kazma status`) | gateway router |
 
 ---
 
@@ -458,7 +465,7 @@ without a guard the server restarts itself as before.
 - [ ] MCP stdio servers sandboxed (no auth on stdio transport).
 - [ ] Skills signed (`kazma hub sign`) with the same `KAZMA_SECRET` used at load time.
 - [ ] Resource limits account for ChromaDB + sentence-transformers if RAG is enabled (≥1 Gi).
-- [ ] Health check wired (`/api/gateway/status` or `/health/live`).
+- [ ] Health check wired (`/health/ready` for readiness and `/health/live` for liveness).
 - [ ] Logs shipping to your collector (JSON format available via `logging.format: json`).
 
 ---
@@ -475,7 +482,7 @@ The repo's notes mention "resource constraints on 24 GB VRAM setups." Practical 
 
 ## 10. Lifecycle status notifications
 
-Kazma sends one card to your alert routes (Telegram/Discord/Slack, as chosen in Settings → Alerts under **Where Kazma's alerts go**) each time it is back up, and one when startup fails -- so you can tell from chat that a restart finished, how long it took, and whether every chat app came back:
+Kazma sends one card to your alert routes (Telegram/Discord/Slack, as chosen in Settings → Alerts under **Where Kazma's alerts go**) each time it is back up, and one when the chat apps cannot be started -- so you can tell from chat that a restart finished, how long it took, and whether every chat app came back:
 
 ```
 🟢 [System] Kazma restarted
@@ -510,7 +517,7 @@ Switch them in **Settings → Alerts → Server status messages**.
 
 ### How it works
 
-Notifications route through the **SwarmMessageBus** — the same bus that delivers swarm worker output. No separate notification path is constructed. The bus is wired during `KazmaAppBuilder.build()` (before the lifespan), and `FanOutBusAdapter` fans out to the selected platforms. When no platform bus is configured (`NullBusAdapter`), the feature self-disables silently.
+Notifications go to the routes chosen in **Settings → Alerts**. The chat platforms get them through the **SwarmMessageBus**, the same bus that delivers swarm worker output: it is wired during `KazmaAppBuilder.build()` (before the lifespan), and `FanOutBusAdapter` fans out to the selected platforms. A separate Telegram alerts bot and the Telegram group are sent to directly. With no platform and neither of those (`NullBusAdapter`), nothing is sent.
 
 ### Configuration
 
@@ -522,7 +529,7 @@ notifications:
     restart_window_seconds: 60          # 0 turns restart detection off
 ```
 
-Config is **live-re-read** on every boot/shutdown — change it in Settings (or `kazma.yaml`) without a restart for the *next* boot.
+Config is **live-re-read** on every boot/shutdown — change it in Settings (or in `kazma.yaml`, for a setting never saved in Settings) without a restart for the *next* boot.
 
 ### Enabling notifications
 
@@ -537,12 +544,12 @@ curl -X PUT http://127.0.0.1:9090/api/settings/single \
   -d '{"key":"connectors.telegram.swarm_chat_id","value":"<your-chat-id>"}'
 ```
 
-Without `swarm_chat_id`, the bus stays `NullBusAdapter` and notifications are dropped silently.
+Without `swarm_chat_id`, the bus stays `NullBusAdapter` and no platform gets them; only a separate Telegram alerts bot or a Telegram group chosen in Settings → Alerts still does. **Send a test alert** there shows which route took it.
 
 See: [Configuration → `notifications.lifecycle`](configuration#notificationslifecycle) for the full key reference.
 
 ---
 
 
-- **Volume path mismatch** (`/root/.kazma/...` vs the `kazma` user's home) in `docker-compose.yml` — set `KAZMA_VECTOR_PATH` explicitly to be safe.
+- **Vector volume** in `docker-compose.yml` — `KAZMA_VECTOR_PATH` already matches the volume under `/home/kazma`. Keep them together if you move it.
 - **No Cloudflare/edge deployment path.** Kazma is a stateful Python service; don't attempt serverless packaging.

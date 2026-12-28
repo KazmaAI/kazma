@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from kazma_core.agent.command_catalog import menu_commands
+from kazma_core.agent.command_catalog import command_ending, menu_commands
 from kazma_core.english_count import count_noun
 
 if TYPE_CHECKING:
@@ -466,16 +467,22 @@ def _cmd_memory(text: str, ctx: dict[str, Any]) -> str:
         return "💾 Memory could not be reached, so nothing was read or changed."
     if sub in MEMORY_CHANGE_WORDS:
         return _memory_changes(sub, parts, tenant)
+    word, extra = command_ending(parts, 1)
+    if word.lower() == "on":
+        if extra:
+            return "Nothing changed. Send only `/memory on`."
+        sub = "on"
     if sub in ("off", "on"):
         if not thread:
             return "💾 There is no chat here to set memory for."
         if sub == "off":
-            confirm = parts[2].lower() if len(parts) > 2 else ""
-            if confirm != "confirm":
+            confirm, extra = command_ending(parts, 2)
+            if extra or confirm.lower() != "confirm":
                 # Forgetting cannot be undone: asked first (Memory audit M36 --
                 # one "/memory off" from any member forgot the whole chat).
-                return ("🔕 This forgets what Kazma remembers from this chat, for good, and stops "
-                        "remembering it or using its memory in it. Send `/memory off confirm` to do it.")
+                kept = "Nothing changed. " if len(parts) > 2 else ""
+                return (f"🔕 {kept}This forgets what Kazma remembers from this chat, for good, and stops "
+                        "remembering it or using its memory in it. Send only `/memory off confirm` to do it.")
             set_chat_remembered(thread, False, tenant_id=tenant)
             n = int(forget_chat(thread, tenant_id=tenant).get("forgotten") or 0)
             forgot = f" Forgot {n} memor{'y' if n == 1 else 'ies'} from it." if n else ""
@@ -543,7 +550,12 @@ def _memory_changes(sub: str, parts: list[str], tenant: str) -> str:
                              f"{change['new_value']}. `/memory confirm {ref}` changes it, "
                              f"`/memory dismiss {ref}` keeps it.")
         return "\n".join(lines)
-    ref = (parts[2] if len(parts) > 2 else "").replace("`", "")[:40]
+    if len(parts) > 2:
+        parts = [*parts[:2], parts[2].lstrip("`"), *parts[3:]]
+    ref, extra = command_ending(parts, 2)
+    if extra or len(ref) > 40:
+        shown = ref if re.fullmatch(r"mc_[0-9a-fA-F]{5,20}", ref) else "<id>"
+        return f"Nothing changed. Send only `/memory {sub} {shown}`."
     if not ref:
         return f"🔁 Which change? `/memory changes` lists them with their ids, then `/memory {sub} <id>`."
     try:

@@ -2,7 +2,7 @@
 
 ## Source of truth
 
-**All product documentation lives under `docs/docs/`.** Retired dual trees (`docs-v2`, loose handovers) were removed from the monorepo; git history retains them if needed.
+**Product documentation lives under `docs/docs/`.** A few published pages, such as [`MCP_SERVER.md`](MCP_SERVER.md), stand beside it ([`website-pages.json`](website-pages.json) lists them all). Retired dual trees (`docs-v2`, loose handovers) were removed from the monorepo; git history retains them if needed.
 
 | Area | Path |
 |------|------|
@@ -20,7 +20,7 @@
 | **Prompt injection: the numbers** | [`INJECTION.md`](INJECTION.md) — the measurement behind the fencing claim, incl. a public benchmark |
 | **Known gaps** | [`KNOWN_GAPS.md`](KNOWN_GAPS.md) — open weaknesses, dated |
 
-**Edit `docs/docs/**` only** for user-facing content.
+**Edit `docs/docs/**` only** for user-facing content; a published page that stands elsewhere (see above) is edited where it stands.
 
 ### Document Intelligence (quick pointer)
 

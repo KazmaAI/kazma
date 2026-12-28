@@ -20,6 +20,7 @@ from typing import Any
 
 __all__ = [
     "URL_PASSWORD_MASK",
+    "display_address",
     "mask_url_credentials",
     "mask_url_credentials_deep",
     "mask_url_userinfo",
@@ -151,6 +152,40 @@ def mask_urls_in_text(text: str) -> str:
 _WHOLE_USERINFO = re.compile(r"://(?P<userinfo>[^/?#\s'\"]{1,512})@")
 
 
+def _shown_user(user: str) -> str:
+    return user if user == "git" else URL_PASSWORD_MASK
+
+
+def display_address(value: str, *, remote: bool = False) -> str:
+    """Hide sign-ins in saved addresses and name:path backup labels."""
+    value = value.strip()
+    name, sep, path = value.partition(":")
+    if remote and not sep:
+        return mask_url_userinfo(value)
+    prefix = name + sep if remote and not path.startswith("//") else ""
+    address = value[len(prefix):]
+    scheme, marker, tail = address.partition("://")
+    if marker and not any(ch in scheme for ch in "/?# @:"):
+        prefix += scheme + marker
+    else:
+        marker, tail = "", address
+
+    # Unlike prose these fields have no length bound on the sign-in. A raw
+    # delimiter can split a password, and the name can be an e-mail address.
+    # Preserve ports, IPv6 and ordinary paths.
+    end = min((i for ch in "/?#" if (i := tail.find(ch)) >= 0), default=len(tail))
+    at, last = tail.rfind("@", 0, end), tail.rfind("@")
+    host = tail[at + 1:end]
+    if last > end and not host.startswith("["):
+        _, colon, port = host.partition(":")
+        split = tail[end] in "#?" and (colon or at >= 0 or marker)
+        if split or colon and not (port.isascii() and port.isdecimal()):
+            at = last
+    if at >= 0:
+        tail = _shown_user(tail[:at]) + tail[at:]
+    return prefix + mask_url_userinfo(tail)
+
+
 def mask_url_userinfo(text: str) -> str:
     """*text* with the whole userinfo of every URL in it hidden, and all
     :func:`mask_urls_in_text` hides. For an address a repository wrote (a git
@@ -160,7 +195,7 @@ def mask_url_userinfo(text: str) -> str:
     was echoed whole, password and all. ``git@`` (the SSH user) is kept."""
     if "://" in text:
         text = _WHOLE_USERINFO.sub(
-            lambda m: "://" + (m["userinfo"] if m["userinfo"] == "git" else URL_PASSWORD_MASK) + "@", text
+            lambda m: "://" + _shown_user(m["userinfo"]) + "@", text
         )
     return mask_urls_in_text(text)
 

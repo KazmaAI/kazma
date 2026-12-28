@@ -25,7 +25,7 @@ These are **independent** layers. The tokenizers do not depend on the i18n syste
 
 ## 2. Dialect detection and the tokenizers
 
-`kazma-core/kazma_core/tokenizer.py` (`DualEngineTokenizer`) detects the dialect first — `dialect_detector.py` tells Kuwaiti, Egyptian, Levantine, Maghrebi and MSA apart, with fasttext when it is installed and rules otherwise, the Kuwaiti markers coming from `arabic/kuwaiti_lexicon.py` — then hands Kuwaiti text to `KuwaitiTokenizer` (`kuwaiti_tokenizer.py`: dialect words kept as they are, Arabic–English code-switching, proper nouns) and everything else to `MSATokenizer` (`msa_tokenizer.py`). The dialect router (`kazma_core/router.py`, used by the routing engine) is what calls it.
+`kazma-core/kazma_core/tokenizer.py` (`DualEngineTokenizer`) detects the dialect first — `dialect_detector.py` tells Kuwaiti, Egyptian, Levantine, Maghrebi and MSA apart, with fasttext when it loads the dialect model and rules otherwise, the Kuwaiti markers coming from `arabic/kuwaiti_lexicon.py` — then hands Kuwaiti text to `KuwaitiTokenizer` (`kuwaiti_tokenizer.py`: dialect words kept as they are, Arabic–English code-switching, proper nouns) and everything else to `MSATokenizer` (`msa_tokenizer.py`). The dialect router (`kazma_core/router.py`, used by the routing engine) is what calls it.
 
 `MSATokenizer` normalizes in two steps:
 
@@ -45,10 +45,13 @@ shapes Arabic for the engines that need it. **Reading:** PyMuPDF reverses each
 right-to-left line of a PDF, so Kazma reads those lines again glyph by glyph
 (`documents/parsers/pdf_rtl.py`): numbers, ligatures and table cells come back
 in reading order, and a date written after Arabic words reads as written. OCR
-uses Tesseract's `ara` and `eng` models, and ruled tables on a scanned page
-are read cell by cell. Arabic OCR is not qualified: Tesseract does not read
-Arabic-Indic digits, and its layout analysis can drop lines of an Arabic page.
-**Writing:** each block of a generated document takes its own direction, so a
+uses the neural engine when its packages and models are installed, else
+Tesseract's `ara` and `eng` models (`documents.ocr.engine`), and ruled tables on
+a scanned page are read cell by cell. Tesseract's Arabic OCR is not qualified:
+Tesseract does not read Arabic-Indic digits, and its layout analysis can drop
+lines of an Arabic page.
+**Writing:** each block of a generated document takes its own direction (a
+spreadsheet takes one for the whole file), so a
 bilingual document aligns both languages correctly. Full-quality Arabic PDFs
 go through LibreOffice; without it Kazma uses a limited fallback and says so.
 Measured on a versioned English/Arabic/bilingual corpus
@@ -147,7 +150,7 @@ covers the paragraph rule and the renderer.
 
 `kazma-ui/kazma_ui/static/css/kazma.css` — IBM Plex Sans / IBM Plex Sans Arabic
 is the shared face with generated documents (`style_theme.THEME`) and the
-Docusaurus docs. Amiri stays as a naskh fallback when Plex is absent. The
+Docusaurus docs. For generated documents, Amiri stays as a naskh fallback when Plex is absent. The
 letterhead K is the product logo, favicon, and avatar.
 
 EN and AR share the **same 14px root**. Plex Arabic matches the Latin optical
@@ -161,7 +164,7 @@ size control and applies equally to both languages.
 :root {
   --font-sans: 'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, ...;
   --font-arabic: 'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, ...;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+  --font-mono: 'Kazma Arabic', 'IBM Plex Mono', monospace;
 }
 
 html { font-size: 14px; }
@@ -179,7 +182,9 @@ html[dir="rtl"] .text-xs { font-size: 0.82rem !important; }
 ```
 
 Plex is the primary font for **both** Latin and Arabic. Tabular numerals
-(`tnum`) apply on LTR only — never force Latin OpenType features on Arabic.
+(`tnum`) apply on LTR only, and in an RTL page to its numbers and Latin bits
+(`.num`, `.metric-value`, `kbd`, `bdi`) — never force Latin OpenType features on
+Arabic.
 
 ---
 
@@ -215,7 +220,7 @@ flowchart LR
 
 - **Default dialect:** Kuwaiti (`dialect: str = "kw"`).
 - **Hardcoded Kuwaiti greeting/farewell patterns** (`GREETING_PATTERNS`, `FAREWELL_PATTERNS`): `"السلام عليكم"`, `"هلا والله"`, `"شلونك"`, etc.
-- **Cultural modifiers:** Ramadan, Eid, National Day adjust greeting-phase length and formality.
+- **Cultural modifiers:** Ramadan and Eid increase greeting-phase length and formality. National Day adds one greeting exchange.
 - **Sibling modules:** `CulturalContext`, `ConversationPacing`/`Intent`/`TransitionDecision`, `ToneAdapter`/`FormalityLevel`.
 
 ### 4.4 API
@@ -224,7 +229,7 @@ flowchart LR
 
 ### 4.5 Scope (honest note)
 
-Majlis lives in **kazma-core**. On the chat-app path (Telegram, Discord, Slack), `majlis_runtime.maybe_majlis_short_circuit` — called from `kazma_gateway/agent_handler/graph.py` — answers a short greeting or farewell through `MajlisProtocol.process_input`; ordinary conversation does not enter the phase machine. Tone adaptation and cultural-context enrichment run beside it on that path, and the agent's system prompt carries a Kuwaiti/Gulf dialect instruction for Arabic replies (`cultural_context_enrichment.py`). There is **no "Majlis Mode" toggle** in the web settings or i18n keys. Tests exist at `tests/test_majlis.py`, and an example lives at `examples/almuhalab_custom_skills/trading_intel/`.
+Majlis lives in **kazma-core**. On the chat-app path (Telegram, Discord, Slack, WhatsApp), `majlis_runtime.maybe_majlis_short_circuit` — called from `kazma_gateway/agent_handler/graph.py` — answers a message that is only a greeting or farewell (up to 60 characters) with a ready reply and runs it through `MajlisProtocol.process_input`, tone adaptation included; ordinary conversation does not enter the phase machine. The day's cultural context and a Kuwaiti/Gulf dialect instruction for Arabic replies are in the agent's system prompt (`cultural_context_enrichment.py`). There is **no "Majlis Mode" toggle** in the web settings or i18n keys. Tests exist at `tests/test_majlis.py`, and an example lives at `examples/almuhalab_custom_skills/trading_intel/`.
 
 ---
 
@@ -247,13 +252,13 @@ The TUI has its own RTL/localization (`kazma_tui/app.py`):
 | Kuwaiti default dialect | `majlis.py` (`dialect: str = "kw"`) |
 | Kuwaiti greeting/farewell patterns | `majlis.py` (`GREETING_PATTERNS`, `FAREWELL_PATTERNS`) |
 | MSA (Modern Standard Arabic) UI label | `kazma_ui/i18n/catalog/swarm.py` (`swarm.dialect_msa`) |
-| `swarm.arabic_dialect` config key | `kazma_ui/i18n/catalog/swarm.py` |
+| `swarm.arabic_dialect` UI label | `kazma_ui/i18n/catalog/swarm.py` |
 
 ---
 
 ## 7. Bilingual usage notes
 
-- **The shipped default is English** (`agent.language: en`, `agent.rtl: false`). Set `ar` and `true` for an Arabic-first install.
+- **The shipped default is English** (`agent.language: en`). Set `ar` for an Arabic-first install; the page's direction follows the language (`agent.rtl` changes nothing).
 - **Your language follows you.** The language choice (**Language** in the account menu at the bottom of the side menu: English or العربية) sets this browser's `kazma-lang` cookie and saves the choice on your account, with Spaces on or off. Signing in from another browser, a private window or after clearing cookies sets the cookie from your account before the first page is drawn: right after sign-in a language you pressed on the sign-in page wins (and is saved on your account), else your account's choice -- a cookie left in this browser from before loses to it -- then this browser's cookie, then the install's language. An account with no saved choice keeps the language the sign-in page was in.
 - **The sign-in and invitation pages have a switch too** (**عربي** / **EN**). It reloads the page in the other language and keeps the name you typed; a password is never kept, and the page says so. Before you sign in, a browser with no choice of its own gets its own language (Arabic or English), else the install's. An invitation keeps the language you read it in as your account's choice.
 - The `system_prompt` in `kazma.yaml` has the model answer in the language of the user's latest message (a mix gets a mix) and call itself كاظمه in Arabic; a per-turn language lock overrides it and has the model speak of itself in the feminine (كاظمه تقترح، أنا جاهزة).

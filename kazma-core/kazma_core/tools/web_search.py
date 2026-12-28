@@ -24,6 +24,7 @@ from typing import Any
 
 
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
+from kazma_core.web_acquire.search_http import SearchCooldown
 
 __all__ = ["web_search"]
 
@@ -68,8 +69,7 @@ def _friendly_error(exc: Exception) -> str:
 _searxng_cache: dict[str, Any] = {"base": None, "dead_until": 0.0, "note": ""}
 
 
-def _searxng_candidate_bases() -> list[str]:
-    """Ordered list of SearXNG base URLs to try."""
+def _configured_bases() -> list[str]:
     import os
 
     bases: list[str] = []
@@ -85,6 +85,11 @@ def _searxng_candidate_bases() -> list[str]:
             bases.append(str(cfg).strip().rstrip("/"))
     except Exception:
         pass
+    return bases
+
+
+def _searxng_candidate_bases() -> list[str]:
+    bases = _configured_bases()
     # Common local / Docker locations
     for b in (
         "http://127.0.0.1:8088",
@@ -139,7 +144,7 @@ def _better_note(current: str, new: str) -> str:
     return new if _note_rank(new) <= _note_rank(current) else current
 
 
-def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] | None, str]:
+def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] | None, str | list[str]]:
     """Try SearXNG across candidate bases. Returns (results|None, status_note)."""
     import time as _time
 
@@ -154,21 +159,49 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
     if good and good in candidates:
         candidates = [good] + [c for c in candidates if c != good]
 
+    from kazma_core.web_acquire.origins import _origin
     from kazma_core.web_acquire.search_http import run_http_search
+    from kazma_core.web_acquire.search_sdk import search_cancel
 
     if len(candidates) > 8:
         raise AcquisitionError(FetchErrorCode.LIMIT, 'SearXNG discovery exceeds eight service endpoints.')
     last_note = "searxng:unavailable"
     reached_any = False
+    paused = set()
+    notes = []
+    configured = None
+    resting = {b: end for b, end in _searxng_cache.get("resting", {}).items() if end > now and b in candidates}
+    dead = []
     for base in candidates:
+        if base in resting or (configured is not None and base not in configured):
+            continue
         from urllib.parse import urlsplit
 
         parsed = urlsplit(base)
         if (len(base) > 8192 or parsed.scheme not in {'http', 'https'} or not parsed.hostname
                 or parsed.username or parsed.password or parsed.query or parsed.fragment):
             raise AcquisitionError(FetchErrorCode.INVALID_URL, 'Invalid SearXNG endpoint; configure an HTTP(S) base without credentials or query.')
-        receipt = run_http_search('searxng', query, max_results, base=base, local=_is_loopback_base(base))
+        local = _is_loopback_base(base)
+        scheme, host, port = _origin(base)
+        address = (scheme, 'localhost' if local else host, port)
+        if address in paused:
+            continue
+        cancelled = search_cancel.get()
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('Search cancelled')
+        try:
+            receipt = run_http_search('searxng', query, max_results, base=base, local=local)
+        except SearchCooldown as exc:
+            if configured is None:
+                configured = _configured_bases()
+                if base not in configured:  # a guess: a configured name may be the same server
+                    configured = []
+            paused.add(address)
+            notes.append(f"searxng:cooldown{exc.wait}@{base}")
+            continue
         reached_any |= receipt['reached']
+        if not receipt['reached']:
+            dead.append(base)
         results = receipt['results']
         status = receipt['status']
         if status == 'ok':
@@ -182,7 +215,7 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
                 terms = content_terms(query)
                 if terms:
                     results = sorted(results, key=lambda row: not _matches_terms(row, terms))
-                return results[:max_results], note
+                return results[:max_results], [*notes, note] if notes else note
             last_note = note
             break
         elif status == 'http':
@@ -190,11 +223,17 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
         else:
             note = f"searxng:unavailable@{base} ({status})"
         last_note = _better_note(last_note, note)
-    if not reached_any:
-        _searxng_cache.update(base=None, dead_until=now + 60.0)
+    if not reached_any and not paused:
+        _searxng_cache.update(base=None, dead_until=min([now + 60.0, *resting.values()]))
+    if notes:
+        resting.update({base: now + 60 for base in dead})
+        _searxng_cache["resting"] = resting
+        if last_note != "searxng:unavailable":
+            notes.append(last_note)
+        last_note = ", ".join(notes)
     _searxng_cache['note'] = last_note
     _note_searxng_silent(now, last_note)
-    return None, last_note
+    return None, notes or last_note
 
 
 #: SearXNG answering nothing for this long is a page (resilience plan F1).
@@ -251,12 +290,23 @@ def _tavily_search(query: str, max_results: int, *, run: Any = None) -> tuple[li
 
     if run is None:
         from kazma_core.web_acquire.search_http import run_http_search as run
+        from kazma_core.web_acquire.search_http import TAVILY_ENDPOINT, _saved_delay
+        from kazma_core.web_acquire.origins import _origin, origin_scheduler
+        if origin_scheduler().durable:
+            delay = _saved_delay([_origin(TAVILY_ENDPOINT)])
+            if delay:
+                raise SearchCooldown(delay)
     try:
         reservation = accounting.reserve("tavily", accounting.account_fingerprint("tavily", key), units=1)
     except AcquisitionError as exc:
         logger.warning("[web_search] Tavily not asked: %s", exc)
         return None, f"tavily:{exc.code}"
-    receipt = run("tavily", query, max_results, key=key)
+    try:
+        receipt = run("tavily", query, max_results, key=key)
+    except SearchCooldown as exc:
+        if exc.status is not None:
+            accounting.record_response(reservation, exc.status)
+        raise
     rows, status = receipt["results"], receipt["status"]
     answered = 200 if status == "ok" else int(receipt["detail"]) if status == "http" and receipt["detail"].isdigit() else None
     if answered is not None:
@@ -348,9 +398,15 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
         cancelled = search_cancel.get()
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('Search cancelled')
-        results, note = fn(query, max_results)
+        try:
+            results, note = fn(query, max_results)
+        except SearchCooldown as exc:
+            results, note = None, f"{name}:cooldown{exc.wait}"
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('Search cancelled')
+        if isinstance(note, list):
+            attempts.extend(note[:-1])
+            note = note[-1]
         if results and not _answers_the_query(query, results):
             logger.warning(
                 "[web_search] %s answered %r with %d unrelated results; trying the next backend",
@@ -366,6 +422,12 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
 
 def _format_empty(query: str, attempts: list[str]) -> str:
     tried = ", ".join(attempts) if attempts else "(none)"
+    said = [note.partition(":")[2] for note in attempts]
+    if any(what.startswith("cooldown") for what in said):
+        others = any(what.startswith(("empty", "unrelated")) for what in said)
+        return (f"Error: A search service asked for a pause{' and the others found nothing' if others else ''}.\n\n"
+                f"**Backends tried:** {tried}\n\nSearch again after the pause. Until then use ``read_url`` on a known URL."
+                f"{' Rephrase the question to ask the other services again.' if others else ''}")
     return (
         f"No web results for: {query!r}\n\n"
         f"**Backends tried:** {tried}\n\n"

@@ -92,7 +92,7 @@ def _keep_superuser_password(pass_file: Path, password: str) -> bool:
 def _env_file_value(path: Path, key: str) -> str | None:
     """*key*'s value in an env file (the last line that sets it), or None."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
     found = None

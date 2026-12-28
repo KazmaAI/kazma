@@ -48,17 +48,21 @@ async def example_echo(message: str = "") -> str:
 
 ### Load path
 
-`NativeSkillLoader` (`kazma_skills/native_loader.py`) discovers each native folder, reads `tools:`, imports `tools.py`, and `register_function`s each tool into `LocalToolRegistry`. Danger tools still hit HITL on execute.
+`NativeSkillLoader` (`kazma_skills/native_loader.py`) discovers each folder in `kazma-skills/kazma_skills/native/` that has a manifest, reads `tools:`, imports `tools.py`, and `register_function`s each tool into `LocalToolRegistry`. A tool without a function of its name in `tools.py` is skipped with a warning in the log. Danger tools still hit HITL on execute.
+
+Each new tool is also declared where Kazma's checks look for it (`AGENTS.md`, "Declare what you add"); a test fails until it is.
 
 ### Ship it
 
 ```bash
-# For a path skill package:
+# A native skill: from the repository root
+kazma hub validate ./kazma-skills/kazma_skills/native/my_skill
+# Built-in natives under kazma-skills are auto-discovered at app start.
+
+# A class skill in a folder of its own (see below)
 kazma hub validate ./my_skill
 kazma hub sign ./my_skill
 kazma hub register ./my_skill
-
-# Built-in natives under kazma-skills are auto-discovered at app start.
 ```
 
 See real examples: `secret_vault`, `git_github_manager`, `task_scheduler_cron` under `kazma-skills/kazma_skills/native/`.
@@ -70,8 +74,8 @@ Some hub packages use `entry_point: main:MySkill`. That shape is supported by va
 ## Testing
 
 ```bash
-kazma hub validate ./my_skill
-pytest path/to/tests -v
+kazma hub validate ./kazma-skills/kazma_skills/native/my_skill
+python scripts/wt_pytest.py kazma-skills/kazma_skills/native/my_skill/tests/test_tools.py -v
 ```
 
 ## Next steps

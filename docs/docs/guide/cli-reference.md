@@ -393,12 +393,12 @@ away (setting it up on Cloudflare: `deploy/observer/README.md`).
 
 ### 2.15 `kazma maintenance` {#kazma-maintenance}
 
-An update window, so planned work restarts nothing and pages nobody.
+During an update window the guard suspends restarts, announces the pause, sends hourly reminders and announces when supervision resumes.
 
 | Subcommand | Description |
 |---|---|
-| `kazma maintenance begin [--reason TEXT] [--hours N]` | Waits until no chat turn runs, then pauses the guard under a maintenance reason. The window ends by itself after `--hours` (2). |
-| `kazma maintenance end` | Resumes the guard, waits up to five minutes for Kazma's deep health check, and pages if Kazma is not healthy. |
+| `kazma maintenance begin [--reason TEXT] [--hours N]` | Waits up to 15 minutes for chats, scheduled tasks and reminders to finish, then stops Kazma and pauses automatic restarts until `end` or expiry (`--hours`, default 2). |
+| `kazma maintenance end` | Resumes the guard, waits up to 15 minutes for Kazma's deep health check, and pages if Kazma is not healthy. |
 
 ```bash
 kazma maintenance begin --reason "Windows updates"

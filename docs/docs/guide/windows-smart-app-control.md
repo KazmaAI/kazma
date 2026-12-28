@@ -45,6 +45,8 @@ What each state means:
 - **Allowed**: Windows lets the file run. Nothing to do.
 - **Signed copy**: Windows checks each file, so Kazma uses the signed copy of
   the part from the start. Nothing to do.
+- **Not needed here**: Kazma reaches its container engine without this file, as
+  the table above says. Nothing to do.
 - **Signed alternative**: Windows checked the file and did not allow it, and
   Kazma uses a signed file that does the same job. Nothing to do.
 - **Waits**: Windows checked the file, no signed alternative is installed, and
@@ -115,6 +117,5 @@ control):
   for one app. Keep Smart App Control as it is; the signed installer is on
   the way.
 
-**My company manages the PC with App Control for Business.** Kazma reads it the
-same way and behaves the same way. Your IT team can see each part Kazma uses
-in `kazma doctor`.
+**My company manages the PC with App Control for Business.** Kazma works the
+same way. Your IT team can see each part Kazma uses in `kazma doctor`.

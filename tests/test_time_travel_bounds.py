@@ -388,7 +388,10 @@ def test_settings_reports_the_live_recorders_cap(tmp_path):
 
 def _old_rewrite_text(text, path_map):
     """The rewrite before 2026-10-14 (the negative control)."""
-    from kazma_core.migration.path_rewrite import _boundary_aware_replace
+    import re
+
+    def _boundary_aware_replace(old, source, target):
+        return re.subn(rf"(?<![A-Za-z0-9_.-]){re.escape(source)}(?![A-Za-z0-9_.-])", lambda _found: target, old)
 
     out, total = text, 0
     for source, target in path_map:

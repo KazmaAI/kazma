@@ -42,6 +42,7 @@ Design notes:
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import os
 import re
@@ -227,7 +228,6 @@ def _user_counts(stored: str, messages: list[dict[str, Any]]) -> list[int] | Non
     user forgot or one said before the chat was copied here counted where it
     stood (the stage 2 re-review's Low). None when a message cannot be
     placed in the stored chat."""
-    import json
 
     from kazma_core.memory.consolidator import user_turn_index
 
@@ -356,6 +356,22 @@ def search_transcripts(
         return []
 
 
+# replay.fork_title, checked against the web writer in both languages.
+_FORK = re.compile(r"Fork of (.{1,80}) \(turn \d+\)|تفريع من (.{1,80}) \(الدور \d+\)", re.DOTALL)
+
+
+def _readable_title(title: str, items: list[dict[str, Any]], restricted: bool) -> str:
+    """A restricted chat can vouch for its name only through a surviving message."""
+    from kazma_core.memory.chat_history import auto_title
+
+    if not restricted:
+        return title
+    source = title
+    while fork := _FORK.fullmatch(source):
+        source = fork[1] or fork[2]
+    return title if source and any(auto_title([item]) == source for item in items) else ""
+
+
 class _Reader:
     """Reads one ranked chat: a hit, or None."""
 
@@ -365,29 +381,47 @@ class _Reader:
         #: More than half of the question, or the chat is not about it.
         self.enough = len(terms) // 2 + 1
         self._copied: dict[str, float] | None = None
+        self._any_forgotten = False
+        self._legacy: frozenset[str] = frozenset()
         self._forgotten_ids: set[str] | None = None
 
     def hit(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return self._hit(row)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError) as exc:
+            logger.warning("[transcript-recall] skipped unreadable chat %r (%s)",
+                           str(row.get("session_id") or "")[:12], type(exc).__name__)
+            return None
+
+    def _hit(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        from kazma_core.memory.chat_history import session_score
+
         title = str(row.get("title") or "")
         stored = str(row.get("messages") or "")
+        if not stored:
+            raise ValueError("Missing chat messages")
         # The words first: they refuse most rows, and what is taken out of a
         # chat below can only take words out with it.
         found = self._read(title, stored)
         if found is None:
             return None
-        kept = self._kept(str(row.get("session_id") or ""), str(row.get("thread_id") or ""), stored)
-        if kept != stored:
-            found = self._read(title, kept)
+        kept, items, readable = self.readable(row, stored)
+        if not items:
+            return None
+        score = int(row.get("score") or 0)
+        if kept != stored or readable != title:
+            found = self._read(readable, kept)
             if found is None:
                 return None
+            score = min(score, session_score(readable, kept, map(_spelled, self.terms)))
         matched, snippet, window = found
         session, thread = str(row.get("session_id") or ""), str(row.get("thread_id") or "")
         return {
             "session_id": session,
             "thread_id": thread,
-            "title": title or "(untitled session)",
+            "title": readable or "(untitled session)",
             "created_at": str(row.get("created_at") or ""),
-            "score": int(row.get("score") or 0),
+            "score": score,
             "matched": matched,
             "snippet": snippet,
             # A turn the excerpt shows read outside text (a page, a file, a
@@ -411,8 +445,6 @@ class _Reader:
         chat as it is stored, which numbers its turns (:func:`_user_counts`);
         a chat that cannot be numbered as its memories are is tagged (said at
         WARNING), never left untagged."""
-        import json
-
         from kazma_core.memory.outside_source import turn_sources
 
         try:
@@ -452,26 +484,53 @@ class _Reader:
         at = next((in_text[t] for t in self.terms if t in in_text), -1)
         return matched, _snippet(text, at), _window(text, at)
 
-    def _kept(self, session_id: str, thread_id: str, messages: str) -> str:
-        """The chat's messages a search may read, or ""."""
+    def readable(self, row: dict[str, Any], stored: str) -> tuple[str, list[dict[str, Any]], str]:
+        """The searchable text, readable rows and safe name for either chat reader."""
+        title = str(row.get("title") or "")
+        session, thread = str(row.get("session_id") or ""), str(row.get("thread_id") or "")
+        fork = session.startswith("fork-") or thread.startswith("fork-") or bool(_FORK.match(title))
+        kept, restricted = self._kept(session, thread, stored, fork=fork)
+        raw = json.loads(kept) if kept else []
+        if not isinstance(raw, list):
+            raise ValueError("Invalid chat messages")
+        items = [m for m in raw if isinstance(m, dict) and m.get("role")]
+        if len(items) != len(raw):
+            kept = json.dumps(items, ensure_ascii=False)
+        restricted |= self._any_forgotten and fork
+        return kept, items, _readable_title(title, items, restricted)
+
+    def _kept(self, session_id: str, thread_id: str, messages: str, *, fork: bool = False) -> tuple[str, bool]:
+        """Readable messages and whether the title needs proof, even after trimming."""
         from kazma_core.memory.forget import forgotten_in_chat, forgotten_uids_in_chat
 
         # What the user took back stays out (plan U1): a chat they keep out of
         # memory is skipped, a forgotten turn is not read -- by its id too
         # (2026-12), whatever number or words this copy gives it.
-        whole, forgotten = forgotten_in_chat(self.tenant_id, (session_id, thread_id))
-        if whole:
-            return ""
         if self._forgotten_ids is None:
-            self._forgotten_ids = forgotten_uids_in_chat(self.tenant_id, (session_id, thread_id))
-        if forgotten or self._forgotten_ids:
-            messages = _without_turns(messages, forgotten, self._forgotten_ids)
+            self._forgotten_ids, self._legacy, self._any_forgotten = forgotten_uids_in_chat(
+                self.tenant_id, (session_id, thread_id))
+        forgotten: set[tuple[int, str]] = set()
+        # Only the tool (no search terms) already checked whole-chat exclusions.
+        if self.terms or self._any_forgotten:
+            whole, forgotten = forgotten_in_chat(self.tenant_id, (session_id, thread_id))
+            if whole:
+                return "", True
+        stored = messages
+        # A fork can predate the forget. Only compare legacy questions, never
+        # a different chat's turn numbers or a turn with its own stable id.
+        copies = self._legacy if fork else frozenset()
+        if forgotten or self._forgotten_ids or copies:
+            messages = _without_turns(messages, forgotten, self._forgotten_ids, copies=copies)
         since = self._copied_here().get(thread_id or session_id)
         if since is not None:
             # A chat copied here from another space (Spaces S2-12): what was
             # said before was said there, so it is not read here.
             messages = _said_here(messages, since)
-        return _without_system(messages)
+        if not messages:
+            # An empty copy is legitimate. Distinguish it from a failed decode.
+            if not isinstance(json.loads(stored), list):
+                raise ValueError("Invalid chat messages")
+        return _without_system(messages), bool(forgotten) or since is not None or messages != stored
 
     def _copied_here(self) -> dict[str, float]:
         if self._copied is None:
@@ -598,7 +657,6 @@ def _stamped_in_memory(tenant_id: str, sessions: list[str], turns: Mapping[int, 
 
 def _without_system(messages: str) -> str:
     """The chat's stored messages without its ``system`` rows."""
-    import json
 
     from kazma_core.memory.chat_history import normalize_message
 
@@ -615,7 +673,7 @@ def _without_system(messages: str) -> str:
 
 
 def _without_turns(messages: str, forgotten: set[tuple[int, str]], uids: set[str] | frozenset[str] = frozenset(),
-                   ) -> str:
+                   *, copies: frozenset[str] = frozenset()) -> str:
     """The chat's stored messages without the turns the user forgot.
 
     A turn is left out when its id (*uids*, 2026-12), its number OR its
@@ -630,7 +688,6 @@ def _without_turns(messages: str, forgotten: set[tuple[int, str]], uids: set[str
     (``steer.turn_forms``), or by its id. A steer read as a turn of its own
     showed a forgotten turn's final answer under the steer's number.
     """
-    import json
 
     from kazma_core.agent.steer import is_steer_row, opens_turn, turn_forms
     from kazma_core.agent.turn_identity import uid_of
@@ -666,16 +723,15 @@ def _without_turns(messages: str, forgotten: set[tuple[int, str]], uids: set[str
                            [rows[i] for i in said[1:] if is_steer_row(rows[i])])
         uid = uid_of(group[said[0]]) or uid_of(opening)
         hidden = uid in uids if uid else (
-            bool(numbers.intersection(numbered)) or any(held_question(forgotten, form) for form in forms))
+            bool(numbers.intersection(numbered)) or any(held_question(forgotten, form, copies=copies) for form in forms))
         if not hidden:
             kept.extend(group)
-    return json.dumps(kept, ensure_ascii=False)
+    return json.dumps(kept, ensure_ascii=False) if len(kept) != len(items) else messages
 
 
 def _said_here(messages: str, since: float) -> str:
     """The chat's stored messages from the turns asked since *since*, or ""
     when there are none (or they cannot be read)."""
-    import json
 
     from kazma_core.memory.chat_history import said_since
 

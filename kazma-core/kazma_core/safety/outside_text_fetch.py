@@ -524,6 +524,8 @@ def record_registry_result(tool: str, payload: Any, args: Any = None) -> None:
 _TURN: contextvars.ContextVar[tuple[OutsideText, str] | None] = contextvars.ContextVar(
     "kazma_outside_text_turn", default=None,
 )
+#: Whether the turn runs inside another one or a task: its "user" is then a model.
+_INNER: contextvars.ContextVar[bool] = contextvars.ContextVar("kazma_outside_text_inner", default=False)
 
 
 @contextlib.contextmanager
@@ -531,11 +533,20 @@ def turn_scope(seen: OutsideText, user_text: str | None) -> Iterator[None]:
     """Bound by the chat graph's tool worker around one call: what the turn
     had read when the model wrote the call, and the user's latest message.
     :func:`delegation_state` reads it."""
+    inner = _INNER.set(_INNER.get() or _TURN.get() is not None or _TRACKER.get() is not None)
     token = _TURN.set((seen.copy(), str(user_text or "")))
     try:
         yield
     finally:
         _TURN.reset(token)
+        _INNER.reset(inner)
+
+
+def own_message() -> str:
+    """The person's latest message when this call belongs to their own chat turn. Empty in a
+    swarm task and in a sub-agent, whose message a model wrote."""
+    turn = _TURN.get()
+    return turn[1] if turn is not None and not turn[0].delegated and not _INNER.get() else ""
 
 
 def delegation_state() -> dict[str, Any] | None:
