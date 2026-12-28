@@ -636,9 +636,7 @@ async def undo_action(token: str) -> dict[str, Any]:
     try:
         restore = entry["restore"]
         result = await restore() if callable(restore) else None
-        if result and str(result.get("error")).startswith("database_unavailable"):
-            return result
-        if result and (result.get("skipped") or result.get("already") or result.get("ok") is False):
+        if result and result.get("skipped"):
             return {"ok": False, "error": "undo_changed", "code": "undo_changed", "result": result}
         logger.info(
             "[memory_api] undo %s (%s): %s",
@@ -1653,14 +1651,12 @@ async def edit_belief(belief_id: str, request: Request) -> dict[str, Any]:
 
 
 def _current_fact(conn: sqlite3.Connection, bid: str, only: str | None) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT * FROM beliefs WHERE id=? AND (? IS NULL OR tenant_id = ?)", (bid, only, only)
-    ).fetchone()
+    sql = "SELECT * FROM beliefs WHERE id=? AND (? IS NULL OR tenant_id = ?)"
+    return conn.execute(sql, (bid, only, only)).fetchone()
 
 
 def _occupied(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     from kazma_core.memory.belief_mutation import _classify_predicate
-
     return _classify_predicate(row["predicate"], row["predicate_type"]) == "functional" and bool(conn.execute(
         "SELECT 1 FROM beliefs WHERE tenant_id IS ? AND subject=? AND predicate=? AND id<>? "
         "AND valid_until IS NULL AND invalidated_at IS NULL LIMIT 1",
@@ -1862,10 +1858,10 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
                     return {"restored": 0, "skipped": 1}
                 restored = c.execute(
                     "UPDATE beliefs SET subject=?, predicate=?, object=?, predicate_type=?, "
-                    "extraction_method=?, metadata_json=?, embedding=? "
+                    "extraction_method=?, metadata_json=?, embedding=?, embedding_model_version=? "
                     "WHERE id=? AND (? IS NULL OR tenant_id = ?)",
                     (row["subject"], row["predicate"], row["object"], row["predicate_type"],
-                     prior_method, prior_meta, current["embedding"], bid, only, only),
+                     prior_method, prior_meta, current["embedding"], current["embedding_model_version"], bid, only, only),
                 )
                 if not restored.rowcount:
                     return {"restored": 0, "skipped": 1}

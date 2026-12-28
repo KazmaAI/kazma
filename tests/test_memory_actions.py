@@ -272,6 +272,9 @@ def test_shown_fact(mem, next_step):
         from kazma_core.memory.hygiene import invalidate_belief
         assert not invalidate_belief("gone", conn=mem.db, version="x")["ok"]
         assert not mem.db.in_transaction
+        mem.db.row_factory = None
+        result = invalidate_belief("b2", conn=mem.db, capture=True, remove_graph=False)
+        assert result["ok"] and result["version"]
         return
     if next_step == "moved":
         assert c.patch(url, json={"predicate": "lives_in", "predicate_type": "functional"}).json()["ok"]
@@ -284,9 +287,7 @@ def test_shown_fact(mem, next_step):
         if next_step == "list":
             mem.db.execute("""UPDATE beliefs SET metadata_json='{"closed_by":{"belief_id":"b2"}}' WHERE id='b1'""")
         else:
-            mem.db.execute("UPDATE beliefs SET supersedes_id='b1' WHERE id='b2'")
-        if next_step == "chain":
-            mem.db.execute("UPDATE beliefs SET valid_until=2 WHERE id='b2'")
+            mem.db.execute("UPDATE beliefs SET supersedes_id='b1', valid_until=? WHERE id='b2'", (2 if next_step == "chain" else None,))
             mem.db.execute("UPDATE beliefs SET supersedes_id='b2' WHERE id='b3'")
         mem.db.commit()
         r = c.post(url + "/invalidate", params={"version": shown["version"]}).json()
@@ -316,11 +317,14 @@ def test_shown_fact(mem, next_step):
     elif next_step == "batch":
         mem.db.execute("UPDATE beliefs SET object='mint' WHERE id='b1'")
         mem.db.commit()
+    elif next_step == "direct":
+        mem.db.execute("UPDATE beliefs SET embedding=X'CD', embedding_model_version='other' WHERE id='b1'")
+        mem.db.commit()
     r = c.post(base + "undo/" + token).json()
-    value, end, vector = mem.db.execute("SELECT object, valid_until, embedding FROM beliefs WHERE id='b1'").fetchone()
+    value, end, vector, model = mem.db.execute("SELECT object, valid_until, embedding, embedding_model_version FROM beliefs WHERE id='b1'").fetchone()
     count = mem.db.execute("SELECT belief_count FROM entities WHERE id='user'").fetchone()[0]
     if next_step == "direct":
-        assert r["ok"] and (value, vector, count) == ("saffron", b"\xab", 2)
+        assert r["ok"] and (value, vector, count) == ("saffron", b"\xab", 2) and model != "other"
         return
     if "forget" in next_step:
         export = c.get(base + "export")
