@@ -25,6 +25,7 @@ from pathlib import Path
 # Shared workspace configuration (re-exported for convenience so callers
 # can import ``configure_workspace`` from either module).
 import kazma_core.tools.file_write as _fw
+from kazma_core.utf16 import looks_utf16
 
 __all__ = ["MAX_CHARS", "MAX_READ_BUDGET", "clear_read_cache", "enter_read_scope", "file_read", "leave_read_scope"]
 
@@ -90,7 +91,7 @@ def _stream_window(
     cur_line = 0
     pending = ""  # carryover partial line between chunks
     scanned = 0
-    nul = False
+    sample = bytearray()
     reached_eof = False
 
     with p.open("rb") as fh:
@@ -102,7 +103,7 @@ def _stream_window(
             if not chunk:
                 reached_eof = True
                 break
-            nul |= b"\0" in chunk
+            sample.extend(chunk[:8192 - len(sample)])
             scanned += len(chunk)
             text = _decode(decoder, chunk)
             if not text:
@@ -123,7 +124,7 @@ def _stream_window(
                 if start_line <= cur_line and len(out) < want:
                     out.append(tail[:-1] if tail.endswith("\r") else tail)
 
-    return out, reached_eof, cur_line, nul or decoder.errors == "replace"
+    return out, reached_eof, cur_line, looks_utf16(bytes(sample)) or decoder.errors == "replace"
 
 
 def _friendly_error(exc: Exception, path: str) -> str:
@@ -348,7 +349,8 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 # files that fit under the byte budget take this path, and the
                 # decode is lenient (invalid UTF-8 → U+FFFD instead of raising).
                 decoder = codecs.getincrementaldecoder("utf-8")()
-                text = _decode(decoder, p.read_bytes(), final=True)
+                raw = p.read_bytes()
+                text = _decode(decoder, raw, final=True)
                 all_lines = text.splitlines()
                 start = max(offset_n, 1) - 1  # convert to 0-indexed
                 selected = all_lines[start : start + limit_n]
@@ -360,7 +362,7 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 return (
                     [f"{i}|{line}" for i, line in enumerate(selected, start=start + 1)],
                     False,
-                    "\0" in text or decoder.errors == "replace",
+                    looks_utf16(raw) or decoder.errors == "replace",
                 )
             selected, reached_eof, seen_lines, lossy = _stream_window(
                 p, offset_n, limit_n, budget

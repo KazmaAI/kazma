@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def workspace_file(path: str) -> tuple[Path | None, str | None]:
@@ -66,14 +69,19 @@ def _host_path(value: Any) -> bool:
 
 def file_refusal(name: str, args: dict[str, Any]) -> str | None:
     if name == "file_write":
+        from kazma_core.safety.deployment_policy import policy_read_failures
         from kazma_core.tools.text_newlines import save_refusal
         from kazma_core.workspace.path_policy import check_path_access
 
         raw, text = str(args.get("path") or ""), str(args.get("content") or "")
         if raw and "\ufffd" in text:
-            access = check_path_access(raw, "write")
+            try:
+                access = check_path_access(raw, "write")
+            except policy_read_failures():
+                logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
+                return None
             if access.allowed:
-                return save_refusal(Path(access.resolved), raw).removeprefix("Error: ") or None
+                return save_refusal(Path(access.resolved), raw, before_card=True) or None
         return None
     if name == "document_import":
         return workspace_file(str(args.get("path") or ""))[1]
@@ -98,11 +106,11 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
             None if path.is_file() else "Conversion source file not found."
         )
     if name.startswith("mcp__"):
-        from kazma_core.mcp.manager import _gate_mcp_path_access, _path_arguments
+        from kazma_core.mcp.manager import _path_arguments, mcp_path_preflight
         from kazma_core.workspace.binding import resolve_tool_path
 
         tool = name.split("__", 2)[-1]
-        denied = _gate_mcp_path_access(tool, args)
+        denied = mcp_path_preflight(tool, args, chat=True)
         if denied:
             return str(denied["content"])
         if tool in {"read_file", "read_text_file", "read_multiple_files", "read_media_file"}:

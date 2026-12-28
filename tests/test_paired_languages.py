@@ -2403,6 +2403,7 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "env_files.py": "One encoding error in both languages together (test_env_bytes_utf16).",
     "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",
