@@ -599,12 +599,6 @@ def resolve_reply_text(
 # ══════════════════════════════════════════════════════════════════════
 
 
-def _saved_text(parts, last, whole):
-    from kazma_ui.turn_document import spans_texts
-    texts = [str(p.get("text") or "").strip() for p in parts if p.get("type") == "text"]
-    return whole if spans_texts(texts[:-1], last, whole) else last
-
-
 def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]:
     if parts and "partial" in parts[-1] and parts[-1].get("notice"):
         from kazma_ui.turn_document import next_stretch
@@ -704,7 +698,7 @@ def upsert_reply(
                         row["content"] = text
 
             if parts is not None:
-                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, text_of
+                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, spans_texts, text_of
 
                 existing_parts = (
                     row.get("parts") if isinstance(row.get("parts"), list) else []
@@ -724,7 +718,8 @@ def upsert_reply(
                     whole = text.strip() if not open_turn else ""
                     if not whole and existing_state == _CLOSED:
                         whole = str(row.get("content", "")).strip()
-                    row["content"] = _saved_text(merged, derived, whole)
+                    texts = [str(p.get("text") or "").strip() for p in merged if p.get("type") == "text"]
+                    row["content"] = whole if spans_texts(texts[:-1], derived, whole) else derived
                 derived_act = activity_of(merged)
                 if derived_act:
                     row["activity"] = derived_act

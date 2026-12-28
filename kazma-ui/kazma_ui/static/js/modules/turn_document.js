@@ -715,6 +715,7 @@
             return;
           }
           if (out[at].settled) return;
+          if (finalNumber != null && sameStretchText(out[at].text, part.text)) { out[at] = part; return; }
           if (!!out[at].placed !== !!part.placed && !sameStretchText(out[at].text, part.text)) {
             if (part.placed) { moved = String(part.text || ''); return; }
             moved = String(out[at].text || '');

@@ -182,6 +182,8 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
     from kazma_ui.session_manager import get_session_manager, reset_session_manager
     from kazma_ui.sse_chat import create_sse_chat_router
     model = delivery_model(prompt, second, monkeypatch)
+    if second == (False, "failure"):
+        monkeypatch.setattr("kazma_ui.sse_chat._streaming.DURABLE_TEXT_INTERVAL_S", 0)
     if second == "prior":
         from kazma_ui.sse_chat._streaming import DurablePresentation
         commits = AsyncMock(wraps=DurablePresentation.commit)
@@ -246,11 +248,10 @@ async def test_checked_tool_resumes(runtime, prompt, monkeypatch):
     from kazma_core.agent import graph_builder
     build = partial(graph_builder.build_supervisor_graph, hitl_config=gate)
     monkeypatch.setattr(graph_builder, "build_supervisor_graph", build)
-    saver = MemorySaver()
+    saver, cfg = MemorySaver(), config(14)
     final = "58 million km." if prompt == EN else "٥٨ مليون كم."
     model = Model(prompt, (False, final), complete=False)
     graph = _build_real_graph(model, checkpointer=saver)
-    cfg = config(14)
     paused = await graph.ainvoke(question(prompt), cfg)
     assert paused["__interrupt__"][0].value["type"] == "hitl_approval"
     assert (await graph.aget_state(cfg)).next == (NodeName.TOOL_WORKER,)

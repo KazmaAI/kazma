@@ -948,6 +948,9 @@ def _merge_ordered(
                     return
                 if held.get("settled"):
                     return
+                if final is not None and _same_stretch(held.get("text"), part.get("text")):
+                    out[at] = dict(part)  # The finished run knows where its early checkpoint splits.
+                    return
                 if bool(held.get("placed")) != bool(part.get("placed")) and not _same_stretch(
                         held.get("text"), part.get("text")):
                     if part.get("placed"):

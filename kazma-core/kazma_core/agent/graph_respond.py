@@ -268,9 +268,7 @@ async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> 
 
 
 def _replacement(first: str, last: str) -> bool:
-    if "\n" + first + "\n" in "\n" + last + "\n":
-        return True
-    if last.startswith(first) and last[len(first):][:1].isspace():
+    if "\n" + first + "\n" in "\n" + last + "\n" or (last.startswith(first) and last[len(first):][:1].isspace()):
         return True
     try:
         return _covers(_structured(first), _structured(last))
