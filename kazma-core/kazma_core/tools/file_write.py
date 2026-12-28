@@ -11,6 +11,9 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import stat
 from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
@@ -29,6 +32,35 @@ __all__ = ["configure_workspace", "file_write", "still_wanted"]
 #: Asked in the instant before the file is written, so after any wait for an
 #: approval: False leaves it as it is (``IdeService.write_file``).
 still_wanted: ContextVar[Callable[[], bool] | None] = ContextVar("kazma_file_write_still_wanted", default=None)
+
+
+_MAX_BYTES = 8 * 1024 * 1024
+approved_write: ContextVar[tuple[str, str] | None] = ContextVar("approved_write", default=None)
+editor_receipt: ContextVar[dict[str, str] | None] = ContextVar("editor_receipt", default=None)
+
+
+def file_mark(path: str) -> str | None:
+    """Only ordinary, readable workspace files and absent destinations."""
+    from kazma_core.workspace.binding import resolve_tool_path
+
+    if not isinstance(path, str) or not path.strip():
+        return None
+    try:
+        root = resolve_active_root()
+        target = resolve_tool_path(path, root=root)
+        if not target.is_relative_to(root) or not check_path_access(target, "read").allowed:
+            return None
+        try:
+            info = target.stat()
+        except FileNotFoundError:
+            return "gone"
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
+            return None
+        with target.open("rb") as stream:
+            raw = stream.read(_MAX_BYTES + 1)
+        return hashlib.sha256(raw).hexdigest() if len(raw) <= _MAX_BYTES else None
+    except (OSError, ValueError, RuntimeError, RefusedBeforeEffect):
+        return None
 
 
 def _get_workspace() -> Path:
@@ -106,10 +138,9 @@ async def file_write(path: str, content: str) -> str:
         # The refusal names the grants: settings reads (audit 2026-10-26 AUD-111).
         raise RefusedBeforeEffect(await asyncio.to_thread(denied_message, path, "write", result=access))
 
-    MAX_FILE_WRITE_BYTES = 8 * 1024 * 1024  # 8 MB cap
     encoded_bytes = content.encode("utf-8")
     byte_count = len(encoded_bytes)
-    if byte_count > MAX_FILE_WRITE_BYTES:
+    if byte_count > _MAX_BYTES:
         raise RefusedBeforeEffect(f"Error: Content exceeds maximum write limit of 8 MB (received {byte_count} bytes).")
     from kazma_core.tools.turn_writes import earlier_copy, note_written
 
@@ -121,6 +152,11 @@ async def file_write(path: str, content: str) -> str:
             f"{path} was not written. Use {earlier}, or write the content that differs.")
 
     def _write_sync() -> None:
+        if (approved := approved_write.get()) and file_mark(str(p)) != approved[0]:
+            from kazma_core.safety.card_notes import NOTE_TEXT
+
+            words = NOTE_TEXT["file_write_changed"]
+            raise RefusedBeforeEffect(words.get(approved[1], words["ar"] + "\n" + words["en"]))
         if (wanted := still_wanted.get()) and not wanted():
             raise RefusedBeforeEffect(f"Error: {path} changed while this waited, so it was not written.")
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +175,12 @@ async def file_write(path: str, content: str) -> str:
         if nl is None:
             write_new_text(p, content)
         else:
-            p.write_text(in_newline_style(content, nl), encoding="utf-8", newline="")
+            rendered = in_newline_style(content, nl)
+            p.write_text(rendered, encoding="utf-8", newline="")
+        if (receipt := editor_receipt.get()) is not None:
+            if nl is None:  # write_new_text translates bare LF only for text without CRLF
+                rendered = content if "\r\n" in content else content.replace("\n", os.linesep)
+            receipt["mark"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
 
     try:
         await asyncio.to_thread(_write_sync)
