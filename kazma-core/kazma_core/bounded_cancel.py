@@ -129,17 +129,34 @@ async def wait_then_cancel(
 
 async def wait_for_bounded(
     aw: Awaitable[_T], timeout: float, *, what: str, cancel_timeout: float = 5.0,
+    deadline: asyncio.Timeout | None = None,
 ) -> _T:
     """``asyncio.wait_for`` whose cancel on timeout is bounded too.
 
     Returns *aw*'s result or raises its exception; raises ``TimeoutError``
     after *timeout* seconds, having waited at most *cancel_timeout* more for
     *aw* to end. A cancel of the caller cancels *aw* the same bounded way.
+
+    For a pausable timeout, pass a fresh *deadline* entered by the caller
+    around this wait. Its context converts cancellation to TimeoutError
+    after the bounded cleanup.
     """
     task = asyncio.ensure_future(aw)
     try:
-        await asyncio.wait({task}, timeout=max(0.0, timeout))
+        if deadline is None:
+            await asyncio.wait({task}, timeout=max(0.0, timeout))
+        else:
+            # The caller entered this timer around us. The child can
+            # reschedule it, but cancellation always reaches this wait first.
+            deadline.reschedule(asyncio.get_running_loop().time() + max(0.0, timeout))
+            await asyncio.wait({task})
+            deadline.reschedule(None)  # The caller may still have cleanup to await.
     except asyncio.CancelledError:
+        caller = asyncio.current_task()
+        if deadline is not None and deadline.expired() and task.done() and caller and caller.cancelling() == 1:
+            # The result won the race. Timeout.__aexit__ clears its own
+            # cancellation. Never consume a simultaneous external Stop.
+            return task.result()
         await cancel_and_wait(task, what=what, timeout=cancel_timeout)
         raise
     if task.done():

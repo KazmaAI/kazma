@@ -152,6 +152,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تمت الموافقة: تعمل الأداة.",
         "en": "Approved: the tool runs.",
     },
+    "swarm.approval.tool_denied": {
+        "en": "The request was declined. {tool} was not run. Do not ask again for the same action.",
+        "ar": "رُفض الطلب. لم يُشغَّل {tool}. لا تطلبي الموافقة على الإجراء نفسه مرة أخرى.",
+    },
+    "swarm.approval.tool_timeout": {
+        "en": "Nobody answered in time. {tool} was not run.",
+        "ar": "لم يجب أحد في الوقت المحدد. لم يُشغَّل {tool}.",
+    },
+    "swarm.approval.tool_unavailable": {
+        "en": "Approval was unavailable. {tool} was not run.",
+        "ar": "تعذّر الحصول على الموافقة. لم يُشغَّل {tool}.",
+    },
     "swarm.approval.done_denied": {
         "ar": "رُفض الطلب: لا تعمل الأداة.",
         "en": "Denied: the tool does not run.",

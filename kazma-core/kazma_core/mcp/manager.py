@@ -2596,7 +2596,7 @@ class UnifiedToolExecutor:
                         try:
                             import json as _json
 
-                            from kazma_core.swarm.safety import get_safety
+                            from kazma_core.swarm.safety import get_safety, take_card_reason
 
                             safety = get_safety()
                             if safety.enabled:
@@ -2616,6 +2616,7 @@ class UnifiedToolExecutor:
                                     return {
                                         "content": f"MCP tool '{tool_name}' denied by HITL approval gate.",
                                         "is_error": True,
+                                        **take_card_reason(),
                                         "refused": True,
                                     }
                         except Exception as _e:

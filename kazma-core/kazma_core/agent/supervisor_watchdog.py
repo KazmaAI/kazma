@@ -35,7 +35,10 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from kazma_core.swarm.wait_clock import WaitClock
 
 __all__ = [
     "HEARTBEAT_FRESH_S",
@@ -140,6 +143,7 @@ async def heartbeat_ticker(
     interval_s: float = HEARTBEAT_INTERVAL_S,
     deadline_s: float | None = None,
     provider_bounded: bool = False,
+    card_clock: WaitClock | None = None,
 ) -> AsyncIterator[None]:
     """Stamp ``record_heartbeat(thread_id, phase=phase)`` every *interval_s*
     while a bounded tool or model call is in flight.
@@ -148,12 +152,13 @@ async def heartbeat_ticker(
 
     - With ``deadline_s > 0``: stamps at entry and every *interval_s* until
       ``deadline_s + HEARTBEAT_GRACE_S`` seconds have elapsed since entry,
-      then stops stamping so a wedged call can still be reaped.
+      excluding waits on *card_clock*, then stops stamping so a wedged
+      call can still be reaped.
     - With ``provider_bounded=True`` (model calls bounded by the provider's
       read timeout): stamps at entry and every *interval_s* while in flight.
     - Otherwise (``deadline_s is None`` or ``<= 0``): stamps ONCE at entry
-      (like node entry) and does NOT start a ticker, so the stall rule and
-      detached reaper remain the bound.
+      and again only while *card_clock* is waiting. The stall rule and
+      detached reaper remain the bound outside that wait.
     """
     tid = (thread_id or "").strip()
     if not tid:
@@ -164,7 +169,7 @@ async def heartbeat_ticker(
     record_heartbeat(tid, phase=phase)
 
     has_deadline = deadline_s is not None and float(deadline_s) > 0.0
-    if not has_deadline and not provider_bounded:
+    if not has_deadline and not provider_bounded and card_clock is None:
         yield
         return
 
@@ -174,7 +179,11 @@ async def heartbeat_ticker(
     async def _tick() -> None:
         while True:
             await asyncio.sleep(step)
-            if max_elapsed is not None and (_now() - started) >= max_elapsed:
+            # An unbounded tool only earns periodic stamps during a card.
+            if not has_deadline and not provider_bounded and not (card_clock and card_clock.waiting):
+                continue
+            paused = card_clock.seconds() if card_clock else 0.0
+            if max_elapsed is not None and (_now() - started - paused) >= max_elapsed:
                 return
             record_heartbeat(tid, phase=phase)
 
