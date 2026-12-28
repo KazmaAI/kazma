@@ -21,7 +21,7 @@ class SQLiteGuard:
         path = Path(name)
         try:
             if path.parent.resolve() == self.root:
-                self.opened.add(str(path))
+                self.opened.add(f"{path} (in {os.environ.get('PYTEST_CURRENT_TEST', 'no test')})")
         except (OSError, RuntimeError, ValueError):
             return  # an invalid path cannot be opened
 

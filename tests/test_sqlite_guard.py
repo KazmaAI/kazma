@@ -351,7 +351,7 @@ def test_extended_probe(tmp_path):
     snap.snapshot_copy(path, tmp_path / "out")
 
 
-def test_guard(tmp_path, monkeypatch):
+def test_guard(tmp_path, monkeypatch, request):
     from tests import _sqlite_guard
 
     root = tmp_path / "session"
@@ -367,9 +367,16 @@ def test_guard(tmp_path, monkeypatch):
     guard.check()
     for name in names:
         (root / name).read_bytes()
-        with pytest.raises(pytest.fail.Exception, match=name + ".*connect_read_only"):
+        with pytest.raises(pytest.fail.Exception, match=name + r" \(in .*test_guard.*connect_read_only"):
             guard.check()
         guard.check()
+    (root / "live.db").read_bytes()
+    [root_conftest] = [plugin for plugin in request.config.pluginmanager.get_plugins()
+                       if getattr(plugin, "_sqlite_guard", None) is _sqlite_guard]
+    teardown = root_conftest.pytest_runtest_teardown(None, None)
+    next(teardown)
+    with pytest.raises(pytest.fail.Exception, match="live.db"):  # every test's end asks the guard
+        teardown.send(None)
 
 
 def test_snapshot_removes_failed_journal(tmp_path, monkeypatch):
