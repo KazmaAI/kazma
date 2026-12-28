@@ -51,7 +51,9 @@ if __name__ != '__main__':  # The isolated HTTP child cannot import the applicat
     class SearchCooldown(AcquisitionError):
         def __init__(self, seconds, status=None):
             self.status = status
-            self.wait = f" ({math.ceil(seconds)} seconds)" if math.isfinite(seconds) else ""
+            self.wait = ""
+            if math.isfinite(seconds):
+                self.wait = " (more than an hour)" if seconds > 3600 else f" ({math.ceil(seconds)} seconds)"
             super().__init__(FetchErrorCode.THROTTLED, "Search origin requested a cooldown" + self.wait, transient=True)
 
 

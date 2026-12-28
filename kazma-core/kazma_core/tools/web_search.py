@@ -69,8 +69,7 @@ def _friendly_error(exc: Exception) -> str:
 _searxng_cache: dict[str, Any] = {"base": None, "dead_until": 0.0, "note": ""}
 
 
-def _searxng_candidate_bases() -> list[str]:
-    """Ordered list of SearXNG base URLs to try."""
+def _configured_bases() -> list[str]:
     import os
 
     bases: list[str] = []
@@ -86,6 +85,11 @@ def _searxng_candidate_bases() -> list[str]:
             bases.append(str(cfg).strip().rstrip("/"))
     except Exception:
         pass
+    return bases
+
+
+def _searxng_candidate_bases() -> list[str]:
+    bases = _configured_bases()
     # Common local / Docker locations
     for b in (
         "http://127.0.0.1:8088",
@@ -165,7 +169,12 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
     reached_any = False
     paused = set()
     notes = []
+    configured = None
+    resting = {b: end for b, end in _searxng_cache.get("resting", {}).items() if end > now and b in candidates}
+    dead = []
     for base in candidates:
+        if base in resting or (configured is not None and base not in configured):
+            continue
         from urllib.parse import urlsplit
 
         parsed = urlsplit(base)
@@ -183,10 +192,14 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
         try:
             receipt = run_http_search('searxng', query, max_results, base=base, local=local)
         except SearchCooldown as exc:
+            if configured is None:
+                configured = _configured_bases()
             paused.add(address)
             notes.append(f"searxng:cooldown{exc.wait}@{base}")
             continue
         reached_any |= receipt['reached']
+        if not receipt['reached']:
+            dead.append(base)
         results = receipt['results']
         status = receipt['status']
         if status == 'ok':
@@ -211,6 +224,8 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
     if not reached_any and not paused:
         _searxng_cache.update(base=None, dead_until=now + 60.0)
     if notes:
+        resting.update({base: now + 60 for base in dead})
+        _searxng_cache["resting"] = resting
         if last_note != "searxng:unavailable":
             notes.append(last_note)
         last_note = ", ".join(notes)
@@ -273,6 +288,12 @@ def _tavily_search(query: str, max_results: int, *, run: Any = None) -> tuple[li
 
     if run is None:
         from kazma_core.web_acquire.search_http import run_http_search as run
+        from kazma_core.web_acquire.search_http import TAVILY_ENDPOINT, _saved_delay
+        from kazma_core.web_acquire.origins import _origin, origin_scheduler
+        if origin_scheduler().durable:
+            delay = _saved_delay([_origin(TAVILY_ENDPOINT)])
+            if delay:
+                raise SearchCooldown(delay)
     try:
         reservation = accounting.reserve("tavily", accounting.account_fingerprint("tavily", key), units=1)
     except AcquisitionError as exc:
@@ -400,7 +421,8 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
 def _format_empty(query: str, attempts: list[str]) -> str:
     tried = ", ".join(attempts) if attempts else "(none)"
     if any(note.partition(":")[2].startswith("cooldown") for note in attempts):
-        return f"Error: Search services requested a pause. Retry after the indicated delays.\n\n**Backends tried:** {tried}"
+        return (f"Error: Search services requested a pause.\n\n**Backends tried:** {tried}\n\n"
+                "Rephrase the question or use ``read_url`` on a known URL.")
     return (
         f"No web results for: {query!r}\n\n"
         f"**Backends tried:** {tried}\n\n"
