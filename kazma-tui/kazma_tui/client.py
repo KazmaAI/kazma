@@ -40,15 +40,17 @@ class TerminalClient:
                 client = await asyncio.to_thread(_open)
                 try:
                     # Choose the endpoint with a read, never by replaying a write.
-                    for base in bases[:-1]:
+                    for base in bases:
                         client.base_url = base
+                        if len(bases) == 1:
+                            break
                         try:
                             await client.get("/api/status")
                             break
                         except (httpx.ConnectError, httpx.ConnectTimeout):
                             continue
                     else:
-                        client.base_url = bases[-1]
+                        raise Unavailable
                 except BaseException:
                     await client.aclose()
                     raise

@@ -195,6 +195,8 @@ CATALOG = {
     "swarm.report": ("Report · {status} ({ms} ms)", "تقرير · {status} ({ms} مللي ثانية)"),
     "swarm.unavailable": ("Swarm unavailable. Check /swarm.", "السرب غير متاح. راجع /swarm."),
     "turn.unsent": ("Kazma is not running, so the message was not sent.", "كاظمه لا تعمل، فلم تُرسل الرسالة."),
+    "turn.unreachable": ("Could not reach Kazma, so the message was not sent.", "تعذّر الاتصال بكاظمه، فلم تُرسل الرسالة."),
+    "turn.budget": ("The session budget is exhausted, so the message was not sent.", "نفدت ميزانية الجلسة، فلم تُرسل الرسالة."),
     "turn.refused_401": ("Kazma did not accept the sign-in of this terminal (KAZMA_SECRET), so the message was not sent.", "لم تقبل كاظمه دخول هذه الطرفية (KAZMA_SECRET)، فلم تُرسل الرسالة."),
     "turn.refused_403": ("This terminal may not send messages to Kazma, so the message was not sent.", "لا يُسمح لهذه الطرفية بإرسال الرسائل إلى كاظمه، فلم تُرسل الرسالة."),
     "turn.refused_404": ("Kazma does not have this chat any more, so the message was not sent.", "لم تعد هذه المحادثة موجودة في كاظمه، فلم تُرسل الرسالة."),

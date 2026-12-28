@@ -30,11 +30,6 @@ ROLE_HEX: dict[str, str] = {
     "thinking": "#56b6c2",
 }
 
-# Conversation turns sent to the provider per chat (≈2 messages per turn).
-# Bounds prompt size for long TUI sessions; older turns stay in
-# self._messages for /context and /export.
-_MAX_HISTORY_TURNS = 30
-
 
 def _adopt(panel: ChatPanel, session: str, thread: str, rows: list[dict]) -> None:
     """Publish a session and its projection together, after successful loading."""
@@ -373,7 +368,6 @@ class ChatPanel(Vertical):
         self._thread_id = self._thread_id or self._session_id
         turn = Turn(self._session_id)
         self._turn = turn
-        self._messages.append({"role": "user", "content": prompt})
         preview = self.query_one("#chat-draft", Static)
         self.show_progress(True)
 
@@ -387,6 +381,8 @@ class ChatPanel(Vertical):
             await turn.run(self.app.terminal_client, text=prompt, model=self._session_model,
                            workspace_id=await self._ensure_workspace_id(), paint=paint)
             self._thread_id = turn.thread or self._thread_id
+            if turn.state != "unsent":
+                self._messages.append({"role": "user", "content": prompt})
             if turn.state == "closed":
                 self._last_response = redact_secrets(turn.answer)
                 self._messages.append({"role": "assistant", "content": self._last_response,
