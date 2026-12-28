@@ -1028,7 +1028,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     ".document-store.restore-lock": _install("the document restore's lock: an empty file"),
     ".document-store.restore-journal.json": _install(
         "what an unfinished document restore made: table names, file paths and the run's id"),
-    ".memory_state.db.restore": _MEMORY_COPY,
+    ".memory_state.db.restore": _install("private staging for a whole-install memory backup, covering all spaces"),
     "vector_memory": SpaceRule(
         "derived", why="the Knowledge Library's vectors, split as the libraries are",
         today="apart"),

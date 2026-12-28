@@ -864,10 +864,8 @@ def register_system_routes(self: Any) -> None:
             try:
                 caught_up = restore_memory_backup(src)
             except ForgetsPending as exc:
-                from fastapi import HTTPException
-                raise HTTPException(status_code=409, detail={
-                    "code": "forgets_pending", "forgets_pending": exc.pending,
-                }) from None
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "forgets_pending", "forgets_pending": exc.pending}, status_code=409)
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None

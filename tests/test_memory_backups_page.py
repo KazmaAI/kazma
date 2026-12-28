@@ -195,7 +195,7 @@ def test_restore_pending_words_and_counts(mem, monkeypatch, stem):
         patch.setattr(topic_summaries, "forget_summary", unavailable)
         response = restore()
         assert response.status_code == 409
-        assert response.json()["detail"] == {"code": "forgets_pending", "forgets_pending": 1}
+        assert response.json() == {"detail": "forgets_pending", "forgets_pending": 1}
 
     def late(why):
         request_forget("late")
