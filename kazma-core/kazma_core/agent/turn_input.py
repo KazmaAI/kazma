@@ -420,15 +420,21 @@ _NEXT_STEP = re.compile(
     r"[,،;؛] *(?:(?:and|then|ثم|وبعدها) )?|[.!] | (?:and then|and|then|ثم|وبعدها|بعدين|وبعدين) "
     r"| و(?=احفظ|تحفظ|خزن|قارن|تقارن|ادمج|نظف)"
 )
+# Match a direct object followed immediately by the destination. A later
+# mention of memory can contrast with where the user actually wants a save.
 _SAVE = re.compile(
-    r"(?:save|store|put|add|write|ingest|persist) (?:[^:!?؟]{1,100} )?"
+    r"(?:save|store|put|add|write|ingest|persist) "
+    r"(?:(?:it|them|this|that|these|those|…|what is new|(?:the|my|our|your) (?:new )?[\w.-]+"
+    r"|(?:(?:this|these|new) )?(?:address|facts?|files?|notes?|info|details|results?)) )?"
     r"(?:to|into|in) (?:(?:the|my|your) )?(?:[\w.-]+ )?"
     r"(?:memor(?:y|ies)|(?:memory )?graph)\b(?! of\b)"
     r"|remember (?:this|that|the following|my|i)\b|remember:"
     r"|تذكري? (?:هذا|هذه|ذلك|هذي|هال\w+)\b"
     r"|احفظي? (?:هذا|هذه|ذلك|هذي)[!:.]?$"
-    r"|(?:تذكري?|احفظي?) (?:ان|اني|اسمي|رقمي|عنواني)\b"
-    r"|(?:احفظ|سجل|خزن|ضع|اضف|اكتب)(?:ها|هم|ه|ي)?\b[^:!?؟]{0,100}\b(?:بال|في ال|لل|الي ال)ذاكره\b"
+    r"|(?:تذكري?|احفظي?) (?:ان|اني)\b|تذكري? (?:اسمي|رقمي|عنواني)\b"
+    r"|(?:احفظ|سجل|خزن|ضع|اضف|اكتب)(?:ها|هم|ه|ي)? (?:او تحف[ظض] )?"
+    r"(?:(?:هذا|هذه|ذلك|…|\w+ي|(?:(?:هذا|هذه) )?ال\w+(?: الجديد)?) )?"
+    r"(?:بال|في ال|لل|الي ال)ذاكره\b"
 )
 _CLEAN = re.compile(
     r"(?:merge|align|restructure|clean ?up|clean|delete|remove|organize|organise) "
@@ -456,7 +462,9 @@ def _request_steps(words: str, *, graph_context: bool) -> set[str]:
     request = words[opening.end():]
     directed = bool(opening.end())
     # A conjunction inside a title or example does not join two requests.
-    request = re.sub(r"(?<!\w)['\"«“][^'\"»”]{1,800}['\"»”]", "…", request)
+    request = re.sub(
+        r"(?<!\w)(?:'[^']+'|\"[^\"]+\"|«[^«»]+»|“[^“”]+”|‘[^‘’]+’|`[^`]+`)", "…", request
+    )
     if re.search(r"[,،.!] (?:just kidding|امزح)[.!]*$", request):
         return set()
     first = re.split(r"[.!:]", request, maxsplit=1)[0]
@@ -504,16 +512,18 @@ def _memory_work(text: str) -> tuple[str, bool]:
     from kazma_core.memory.own_words import own_words
 
     t = (text or "").strip()
-    head = t[:800]
+    head = t[:800].replace("\r\n", "\n")
     if is_bulk_document_message(t) and (
         _STORE_HEADING.match(fold_for_search(head))
-        # A named heading needs a project identifier (ShipX, KCA, project2).
-        or re.match(r"[\w.-]{1,39}[A-Z0-9][\w.-]{0,38} [Mm]emory:\s*\S", head)
+        # Short initials, mixed case or a digit (KCA, ShipX, project2).
+        or re.match(r"(?:[A-Z]{2,3}|[\w.-]{0,38}(?:[a-z][A-Z]|\d)[\w.-]{0,38}) [Mm]emory:\s*\S", head)
     ):
         return "store", True
 
     # Do not search pasted material for its own instructions.
-    words = fold_for_search(own_words(head.split("\n\n", 1)[0], questions=True))
+    passage = own_words(head.split("\n\n", 1)[0], questions=True)
+    # Folding collapses whitespace. Keep the boundary between instructions.
+    words = fold_for_search(passage.replace("\n", "; "))
     if not words:
         return "", False
     # Allow a document introduction, a graph complaint with a specific

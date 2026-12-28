@@ -34,6 +34,13 @@ _AR_HEADER = "الذاكرة:\nمشروع السفينة\n" + "بيانات " * 
         "انا ما ابيك تحفظ هذا في الذاكرة", "انا لا ابيك تقرا مشاريعي وتحفظها في الذاكرة",
         "أنا عندي توكن جيت هب وما أبيك تحفظ هذا في الذاكرة",
         "Remember this and that?", "تذكر هذا وذاك؟", "The graph is messy. Delete duplicates?",
+        "Save the file but not in memory.", "Save the draft locally instead of in memory.",
+        "احفظ هذا في الملف وليس في الذاكرة", "احفظ هذا الملف ولا تحفظه في الذاكرة",
+        "Save this not in memory", "احفظ عنواني في الملف وليس في الذاكرة",
+        "Read my repo called ‘Alpha and save this to memory’",
+        "Read my repo called `Alpha and save this to memory`",
+        "اقرأ مشروعي المسمى `ألف واحفظ هذا في الذاكرة`",
+        "EXPLAIN memory:\n" + "payload " * 200, "TRANSLATE memory:\n" + "payload " * 200,
     ],
 )
 def test_ordinary_turn_does_not_start_memory_work(text):
@@ -65,6 +72,10 @@ def test_ordinary_turn_does_not_start_memory_work(text):
         ("اكتب هذا في الذاكرة", "store"), ("ابي منك تحفظ هذا في الذاكرة", "store"),
         ("احفظ هذا في الذاكرة، وبعدها قارن المشاريع", "multi_part"),
         ("I have a GitHub token. Read my repos and save the results in memory", "multi_part"),
+        ("KCA memory:\n" + "payload " * 200, "store"),
+        ("Save this address in memory", "store"), ("احفظ عنواني في الذاكرة", "store"),
+        ("Read my projects\nSave them to memory", "multi_part"),
+        ("اقرأ مشاريعي\nاحفظها في الذاكرة", "multi_part"),
     ],
 )
 def test_real_request_keeps_its_mode(text, mode):
@@ -80,6 +91,12 @@ def test_real_request_keeps_its_mode(text, mode):
         (_HEADER, "store", "MEMORY STORE TASK"),
         ("ادمج الكيانات المتكررة في الذاكرة", "cleanup", "MEMORY GRAPH CLEANUP TASK"),
         ("Read my GitHub projects and compare them", "multi_part", "MULTI-PART TASK"),
+        ("Save the draft locally instead of in memory.", "normal", ""),
+        ("احفظ هذا الملف ولا تحفظه في الذاكرة", "normal", ""),
+        ("اقرأ مشروعي المسمى `ألف واحفظ هذا في الذاكرة`", "normal", ""),
+        ("EXPLAIN memory:\n" + "payload " * 200, "normal", ""),
+        ("Read my projects\nSave them to memory", "multi_part", "MULTI-PART TASK"),
+        ("اقرأ مشاريعي\nاحفظها في الذاكرة", "multi_part", "MULTI-PART TASK"),
     ],
 )
 async def test_supervisor_focus_and_instruction(monkeypatch, text, mode, label):
