@@ -80,7 +80,7 @@ def main() -> None:
 
     _diag = read_only_diagnostic("kazma self-check") if _sub == "self-check" else nullcontext()
     with _diag:
-        load_env_files(include_cwd=_sub not in ("mcp", "ask"))
+        load_env_files(include_cwd=_sub not in ("mcp", "ask", "acp"))
 
     # An install whose data is in PostgreSQL, with no database address for
     # this command: it would read empty local stores, Spaces off. Stop first.
