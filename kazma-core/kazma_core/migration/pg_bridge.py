@@ -104,24 +104,21 @@ def _parse_dsn(dsn: str) -> _DsnParts:
     invocation (where the DSN's host would be wrong — the container connects
     to localhost, not the host's forwarded port).
     """
-    errors = (ValueError, TypeError)
     try:
         try:
-            from psycopg import Error
             from psycopg.conninfo import conninfo_to_dict
         except ImportError:
             auth, sep, rest = dsn.rpartition("@")
             u = urlparse(auth.replace("#", "%23").replace("?", "%3F") + sep + rest)
             return _DsnParts(u.hostname or "localhost", str(u.port or 5432), unquote(u.username or "kazma"),
                              unquote(u.password or ""), unquote(u.path.lstrip("/") or "kazma"))
-        errors += (Error,)
         info = conninfo_to_dict(dsn)
         port = str(info.get("port") or 5432)
         if port.strip("0123456789,"):  # two servers have two ports
             raise ValueError
         return _DsnParts(info.get("host") or "localhost", port,
                          info.get("user") or "kazma", info.get("password") or "", info.get("dbname") or "kazma")
-    except errors:
+    except Exception:  # the driver's own error class can't be named without the driver
         raise PgBridgeError("Cannot read the Postgres database address") from None
 
 

@@ -17,9 +17,10 @@ from kazma_cli import migrate
 from kazma_core import config_store, logging_config, paths
 from kazma_core.db import backend
 from kazma_core.migration import KazmaBundle, exporter, import_bundle, pg_bridge
+from kazma_core.migration.bundle import BUNDLE_VERSION, Manifest
+from tests.test_file_moves import _junction
 
 _DSN = "postgresql://user:fakepassword@private.invalid/example"
-_GOOD = b"PGDMP" + bytes(2048)
 _documents = exporter._export_document_store
 
 
@@ -66,7 +67,9 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
     if case == "failed":
         lost = type("OperationalError", (Exception,), {"__module__": "psycopg"})
         monkeypatch.setenv("KAZMA_VERBOSE_ERRORS", "1")
-        config_store.get_config_store().export_yaml.side_effect = RuntimeError("settings offline " + _DSN)
+        offline = Mock(side_effect=RuntimeError("settings offline " + _DSN))
+        monkeypatch.setattr(config_store, "get_config_store", offline)
+        monkeypatch.setattr(exporter, "_export_workspaces", offline)
         monkeypatch.setattr(exporter, "_export_document_store", Mock(side_effect=lost(_DSN)))
     if case == "address":
         monkeypatch.setattr(backend, "get_database_url", lambda: "")
@@ -76,19 +79,18 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
     assert reason in output and "KAZMA_DB_CONTAINER" in output and "export again" in output
     assert "Bundle written" not in output and "done" not in output.lower()
     assert "fakepassword" not in log and (case != "missing" or "container unreachable" in log)
-    bundle = KazmaBundle(machine)
-    assert "data/postgres.dump" not in bundle.manifest.file_hashes
+    assert "data/postgres.dump" not in (bundle := KazmaBundle(machine)).manifest.file_hashes
     for result in (bundle.verify(), import_bundle(machine, server_stopped=True)):
         assert not result.ok and any("Postgres" in e and reason in e for e in result.errors)
-    shown = output + bundle.manifest.to_json()
-    assert not re.search("private.invalid|fakepassword|too old", shown)
+    assert not re.search("private.invalid|fakepassword|too old", output + bundle.manifest.to_json())
     if case == "failed":
         ref = re.search(r"pg_dump failed.*ref: ([a-f0-9]{8})", output)
-        assert ref and all(word in log for word in (ref[1], "client too old", "settings offline", "****"))
+        assert ref and all(word in log for word in (ref[1], "client too old", "****"))
+        assert log.count("settings offline") == 3 and "Document database unavailable" in output
 
 
 def _good_dump(dsn, dest):
-    dest.write_bytes(_GOOD)
+    dest.write_bytes(b"PGDMP" + bytes(2048))
     return dest
 
 
@@ -105,8 +107,6 @@ def test_complete_export(machine, monkeypatch, postgres):
 
 @pytest.mark.parametrize("note", [None, "skipped", "error", "short"])
 def test_old_bundle(machine, note, capfd):
-    from kazma_core.migration.bundle import BUNDLE_VERSION, Manifest
-
     manifest = Manifest(bundle_version=BUNDLE_VERSION, source_backend="sqlite" if note == "skipped" else "postgres")
     if note in ("skipped", "error"):
         manifest.table_counts["_postgres_dump"] = {note: _DSN}
@@ -133,7 +133,8 @@ def test_incomplete_parts(machine, monkeypatch, capfd, part):
     capfd.readouterr()
     reason = "locked.txt" if part == "files" else "referenced blob missing: originals/ab"
     if part == "documents":
-        monkeypatch.setattr(exporter, "_export_document_store", Mock(side_effect=RuntimeError(reason)))
+        lost = type("Lost", (RuntimeError,), {"titles": ": Lease"})
+        monkeypatch.setattr(exporter, "_export_document_store", Mock(side_effect=lost(reason)))
     else:
         (paths.data_dir() / "locked.txt").write_bytes(b"x")
         monkeypatch.setattr(exporter, "_copy_carried", lambda src, dst, rel, failures, *args, **kw: failures.append(src.name))
@@ -143,11 +144,11 @@ def test_incomplete_parts(machine, monkeypatch, capfd, part):
     assert machine.read_bytes() == original
     saved, = machine.parent.glob("*incomplete*.zip")
     assert str(saved) in output
-    assert reason in output and any(reason in error for error in KazmaBundle(saved).verify().errors)
+    assert reason + ": Lease" * (part == "documents") in output and any(reason in error for error in KazmaBundle(saved).verify().errors)
 
 
 @pytest.mark.parametrize("part", ["memory_state.db", "vault.db", "agent_artifacts.db", "workspaces", "settings",
-                                  "config", "located", "swarm_tasks.db", "document store", "KAZMA_VAULT_KEY"])
+                                  "config", "located", "swarm_tasks.db", "document store", "disk away", "KAZMA_VAULT_KEY"])
 def test_lost_store(machine, monkeypatch, part):
     put, full, away = monkeypatch.setattr, Mock(side_effect=OSError("disk full")), machine.parent / "away" / part
     file = paths.data_dir() / part
@@ -156,7 +157,12 @@ def test_lost_store(machine, monkeypatch, part):
         put(config_store.get_config_store(), "get_all" if part == "settings" else "export_yaml", full)
     elif part == "workspaces":
         put(exporter, "_export_workspaces", full)
-    elif part == "document store":
+    elif part in ("document store", "disk away"):
+        if part == "disk away":  # a link whose target is gone
+            away, gone = machine.parent / "link", machine.parent / "gone"
+            gone.mkdir()
+            _junction(away, gone)
+            gone.rmdir()
         put(exporter, "_export_document_store", _documents)
         put("kazma_core.documents.backup.installed_document_backends", lambda: ("sqlite", "sqlite"))
         put("kazma_core.documents.config.get_document_storage_root", lambda: away)
@@ -192,8 +198,9 @@ def test_address(password, fallback, monkeypatch):
 
 def test_settings_file_not_read(tmp_path, monkeypatch):
     (tmp_path / "kazma-data").mkdir()
-    for file in ("kazma-data/vault.db", ".env"):
-        (tmp_path / file).touch()
-    assert "was not read" in exporter._installation_problem(tmp_path / "kazma-data", "sqlite")
+    (tmp_path / "kazma-data/vault.db").touch()
+    for text, refused in (("DATABASE_URL=another-program", False), ("KAZMA_SECRET=x", True)):
+        (tmp_path / ".env").write_text(text)
+        assert ("was not read" in str(exporter._installation_problem(tmp_path / "kazma-data", "sqlite"))) == refused
     monkeypatch.setenv("KAZMA_ENV_FILE", str(tmp_path / ".env"))
     assert exporter._installation_problem(tmp_path / "kazma-data", "sqlite") is None

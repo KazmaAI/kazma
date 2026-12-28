@@ -103,7 +103,6 @@ def _postgres_problem(zf: zipfile.ZipFile, files: set[str], note: dict) -> str:
     if "data/postgres.dump" not in files:
         return "data/postgres.dump is missing"
     from kazma_core.db.pg_backup import _is_valid_dump
-
     # The check needs only the first bytes, also of a dump of many GB.
     with zf.open("data/postgres.dump") as member, tempfile.TemporaryDirectory() as folder:
         probe = Path(folder) / "header"

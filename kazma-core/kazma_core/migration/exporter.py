@@ -85,7 +85,8 @@ def _installation_problem(data_dir: Path, backend: str) -> str | None:
 
     if any((data_dir / name).is_file() for name in STORES):
         env = data_dir.parent / ".env"
-        if env.is_file() and env.resolve() not in [read.resolve() for read in env_file_ladder()]:
+        if (env.is_file() and env.resolve() not in [read.resolve() for read in env_file_ladder()]
+                and "KAZMA_" in env.read_text(encoding="utf-8", errors="replace")):  # not another program's
             return f"The settings file {env} was not read: it names the database and holds the vault's key."
         return None
     return (f"{data_dir} holds no Kazma installation: none of Kazma's stores is there "
@@ -351,10 +352,8 @@ def export_bundle(
         if manifest.table_counts.get("_postgres_dump", {}).get("error"):
             advice = ("Check the database connection and client version, install compatible "
                       "Postgres client tools or set KAZMA_DB_CONTAINER (PATH takes precedence)")
-        raise ExportRefused(
-            "\n".join(problems) + f"\nYou can delete the incomplete bundle at {out_path}. "
-            f"Keep the source installation. {advice}, then export again."
-        )
+        raise ExportRefused("\n".join(problems) + f"\nYou can delete the incomplete bundle at {out_path}. "
+                            f"Keep the source installation. {advice}, then export again.")
     _log(f"Bundle written: {out_path} ({out_path.stat().st_size // 1024} KB)")
     return out_path
 
@@ -621,7 +620,7 @@ def _export_document_store(
         _export_postgres_document_content(dsn, root, staging, manifest, _log)
         return
     db_src = root / "documents.db"
-    if not root.exists() and (root.is_symlink() or not root.parent.exists()):
+    if not root.exists() and (os.path.lexists(root) or not root.parent.exists()):
         raise RuntimeError("its folder is not there: is its disk away?")
     if not db_src.exists():
         _log("  (no documents.db — skipping document store)")
@@ -741,8 +740,8 @@ def _missing_documents(catalog, missing: set[str]) -> None:
             if ver and kind == "quarantine":
                 places.update(object_places(blob_rels, tenant, "originals", sha) or ())
         if places & missing:
-            shown = "".join(ch if ch.isprintable() else " " for ch in str(title or doc))
-            titles[tenant, doc] = " ".join(shown.split())[:60]
+            shown = "".join(c if c.isprintable() else " " for c in str(title))
+            titles[tenant, doc] = " ".join(shown.split())[:60] or doc
     error = RuntimeError(f"document store is incomplete: {len(titles)} document(s) missing a referenced blob or "
                          "manifest. Put the files back or delete these documents and export again")
     error.titles = ": " + ", ".join(list(titles.values())[:5])
@@ -832,9 +831,7 @@ def _dump_postgres_shared_state(
             written = dump_database(dsn, dest)
             if written == dest and _is_valid_dump(dest):
                 size = dest.stat().st_size
-                manifest.table_counts["_postgres_dump"] = {
-                    "bytes": size, "mb": round(size / (1024 * 1024), 1),
-                }
+                manifest.table_counts["_postgres_dump"] = {"bytes": size, "mb": round(size / (1024 * 1024), 1)}
                 _log(f"  Postgres dump: {size // (1024 * 1024)} MB")
                 return
             reason = _PG_FAILURES["invalid"]
