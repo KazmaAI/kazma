@@ -2685,6 +2685,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "السفر عبر الزمن غير متاح على هذا التثبيت: لم يبدأ مسجّل اللقطات (سجل الخادم يذكر السبب).",
         "en": "Time travel is unavailable on this install: the snapshot recorder did not start (the server log says why).",
     },
+    "replay.complete_clear": {
+        "en": "Nothing changed. To delete this chat's saved steps, send only /replay clear",
+        "ar": "لم يتغيّر شيء. لحذف خطوات هذه المحادثة المحفوظة أرسل فقط /replay clear",
+    },
     "replay.chat_no_steps": {
         "ar": "لم تُحفظ أي خطوة من هذه المحادثة بعد: تُحفظ خطوة كلما عمل الوكيل على خطوة.",
         "en": "No steps of this chat have been saved yet: a step is saved each time the agent works through one.",
