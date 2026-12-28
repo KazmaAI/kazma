@@ -159,22 +159,27 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     seen = current_outside()
     source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
                                 names=_space_names())
-    from kazma_core.memory.provenance import AGENT_ASSERTED, USER_EXPLICIT
+    from kazma_core.memory.provenance import AGENT_ASSERTED, USER_EXPLICIT, USER_SOURCES
     from kazma_core.memory.query_terms import content_terms
 
-    if source == AGENT_ASSERTED and judged.strip() and not content_terms(judged):
+    literal = judged.strip()
+    unindexed = literal and not content_terms(literal)
+    if unindexed or (source in USER_SOURCES and not any(c.isspace() for c in literal)):
         import re
 
         from kazma_core.memory.own_words import is_plain, own_words
         from kazma_core.memory.remember_request import is_remember_request
 
-        # A search index drops short values. Require the exact word including signs.
+        # The index can omit a short code or split a signed value into words.
         mine = own_words(latest)
-        if is_remember_request(mine) and is_plain(latest):
-            # Keep signs, apostrophes and numeric separators inside a single value.
-            tokens = re.findall(r"(?:[\w+#−-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", mine)
-            if judged.strip() in tokens:
-                source = USER_EXPLICIT
+        tokens = re.findall(r"(?:[\w+#−-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", mine)
+        if unindexed and source == AGENT_ASSERTED and literal in tokens and is_plain(latest) and is_remember_request(mine):
+            source = USER_EXPLICIT
+        elif source in USER_SOURCES and re.fullmatch(r"[A-Za-z0-9_+#−'-]+|[\d٫٬،:.,/+−-]+", literal):
+            if literal.casefold() not in {word.casefold() for word in tokens}:
+                from kazma_core.memory.outside_source import OUTSIDE_TEXT, holds_outside
+
+                source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
     return None, source
 
 
