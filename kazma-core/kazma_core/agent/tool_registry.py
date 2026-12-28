@@ -862,7 +862,7 @@ class LocalToolRegistry:
                     # later call carrying it), and the card shows every
                     # argument, bounded by the card itself (SW-S03).
                     if tool_name == "file_write":
-                        from kazma_core.tools.file_write import approved_write, file_mark, still_wanted
+                        from kazma_core.tools.file_write import file_mark, still_wanted
 
                         if still_wanted.get() is None:
                             write_mark = await asyncio.to_thread(file_mark, arguments.get("path"))
@@ -919,6 +919,8 @@ class LocalToolRegistry:
                 note_effect_invocation(tool_name)
                 _invoked = True
                 if tool.is_async:
+                    from kazma_core.tools.file_write import approved_write
+
                     token = approved_write.set((write_mark, "")) if write_mark else None
                     try:
                         result = await tool.func(**arguments)

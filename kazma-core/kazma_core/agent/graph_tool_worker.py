@@ -2339,14 +2339,13 @@ async def tool_worker_node(
                     # The approval covers this call, not the work it starts;
                     # a forget by text carries the fingerprint approved for it.
                     # Advance only marks that still matched before this approved step.
+                    from kazma_core.tools.file_write import file_mark
+
                     later = {str(t["id"]): t["arguments"].get("path") for t in danger_tools[index + 1:]
                              if t.get("name") == "file_write" and str(t.get("id")) in marks}
-                    if later:
-                        from kazma_core.tools.file_write import file_mark
-
-                        for key, path in list(later.items()):
-                            if await asyncio.to_thread(file_mark, path) != marks[key]:
-                                del later[key]
+                    for key, path in list(later.items()):
+                        if await asyncio.to_thread(file_mark, path) != marks[key]:
+                            del later[key]
                     with call_authority(
                         _hitl_approved_ctx,
                         tc["name"],
