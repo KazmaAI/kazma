@@ -37,6 +37,7 @@ _PAGE = 16_000
 _HISTORY = 60_000
 _READ = "[already read; repeat the call to see it again]"
 _DONE = "[answer left out; do not make this call again]"
+_FAILED = "[ended with an error; its answer was left out]"
 # Not reads by name or tier, but asked again they give the same and change nothing outside.
 _READERS = {"ocr_document", "digest_research_file", "summarize_research_file", "activate_skill",
             "plan_research_queries", "browser_screenshot"}
@@ -150,19 +151,19 @@ class ToolHistory:
 
     def __init__(self) -> None:
         self.size = 0
-        self.full: list[tuple[dict, dict, str]] = []
-        self.heads: list[tuple[dict, dict, bool]] = []
+        self.full: list[tuple[dict, dict, str, bool]] = []
+        self.heads: list[tuple[dict, dict, bool, bool]] = []
         self.reread: set[str] = set()
 
-    def add(self, messages: list[dict], assistant: dict, key: str) -> None:
+    def add(self, messages: list[dict], assistant: dict, key: str, failed: bool = False) -> None:
         message = messages[-1]
         self.size += len(message["content"])
-        self.full.append((message, assistant, key))
+        self.full.append((message, assistant, key, failed))
         while self.size >= _HISTORY and len(self.full) > 2:
-            old, owner, old_key = self.full.pop(0)
+            old, owner, old_key, wrong = self.full.pop(0)
             name = old_key.partition(":")[0]
             read = is_plain_read(name) or name in _READERS
-            self.heads.append((old, owner, read))
+            self.heads.append((old, owner, read, wrong))
             text = old["content"]
             start, _, tail = _bounds(text)
             header = _WINDOW.match(text, start)
@@ -172,18 +173,18 @@ class ToolHistory:
             head = text[:end] + tail + f"\n[{hint}]"
             if len(head) < len(text):
                 old["content"], self.size = head, self.size - len(text) + len(head)
-                if read and all(k != old_key for _, _, k in self.full):
+                if read and all(part[2] != old_key for part in self.full):
                     self.reread.add(old_key)
 
         # Even heads can fill the budget on a 400-round run. A line stays of each, so the worker knows
-        # what it read and did. Only then calls leave with their replies. Reads go first both times.
+        # what it read and did, and what failed. Only then calls leave with their replies, reads first.
         while self.size >= _HISTORY and self.heads:
             at = min(range(len(self.heads)), key=lambda i: (
-                len(self.heads[i][0]["content"]) <= len(_READ), not self.heads[i][2]))
-            old, owner, read = self.heads[at]
+                len(self.heads[i][0]["content"]) <= len(_READ) and 1 + (not self.heads[i][2])))
+            old, owner, read, wrong = self.heads[at]
             self.size -= len(old["content"])
             if len(old["content"]) > len(_READ):
-                old["content"] = _READ if read else _DONE
+                old["content"] = _FAILED if wrong else _READ if read else _DONE
                 self.size += len(old["content"])
                 continue
             del self.heads[at]

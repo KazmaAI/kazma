@@ -927,7 +927,8 @@ class InProcessWorker(SwarmWorker):
                         "tool_call_id": tc.id,
                         "content": _truncated.output,
                     })
-                    history.add(messages, assistant_msg, f"{tc.name}:{_json.dumps(tc.arguments, sort_keys=True)}")
+                    history.add(messages, assistant_msg, f"{tc.name}:{_json.dumps(tc.arguments, sort_keys=True)}",
+                                bool(result.get("is_error")))
 
             else:
                 # Iteration limit exhausted — make one final LLM call WITHOUT

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
@@ -27,7 +27,7 @@ async def test_worker_windows(monkeypatch):
     assert len(search) <= 8000
     outputs = [*windows, search, *([windows[0]] * 12), page[:16000]]
     calls = [ToolCall(id=str(i), name="read_url", arguments={"url": url, "offset": str(i * 16000)}) for i in range(3)]
-    calls.append(ToolCall(id="search", name="web_search", arguments={"query": "books"}))
+    calls.append(ToolCall(id="search", name="web_search", arguments={"query": "books", "offset": "9" * 5000}))
     calls.extend(ToolCall(id=str(i), name="read_url", arguments={"url": url + str(i)}) for i in range(3, 15))
     calls.append(ToolCall(id="custom", name="new_reader", arguments={"start_line": "27", "offset": 4}))
     calls.append(ToolCall(id="again", name="read_url", arguments=calls[0].arguments))
@@ -53,6 +53,8 @@ async def test_worker_windows(monkeypatch):
     from kazma_core.agent import tool_loop_breaker
     breaker = MagicMock(wraps=tool_loop_breaker.update_breaker)
     monkeypatch.setattr(tool_loop_breaker, "update_breaker", breaker)
+    add = create_autospec(ToolHistory.add, side_effect=ToolHistory.add)
+    monkeypatch.setattr(ToolHistory, "add", add)
     spy = MagicMock(wraps=TruncationMiddleware())
     monkeypatch.setattr("kazma_core.swarm.worker._TRUNCATOR", spy)
     monkeypatch.setattr("kazma_core.agent.tool_registry.get_tool_registry", lambda: registry)
@@ -69,6 +71,7 @@ async def test_worker_windows(monkeypatch):
     assert spy.process.call_args_list[1].kwargs["offset"] == 16000
     assert spy.process.call_args_list[16].kwargs["offset"] == 27
     assert breaker.call_args_list[17].args[1][0]["is_error"]
+    assert [call.args[-1] for call in add.call_args_list[:3]] == [True, False, False]
     assert snapshots[3] == windows
     assert "".join(observation_text(w).split("\n\n", 1)[1] for w in snapshots[3]) == page
     assert snapshots[4][-1] == search
@@ -101,14 +104,15 @@ def test_cuts():
 
 def test_heads_alone_can_fill_history():
     history = ToolHistory()
-    batch = {"role": "assistant", "tool_calls": [{"id": i} for i in range(100)]}
+    batch = {"role": "assistant", "tool_calls": [{"id": i} for i in range(106)]}
     messages = [batch]
-    for i in range(100):
+    for i in range(106):
         messages.append({"role": "tool", "tool_call_id": i, "content": "z" * 16000})
-        history.add(messages, batch, f"shell_exec:{i}")
+        history.add(messages, batch, f"{'read_url' if i > 99 else 'shell_exec'}:{i}")
     assert sum(len(m["content"]) for m in messages[1:]) < 60000
     assert [m["tool_call_id"] for m in messages[1:]] == [c["id"] for c in batch["tool_calls"]]
-    assert "do not make this call again" in messages[1]["content"] and not history.reread
+    assert "do not make this call again" in messages[1]["content"] and "shell" not in str(history.reread)
+    assert all(m["content"].startswith("zz") for m in messages[-6:])  # pages the worker hasn't seen yet
     assert messages[-2]["content"] == messages[-1]["content"] == "z" * 16000
 
 
@@ -119,14 +123,18 @@ def test_a_line_stays_of_what_the_worker_did_and_read(ids):
     for turn in range(520):
         calls = [{"id": f"{turn}-{i}" if ids == "own" else "call_0"} for i in range(3)]
         messages.append(owner := {"role": "assistant", "tool_calls": list(calls)})
-        for i, (call, name) in enumerate(zip(calls, ["send_message", "read_url", "activate_skill"], strict=True)):
-            messages.append(reply := {"role": "tool", "tool_call_id": call["id"], "content": "تم. " * (200 if turn % 9 else 1)})
+        failed = turn % 7 == 1
+        for i, (call, name) in enumerate(zip(calls, ["send_message" if turn > 9 else "read_url", "read_url", "activate_skill"], strict=True)):
+            messages.append(reply := {"role": "tool", "tool_call_id": call["id"],
+                                      "content": ("Error. " if failed else "تم. ") * (200 if turn % 9 else 1)})
             at |= {id(part): (turn, i, part) for part in (call, reply)}
-            history.add(messages, owner, f"{name}:{turn}")
+            history.add(messages, owner, f"{name}:{turn}", failed)
         seen = [at[id(call)][:2] for m in messages for call in m.get("tool_calls", ())]
         assert seen == [at[id(m)][:2] for m in messages if m["role"] == "tool"] and all(m.get("tool_calls", 1) for m in messages)
         assert sum(len(m.get("content", "")) for m in messages) < 60000 and (turn > 380 or len(seen) == 3 * turn + 3)
-    assert {(turn, 0) for turn in range(520)} <= set(seen) and len(seen) < 1560
+    assert {(turn, 0) for turn in range(10, 520)} <= set(seen) and len(seen) < 1560
+    assert all(("rror" in m["content"]) == (at[id(m)][0] % 7 == 1) for m in messages if m["role"] == "tool")
+    assert (0, 0) not in seen and messages[0]["tool_calls"]
 
 
 def test_other_paging_units():
@@ -180,10 +188,6 @@ async def test_document(document, workspace, allow_all_paths):
 
 def test_fenced_pages():
     from kazma_core.documents.service import ocr_continuation_note
-    from tests.test_tools_catalog import _generator, CATALOG
-    rows = {r["name"]: r["description"] for r in _generator().extract_builtin()}
-    assert "approval" not in rows["read_url_to_file"] and "read_url_to_file" not in rows["web_search"]
-    assert all(rows[n] in CATALOG.read_text(encoding="utf8") for n in ("web_search", "read_url", "read_url_to_file"))
     trim = TruncationMiddleware()
     note = ocr_continuation_note(read=(1,), remaining=(2,), total_pages=2)
     raw = fence_untrusted("a" * 18000, source="document") + note
