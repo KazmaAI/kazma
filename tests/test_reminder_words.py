@@ -1,0 +1,95 @@
+"""Word counts take the same reminder path as digit counts."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from importlib import import_module
+from unittest.mock import Mock
+
+import pytest
+
+from kazma_core.safety.commitment import authorize_effect
+from kazma_core.safety.commitment.relative_time import resolve_remind, validate_timing_against_memory
+
+NOW = datetime(2026, 12, 28, 10, tzinfo=timezone.utc)
+EN = """
+twenty-five minutes=25 minutes|two days=2 days|one hour=1 hour|three hours=3 hours|four weeks=4 weeks|five minutes=5 minutes
+six days=6 days|seven hours=7 hours|eight weeks=8 weeks|nine minutes=9 minutes|ten days=10 days
+eleven minutes=11 minutes|twelve hours=12 hours|fifteen minutes=15 minutes|twenty minutes=20 minutes
+thirty minutes=30 minutes|forty minutes=40 minutes|forty-five minutes=45 minutes|fifty minutes=50 minutes
+sixty minutes=60 minutes|ninety minutes=90 minutes|a day=1 day|an hour=1 hour|half an hour=30 minutes
+a couple of days=2 days|an hour and a half=90 minutes|a week and a half=252 hours
+"""
+AR = """
+يومين=2 أيام|ساعتين=2 ساعات|أسبوعين=2 أسابيع|شهرين=2 أشهر|ثلاث ساعات=3 ساعات|ثلاثة أيام=3 أيام
+ثلاث ايام=3 ايام|أَرْبَع سَاعَات=4 ساعات|خمسة أسابيع=5 أسابيع|ست دقائق=6 دقائق|سبعة أشهر=7 أشهر
+ثمان ساعات=8 ساعات|تسعة أيام=9 أيام|عشر دقائق=10 دقائق|أحد عشر يوم=11 يوم|اثنتا عشرة ساعة=12 ساعة
+خمسة عشر يوم=15 يوم|خمسطعشر دقيقة=15 دقيقة|عشرين دقيقة=20 دقيقة|خمس وأربعين دقيقة=45 دقيقة
+تسعين دقيقة=90 دقيقة|نص ساعة=30 دقيقة|نصف ساعة=30 دقيقة|ربع ساعة=15 دقيقة|ساعة ونص=90 دقيقة
+يوم ونصف=36 ساعة|أسبوع ونص=252 ساعة|ثلاثين دقيقة=30 دقيقة
+"""
+
+
+def _memory(now):
+    return [{"predicate": "copilot_next_reset", "object": (now + timedelta(weeks=4)).isoformat()}]
+
+
+@pytest.mark.parametrize("template,cases", [("remind me in {} to call Dana", EN), ("ذكرني بعد {} أكلم دانا", AR)])
+def test_words_match_digits(template, cases):
+    for pair in cases.strip().replace("\n", "|").split("|"):
+        words, digits = (template.format(x) for x in pair.split("="))
+        for beliefs in ([], _memory(NOW)):
+            expected = resolve_remind(digits, request_at=NOW, memory_beliefs=beliefs)
+            got = resolve_remind(words, request_at=NOW, memory_beliefs=beliefs)
+            assert got.fire_at == expected.fire_at, words
+            assert (got.decision, got.anchor, got.candidate_fire_at) == (
+                expected.decision, expected.anchor, expected.candidate_fire_at)
+            timing = (expected.fire_at or expected.candidate_fire_at).isoformat()
+            assert validate_timing_against_memory(timing, beliefs, user_text=words, request_at=NOW) == (
+                validate_timing_against_memory(timing, beliefs, user_text=digits, request_at=NOW))
+
+
+def test_fractional_minutes():
+    for text in ("in a minute and a half", "بعد دقيقة ونص"):
+        assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(seconds=90)
+
+
+def test_non_times():
+    for text in (
+        "one of the days", "the second day", "two-day trip in May", "three cats", "a couple of people",
+        "after five calls", "six", "in ten places", "forty-five pages", "one daytime trip",
+        "مرة ثانية", "ثلاث بنات", "عشرة كتب", "بعد خمس مكالمات", "اثنين", "عشرين شخص", "نص ريال",
+        "ربع دينار", "أحد عشر بيت", "ثلاث ساعاتية",
+    ):
+        assert not resolve_remind(text, request_at=NOW).time_expressions, text
+    for text, hours in (("for two people in 3 days", 72), ("after three hours", 3), ("يوم الاثنين", 24)):
+        assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(hours=hours)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,prompt", [("remind me in two days to call Dana", "call Dana"),
+                                         ("ذكرني بعد يومين أكلم دانا", "أكلم دانا")])
+async def test_stored_reminder(text, prompt, monkeypatch, tmp_path):
+    from kazma_core.cron import scheduler
+    from kazma_skills.native.task_scheduler_cron.tools import schedule_task
+
+    monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    due = now + timedelta(days=2)
+    model = Mock(return_value={"timing": due.isoformat(), "prompt": prompt})
+    args = model(text)
+    decision = await asyncio.to_thread(authorize_effect, "schedule_task", args, user_text=text,
+                                       request_at=now, memory_beliefs=_memory(now), thread_id="t", turn_id="1")
+    assert decision.decision == "allow", decision.reason
+    store = scheduler.SQLiteCronStore(":memory:")
+    await store.init()
+    try:
+        cron = scheduler.CronScheduler(store)
+        monkeypatch.setattr(scheduler, "get_cron_scheduler", lambda: cron)
+        monkeypatch.setattr(import_module("kazma_core.tools.send_message"), "resolve_delivery_target",
+                            lambda: "telegram:123")
+        await schedule_task(**(decision.rewritten_args or args))
+        job, = await store.list_active()
+        assert job.prompt == prompt and datetime.fromisoformat(job.next_run) == due
+    finally:
+        await store.close()
