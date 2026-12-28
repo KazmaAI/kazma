@@ -566,16 +566,18 @@ def test_a_restore_that_cannot_prepare_changes_nothing(mem, monkeypatch, stop):
     assert (elsewhere / "kept.txt").read_text(encoding="utf-8") == "kept"
 
 
-@pytest.mark.parametrize("name", ["memory_state.db", "notes.db", "ذاكرة العمل.db", "custom/notes.db"])
+@pytest.mark.parametrize("name", ["memory_state.db", "notes.db", "ذاكرة العمل.db", "custom/notes.db", "../external/notes.db"])
 def test_the_private_copy_is_declared_and_in_no_backup(tmp_path, name, monkeypatch):
     from kazma_core.backup.universal import selectable_databases
     from kazma_core.memory.backup import _private_folder
-    from kazma_core.store_registry import DATA_DIR_ENTRIES, carried_in_bundle
+    from kazma_core.store_registry import DATA_DIR_ENTRIES, carried_in_bundle, is_kazma_store
 
-    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
-    folder = _private_folder(tmp_path / name)
+    data = tmp_path / "data"
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(data))
+    monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(data / name))
+    folder = _private_folder()
     folder.mkdir(parents=True)
     stage = folder / "memory_state.db"
     stage.touch()
-    assert stage not in selectable_databases(tmp_path) and not carried_in_bundle(folder.name)
+    assert is_kazma_store(stage) and stage not in selectable_databases(data) and not carried_in_bundle(folder.name)
     assert not DATA_DIR_ENTRIES[folder.name].backed_up

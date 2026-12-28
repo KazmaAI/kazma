@@ -257,40 +257,36 @@ class ForgetsPending(RuntimeError):
 _restore_lock = threading.Lock()
 
 
-def _private_folder(live: Path) -> Path:
+def _private_folder() -> Path:
     from kazma_core.paths import data_dir
 
-    root = data_dir(create=False)
-    return (root if root in live.parents else live.parent) / ".memory_state.db.restore"
+    return data_dir() / ".memory_state.db.restore"
 
 
-def _remove_private_copy(live: Path) -> None:
+def _remove_private_copy(folder: Path) -> None:
     import shutil
     from kazma_core.security.low_integrity_folders import is_reparse_point
 
-    folder = _private_folder(live)
     if is_reparse_point(folder):
         raise OSError("The memory restore's folder is a link")
     if folder.exists():
         shutil.rmtree(folder)
 
 
-def _drop_private_copy(live: Path) -> None:
+def _drop_private_copy(folder: Path) -> None:
     """Remove the copy when that works now. Another program may hold it open; memory
     doesn't depend on it, and the next pass tries again (:func:`clear_unfinished_restore`)."""
     try:
-        _remove_private_copy(live)
+        _remove_private_copy(folder)
     except OSError as exc:
         logger.warning("[memory] the restore's private copy stays until the next pass: %s", type(exc).__name__)
 
 
 def clear_unfinished_restore() -> None:
     """Remove the private copy of a restore that was cut off; a running one keeps its own."""
-    from kazma_core.paths import primary_memory_db
-
     if _restore_lock.acquire(blocking=False):
         try:
-            _drop_private_copy(Path(primary_memory_db()))
+            _drop_private_copy(_private_folder())
         finally:
             _restore_lock.release()
 
@@ -308,12 +304,12 @@ def _prepare_and_copy(src: Path, live: Path) -> int:
     from kazma_core.memory import forget
     from kazma_core.security.file_access import create_private, restrict_to_owner
 
-    folder = _private_folder(live)
+    folder = _private_folder()
     stage = folder / "memory_state.db"
     with _restore_lock:
-        _remove_private_copy(live)
-        free = _free_bytes(folder.parent)
-        if free is not None and free < 2 * src.stat().st_size:
+        _remove_private_copy(folder)
+        needed = 2 * src.stat().st_size
+        if any((free := _free_bytes(path)) is not None and free < needed for path in {folder.parent, live.parent}):
             raise OSError("Insufficient space for a private memory copy")
         folder.mkdir(mode=0o700)
         try:
@@ -330,7 +326,7 @@ def _prepare_and_copy(src: Path, live: Path) -> int:
             snapshot_copy(stage, live)
             return journal["applied"]
         finally:
-            _drop_private_copy(live)
+            _drop_private_copy(folder)
 
 
 def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> dict[str, Any]:
