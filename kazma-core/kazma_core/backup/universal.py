@@ -71,9 +71,20 @@ def backup_progress_is_stale(progress: dict[str, Any] | None = None) -> bool:
     )
 
 
+def _display_remote(value: Any) -> str:
+    from kazma_core.security.url_credentials import display_address
+
+    return display_address(str(value or ""), remote=True)
+
+
 def get_backup_progress() -> dict[str, Any]:
     """Return the current backup progress state (for the UI status poll)."""
-    return dict(_backup_progress)
+    progress = dict(_backup_progress)
+    result = progress.get("result")
+    offsite = result.get("offsite") if isinstance(result, dict) else None
+    if isinstance(offsite, dict) and "remote" in offsite:
+        progress["result"] = {**result, "offsite": {**offsite, "remote": _display_remote(offsite["remote"])}}
+    return progress
 
 
 def _set_progress(phase: str, **kwargs: Any) -> None:
@@ -320,7 +331,7 @@ async def _rclone_list_copies(base_remote: str) -> dict[str, Any]:
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"rclone lsf timed out after {_RCLONE_PRUNE_CALL_S}s"}
     if proc.returncode != 0:
-        return {"ok": False, "error": f"rclone lsf: {(proc.stderr or '').strip()[:200]}"}
+        return {"ok": False, "error": f"rclone lsf: {_copy_message(proc.stderr)[:200]}"}
     return {"ok": True, "names": [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]}
 
 
@@ -350,7 +361,7 @@ async def _rclone_delete_copy(base_remote: str, name: str) -> dict[str, Any]:
     err = (proc.stderr or "").strip()
     if "directory not found" in err.lower():
         return {"ok": True, "already_gone": True}
-    return {"ok": False, "error": f"rclone purge: {err[:200]}"}
+    return {"ok": False, "error": f"rclone purge: {_copy_message(err)[:200]}"}
 
 
 def _pg_dump_stale_hours() -> float:
@@ -657,6 +668,10 @@ def _copy_message(value: Any) -> str:
 
     lines = str(value or "").splitlines()
     message = " ".join(lines).strip()
+    if "@" in message:
+        message = " ".join(_display_remote(word) if "@" in word and ":" in word
+                           and not word.lower().startswith("mailto:") and word[1:3] != ":\\" else word
+                           for word in message.split(" "))
     return redact_secrets(mask_url_userinfo(message or "Offsite copy failed"))[:300]
 
 
@@ -709,13 +724,14 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
             from kazma_core.errors import refusal_message
 
             return {"ok": False, "error": refusal_message(exc), "via": "rclone"}
-        remote = f"{base_remote.rstrip('/')}/{dest.name}"
+        target = f"{base_remote.rstrip('/')}/{dest.name}"
+        remote = _display_remote(target)
         try:
             proc = await asyncio.to_thread(
                 subprocess.run,
                 [rclone, "copy", "--transfers", "4",
                  *_offsite_rclone_excludes(dest),
-                 "--", str(dest), remote],
+                 "--", str(dest), target],
                 env=rclone_policy.remote_env(),
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
@@ -771,6 +787,8 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                     except OSError:
                         pass
                 if result.get("ok"):
+                    if "remote" in result:
+                        result["remote"] = _display_remote(result["remote"])
                     logger.info(
                         "[universal-backup] offsite sync complete: %s",
                         result.get("remote"),
@@ -1851,6 +1869,8 @@ def perform_universal_backup(
     manifest_path = dest / "manifest.json"
     atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
     offsite = _offsite_sync(dest)
+    if "remote" in offsite:
+        offsite["remote"] = _display_remote(offsite["remote"])
     # Final elapsed includes the cloud upload; the zip's embedded manifest
     # keeps the local-build elapsed it was written with.
     elapsed = round(time.time() - started, 1)
@@ -1952,7 +1972,7 @@ def list_universal_backups() -> list[dict[str, Any]]:
                 entry["cloud_synced"] = bool(offsite.get("ok"))
                 if offsite.get("ok") is False:
                     entry["cloud_error"] = _copy_message(offsite.get("error"))
-                entry["cloud_remote"] = offsite.get("remote", "")
+                entry["cloud_remote"] = _display_remote(offsite.get("remote"))
                 # The encrypted cloud copy (restic's "cloud" repository): a
                 # backup whose zip is off is not "local only" when it went.
                 cloud = (m.get("restic") or {}).get("cloud")
