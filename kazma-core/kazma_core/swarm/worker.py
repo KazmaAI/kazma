@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -37,6 +38,25 @@ from kazma_core.swarm.task import WorkerCapabilities, WorkerResult
 __all__ = ["InProcessWorker", "SwarmWorker"]
 
 logger = logging.getLogger(__name__)
+
+
+def _history_failed(name: str, result: dict[str, Any]) -> bool:
+    """Read the command status before truncation, without changing breaker inputs."""
+    if result.get("is_error"):
+        return True
+    if name not in ("shell_exec", "python_exec"):
+        return False
+    from kazma_core.safety.prompt_fence import observation_text
+
+    text = observation_text(result.get("content", "")).rstrip("\r\n")
+    if name == "shell_exec":
+        line = text.rpartition("\n")[2]
+    else:
+        line, _, rest = text.partition("\n")
+        if line.startswith("[sandbox: "):
+            line = rest.partition("\n")[0]
+    return re.fullmatch(r"\[exit code: -?[1-9][0-9]*\]", line.rstrip("\r"), re.I | re.ASCII) is not None
+
 
 @dataclass
 class DeadlineFindings:
@@ -885,13 +905,14 @@ class InProcessWorker(SwarmWorker):
                             cached, failed = executed_tools[tc_key]
                             result = {"content": cached, "is_error": failed}
                         elif tc_key in executed_tools:
-                            prev_res, _ = executed_tools[tc_key]
+                            prev_res, first_failed = executed_tools[tc_key]
                             logger.warning(
                                 "[InProcessWorker:%s] Loop detected! Tool '%s' called with identical args.",
                                 self.name, tc.name
                             )
                             result_content = (
                                 f"System Note: You already executed '{tc.name}' with these identical arguments. "
+                                f"First call {'failed' if first_failed else 'done'}. "
                                 f"The previous result was: '{prev_res}'. "
                                 f"Repeating this call is forbidden and will not change the outcome. "
                                 f"Please either try a different search query variation, use an alternative tool, "
@@ -932,7 +953,7 @@ class InProcessWorker(SwarmWorker):
                                     else:
                                         result = await execute_effect(tool_registry, effect_state,
                                                                       {"id": tc.id, "name": tc.name}, tc.arguments)
-                                    executed_tools[tc_key] = (result.get("content", ""), bool(result.get("is_error")))
+                                    executed_tools[tc_key] = (result.get("content", ""), _history_failed(tc.name, result))
                                 except EffectUncertain as exc:
                                     raise exc.for_call(tc.name, tc.arguments)
                                 except TimeoutError:
@@ -1015,7 +1036,7 @@ class InProcessWorker(SwarmWorker):
                         "content": _truncated.output,
                     })
                     history.add(messages, assistant_msg, f"{tc.name}:{_json.dumps(tc.arguments, sort_keys=True)}",
-                                bool(result.get("is_error")))
+                                _history_failed(tc.name, result))
 
             else:
                 # Iteration limit exhausted — make one final LLM call WITHOUT

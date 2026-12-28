@@ -34,8 +34,8 @@ RESEARCH_PROTOCOL = """
 ### Research protocol (follow when the user asks to research / investigate / report)
 1. Open with a short ```plan (3–7 steps) when you will use tools. Close the fence on its own line; never glue the answer onto ```.
 2. Run **≥2 distinct** `web_search` queries (different angles), not one query only.
-3. Acquire **≥2 full sources** via `read_url_to_file` (preferred) or multi-window `read_url`.
-4. For long pages: `digest_research_file` before writing conclusions.
+3. Read **≥2 full sources** via `read_url`. Follow the next offset for long pages.
+4. Use `read_url_to_file` only when asked for a saved file, and `digest_research_file` on a saved page before writing conclusions.
 5. For documentation roots: `crawl_site` or `knowledge_ingest_site` / `knowledge_search`.
 6. For comprehensive papers / "deep research": call `run_research_pipeline` (or `/research deep …`).
 7. Final answer: structured sections + **URL citations**. Never claim thorough research from titles/snippets alone.
@@ -329,9 +329,9 @@ def should_nudge_more_sources(
     if acquire < min_src:
         return (
             "RESEARCH DEPTH: You have not acquired enough full sources yet "
-            f"(need ≥{min_src} of read_url_to_file / read_url / crawl / digests). "
+            f"(need ≥{min_src} full sources via read_url or a crawl). "
             "Do **not** write the final comprehensive answer from search snippets alone. "
-            "Prefer `run_research_pipeline` for deep requests, or fetch/digest primary "
+            "Prefer `run_research_pipeline` for deep requests, or use `read_url` on primary "
             "pages now, then answer with citations."
         )
     return None

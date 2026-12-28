@@ -162,3 +162,24 @@ def test_the_danger_label_matches_the_approval_gate():
         "Danger labels that disagree with the approval gate — run "
         "python scripts/generate_tools_catalog.py:\n  " + "\n  ".join(sorted(wrong))
     )
+
+
+def test_research_reads_before_saving():
+    from types import SimpleNamespace
+
+    from kazma_core.agent.intent import policy
+    from kazma_core.agent.research_policy import RESEARCH_PROTOCOL
+
+    rows = {row["name"]: row["description"] for row in _generator().extract_builtin()}
+    assert "read_url_to_file" not in rows["web_search"]
+    assert "fetch full pages with read_url" in rows["web_search"]
+    for name in ("read_url", "read_url_to_file"):
+        assert "only when asked for a saved file" in rows[name]
+    assert "many pages of one site" in rows["crawl_site"], "a manual is still crawled"
+    assert "For reading use read_url" in rows["read_url_to_file"]
+    assert "via `read_url`" in RESEARCH_PROTOCOL
+    assert "`read_url_to_file` only when asked for a saved file" in RESEARCH_PROTOCOL
+    note = policy._plan_note_for(policy.ActKind.RESEARCH, {}, None)
+    notes = policy._multi_act_plan_note((SimpleNamespace(kind=policy.ActKind.RESEARCH, confidence=1.0, slots={}),))
+    for text in (note, notes):
+        assert "`read_url`" in text and "read_url_to_file" not in text

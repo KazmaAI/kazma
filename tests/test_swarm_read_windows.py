@@ -197,3 +197,43 @@ def test_fenced_pages():
     assert trim.process("read_url", raw, paged=True).output == raw
     rows = fence_untrusted(("a" * 999 + "\n") * 20, source="memory_list")
     assert "offset=19" in trim.process("memory_list", rows, paged=True, offset=3).output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "output", "failed"), [
+    ("shell_exec", "output\n[EXIT CODE: -9]", True),
+    ("shell_exec", "printed [exit code: 2]", False),
+    ("shell_exec", "[exit code: 2]\nmore output", False),
+    ("shell_exec", "[exit code: 0]", False),
+    ("python_exec", "[Exit code: 12]\noutput", True),
+    ("python_exec", "[sandbox: e2b timeout=30s]\n[Exit code: -1]", True),
+    ("python_exec", "[Exit code: 0]\n[exit code: 3]", False),
+    ("read_url", "[exit code: 1]", False),
+    ("read_url", "registry error", True),
+])
+async def test_worker_command_history_and_repeat(monkeypatch, name, output, failed):
+    from unittest.mock import AsyncMock
+
+    calls = [ToolCall(id=str(i), name=name, arguments={}) for i in range(2)]
+    notes = []
+
+    async def model(*args, messages, **kwargs):
+        notes[:] = [m["content"] for m in messages if m["role"] == "tool"]
+        return LLMResponse(content="done", tool_calls=calls[len(notes):len(notes) + 1])
+
+    registry = MagicMock()
+    registry.get_tool_definitions.return_value = [{"function": {"name": name}}]
+    registry.execute = AsyncMock(return_value={"content": output, "is_error": output == "registry error"})
+    add = create_autospec(ToolHistory.add, side_effect=ToolHistory.add)
+    monkeypatch.setattr(ToolHistory, "add", add)
+    monkeypatch.setattr("kazma_core.agent.tool_registry.get_tool_registry", lambda: registry)
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", MagicMock())
+    monkeypatch.setattr("kazma_core.models.selection.select_provider_for_task", lambda *a: None)
+    monkeypatch.setattr("kazma_core.swarm.worker.worker_iteration_budget", lambda *a: 3)
+    monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", model)
+    result = await InProcessWorker(name="reader", role="researcher").dispatch("Read")
+    assert result["status"] == "success", result["error"]
+    registry.execute.assert_awaited_once()
+    assert add.call_args_list[0].args[-1] is failed
+    assert "already executed" in notes[1]
+    assert ("First call failed." if failed else "First call done.") in notes[1]
