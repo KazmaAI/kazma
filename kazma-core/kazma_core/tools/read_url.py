@@ -1292,12 +1292,12 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         return _failed_exception(exc, final_url)
 
     is_html = not _ct or "html" in _ct.lower()
-    page_data, data_enough = '', False
+    page_data = ''
     if is_html:
         trace = active_trace.get()
         parsed = await parse_document(html, final_url, profile='knowledge' if trace and trace.profile == 'knowledge' else 'generic')
         text, links, links_complete = parsed['text'], parsed['links'], parsed['links_complete']
-        page_data, data_enough = parsed.get('page_data', ''), parsed.get('data_enough', False)
+        page_data = parsed.get('page_data', '')
     else:
         text = html[:PAGE_TEXT_MAX]
         links, links_complete = (), True
@@ -1315,8 +1315,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
     enrich_links = bool(trace and trace.profile == "discovery" and is_html and any(
         marker in html[:16000].lower() for marker in
         ("_next/static", "__next", "docusaurus", "gitbook", "gatsby", "data-reactroot", "app-root")))
-    if not tried_playwright and (enrich_tabs or enrich_links or _should_try_playwright(
-            html, status_code, extracted=None if data_enough else text)):
+    if not tried_playwright and (enrich_tabs or enrich_links or _should_try_playwright(html, status_code, extracted=text)):
         tried_playwright = True
         logger.info(
             "[read_url] Thin/empty extract or JS shell for %s (%d chars text / %d html)",
@@ -1327,16 +1326,13 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         recovered = await _recover_hard_page(
             final_url, why=f"thin_extract text={len(text)} html={len(html)}"
         )
-        if recovered and page_data:
-            longer = len(recovered) > len(text)
-            combined = await asyncio.to_thread(join_lines, recovered if longer else text, page_data)
-            result = _succeeded(combined[:PAGE_TEXT_MAX], recovery=longer)
-            if len(combined) > PAGE_TEXT_MAX:
+        if recovered and (enrich_tabs or enrich_links or len(recovered) > len(text)):
+            whole = await asyncio.to_thread(join_lines, recovered, page_data)
+            result = _succeeded(whole[:PAGE_TEXT_MAX], recovery=True)
+            if len(whole) > PAGE_TEXT_MAX:
                 return replace(result, truncated=True, quality="partial", links_complete=False,
                                truncation_reasons=result.truncation_reasons + ("text_limit",))
             return result
-        if recovered and (enrich_tabs or enrich_links or len(recovered) > len(text)):
-            return _succeeded(recovered, recovery=True)
         if enrich_tabs:
             return _failed(FetchErrorCode.UNAVAILABLE,
                            "Dynamic documentation panels could not be verified. Check local Chromium; incomplete tabs were not indexed.")
@@ -1345,7 +1341,9 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             trace.http_source = replace(source, truncated=True, links_complete=False,
                                         truncation_reasons=source.truncation_reasons + ("navigation_enrichment_unavailable",))
 
-    if page_data:
+    # The data never stands for the page: it stays thin, and a library keeps the copy it has.
+    thin = is_html and _is_thin_extraction(text, html)
+    if not (trace and trace.profile == "knowledge"):
         text = join_lines(text, page_data)
     if not text:
         if not tried_playwright:
@@ -1359,7 +1357,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             "Local recovery did not yield readable content. "
             "Hosted services require explicit acquisition policy permission." + hint)
 
-    return _succeeded(text, quality="thin" if is_html and not data_enough and _is_thin_extraction(text, html) else "usable")
+    return _succeeded(text, quality="thin" if thin else "usable")
 
 
 async def read_url(

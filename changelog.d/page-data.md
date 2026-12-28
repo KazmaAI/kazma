@@ -2,4 +2,4 @@
 
 **Research** · Kazma reads the prices and entries that a shop or listing page carries as data, also when the page itself shows little text.
 
-Up to 60 entries with their price, date or place are added below the page's own text, which stays as it is. When an entry has a price or is an event, Kazma doesn't need a browser for the page. In every other case it tries the browser as before.
+Up to 60 entries with their price, date or place are added below the page's own text, which stays as it is. Kazma still opens such a page in its browser first. When the browser gets nothing, the entries are the answer, and Kazma says that it read only a little of the page.

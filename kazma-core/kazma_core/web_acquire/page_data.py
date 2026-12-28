@@ -4,19 +4,22 @@ from __future__ import annotations
 import json
 from html.parser import HTMLParser
 
-
 _JS_SHELL_MARKERS = ('id="root"', "id='root'", 'id="app"', "id='app'", 'id="__next"',
                      "__next_data__", "ng-version", "data-reactroot", "window.__initial_state__", "noscript")
 
 
 def _looks_like_js_shell(html):
+    """App markers and little that reads like an article: a plain site with a root div and real paragraphs isn't one."""
     sample = html[:12000].lower()
     return sample.count("<p") < 2 and "<article" not in sample and any(m in sample for m in _JS_SHELL_MARKERS)
 
 
 def _is_thin_extraction(text, html):
-    """The reader's shell and short SPA documentation checks."""
+    """Whether the browser is worth trying. A static page may be short, and its markup says nothing about that.
+    A shell's text is its menu, a few hundred characters. A longer one is the page: every Wikipedia article
+    (a <noscript> in its head, no <p> in its first 12 KB) was "thin" with 360,000 characters read."""
     sample = html[:8000].lower()
+    # Documentation sites whose static text is mostly their menu.
     spa = ("docusaurus", "next-route-announcer", "__next", "_next/static", "gatsby", "gitbook", "mkdocs")
     return (not text.strip() or len(text.strip()) < 2000 and _looks_like_js_shell(html)
             or len(text) < 2000 and text.count("\n") < 25 and any(m in sample for m in spa))
@@ -24,8 +27,7 @@ def _is_thin_extraction(text, html):
 
 def join_lines(page, data):
     present = {line.strip() for line in page.splitlines()}
-    missing = []
-    heading = ""
+    missing, heading = [], ""
     for line in data.splitlines():
         if line.startswith("From the page's own data ("):
             heading = line
@@ -73,8 +75,7 @@ def _invalid_constant(value):
 
 def _decode(raw):
     # Bound nesting before handing the string to Python's recursive decoder.
-    depth = 0
-    quoted = escaped = False
+    depth, quoted, escaped = 0, False, False
     for char in raw:
         if escaped:
             escaped = False
@@ -108,35 +109,35 @@ def _field(obj, *keys):
 
 def _price(offer):
     spec = offer.get("priceSpecification") or offer.get("price")
+    spec = spec[0] if isinstance(spec, list) and spec else spec
     obj = spec if isinstance(spec, dict) else offer
     amount = _field(obj, "price", "lowPrice", "product:price:amount", "og:price:amount")
     if obj is not offer or "currency" in obj:
-        amount = amount or _field(obj, "amount")
-    high = _field(obj, "highPrice")
+        amount = amount or _field(obj, "amount", "value")
     currency = _field(obj, "priceCurrency", "currency") or _field(
         offer, "priceCurrency", "currency", "product:price:currency", "og:price:currency")
-    if high and amount:
+    if amount and (high := _field(obj, "highPrice")):
         amount = f"from {amount} to {high}"
     return f"{amount} {currency}".strip() if amount else ""
 
 
 def _line(obj):
-    """One item as a line, and whether it can stand for the page: a news page's date or a shop's address can't."""
+    """One item as a line; "" without a price, a place or a date."""
     name = _field(obj, "name", "title", "headline", "og:title")
     if not name:
-        return "", False
+        return ""
     offers = obj.get("offers", obj)
     offers = offers if isinstance(offers, list) else [offers]
     prices = ", ".join(filter(None, (_price(o) for o in offers if isinstance(o, dict))))
     place = _field(obj, "location", "address", "city", "place")
     date = _field(obj, "datePublished", "date", "createdAt", "validFrom", "startDate")
     if not (prices or place or date):
-        return "", False
+        return ""
     offer = next((o for o in offers if isinstance(o, dict)), obj)
     stock = _field(offer, "availability", "product:availability").rpartition("schema.org/")[2]
     seller = _field(offer, "seller") or _field(obj, "seller")
     url = _field(obj, "url", "item", "og:url") or _field(offer, "url")
-    return " | ".join(filter(None, (name, prices, stock, place, date, seller, url))), bool(prices or _field(obj, "startDate"))
+    return " | ".join(filter(None, (name, prices, stock, place, date, seller, url)))
 
 
 def _rows(root, next_data):
@@ -148,9 +149,9 @@ def _rows(root, next_data):
         elif isinstance(node, dict):
             if node.get("@type") in ("BreadcrumbList", "WebSite", "Organization", "ImageObject"):
                 continue
-            line, offer = _line(node)
+            line = _line(node)
             if line:
-                yield total, line, offer
+                yield total, line
             count = _field(node, "numberOfItems", "totalResults", "count", "totalCount", "total")
             for key, value in reversed(node.items()):
                 if key in ("item", "node"):
@@ -161,17 +162,15 @@ def _rows(root, next_data):
 
 
 def extract_page_data(html):
-    """The page's items as text, and whether they can stand for the page."""
+    """The page's items as text, one line each."""
     tags = _Tags()
     try:
         tags.feed(html)
         tags.close()
     except (ValueError, AssertionError):
         pass  # Keep complete blocks preceding malformed markup.
-    meta, enough = _line(tags.meta)
-    remaining = 2 * 1024**2
-    lines = []
-    seen = set()
+    meta = _line(tags.meta)
+    remaining, lines, seen = 2 * 1024**2, [], set()
     for source in ("JSON-LD", "meta tags", "__NEXT_DATA__"):
         if source == "meta tags":
             if meta and meta not in seen:
@@ -184,10 +183,9 @@ def extract_page_data(html):
             if size > remaining:
                 continue
             remaining -= size
-            for total, line, offer in _rows(_decode(raw), source == "__NEXT_DATA__"):
+            for total, line in _rows(_decode(raw), source == "__NEXT_DATA__"):
                 if len(seen) == 60:
-                    return "\n".join(lines)[:16_000], enough
-                enough = enough or offer
+                    return "\n".join(lines)[:16_000]
                 if line in seen:
                     continue
                 if heading:
@@ -197,4 +195,4 @@ def extract_page_data(html):
                     lines.append(f"Total: {total}")
                 lines.append(line)
                 seen.add(line)
-    return "\n".join(lines)[:16_000], enough
+    return "\n".join(lines)[:16_000]
