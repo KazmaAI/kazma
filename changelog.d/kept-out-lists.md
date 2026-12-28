@@ -1,4 +1,4 @@
-## A chat kept out of memory shows nothing from other chats (2026-12-28)
+## A chat kept out of memory lists no facts and reads no other chats (2026-12-28)
 
 **Memory** · In a chat that you keep out of memory, Kazma no longer lists facts or names from your other chats or reads those chats, also when you ask what it knows about you.
 
