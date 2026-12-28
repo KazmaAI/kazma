@@ -148,7 +148,7 @@ observability = [
     "prometheus-client>=0.27.0",
 ]
 web = [
-    "playwright>=1.65.3,<1.66",  # the bounded driver wires Playwright's private client: each minor is qualified (2026-11-13)
+    "playwright>=1.66.1,<1.67",  # the bounded driver wires Playwright's private client: each minor is qualified (2026-11-13)
 ]
 # Multi-replica / SaaS shared state (Phase 4.3)
 postgres = [
