@@ -258,14 +258,15 @@ _restore_lock = threading.Lock()
 
 
 def _private_folder(live: Path) -> Path:
-    """Where a restore prepares its copy (``store_registry.DATA_DIR_ENTRIES``)."""
-    return live.with_name(".memory_state.db.restore")
+    from kazma_core.paths import data_dir
+
+    root = data_dir(create=False)
+    return (root if root in live.parents else live.parent) / ".memory_state.db.restore"
 
 
 def _remove_private_copy(live: Path) -> None:
-    from kazma_core.security.low_integrity_folders import is_reparse_point
-
     import shutil
+    from kazma_core.security.low_integrity_folders import is_reparse_point
 
     folder = _private_folder(live)
     if is_reparse_point(folder):
@@ -311,8 +312,7 @@ def _prepare_and_copy(src: Path, live: Path) -> int:
     stage = folder / "memory_state.db"
     with _restore_lock:
         _remove_private_copy(live)
-        free = _free_bytes(live.parent)
-        # Room for the copy and for what SQLite writes beside the live file.
+        free = _free_bytes(folder.parent)
         if free is not None and free < 2 * src.stat().st_size:
             raise OSError("Insufficient space for a private memory copy")
         folder.mkdir(mode=0o700)

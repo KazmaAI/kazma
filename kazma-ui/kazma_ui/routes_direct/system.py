@@ -290,7 +290,6 @@ def register_system_routes(self: Any) -> None:
         }
     @self.app.get("/api/system/memory/backups")
     def _list_memory_backups():
-        """Show only copies accepted by Restore."""
         from contextlib import suppress
 
         from kazma_core.memory.backup import memory_backup_files
