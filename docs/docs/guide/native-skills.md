@@ -38,11 +38,11 @@ playwright install chromium
 | `browser_navigate` | Open a URL, return title + visible body text |
 | `browser_click` | Click an element by CSS selector |
 | `browser_extract_text` | Extract text from elements (or full body) |
-| `browser_screenshot` | Full-page screenshot → `kazma-data/images/` |
+| `browser_screenshot` | Full-page screenshot → `kazma-data/images/` (with Spaces on, every space but the owner's has its own `images/` folder) |
 | `browser_fill_form` | Fill inputs from a `{selector: value}` mapping |
 | `browser_eval_js` | Evaluate page-side JavaScript — **HITL-gated as danger** |
 
-A shared headless Chromium context persists across calls for efficiency.
+A shared headless Chromium context persists across calls for efficiency. With Spaces on, a call from another space closes the page and opens a new one.
 
 ---
 
@@ -102,11 +102,19 @@ See [Document Intelligence](./document-intelligence.md).
 | `document_convert` | Convert format → a saved file (its path, for `send_file`) and its artifact id |
 | `document_redact` | Physical PDF redaction → new artifact and a saved file (**danger**: asks for approval) |
 
-The tools act as the install's operator, like the `/documents` chat command
-and the Web **Documents** page, so they read what was uploaded there and the
-page lists what they import (since 2026-10-13). With platform users
-(multi-user mode) they refuse. A job or document they cannot read answers
-like an unknown one.
+If the file of a `document_convert` or `document_redact` cannot be saved, the
+result is still on the **Documents** page for download.
+
+With Spaces off, the tools act as the install's operator, like the `/documents`
+chat command and the Web **Documents** page, so they read what was uploaded there
+and the page lists what they import (since 2026-10-13). On an install with
+platform users (multi-user mode) they refuse. With Spaces on, they act as the
+person asking, in the space they are in, and each space has its own documents.
+A job or document they cannot read answers like an unknown one.
+
+An install that still keeps one memory per chat app or per person (an old
+setting) keeps chat documents apart the same way until its owner presses **Use
+one memory**.
 
 The coordinator runs on the base install (pypdf, pdfplumber, python-docx,
 openpyxl and python-pptx are base dependencies). The `[document-platform]`
@@ -119,7 +127,8 @@ profile, the worker image's own report).
 ## Document generation (`document_generator`) — simple / legacy path
 
 Create **simple** documents from structured content **without** the durable
-platform. Files land under `kazma-data/documents/`. Prefer `document_platform`
+platform. Files land under `kazma-data/documents/` (with Spaces on, every space
+but the owner's has its own `documents/` folder). Prefer `document_platform`
 when you need opaque IDs, ACL, jobs, or re-ingest. Generation still runs in the
 isolated renderer worker (`DocumentService.generate`), and a generated PDF
 passes the same active-content check as an uploaded one before it leaves the
@@ -157,12 +166,19 @@ not a native skill — multi-backend via `image_backends/router.py`:
 
 | Backend | Provider key | Needs |
 |---|---|---|
-| Pollinations | `pollinations` | nothing (keyless, **default**) |
+| Pollinations | `pollinations` | nothing (keyless; used when no other is set) |
 | OpenAI GPT Image (`gpt-image-2.6-flare`) | `dall-e` | `OPENAI_API_KEY` |
 | Flux (FAL.ai) | `flux` | `FAL_KEY` |
 
-`provider="auto"` picks the first credentialed backend. Override with
-`KAZMA_IMAGE_PROVIDER`. Output → `kazma-data/images/`.
+`provider="auto"`, the tool's default, takes the backend named in
+`KAZMA_IMAGE_PROVIDER`. When that is not set, it takes OpenAI if
+`OPENAI_API_KEY` is in the environment, else FAL if `FAL_KEY` is, else
+Pollinations. So with an OpenAI or FAL key in your `.env`, pictures cost money;
+`KAZMA_IMAGE_PROVIDER=pollinations` keeps them on the keyless one. `dall-e` or
+`flux` without its key draws with Pollinations. A person who reached their daily
+limit and goes on with their own model key gets Pollinations, and a paid backend
+asked for by name is refused. Output → `kazma-data/images/` (with Spaces on,
+every space but the owner's has its own `images/` folder).
 
 The OpenAI option keeps its old name, `dall-e`: OpenAI shut DALL-E 3 down on
 2026-05-12. It makes 1024x1024, 1536x1024 or 1024x1536 at medium quality,
@@ -197,7 +213,11 @@ login `role`, an explicit `tenants` list, and `tables` containing qualified
 
 For example, an operator can register a PostgreSQL reader from the install's
 Python environment. Run this with the usual install configuration loaded and
-an encrypted vault configured; never put the password in a prompt or Git:
+an encrypted vault configured; never put the password in a prompt or Git. It
+keeps the connections saved before and replaces a `warehouse` that is already
+there. The vault name must be exactly the one below: Kazma refuses any other.
+Connections written in `kazma.yaml` no longer count once one is saved this way,
+so save those here too:
 
 ```python
 import os
@@ -206,16 +226,19 @@ from kazma_core.security.vault import get_vault
 
 vault = get_vault()
 assert vault is not None, "Configure the encrypted vault first"
-vault.store_install_scoped("warehouse_read_dsn", os.environ["WAREHOUSE_READ_DSN"], category="database")
-get_config_store().set("security.database_client.connections", {
-    "warehouse": {
-        "enabled": True,
-        "dsn": "vault://warehouse_read_dsn",
-        "role": "kazma_reader",
-        "tenants": ["default"],
-        "tables": ["reporting.items"],
-    }
-})
+key = "security.database_client.connections"
+name = f"cfg:{key}.warehouse.dsn"
+vault.store_install_scoped(name, os.environ["WAREHOUSE_READ_DSN"], category="database")
+warehouse = {
+    "enabled": True,
+    "dsn": f"vault://{name}",
+    "role": "kazma_reader",
+    "tenants": ["default"],
+    "tables": ["reporting.items"],
+}
+get_config_store().atomic_update(
+    key, lambda current: {**(current or {}), "warehouse": warehouse}
+)
 ```
 
 Remote SQL uses a parsed SELECT grammar with ordinary projections, comparisons,
@@ -268,7 +291,7 @@ refused. Install the `[database]` extra for SQLGlot and the remote drivers.
 | `system_health_monitor` | get_system_stats, list_active_processes, read_system_logs | |
 | `task_scheduler_cron` | schedule_task, list_scheduled, edit_scheduled, cancel_scheduled | Booking, editing and cancelling are HITL-gated. See [Scheduled reminders and tasks](#scheduled-reminders-and-tasks) |
 | `x_publisher` | x_status, x_post, x_delete_post, x_schedule_post, x_list_scheduled, x_cancel_scheduled_post, x_download_media, x_draft_posts | Official X API v2. Chat writes **always HITL**. Web compose/plan is [X Studio](x-publisher) (`/x`) |
-| `environment_bootstrapper` | install_python_packages, install_npm_packages, check_environment | HITL-gated |
+| `environment_bootstrapper` | install_python_packages, install_npm_packages, check_environment | Package installs are HITL-gated. `check_environment` is read-only. |
 | `visual_interpreter_generator` | analyze_local_image, generate_ui_mockup | |
 | `arabic_bilingual_nlp` | arabic_translate, hijri_convert, insert_diacritics | |
 | `chat_platform_dispatcher` | dispatch_notification, send_approval_request, send_message | cross-platform notify |
@@ -280,9 +303,10 @@ refused. Install the `[database]` extra for SQLGlot and the remote drivers.
 ## Scheduled reminders and tasks {#scheduled-reminders-and-tasks}
 
 `schedule_task` books a job; `list_scheduled`, `edit_scheduled` and
-`cancel_scheduled` read and change the jobs of the conversation's install. The
+`cancel_scheduled` read and change the jobs of the install, or with Spaces on those of the
+space the chat is in. The
 Scheduled page (`/scheduled`) shows the same jobs, with the X posts booked in
-[X Studio](x-publisher). Booking, editing and cancelling each ask for approval.
+[X Studio](x-publisher). In chat, booking, editing and cancelling each ask for approval.
 
 ### Ready-made automations {#ready-made-automations}
 
@@ -295,7 +319,7 @@ up, and edit or cancel it later like any scheduled task.
 | Automation | When | What it does |
 |---|---|---|
 | Morning briefing | every day, 07:30 | today's calendar, the important unread emails, today's reminders |
-| Inbox triage | weekdays, 09:00 | yesterday's unread email sorted into needs a reply, for information, can wait |
+| Inbox triage | weekdays, 09:00 | unread email from the last 24 hours sorted into needs a reply, for information, can wait |
 | Weekly report | Fridays, 16:00 | your week in review, from memory and your scheduled tasks |
 | News digest | every day, 08:00 | the most important news on a topic you name, with sources |
 
@@ -313,6 +337,12 @@ A job is one of two kinds, chosen when it is booked:
 | `reminder` (the default) | Sends its stored text, as written, to the chat it was booked from. No model call. | None |
 | `task` | Runs one agent turn on its stored instruction, then sends the answer to that chat. | Only the set declared at booking: `read` (read-only tools and reading email, the default) or `read_write` (write tools too). Never MCP tools, and never the tools that always need approval. |
 
+A job booked in the web chat or on the Scheduled page goes to your Telegram: the
+chat in `connectors.telegram.swarm_chat_id`, else the first of Telegram's allowed
+users. With Spaces on, it goes to the chat app you linked (Settings → My account
+→ Chat apps); only the owner's falls back to that Telegram chat. With no such
+chat, the booking is refused and says why.
+
 - The approval card of the booking says which kind it is and which tools the
   task will have. A call to any other tool is refused when the job fires.
 - The instruction reaches the model labelled as an instruction stored
@@ -329,16 +359,18 @@ A job is one of two kinds, chosen when it is booked:
 ### Delivery, late and missed jobs
 
 - A message counts as sent only when the chat app accepted it. A refused
-  message is tried again with a growing wait, for up to two hours. Then the
-  job ends **undeliverable**, with one alert. If Kazma stopped in the middle
-  of sending, the job ends **delivery unknown**, with one alert, and the
-  message is not sent a second time.
+  message is tried again with a growing wait, six times in all, over about a
+  quarter of an hour. Then the job ends **undeliverable**, with one alert. If
+  Kazma stopped in the middle of sending, or the chat app's answer never came,
+  the job ends **delivery unknown**, with one alert, and the message is not sent
+  a second time. A recurring job goes on with its next time either way.
 - A job that fell due while Kazma was down still fires if it is at most
-  `cron.catchup_minutes` late (default 60), and says how late it is. A job
-  later than that is **missed**: it does not run, and its chat gets one
-  notice. A recurring job then moves on to its next time. A window given
+  `cron.catchup_minutes` late (default 60), and from two minutes on it
+  says how late it is. A job later than that is **missed**: it does not run, and
+  its chat gets one notice. A recurring job then moves on to its next time. A window given
   when the job is booked wins over the setting.
-- An interrupted fire runs again after a restart. A reload with
+- An interrupted fire runs again after a restart, as long as it is still
+  within that window. A reload with
   `--when-idle` waits for a fire that is running.
 - No restart loses one of these alerts. Each is recorded together with the
   failure it reports, and raised after that. If Kazma stops after raising an
@@ -371,9 +403,13 @@ change. X posts take one-off times only.
 - A timing-only edit never changes the stored prompt.
 - Every change records who made it and from where.
 
-On an install with platform users (multi-user mode), scheduling is off: the
-page shows why, and the tools and routes refuse. Scheduled jobs are not
-separated per user yet.
+With Spaces off, scheduling is for the install's operator. On an install with
+platform users (multi-user mode, or `KAZMA_MULTI_USER` on) it is off: the page
+shows why, and the tools and routes refuse. With Spaces on, each job belongs to
+the person who booked it and to the space they were in, and runs as that person.
+Kazma checks their access again before each run: while their account is disabled
+or their **Chat apps** is off, the job waits, and past its window it is missed
+without a notice.
 
 ---
 

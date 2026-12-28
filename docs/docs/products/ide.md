@@ -11,9 +11,10 @@ description: Transport-agnostic coding IDE — Web, TUI, and /ide slash commands
 
 Kazma’s IDE is a **transport-agnostic coding backend**: one service for Web, TUI, chat `/ide` commands, and the in-process CLI (`kazma ask` / `kazma acp`). Mutations always go through **`LocalToolRegistry`** so HITL cannot be bypassed.
 
-**Web editor (Hands 0.11):** CodeMirror 5 `fromTextArea` on `/ide` (nord
-theme, `--bg-deep`). File bytes are written into a `<textarea>` first, then
-CodeMirror wraps it for line numbers and syntax. If the CDN is blocked, the
+**Web editor (Hands 0.11):** CodeMirror 5 `fromTextArea` on `/ide` (Kazma's
+own theme, which follows light and dark). File bytes are written into a
+`<textarea>` first, then CodeMirror wraps it for line numbers and syntax. Kazma
+serves CodeMirror itself, not from the internet. If it fails to load, the
 file is still visible as plain text. Monaco+Alpine was a dead end (browser
 hang / empty tabs) and is gone. Agent edits to existing files should use
 **`file_apply_patch`** or **`file_apply_patch_set`** (unique
@@ -36,11 +37,10 @@ industrial editor loop, use `kazma acp` in Zed.
 
 ## Components
 
-Git status, history and diff reads use an explicit option policy and do not
-require an approval card. Output-file options and outside-workspace operands
-are refused before spawning Git. Reads disable fsmonitor, external diff,
+Git status, history and diff reads run without an approval card. Any other Git
+command or option, and a path outside the workspace, goes to the approval card,
+which shows the exact command. The reads disable fsmonitor, external diff,
 textconv and checkout-filter helpers and preserve operator newline configuration.
-Unsupported read options produce an error rather than falling through to shell execution.
 Branch creation and other mutations use the existing tool-registry approval
 path.
 The working tree is pinned to the active workspace, including when local Git
@@ -71,11 +71,13 @@ Every file tool, the IDE service, the workspace API and the environment block
 ask one function, `kazma_core.workspace.binding.resolve_active_root()`
 (`file_write._get_workspace()` is its compatibility name):
 
-1. Per-task `workspace_scope` ContextVar (a swarm task aimed at one repository)
-2. Active **WorkspaceStore** row (what Switch Repo or a clone chose)
-3. The process pin from `configure_workspace()`
-4. `KAZMA_WORKSPACE` env
-5. Default sandbox: `<data dir>/workspace`
+1. With Spaces on, another person's own (*sandboxed*) space always works in its own folder; the steps below are not for it
+2. Per-task `workspace_scope` ContextVar (a swarm task aimed at one repository)
+3. Active **WorkspaceStore** row of the space you are in (what Switch Repo or a clone chose)
+4. With Spaces on, a shared space with no active workspace uses its own folder
+5. The process pin from `configure_workspace()`
+6. `KAZMA_WORKSPACE` env
+7. Default sandbox: `<data dir>/workspace`
 
 A relative path given to an agent tool means this folder, never the server
 process's working directory (`binding.resolve_tool_path`). Production requires
@@ -88,13 +90,13 @@ containment checks.
 ### Path grants (outside-workspace access)
 
 Access outside the active workspace is **denied by default**, but can be opened
-with permission. Source of truth: `kazma_core/workspace/path_policy.py` +
+with permission. With Spaces on, this is for the owner's personal space only; every other space works in its own folder. Source of truth: `kazma_core/workspace/path_policy.py` +
 `workspace/path_grants.py`, wired through `IdeService.resolve`, `file_read` /
 `file_write`, file list/search/delete/append, and the shell path checks.
 
 | How | Effect |
 |-----|--------|
-| **Chat (smooth)** | When a file tool fails on an outside-workspace path, the agent calls `request_path_access` (a danger-tier HITL card that asks every time: YOLO and grants cannot skip it). On approval a **session grant** (~1h TTL) is created and the tool retries. |
+| **Chat (smooth)** | When a file tool fails on an outside-workspace path, the agent calls `request_path_access` (a danger-tier HITL card that asks every time: YOLO and grants cannot skip it). When you approve it, a **session grant** (~1h TTL) opens that folder to this chat and the agent tries the tool again. If the agent asked for a lasting grant (`scope='durable'`), the folder joins the list below until you remove it. |
 | **Workspace page / API** | Workspace → **Folders outside the workspace**: durable extra roots (`workspace.extra_roots`, `GET/PUT /api/workspace/extra-roots`: `path`, `mode`: `read` \| `write`, `label`), listed, added and removed there. A new root must be a full path to an existing folder, not a whole drive, and not one holding Kazma's own install or data. Persist until removed. |
 
 Read grants never allow writes. Denial messages tell the agent how to request a
@@ -111,8 +113,8 @@ grant, so the loop is smooth rather than a hard failure.
 | Apply patch | Danger (`file_apply_patch` / `file_apply_patch_set`) | Search-replace or unified diff; one HITL card for a set; same HITL as write |
 | Review / reject a patch | Danger (`file_restore`) | Asks for one approval for the whole restore; the card lists each file and what happens to it, and the approval holds only while those files stay as they were. The review lists each file changed since the checkpoint taken before the patch, a file created since included. Rejecting a hunk or a whole file restores it from that checkpoint: only a file the checkpoint holds, within the paths the tools may write, keeping its own line endings (`/api/ide/checkpoints/*`) |
 | Run / run_file / shell | Danger | `shell_exec` / `python_exec` policy; Docker `force` blocks host shell unless `KAZMA_HOST_SHELL=1` |
-| Git status / diff / log | Safe | Read-only git is a workspace subprocess (not HITL `shell_exec`) |
-| Git commit / push / clean | Danger | Native git skill tools |
+| Git status / diff / log | Safe | Read-only git is a workspace subprocess (not HITL `shell_exec`); an option or path beyond the plain read asks for approval |
+| Git commit / push / clean | Danger | Native git skill tools for the agent; `shell_exec` for a command typed in the IDE |
 | Send to swarm, coding skills | — | Runs a worker, which uses the model; for whom the Swarm page lets start work. Attaches env context |
 
 ## AI chat from IDE
