@@ -36,7 +36,9 @@ from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.security.url_credentials import display_address
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
-from kazma_core.settings_validation import SettingRejected, validate_setting
+from kazma_core.settings_validation import (
+    OFFSITE_CHECK_FAILED, OFFSITE_NEW_SERVER, SettingRejected, check_offsite_server, validate_setting,
+)
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
     MAX_TASK_RETENTION_DAYS,
@@ -99,6 +101,10 @@ def offsite_message(message: str) -> str:
     from kazma_ui.i18n import current_language, t
 
     lang = current_language()
+    if message == OFFSITE_NEW_SERVER:
+        return t("settings.bk.new_server", lang=lang)
+    if message == OFFSITE_CHECK_FAILED:
+        return t("settings.bk.check_failed", lang=lang)
     if message.startswith("Unknown provider: "):
         return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
     if message == "rclone not found on PATH":
@@ -853,7 +859,12 @@ class SettingsRouterBuilder:
             finally:
                 reset_current_tenant_id(token)
 
-        def _apply_offsite_payload(req: dict[str, Any], *, testing: bool = False) -> None:
+        def _save_offsite_payload(req: dict[str, Any], *, testing: bool = False) -> None:
+            # Compare against the same settings and passwords that this save replaces.
+            with _OFFSITE_SAVE:
+                _apply_offsite_payload(req, testing=testing)
+
+        def _apply_offsite_payload(req: dict[str, Any], *, testing: bool) -> None:
             """Persist provider + credentials from the offsite settings form: all of it, or nothing.
 
             Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma cannot use (left out when the
@@ -884,6 +895,11 @@ class SettingsRouterBuilder:
                 items.append(("backups.offsite.provider", provider, "backups"))
 
             left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
+            passwords = {}
+            for secret in ("webdav.password", "ftp.password", "s3.secret_key"):
+                password = req.get(secret.replace(".", "_"))
+                if isinstance(password, str) and password.strip() and not is_masked_secret_placeholder(password.strip()):
+                    passwords["backups.offsite." + secret] = password
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
                 ("backups.offsite.s3.endpoint", "s3_endpoint"),
@@ -895,22 +911,22 @@ class SettingsRouterBuilder:
                 ("backups.offsite.rclone_remote", "rclone_remote"),
             ):
                 value = str(req.get(field) or "").strip()
-                if value and key in _OFFSITE_ADDRESSES:
+                if value:
                     try:
-                        value = _offsite_address(key, value)
+                        if key in _OFFSITE_ADDRESSES:
+                            value = _offsite_address(key, value)
+                        check_offsite_server(key, value, passwords)
                     except SettingRejected:
                         if enabled is not False or testing:
                             raise
                         left_out.add(key.split(".")[2])
-                if value and key.split(".")[2] not in left_out and not is_masked_secret_placeholder(value):
+                if value and not is_masked_secret_placeholder(value):
                     items.append((key, value, "backups"))
-            with _OFFSITE_SAVE, secrets_follow_the_row() as row:
-                for key, field in (("backups.offsite.webdav.password", "webdav_password"),
-                                   ("backups.offsite.ftp.password", "ftp_password"),
-                                   ("backups.offsite.s3.secret_key", "s3_secret_key")):
-                    if req.get(field) and key.split(".")[2] not in left_out:
-                        _store_vault_global(key, str(req[field]))
-                store.batch_set(items)
+            with secrets_follow_the_row() as row:
+                for key, password in passwords.items():
+                    if key.split(".")[2] not in left_out:
+                        _store_vault_global(key, password)
+                store.batch_set([item for item in items if item[0].split(".")[2] not in left_out])
                 row.kept()
 
         @router.put("/api/settings/backup/offsite")
@@ -919,7 +935,7 @@ class SettingsRouterBuilder:
             if (refused := check_switches(req, "enabled")) is not None:
                 return refused
             try:
-                _apply_offsite_payload(req)
+                _save_offsite_payload(req)
             except SettingRejected as exc:
                 raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             return {"status": "ok"}
@@ -970,7 +986,7 @@ class SettingsRouterBuilder:
                 from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
-                    _apply_offsite_payload(req, testing=True)
+                    _save_offsite_payload(req, testing=True)
                     return get_sync_provider(provider_name)
 
                 # Settings writes, then the provider built from them, with

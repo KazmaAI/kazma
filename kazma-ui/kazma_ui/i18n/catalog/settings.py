@@ -5699,6 +5699,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.check_failed": {
+        "en": "Nothing was saved. Kazma could not check the saved off-site password.",
+        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة مرور النسخ الخارجي المحفوظة.",
+    },
+    "settings.bk.new_server": {
+        "en": "Nothing was saved. This is a new server. Enter its password or S3 secret key again.",
+        "ar": "لم يُحفظ شيء. هذا خادم جديد. أدخل كلمة المرور أو مفتاح S3 السري من جديد.",
+    },
     "settings.bk.address_password": {
         "en": "Nothing was saved. Enter the whole address again, with its password.",
         "ar": "لم يُحفظ شيء. أدخل العنوان كاملًا مع كلمة المرور.",

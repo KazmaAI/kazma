@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kazma_core.security.url_credentials import display_address, mask_url_userinfo
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -103,6 +105,26 @@ def _repo_lock(repo: str) -> threading.Lock:
         return _repo_locks.setdefault(repo, threading.Lock())
 
 
+def _shown_repo(repo: str) -> str:
+    if repo.startswith("rclone:"):
+        return "rclone:" + display_address(repo.removeprefix("rclone:"), remote=True)
+    return display_address(repo, remote=True)
+
+
+def _repo_message(text: str, repo: str) -> str:
+    """An error can quote the whole repository or just its remote."""
+    address = repo.removeprefix("rclone:")
+    if address and address in text:
+        text = text.replace(address, display_address(address, remote=True))
+    if "@" in text and repo.startswith("rclone:"):
+        path = address.partition(":")[2]
+        if "@" in path:
+            text = text.replace(path, display_address(path))
+        text = " ".join(_shown_repo(word) if ":" in word and "@" in word else word
+                        for word in text.split(" "))
+    return mask_url_userinfo(text)
+
+
 @dataclass
 class ResticResult:
     ok: bool = False
@@ -122,13 +144,13 @@ class ResticResult:
     def as_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "action": self.action}
         if self.repo:
-            d["repo"] = self.repo
+            d["repo"] = _shown_repo(self.repo)
         if self.error:
-            d["error"] = self.error[:400]
+            d["error"] = _repo_message(self.error, self.repo)[:400]
         if self.interrupted:
             d["interrupted"] = True
         if self.skipped:
-            d["skipped"] = self.skipped
+            d["skipped"] = _repo_message(self.skipped, self.repo)
         if self.detail:
             d.update(self.detail)
         return d
@@ -435,7 +457,7 @@ def _sigv4_request(
     except urllib.error.HTTPError as exc:
         body = ""
         try:
-            body = exc.read().decode("utf-8", "replace")[:400]
+            body = _repo_message(exc.read().decode("utf-8", "replace"), endpoint)[:400]
         except Exception:  # noqa: BLE001
             pass
         return exc.code, f"HTTP {exc.code}: {body or exc.reason}"
@@ -452,7 +474,7 @@ def _s3_writable(repo: str, creds: dict[str, str] | None = None) -> tuple[bool, 
     """PUT then DELETE one object under ``locks/``. Never raises."""
     parsed = _parse_s3_repo(repo)
     if parsed is None:
-        return False, f"could not parse the S3 repository URL {repo!r}"
+        return False, f"could not parse the S3 repository URL {_shown_repo(repo)!r}"
     endpoint, bucket, prefix = parsed
     key = "/".join(
         seg
@@ -542,6 +564,7 @@ def remote_writable(repo: str, *, force: bool = False) -> tuple[bool, str]:
             # text (a host, a path); the exception is logged under the
             # reference (section 26 F, the CodeQL triage of 2026-12-06).
             ok, detail = False, _not_run("The write probe", None, exc)
+        detail = _repo_message(detail, repo)
         _write_probe_cache[repo] = (now, ok, detail)
         return ok, detail
     if not repo.startswith("rclone:"):
@@ -552,7 +575,7 @@ def remote_writable(repo: str, *, force: bool = False) -> tuple[bool, str]:
     try:
         remote = rclone_policy.validate_remote(remote)
     except rclone_policy.RemoteRefused as exc:
-        return False, refusal_message(exc)
+        return False, _repo_message(refusal_message(exc), repo)
     now = time.time()
     hit = _write_probe_cache.get(remote)
     if hit and not force and now - hit[0] < _WRITE_PROBE_TTL_S:
@@ -571,7 +594,7 @@ def remote_writable(repo: str, *, force: bool = False) -> tuple[bool, str]:
         )
         ok = proc.returncode == 0
         if not ok:
-            detail = _meaningful_error(proc.stderr, proc.stdout)
+            detail = _meaningful_error(proc.stderr, proc.stdout, repo)
         else:
             subprocess.run(
                 ["rclone", "deletefile", "--", f"{remote.rstrip('/')}/{name}"],
@@ -624,7 +647,7 @@ def alert_missing_password(source: str) -> bool:
         alert(
             "backup.restic_passphrase_missing",
             "Encrypted snapshots are being SKIPPED -- no restic passphrase.",
-            (f"{source} found an existing repository at {local} but no "
+            (f"{source} found an existing repository at {_shown_repo(local)} but no "
              f"passphrase, so every snapshot is being dropped silently. "
              f"Restore {password_file()} from wherever you saved it, or set "
              "KAZMA_RESTIC_PASSWORD. Until then new data is unprotected and "
@@ -658,7 +681,7 @@ def alert_read_only_remote(repo: str, why: str) -> bool:
         alert(
             "backup.restic_remote_read_only",
             "Offsite snapshots are NOT being written -- the remote is read-only.",
-            f"{repo}: {why[:400]}",
+            f"{_shown_repo(repo)}: {_repo_message(why, repo)[:400]}",
             severity="critical",
             cooldown_s=6 * 3600,
         )
@@ -735,7 +758,7 @@ def _run(args: list[str], repo: str, password: str, *,
 
     writable, why = remote_writable(repo)
     if not writable:
-        res.error = f"{action} skipped -- {why}"
+        res.error = f"{action} skipped -- {_repo_message(why, repo)}"
         # Alerted by its cause, once: "read-only" only when the remote refused
         # the probe's write or its lock delete. A missing secret or a bucket
         # that does not answer is the caller's failed copy, said by the caller
@@ -749,7 +772,7 @@ def _run(args: list[str], repo: str, password: str, *,
     except CloudCredentialsMissing as exc:
         from kazma_core.errors import refusal_message
 
-        res.error = f"{action} skipped -- {refusal_message(exc)}"
+        res.error = f"{action} skipped -- {_repo_message(refusal_message(exc), repo)}"
         return res
     lock = _repo_lock(repo)
     if not lock.acquire(blocking=wait):
@@ -780,7 +803,7 @@ def _run(args: list[str], repo: str, password: str, *,
     res.stdout = proc.stdout or ""
     res.returncode = proc.returncode
     if proc.returncode != 0:
-        res.error = _meaningful_error(proc.stderr, proc.stdout)
+        res.error = _meaningful_error(proc.stderr, proc.stdout, repo)
         if _kazma_is_stopping():
             res.interrupted = True
             res.error = f"{action} stopped by Kazma's own stop (it runs again at the next pass): {res.error}"
@@ -831,7 +854,7 @@ def _restic_sentence(line: str) -> str:
     return next((part.strip() for part in message.splitlines() if part.strip()), line)
 
 
-def _meaningful_error(stderr: str | None, stdout: str | None) -> str:
+def _meaningful_error(stderr: str | None, stdout: str | None, repo: str = "") -> str:
     """Return the part of the output that actually says what went wrong.
 
     rclone prints a NOTICE about its shared Google client_id on EVERY
@@ -851,7 +874,7 @@ def _meaningful_error(stderr: str | None, stdout: str | None) -> str:
         if ln.strip() and "NOTICE:" not in ln
     ]
     if not lines:
-        return text[:400]
+        return _repo_message(text, repo)[:400]
     # Prefer lines that name a failure; fall back to the tail, which is
     # where a CLI usually puts its verdict.
     flagged = [
@@ -860,7 +883,7 @@ def _meaningful_error(stderr: str | None, stdout: str | None) -> str:
                                          "denied", "no such", "unable"))
     ]
     chosen = flagged or lines[-3:]
-    return " | ".join(chosen)[:400]
+    return _repo_message(" | ".join(chosen), repo)[:400]
 
 
 def init_repo(repo: str, password: str) -> ResticResult:
@@ -935,7 +958,7 @@ def _local_repo_made(repo: str, password: str) -> ResticResult | None:
         made = init_repo(repo, password)
     if made.ok and not made.detail.get("already"):
         logger.warning("[restic] the local repository %s was missing: a new one was made "
-                       "(earlier local snapshots are not in it)", repo)
+                       "(earlier local snapshots are not in it)", _shown_repo(repo))
         from kazma_core.observability.ops_alerts import alert  # never raises
 
         alert("backup.restic_local_made",
@@ -965,7 +988,7 @@ def _folder_repo_made(repo: str, password: str) -> ResticResult | None:
             return None
         made = init_repo(repo, password)
     if made.ok and not made.detail.get("already"):
-        logger.info("[restic] made the backup folder's repository %s", repo)
+        logger.info("[restic] made the backup folder's repository %s", _shown_repo(repo))
     return made
 
 
@@ -1009,7 +1032,7 @@ def _cloud_repo_made(repo: str, password: str) -> ResticResult:
     with _MAKING_LOCK:
         made = init_repo(repo, password)
     if made.ok and not made.detail.get("already"):
-        logger.info("[restic] made the encrypted cloud copy's repository %s", repo)
+        logger.info("[restic] made the encrypted cloud copy's repository %s", _shown_repo(repo))
     return made
 
 

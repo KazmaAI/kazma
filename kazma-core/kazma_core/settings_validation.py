@@ -581,6 +581,58 @@ def _backups_kept(value: Any) -> int:
     return number
 
 
+OFFSITE_NEW_SERVER = "Nothing was saved. This is a new server. Enter its password or S3 secret key again."
+OFFSITE_CHECK_FAILED = "Nothing was saved. Kazma could not check the saved off-site password."
+_OFFSITE_SECRETS = {
+    "backups.offsite.ftp.host": "backups.offsite.ftp.password",
+    "backups.offsite.ftp.port": "backups.offsite.ftp.password",
+    "backups.offsite.webdav.url": "backups.offsite.webdav.password",
+    "backups.offsite.s3.endpoint": "backups.offsite.s3.secret_key",
+}
+
+
+def _same_offsite_server(key: str, value: Any, stored: Any) -> bool:
+    from kazma_core.security.url_credentials import same_server
+
+    if key.endswith(".host"):
+        return str(value or "").strip().lower() == str(stored or "").strip().lower()
+    if key.endswith(".port"):
+        try:
+            return (int(str(value or "").strip() or 21) or 21) == (int(str(stored or "").strip() or 21) or 21)
+        except ValueError:
+            return value == stored
+    return same_server(value, stored)
+
+
+def _offsite_password_set(secret: str) -> bool:
+    from kazma_core.security.vault import get_vault, retrieve_scoped, vault_disabled
+
+    vault = get_vault()
+    if vault is None:
+        if vault_disabled():
+            return False
+        raise RuntimeError(OFFSITE_CHECK_FAILED)
+    return bool(retrieve_scoped(secret, vault, strict=True))
+
+
+def check_offsite_server(key: str, value: Any, replacements: dict[str, str] | None = None) -> None:
+    """A saved password follows path changes on its own server only."""
+    secret = _OFFSITE_SECRETS.get(key)
+    if not secret or (replacements and secret in replacements):
+        return
+    from kazma_core.config_store import get_config_store
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        # Removing an explicit address or port can activate a different default.
+        changed = value is None or not _same_offsite_server(key, value, get_config_store().get(key))
+        needs_password = changed and _offsite_password_set(secret)
+    except store_errors() as exc:
+        raise SettingRejected(OFFSITE_CHECK_FAILED) from exc
+    if needs_password:
+        raise SettingRejected(OFFSITE_NEW_SERVER)
+
+
 def _offsite_provider(value: Any) -> str:
     from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
@@ -963,6 +1015,7 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
     # Its fields too: a row under the key is read back as part of it.
     if name.startswith(X_OWNER_OVERRIDE_KEY + "."):
         _x_owner_override(value)
+    check_offsite_server(name, value)
     try:
         if name == WORKSPACE_ROOTS_KEY:
             return normalize_workspace_roots(value), "security"
@@ -979,7 +1032,10 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
         if name == DOCUMENT_WORKER_ISOLATION_KEY:
             return normalize_document_worker_isolation(value), "security"
         # A parent mapping save or backup restore must enforce the same rules.
-        if name in ("security", "security.execution", "knowledge", "backups", "backups.offsite") and isinstance(value, dict):
+        if isinstance(value, dict) and name in (
+            "security", "security.execution", "knowledge", "backups", "backups.offsite",
+            "backups.offsite.webdav", "backups.offsite.ftp", "backups.offsite.s3",
+        ):
             return {child: validate_setting(name + "." + child, item)[0]
                     for child, item in value.items()}, name.split(".")[0]
         if name == "memory" and isinstance(value, dict) and "tenant_mode" in value:

@@ -268,6 +268,14 @@ def _address_key(value: Any) -> tuple[str, str, int | None, str] | None:
     return (scheme, (parts.hostname or "").lower(), port, parts.path.rstrip("/"))
 
 
+def same_server(posted: Any, stored: Any) -> bool:
+    """Compare web origins. Keep the whole name for a value without a host."""
+    left, right = _address_key(posted), _address_key(stored)
+    if left and right and left[1] and right[1]:
+        return left[:3] == right[:3]
+    return str(posted or "").strip() == str(stored or "").strip()
+
+
 def same_address(posted: Any, stored: Any) -> bool:
     """Whether *posted* names the server *stored* names: the same scheme,
     host, port and path (case of the scheme and host, a default port and a

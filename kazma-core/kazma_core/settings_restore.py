@@ -67,7 +67,7 @@ from kazma_core.config_store import (
     is_vault_ref,
 )
 from kazma_core.security.url_credentials import mask_url_credentials, url_has_credentials
-from kazma_core.settings_validation import SettingRejected, base_key, validate_setting
+from kazma_core.settings_validation import SettingRejected, base_key, check_offsite_server, validate_setting
 
 __all__ = [
     "BACKUP_MARKER",
@@ -1130,6 +1130,12 @@ def _plan_undo(store: Any) -> UndoPlan | None:
             continue
         if now is _MISSING or not same_value(now, entry.get("after")):
             plan.changed_since.append(key)
+            continue
+        # A password can be saved after the restore, with the address unchanged.
+        try:
+            check_offsite_server(base_key(key), before if existed else None)
+        except SettingRejected:
+            plan.kept_keys.append(key)
             continue
         if existed:
             plan.reverts.append((key, before, categories.get(key) or "general"))
