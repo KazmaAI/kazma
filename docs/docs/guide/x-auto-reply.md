@@ -26,7 +26,7 @@ from draft to auto.
 Automatic replies can use `connectors.x.reply.fixed_rules` and each subject’s `fixed_rules` to block `words`, links (`no_links`, with optional `allowed_sites`), other handles (`no_other_accounts`), prices (`no_prices`), and contact details (`no_contacts`).
 All start off. Outside Unrestricted, a second violation waits for approval. Enter words (one word per entry) and allowed domains as lists and switches as booleans in settings. Arabic words are also found with the article, and from four letters on with a single joined letter; add other forms as their own entries.
 
-The price rule looks for a number or number word beside a currency, including phrases like “five Kuwaiti dinars”. Arabic dual currency names also count, except for “سنتين” and “سنتان”, which can mean two years. A year after a currency name, as in “Euro 2024”, does not.
+The price rule looks for a number or number word beside a currency, including phrases like “five Swiss francs”. Arabic dual currency names also count, except for “سنتين” and “سنتان”, which can mean two years. A year after a currency name, as in “Euro 2024”, does not.
 The contact rule checks email addresses and numbers with 7 to 15 digits. It also holds longer groups that could be several phone numbers together. It sets aside dates, year ranges, times, an amount with its currency and numbers grouped with thousands commas.
 Both rules err on the side of holding uncertain replies. “5 pounds” could be a weight, and a long number could be a build number. A range such as “8500-9000 rpm” looks like a phone number, and “Euro 5” looks like a price. The contact rule misses disguised addresses such as “info (at) example.com”. If the rewrite still breaks a rule, the reply waits for your approval.
 

@@ -114,7 +114,7 @@ def _kind(word):
         return "code"
     if word in _NAMES:
         return "currency"
-    if word.removeprefix("و") in {"ب" + unit for unit in _UNITS[:6]}:  # "for a dinar"
+    if word in {lead + unit for lead in ("ب", "وب") for unit in _UNITS[:6]}:  # "for a dinar"
         return "standalone"
     short = " ".join(word.rstrip(".").split())
     if short == "كي دي" or short.replace(" ", "") in {"د.ا", "د.ب", "ر.ق", "ر.ع", "ج.م"}:
