@@ -180,6 +180,7 @@ async def test_crawl_site_bounded(tmp_path: Path) -> None:
             save=True,
         )
     assert "Crawl index" in out
+    assert "or read_url for one page" in out
     assert "Pages fetched" in out
     assert "evil.com" not in out
     assert len(list(ws.rglob("*.md"))) == 2

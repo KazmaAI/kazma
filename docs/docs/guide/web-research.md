@@ -247,7 +247,7 @@ read_url(url, offset=0)
 read_url(url, offset=16000)   # next window; full text cached in-process ~15 min
 ```
 
-Full-page research:
+When you ask for a saved copy:
 
 ```text
 read_url_to_file(url) → digest_research_file(path) → read_research_chunk for details
@@ -526,8 +526,8 @@ The supervisor also has a **soft depth gate**: deep-worded requests that only ra
 ### Single topic
 
 1. `web_search` (≥2 queries for thorough work)  
-2. `read_url_to_file` on top results (≥2 sources)  
-3. `digest_research_file` then `synthesize_from_digests`  
+2. Read at least two top results with `read_url`. Follow the next offset to finish long pages.
+3. If you need a file, use `read_url_to_file`. You can then use `digest_research_file` on saved pages.
 4. Answer with citations  
 
 ### Docs site

@@ -2545,11 +2545,14 @@ async def tool_worker_node(
                 research_on_here,
                 should_nudge_more_sources,
                 should_prefer_pipeline,
+                turn_sources,
             )
 
             already = bool(state.get("_research_depth_nudged"))
             already_pipe = bool(state.get("_research_pipeline_nudged"))
-            turn_tools = [str(tc.get("name") or "") for tc in (safe_tools + danger_tools)]
+            from kazma_core.agent.plan_fence import running_turn
+
+            turn_tools = turn_sources(running_turn(messages), [*(state.get("tool_results") or {}).values(), *results])
             # Neither nudge for a person whose Research is off: "more sources"
             # by hand is the stand-in the feature-off note forbids (M3). One
             # identity read, off the loop, only for a research request.
