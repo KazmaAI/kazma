@@ -1148,7 +1148,17 @@ def _pipeline_steps(case: tuple[str, str, str]) -> bool:
     return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
 
 
+def _short_time(text: str) -> bool:
+    from kazma_core.agent.tool_builtins.system import _names_a_short_time
+
+    return _names_a_short_time(text)
+
+
 PAIRS: list[Pair] = [
+    Pair("swarm_short_time", (M + "agent/tool_builtins/system.py",),
+         "within two minutes", "خلال دقيقتين", _short_time, True),
+    Pair("swarm_no_short_time", (M + "agent/tool_builtins/system.py",),
+         "the second time", "مرة ثانية", _short_time, False),
     Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
          ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
          ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
