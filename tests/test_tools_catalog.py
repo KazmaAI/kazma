@@ -196,6 +196,25 @@ def test_research_guide_reads_long_pages():
     assert "read ≥2 full sources, long pages to the end, cite URLs" in _all_product_knowledge()
 
 
+@pytest.mark.parametrize(("name", "args", "count"), [
+    ("read_url_to_file", {"url": "https://example.com/a"}, 1),
+    ("digest_research_file", {"path": "research/a.md"}, 1),
+    ("read_url", {"url": "https://example.com/a/#install"}, 1),
+    ("read_url", {"url": "https://example.com/b"}, 2),
+    ("crawl_site", {"start_url": "https://example.com/a"}, 2),
+])
+def test_a_page_and_its_copy_are_one_source(name, args, count):
+    from kazma_core.agent.research_policy import turn_sources
+
+    def call(i, tool, given):
+        return {"tool_calls": [{"id": i, "function": {"name": tool, "arguments": json.dumps(given)}}]}
+
+    page = {"url": "https://example.com/a"}
+    turn = [call("1", "read_url", page), call("2", "read_url_to_file", page), call("3", name, args)]
+    saved = {"tool_call_id": "2", "content": "Saved the whole extract (9 chars) → `research/a.md`\n"}
+    assert len(turn_sources(turn, [saved])) == count
+
+
 @pytest.mark.parametrize("asked", ["Research Kuwait", "ابحث عن الكويت"])
 def test_research_turn(monkeypatch, asked):
     import asyncio

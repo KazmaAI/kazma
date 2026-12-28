@@ -292,10 +292,12 @@ def _last_user_text(messages: list[dict[str, Any]]) -> str:
 
 
 def turn_sources(turn: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[str]:
-    """The tools of this turn's calls. A page counts once, however many windows of it were read; a failed read is
-    no source."""
+    """The tools of this turn's calls. A page counts once, however many windows of it were read or which tool read
+    it, its saved copy too; a failed read is no source."""
     failed = {result.get("tool_call_id") for result in results if result.get("is_error")}
-    sources: dict[tuple[str, str], str] = {}
+    texts = {result.get("tool_call_id"): str(result.get("content") or "") for result in results}
+    copies: dict[str, str] = {}  # saved file -> the page it came from
+    sources: dict[tuple[bool, str], str] = {}
     for call in (call for message in turn for call in message.get("tool_calls") or []):
         function = call.get("function") or {}
         name, page = str(function.get("name") or ""), call.get("id")
@@ -307,7 +309,11 @@ def turn_sources(turn: list[dict[str, Any]], results: list[dict[str, Any]]) -> l
                 page = args.get("url") or args.get("start_url") or args.get("path") or page
             except (AttributeError, TypeError, ValueError):
                 pass  # it counts as a call of its own
-        sources[name, str(page)] = name
+        page = str(page).partition("#")[0].rstrip("/")
+        page = copies.get(page, page)
+        if name == "read_url_to_file" and (copy := re.search(r"→ `([^`]+)`", texts.get(call.get("id"), ""))):
+            copies[copy[1]] = page
+        sources[name == "crawl_site", page] = name
     return list(sources.values())
 
 
