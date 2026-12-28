@@ -77,6 +77,39 @@ def test_reset(monkeypatch, caplog, fault, lang):
     asyncio.run(run())
 
 
+def test_reset_reaches_uncached_chats(store):
+    chat = _waiting_chat(store)
+    twin = _waiting_chat(store, thread=chat.thread_id, gate=False)
+    other = _waiting_chat(store, gate=False)
+    store.list_all()
+    for key, row in list(store._sessions.items()):
+        if row.thread_id == chat.thread_id:
+            del store._sessions[key]
+    graph._clear_web_chat(chat.thread_id)
+    for sid in (chat.session_id, twin.session_id):
+        saved = store.held(sid)
+        assert saved is not None and not saved.messages and not saved.title
+    assert store.held(other.session_id).messages
+
+
+def test_reset_reaches_a_chat_saved_only_in_the_spool(store, monkeypatch):
+    with monkeypatch.context() as once:
+        once.setattr(store, "_upsert_db", Mock(side_effect=OSError("offline")))
+        chat = _waiting_chat(store, gate=False)
+    store._sessions.clear()
+    assert store.held(chat.session_id).messages
+    graph._clear_web_chat(chat.thread_id)
+    assert not store.held(chat.session_id).messages
+
+
+def test_reset_propagates_failed_lookup(store, monkeypatch):
+    chat = _waiting_chat(store)
+    monkeypatch.setattr(store, "_thread_rows", Mock(side_effect=OSError("cannot read")))
+    with pytest.raises(OSError):
+        graph._clear_web_chat(chat.thread_id)
+    assert store.held(chat.session_id).messages
+
+
 def test_a_second_reset_clears_what_a_failed_save_left(store, monkeypatch):
     """A web chat continued in a chat app, with a twin on its thread: the real chat store."""
     chat = _waiting_chat(store)

@@ -155,17 +155,16 @@ def _begin_again(thread_id: str) -> None:
 
 
 def _clear_web_chat(thread_id: str) -> None:
-    """/reset: every web chat of the thread is emptied, also one that a save
-    which failed left empty in memory alone. Blocking (the chat store: a list
-    and a save)."""
+    """Blocking. Keep the chat selected if any read or save fails."""
     from kazma_ui.session_manager import get_session_manager
 
     store = get_session_manager()
-    for sess in store.list_all(include_archived=True, include_empty=True):
-        if thread_id in (sess.thread_id, sess.session_id):
-            sess.messages = []
-            sess.title = ""
-            store.put(sess)
+    for sid in store.session_ids_on_thread(thread_id):
+        with store.transact(sid) as session:
+            if thread_id not in (session.thread_id, sid):
+                raise RuntimeError("Chat changed threads during reset")
+            session.messages = []
+            session.title = ""
 
 
 def _forget_mouth(sender: str) -> None:

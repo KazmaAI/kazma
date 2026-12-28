@@ -1395,6 +1395,45 @@ class SessionManager:
                 # A thread another chat of the space is on runs on.
                 self.mark_deleted(session_id, "" if self.another_chat_on(thread_id, session_id) else thread_id)
 
+    def _thread_rows(self, tenant_id: str, thread_id: str) -> list[tuple[str, str, Any]]:
+        """Matching primary rows, including archived chats. Caller holds the store lock."""
+        if self._pg:
+            from kazma_core.db.pg_helpers import get_pool
+
+            rows = [(r["session_id"], r["thread_id"], r["archived"]) for r in get_pool().execute(
+                "SELECT session_id, thread_id, archived FROM kazma_chat_sessions "
+                "WHERE tenant_id = %s AND (thread_id = %s OR session_id = %s)",
+                (tenant_id, thread_id, thread_id))]
+        else:
+            assert self._conn is not None
+            rows = self._conn.execute(
+                "SELECT session_id, thread_id, archived FROM sessions "
+                "WHERE tenant_id = ? AND (thread_id = ? OR session_id = ?)",
+                (tenant_id, thread_id, thread_id)).fetchall()
+        return rows
+
+    def session_ids_on_thread(self, thread_id: str) -> list[str]:
+        """Find even archived and uncached chats in the bound space. A failed
+        lookup must not look like an empty thread to a caller such as /reset.
+        """
+        if not thread_id:
+            raise ValueError("A thread ID is required")
+        tenant_id = _space()
+        with self._lock:
+            ids = {str(sid) for sid, _, _ in self._thread_rows(tenant_id, thread_id)}
+            ids.update(s.session_id for s in self._sessions.values()
+                       if (s.tenant_id or OWNER_SPACE_ID) == tenant_id
+                       and thread_id in (s.thread_id, s.session_id))
+            for owner, sid in self._spool.keys() if self._spool is not None else ():
+                if owner != tenant_id or sid in ids:
+                    continue
+                saved = self._spooled_only(owner, sid)
+                if saved is None:
+                    raise OSError("Cannot read a pending chat save")
+                if thread_id in (saved.thread_id, sid):
+                    ids.add(sid)
+            return sorted(sid for sid in ids if (tenant_id, sid) not in self._deleted)
+
     def another_chat_on(self, thread_id: str, session_id: str, *, showing: bool = False) -> bool:
         """Whether a chat of the bound space other than *session_id* is on the
         thread: a chat app's auto-titled twin and the named chat it was kept
@@ -1414,19 +1453,7 @@ class SessionManager:
             if any(another(s.session_id, s.thread_id, s.archived) for s in self._sessions.values()
                    if (s.tenant_id or OWNER_SPACE_ID) == tenant_id):
                 return True
-            if self._pg:
-                from kazma_core.db.pg_helpers import get_pool
-
-                rows = [(r["session_id"], r["thread_id"], r["archived"]) for r in get_pool().execute(
-                    "SELECT session_id, thread_id, archived FROM kazma_chat_sessions "
-                    "WHERE tenant_id = %s AND (thread_id = %s OR session_id = %s)",
-                    (tenant_id, thread_id, thread_id))]
-            else:
-                assert self._conn is not None
-                rows = self._conn.execute(
-                    "SELECT session_id, thread_id, archived FROM sessions "
-                    "WHERE tenant_id = ? AND (thread_id = ? OR session_id = ?)",
-                    (tenant_id, thread_id, thread_id)).fetchall()
+            rows = self._thread_rows(tenant_id, thread_id)
             return any(another(str(sid), str(tid or ""), archived) for sid, tid, archived in rows)
 
     def delete_if(self, session_id: str, unchanged: Callable[[ChatSession], bool]) -> bool:
