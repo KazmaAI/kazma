@@ -103,7 +103,7 @@ def test_each_path_moves_once(tmp_path, in_use):
     with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
         found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
     rest = "/new/work" if in_use else root
-    assert found == {"data": f"{root}/kazma-data/projects/a", "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
+    assert found == {"data": str(staging.parent / "projects" / "a"), "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
 
 
 def test_from_windows_to_linux_a_workspace_is_found(tmp_path):
@@ -133,7 +133,10 @@ def test_a_folder_that_stays_is_no_move(tmp_path):
 
 def test_an_older_move_file_gives_its_workspaces_to_the_owner(moved, tmp_path):
     with closing(sqlite3.connect(moved)) as conn:
-        conn.execute("ALTER TABLE workspaces DROP COLUMN space_id")
+        conn.executescript(  # its columns may stand in another order, too
+            "ALTER TABLE workspaces DROP COLUMN space_id; CREATE TABLE old AS SELECT name, id, is_active, root_path, "
+            "created_at, repo_url, owner, repo, default_branch, is_github FROM workspaces; "
+            "DROP TABLE workspaces; ALTER TABLE old RENAME TO workspaces;")
     assert _merge_workspaces_into_settings(str(tmp_path / "target.db"), str(moved)) == 3
     target = workspaces.WorkspaceStore(str(tmp_path / "target.db"))
     assert _names(target, OWNER) == ["first", "Theirs", "Mine"]

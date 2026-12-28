@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from kazma_core.migration.path_rewrite import PathMap, rewrite_text
 
 
@@ -25,6 +26,26 @@ def test_a_path_that_moved_is_not_moved_again() -> None:
     assert rewrite_text(text, pm) == (
         'C:/old/kazma/data/a D:/new/b C:\\old\\kazma\\data\\c {"root": "C:\\\\old\\\\kazma\\\\data\\\\d"} '
         'C:/old/stays/e C:/older/f /new/ع/old/g /oldع', 5)
+
+
+@pytest.mark.parametrize(("path", "now"), [
+    (r"C:\work", "/srv/data"), (r"C:\work\my project\api", "/srv/data/my project/api"), ("C:/work/a", "/srv/data/a"),
+    (r"C:\workshop", r"C:\workshop"), (r"\srv\data\x", r"\srv\data\x"), (r"C:\work\stays\a", r"C:\work\stays\a"),
+    ("D:\\", "/mnt/d"), (r"D:\ع\z", "/mnt/d/ع/z"), (r"\\nas\team\a", "/mnt/team/a"),
+    ("/old", "E:\\"), ("/old/عَ/old/f", r"E:\عَ\old\f"), ("/home/x", r"\\nas\home\x"),
+])
+def test_a_whole_path_moves_once_and_is_written_as_the_new_computer_does(path: str, now: str) -> None:
+    pm = PathMap()
+    for source, target in ((r"C:\work", "/srv/data"), (r"C:\work\stays", r"C:\work\stays"), ("D:\\", "/mnt/d"),
+                           (r"\\nas\team", "/mnt/team"), ("/old", "E:\\"), ("/home", r"\\nas\home")):
+        pm.add(source, target)
+    assert pm.move(path) == now
+
+
+def test_a_name_with_a_combining_mark_is_one_name() -> None:
+    pm = PathMap()
+    pm.add("/old", "/new")
+    assert rewrite_text("/old/عَ/old/f /oldَ /old/हि/old", pm) == ("/new/عَ/old/f /oldَ /new/हि/old", 2)
 
 
 def test_forward_slash_linux_source_still_rewrites() -> None:

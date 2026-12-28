@@ -39,6 +39,7 @@ import json
 import logging
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
@@ -69,6 +70,20 @@ class PathMap:
     def is_empty(self) -> bool:
         """Whether nothing moves."""
         return not self.moves()
+
+    def move(self, path: str) -> str:
+        """Where a whole path lies now, written with its new computer's separators; a path that stays is unchanged."""
+        plain = path.replace("\\", "/")
+        for source, target in self.pairs:
+            start = source.replace("\\", "/")
+            if plain.rstrip("/") == start or plain.startswith(start + "/"):
+                if source == target:
+                    return path
+                rest = plain[len(start):].rstrip("/")
+                if target.startswith("/"):
+                    return target + rest
+                return target.replace("/", "\\") + (rest.replace("/", "\\") or "\\" * target.endswith(":"))
+        return path
 
     def add(self, source: str, target: str) -> None:
         """Register a source→target path pair (both normalized as given). A
@@ -157,11 +172,14 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
         return text, 0
     count = 0
 
+    def in_a_name(at: int) -> bool:  # a combining mark belongs to its letter, and is no \\w
+        return 0 <= at < len(text) and unicodedata.category(text[at]).startswith("M")
+
     def moved(match: re.Match[str]) -> str:
         nonlocal count
         at = int(match.lastindex or 1) - 1
         form, new = forms[at]
-        if not new:
+        if not new or in_a_name(match.start() - 1) or in_a_name(match.end()):
             return match[0]
         count += 1
         if at % 3 < 2:

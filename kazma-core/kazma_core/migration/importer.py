@@ -1060,28 +1060,26 @@ def _apply_path_rewrite(
                 _log(f"      {db_name}: {done}/{total} rows")
 
         try:
-            changed = rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog)
             if db_name == "workspaces.db":
-                _write_roots_as_here(db_file, path_map)
+                changed = _move_workspace_roots(db_file, path_map)
+            else:
+                changed = rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog)
             if changed:
                 report.rows_rewritten[db_name] = changed
         except Exception as exc:
             report.warn(f"path rewrite failed for {db_name}: {exc}")
 
 
-def _write_roots_as_here(workspaces_db: Path, path_map: PathMap) -> None:
-    """A workspace that came from Windows to a folder of Linux or a Mac gets
-    that system's separators: ``\\srv\\data\\proj`` is no folder there. In a text
-    the old separators stay (``rewrite_text``); this column is a path alone."""
+def _move_workspace_roots(workspaces_db: Path, path_map: PathMap) -> int:
+    """A workspace's folder is a path alone, not a path in a text: it gets
+    the new computer's separators, or it is no folder there."""
     import sqlite3
 
     with closing(sqlite3.connect(workspaces_db)) as conn, conn:
-        for _source, target in path_map.moves():
-            if target.startswith("/"):
-                begins = target.replace("/", "\\")
-                conn.execute(
-                    "UPDATE workspaces SET root_path = replace(root_path, ?, '/') WHERE substr(root_path, 1, ?) = ?",
-                    ("\\", len(begins), begins))
+        moved = [(now, row_id) for row_id, path in conn.execute("SELECT id, root_path FROM workspaces").fetchall()
+                 if (now := path_map.move(path)) != path]
+        conn.executemany("UPDATE workspaces SET root_path = ? WHERE id = ?", moved)
+        return len(moved)
 
 
 #: What the import says, and writes, when a bundle's document list is a
