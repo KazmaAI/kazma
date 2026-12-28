@@ -14,9 +14,11 @@ release or `kazma update`. Once a month someone reads the makers' pages again
 and opens a pull request.
 
 Your own price (Settings → Providers & Connectors → Models → Model details)
-and the price a provider's own list states both win over this file. A model
-the file does not name has **no** price: it is shown as unknown, never priced
-as another model.
+and the price a provider's own list states both win over this file. A server on
+your own network is free unless you set a price, and for a call through
+OpenRouter the cost it reports wins over every price here. A model none of
+these name has **no** price: it is shown as unknown, never priced as another
+model (a dated id such as `claude-sonnet-4-20250514` is the same model).
 
 ## The file
 
@@ -86,8 +88,9 @@ character when the maker does not price them per token; such a price is
    `--allow-big-change openai:gpt-5`.
 
    The import never removes a model. One that a full reading did not name is
-   listed: open the page, and if the maker has shut the model down, add
-   `"retired": true` to its line by hand, with the day in `deprecated_on`.
+   listed, unless its line says `retired` already: open the page, and if the
+   maker has shut the model down, add `"retired": true` to its line by hand,
+   with the day in `deprecated_on`.
 
 4. **Open the pull request.** On a branch from `main`:
 
@@ -132,7 +135,8 @@ character when the maker does not price them per token; such a price is
 ```
 
 - `also` lists other ids served at the same price. Each gets a line, except a
-  dated id the plain name already answers for.
+  dated id the plain name already answers for (one the file already has keeps
+  its line).
 - `status` is `current`, `preview`, `legacy`, `deprecated` or `retired`.
 - `source` may name several pages separated by ` ; `. The price's comes first.
 - A provider in `not_read` was not read in full, so none of its models is

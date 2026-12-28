@@ -25,7 +25,7 @@ KAZMA_OIDC_CLIENT_ID=...
 KAZMA_OIDC_CLIENT_SECRET=...
 # optional overrides
 KAZMA_OIDC_REDIRECT_URI=https://kazma.example.com/api/auth/oidc/callback
-KAZMA_OIDC_SCOPES=openid profile email
+KAZMA_OIDC_SCOPES="openid profile email"
 KAZMA_OIDC_ROLE_CLAIM=role          # or groups / custom claim
 KAZMA_OIDC_DEFAULT_ROLE=operator    # viewer | operator | admin
 KAZMA_OIDC_TENANT_CLAIM=org         # optional: claim naming the user's Kazma tenant
@@ -39,7 +39,9 @@ KAZMA_OIDC_ALLOWED_GROUPS=kazma-users
 ## Who may sign in
 
 Without an allowlist, **every account the issuer authenticates** may sign in
-and gets `KAZMA_OIDC_DEFAULT_ROLE`; Kazma logs a warning at startup saying so.
+and gets the role its claims map to ([Role mapping](#role-mapping)), or
+`KAZMA_OIDC_DEFAULT_ROLE` when none maps. Kazma warns about this in its log at
+the first SSO sign-in after each start.
 That is right only for an issuer whose accounts are all yours. For a public
 issuer (Google, a shared Auth0 tenant) name who may:
 
@@ -49,7 +51,7 @@ issuer (Google, a shared Auth0 tenant) name who may:
   `groups`, `roles` or `KAZMA_OIDC_ROLE_CLAIM`.
 
 With any of them set, an account none of them names is refused. An email the
-IdP marks `email_verified: false` never matches an allowlist, and is refused
+IdP marks `email_verified: false` is refused if an email or domain list is set or
 when it would be the user's name or id (no `sub`, or no
 `preferred_username`). An IdP that sends no `email_verified` is taken at its
 word.
@@ -58,11 +60,15 @@ Every sign-in also sends a `nonce`, and the `id_token` must carry it back.
 `/api/auth/oidc/start` is rate-limited per client address (bucket
 `oidc_start`, 10 a minute; `api.rate_limit.oidc_start_per_minute` changes it).
 
-`KAZMA_OIDC_TENANT_CLAIM` is off by default, and then every OIDC user shares the
-`default` tenant. When set, the named claim (a slug of letters, digits, `.`, `_`,
-`-`; a one-element list is accepted) is stored in the user's session and every
+With Spaces on, SSO lets nobody in: Kazma answers "This sign-in is not an
+account of this Kazma", and each person needs an account of their own there.
+
+With Spaces off, `KAZMA_OIDC_TENANT_CLAIM` is off by default, and then every OIDC user shares the
+`default` tenant. When set, the named claim (up to 64 letters, digits, `.`, `_`,
+`-`, beginning with a letter or digit; a one-element list is accepted) is stored in the user's session and every
 request runs under that tenant: its secrets, memory, sessions and threads. A
-malformed value is ignored and logged. Local users get the same binding from
+malformed value is ignored and logged; an empty list, or one with several
+values, is ignored without a log line. Local users get the same binding from
 `tenant_id` on `POST /api/saas/users`.
 
 ## Where the provider's addresses may be
@@ -71,8 +77,8 @@ The provider's own document names its sign-in, token, userinfo and key-set
 addresses. Kazma sends the sign-in code and the client secret there, so it
 uses an address only when it is:
 
-- on the issuer's own host (Okta, Auth0, Keycloak, Authentik and most others);
-- on a host Google or Microsoft is known to use; or
+- on the issuer's own host and port (Okta, Auth0, Keycloak, Authentik and most others);
+- on a host Google or Microsoft is known to use, when your issuer is theirs; or
 - on a host you name in `KAZMA_OIDC_ENDPOINT_HOSTS` (Amazon Cognito, for one,
   signs in on a host that is not its issuer's).
 
@@ -89,7 +95,7 @@ the log names the host and the setting.
 |---------|--------|
 | Application type | Web / Confidential |
 | Grant | Authorization Code |
-| Sign-in redirect URI | `{KAZMA_PUBLIC_URL}/api/auth/oidc/callback` |
+| Sign-in redirect URI | `KAZMA_OIDC_REDIRECT_URI` if set, otherwise `{KAZMA_PUBLIC_URL}/api/auth/oidc/callback` |
 | Sign-out (optional) | `{KAZMA_PUBLIC_URL}/login` |
 | PKCE | Enabled (S256) |
 
@@ -115,25 +121,25 @@ the log names the host and the setting.
 
 ## Kazma login UX
 
-- `/login` shows **Continue with SSO** when OIDC is configured (`/api/auth/status` → `oidc: true`)  
-- After callback, Kazma mints an **opaque** `kazma-session` with username + role  
+- `/login` shows **Continue with SSO (OIDC)** when OIDC is configured (`/api/auth/status` → `oidc: true`)
+- After callback, Kazma mints an **opaque** `kazma-session` with username + role. Don't set `KAZMA_OPAQUE_SESSIONS=0`: SSO then fails with "Opaque sessions required for OIDC" (unless multi-user mode is on, which keeps them on)
 - Branding (logo, colors) is configured on the IdP login page — Kazma shows a neutral SSO button
 
 ## Role mapping
 
 | IdP claim value | Kazma role |
 |-----------------|------------|
-| admin, owner, administrator | admin |
+| admin, owner, superadmin, administrator | admin |
 | operator, user, member, write | operator |
-| viewer, read, guest | viewer |
-| (missing, or no value maps) | `KAZMA_OIDC_DEFAULT_ROLE` |
+| viewer, read, readonly, guest | viewer |
+| (missing, or no value maps) | `KAZMA_OIDC_DEFAULT_ROLE` (`operator` if unset or invalid) |
 
-A list claim (`groups: ["staff", "admin"]`) is read whole: the highest role any
+Kazma takes the first nonempty claim from `KAZMA_OIDC_ROLE_CLAIM` (default `role`), `roles`, then `groups`. A list claim (`groups: ["staff", "admin"]`) is read whole: the highest role any
 of its values maps to wins.
 
 ## Test
 
-1. Open `/login` → **Continue with SSO**  
+1. Open `/login` → **Continue with SSO (OIDC)**
 2. Complete IdP login  
 3. Land on `/` with cookie set  
 4. `GET /api/auth/me` returns `username` + `role`
