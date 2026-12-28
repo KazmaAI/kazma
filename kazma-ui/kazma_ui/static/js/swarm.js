@@ -1194,7 +1194,8 @@
     var out = task.synthesized_output || task.aggregated_output || '';
     if (!out) {
       var withOutput = (task.worker_results || []).filter(function(r) { return r && r.output; });
-      if (withOutput.length) out = withOutput[0].output;
+      var finished = withOutput.find(function(r) { return r.status === 'success'; });
+      if (withOutput.length) out = (finished || withOutput[0]).output;
     }
     return String(out || '');
   }

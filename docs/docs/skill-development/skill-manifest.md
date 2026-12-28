@@ -16,9 +16,9 @@ name: my-skill                    # kebab-case, lowercase
 version: 1.0.0                    # semver format
 author: your-name                 # kebab-case, lowercase
 description: Short description    # 1-2 sentences
+license: MIT                      # SPDX license identifier
 
 # Optional fields
-license: MIT
 repository: https://github.com/you/my-skill
 keywords:
   - analysis
@@ -65,7 +65,7 @@ config:
 | version | Yes | string | Semver version |
 | author | Yes | string | Author identifier |
 | description | Yes | string | Short description |
-| license | No | string | SPDX license identifier |
+| license | Yes | string | SPDX license identifier |
 | capabilities | No | list | Capabilities this skill provides |
 | permissions | No | list | Required permissions |
 | tags | No | list | Discovery tags |

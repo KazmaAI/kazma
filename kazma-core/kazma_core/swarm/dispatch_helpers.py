@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+from kazma_core import language_lock
 from kazma_core.swarm.blackboard import BlackboardStore, SwarmDispatchContext
 from kazma_core.swarm.task import SwarmTask, WorkerResult
+from kazma_core.swarm.worker import DeadlineFindings, deadline_findings
 
 __all__ = ["NO_DEADLINE_SENTINEL", "WORKER_TYPE_ALIASES", "aggregate_outputs", "build_dispatch_context", "build_handoff_context", "build_result_metadata", "normalize_worker_type", "overall_status", "pattern_dispatch_context", "resolve_max_concurrent", "wait_timeout", "with_outside_text"]
 
@@ -209,13 +215,26 @@ def resolve_max_concurrent(task: SwarmTask, config_default: int = 5) -> int:
     return max(1, resolved)
 
 
-def step_timeout_result(task: Any, worker_name: str, effects: Any, *, label: str = "Worker") -> Any:
+@contextmanager
+def step_findings() -> Iterator[DeadlineFindings]:
+    """Keep one collector across handoffs, isolated from sibling steps."""
+    owner = asyncio.current_task()
+    assert owner is not None
+    findings = DeadlineFindings(owner, step=True)
+    token = deadline_findings.set(findings)
+    try:
+        yield findings
+    finally:
+        deadline_findings.reset(token)
+
+
+def step_timeout_result(
+    task: SwarmTask, worker_name: str, effects: Any, *, label: str = "Worker",
+) -> WorkerResult:
     """A pattern step that ran out of time. Safe to retry only when it had
     invoked no tool that changes things (Swarm audit SW-E04: it was always
     labelled safe, so a write that ran before the deadline could be repeated).
     *effects* is the step's ``DispatchEffects``."""
-    from kazma_core.swarm.task import WorkerResult
-
     error = f"{label} '{worker_name}' timed out after {task.timeout:g}s."
     if effects.invoked:
         error += (f" It had run tools that change things ({', '.join(effects.tools)}): "
@@ -229,3 +248,17 @@ def step_timeout_result(task: Any, worker_name: str, effects: Any, *, label: str
         retry_safe=not effects.invoked,
     )
 
+
+def keep_findings(task: SwarmTask, result: WorkerResult, findings: DeadlineFindings) -> WorkerResult:
+    """Only enrich a terminal timeout, after retries and fallback have settled."""
+    if result.status == "timeout":
+        partial = findings.results(result.worker)
+        if partial:
+            heading = language_lock.in_their_language(
+                task.prompt, "Partial result, out of time:", "نتيجة جزئية، انتهى الوقت:")
+            result.output = f"{heading}\n\n{partial[0].output}"
+        if findings.started or findings.tokens or findings.cost or partial:
+            result.tokens_used, result.cost = findings.tokens, findings.cost
+        if findings.started and not result.duration_seconds:
+            result.duration_seconds = time.monotonic() - findings.started
+    return result

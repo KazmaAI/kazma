@@ -8,7 +8,7 @@ A professional terminal-based **ops console** for the Kazma framework, built wit
 |-------|---------|
 | v2 shell | Theme tokens, brand header, status bar, dense UI |
 | Phase 2 | Dashboard memory health strip; Swarm/Files/Traces polish; shared `KAZMA_SHELL_CSS` |
-| Phase 3 | Nav rail (1–7), Memory tab, Swarm sparklines, consolidator settings toggles |
+| Phase 3 | Nav rail (1–8), Memory tab, Swarm sparklines, consolidator settings toggles |
 | Phase 4 polish | Collapsible nav (`[`), graph search/clear, panel density, README refresh |
 
 ## Features
@@ -39,7 +39,7 @@ python -m kazma_tui
 
 | Shortcut | Action |
 |----------|--------|
-| `1`–`7` | Dashboard · Memory · Chat · Files · Traces · Swarm · Settings |
+| `1`–`8` | Dashboard · Memory · Chat · Files · Traces · Swarm · Settings · Documents |
 | `m` | Memory tab |
 | `[` | Collapse / expand left nav |
 | `Ctrl+N` / `Ctrl+B` | Next / previous tab |
