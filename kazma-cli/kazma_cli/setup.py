@@ -327,10 +327,11 @@ def run(args: list[str]) -> int:
     engine.add_argument("-y", "--yes", action="store_true", help="do not ask before acting")
     engine.add_argument("--check", action="store_true", help="report only; change nothing")
     engine.add_argument("--dry-run", action="store_true", help="print the plan; run nothing")
-    engine.add_argument("--upgrade", action="store_true", help="only --upgrade --check is available (versions and holds)")
+    engine.add_argument("--upgrade", action="store_true", help="update Docker in Kazma's engine (--check lists versions and holds)")
     engine.add_argument("--remove", action="store_true",
                         help="remove it (refused while another project's containers live in it)")
-    engine.add_argument("--force", action="store_true", help="with --remove: remove it even then, with their data")
+    engine.add_argument("--force", action="store_true",
+                        help="with --remove: include other projects and data; with --upgrade: interrupt work")
     engine.add_argument("--move-from-desktop", action="store_true",
                         help="move Kazma's containers from Docker Desktop to it (Windows): Kazma held while idle, "
                              "the old containers stopped and kept")
@@ -656,6 +657,39 @@ def _say_engine(found) -> None:
         _say(f"  {'NO' if key in found.missing else 'ok':4} {label}")
 
 
+def _other_engine() -> str:
+    from kazma_core import container_engine, docker_cli
+
+    container_engine.apply_engine_setting()
+    engine = docker_cli.engine_in_force()
+    if engine != "kazma":
+        return ("If you use Docker Desktop, check for updates there." if engine == "desktop"
+                else "Ask your engine administrator about Docker updates.")
+    if not container_engine._recorded_engine():
+        return "Kazma has no recorded engine of its own. Run kazma setup engine --check."
+    return ""
+
+
+def _upgrade_refusal(activity: bool, force: bool) -> str:
+    from kazma_cli.update import _find_git_root, _load_guard
+    from kazma_core import engine_move
+
+    if activity and (reason := _other_engine()):
+        return reason
+    if engine_move.Journal().unfinished():
+        return "Finish the engine move with kazma setup engine --move-from-desktop."
+    guard = _load_guard(_find_git_root() or _checkout_root())
+    if guard and guard.read_pause():
+        return "Kazma is paused for maintenance. Finish maintenance before upgrading."
+    if activity and not force:
+        idle = (guard._wait_until_idle(guard.health_url(of_running_guard=True), 30, lambda *a, **kw: None,
+                                       poll_s=2, action="upgrading Docker") if guard
+                else not _kazma_to_hold(None, ""))
+        if not idle:
+            return "Kazma is busy or activity is unknown. Nothing was changed. Retry at a quiet time or use --force."
+    return ""
+
+
 def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, opener=None,
                   admin=None) -> int:
     """``kazma setup engine``: Kazma's own container engine (AGENTS.md section 63).
@@ -668,33 +702,29 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
     from kazma_core import container_engine_setup as ces
     from kazma_core import postgres_service as pgs
 
-    if getattr(options, "upgrade", False) and not options.check:
-        _say("Only --upgrade --check is available. This command cannot install updates.")
-        return 2
     platform = platform or pgs.detect_platform()
     if getattr(options, "upgrade", False):
-        from kazma_core import container_engine, docker_cli
-
         if options.remove or options.move_from_desktop:
-            _say("Run --upgrade --check separately from removal or a move.")
+            _say("Run --upgrade separately from removal or a move.")
             return 2
         if platform.os != "windows":
             _say("On macOS, check for updates in the app that provides Docker." if platform.os == "macos"
                  else "For system Docker, check for updates with your system package manager.")
-            return 0
-        container_engine.apply_engine_setting()
-        engine = docker_cli.engine_in_force()
-        if engine != "kazma":
-            _say("If you use Docker Desktop, check for updates there." if engine == "desktop"
-                 else "Ask your engine administrator about Docker updates.")
-            return 0
-        if not container_engine._recorded_engine():
-            _say("Kazma has no recorded engine of its own to check.")
-            return 0
+            return 0 if options.check else 2
+        reason = _other_engine()
+        if reason:
+            _say(reason)
+            return 0 if options.check else 2
         if options.dry_run:
-            _say("Would check installed versions, holds and Docker releases for Docker, CLI, containerd, Buildx and Compose.")
+            _say("Would check versions and holds." if options.check else
+                 "Would download and install updates. Docker restarts with every container unless only plugins change.")
             return 0
-        return ces.check_engine_versions(run, _say)
+        if options.check:
+            return ces.check_engine_versions(run, _say)
+        return ces.check_engine_versions(
+            run, _say, force=options.force, refusal=lambda activity: _upgrade_refusal(activity, options.force),
+            confirm=lambda: options.yes or _ask(ask, "Upgrade now? [y/N] ").strip().lower() in ("y", "yes"),
+        )
     if getattr(options, "move_from_desktop", False):
         return _move_from_desktop(options, run=run, ask=ask, platform=platform, opener=opener, admin=admin)
     if platform.os != "windows":

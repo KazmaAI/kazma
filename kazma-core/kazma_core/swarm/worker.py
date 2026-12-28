@@ -40,18 +40,22 @@ logger = logging.getLogger(__name__)
 class DeadlineFindings:
     """One dispatch, including replies from earlier attempts."""
     owner: asyncio.Task
-    texts: dict[str, None] = field(default_factory=dict)
+    texts: dict[str, str | None] = field(default_factory=dict)  # each with its worker
     tokens: int = 0
     cost: float = 0.0
     worker: str = ""
     task_id: str = ""
     started: float = 0.0
+    step: bool = False
 
-    def results(self) -> list[WorkerResult]:
+    def results(self, shown: str = "") -> list[WorkerResult]:
         if not self.texts:
             return []
+        # The step names its worker, so only that one's text, alone, needs no name.
+        alone = f"[{shown}]\n" if self.step and set(self.texts.values()) == {shown} else ""
         return [WorkerResult(
-            worker=self.worker, task_id=self.task_id, status="timeout", output="\n\n".join(self.texts),
+            worker=self.worker, task_id=self.task_id, status="timeout",
+            output="\n\n".join(text.removeprefix(alone) for text in self.texts),
             tokens_used=self.tokens, cost=self.cost, duration_seconds=time.monotonic() - self.started,
         )]
 
@@ -483,7 +487,8 @@ class InProcessWorker(SwarmWorker):
                 progress.tokens += tokens
                 progress.cost += cost
                 if reply.content and reply.content.strip():
-                    progress.texts[reply.content] = None
+                    text = f"[{self.name}]\n{reply.content}" if progress.step else reply.content
+                    progress.texts[text] = self.name
 
         try:
             from kazma_core.model_registry import get_model_registry

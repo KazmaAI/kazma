@@ -144,7 +144,9 @@ def cron(tmp_path: Path) -> Iterator[Any]:
 
 
 def _answer(out: dict[str, Any]) -> dict[str, Any]:
-    return json.loads(str(out["content"]))
+    title, payload = str(out["content"]).split("\n", 1)
+    assert title.startswith("Error: The job was not scheduled")
+    return json.loads(payload)
 
 
 def test_a_reminder_at_the_job_cap_is_a_refusal_that_names_it(workspace, cron) -> None:

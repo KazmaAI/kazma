@@ -136,6 +136,7 @@ VALIDATED = {
     "notifications.ops.telegram_bot_chat": "a chat the alerts bot cannot send to",
     "notifications.ops.telegram_bot_token": "a token that is no bot's",
     "notifications.ops.telegram_group_chat": "a chat id Telegram cannot send to",
+    "notifications.update_watch": "an unknown mode could send unwanted update alerts",
     "notifications.watch.email_to": "an address the observer cannot mail",
     "runs.runbooks": "an unknown kind or step switches nothing on and says nothing",
     "safety.cron_fire_without_hitl": "a switch that is neither yes nor no",

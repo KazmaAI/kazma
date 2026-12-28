@@ -25,7 +25,7 @@ description: Disaster Recovery — production ops
 | LangGraph checkpoints | `kazma-data/checkpoints.db` | High — conversation continuity |
 | Chat sessions | `kazma-data/chat_sessions.db` (or configured path) | High |
 | Swarm tasks | `kazma-data/swarm_tasks.db` | Medium–High |
-| Memory / vectors / graph | `kazma-data/vector_memory/`, `memory.db`, `vector.db`, `knowledge_graph.db` | Medium |
+| Memory / vectors / graph | `kazma-data/memory_state.db` (the V2 memory); `vector.db` (rebuilt from the memory stores); `vector_memory/` (the Knowledge Library's vectors, rebuilt from its chunks); `memory.db` and `knowledge_graph.db` are retired V1 copies | Medium |
 | Forget journal | `kazma-data/memory_forget_journal.db` | High -- every forget, kept outside the memory database so a restore of it does not undo them |
 | Cron jobs | `kazma-data/cron.db` | Medium |
 | Document Intelligence metadata | `{documents.storage_root}/documents.db` on SQLite (catalog, ACL, audit, and the jobs and intake reservations when they are on SQLite); Postgres tables when the install uses Postgres, unless `KAZMA_DOCUMENTS_METADATA_BACKEND=sqlite` | High — library + jobs |
@@ -202,6 +202,7 @@ consequence:
 | `PRAGMA integrity_check` on every SQLite file in a scratch copy | corruption in the copied pages |
 | zero tables is a **failure** | an empty file, which passes `integrity_check` happily |
 | `pg_restore --list` on the Postgres archive | a truncated or unreadable dump header |
+| `postgres:damaged` — a dump newer than the one a restore would take is damaged or can't be read | newer backups that no restore can use |
 
 **What the weekly pass adds**, reading the bytes rather than the headers:
 
@@ -434,7 +435,7 @@ KAZMA_PUBLIC_URL=https://kazma.example.com
 Optional packages:
 
 ```bash
-pip install -e ".[postgres]"     # psycopg[binary,pool]>=3.3.6, langgraph-checkpoint-postgres>=3.1.3
+pip install -e ".[postgres]"     # psycopg[binary,pool]>=3.3.10, langgraph-checkpoint-postgres>=3.3.0
 ```
 
 ### Postgres backup

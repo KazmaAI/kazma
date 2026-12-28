@@ -121,8 +121,13 @@ class World:
         account = self.matrix.account_a
 
         async def as_member() -> str:
+            from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+
             with scope.bind_scope(SHARED, account):
-                return str(await fn(*args, **kwargs))
+                try:
+                    return str(await fn(*args, **kwargs))
+                except RefusedBeforeEffect as refused:  # A's own refusal is A's answer
+                    return str(refused)
 
         return self.client.portal.call(as_member)
 

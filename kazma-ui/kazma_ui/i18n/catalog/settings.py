@@ -1514,6 +1514,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تغيير كلمة المرور",
         "en": "Change Password",
     },
+    "settings.update_mode": {"en": "Daily update alerts", "ar": "تنبيهات التحديث اليومية"},
+    "settings.update_all": {"en": "All updates", "ar": "كل التحديثات"},
+    "settings.update_off": {"en": "Off", "ar": "متوقف"},
+    "settings.update_command": {
+        "en": "Kazma \u2068{latest}\u2069 is out. This computer runs \u2068{current}\u2069. The link says what’s new.\nTo update, open a terminal in the folder below and run the last line.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والإصدار المثبّت هو \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، افتح نافذة أوامر في المجلد المذكور أدناه وشغّل السطر الأخير."},
+    "settings.update_image": {
+        "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069. The link says what’s new.\nTo update, get the new release’s source, rebuild the image and recreate the container.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
+    "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
+    "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {
         "ar": "التحقق من التحديثات",
         "en": "Check for Updates",

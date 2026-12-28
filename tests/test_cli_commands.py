@@ -1047,7 +1047,9 @@ class TestGitHelpers:
     def test_check_git_behind_no_commits(self) -> None:
         from kazma_cli.update import check_git_behind
 
-        with patch("kazma_cli.update._find_git_root", return_value=Path("/fake/repo")), patch(
+        with patch("kazma_cli.update._origin_remote_url", return_value="https://github.com/KazmaAI/kazma"), patch(
+            "kazma_cli.update._find_git_root", return_value=Path("/fake/repo")
+        ), patch(
             "kazma_cli.update._run_cmd", return_value=_make_completed_process(stdout="")
         ):
             count, lines = check_git_behind()
@@ -1058,7 +1060,9 @@ class TestGitHelpers:
         from kazma_cli.update import check_git_behind
 
         git_log_output = "abc1234 Add feature\ndef5678 Fix bug\n"
-        with patch("kazma_cli.update._find_git_root", return_value=Path("/fake/repo")), patch(
+        with patch("kazma_cli.update._origin_remote_url", return_value="https://github.com/KazmaAI/kazma"), patch(
+            "kazma_cli.update._find_git_root", return_value=Path("/fake/repo")
+        ), patch(
             "kazma_cli.update._run_cmd",
             return_value=_make_completed_process(stdout=git_log_output),
         ):

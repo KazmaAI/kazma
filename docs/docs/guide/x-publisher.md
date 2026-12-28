@@ -322,7 +322,7 @@ These are Kazma caps **on top of** X's own quota. They fail closed.
 
 | Guard | Default | Why |
 |-------|---------|-----|
-| Always-HITL (`ALWAYS_HITL_TOOLS`) | `x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`, `x_api_act` | Chat/agent tools: human sees the exact text, or the whole call. YOLO / grants / HITL-off cannot skip. Web Studio does not call these tools — the operator click *is* the approval. |
+| Always-HITL (`ALWAYS_HITL_TOOLS`) | `x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act` | Chat/agent tools: human sees the exact text, or the whole call. YOLO / grants / HITL-off cannot skip. Web Studio does not call these tools — the operator click *is* the approval. |
 | Drafted, shown, then posted | `x_post`, `x_schedule_post`, `book_x_post` | A draft the agent saves (`save_proposal`) is never published in the same turn: the agent shows it and stops, and you ask to post it in a later message. Then the card says what it does — "Publish to X — public, can't be undone", the post shown whole, a **Post now** button (the other X cards say "Schedule post", "Delete post" or "Cancel scheduled post") — on the web and in Telegram, Discord and Slack. It offers no "Allow tool", YOLO or "Approve for task": those answers are refused and approve nothing. (2026-10-16: "check the metrics" ended in a post approved as part of the reading.) |
 | Official API only | `POST /2/tweets` | Automation must use the API, not the website. |
 | Every other write asks | `x_api_act`: like, follow, block, a DM, a list... | One card per call, "Act on X with your account — others may see it", the operation and its values shown; **Run on X** approves that call only. No swarm worker may call it. |

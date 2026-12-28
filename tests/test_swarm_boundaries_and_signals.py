@@ -191,6 +191,7 @@ async def test_the_synthesis_prompt_fences_each_worker(monkeypatch) -> None:
 _RESULT_TEXT_ONLY = {
     "aggregator.py::aggregate": "merge_all: the task's stored result",
     "aggregator.py::_fallback_synthesis": "the stored result when the synthesis model is down",
+    "dispatch_helpers.py::keep_findings": "stored timeout result, fenced by check_swarm_task",
     "dispatch_helpers.py::aggregate_outputs": "the task's stored result",
     "task.py::compare_task_results": "POST /api/research/compare: a diff the research page escapes and shows",
     "task.py::_output": "compare_task_results: the two runs' text it diffs for the research page",
@@ -526,7 +527,6 @@ _QUIET_HANDLERS = {
     "swarm/reliability.py::_validate_json_schema": "a validation failure is the returned answer",
     "swarm/reliability.py::_validate_pydantic": "a validation failure is the returned answer",
     "swarm/reliability.py::execute_with_retry": "the error is the attempt's result, retried or returned",
-    "swarm/safety.py::_allowed_without_asking": "a setting that cannot be read: the stricter default (3)",
     "swarm/safety.py::approval_timeout": "an unreadable timeout setting: the default timeout",
     "swarm/semantic_router.py::semantic_scores": (
         "an embedder's failure is the returned reason to route by keywords; "
