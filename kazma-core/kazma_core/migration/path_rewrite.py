@@ -53,9 +53,8 @@ __all__ = [
 ]
 
 
-def _slashed(path: str, like: str) -> str:
-    """*path* with forward slashes, except on Linux: there a name may hold a backslash."""
-    return path if like.startswith("/") else path.replace("\\", "/")
+def _drive(path: str) -> bool:
+    return re.fullmatch("[A-Za-z]:", path) is not None
 
 
 @dataclass
@@ -70,23 +69,23 @@ class PathMap:
 
     def moves(self) -> list[tuple[str, str]]:
         """The pairs to show, a drive as ``D:\\``, without the folders that stay."""
-        return [(s + "\\" * s.endswith(":"), t + "\\" * t.endswith(":")) for s, t in self.pairs if s != t]
+        return [(s + "\\" * _drive(s), t + "\\" * _drive(t)) for s, t in self.pairs if s != t]
 
     def is_empty(self) -> bool:
-        """Whether nothing moves."""
         return not self.moves()
 
     def move(self, path: str) -> str:
         """Where a whole path lies now, written with its new computer's separators; a path that stays is unchanged."""
         for source, target in self.pairs:
-            plain, start = _slashed(path, source), _slashed(source, source).rstrip("/")
+            # On Linux a name may hold a backslash.
+            plain, start = (p if source[0] == "/" else p.replace("\\", "/") for p in (path, source.rstrip("/")))
             if plain.startswith(start + "/") or (start and plain == start):
                 if source == target:
                     return path
                 rest = plain[len(start):].rstrip("/")
                 if target.startswith("/"):
                     return target.rstrip("/") + rest or "/"
-                return target.replace("/", "\\") + (rest.replace("/", "\\") or "\\" * target.endswith(":"))
+                return target.replace("/", "\\") + (rest.replace("/", "\\") or "\\" * _drive(target))
         return path
 
     def add(self, source: str, target: str) -> None:
@@ -168,11 +167,11 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
         return text, 0
     forms: list[tuple[str, str]] = []  # a source as written, and its new place; "" for a folder that stays
     for source, target in path_map:
-        if source == "/":
-            continue  # in a text a slash alone is no path, nor is a drive without one
-        forward, back = _slashed(source, source), source.replace("/", "\\")
+        if source == "/" or any(p[0] == "/" and "\\" in p for p in (source, target)):
+            continue  # a slash alone is no path in a text, and a Linux name's backslash looks like an escape there
+        forward, back = source.replace("\\", "/"), source.replace("/", "\\")
         new = "" if source == target else target
-        forms += [(back.replace("\\", "\\\\"), new), (forward, _slashed(new, new)), (back, new.replace("/", "\\"))]
+        forms += [(back.replace("\\", "\\\\"), new), (forward, new.replace("\\", "/")), (back, new.replace("/", "\\"))]
     if not any(form in text for form, _new in forms):
         return text, 0
     count = 0
@@ -186,12 +185,12 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
             return match[0]
         count += 1
         more = text.startswith(("/", "\\"), match.end())
-        rest = match[0][len(form):] or ("\\\\", "/", "\\")[at % 3] * (new.endswith(":") and not more)
+        rest = match[0][len(form):] or ("\\\\", "/", "\\")[at % 3] * (_drive(new) and not more)
         if at % 3:
             return (new.rstrip("/\\") if more else new) + rest
-        return (new.rstrip("/") + rest.replace("\\\\", "/") or "/") if new[0] == "/" else new.replace("\\", "\\\\") + rest
+        return (new.rstrip("/") + rest.replace("\\\\", "/") or "/" * (not more)) if new[0] == "/" else new.replace("\\", "\\\\") + rest
 
-    choices = "|".join("(" + re.escape(form) + r"(?=/|\\\\)" * form.endswith(":") + r'(?:\\\\[^"\\/\s]*)*' * (at % 3 == 0) + ")"
+    choices = "|".join("(" + re.escape(form) + r"(?=/|\\\\)" * _drive(form) + r'(?:\\\\[^"\\/\s]*)*' * (at % 3 == 0) + ")"
                        for at, (form, _new) in enumerate(forms))
     return re.sub(f"(?<![{marks}{_IN_A_NAME}])(?:{choices})(?![{marks}{_IN_A_NAME}])", moved, text), count
 

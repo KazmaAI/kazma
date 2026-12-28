@@ -51,8 +51,9 @@ def test_a_whole_path_moves_once_and_is_written_as_the_new_computer_does(path: s
     ([("/old", "/"), ("/", "/mnt")], "/old/a or /old, 1 / 2", ("/a or /, 1 / 2", 2)),  # a slash alone is no path
     ([("D:\\", "/mnt"), ("/old", "E:\\")], r'["D:\\a\\b", "D:/c", "D:\\", "D: yes", "/old", "\\old", "/old/d"]',
      (r'["/mnt/a/b", "/mnt/c", "/mnt/", "D: yes", "E:/", "E:\\", "E:/d"]', 6)),
-    ([("/a\\b", "/c\\d")], "/a\\b/e /a/b/e", ("/c\\d/e /a/b/e", 1)),
-], ids=["a combining mark is part of a name", "a root is a folder", "a whole drive", "a backslash on Linux"])
+    ([("/a\\b", "/c"), ("/old", "/c\\n")], '"/a\\\\b/e /a/b/e /old/f"', ('"/a\\\\b/e /a/b/e /old/f"', 0)),
+    ([("/src:", "/new"), ("D:\\", "/")], "/src: /src:/a D:/b", ("/new /new/a /b", 3)),
+], ids=["a combining mark is part of a name", "a root is a folder", "a whole drive", "a backslash on Linux", "a colon on Linux"])
 def test_a_text_keeps_its_names(pairs, text, now) -> None:
     pm = PathMap()
     for pair in pairs:
