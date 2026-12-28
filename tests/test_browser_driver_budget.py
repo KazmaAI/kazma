@@ -151,21 +151,25 @@ async def test_watchdog_ends_real_browser_even_while_its_event_loop_is_blocked(m
         pytest.skip('Windows Job qualification; Linux runs require delegated cgroup v2')
     from kazma_core.playwright_loop import run_in_browser_loop
     from kazma_core.web_acquire.browser import BrowserJob
-    monkeypatch.setattr(bd, '_LIFETIME', 2)
+    # The browser keeps its whole lifetime while it starts, however slow the
+    # machine is; the watchdog's clock goes past the end once the tree is seen.
+    ahead = [0.0]
+    monkeypatch.setattr(bd, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
     ready, release = threading.Event(), threading.Event()
     processes = []
     async def blocked():
         owner = BrowserJob()
         try:
             await owner._start_impl()
-            processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3))
+            processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3, within=30))
+            ahead[0] = bd._LIFETIME
             ready.set()
-            assert release.wait(6), 'Main loop did not finish the watchdog observation'
+            assert release.wait(30), 'Main loop did not finish the watchdog observation'
         finally:
             await owner._close_impl()
-    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=12))
+    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=90))
     try:
-        assert await asyncio.to_thread(ready.wait, 4), 'Real Chromium did not initialize'
+        assert await asyncio.to_thread(ready.wait, 45), 'Real Chromium did not initialize'
         gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=5)
         assert len(processes) >= 3 and not alive and len(gone) == len(processes)
     finally:
