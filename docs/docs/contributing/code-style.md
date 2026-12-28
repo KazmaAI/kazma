@@ -8,7 +8,7 @@ sidebar_position: 2
 
 ## Python
 
-- Python 3.11+
+- Python 3.11.5 to 3.14
 - Type hints required
 - Line length: 120 characters
 - Formatter: Ruff
@@ -42,11 +42,12 @@ def parse_skill_id(skill_id: str) -> tuple[str, str, str]:
 ## YAML
 
 - 2-space indentation
-- kebab-case for keys
+- Keys as the schema names them, such as `entry_point` in a skill manifest
 - No trailing whitespace
 
-## TypeScript/React
+## Web UI {#typescriptreact}
 
-- Functional components
-- TypeScript strict mode
-- CSS modules for styling
+- Pages: FastAPI and Jinja templates (`kazma-ui/kazma_ui/templates/`)
+- Controls: Alpine.js and plain JavaScript, shared code in `kazma-ui/kazma_ui/static/js/modules/`
+- Colors and spacing: the design tokens in `kazma-ui/kazma_ui/static/css/kazma.css`
+- Only the documentation site (`docs/src/`) uses TypeScript/React, with functional components
