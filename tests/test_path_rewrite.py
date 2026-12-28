@@ -20,10 +20,11 @@ def test_a_path_that_moved_is_not_moved_again() -> None:
     pm.add("C:/old", r"D:\new")
     pm.add("C:/old/data", r"C:\old\kazma\data")  # beneath a folder that moves too
     pm.add("C:/old/stays", "C:/old/stays")
-    text = 'C:/old/data/a C:/old/b C:\\old\\data\\c {"root": "C:\\\\old\\\\data\\\\d"} C:/old/stays/e C:/older/f'
+    pm.add("/old", "/new")
+    text = 'C:/old/data/a C:/old/b C:\\old\\data\\c {"root": "C:\\\\old\\\\data\\\\d"} C:/old/stays/e C:/older/f /old/ع/old/g /oldع'
     assert rewrite_text(text, pm) == (
         'C:/old/kazma/data/a D:/new/b C:\\old\\kazma\\data\\c {"root": "C:\\\\old\\\\kazma\\\\data\\\\d"} '
-        'C:/old/stays/e C:/older/f', 4)
+        'C:/old/stays/e C:/older/f /new/ع/old/g /oldع', 5)
 
 
 def test_forward_slash_linux_source_still_rewrites() -> None:

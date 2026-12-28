@@ -62,9 +62,13 @@ class PathMap:
 
     pairs: list[tuple[str, str]] = field(default_factory=list)
 
+    def moves(self) -> list[tuple[str, str]]:
+        """The pairs without the folders that stay."""
+        return [(source, target) for source, target in self.pairs if source != target]
+
     def is_empty(self) -> bool:
         """Whether nothing moves."""
-        return all(source == target for source, target in self.pairs)
+        return not self.moves()
 
     def add(self, source: str, target: str) -> None:
         """Register a source→target path pair (both normalized as given). A
@@ -124,7 +128,7 @@ def build_path_map(
 #: A path form counts only as a whole prefix, not inside a longer name (audit
 #: L-17: ``/home/u/kazma-backup`` became ``<target>-backup`` when only
 #: ``/home/u/kazma`` was registered).
-_NOT_AFTER, _NOT_BEFORE = r"(?<![A-Za-z0-9_.-])", r"(?![A-Za-z0-9_.-])"
+_NOT_AFTER, _NOT_BEFORE = r"(?<![\w.-])", r"(?![\w.-])"
 
 
 def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:

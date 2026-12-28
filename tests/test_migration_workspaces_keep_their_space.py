@@ -90,13 +90,45 @@ def test_each_path_moves_once(tmp_path, in_use):
         for name, folder in (("data", "far/down/data/projects/a"), ("root", "b"), ("other", "far/down/database")):
             conn.execute("INSERT INTO workspaces VALUES (?, ?, ?, '2026', 0)", (name, name, f"{root}/{folder}"))
         conn.commit()
-    bundle = SimpleNamespace(manifest=SimpleNamespace(
+    bundle = SimpleNamespace(has_file=lambda _name: False, manifest=SimpleNamespace(
         source_workspace_root=root if in_use else "", source_data_dir=f"{root}/far/down/data"))
-    importer._apply_path_rewrite(staging, bundle, "/new/work", importer.ImportReport(), lambda _line: None)
+    plan: list[str] = []
+    report = importer.ImportReport(target_workspace_root="/new/work", target_data_dir=str(staging.parent))
+    importer._plan_path_rewrite(bundle, report, plan.append)
+    done: list[str] = []
+    importer._apply_path_rewrite(staging, bundle, "/new/work", report, done.append)
+    moves = [f"{root}/far/down/data -> {staging.parent}"] + [f"{root} -> /new/work"] * in_use
+    assert plan[:len(moves)] == [f"  would rewrite {move}" for move in moves]
+    assert done[:len(moves)] == [f"  rewriting paths: {move}" for move in moves]
     with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
         found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
     rest = "/new/work" if in_use else root
     assert found == {"data": f"{root}/kazma-data/projects/a", "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
+
+
+def test_from_windows_to_linux_a_workspace_is_found(tmp_path):
+    staging = tmp_path / "kazma-data" / ".migrate-1"
+    (staging / "data").mkdir(parents=True)
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        conn.executescript(workspaces._SCHEMA)
+        for name, folder in (("in", r"C:\work\my project\api"), ("out", r"D:\else\where"), ("share", r"\\srv\data\x")):
+            conn.execute("INSERT INTO workspaces VALUES (?, ?, ?, '2026', 0)", (name, name, folder))
+        conn.commit()
+    bundle = SimpleNamespace(manifest=SimpleNamespace(source_workspace_root=r"C:\work", source_data_dir=""))
+    importer._apply_path_rewrite(staging, bundle, "/srv/data", importer.ImportReport(), lambda _line: None)
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
+    assert found == {"in": "/srv/data/my project/api", "out": r"D:\else\where", "share": r"\\srv\data\x"}
+
+
+def test_a_folder_that_stays_is_no_move(tmp_path):
+    here = str(tmp_path / "kazma-data")
+    bundle = SimpleNamespace(manifest=SimpleNamespace(source_workspace_root="/w", source_data_dir=here))
+    lines: list[str] = []
+    report = importer.ImportReport(target_workspace_root="/w", target_data_dir=here)
+    importer._plan_path_rewrite(bundle, report, lines.append)
+    importer._apply_path_rewrite(tmp_path / "kazma-data" / ".migrate-1", bundle, "/w", report, lines.append)
+    assert lines == ["  no recorded folder moves"] * 2
 
 
 def test_an_older_move_file_gives_its_workspaces_to_the_owner(moved, tmp_path):
