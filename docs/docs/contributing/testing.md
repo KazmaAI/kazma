@@ -15,38 +15,45 @@ sidebar_position: 3
 
 ```python
 import pytest
-from kazma_core.checkpoint import CheckpointManager
+
+from kazma_core.hub.manifest_schema import SkillManifest
+from kazma_core.hub.registry import KazmaHub
+
 
 @pytest.fixture
-async def manager(tmp_path):
-    m = CheckpointManager(db_path=str(tmp_path / "test.db"))
-    yield m
-    await m.close()
+async def hub(tmp_path):
+    h = KazmaHub(registry_path=str(tmp_path / "test.db"))
+    yield h
+    await h.close()
 
-@pytest.mark.asyncio
-async def test_save_and_load(manager):
-    state = {"agent_id": "test", "step": 1}
-    await manager.save(state)
-    loaded = await manager.load(agent_id="test")
-    assert loaded["step"] == 1
+
+async def test_register_and_get(hub):
+    skill = SkillManifest.from_dict({
+        "name": "my-skill", "version": "1.0.0", "description": "An example",
+        "author": "you", "license": "MIT",
+    })
+    skill_id = await hub.register(skill)
+    loaded = await hub.get(skill_id)
+    assert loaded.data["name"] == "my-skill"
 ```
 
 ## Running tests
 
 ```bash
-pytest
-pytest --cov=kazma_core --cov-report=html
-pytest -v
+python scripts/wt_pytest.py tests/test_checkpoint.py -v
+python scripts/wt_pytest.py tests/test_checkpoint.py --cov=kazma_core --cov-report=html
+python scripts/fast_test.py    # optional full local run
 ```
 
 ## Static gates
 
-Two suites run on every commit via `pre-commit` (see
-[Development Setup](development-setup.md)). Both are AST-only — they never
-boot the app, and together they take about eight seconds.
+Two suites check the whole source tree. They are not commit hooks (those are in
+[Development Setup](development-setup.md)): they take several minutes, and CI
+runs them on every pull request. Run them yourself when you move or delete a
+module, or add a tool or a database call:
 
 ```bash
-pytest tests/test_imports.py tests/test_static_gates.py -q
+python scripts/wt_pytest.py tests/test_imports.py tests/test_static_gates.py -q
 ```
 
 They exist because each closes a class of defect that was found by *grepping
@@ -73,7 +80,7 @@ against the pre-fix code. If you touch the auth middleware, the settings
 mask, `shell_exec`, the HITL gate, or tenant scoping, run it:
 
 ```bash
-pytest tests/test_audit_2026_08_29_regressions.py -q
+python scripts/wt_pytest.py tests/test_audit_2026_08_29_regressions.py -q
 ```
 
 ## Fuzzing

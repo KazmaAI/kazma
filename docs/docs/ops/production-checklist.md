@@ -42,19 +42,19 @@ Use this before exposing Kazma beyond loopback. Aligns with
 
 - [ ] Auth default-deny on `/api/*`
 - [ ] Discovery SSRF protections enabled
-- [ ] `code_exec` Docker force where required (`KAZMA_CODE_EXEC_DOCKER=force`; host-local disabled in prod/multi-user)
-- [ ] Untrusted / multi-user code: E2B Firecracker (`E2B_API_KEY` + `pip install -e ".[sandbox]"`; `KAZMA_E2B=0` to disable)
+- [ ] `code_exec` Docker force where required (`KAZMA_CODE_EXEC_DOCKER=force`; host-local disabled in prod/multi-user unless `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`; `kazma setup policy --container-required on` to require Docker even with E2B configured)
+- [ ] Untrusted / multi-user code: E2B Firecracker when the container-required policy is off (`KAZMA_E2B_API_KEY` or `E2B_API_KEY` + `pip install -e ".[sandbox]"`; `KAZMA_E2B=0` to disable)
 - [ ] Multi-hour swarm: Temporal (`KAZMA_TEMPORAL_HOST` + `pip install -e ".[durable]"`)
 - [ ] HA preparation: one active runtime, dedicated Postgres ownership session and complete fenced state volume; target-cluster drills passed before a recovery claim
 - [ ] Shell allowlist + env scrub active
 - [ ] Workspace root confinement in production
 - [ ] Cron concurrency / stop / stale RUNNING handled
-- [ ] Chat apps: each platform's Allowed User IDs set, and `KAZMA_GATEWAY_OPEN_TO_EVERYONE` not set (an empty allowlist is private since 2026-11-11: only the owner's own account Kazma knows; the switch lets anyone in)
+- [ ] Chat apps: with Spaces enforced only a linked, enabled account is answered (check the links). Otherwise each platform's Allowed User IDs set, and `KAZMA_GATEWAY_OPEN_TO_EVERYONE` not set (an empty allowlist is private since 2026-11-11: only the owner's own account Kazma knows; the switch lets anyone in)
 - [ ] `KAZMA_HITL_CANONICAL_FLOOR` is not set to `0` (the floor is on by default since 2026-09-16: the danger list cannot narrow below canonical)
 - [ ] Offsite/cloud-sync backups verify TLS (WebDAV default ON since 2026-08-19; `backups.offsite.webdav.tls_verify=false` only for self-signed labs)
 - [ ] Offsite restic: **write probe** succeeds (`rclone:` and `s3:` — a read-only remote is a failed backup)
-- [ ] New tools have a **`TOOL_TIERS`** entry (`read` / `write` / `danger`); unclassified = gated
-- [ ] Scraping: pin-IP on the direct path; do not pin through `proxy=`
+- [ ] New tools have a **`TOOL_TIERS`** entry (`safe` / `read` / `write` / `danger`); unclassified = gated
+- [ ] Scraping: pin-IP on the direct path; permitted proxy requests tunnel to the checked origin address
 - [ ] Run `kazma self-check`. It is read-only and creates nothing, including Kazma's home folder. A check that did not run is not a pass ([CLI reference](../guide/cli-reference.md#kazma-self-check))
 
 ### Persisted workspace and execution policies
@@ -83,7 +83,8 @@ The strict container profile requires Docker for `python_exec`, skips E2B,
 disables `shell_exec`, and forbids local fallback even when legacy environment
 flags allow it. It also refuses the local `process` profile for document
 parsing, OCR, conversion and PDF mutation (`worker_isolation_required`):
-choose the container profile in Settings → Documents (on a native install the
+choose the container profile in Settings → Documents, unless `KAZMA_DOCUMENT_WORKER_ISOLATION`
+is set, which wins (on a native install the
 guard runs the document worker broker; see Document processing, "Isolated
 document workers"). Native file and Git tools retain their approval gates. Check
 the actual Docker daemon and run an approved disposable snippet before
@@ -103,10 +104,10 @@ answer it generates.
 
 - [ ] `KAZMA_DATABASE_URL` set; migrate script run
 - [ ] Opaque sessions / RBAC admin user created
-- [ ] OIDC vars if SSO
+- [ ] OIDC vars if SSO, including `KAZMA_OIDC_ALLOWED_EMAILS` for an email allowlist
 - [ ] `KAZMA_PUBLIC_URL` correct for redirects
 - [ ] HA compose / LB retains one active owner; Postgres and the complete state volume are backed up and restored together
-- [ ] Memory: tenant scoping is automatic with `KAZMA_PRODUCTION=1`; set `KAZMA_MEMORY_ENFORCE_TENANT=1` for a multi-tenant install that is not flagged production
+- [ ] Memory: tenant scoping is automatic with `KAZMA_PRODUCTION=1`, multi-user mode or Spaces enforced; set `KAZMA_MEMORY_ENFORCE_TENANT=1` to require it otherwise
 - [ ] Before `KAZMA_MEMORY_STATE_ROLE=primary`: `python scripts/reconcile_memory_mirror.py --dry-run` is clean (no dead-in-mirror rows)
 - [ ] Document catalog, job and intake tables are on `KAZMA_PG_TABLES` when the document store is on Postgres (H-13)
 
@@ -118,10 +119,10 @@ answer it generates.
 - [ ] Execution profile chosen deliberately: the default `process` profile has **no filesystem or network isolation** (readiness `hostile_document_profile: unqualified`); for documents you do not trust, deploy the container broker ([Document processing → Isolated document workers](./document-processing#isolated-document-workers-container-profile)) and confirm `worker_isolation.ready` and `image_code_matches` are true
 - [ ] `documents.capacity.storage_free_floor_bytes` set conservatively (default 512 MiB)
 - [ ] Document backup path known (the 6-hourly backup: `kazma-data/backups/document-store-*` on SQLite, `document-pg-*` on Postgres) and a restore drilled once; document metadata and jobs on the **same** backend (SQLite metadata beside Postgres jobs has no coordinated document backup)
-- [ ] Migration plan includes `documents.db` + content tree ([Migration](./migration)); a Postgres document store moves with `scripts/document_pg_backup.py`, not the bundle
+- [ ] Migration plan includes the SQLite catalog (`documents.db`) or Postgres catalog + content tree ([Migration](./migration)); a Postgres catalog travels in the bundle's `data/postgres.dump`. Use `scripts/document_pg_backup.py` for a coordinated copy
 - [ ] Optional engines understood (fitz / WeasyPrint / LibreOffice may be CONDITIONAL)
 - [ ] PDF Arabic / electronic text: `pip install -e ".[document-platform]"` (PyMuPDF + pypdfium2); parser readiness (`GET /api/documents/health`) should be **ready**, not text-only degraded
-- [ ] Scanned Arabic PDFs: system Tesseract + `ara` (and `eng`) traineddata on PATH; Arabic OCR is not qualified for release (Arabic-Indic digits are not read)
+- [ ] Scanned Arabic PDFs: system Tesseract on PATH with `ara` (and `eng`) traineddata; Arabic OCR is not qualified for release (Arabic-Indic digits are not read)
 - [ ] Malware: install ClamAV (`clamscan`/`clamdscan` on PATH) and check readiness `malware.available`. With `KAZMA_PRODUCTION=1` the scan is fail-closed by default: without a scanner every upload is refused
 - [ ] Remote parsing (`documents.security.remote_parse`) left off unless sending original documents to a third party is intended
 - [ ] Cert smoke: `python scripts/certify_documents.py` exits non-FAIL; record report if promoting canary
@@ -132,15 +133,15 @@ Guide: [Document Intelligence](../guide/document-intelligence) · Ops: [Document
 
 - [ ] Operators use **`kazma update`** (not ad-hoc `git pull`) — see [Kazma Update](./kazma-update)
 - [ ] After update: `kazma --version` / HEAD matches `origin/main`; `import kazma_cli` works; `kazma serve` starts
-- [ ] Optional extras still present (rag / document-platform); use `kazma update --reinstall -y` if wiped
+- [ ] Optional extras still present (rag / document-platform); use `kazma update --reinstall -y` if wiped. If no extras are detected, it reinstalls only `rag` among the extras
 
 ## Smoke
 
 ```powershell
-& .venv\Scripts\python.exe scripts\smoke_production.py --base http://127.0.0.1:9090 --secret $env:KAZMA_SECRET
+& .venv\Scripts\python.exe scripts\smoke_production.py --base http://127.0.0.1:9090  # reads KAZMA_SECRET from the shell; without it the signed-in checks are skipped
 # Document platform (optional but recommended when documents.enabled):
 & .venv\Scripts\python.exe scripts\certify_documents.py
-# Optional industry smoke (HITL card, health/deep):
+# Optional industry smoke (offline matrix):
 # scripts\industry_smoke.ps1
 ```
 
@@ -164,7 +165,7 @@ Also run document rows in the [Smoke matrix](./smoke-matrix).
 - [ ] **GC cadence running**: `_start_commitment_gc_scheduler` every 15 min (check logs for `commitment GC:` summary)
 - [ ] **Flags**: `swarm_scope_enforce` defaults **ON** (workers capped at HIGH since 2026-08-15); `enforce_unknown_mutators` defaults **ON**; `soul_requires_confirm` defaults OFF on a lab and auto-ON in production / multi-user — operators toggle via ConfigStore / env
 - [ ] **Metrics endpoint**: `GET /metrics` shows `kazma_commitment_decisions_total{decision=...}` + `kazma_commitment_pending`
-- [ ] **Soul confirm queue**: `GET /api/commitment/soul/pending` lists held deltas; `POST /api/commitment/soul/{cid}/confirm` approves
+- [ ] **Soul confirm queue**: `GET /api/commitment/soul/pending` lists held deltas; `POST /api/commitment/soul/{commitment_id}/confirm` approves. Check `applied` as well as `confirmed`
 - [ ] Semantic-tool **exceptions fail closed** (kill-switch still fail-open)
 
 ## HITL Gate Registry & Turn Delivery
@@ -180,6 +181,6 @@ Also run document rows in the [Smoke matrix](./smoke-matrix).
 - [ ] Universal + `native_pg_backup` cadence is **6h** (not 24h); local PG staging retention default **3** (restic keeps history)
 - [ ] With Postgres, the weekly deep drill's **restore rehearsal** is on (default since 2026-09-27) and the database role has `CREATEDB`; the drill log names `postgres:restore`
 - [ ] **Chat step history** retention is what you want (Settings → System; default 30 days, 0 keeps every checkpoint). An install upgrading with years of history: set it before the upgrade if you want to keep them
-- [ ] Universal backup **checks** PG dump freshness — a missing/stale dump is not `"ok": true`
+- [ ] With Postgres backups enabled, universal backup **checks** PG dump freshness — a missing or stale (over 8 hours) dump makes `postgres.ok` false in the backup's `manifest.json`; the backup's own `complete` stays true
 - [ ] `ops_alerts` reach Telegram (and FanOut if Discord/Slack configured): Settings → Alerts → **Send a test alert** names each route that took it, and **Send a test page** under the guard's pager proves the guard's own path; kill-switch `KAZMA_OPS_ALERTS=0` only during a noisy incident
 - [ ] Guard Telegram is separate (child-down). 503 cause-quality (`database: …` vs `Service Unavailable`) is **deferred**: [`GUARD_OPS_ALERTING_CAUSE_QUALITY.md`](https://github.com/KazmaAI/kazma/blob/main/docs/plans/GUARD_OPS_ALERTING_CAUSE_QUALITY.md)

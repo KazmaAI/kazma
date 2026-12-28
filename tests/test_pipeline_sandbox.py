@@ -15,7 +15,6 @@ from pydantic import ValidationError
 
 from kazma_core.agent.pipeline_schema import PipelineDAG, PipelineNode
 from kazma_core.observability.alerts import AlertDispatcher
-from kazma_core.swarm.registry import get_worker_registry, WorkerEntry
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -90,13 +89,16 @@ def test_get_pipeline_scaffold_returns_blueprint(client: TestClient) -> None:
 
 def test_post_pipeline_validate_success(client: TestClient) -> None:
     """POST /api/pipelines/validate must succeed with a valid registered DAG."""
-    # Ensure "auto" worker or registered worker works
-    registry = get_worker_registry()
-    registry.register(WorkerEntry(name="valid-worker", system_prompt="Soul"))
+    from kazma_core.swarm import WorkerConfig
+    from kazma_ui.services import get_swarm_service
+
+    engine = get_swarm_service().resolve_engine()
+    engine.add_worker(WorkerConfig("researcher", "in_process"))
+    engine.add_worker(WorkerConfig("valid-worker", "in_process"))
 
     payload = {
         "nodes": [
-            {"id": "node-1", "worker_name": "auto", "task_description": "Retrieve research"},
+            {"id": "node-1", "worker_name": "researcher", "task_description": "Retrieve research"},
             {"id": "node-2", "worker_name": "valid-worker", "task_description": "Draft response", "dependencies": ["node-1"]},
         ]
     }

@@ -104,7 +104,10 @@ def create_ide_router() -> APIRouter:
         if content is None:
             content = ""
         try:
-            return await (await _service()).write_file(path, str(content))
+            service = await _service()
+            if payload.get("over") is not None:
+                return await service.write_file(path, str(content), over=str(payload["over"]))
+            return await service.write_file(path, str(content))
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] write failed: %s", exc)
             return {"ok": False, "error": safe_error(exc), "path": path}

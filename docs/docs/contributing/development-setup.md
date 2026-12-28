@@ -8,9 +8,10 @@ sidebar_position: 1
 
 ## Prerequisites
 
-- Python 3.11.5+ (soupsieve 4, which closes three 2026 advisories, needs it)
+- Python 3.11.5 to 3.14 (soupsieve 4, which closes three 2026 advisories, needs it)
 - Node.js 20.19+ (for docs)
 - Git
+- uv (for the pre-push checks)
 
 ## Clone and install
 
@@ -67,6 +68,7 @@ pending changelog entries, and the agent guide.
 Before you push a branch, run `python scripts/prepush.py`. It takes two
 minutes at most: Ruff, the changelog entry check and the tests near your
 change. It names what it left out, and the pull request's CI runs the rest.
+For `kazma-ui` or `tests/e2e` changes, also run `python scripts/prepush.py --only browser --near`.
 A clone that still has the old `pre-push` hook can delete `.git/hooks/pre-push`.
 
 Run them against the whole tree at any time:
@@ -75,9 +77,9 @@ Run them against the whole tree at any time:
 pre-commit run --all-files
 ```
 
-The hooks find the project virtualenv themselves (`find_python` in
+The Ruff hook finds the project virtualenv (`find_python` in
 `scripts/wt_pytest.py`), because `pre-commit` may run them with another
-Python. If your virtualenv lives somewhere unusual, point them at it:
+Python. If your virtualenv lives somewhere unusual, point the Ruff hook at it:
 
 ```bash
 export KAZMA_GATE_PYTHON=/path/to/python
@@ -88,7 +90,7 @@ export KAZMA_GATE_PYTHON=/path/to/python
 ```
 kazma/
   kazma-core/          Agent, LLM providers, swarm, V2 memory, IDE
-  kazma-gateway/       Telegram / Discord / Slack
+  kazma-gateway/       Telegram / Discord / Slack / WhatsApp
   kazma-ui/            FastAPI dashboard + Settings
   kazma-tui/           Textual dashboard
   kazma-cli/           `kazma` CLI
@@ -100,17 +102,17 @@ kazma/
 ## Run tests
 
 ```bash
-pytest
-pytest --cov=kazma_core
-pytest tests/test_checkpoint.py
+python scripts/wt_pytest.py tests/test_checkpoint.py
+python scripts/wt_pytest.py tests/test_checkpoint.py --cov=kazma_core
+python scripts/fast_test.py    # optional full local run
 ```
 
 ## Linting
 
 ```bash
 ruff check .
-ruff format .
-mypy kazma-core/
+ruff format path/to/new_file.py   # only files you add: much of the tree is not formatted
+mypy kazma-core/                  # lists many older findings: look at the files you changed
 ```
 
 ## Documentation

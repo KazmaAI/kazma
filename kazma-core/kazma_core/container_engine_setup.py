@@ -625,17 +625,23 @@ def _fetch(item: Download, folder: Path, *, opener: Callable[..., Any] | None = 
         return target
     partial = target.with_name(target.name + ".partial")
     hasher, got = hashlib.sha256(), 0
-    with opener(item.url, timeout=300) as response, open(partial, "wb") as out:  # noqa: S310 -- pinned https
-        while chunk := response.read(1 << 20):
-            got += len(chunk)
-            if item.size and got > item.size:
-                break
-            hasher.update(chunk)
-            out.write(chunk)
-    if (item.size and got != item.size) or hasher.hexdigest() != item.sha256:
+    from kazma_core.http_tls import SetupDownload
+
+    try:
+        with SetupDownload() as download, opener(item.url, timeout=300) as response, open(partial, "wb") as out:  # noqa: S310 -- pinned https
+            while chunk := response.read(1 << 20):
+                got += len(chunk)
+                if item.size and got > item.size:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+            else:
+                download.check_length(response, got)
+        if (item.size and got != item.size) or hasher.hexdigest() != item.sha256:
+            raise ValueError(f"{item.name} did not match its pinned SHA-256; nothing was kept")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ValueError(f"{item.name} did not match its pinned SHA-256; nothing was kept")
-    os.replace(partial, target)
     return target
 
 
@@ -669,6 +675,7 @@ def _free_range(run: Runner) -> tuple[str, str]:
 def _action_wsl(run: Runner, log: Callable[[str], None], opener: Any) -> tuple[bool, str]:
     if _distros(run) is not None:
         return True, "WSL is here"
+    msi = _fetch(DOWNLOADS["wsl"], _engine_dir() / "downloads", opener=opener)
     restart = False
     for feature in ("VirtualMachinePlatform", "Microsoft-Windows-Subsystem-Linux"):
         code, text = _out(run, ["dism.exe", "/online", "/enable-feature", f"/featurename:{feature}", "/all",
@@ -677,7 +684,6 @@ def _action_wsl(run: Runner, log: Callable[[str], None], opener: Any) -> tuple[b
             restart = True
         elif code != 0:
             return False, f"turning on {feature} failed: {text.strip()[-300:]}"
-    msi = _fetch(DOWNLOADS["wsl"], _engine_dir() / "downloads", opener=opener)
     code, text = _out(run, ["msiexec.exe", "/i", str(msi), "/qn", "/norestart"], timeout=900)
     if code not in (0, 3010, 1641):
         return False, f"the WSL installer failed (exit {code})"

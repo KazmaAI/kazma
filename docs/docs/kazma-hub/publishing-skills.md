@@ -9,14 +9,14 @@ sidebar_position: 2
 Share skills by registering them locally and, optionally, submitting them to a remote hub API.
 
 :::warning No `publish` command
-There is **no** `kazma hub publish` command. Use **`register`** for local install from a path, and **`submit`** only when a hub API is configured and reachable.
+There is **no** `kazma hub publish` command. Use **`register`** to add a skill from a local path to the registry, and **`submit`** only when a hub API is configured and reachable.
 :::
 
 ## Prerequisites
 
 - A directory with valid `skill_manifest.yaml`  
 - Optional: `tools.py` (native tools shape) or entry-point module  
-- `KAZMA_SECRET` if you will **sign** the skill  
+- An entry point with a class (`entry_point: main:MySkill`) if you will **sign** the skill  
 
 ## Recommended flow (local)
 
@@ -32,10 +32,9 @@ kazma hub validate ./my-skill --json
 
 ```bash
 kazma hub sign ./my-skill
-# or: kazma hub sign ./my-skill --secret "$KAZMA_SECRET"
 ```
 
-Writes checksum + HMAC into the manifest (see [Skills, MCP & Tools](../guide/skills-mcp-and-tools)).
+Kazma signs with its own secret (`KAZMA_SECRET`, or the one it made and saved for itself) and writes checksum + HMAC into the manifest (see [Skills, MCP & Tools](../guide/skills-mcp-and-tools)).
 
 ### 3. Register locally
 
@@ -47,13 +46,12 @@ kazma hub register ./my-skill
 
 ```bash
 kazma hub search "my-skill"
-kazma hub list
-kazma hub info <skill-id>
+kazma hub info "kazma-hub://author/my-skill@1.0.0"   # the ID that register printed
 ```
 
 ## Optional: remote certification submit
 
-If you operate a hub API (`hub_url` / CLI default):
+If you operate a hub API, name it with `KAZMA_HUB_URL` or `kazma hub --hub-url URL submit …`. Without either, `submit` sends the manifest and the source URL to `https://hub.kazma.ai`.
 
 ```bash
 kazma hub submit ./my-skill --source-url https://github.com/you/my-skill

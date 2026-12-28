@@ -23,15 +23,15 @@ Open `http://127.0.0.1:9090` (or your `KAZMA_HOST`/`KAZMA_PORT`).
 
 ## Navigation {#navigation}
 
-Every page shares one frame: a header, the side menu, and on Chat the message
+Once you are signed in, every page shares one frame: a header, the side menu, and on Chat the message
 box (`templates/components/header.html`, `sidebar.html`, `shell_menus.html`).
 
 | Part | What it holds |
 |------|---------------|
-| **Header** | Only the page's title, **Search** (Ctrl+K), **New Chat** (Ctrl+N) and **Notifications**. On Chat the title is the chat's name: click it for **Chat details**. On a phone a menu button opens the side menu as a drawer. |
+| **Header** | The side menu toggle, the page's title, **Search** (Ctrl+K), **New Chat** (Ctrl+N) and **Notifications**. On Chat the title is the chat's name: click it for **Chat details**. On a phone a menu button opens the side menu as a drawer. |
 | **Space menu** | Under the logo at the top of the side menu (or the phone's drawer). It lists your spaces and marks the current one, starts a **New private chat** from a shared space, and links to **Manage spaces** (for someone who manages the install). |
 | **Side menu** | **Pages** and **Chats** are two views of one column with one width: the pages in their groups (with **Find a page** and **Arrange menu**), or your chats. Drag the column's edge to resize it; Ctrl+B folds it to icons. Kazma's version shows beside its name; hover it for the build. |
-| **Account menu** | The account button at the bottom of the side menu: **My account**, **Language** (English or العربية), **Theme** (Light, Dark, System), **Keyboard Shortcuts**, **Report a problem**, **About Kazma** (the version, the build and since when Kazma has been up) and **Sign out**. The old header buttons for language, theme and help, and the old card at the foot of the side menu, are gone. |
+| **Account menu** | The account button at the bottom of the side menu: **My account**, **Language** (English or العربية), **Theme** (Light, Dark, System), **Keyboard Shortcuts**, **Help**, **Report a problem** (admins), **About Kazma** (the version, the build and since when Kazma has been up) and **Sign out**. The old header buttons for language, theme and help, and the old card at the foot of the side menu, are gone. |
 | **Model** | One picker, in the message box, on a desktop and on a phone: it sets the model of this chat only. The install's default model is set in Settings → Providers & Connectors → Models. The side menu has no model list. |
 | **Chat details** | Opened from the chat's title: the chat's space, model, memory, modes, budget and usage. A side panel on a desktop, a sheet on a phone. A new chat is named by its first message; a slash command never names it. |
 | **Context** | Under the message box and in **Chat details**: how many tokens the chat's last call to the model was sent, as its provider counted them (the instructions, the tools, memory and the conversation). Before the first answer, or with a provider that counts nothing, it is an estimate from the visible text and says so. |
@@ -42,9 +42,9 @@ box (`templates/components/header.html`, `sidebar.html`, `shell_menus.html`).
 | Page | Path | Purpose |
 |------|------|---------|
 | Chat | `/` or chat route | SSE streaming agent chat (`sse_chat/`, `streaming.js`) |
-| Dashboard | `/dashboard` | Observability + **Memory & Governance** (health board, L2 property graph explorer, backups) |
-| Settings | `/settings` | Models, providers, safety, account, **Voice** (`?tab=voice` — STT/TTS pickers; keys stay on Providers), **Email** (`?tab=email`), **Documents** (`?tab=documents`), **About me** (Memory tab), **Chat step history** and **Swarm task history** retention, the **Turn time limit** (how long a turn may run before it is stopped, on every surface; 0 = no limit, a tracked task switches to its own budget when it starts, even mid-turn), **Reasoning before a chat answer** (how much the model thinks before each chat answer: the provider's default, off, low, high or max; it reaches DeepSeek's own API, and other providers keep their own), **Show the model's thinking in the chat** (off by default; when on, the model's thinking text shows in a "Thinking" block above each answer, apart from it, for every model that sends it, and stays with the chat) and **Proxy Provider** (System tab), and **Download / Restore settings backup** with **Undo last restore** (System tab; the restore shows what will change first and keeps your keys, [Configuration](../guide/configuration#settings-backup)) |
-| Providers control plane | `/settings?tab=providers_connectors` | Master-detail over every provider: state pill + edge stripe per row, declared capability badges, wire facts (base URL, API version read off it), and **Test** — `GET /models` plus a real **chat** completion (`reachable` vs `chat_ok`). Speech models (Whisper) are omitted; STT lives on the Voice tab. Key/model resolution rides the same registry paths a real message uses. |
+| Dashboard | `/dashboard` | Observability + **Memory & Governance** (counts and links to Memory for the health board, belief graph and backups) |
+| Settings | `/settings` | Models, providers, safety, account, **Voice** (`?tab=voice` — STT/TTS pickers; keys stay on Providers), **Email** (`?tab=email`), **Documents** (`?tab=documents`), **About me** (Memory tab), **Chat step history** and **Swarm task history** retention, the **Turn time limit** (how long a turn may run before it is stopped, on every surface; 0 = no limit, a tracked task switches to its own budget when it starts, even mid-turn), **Reasoning before a chat answer** (how much the model thinks before each chat answer: the provider's default, off, low, high or max; every level reaches DeepSeek's own API, **Off** alone reaches Qwen on Model Studio, and other providers keep their own), **Show the model's thinking in the chat** (off by default; when on, the model's thinking text shows in a "Thinking" block above each answer, apart from it, for every model that sends it, and stays with the chat) and **Proxy Provider** (System tab), and **Download / Restore settings backup** with **Undo last restore** (System tab; the restore shows what will change first and keeps your keys, [Configuration](../guide/configuration#settings-backup)) |
+| Providers control plane | `/settings?tab=providers_connectors` | Master-detail over every provider: state pill + edge stripe per row, declared capability badges, wire facts (base URL, API version read off it), and **Test** — a real **chat** completion, so a provider that answers but cannot chat shows **Chat failing**, not **Unreachable** (its model list is asked first only while it has no model of its own). Speech models (Whisper) are omitted; STT lives on the Voice tab. Key/model resolution rides the same registry paths a real message uses. |
 | Swarm / Command Center | `/swarm` | Workers, live tasks, dispatch UI |
 | Time Travel | `/replay` | Snapshot timeline browser, restore (rewind), fork (branch), compare diff, live SSE snapshot events |
 | Research | `/research` | **Start deep research** (live SSE sessions), results list, archive, compare, export |
@@ -56,15 +56,16 @@ box (`templates/components/header.html`, `sidebar.html`, `shell_menus.html`).
 
 ### Documents page (product path)
 
-1. Drop or pick a file (optional **Force OCR**). An upload past a limit (size,
-   the storage free-space floor, the queue, the tenant's caps or rate) is
-   refused before the server reads the file, and the page shows why.
+1. Drop or pick a file (optional **Force OCR on this upload**). An upload past a
+   limit (size, the storage free-space floor, the queue, the tenant's caps or
+   rate) is refused before the server reads the file, and the page shows why.
 2. Library lists opaque ids + processing state (`received` … `ready` / fail
    states). On a single-operator install the page, the chat commands and the
    agent's tools are one principal, the operator, so the documents the agent
    imported appear here too; with platform users the page lists what the
-   signed-in user owns or was granted.
-3. Detail: fenced content preview (first 8,000 characters, `dir="auto"` for
+   signed-in user owns or was granted. With [Spaces](../guide/spaces) on, it
+   lists the documents of the space you are in, which its members share.
+3. Detail: plain text preview (first 8,000 characters, `dir="auto"` for
    BiDi), versions, jobs with their event history (**Cancel** while a job runs,
    **Retry** for a dead-lettered or rejected one), the Knowledge libraries the
    document is in (add, remove, or create a library), convert / PDF info /
@@ -74,8 +75,7 @@ box (`templates/components/header.html`, `sidebar.html`, `shell_menus.html`).
 4. Ops card: capacity `degraded_reasons`, queue (depth, leases, retry waiting,
    dead letters), storage and quota, readiness (jobs/metadata multi-replica),
    a notice when saved settings need a restart, audit history, GC dry-run →
-   `kazmaConfirm` → run. The audit history and GC are for administrators: for
-   anyone else the history stays empty and GC says admin privileges are needed.
+   `kazmaConfirm` → run. The audit history and GC are visible only to administrators.
 5. Settings → **Documents** for live limits, OCR (including reading ruled
    tables on scanned pages), malware and rollout without editing YAML.
 
@@ -109,24 +109,26 @@ read keeps the last reading on screen; a second failure in a row adds
 
 ### Memory & Governance (Dashboard)
 
-- **Component health** from `build_memory_health()` (V2 stack, embedder, packages, optional Neo4j/KB inject).
-- **V2 topology** on the Dashboard canvas (belief graph; SQLite paint by default).
-- Backups/maintenance for memory stores.
+The Dashboard shows memory counts and links to `/memory`. On that page:
+
+- **Component health** (admins) from `build_memory_health()` (V2 stack, embedder, packages, optional Neo4j/KB inject).
+- **V2 topology** on the **Memory map** canvas (belief graph; SQLite paint by default).
+- Backups/maintenance for memory stores under **Health and maintenance** (admins).
 
 ### Memory admin (`/memory`)
 
-Dedicated ops page (not the chat sidebar):
+Dedicated ops page (not the chat sidebar). Expand **Clean up memory** for the four tabs below the map.
 
 | Area | What you can do |
 |------|-----------------|
-| Graph & health (top) | Belief canvas, KPIs, probe, refresh/export; truncation banner when capped (nodes **and** hidden connections) |
-| Entities | Rename display labels, merge/link shells, delete empty, **click row → focus graph**. Pagination + diacritic-insensitive/alias-aware search. Inspect: **Group under** / **Ungroup** (view-only) |
-| Beliefs | Search (FTS5), **Edit** triple (single modal), invalidate batch with **[Undo]**; click row → focus edge endpoints + see "recalled N×" history |
-| Pending merges | Approve/reject quarantine; merge shows a rewired-belief-count receipt |
-| Hygiene | Purge empty, dedupe noted, archive dead (preview counts before run) |
+| Memory map / Health and maintenance | Belief canvas, KPIs, **Search memory** probe, refresh/export; truncation banner when capped (nodes **and** hidden connections) |
+| Things | **Rename** (the display name), **Protect** or **Delete** a name (the facts about it stay); **From** and **To** pick two names to connect or join under the map; **click row → focus graph**. Pagination + diacritic-insensitive/alias-aware search. Inspect: **Place under…** / **Unplace** (view-only) |
+| Facts | Search (FTS5), **Edit** triple (single modal), invalidate batch with **[Undo]**; click row → focus edge endpoints + see "recalled N times" history |
+| Suggested joins | Two names Kazma thinks are one thing: **Join them** (cannot be undone) or **Keep apart** |
+| Tidy up | Delete names that hold no facts, remove notes that repeat another, move ended facts to the archive (preview counts before run) |
 | Hub identity | Person **User** / `ent_…` rename to **Mubder** updates canvas hub (not a second “You” node) |
 
-Multi-tenant isolation: memory is scoped by the request tenant with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production and with multi-user on -- every `/api/memory` route, counts and hygiene included; the memory task queue, reconsolidation and golden eval are admin-only. APIs under `/api/memory/v2/*`. Full guide: [Memory & RAG](../guide/memory-and-rag) · [Memory best path](../guide/memory-best-path). Audit: [`AUDIT_MEMORY_SYSTEM_2026-08-24.md`](https://github.com/KazmaAI/kazma/blob/main/docs/audits/AUDIT_MEMORY_SYSTEM_2026-08-24.md). Scale leftovers: [`MEMORY_REMAINING.md`](https://github.com/KazmaAI/kazma/blob/main/docs/plans/MEMORY_REMAINING.md).
+Multi-tenant isolation: with Spaces on, memory belongs to the space you are in, counts and clean-ups included. With Spaces off, it is scoped by the request tenant with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production and with multi-user on. The memory task queue, reconsolidation and golden eval are admin-only. APIs under `/api/memory/v2/*`. Full guide: [Memory & RAG](../guide/memory-and-rag) · [Memory best path](../guide/memory-best-path). Audit: [`AUDIT_MEMORY_SYSTEM_2026-08-24.md`](https://github.com/KazmaAI/kazma/blob/main/docs/audits/AUDIT_MEMORY_SYSTEM_2026-08-24.md). Scale leftovers: [`MEMORY_REMAINING.md`](https://github.com/KazmaAI/kazma/blob/main/docs/plans/MEMORY_REMAINING.md).
 
 Research / scrape runs through **chat tools** and the **Research panel** start form + live SSE sessions (see [Web research](../guide/web-research)). Tour of the latest stack: [Recent features](../guide/recent-features).
 
@@ -137,8 +139,9 @@ facts, memories of past conversations, weekly summaries and library passages
 the model was shown, counted and listed. It is stored with the turn (a reload
 shows it) and appears in every tab watching the chat. With **Settings →
 Memory → Explain recall** on (the default), each line names the channels that
-found it (`fts5`, `dense`, `belief_ppr`, `kb_rrf`, …). The Dashboard probe
-uses the same tags; **Quick recall check** asks the fixture's questions, each
+found it (`fts5`, `dense`, `belief_ppr`, `kb_rrf`, …). On the Memory page, a
+**Memory only** search shows the same tags. **Quick recall check**, which the
+admin finds under its results, asks the fixture's questions, each
 among twenty unrelated memories, and fails a case that shows one of them.
 
 ## Email (Settings → Email)
@@ -194,7 +197,7 @@ Coverage matrix: [Web research](../guide/web-research#bulletproof-scraping-proxy
 Configurable self-healing supervisor watchdog and model failover controls for long-running autonomous workflows:
 
 - **Master Toggle:** Enable/disable supervisor stall watchdog and automated checkpoint recovery.
-- **Stall & Timeout Controls:** Configure stall threshold (default 180s) and per-tool execution timeout (`agent.tool_timeout_seconds`, default 120s).
+- **Stall & Timeout Controls:** Configure stall threshold (default 180s) and per-tool execution timeout (`agent.tool_timeout_seconds`, default 120s, 0 = no limit; tools that take long, such as deep research or reading a whole site, always get at least 15 minutes).
 - **Recovery Budget:** Set maximum recovery attempts (default 3) and exponential backoff parameters (`backoff_base_seconds`, `backoff_max_seconds`).
 - **Model Failover Chain:** Toggle failover and specify an ordered list of fallback models with per-model cooldown periods (default 300s).
 - **Call Ledger:** Toggle durable SQLite logging (`kazma-data/llm_calls.db`) for all LLM calls.
@@ -205,7 +208,7 @@ API: `GET/PUT /api/settings/agent/nonstop`.
 ## Auth
 
 - Single-operator: `KAZMA_SECRET` (opaque sessions preferred over legacy raw cookie).  
-- Multi-user: platform users + RBAC + optional OIDC — see [Multi-user SaaS](multi-user-saas).  
+- Multi-user: platform users + RBAC + optional OIDC (not once Spaces is on: people then sign in with their own account) — see [Multi-user SaaS](multi-user-saas).  
 - API routes default-deny when secret is configured.
 
 ## UI conventions
@@ -258,7 +261,7 @@ in `kazma.v5.css`. The docs site keeps its own copy of the palette
 | **Controls** | The active menu item is a filled accent pill; buttons are filled for the main action and soft (tinted) for the rest; fields are transparent with a hairline; tabs are pills. |
 | **Type + mark** | IBM Plex Sans / IBM Plex Sans Arabic (`--font-sans` / `--font-arabic`) + JetBrains Mono. Letterhead K is logo, favicon, and avatar. Same pairing as generated documents and Docusaurus. |
 | **Single token table** | One source of truth per theme — the old v4 cyan palette and the "Abyss" set were **folded into one table** so they no longer fight (design-token unification, P1). |
-| **Server-authoritative theme** | Theme is resolved **server-side**, not just client-side, so your choice **persists across devices and browsers** (a switch on one machine holds on another). |
+| **Server-authoritative theme** | Theme is resolved **server-side**, not just client-side, so your choice **persists across devices and browsers** (a switch on one machine holds on another). A person who is not an admin changes it in their own browser only. |
 | **Real dark canvas** | `<html>` carries `color-scheme: only <theme>` and is painted with the theme background, so iOS Safari can no longer paint its dark system canvas over Kazma Light. |
 | **Mobile chrome** | Opaque header + dock (no see-through), keyboard-aware composer, a menu button that opens the side menu as a drawer, and the 769–1280px icon-rail dead strip is gone. |
 | **Forced HTML revalidation** | Templates send cache-busting headers so a stale cached page can't survive a deploy. |

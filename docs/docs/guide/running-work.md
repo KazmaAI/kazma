@@ -13,8 +13,9 @@ Kazma runs many kinds of work that outlive one message: chat turns, swarm
 tasks, scheduled jobs, document jobs, research sessions, crawls and research
 pipelines, X posts, memory tasks and maintenance sweeps. The run supervisor
 watches all of them in one place. When a piece of work stalls, gets stuck or
-fails, Kazma opens an **incident** and tells you in the chat the work started
-from, with buttons to act on it.
+fails, Kazma opens an **incident** and tells you, with a card in the Telegram,
+Discord or Slack chat the work started from and buttons to act on it, or else in
+your ops channels.
 
 ## What counts as stuck
 
@@ -23,7 +24,7 @@ Each kind is judged by its progress, not only by whether its process is alive:
 | Verdict | Means |
 |:---|:---|
 | **Stalled** | The work's owner is alive, but nothing meaningful changed within the kind's budget |
-| **Stuck** | Its owner is gone: no task runs it, its lease lapsed, or its process died |
+| **Stuck** | Its owner is gone: no task runs it, its lease lapsed, or its process died. Kazma waits a little to be sure (two minutes for a swarm task, ten for a chat turn) |
 | **Failed** | The kind's own store says it ended in failure |
 | **Slow** | Still progressing, past its expected duration (shown, never paged) |
 
@@ -80,12 +81,18 @@ day, and no incident is opened for it.
 - **In any chat**, `/runs` lists what needs attention and what runs; see
   [`/runs`](../reference/slash-commands.md#runs).
 
+With Spaces on, you see the work of the space you are in, and only work of the
+owner's space sends messages: another space's incidents wait on its Dashboard
+and in its bell. With Spaces off, an install with platform users (multi-user
+mode) does not show running work.
+
 You get one message per piece of work and condition, and one note when a
-stalled piece moves again. Some conditions already have their own message:
+stalled or stuck piece moves again. Some conditions already have their own message:
 scheduled jobs' failures (their alert outbox), research and crawl stalls and
 outcomes (the research monitor), X post failures (the publication notices) and
 memory dead letters. Kazma records those incidents, with their buttons on the
-Dashboard and in `/runs`, without a second message.
+Dashboard and in `/runs`, without a second message. A failure that ended more than 15 minutes
+before Kazma started is recorded without a message too.
 
 ## What the buttons do
 
@@ -102,7 +109,8 @@ A button acts through the same function the kind's own page uses, with the
 same checks. The first decision wins everywhere: a second press, on another
 chat or on the Dashboard, is told what was decided, by whom and where.
 Pressing a button on work that has moved on since does nothing and says so.
-Acting is admin-only.
+Acting is admin-only. With Spaces on, it is for the person who asked for the
+work and the owners of its space instead.
 
 Retry, Cancel, Close the turn and Dismiss decide the incident: on Telegram
 and Discord the card's buttons go once one is pressed (Slack keeps them, and
@@ -122,10 +130,12 @@ Discord or Slack to run a swarm task with a time limit too short to finish:
 > Use the swarm to research the history of kazma.ai in depth, with a 5-second timeout.
 
 The task times out (`dispatch_swarm` takes the limit you ask for, from 5
-seconds to 30 minutes; 5 minutes when you name none), and within about 30
-seconds a card arrives in the same chat with Retry, Dismiss and Ask Kazma to
-diagnose. A retried task gets the same limit, so it fails again and sends a
-second card; dismiss it when you are done.
+seconds to 30 minutes; 5 minutes when you name none; in a chat with
+`/unrestricted` on, from 1 to 6 hours, so turn it off for this), and within
+about 30 seconds a card arrives in the same chat with Retry, Dismiss and Ask
+Kazma to diagnose. A retried task gets the same limit, so it most likely fails
+again and sends a second card; dismiss it when you are done. With Spaces on, try
+it in the owner's space.
 
 ## Automatic first steps
 
@@ -140,13 +150,14 @@ let Kazma take one step before asking you, per kind of problem:
 Each is off until you switch it on. Kazma takes at most one such step per piece
 of work a day (a retry that fails again is not retried again by itself), never
 on work whose effects are unknown, and then tells you what it did. The setting
-is `runs.runbooks`.
+is `runs.runbooks`. With Spaces on, they apply only to work in the owner's space.
 
 ## If something goes wrong with the supervisor
 
-The supervisor checks every 30 seconds. If it cannot check for five minutes
-(its database is away, for example), you get one "Run supervision is not
-working" message, and one more when it works again. A kind whose store cannot
+The supervisor checks every 30 seconds. If it cannot check for five minutes,
+you get one "Run supervision is not working" message, and one more when it works
+again. While Kazma's database is away it waits, and you get the database's own
+message instead. A kind whose store cannot
 be read is shown as unreadable, never as "nothing running". A Kazma restart
 in the middle of sending a message never sends it twice: the incident records
 that the message may not have arrived. A restart in the middle of an action

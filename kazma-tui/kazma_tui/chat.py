@@ -986,6 +986,16 @@ class ChatPanel(Vertical):
                     if isinstance(result, dict) and result.get("output"):
                         output = result["output"]
                         break
+            if output and data.get("result_status") == "partial":
+                from kazma_core.swarm.chat_delivery import partial_message
+                from kazma_core.swarm.task import SwarmTask, TaskResult
+
+                task_id = data.get("task_id") or ""
+                output = partial_message(
+                    SwarmTask(prompt=task, id=task_id),
+                    TaskResult(task_id=task_id, status="partial", aggregated_output=output,
+                               worker_results=data.get("results") or [], metadata=data.get("metadata") or {}),
+                )
             if output:
                 self._last_response = str(output)
                 self.write("assistant", str(output))

@@ -10,7 +10,7 @@ description: Skill manifest format and signing fields
 
 > Version: 1.0.0 | Status: Active | Last updated: 2026-06-20
 
-This document defines the formal specification for Kazma skill manifests (`skill_manifest.yaml`). Every skill installed in Kazma MUST include a valid manifest file at its root directory.
+This document defines the formal specification for Kazma skill manifests (`skill_manifest.yaml`). Every native or Hub skill MUST include a valid manifest file at its root directory (an Agent Skill has a `SKILL.md` instead).
 
 ---
 
@@ -60,8 +60,9 @@ license: string            # SPDX license identifier
 # ─── Optional Fields ────────────────────────────────────────────────
 capabilities: [string]     # list of capability tags
 dependencies:              # dependency constraints
-  core: string             #   minimum core version (semver range)
-  optional: [string]       #   optional Python package names
+  - name: string           #   package name
+    version: string        #   version range, e.g. ">=0.1.0"
+    optional: boolean      #   true for a package the skill can do without
 mcp_servers:               # MCP server configurations
   - name: string           #   server identifier
     type: string           #   transport type (stdio|sse|streamable-http)
@@ -71,7 +72,7 @@ mcp_servers:               # MCP server configurations
 permissions:               # permission declarations
   required: [string]       #   permissions needed for core functionality
   optional: [string]       #   permissions for enhanced features
-entry_point: string        # dotted module path or file name (without .py)
+entry_point: string        # file name without .py, or file name:ClassName
 config_schema: object      # JSON Schema for skill configuration
 min_core_version: string   # minimum Kazma core version (semver)
 tags: [string]             # searchable tags
@@ -144,19 +145,23 @@ These fields are not required but enhance skill functionality and discoverabilit
 
 ### `dependencies`
 
-- **Type**: `object`
+- **Type**: `list[object]`
 - **Description**: Python package dependencies.
 - **Sub-fields**:
-  - `core` (string): Minimum Kazma core version required (e.g., `">=0.1.0"`)
-  - `optional` (list[string]): Optional Python packages the skill uses
+  - `name` (string): Package name; `kazma-core` is Kazma itself
+  - `version` (string): Version range you need (e.g., `">=0.1.0"`)
+  - `optional` (boolean): `true` for a package the skill can do without
 
 ```yaml
 dependencies:
-  core: ">=0.1.0"
-  optional:
-    - numpy
-    - paho-mqtt
-    - opencv-python
+  - name: kazma-core
+    version: ">=0.1.0"
+  - name: numpy
+    optional: true
+  - name: paho-mqtt
+    optional: true
+  - name: opencv-python
+    optional: true
 ```
 
 ### `mcp_servers`
@@ -169,7 +174,7 @@ dependencies:
 ### `permissions`
 
 - **Type**: `object` or `list[string]`
-- **Description**: Permissions the skill requires. Can be a simple list or structured with `required`/`optional` sub-lists.
+- **Description**: Permissions the skill requires. Can be a simple list or structured with `required`/`optional` sub-lists. Use the simple list to have `kazma hub validate` check the names.
 - **See**: [Permission Model](#permission-model)
 
 ```yaml
@@ -189,16 +194,15 @@ permissions:
 ### `entry_point`
 
 - **Type**: `string`
-- **Description**: The Python module path or file name (without `.py` extension) that serves as the skill's entry point.
-- **Examples**: `"main"`, `"my_skill.main:run"`, `"src.plugin"`
+- **Description**: The name of the Python file (without `.py`) that serves as the skill's entry point. Without this field it is `main`. Add `:ClassName` if the skill is a class; `kazma hub sign` needs that form.
+- **Examples**: `"main"`, `"main:MySkill"`
 
-**Warnings**:
-- Relative paths (containing `/` or starting with `.`) generate a warning: use dotted module paths instead.
+**Rule**: the file lies beside the manifest. Validation does not accept a dotted path to another folder, such as `src.plugin`.
 
 ### `config_schema`
 
 - **Type**: `object`
-- **Description**: JSON Schema defining the skill's configuration options. Used by the UI to generate configuration forms.
+- **Description**: JSON Schema defining the skill's configuration options. It is there for people and tools that read the manifest.
 
 ```yaml
 config_schema:
@@ -218,7 +222,7 @@ config_schema:
 
 - **Type**: `string`
 - **Pattern**: `^\d+\.\d+\.\d+$` (semver)
-- **Description**: Minimum Kazma core version required to run this skill. If the installed core version is lower, the skill will not be loaded.
+- **Description**: Minimum Kazma core version required to run this skill. Kazma checks the form of the number, not your installed version.
 - **Examples**: `"0.5.0"`, `"1.0.0"`
 
 ### `tags`
@@ -251,10 +255,10 @@ config_schema:
 | `author`            | Yes      | string            | —       | Author or organization          |
 | `license`           | Yes      | string (SPDX)     | —       | License identifier              |
 | `capabilities`      | No       | list[string]      | `[]`    | Capability tags                 |
-| `dependencies`      | No       | object            | `{}`    | Python package dependencies     |
+| `dependencies`      | No       | list[object]      | `[]`    | Python package dependencies     |
 | `mcp_servers`       | No       | list[object]      | `[]`    | MCP server configurations       |
 | `permissions`       | No       | object/list       | `[]`    | Permission declarations         |
-| `entry_point`       | No       | string            | None    | Module entry point              |
+| `entry_point`       | No       | string            | `main`  | Module entry point              |
 | `config_schema`     | No       | object            | None    | JSON Schema for config          |
 | `min_core_version`  | No       | string (semver)   | None    | Minimum core version            |
 | `tags`              | No       | list[string]      | `[]`    | Searchable tags                 |
@@ -304,7 +308,7 @@ permissions:
 
 ### Validation
 
-- Each permission is checked against the allowlist
+- Each permission in a simple list is checked against the allowlist
 - Unknown permissions generate a **warning** and deduct -5 from the security score
 - Permissions do not cause validation failures (they are advisory)
 
@@ -360,7 +364,7 @@ mcp_servers:
 
 ## Versioning Rules
 
-Kazma uses strict semver (`X.Y.Z`) for all version fields.
+Kazma uses strict semver (`X.Y.Z`) for `version` and `min_core_version`.
 
 ### Format
 
@@ -382,21 +386,20 @@ MAJOR.MINOR.PATCH
 
 ### Compatibility Checking
 
-The `min_core_version` field uses semver comparison:
+`SkillVersioning.is_compatible()` compares two versions by number:
 
 ```python
 # Pseudo-code
-skill_version >= min_core_version
+installed_core_version >= min_core_version
 ```
 
 Example: A skill with `min_core_version: "0.5.0"` requires core version 0.5.0 or higher.
 
 ### Conflict Detection
 
-When installing a new skill:
+`SkillVersioning.resolve_conflicts()` compares a new skill with the installed ones:
 - **Same name**: Replacement (with warning)
 - **Same capabilities**: Warning (potential conflict)
-- **Cross-version**: Compatibility check via `min_core_version`
 
 ---
 
@@ -414,11 +417,11 @@ Validation is performed by `SkillValidator` (in `kazma-core/kazma_core/hub/valid
 
 - If `entry_point` is declared, the corresponding `.py` file must exist
 - Example: `entry_point: main` requires `main.py`
-- **Penalty**: -10 points if missing
+- **Penalty**: validation failure (errors list)
 
 ### Check 3: Permission Validation
 
-- Each permission is checked against the allowlist
+- Each permission in a simple list is checked against the allowlist
 - Unknown permissions generate warnings
 - **Penalty**: -5 points per unknown permission
 
@@ -430,7 +433,7 @@ Validation is performed by `SkillValidator` (in `kazma-core/kazma_core/hub/valid
 
 ### Check 5: Security Scan
 
-All `.py` files in the skill directory are scanned for dangerous patterns:
+All `.py` files in the skill directory are scanned for dangerous patterns. Each penalty counts once per file:
 
 | Pattern           | Detection         | Penalty |
 |-------------------|-------------------|---------|
@@ -452,33 +455,37 @@ All `.py` files in the skill directory are scanned for dangerous patterns:
 - Each check returns a delta (0 or negative)
 - Final score: `max(0, min(100, 100 + sum(deltas)))`
 - Validation passes only if there are **zero errors**
-- Warnings are advisory (do not block installation)
+- Warnings are advisory (do not fail validation)
 
 ---
 
 ## Security Scoring
 
-The security score (0-100) reflects the skill's safety profile:
+The security score (0-100) says how closely to look at a skill before you use it:
 
 | Score Range | Rating      | Meaning                                    |
 |-------------|-------------|--------------------------------------------|
-| 90-100      | Excellent   | No issues, safe to install                 |
-| 70-89       | Good        | Minor warnings, generally safe             |
+| 90-100      | Excellent   | Read the warnings, if there are any        |
+| 70-89       | Good        | Look at each place a warning names         |
 | 50-69       | Caution     | Several issues, review before installing   |
-| 0-49        | Risky       | Significant security concerns              |
+| 0-49        | Risky       | Do not use it before every finding is explained |
 
 ### Kazma-Certified Badge
 
-A skill receives the **Kazma-Certified** badge when:
+`kazma hub check-certification ./my-skill` shows whether a skill qualifies for the standard badge:
 1. Validation passes (zero errors)
 2. Security score >= 90
 3. All required fields are present
 4. MCP servers use valid types
-5. No hardcoded secrets detected
+5. The description has at least 20 characters
+
+The command only checks; the badge itself comes from the hub you submit the skill to.
 
 ---
 
 ## Examples
+
+The Python files and MCP servers these examples name are placeholders for your own. An example with an `entry_point` passes validation once that file exists.
 
 ### Minimal Manifest
 
@@ -505,11 +512,14 @@ capabilities:
   - telemetry_analysis
 
 dependencies:
-  core: ">=0.5.0"
-  optional:
-    - numpy
-    - opencv-python
-    - paho-mqtt
+  - name: kazma-core
+    version: ">=0.5.0"
+  - name: numpy
+    optional: true
+  - name: opencv-python
+    optional: true
+  - name: paho-mqtt
+    optional: true
 
 mcp_servers:
   - name: oil-pricing-api
@@ -517,7 +527,7 @@ mcp_servers:
     command: ["python", "-m", "oil_pricing_server"]
   - name: mqtt-broker
     type: sse
-    url: "mqtt://broker.local:1883"
+    url: "https://mqtt-bridge.example.com/sse"
 
 permissions:
   required:
@@ -566,10 +576,12 @@ capabilities:
   - market_analysis
 
 dependencies:
-  core: ">=0.1.0"
-  optional:
-    - pandas
-    - requests
+  - name: kazma-core
+    version: ">=0.1.0"
+  - name: pandas
+    optional: true
+  - name: requests
+    optional: true
 
 mcp_servers:
   - name: market-data-api
@@ -654,6 +666,8 @@ license: MIT
 - Unicode characters are allowed (e.g., Arabic text in descriptions)
 
 ### Size Limits
+
+Recommended:
 
 - Maximum file size: 64 KB
 - Maximum number of MCP servers: 20

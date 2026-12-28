@@ -726,6 +726,22 @@ def _forget_changed(approval: Any, fingerprints: dict[str, str]) -> bool:
     return any(str(shown.get(call) or "") != fp for call, fp in fingerprints.items())
 
 
+@contextlib.contextmanager
+def _approved_write(tc: Any, marks: dict[str, str], user_text: str) -> Any:
+    from kazma_core.safety.card_notes import card_language
+    from kazma_core.tools.file_write import approved_write
+
+    mark = marks.get(str(tc.get("id") or ""))
+    if tc.get("name") != "file_write" or not mark:
+        yield
+        return
+    token = approved_write.set((mark, card_language(user_text)))
+    try:
+        yield
+    finally:
+        approved_write.reset(token)
+
+
 def _approved_forget(tc: Any, approval: Any) -> Any:
     """Within: the fingerprint approved for this forget by text
     (``forget.APPROVED_FORGET``, read by the tool); nothing for another call."""
@@ -932,6 +948,14 @@ _ANSWER_WORDS = {
     "unread": "task.repeat_answer.unread",
     "gone": "task.repeat_answer.forgotten",
 }
+
+
+def _closed_card_words(tool: str, user_text: str, reason: str) -> str:
+    from kazma_core.language_lock import in_their_language
+    from kazma_ui.i18n import t
+
+    key = f"swarm.approval.tool_{reason}"
+    return in_their_language(user_text, t(key, "en", tool=tool), t(key, "ar", tool=tool))
 
 
 def _repeat_answer_words(why: str, tool: str, user_text: str) -> str:
@@ -1572,9 +1596,9 @@ async def tool_worker_node(
                     duration_ms=_dur,
                     refused=True,
                 )
-            # Per-tool wall-clock timeout (audit B: fault isolation). A hung
+            # Per-call timeout excludes approval waits (audit B). A hung
             # tool (deadlocked MCP server, wedged subprocess) previously
-            # blocked the whole turn until the outer KAZMA_TURN_TIMEOUT
+            # blocked the whole turn until the outer KAZMA_TURN_TIMEOUT_SECONDS
             # fired. Bound each call individually; a timeout is returned as
             # a HARD tool error so the loop breaker can trip after repeated
             # hangs. Config: ConfigStore agent.tool_timeout_seconds or
@@ -1637,19 +1661,33 @@ async def tool_worker_node(
                     else contextlib.nullcontext()
                 )
                 with _graph_authority, turn_scope(_turn_seen, _user_text):
-                    async with file_task.scope(_steps.get(id(tc)), human), heartbeat_ticker(
-                        str(state.get("thread_id") or ""),
-                        f"tool:{tc['name']}",
-                        deadline_s=_tool_timeout,
-                    ):
-                        if _tool_timeout and _tool_timeout > 0:
-                            result = await wait_for_bounded(
-                                execute_effect(tool_executor, state, tc, _args),
-                                timeout=_tool_timeout,
-                                what=f"tool {tc['name']}",
-                            )
-                        else:
-                            result = await execute_effect(tool_executor, state, tc, _args)
+                    from kazma_core.swarm.wait_clock import bind_deadline, step_deadline
+
+                    timer = asyncio.timeout(None)  # a waiting card pauses it
+                    async with file_task.scope(_steps.get(id(tc)), human):
+                        with bind_deadline(timer) as clock:
+                            async with heartbeat_ticker(
+                                str(state.get("thread_id") or ""),
+                                f"tool:{tc['name']}",
+                                deadline_s=_tool_timeout,
+                                card_clock=clock,
+                            ):
+                                async def run_tool() -> dict[str, Any]:
+                                    # Link just this child to its caller's timer.
+                                    async with step_deadline(None, clock):
+                                        return await execute_effect(tool_executor, state, tc, _args)
+
+                                if _tool_timeout and _tool_timeout > 0:
+                                    result = await wait_for_bounded(
+                                        run_tool(), timeout=_tool_timeout, what=f"tool {tc['name']}", deadline=timer,
+                                    )
+                                else:
+                                    result = await run_tool()
+                reason = result.get("card_reason")
+                if result.get("refused") and reason in ("denied", "timeout", "unavailable"):
+                    words = await asyncio.to_thread(_closed_card_words, tc["name"], _user_text, reason)
+                    # Preserve the plan's existing stop on any bus denial.
+                    result = dict(result, not_run=True, content=words, outcome="user_deny")
             except RefusedBeforeEffect as exc:
                 # A verified input copy can be refused before the registry
                 # is entered. Record the same non-execution as a tool refusal.
@@ -1782,7 +1820,7 @@ async def tool_worker_node(
                     final[flag] = True
             if result.get("not_run"):
                 # Held by its receipts, so it proves no plan step.
-                final["outcome"] = "policy"
+                final["outcome"] = result.get("outcome") or "policy"
             return final
 
         def _denied_result(tc: PendingToolCall, answer: Any = None) -> ToolResult:
@@ -2108,7 +2146,14 @@ async def tool_worker_node(
             # Each forget by text's fingerprint, by call: what its card shows
             # (forget_by_text.fingerprint). "" when no card could show it.
             _forget_fps: dict[str, str] = {}
+            _file_marks: dict[str, str] = dict((_answer or {}).get("file_marks") or {})
             for _tc in danger_tools:
+                if _tc.get("name") == "file_write" and _answer is None:
+                    from kazma_core.tools.file_write import file_mark
+
+                    _path = (_tc.get("arguments") or {}).get("path")
+                    if _mark := await asyncio.to_thread(file_mark, _path):
+                        _file_marks[str(_tc.get("id") or "")] = _mark
                 _git_note = await git_card_note(str(_tc.get("name") or ""), _tc.get("arguments") or {})
                 if _git_note:
                     _card_notes.append(_git_note)
@@ -2133,6 +2178,7 @@ async def tool_worker_node(
                 # (hitl_gates._PAYLOAD_MAX), and this is what an approval of
                 # a forget by text approves.
                 **({"forget_fp": _forget_fps} if _forget_fps else {}),
+                **({"file_marks": _file_marks} if _file_marks else {}),
                 "tool": primary_tool,
                 "args": primary_args,
                 "tools": tools_payload,
@@ -2253,7 +2299,8 @@ async def tool_worker_node(
         if danger_tools:
             from kazma_core.agent.tool_registry import _hitl_approved_ctx, call_authority
 
-            for tc in danger_tools:
+            marks = dict(approval.get("file_marks") or {}) if isinstance(approval, dict) else {}
+            for index, tc in enumerate(danger_tools):
                 tc_id = str(tc.get("id") or "")
                 allow = approved and (approved_ids is None or tc_id in approved_ids)
                 if allow and (tc_id in _unread or (tc_id in _repeat and not _card_named(approval, tc))):
@@ -2305,13 +2352,24 @@ async def tool_worker_node(
                     logger.info("[ToolWorker] HITL approved: %s", tc["name"])
                     # The approval covers this call, not the work it starts;
                     # a forget by text carries the fingerprint approved for it.
+                    # Advance only marks that still matched before this approved step.
+                    from kazma_core.tools.file_write import file_mark
+
+                    later = {str(t["id"]): t["arguments"].get("path") for t in danger_tools[index + 1:]
+                             if t.get("name") == "file_write" and str(t.get("id")) in marks}
+                    for key, path in list(later.items()):
+                        if await asyncio.to_thread(file_mark, path) != marks[key]:
+                            del later[key]
                     with call_authority(
                         _hitl_approved_ctx,
                         tc["name"],
                         tc.get("arguments") or {},
                         tc_id,
-                    ), _approved_forget(tc, approval):
+                    ), _approved_forget(tc, approval), _approved_write(tc, marks, _user_text):
                         results.append(await _exec_one(tc, human=approval_mode == "human"))
+                    for key, path in later.items():
+                        if fresh := await asyncio.to_thread(file_mark, path):
+                            marks[key] = fresh
                 else:
                     logger.info("[ToolWorker] HITL denied: %s", tc["name"])
                     results.append(_denied_result(tc, approval))
