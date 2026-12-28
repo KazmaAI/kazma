@@ -165,7 +165,7 @@ os._exit(19)
     assert result.returncode==19, result.stdout+result.stderr
     token=origin_state.queue(origin)
     try:
-        with pytest.raises(AcquisitionError,match='cooldown'):
+        with pytest.raises(AcquisitionError,match='asked Kazma to wait'):
             origin_state.start(origin,token,0)
     finally:
         origin_state.release(origin,token)
