@@ -2166,7 +2166,7 @@ def create_sse_chat_router(
                         for m in prior:
                             if not _ui_ok(m):
                                 continue
-                            # A question keeps its turn's id, and its time.
+                            # A question keeps its turn's id.
                             item: dict[str, Any] = _carry_turn(m, {
                                 "role": m.get("role"),
                                 "content": str(m.get("content") or "").strip(),

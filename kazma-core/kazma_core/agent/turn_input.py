@@ -1607,6 +1607,8 @@ def _with_conversation_skeleton(
             break
         role = m.get("role")
         content = m.get("content")
+        if role == "user" and isinstance(content, list):
+            content = extract_latest_user_text([m], image_marker=False)
         if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
             continue
         if role == "assistant" and m.get("tool_calls"):

@@ -324,7 +324,6 @@ def _is_question(m: Any) -> bool:
     """Whether a chat row opens a person's turn: no added words, no prompt of Kazma's own."""
     from kazma_core.agent.plan_fence import is_graph_nudge
     from kazma_core.agent.steer import opens_turn
-
     return opens_turn(m) and (bool(uid_of(m)) or not is_graph_nudge(str(m.get("content") or "")))
 
 
@@ -339,17 +338,14 @@ def _turns_of(rows: list) -> list[list[dict[str, Any]]]:
 
 
 def _merge_turn(stored: list[dict[str, Any]], copy: list[dict[str, Any]], now: str) -> list[dict[str, Any]]:
-    """One turn: *copy*'s rows, each with what its own row in *stored* holds beside the text -- for the question the
-    question, else the one of its words, in their order. An answer with its steps that *copy* does not hold stays
-    where it stood; one that still runs, at the end."""
+    """Match replies in this turn only. Keep page-only steps in place and running replies last."""
     def key(m: dict[str, Any]) -> tuple[Any, str]:
         return ("question", "") if _is_question(m) else (m.get("role"), str(m.get("content") or ""))
 
     places: dict[tuple[Any, str], list[int]] = {}
     for at, m in enumerate(stored):
         places.setdefault(key(m), []).append(at)
-    held = Counter(map(key, copy))
-    own = {words: iter(places.get(words, [])[-count:]) for words, count in held.items()}
+    own = {k: iter(places.get(k, [])[-n:]) for k, n in Counter(map(key, copy)).items()}
     rows: list[tuple[int, dict[str, Any]]] = []
     used, stood = set(), 0
     for m in copy:
@@ -437,22 +433,31 @@ def _merge_history(existing: list, converted: list) -> list:
 
 
 def _partial_turn(stored: list, rest: list) -> int:
-    """A reply id wins. Otherwise the fragment must point to just one turn."""
-    ids = {m["turn_id"] for m in rest if m.get("turn_id")}
+    """The stored turn the rows before the copy's first question belong to: the newest that alone holds one of them."""
     places = {}
     for i, turn in enumerate(stored):
         for m in turn[1:] if i else turn:
-            key = m.get("turn_id") if ids else (m.get("role"), str(m.get("content")))
+            key = m.get("role"), str(m.get("content"))
             if places.setdefault(key, i) != i:
                 places[key] = 0
-    if ids:
-        hits = {places[k] for k in ids if k in places}
-        return hits.pop() if len(hits) == 1 else 0
-    return next((i for m in rest if (i := places.get((m.get("role"), str(m.get("content")))))), 0)
+    return max((places.get((m.get("role"), str(m.get("content"))), 0) for m in rest), default=0)
 
 
-def _legacy_rows(stored, copy, named, first, start, posted):
-    stop = next((named[uid_of(t[0])] for t in copy[1:] if uid_of(t[0]) in named), len(stored) - bool(posted))
+def _name_history(stored, copy, named):
+    """Older gateways named page questions one submission late. Never claim today's submission."""
+    missing = {}
+    for t in copy[1:-1]:
+        if (uid := uid_of(t[0])) and uid not in named:
+            missing.setdefault(str(t[0].get("content")), []).append(uid)
+    for i in range(len(stored) - 1, 0, -1):
+        question = stored[i][0]
+        if not uid_of(question) and (ids := missing.get(str(question.get("content")))):
+            named[uid := ids.pop()] = i
+            stored[i][0] = dict(question, turn_uid=uid)
+
+
+def _legacy_rows(stored, copy, named, first, start):
+    stop = next((named[uid_of(t[0])] for t in copy[1:] if uid_of(t[0]) in named), len(stored))
     surviving = {str(t[0].get("content")) for t in copy[1:] if not uid_of(t[0])}
     old = [m for i, t in enumerate(stored) if start <= i and (i < stop or (
                first and i > first and str(t[0].get("content")) in surviving))
@@ -467,42 +472,32 @@ def _legacy_rows(stored, copy, named, first, start, posted):
 
 
 def _merge_transcript(existing: list, converted: list, *, said_at: float | None = None) -> list:
-    """Keep proven history, then follow the checkpoint, isolating named turns from legacy matching."""
+    """The page's rows, turn by turn: a question's id decides, words only where a side has no id."""
     stored, copy = _turns_of(existing), _turns_of(converted)
     named = {uid_of(t[0]): i for i, t in enumerate(stored) if i and uid_of(t[0])}
     now = datetime.now(UTC).isoformat()
+    _name_history(stored, copy, named)
     first = named.get(uid_of(copy[1][0]), 0) if len(copy) > 1 else 0
     start = _partial_turn(stored, copy[0]) if copy[0] else first
     if start and copy[0] and any(named.get(uid_of(t[0]), start + 1) <= start for t in copy[1:]):
         start = 0
+    start = start or max(0, first - 1)
     out = [dict(m) for turn in stored[:start] for m in turn]
     if start and copy[0]:
-        turn = stored[start]
-        out.extend(_merge_turn(turn, [turn[0], *copy[0]], now))
-        copy[0] = []
-        start += 1
-    # The page may already hold the just-submitted question, before it was named.
-    last = stored[-1]
-    fresh = copy[-1][0] if len(copy) > 1 else {}
-    posted = (len(stored) > 1 and len(last) == 1 and not uid_of(last[0]) and uid_of(fresh)
-              and uid_of(fresh) not in named and last[0].get("content") == fresh.get("content"))
-    legacy, size = _legacy_rows(stored, copy, named, first, start, posted)
+        out.extend(_merge_turn(stored[start], [stored[start][0], *copy[0]], now))
+        copy[0], start = [], start + 1
+    legacy, size = _legacy_rows(stored, copy, named, first, start)
     pos = 0
     for i, turn in enumerate(copy):
         if i and (uid := uid_of(turn[0])):
-            rows = _merge_turn(stored[named[uid]] if uid in named else [], turn, now)
-            if posted and turn is copy[-1]:
-                rows[0].update({k: last[0][k] for k in ("ts", "author") if k in last[0]})
-            out.extend(rows)
+            out.extend(_merge_turn(stored[named[uid]] if uid in named else [], turn, now))
         elif turn:
             pos += len(turn)
             out.extend(legacy[pos - len(turn):None if pos == size else pos])
     later = now if said_at is None else datetime.fromtimestamp(said_at, UTC).isoformat()
     for m in reversed(out):
         if _is_question(m):
-            if not m.get("ts"):
-                m["ts"] = later
-            later = m["ts"]
+            later = m["ts"] = m.get("ts") or later
     return out
 
 
