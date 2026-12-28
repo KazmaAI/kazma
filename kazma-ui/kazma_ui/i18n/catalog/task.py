@@ -41,8 +41,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # A long task's step whose receipt never closed, found after a restart:
     # {check} is how to check it (agent/unknown_outcome.check_line).
     "task.another_effect": {"en": "Another action started at {when} ({position} of {total}). ", "ar": "بدأ إجراء آخر في {when} ({position} من {total}). "},
-    "task.answer_changed": {"en": "I couldn't save your answer. Check the current task before answering again.",
-                            "ar": "تعذّر حفظ إجابتك. راجع المهمة الحالية قبل الإجابة مجددًا."},
+    "task.answer_changed": {"en": "The task changed while I was checking your message. Review the current task before replying.",
+                            "ar": "تغيّرت المهمة أثناء مراجعة رسالتك. راجع المهمة الحالية قبل الرد."},
     "task.answer_stopped": {"en": "The task stopped before I could save your answer.",
                             "ar": "توقفت المهمة قبل أن أتمكن من حفظ إجابتك."},
     "task.effect_uncertain": {

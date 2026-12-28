@@ -454,6 +454,12 @@ def _open_task_effects(ledger: TaskLedger) -> list[dict[str, Any]]:
     return [r for r in rows if r["effect_id"] in people and not fence.theirs(people[r["effect_id"]])]
 
 
+def same_effect_wait(active: TaskLedger | None, ledger: TaskLedger, previous: dict[str, Any]) -> bool:
+    """A receipt read can outlast its plan, or the plan can switch to an approval."""
+    return bool(active and active.task_id == ledger.task_id and active.asker == ledger.asker
+                and active.task_state == "waiting" and active.waiting_on == previous)
+
+
 def refresh_effect_wait(ledger: TaskLedger, *, unless: Callable[[], bool] | None = None) -> bool | None:
     """Before asking or reading a reply, include calls interrupted during this wait.
 
@@ -466,12 +472,18 @@ def refresh_effect_wait(ledger: TaskLedger, *, unless: Callable[[], bool] | None
         return None
     wait = ledger.waiting_on
     previous = deepcopy(wait)
+
+    def unchanged() -> bool | None:
+        # No write means no transaction guard. Check again before the turn continues.
+        active = get_ledger_store().active_for(ledger.thread_id)
+        return False if same_effect_wait(active, ledger, previous) else None
+
     rows = _open_task_effects(ledger)
     if "remaining" not in wait and wait.get("ref") == wait.get("tool"):
         # A question stored by tool name alone needs one clear match.
         matches = [r for r in rows if r["tool"] == wait["ref"]]
         if len(matches) != 1:
-            return False
+            return unchanged()
         wait.update(ref=matches[0]["effect_id"], step_id=matches[0].get("step") or "")
     queue = wait.setdefault("remaining", [])
     _number_effects(wait, queue)
@@ -482,7 +494,7 @@ def refresh_effect_wait(ledger: TaskLedger, *, unless: Callable[[], bool] | None
             wait["total"] += 1
             queue.append(_queued_effect(row, wait["total"]))
     if not _advance_effect(ledger) and wait == previous:
-        return False
+        return unchanged()
     if save_effect_wait(ledger, previous, unless=unless):
         return True
     logger.warning("[tasks] changed plan could not refresh its question")
@@ -496,9 +508,7 @@ def save_effect_wait(ledger: TaskLedger, previous: dict[str, Any], *, unless: Ca
     def still_waiting() -> bool:
         # Checked inside save's transaction. The same plan can now be waiting on a card.
         active = store.active_for(ledger.thread_id)
-        return bool(active and active.task_id == ledger.task_id and active.asker == ledger.asker
-                    and active.task_state == "waiting" and active.waiting_on == previous
-                    and (unless is None or unless()))
+        return same_effect_wait(active, ledger, previous) and (unless is None or unless())
 
     return store.save(ledger, unless=still_waiting)
 

@@ -254,31 +254,46 @@ class TestAsked:
         assert self.current().counters["effect_answers"] == ["0", "1", "b"]
         self.executor.execute.assert_not_awaited()
 
-    @pytest.mark.parametrize("case", ["save", "read", "change", "approval", "new", "new_call"])
-    async def test_command_refresh_interrupted(self, ar, case, monkeypatch):
+    @pytest.mark.parametrize(("case", "when"), [
+        *((case, "extra") for case in ("save", "read", "change", "new_call")),
+        *((case, when) for case in ("approval", "new")
+          for when in ("answer", "weather", "miss", "read_error", "save_error")),
+    ])
+    async def test_command_refresh_interrupted(self, ar, case, when, monkeypatch):
+        if when == "miss":
+            parking.notify_origin.return_value = False
         await self.open_calls(["email_send"])
         initial = self.current().waiting_on
-        if case not in ("approval", "new"):
+        if when == "extra":
             self.j.begin("cmd", "hash", "t", "shell_exec")
         inspect = type(self.j).inspect
 
+        def change():
+            if case in ("change", "approval"):
+                assert parking.park_task_for_approval("t", "gate")[0]
+            if case in ("new", "new_call"):
+                replacement = self.current()
+                replacement.task_id, replacement.task_state = "new", "running"
+                replacement.goal, replacement.waiting_on = "different task", {}
+                assert self.store.save(replacement)
+
         def read(db, *args, **kwargs):
-            if "open_since" in kwargs:
-                if case == "read":
+            if "open_since" in kwargs and when != "save_error":
+                change()
+                if case == "read" or when == "read_error":
                     raise OSError("busy")
-                if case in ("change", "approval"):
-                    assert parking.park_task_for_approval("t", "gate")[0]
-                if case in ("new", "new_call"):
-                    replacement = self.current()
-                    replacement.task_id, replacement.task_state = "new", "running"
-                    replacement.goal, replacement.waiting_on = "different task", {}
-                    assert self.store.save(replacement)
             return inspect(db, *args, **kwargs)
 
+        def fail_save(*a, **kw):
+            change()
+            raise OSError("busy")
+
         monkeypatch.setattr(type(self.j), "inspect", read)
+        if when == "save_error":
+            monkeypatch.setattr(parking, "save_effect_wait", fail_save)
         if case == "save":
             monkeypatch.setattr(type(self.store), "save", lambda *a, **kw: False)
-        said = await self.turn(self.done, "mail")
+        said = await self.turn(self.weather if when == "weather" else self.done, "mail")
         current = self.current()
         assert "shell_exec" not in said and not current.counters["effect_answers"]
         if case in ("change", "approval", "new", "new_call"):
@@ -297,6 +312,17 @@ class TestAsked:
             assert not current.stop_reason
         else:
             assert current.waiting_on == initial
+        self.executor.execute.assert_not_awaited()
+
+    @pytest.mark.parametrize("reading", [True, False])
+    async def test_command_error_same_wait(self, ar, reading):
+        question = await self.open_calls(["email_send"])
+        initial = self.current().waiting_on
+        target, method = (type(self.j), "inspect") if reading else (parking, "save_effect_wait")
+        with patch.object(target, method, side_effect=OSError("busy")):
+            said = await self.turn(self.weather if reading else self.done, "mail")
+        assert said == (self.reply if reading else question)
+        assert self.current().waiting_on == initial and self.current().task_state == "waiting"
         self.executor.execute.assert_not_awaited()
 
     async def test_command_asker(self, ar):
