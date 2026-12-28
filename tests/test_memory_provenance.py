@@ -291,6 +291,8 @@ def test_short_value_sources(mem, prompt, quote, link):
     words = "O+ B- C++ 3:30 7.5 -5 1,5 I'm son’s ٤٫٢ M"
     cases = [(words, v, "agent_asserted") for v in "O B C 3 7 5 m s ٤".split()]
     cases.extend([(quote, "O+", "agent_asserted"), (words, "O+", "user_explicit"), (words, "M", "user_explicit")])
+    cases.extend([("C#", "C", "agent_asserted"), ("C#", "C#", "user_explicit"),
+                  ("blood type:O+", "O+", "user_explicit"), ("مقاسي:M،وفصيلة", "M", "user_explicit")])
     for i, (note, value, label) in enumerate(cases):
         fact = dict(subject="user", predicate=f"field_{i}", object=value)
         if link:

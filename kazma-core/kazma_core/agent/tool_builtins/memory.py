@@ -172,7 +172,7 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
         mine = own_words(latest)
         if is_remember_request(mine) and is_plain(latest):
             # Keep signs, apostrophes and numeric separators inside a single value.
-            tokens = re.findall(r"[\w+−-]+(?:['’.,:٫٬،/][\w+−-]+)*", mine)
+            tokens = re.findall(r"(?:[\w+#−-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", mine)
             if judged.strip() in tokens:
                 source = USER_EXPLICIT
     return None, source
