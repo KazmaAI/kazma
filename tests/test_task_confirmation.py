@@ -51,9 +51,9 @@ class Model:
         if isinstance(self.second, tuple):
             ordinary, final = self.second
             step = len(self.calls) + ordinary
-            if step == 3 and final in ("error", "cut", "failure", "overflow"):
-                if final == "overflow":
-                    raise LLMError("long", transient=False, kind="context_overflow")
+            if step == 3 and final == "overflow":
+                raise LLMError("long", transient=False, kind="context_overflow")
+            if step == 3 and final in ("error", "cut", "failure"):
                 raise ValueError("failed") if final == "error" else ConnectionError()
             if step == 4 and final in ("", "Let me check that.", "overflow"):
                 return _FakeResp(content="58 km.")
@@ -154,18 +154,16 @@ def delivery_model(prompt, second, monkeypatch):
     return model
 
 def expected_reply(model, second):
-    if second == "later":
-        return model.first + "\n\n58 km\n\nNo moons."
-    if second in (*BESIDE, "prior"):
-        assert len(model.calls) == (4 if second == "prior" else 3)
-        return model.first + ("\n\n58 km." if second == "prior" else f"\n\n{BESIDE[second]}\n\nSaved.")
+    if second in (*BESIDE, "prior", "later"):
+        assert len(model.calls) == (4 if second in ("prior", "later") else 3)
+        notes = {"later": "58 km\n\nNo moons.", "prior": "58 km."}
+        return model.first + "\n\n" + (notes[second] if second in notes else BESIDE[second] + "\n\nSaved.")
     if isinstance(second, tuple):
         ordinary, final = second
         assert len(model.calls) == 3 - ordinary + (not final) and "ok:web_search" in str(model.calls[-1])
         final = final or "58 km."
-        if ordinary or final.startswith(model.first):
-            return final
-        return model.first if final in ("DONE", "تم", "Done ✅") else model.first + "\n\n" + final
+        suffix = "" if final in ("DONE", "تم", "Done ✅") else "\n\n" + final
+        return final if ordinary or final.startswith(model.first) else model.first + suffix
     if second in ("retry", "backup"):
         assert len(model.calls) == 3
         return model.first + ("\n\n٥٨" if model.first.startswith("ع") else "\n\n58")
@@ -203,8 +201,9 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
                 from kazma_ui.reply_sink import _number_failure
                 assert texts[0] == model.first and len(texts) == 2 and rows[-1]["parts"][-1]["notice"]
                 saved = [dict(type="text", stretch=0, text=model.first), dict(type="tool", name="web_search")]
-                warning = dict(type="text", text="\n\n".join(texts), partial="\n\n\n\n".join(texts), notice=True)
-                assert _number_failure(saved, [warning]) == [dict(type="text", text=texts[1], notice=True, placed=True, stretch=1)]
+                for partial in (model.first, "\n\n\n\n".join(texts)):
+                    warning = dict(type="text", text="\n\n".join(texts), partial=partial, notice=True)
+                    assert _number_failure(saved, [warning]) == [dict(type="text", text=texts[1], notice=True, placed=True, stretch=1)]
                 assert rows[-1]["content"] == "\n\n".join(texts) and model.first not in texts[1]
                 return
             if second == "prior":

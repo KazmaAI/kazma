@@ -609,8 +609,9 @@ def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]
         last = next((p for p in reversed(existing_parts) if p.get("type") == "text"), {})
         if not last.get("notice"):
             n = next_stretch(existing_parts)
-            if partial and partial.split() == notice["text"].split():
-                notice["text"] = notice["text"].removeprefix(str(last.get("text") or "").strip() + "\n\n")
+            previous = str(last.get("text") or "").strip()
+            if partial.split() == notice["text"].split() or partial == previous and notice["text"].startswith(previous + "\n\n"):
+                notice["text"] = notice["text"].removeprefix(previous + "\n\n")
             elif partial:
                 if existing_parts and existing_parts[-1] is last and not last.get("settled"):
                     n = max(0, n - 1)
