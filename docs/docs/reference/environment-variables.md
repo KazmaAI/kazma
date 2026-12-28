@@ -253,7 +253,6 @@ after.
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
 | `KAZMA_WORKSPACE` | active WorkspaceStore / the projects folder | Prod root policy | The first workspace of a fresh install (never one inside Kazma's install); afterwards the active workspace row wins. |
-| `KAZMA_VECTOR_COLLECTION` | unset | No | Read by no code: setting it changes nothing. |
 | `KAZMA_VECTOR_MODEL` | `BAAI/bge-m3` | No | Legacy alias for the embedding model id (prefer `KAZMA_EMBED_MODEL`). |
 | `KAZMA_EMBED_PROVIDER` | `local` | No | Embedding provider (`local` or `openai-compatible`). |
 | `KAZMA_EMBED_MODEL` | `BAAI/bge-m3` | No | Embedding model id (overrides `memory.embedding.model`). |
