@@ -27,7 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -217,6 +217,7 @@ def test_x_fixed_rules(language, width):
         expect(page.locator("#xr-fixed-0 [role=alert]:visible")).to_contain_text(
             "السطر 2" if language == "ar" else "Line 2", use_inner_text=True)
         sites.fill("example.org")
+        at_rest(page)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         with page.expect_response("**/api/x/reply") as response:
             save.click()
