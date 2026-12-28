@@ -678,9 +678,8 @@ async def _continue_running_task(
         # The question goes to the origin chat once (the 3a-3f review: it
         # was built and dropped, so nobody was ever asked).
         if parked is not None and question:
-            from kazma_core.agent.task_parking import notify_origin
-
-            await notify_origin(parked, question)
+            with as_the_asker(asker):
+                await _send_effect_question(parked, question)
         _left[tid] = turn
         logger.warning(
             "[turn_resume] runtime task thread=%s has uncertain effect (%s); parked without retry",
@@ -705,6 +704,14 @@ async def _continue_running_task(
         return 1
     started, _ = await continue_turn(graph, turn, drive=drive)
     return int(bool(started))
+
+
+async def _send_effect_question(led: Any, question: str) -> None:
+    from kazma_core.agent.task_liveness import unless_driven
+    from kazma_core.agent.task_parking import mark_effect_asked, notify_origin
+
+    if await notify_origin(led, question):
+        await asyncio.to_thread(unless_driven, led.thread_id, lambda still: mark_effect_asked(led, unless=still))
 
 
 async def _resume_runtime_tasks(
@@ -765,16 +772,37 @@ async def _resume_runtime_tasks(
             continue
         if not refusal and led.waiting_on.get("kind") == "effect_uncertain":
             from kazma_core.agent.task_liveness import unless_driven
-            from kazma_core.agent.task_parking import _format_effect_uncertain_question, notify_origin
+            from kazma_core.agent.task_parking import _format_effect_uncertain_question, effect_asked
 
             if handled is not None:
                 handled.add(tid)
             with as_the_asker(whose):
                 def refresh_wait(still: Any) -> bool:
-                    from kazma_core.agent.task_parking import _advance_effect
+                    from kazma_core.agent.task_parking import _advance_effect, number_effects, queued_effect
 
-                    if not _advance_effect(led):
+                    nonlocal led
+                    fresh = store.active_for(tid)
+                    if not fresh or fresh.task_id != led.task_id or fresh.waiting_on.get("kind") != "effect_uncertain":
                         return False
+                    led, wait = fresh, fresh.waiting_on
+                    rows = _open_effects(tid, float(led.task_created_at or 0))
+                    changed = "remaining" not in wait and wait.get("ref") == wait.get("tool")
+                    if changed:
+                        matches = [r for r in rows if r["tool"] == wait["ref"]]
+                        if len(matches) != 1:
+                            return False
+                        wait.update(ref=matches[0]["effect_id"], step_id=matches[0].get("step") or "")
+                    queue = wait.setdefault("remaining", [])
+                    number_effects(wait, queue)
+                    known = {wait["ref"], *led.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
+                    for row in rows:
+                        if row["effect_id"] not in known:
+                            wait["total"] += 1
+                            queue.append(queued_effect(row, wait["total"]))
+                            changed = True
+                    if not _advance_effect(led) and not changed:
+                        # A typed reply took the short path but the check never ran.
+                        return "answered_turn" in led.waiting_on and not effect_asked(led.waiting_on) and still()
                     if store.save(led, unless=still):
                         return True
                     logger.warning("[turn_resume] changed plan could not refresh its question")
@@ -786,8 +814,9 @@ async def _resume_runtime_tasks(
                 except _READ_ERRORS:
                     logger.warning("[turn_resume] cannot read receipts for %s", tid[:12])
                     continue
-                if led.waiting_on:
-                    await notify_origin(led, _format_effect_uncertain_question(led, tool_name=led.waiting_on["tool"]))
+                if led.waiting_on and not effect_asked(led.waiting_on):
+                    question = _format_effect_uncertain_question(led, tool_name=led.waiting_on["tool"])
+                    await _send_effect_question(led, question)
         if led.task_state != "running":
             # The legacy scan must not bypass a person's decision. A task that
             # waits for their information holds none: a cut turn of its chat is
