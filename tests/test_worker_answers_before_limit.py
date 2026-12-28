@@ -202,7 +202,7 @@ async def test_engine_records_partial(worker, monkeypatch, backup):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("pattern", "expected"), [
-    ("conditional", "success"), ("first_valid", "success"), ("vote", "partial"),
+    ("conditional", "success"), ("first_valid", "success"), ("vote", "partial"), ("collect", "partial"),
 ])
 async def test_answer_contributors(monkeypatch, pattern, expected):
     from kazma_core.swarm import SwarmConfig, SwarmTask
@@ -228,6 +228,10 @@ async def test_answer_contributors(monkeypatch, pattern, expected):
     )
     result = await engine.dispatch(task)
     assert result.status == expected
+    if pattern == "collect":  # no combined answer: every worker's own one is said
+        said = stopped_findings(result)
+        assert all(f"**{name}**: {text}" in said for name, text in [("one", "yes"), ("two", "no"), ("three", "yes")])
+        return
     assert result.aggregated_output == ("no" if routing else "yes")
     # The answer alone, not a list of steps: nothing of this run is missing.
     assert stopped_findings(result) == ("yes" if expected == "partial" else "")

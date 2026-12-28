@@ -403,7 +403,7 @@ before a refusal too. A task the autoscaler took records it there
   one step more. A Refiner that fails, has no model or runs out of
   time leaves the unrefined result: a WARNING and
   `kazma_swarm_failures_total{site="refiner"}`, `metadata.refiner.status =
-  "failed"`. A failed or partial pipeline is not refined (no report over a
+  "failed"`. A pipeline with a step that did not finish is not refined (no report over a
   broken run). Before, its output never reached the stored result and, on
   failure, a "raw report" stood in for it.
 
@@ -530,7 +530,7 @@ Exponential backoff: `base_delay * 2**(attempt-1)`. One taxonomy with the LLM la
 
 ### 5.3 TimeoutGuard (`swarm/reliability.py`)
 
-If that last request fails or returns no text, normal failure and fallback rules apply. A schema rejection can start another attempt when retries are configured.
+If the last request for a short answer (§1.0e) fails or returns no text, normal failure and fallback rules apply. A schema rejection can start another attempt when retries are configured.
 
 | Field | Default |
 |---|---|

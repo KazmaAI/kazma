@@ -124,7 +124,9 @@ def stopped_findings(result: Any, prompt: str = "Read") -> str:
         return ""
     reason = (getattr(result, "error", "") or "").strip()
     workers = getattr(result, "worker_results", ()) or ()
-    if result.status == "partial" and workers and all(r.status == "success" for r in workers):
+    combined = getattr(result, "aggregated_output", None) or getattr(result, "synthesized_output", None)
+    whole = len(workers) == 1 or (workers and combined)  # else each worker's own answer is listed below
+    if result.status == "partial" and whole and all(r.status == "success" for r in workers):
         return _output_of(result)  # all of it is done, only answered early
 
     def body(text: str, error: str = "") -> str:

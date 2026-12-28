@@ -2129,7 +2129,6 @@ class SwarmEngine:
         try:
             if status == "success" and answer_stopped_early(task, worker_results):
                 status = "partial"
-                metadata = {**(metadata or {}), "result_status": status}
             task.status = _task_status_for(status)
             if status not in _RESULT_STATUS_TO_TASK:
                 logger.warning("[SwarmEngine] task '%s' ended with an unknown status %r: recorded failed",
