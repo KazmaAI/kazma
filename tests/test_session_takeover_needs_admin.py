@@ -122,7 +122,7 @@ def test_the_shared_team_switch_still_opens_it(monkeypatch):
 # ── through the command, as each sender ──────────────────────────────────
 
 
-@pytest.mark.parametrize("title", ["New York", "Start مراجعة"])
+@pytest.mark.parametrize("title", ["New York", "Start مراجعة", "This Week", "Here We Go", "Current Events"])
 def test_switch_uses_the_full_title_in_the_senders_directory(title, monkeypatch):
     _seed(title, "web-aaaa1111")
     _, bound, sessions = _run("/switch " + title, STRANGER, monkeypatch, admin=False)

@@ -40,7 +40,7 @@ def _parse(text: str) -> tuple[str, str] | None:
         low = rest.split(None, 1)
         if cmd != "switch" and low[0].lower() in {"new", "start"}:
             return ("new", low[1].strip() if len(low) > 1 else "")
-        if low[0].lower() in {"here", "current", "this"}:
+        if (rest if cmd == "switch" else low[0]).lower() in {"here", "current", "this"}:
             return ("here", "")
         return ("switch", rest)
     return None
