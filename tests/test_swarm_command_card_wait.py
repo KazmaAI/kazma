@@ -97,7 +97,9 @@ async def test_broadcast_keeps_finished_worker(command, advance, monkeypatch):
 
     monkeypatch.setattr(engine, "_dispatch", dispatch)
     monkeypatch.setattr(engine, "_dispatch_worker_by_name", worker)
-    assert await command(engine, "broadcast") == "answer"
+    reply = await command(engine, "broadcast")
+    assert "Partial result" in reply
+    assert reply.split("\n\n", 1)[1] == "✅ **a**: answer"
 
 
 async def test_broadcast_limit(command, advance):

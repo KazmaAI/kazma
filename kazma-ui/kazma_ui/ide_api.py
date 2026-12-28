@@ -162,9 +162,10 @@ def create_ide_router() -> APIRouter:
             return {"ok": False, "error": "unknown checkpoint"}
         return {"ok": True, **review}
 
-    async def _restored(checkpoint_id: str, path: str = "", hunk_index: int = -1) -> dict[str, Any]:
+    async def _restored(checkpoint_id: str, path: str = "", hunk_index: int = -1,
+                        review_digest: str | None = None) -> dict[str, Any]:
         try:
-            return await (await _service()).restore_file_checkpoint(checkpoint_id, path, hunk_index)
+            return await (await _service()).restore_file_checkpoint(checkpoint_id, path, hunk_index, review_digest)
         except Exception as exc:
             return _restore_failure(exc)
 
@@ -183,7 +184,8 @@ def create_ide_router() -> APIRouter:
             return {"ok": False, "error": "Missing 'path'"}
         if idx < 0:
             return {"ok": False, "error": "hunk_index out of range"}
-        return {**await _restored(checkpoint_id, path, idx), "path": path, "hunk_index": idx}
+        return {**await _restored(checkpoint_id, path, idx, payload.get("review_digest")),
+                "path": path, "hunk_index": idx}
 
     @router.post("/checkpoints/{checkpoint_id}/restore-path")
     async def restore_one_path(checkpoint_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:

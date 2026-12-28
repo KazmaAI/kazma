@@ -86,6 +86,58 @@ def _tokens() -> dict[str, tuple[str, str]]:
 
 TOKENS = _tokens()
 
+_HOOKS = [
+    ("hooks.slack-gov.com", "/commands/A/"),
+    ("hooks.slack.com:443", "/actions/B/"),
+    ("HOOKS.SLACK.COM", "/SERVICES/C/"),
+    ("DISCORD.COM", "/API/WEBHOOKS/123/"),
+    ("www.discord.com", "/api/webhooks/456/"),
+    ("discord.com:443", "/api/webhooks/789/"),
+    ("outlook.office.com", "/webhook/example/"),
+    ("outlook.office.com:443", "/webhook/other/"),
+    ("prod.region.logic.azure.com", "/workflows/test?sig="),
+    ("prod.region.logic.azure.com:443", "/workflows/other?sig="),
+    ("x.api.powerplatform.com", "/run?x=1&sig="),
+    ("x.environment.api.powerplatform.com", "/other/"),
+    *(("hooks.slack.com", f"/{kind}/T123/B456/") for kind in
+      ("services", "workflows", "triggers", "actions", "commands")),
+    ("discord.com", "/api/webhooks/123/"),
+    ("ptb.discordapp.com", "/api/v10/webhooks/456/"),
+    ("canary.discord.com", "/api/webhooks/789/"),
+    ("example.webhook.office.com", "/webhookb2/example/IncomingWebhook/"),
+]
+for _host, _path in _HOOKS:
+    TOKENS[_host + _path] = (f"call this: https://{_host}{_path}{_PAD} please", _path + _PAD)
+
+
+@pytest.mark.parametrize("suffix", [")", ",", "\x60", "|name", r"\n", '"', "'", "<", ">", ";curl", "$var"])
+def test_repair_hook_boundary(suffix):
+    from kazma_core.security.approval_args import redact_arguments
+
+    host = "https://hooks.slack.com"
+    command = "curl " + host + "/services/" + _PAD + suffix
+    assert token_shapes.mask_tokens(command) == "curl " + host + "****" + suffix
+    assert redact_arguments("shell_exec", {"command": command})["command"].endswith(suffix)
+
+
+@pytest.mark.parametrize("scheme", ["http://", r"https:\/\/"])
+def test_repair_hook_scheme(scheme):
+    slash = scheme[-2:] if "\\" in scheme else "/"
+    host = scheme + "hooks.slack.com"
+    assert token_shapes.mask_tokens(host + slash + "services" + slash + "T" + slash + _PAD) == host + "****"
+
+
+@pytest.mark.parametrize("query", ["?sig=", "?other=1&sig=", r"?a=1\u0026sig=", "?a=1&amp;amp;sig=", "?a=1%26sig%3D"])
+def test_repair_signature(query):
+    prefix = "https://example.org/a" + query
+    assert token_shapes.mask_tokens(prefix + _PAD + "&end=2") == prefix + "****&end=2"
+
+
+@pytest.mark.parametrize("host,path", _HOOKS)
+def test_webhook_keeps_only_host(host, path):
+    text, _ = TOKENS[host + path]
+    assert token_shapes.mask_tokens(text) == f"call this: https://{host}**** please"
+
 
 @pytest.mark.parametrize("name", sorted(TOKENS))
 def test_each_shape_is_masked(name):

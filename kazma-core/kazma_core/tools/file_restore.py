@@ -26,19 +26,20 @@ logger = logging.getLogger(__name__)
 __all__ = ["file_restore", "planned_changes", "restore_refusal"]
 
 
-def _plan(checkpoint_id: str, path: str, hunk_index: int) -> list[Any]:
+def _plan(checkpoint_id: str, path: str, hunk_index: int, review_digest: str | None = None) -> list[Any]:
     from kazma_core.ide.file_checkpoints import get_file_checkpoint_store
 
     return get_file_checkpoint_store().plan(
         str(checkpoint_id or "").strip(), str(path or "").strip(),
-        None if hunk_index is None or int(hunk_index) < 0 else int(hunk_index))
+        None if hunk_index is None or int(hunk_index) < 0 else int(hunk_index), review_digest)
 
 
-def planned_changes(checkpoint_id: str, path: str = "", hunk_index: int = -1) -> list[str]:
+def planned_changes(checkpoint_id: str, path: str = "", hunk_index: int = -1,
+                    review_digest: str | None = None) -> list[str]:
     """What the restore would change now, one line per file; empty when every
     file is already as the checkpoint holds it. ValueError when it cannot be
     planned. Blocking."""
-    return [step.said() for step in _plan(checkpoint_id, path, hunk_index) if step.changes]
+    return [step.said() for step in _plan(checkpoint_id, path, hunk_index, review_digest) if step.changes]
 
 
 def _refusal(now: list[str], changes: Any) -> str | None:

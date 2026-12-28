@@ -1,18 +1,19 @@
-# Put the framework's metrics on the kazma.ai website, once a day.
+# Put the framework's metrics on the kazma.ai website, once a week.
 #
 # Generates METRICS.md and metrics.json at the head of main, then
 # scripts/sync_site_metrics.py makes ONE open pull request on the private
 # website repo (KazmaAI/KazmaAI) carry them, and fails unless it does. Merging
-# that pull request deploys the site (Cloudflare Pages); nothing here merges,
-# and nothing here writes to this repository (contents: read -- main is
+# that pull request deploys the site (Cloudflare Pages). The website's own CI
+# merges it when every check is green; nothing here merges, and nothing here
+# writes to this repository (contents: read -- main is
 # protected, and GitHub will not let the Actions app bypass a ruleset on a
 # personal-account repository; docs/docs/ops/branch-protection.md section 3).
 #
-# Daily, not per push: every update of the website branch builds a Cloudflare
-# Pages preview, and 529 framework pushes in September 2026 meant 529 preview
-# builds -- more than the Pages free plan's 500 a month -- for numbers the site
-# only needs daily. For an immediate refresh: Actions > Sync Metrics > Run
-# workflow.
+# Weekly (the owner's choice, 2026-12-27; daily before), not per push: every
+# update of the website branch builds a Cloudflare Pages preview, and 529
+# framework pushes in September 2026 meant 529 preview builds -- more than the
+# Pages free plan's 500 a month. The freshness check below (`verify`) runs as
+# often. For an immediate refresh: Actions > Sync Metrics > Run workflow.
 #
 # Until 2026-09-27 this ran on every push and was green while the site got
 # nothing: it looked the pull request up with `gh pr view <branch>`, which
@@ -31,7 +32,7 @@ name: Sync Metrics
 
 on:
   schedule:
-    - cron: "23 4 * * *" # daily, 04:23 UTC
+    - cron: "23 4 * * 0" # weekly, Sunday 04:23 UTC
   workflow_dispatch: # Actions > Sync Metrics > Run workflow
 
 permissions:

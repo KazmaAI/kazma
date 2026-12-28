@@ -249,7 +249,7 @@ group and reports every check before the queue merges it.
 
 ## 3. Repository refreshes go through a pull request
 
-The daily metrics workflow reads main with `contents: read`. Its website
+The weekly metrics workflow reads main with `contents: read`. Its website
 publication uses the existing website credential. A separate job checks
 the collection receipt, README and pending changelog entries on main
 ([Website metrics](website-metrics.md)).

@@ -58,6 +58,7 @@ def test_a_dead_guard_pages(tmp_path, monkeypatch, _fresh):
     (key, title, detail), kw = _fresh[0]
     assert key == "guard.gone" and kw["severity"] == "critical"
     assert "60 min" in detail and "KazmaAgent" in detail
+    assert "hung" in detail and "restart the PC" in detail and "--reload" in detail
 
 
 def test_a_missing_heartbeat_pages(tmp_path, monkeypatch, _fresh):

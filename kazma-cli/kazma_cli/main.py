@@ -308,6 +308,12 @@ def main() -> None:
 
 def _run_serve(port: int) -> None:
     """Start the Kazma WebUI server."""
+    from kazma_core.security.boot_guard import secret_refusal
+
+    if refusal := secret_refusal():
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
+
     # Windows: switch to WindowsSelectorEventLoopPolicy BEFORE uvicorn creates
     # its loop. ProactorEventLoop (the Windows default) is incompatible with
     # psycopg's async connections (used by AsyncPostgresSaver checkpointer) —
@@ -374,15 +380,8 @@ def _run_serve(port: int) -> None:
     import socket as _socket
 
     host = _posture_host
-    _KNOWN_BAD = "kazma-local-dev-secret"
     _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
     existing = (_os_posture.environ.get("KAZMA_SECRET") or "").strip()
-    if existing == _KNOWN_BAD:
-        print(
-            "\n  [SECURITY] KAZMA_SECRET is the old hardcoded default — "
-            "refusing to start. Unset it or set a strong random secret.\n"
-        )
-        sys.exit(1)
     is_loopback = host.lower() in _LOOPBACK
     if not existing:
         if not is_loopback:
