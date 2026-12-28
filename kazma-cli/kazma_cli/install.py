@@ -49,11 +49,12 @@ from kazma_cli.port_setup import PortChoice, PortRefused, choose_for_install, ke
 from kazma_cli.workspace_setup import WorkspaceFolderChoice, WorkspaceFolderRefused
 from kazma_cli.setup import (
     _SYSTEM_ATTEMPTS,
-    _SYSTEM_RETRY_WAIT_S,
+    _SYSTEM_RETRY_WAIT_S as _SYSTEM_RETRY_WAIT_S,
     _ask,
     _env_path,
     _extra_requirements,
     _optional_note,
+    _retry_step,
     _run_step,
     _set_env_value,
     _step_attempts,
@@ -1211,7 +1212,7 @@ def _execute(plan: list[PlannedStep], machine: Machine, platform, say, log) -> t
             not_done.append(item.step.title)
             continue
         say(f"-> {item.step.title}", "brand")
-        ok, detail = _attempt(item, machine, env_path, say, log)
+        ok, detail, attempt = _attempt(item, machine, env_path, say, log)
         if ok and detail == RESTART:
             restart_needed = engine_waits = True
             continue
@@ -1224,7 +1225,9 @@ def _execute(plan: list[PlannedStep], machine: Machine, platform, say, log) -> t
         if not ok and item.step.dep:
             ok = _installed_anyway(item.step, platform, machine, say)
         if not ok:
-            say(f"   FAILED: {detail}", "fail")
+            from kazma_core.english_count import count_noun
+
+            say(f"   FAILED after {count_noun(attempt, 'attempt')}: {detail}", "fail")
             not_done.append(item.step.title)
             failed.add(item.part)
             continue
@@ -1235,16 +1238,8 @@ def _execute(plan: list[PlannedStep], machine: Machine, platform, say, log) -> t
     return not_done, restart_needed
 
 
-def _attempt(item: PlannedStep, machine: Machine, env_path: Path, say, log) -> tuple[bool, str]:
-    ok, detail = False, ""
-    for attempt in range(1, item.attempts + 1):
-        ok, detail = _run_planned(item, machine, env_path, log)
-        if ok or attempt == item.attempts:
-            break
-        say(f"   failed ({detail.split(':', 1)[0]}); trying again in {_SYSTEM_RETRY_WAIT_S:.0f} s"
-            f" (attempt {attempt + 1} of {item.attempts})")
-        machine.sleep(_SYSTEM_RETRY_WAIT_S)
-    return ok, detail
+def _attempt(item: PlannedStep, machine: Machine, env_path: Path, say, log) -> tuple[bool, str, int]:
+    return _retry_step(item.step, lambda: _run_planned(item, machine, env_path, log), item.attempts, say, machine.sleep)
 
 
 def install(options, machine: Machine | None = None) -> int:
@@ -1476,6 +1471,7 @@ def _memory_model_step(python: str, model: str | None, profiles=None) -> object 
             "print('A remote memory model: nothing to download.')")
     imports = "from kazma_core.memory.embedder import download_local_model; " \
               "from kazma_core.memory.embedding_profiles import install_model; "
+    imports += "from kazma_core.http_tls import SetupDownload;\nwith SetupDownload(): "
     return Step(f"download the memory model ({size or model or 'the one the settings name'})",
                 (python, "-P", "-c", imports + call))
 

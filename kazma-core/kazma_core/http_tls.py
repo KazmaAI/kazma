@@ -20,7 +20,11 @@ the system store) -- a different trust root on purpose, untouched here.
 from __future__ import annotations
 
 import logging
+import math
 import threading
+import time
+from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -74,3 +78,51 @@ def open_download(url: str, *, timeout: float) -> Any:
 def prewarm() -> None:
     """Build the context now (call from a worker thread at startup)."""
     shared_ssl_context()
+
+
+def _retry_seconds(value: str) -> int | None:
+    try:
+        value = value.strip()
+        if value.isascii() and value.isdecimal():
+            seconds = int(value)
+        else:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                return None
+            seconds = math.ceil(date.timestamp() - time.time())
+        return seconds if 0 <= seconds <= 120 else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+class SetupDownload:
+    """Keep a short, recognizable failure even across the model helper processes."""
+    def __enter__(self):
+        return self
+
+    def check_length(self, response, received):
+        headers = getattr(response, "headers", None) or {}
+        size = str(headers.get("Content-Length", ""))
+        if not headers.get("Content-Encoding") and size.isdecimal() and len(size) < 20 and received < int(size):
+            raise IncompleteRead(b"", int(size) - received)
+
+    def __exit__(self, exc_type, exc, tb):
+        error, seen = exc, set()
+        while isinstance(error, Exception) and id(error) not in seen:
+            seen.add(id(error))
+            response = getattr(error, "response", None)
+            code = getattr(response, "status_code", getattr(error, "code", None))
+            if isinstance(code, int):
+                if code not in (408, 429, 500, 502, 503, 504):
+                    break
+                headers = getattr(response if response is not None else error, "headers", None) or {}
+                delay = _retry_seconds(headers.get("Retry-After", ""))
+                hint = f", retry after {delay} s" if delay is not None else ""
+                message = getattr(error, "msg", None) or getattr(response, "reason_phrase", "")
+                raise OSError(f"Download server busy (HTTP {code} {str(message)[:160]!r}){hint}") from exc
+            if isinstance(error, (ConnectionError, TimeoutError, IncompleteRead)) or type(error).__name__ == "RemoteProtocolError":
+                raise OSError(f"Download server busy or unreachable ({str(error)[:160]!r})") from exc
+            if isinstance(error, OSError) and error.errno is not None:
+                break
+            reason = getattr(error, "reason", None)
+            error = reason if isinstance(reason, Exception) else error.__cause__ or error.__context__

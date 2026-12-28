@@ -406,6 +406,34 @@ _SYSTEM_ATTEMPTS = 3
 _SYSTEM_RETRY_WAIT_S = 15.0
 
 
+def _retry_step(step, run_once, attempts, say, sleep):
+    """Only our own downloads can extend the normal step budget."""
+    waits = (15, 30, 45, 75, 105)
+    for attempt in range(1, len(waits) + 2):
+        ok, detail = run_once()
+        if ok or getattr(step, "optional", False):
+            break
+        child = any("download_local_model" in arg or arg.endswith("ocr_models.py") for arg in getattr(step, "argv", ()))
+        failure = next((line for line in reversed(detail.splitlines()[-6:])
+                        if line.startswith("OSError: Download server busy")), "") if child else detail
+        busy = (detail.startswith("Download server busy") if getattr(step, "action", "") else
+                child and failure.startswith("OSError: Download server busy"))
+        limit = len(waits) + 1 if busy else attempts
+        if attempt >= limit:
+            break
+        wait = _SYSTEM_RETRY_WAIT_S
+        reason = detail.split(":", 1)[0]
+        if busy:
+            reason, _, hint = failure.partition(", retry after ")
+            hint = hint.removesuffix(" s")
+            wait = waits[attempt - 1]
+            if hint.isdecimal() and len(hint) <= 3 and int(hint) <= 120:
+                wait = max(wait, int(hint))
+        say(f"   failed ({reason}); trying again in {wait:.0f} s (attempt {attempt + 1} of {limit})")
+        sleep(wait)
+    return ok, detail, attempt
+
+
 def _step_attempts(step) -> int:
     """How often a step of a system install is tried: once for an optional
     one (``Step.optional``: ClamAV's daemon; a wait that ran its course is
@@ -608,24 +636,21 @@ def _setup_system(options, *, run=subprocess.run, which=None, ask=input, platfor
             _say(f"-> {step.title}: left for later (an earlier step it needs did not finish)")
             continue
         _say(f"-> {step.title}")
-        ok, detail = False, ""
-        attempts = _step_attempts(step)
-        for attempt in range(1, attempts + 1):
+
+        def checked(step=step):
             ok, detail = do(step)
             if not ok and installed_anyway(step):
                 _say(f"   installed, though the installer answered {detail.split(':', 1)[0]}")
                 ok = True
-            if ok or attempt == attempts:
-                break
-            _say(f"   failed ({detail.split(':', 1)[0]}); trying again in {_SYSTEM_RETRY_WAIT_S:.0f} s"
-                 f" (attempt {attempt + 1} of {attempts})")
-            sleep(_SYSTEM_RETRY_WAIT_S)
+            return ok, detail
+
+        ok, detail, attempt = _retry_step(step, checked, _step_attempts(step), _say, sleep)
         if not ok and step.optional:
             _say(f"   {_optional_note(detail)}")
             optional_left.add(step.dep)
             continue
         if not ok:
-            _say(f"   FAILED after {count_noun(_SYSTEM_ATTEMPTS, 'attempt')}: {detail}")
+            _say(f"   FAILED after {count_noun(attempt, 'attempt')}: {detail}")
             not_done.append(step.title)
             if step.dep:
                 failed_deps.add(step.dep)
@@ -815,16 +840,20 @@ def _run_engine_steps(steps, *, run=subprocess.run, opener=None, command: str) -
     """The engine's setup steps in order; False (said) at the first that
     fails or waits for a Windows restart."""
     from kazma_core import container_engine_setup as ces
+    from kazma_core.english_count import count_noun
 
     for step in steps:
         _say(f"-> {step.title}")
-        ok, detail = ces.run_action(step.action, run=run, log=lambda m: _say(f"   {m}"),
-                                    opener=opener)
+
+        def once(step=step):
+            return ces.run_action(step.action, run=run, log=lambda m: _say(f"   {m}"), opener=opener)
+
+        ok, detail, attempt = _retry_step(step, once, 1, _say, time.sleep)
         if ok and detail == ces.RESTART:
             _say(f"Restart Windows to finish WSL, then run {command} again: it continues where it stopped.")
             return False
         if not ok:
-            _say(f"   FAILED: {detail}")
+            _say(f"   FAILED after {count_noun(attempt, 'attempt')}: {detail}")
             _say(f"Run {command} again: it repairs what is missing and keeps what is there.")
             return False
         if detail:
