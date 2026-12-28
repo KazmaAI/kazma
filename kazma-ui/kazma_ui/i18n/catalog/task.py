@@ -11,6 +11,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again.",
         "ar": "لم أتمكن من مسح المحادثة بالكامل. قد أظلّ متذكّرةً رسائلك السابقة. أرسل /reset مجددًا.",
     },
+    "chat.compact_done": {
+        "en": "I shortened the earlier context and kept the latest exchange.",
+        "ar": "اختصرتُ السياق السابق وأبقيتُ آخر سؤال وجوابه.",
+    },
+    "chat.compact_small": {
+        "en": "There is no earlier context I can shorten.",
+        "ar": "لا يوجد سياق سابق يمكنني اختصاره.",
+    },
+    "chat.compact_busy": {
+        "en": "This chat has work in progress. Try again when it finishes.",
+        "ar": "هناك عمل جارٍ في هذه المحادثة. حاول مجددًا بعد انتهائه.",
+    },
+    "chat.compact_failed": {
+        "en": "I couldn't confirm that the saved context was shortened.",
+        "ar": "لم أتمكن من التأكد من اختصار السياق المحفوظ.",
+    },
     "task.checkpoint_unavailable": {
         "en": "I couldn't read the saved progress after {tool}, so I stopped without repeating it. {check}",
         "ar": "تعذّرت قراءة التقدّم المحفوظ بعد {tool}، فتوقفت دون تكرارها. {check}",
