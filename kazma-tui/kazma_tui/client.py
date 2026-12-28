@@ -29,11 +29,15 @@ class TerminalClient:
     def __init__(self) -> None:
         self.http: httpx.AsyncClient | None = None
         self._lock = asyncio.Lock()
+        self._failures = 0
 
     async def http_client(self) -> httpx.AsyncClient:
         """The terminal's one HTTP client, its server chosen on first use."""
+        failures = self._failures
         async with self._lock:
             if self.http is None:
+                if failures != self._failures:  # Discovery failed while we waited.
+                    raise Unavailable
                 bases = await asyncio.to_thread(local_api.candidate_api_bases)
                 if not bases:
                     raise Unavailable
@@ -51,8 +55,10 @@ class TerminalClient:
                             continue
                     else:
                         raise Unavailable
-                except BaseException:
+                except BaseException as exc:
                     await client.aclose()
+                    if not isinstance(exc, asyncio.CancelledError):  # a search that was stopped found nothing out
+                        self._failures += 1
                     raise
                 self.http = client
             return self.http
@@ -67,7 +73,7 @@ class TerminalClient:
             response = await client.send(req)
             response.raise_for_status()
             return response.json()
-        except (httpx.HTTPError, ValueError, OSError) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:
             logger.warning("Terminal API request failed (%s)", type(exc).__name__)
             raise Unavailable from None
 

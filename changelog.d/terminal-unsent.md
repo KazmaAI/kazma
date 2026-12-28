@@ -1,5 +1,5 @@
-## Terminal chat returns unsent messages to the input box (2026-12-28)
+## Terminal chat gives your message back when Kazma can't be reached (2026-12-28)
 
-**Chat** · The terminal restores your draft when it cannot reach Kazma or Kazma refuses the message before starting a reply.
+**Chat** · Your message comes back into the box when the server check times out or the address is mistyped.
 
-Unsent messages stay out of the terminal’s local history. If the connection breaks after sending, check the reply in web Chat before sending again.
+When neither address answers, the requests that wait share that answer, and the next one looks again. Once an address has answered, the terminal stays with it, also when a tunnel answered with 502.

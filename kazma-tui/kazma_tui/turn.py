@@ -136,7 +136,7 @@ class Turn:
         path = f"/api/chat/sessions/{quote(self.session, safe='')}"
         try:
             http = await client.http_client()
-        except (Unavailable, httpx.HTTPError, OSError, ValueError):
+        except (Unavailable, httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
             # Only discovery reads have run. No message could have left.
             self.state, self.why = "unsent", "turn.unreachable"
             return
