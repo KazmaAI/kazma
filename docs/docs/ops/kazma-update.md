@@ -29,7 +29,7 @@ That is the whole update. Then, only when it applies:
 | You pulled with `git pull` yourself, or the server reports its packages are behind (`install.requirements_unmet`) | `python -m kazma_cli update --reinstall -y` |
 | Documents run in the container profile | `python scripts/document_worker_image.py build` ([below](#documents-after-an-update)) |
 
-Three things break an install, and the update does none of them:
+Five things to watch for when updating:
 
 - **A bare `uv sync`.** uv makes the environment match exactly the extras
   named on its command line and removes every other package: run without
@@ -45,7 +45,8 @@ Three things break an install, and the update does none of them:
   rewrites every package (`uv pip install --reinstall`), at most twice with a
   short pause, and counts the update done only when Kazma imports in a fresh
   Python. Every step's whole output is in `.kazma/update.log`. If it still
-  fails, Kazma stays stopped and the update names the error.
+  fails, the update names the error and Kazma stays stopped; a
+  [release install](#release-install) first goes back to its previous version.
 - **New packages need something outside Python.** After the packages, the
   update downloads the Chromium build the installed Playwright launches
   (only where the browser tools were set up), and puts each container setup
@@ -97,8 +98,8 @@ before it to the new one and checks that Kazma still runs on its data
    (or as waiting only for a model to be set up), keep the setting and every
    database the old release made, and log no error.
 
-A release that fails it is not published. CI runs the same drill on every
-push, on Linux and Windows, from the newest release to a wheel built from that
+A release that fails it is not published. CI runs the same drill on every change
+before it reaches `main`, on Linux and Windows, from the newest release to a wheel built from that
 commit. Nothing of an install on the machine running it is read or written.
 
 ## What it does (release install) {#release-install}
@@ -116,13 +117,16 @@ the files of a release's source archive, with no `.git`, and a marker,
 2. Refuses an archive with anything but files under `kazma-<version>/`: no
    links, no path outside it, nothing where your own files live.
 3. Replaces the files the new release ships and removes those it no longer
-   ships. Your `.env`, `kazma-data`, `.venv`, `.kazma`, `kazma.local.yaml` and
-   any file you added are never touched. Every file replaced or removed is
+   ships. Your `.env`, `kazma-data`, `.venv`, `.kazma` and `kazma.local.yaml` are
+   never touched, nor is a file you added, unless the new release ships one of the
+   same name. Every file replaced or removed is
    moved into `.kazma\update\backup-<old version>-<time>` first.
 4. Installs the release's locked package versions with Kazma held stopped, as
    after a git pull, and starts it again.
 5. If that install is refused or fails, puts the previous files back, and
-   their packages with them. The newest backup is kept; older ones are removed.
+   their packages with them. If the old packages cannot be installed again
+   either, it says so and names the repair, `python -m kazma_cli update --reinstall -y`.
+   The newest backup is kept; older ones are removed.
 6. If the update is cut off (a crash, a power cut), the next `kazma update` says
    so and completes it. The backups of both are kept.
 
@@ -140,7 +144,7 @@ the files of a release's source archive, with no `.git`, and a marker,
    restores the staged and working copies from that same object. A conflict
    leaves the edits in the stash and the command exits with status 3.
 5. **Reinstall** editable package with preserved extras (fresh Python process).
-   A running server is stopped for this step alone, through its guard (see
+   A running server is stopped for this step and the next, through its guard (see
    [below](#the-server-is-stopped-and-started-for-you)), and started again after.
 6. **Postflight** — HEAD matches `origin/main` and `kazma_cli` / `kazma_core`
    import. Failure is reported; the CLI will not claim “complete” if broken.
@@ -150,7 +154,7 @@ Resolve file locks, then use the printed reset and stash commands with their
 exact IDs. Repair packages with `python -m kazma_cli update --reinstall -y`.
 A verified checkout alone does not establish that installation finished.
 
-State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off.
+State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off. Local edits the cut-off update had saved stay in the git stash; the update prints the command that applies them.
 
 ## Daily update alerts
 
@@ -167,6 +171,8 @@ the date of the last successful PostgreSQL check separately. An unavailable
 server or list produces no new PostgreSQL notice.
 
 ## Commands
+
+On Windows, type `python -m kazma_cli update` wherever this page says `kazma update` ([why](#when-the-server-says-its-packages-are-behind)).
 
 ```bash
 kazma update              # check + confirm + sync main + reinstall
@@ -199,11 +205,11 @@ Kazma's packages cannot be replaced while the server has them loaded: on Windows
 
 The confirmation question says this before anything happens; `-y` skips the question. The pause is the same one `kazma_guard.py --pause` takes, under the update's own name. The guard sends its "supervision paused" and "resumed" messages as for any pause. A pause you took yourself is never lifted by the update.
 
-**When the install fails**, Kazma stays stopped. Its packages may be half replaced, and the guard would keep restarting a server that may not boot. The update says so, and the repair is the same command: it takes over the pause and starts Kazma when it succeeds. To start Kazma as it is instead, run `python scripts/service/kazma_guard.py --resume`. Either way, the pause lifts itself after two hours and the guard then starts Kazma.
+**When the install fails**, Kazma stays stopped (a [release install](#release-install) first puts its previous version back, and starts it when that works). Its packages may be half replaced, and the guard would keep restarting a server that may not boot. The update says so, and the repair is the same command: it takes over the pause and starts Kazma when it succeeds. To start Kazma as it is instead, run `python scripts/service/kazma_guard.py --resume`. Either way, the pause lifts itself after two hours and the guard then starts Kazma.
 
 **Without a guard**, the update refuses a running server before anything changes: stop the server, run the update, and start the server again.
 
-The git update stops the server for the reinstall alone. The pull runs while Kazma serves, as a deploy's pull does. If Kazma is still busy when the reinstall is due, the checkout is put back and nothing is installed.
+The git update stops the server only for the reinstall and the check after it. The pull runs while Kazma serves, as a deploy's pull does. If Kazma is still busy when the reinstall is due, the checkout is put back and nothing is installed.
 
 ## When the server says its packages are behind
 
