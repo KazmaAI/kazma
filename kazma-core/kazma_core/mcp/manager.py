@@ -427,6 +427,7 @@ def _gate_mcp_path_access(
         }
 
     thread_id = get_current_thread_id() or ""
+    target = None
     for p in paths:
         result = check_path_access(p, mode, thread_id=thread_id)
         if not result.allowed:
@@ -442,6 +443,31 @@ def _gate_mcp_path_access(
                 "is_error": True,
                 "outcome": "hard",
             }
+        if isinstance(arguments.get("path"), str) and p == _path_value(arguments["path"]):
+            target = p, result
+    if target and mode == "write" and not {"binary", "image", "media"} & set(raw_tool_name.lower().split("_")):
+        from kazma_core.tools.text_newlines import save_refusal
+
+        edit = isinstance(arguments.get("edits"), list) or any(
+            old in arguments and new in arguments
+            for old, new in (("oldText", "newText"), ("old_string", "new_string"), ("old_text", "new_text"))
+        )
+        if raw_tool_name == "edit_file" and arguments.get("dryRun") is True:
+            return None
+        def has_loss(value: Any) -> bool:
+            # The complete argument tree already passed the depth and size bounds.
+            if isinstance(value, dict):
+                return any(has_loss(v) for k, v in value.items() if not _is_path_key(k))
+            if isinstance(value, (list, tuple)):
+                return any(map(has_loss, value))
+            return isinstance(value, str) and "\ufffd" in value
+
+        lossy = has_loss(arguments)
+        if edit or lossy:
+            name, access = target
+            path = Path(access.resolved)
+            if path.is_file() and (reason := save_refusal(path, name)):
+                return {"content": reason, "is_error": True, "refused": True, "outcome": "refused"}
     return None
 
 
@@ -675,6 +701,15 @@ class _SyncProcessAdapter:
 # ══════════════════════════════════════════════════════════════════════════
 # AsyncMCPManager
 # ══════════════════════════════════════════════════════════════════════════
+
+
+async def _division_refusal(server: str, tool: str, *, ask: bool = True) -> dict[str, Any] | None:
+    from kazma_core.division_runtime import check_division_tool, division_result
+
+    error = await division_result(check_division_tool(tool, server=server, ask=ask))
+    if error:
+        return {"content": error, "is_error": True, "refused": True}
+    return None
 
 
 class AsyncMCPManager:
@@ -1054,7 +1089,9 @@ class AsyncMCPManager:
 
     # ── Spec surfaces (resources / prompts / sampling / roots) ──────
 
-    async def list_resources(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_resources(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``resources/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1063,6 +1100,11 @@ class AsyncMCPManager:
                 continue
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
+                continue
+            refusal = await _division_refusal(handle.name, "resources/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -1092,6 +1134,9 @@ class AsyncMCPManager:
                 "content": f"MCP server '{server_name}' not connected.",
                 "is_error": True,
             }
+        refusal = await _division_refusal(handle.name, "resources/read")
+        if refusal:
+            return refusal
         routed, scope_err = await self._route_workspace_scope(server_name, handle)
         if scope_err is not None:
             return scope_err
@@ -1124,7 +1169,9 @@ class AsyncMCPManager:
             "is_error": False,
         }
 
-    async def list_prompts(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_prompts(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``prompts/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1133,6 +1180,11 @@ class AsyncMCPManager:
                 continue
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
+                continue
+            refusal = await _division_refusal(handle.name, "prompts/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -1167,6 +1219,9 @@ class AsyncMCPManager:
                 "content": f"MCP server '{server_name}' not connected.",
                 "is_error": True,
             }
+        refusal = await _division_refusal(handle.name, "prompts/get")
+        if refusal:
+            return refusal
         routed, scope_err = await self._route_workspace_scope(server_name, handle)
         if scope_err is not None:
             return scope_err
@@ -1386,6 +1441,17 @@ class AsyncMCPManager:
         Returns:
             Dict with ``content`` (str) and ``is_error`` (bool).
         """
+        handle = self._servers.get(server_name)
+        if handle is not None:
+            server_name = handle.name
+            refusal = await _division_refusal(server_name, tool_name)
+            if refusal:
+                return refusal
+        return await self._execute_checked_tool(server_name, tool_name, arguments)
+
+    async def _execute_checked_tool(
+        self, server_name: str, tool_name: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
         handle = self._servers.get(server_name)
         if handle is None or not handle.connected:
             return {
@@ -2483,16 +2549,6 @@ class UnifiedToolExecutor:
         # check those keys fed ran only when the MODEL named a user_id: an
         # authorization decided by model-written text, which protected nothing.
 
-        try:
-            from kazma_core.division_runtime import check_division_tool
-
-            _div_err = await check_division_tool(tool_name)
-            if _div_err:
-                # Refused before effect: nothing ran (tool_loop_breaker).
-                return {"content": _div_err, "is_error": True, "refused": True}
-        except Exception:
-            logger.debug("[Unified] division check skipped", exc_info=True)
-
         # ── Try local first ────────────────────────────────────────
         if self._local is not None:
             local_tool = self._local.get_tool(tool_name)
@@ -2501,12 +2557,12 @@ class UnifiedToolExecutor:
                 return await self._local.execute(tool_name, arguments)
 
         # ── Try MCP ────────────────────────────────────────────────
-        if self._mcp is not None and self._mcp.is_mcp_tool(tool_name):
+        if self._mcp is not None:
             # An MCP server's tool is a host tool (Spaces S1-20): the server
             # is a command Kazma runs as itself, for every space.
             from kazma_core.spaces.scope import spaces_enforced
 
-            if spaces_enforced():
+            if spaces_enforced() and self._mcp.is_mcp_tool(tool_name):
                 from kazma_core.spaces.tools import tool_refusal
 
                 refusal = await asyncio.to_thread(tool_refusal, tool_name)
@@ -2514,6 +2570,9 @@ class UnifiedToolExecutor:
                     return {"content": refusal, "is_error": True, "refused": True}
             server_name = self._mcp.get_server_for_tool(tool_name)
             if server_name:
+                refusal = await _division_refusal(server_name, tool_name)
+                if refusal:
+                    return refusal
                 # ── HITL gate for MCP tools ──────────────────────────
                 # MCP tools are runtime-discovered. A read-shaped name is not
                 # an approval. Skip the bus only when this call was actually
@@ -2630,7 +2689,14 @@ class UnifiedToolExecutor:
                 from kazma_core.agent.dispatch_effects import note_effect_invocation
 
                 note_effect_invocation(tool_name)
-                _mcp_result = await self._mcp.execute_mcp_tool(server_name, tool_name, arguments)
+                dispatch = (
+                    self._mcp._execute_checked_tool
+                    if isinstance(self._mcp, AsyncMCPManager)
+                    else self._mcp.execute_mcp_tool
+                )
+                _mcp_result = await dispatch(server_name, tool_name, arguments)
+                if _mcp_result.get("refused"):
+                    return _mcp_result
                 _was_error = bool(_mcp_result.get("is_error"))
                 try:
                     from kazma_core.agent.tool_hooks import apply_post_tool_hooks

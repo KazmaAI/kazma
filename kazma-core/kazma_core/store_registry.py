@@ -465,6 +465,7 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
     ".runtime-writer.lock": DataDirEntry("the server process's local writer fence", "machine", reason="OS ownership is reacquired after restore; the inode is never copied", backed_up=False),
     "swarm_registry.json": DataDirEntry(
         "the swarm's registered workers", "bundle", state=True, config=True),
+    "swarm_registry.json.unread-*": DataDirEntry("unreadable worker files kept for recovery", "bundle", state=True),
     "swarm_templates.json": DataDirEntry(
         "the operator's own worker templates", "bundle", state=True, config=True),
     "attachments": DataDirEntry(
@@ -999,6 +1000,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     ".runtime-state-id": _install("the state volume's identity"),
     ".runtime-writer.lock": _install("the server process's writer fence"),
     "swarm_registry.json": _install("the install's swarm workers, set by the admin", today="refuses"),
+    "swarm_registry.json.unread-*": _install("recovery copies of the install's workers", today="refuses"),
     "swarm_templates.json": _install("worker templates stay the install's", today="refuses"),
     # The owner's space keeps these folders; every other space keeps its own
     # under spaces/<id>/ once Spaces is enforced (spaces.files, S1-19).
