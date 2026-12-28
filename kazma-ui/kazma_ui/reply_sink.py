@@ -611,7 +611,7 @@ def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]
             n = next_stretch(existing_parts)
             previous = str(last.get("text") or "").strip()
             if partial.split() == notice["text"].split() or partial == previous and notice["text"].startswith(previous + "\n\n"):
-                notice["text"] = notice["text"].removeprefix(previous + "\n\n")
+                notice = dict(notice, text=notice["text"].removeprefix(previous + "\n\n"))
             elif partial:
                 if existing_parts and existing_parts[-1] is last and not last.get("settled"):
                     n = max(0, n - 1)
