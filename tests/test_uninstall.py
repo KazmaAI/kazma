@@ -433,3 +433,19 @@ def test_a_failed_backup_drops_nothing(tmp_path) -> None:
     assert not ok and "nothing was dropped" in said
     assert len(run.calls) == 1, "no DROP after a failed backup"
     assert not list(machine.data.glob("kazma-database-*.dump"))
+
+
+@pytest.mark.parametrize("elsewhere", [True, False])
+def test_uninstall_stop_code_five_only_for_other_folder(tmp_path, elsewhere):
+    class StillAnswering(Runner):
+        def __call__(self, argv, **kw):
+            result = super().__call__(argv, **kw)
+            if "--pause" in argv:
+                result.returncode = 5
+            return result
+
+    machine = _machine(tmp_path, runner=StillAnswering(folder=str(tmp_path / "other") if elsewhere else None))
+    item = next(i for i in un.build_plan(machine) if "--pause" in i.argv)
+    assert (5 in item.ok_codes) is elsewhere
+    code = un.main(["-y"], machine=machine, say=lambda message: None)
+    assert code == (un.EXIT_DONE if elsewhere else un.EXIT_NOT_DONE)
