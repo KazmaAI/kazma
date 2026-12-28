@@ -296,8 +296,8 @@ def test_short_value_sources(mem, prompt, quote, link):
     cases.extend([("AB+", "AB-", "agent_asserted"), ("AB+", "AB", "agent_asserted"),
                   ("XL", "XL+", "agent_asserted"), ("12.5", "12", "agent_asserted"),
                   ("١٢:٣٠", "١٢", "agent_asserted"), ("AB+", "AB+", "user_explicit")])
-    cases.extend(("AB+", "AB" + minus, "agent_asserted") for minus in (" -", "–", "‑", "⁻"))
-    cases += [(quote.replace("O+", "AB+"), "AB+", "agent_asserted"), ("XL", "XL +", "agent_asserted")]
+    cases.extend(("AB+", "AB" + minus, "agent_asserted") for minus in (" -", "–", "‑", "⁻", "-.", "-،", "-!", "-؟"))
+    cases += [(quote.replace("O+", "AB+"), "AB+", "agent_asserted"), ("XL", "XL +", "agent_asserted"), ("AB+", "(AB-)", "agent_asserted")]
     for i, (note, value, label) in enumerate(cases):
         fact = dict(subject="user", predicate=f"field_{i}", object=value)
         if link:

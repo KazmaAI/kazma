@@ -168,18 +168,18 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     from kazma_core.memory.query_terms import content_terms
     from kazma_core.memory.remember_request import is_remember_request
 
-    def signed(text: str) -> str:
+    def tokens(text: str) -> list[str]:
         normal = unicodedata.normalize("NFKC", text).translate(str.maketrans("−‐‑‒–—﹣", "-------"))
-        return re.sub(r"(?<=\w)\s+(?=[+#-](?!\w))", "", normal)
-    literal = signed(judged.strip())
-    unindexed = literal and not content_terms(literal)
-    if unindexed or (source in USER_SOURCES and re.fullmatch(r"[A-Za-z0-9_+#'-]+|[\d٫٬،:.,/+-]+", literal)):
+        normal = re.sub(r"(?<=\w)\s+(?=[+#-](?!\w))", "", normal)
+        return re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", normal)
+    parts = tokens(judged)
+    if len(parts) == 1 and (not content_terms(judged) or re.fullmatch(r"[a-zA-Z0-9_+#'-]+|[\d٫٬،:.,/+-]+", parts[0])):
         mine = own_words(latest)
-        tokens = re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", signed(mine))
-        if not is_plain(latest) or literal.casefold() not in {word.casefold() for word in tokens}:
+        words = tokens(mine)
+        if not is_plain(latest) or parts[0].casefold() not in {word.casefold() for word in words}:
             if source in USER_SOURCES:
                 source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
-        elif unindexed and source == AGENT_ASSERTED and literal in tokens and is_remember_request(mine):
+        elif source == AGENT_ASSERTED and not content_terms(judged) and parts[0] in words and is_remember_request(mine):
             source = USER_EXPLICIT
     return None, source
 
