@@ -102,7 +102,7 @@ A failure before the swap leaves live data untouched. The staging dir is preserv
 
 ## Postgres migration
 
-When the source is Postgres-backed, the bundle also includes a `data/postgres.dump` produced by `pg_dump -Fc` (custom format — handles `bytea` blobs natively, ~7× smaller than plain text).
+Postgres sources require `data/postgres.dump` from `pg_dump -Fc` in custom format, which handles `bytea` blobs natively and is about 7× smaller than plain text. If the dump, document store or data files are incomplete, export exits with an error and names the retained archive. Verify and import refuse it, even for older bundles. Keep the source installation, check `KAZMA_DATABASE_URL` and the client tools, then export again.
 
 ### Discovery — `pg_dump` / `pg_restore`
 

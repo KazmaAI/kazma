@@ -15,10 +15,7 @@ Strategy (v1, "SQLite-portable"):
     (:func:`kazma_core.memory.backup._backup_one`). These are the portable
     SQLite files, copied as-is regardless of source backend.
   * **Postgres shared-state** (settings, chat_sessions, checkpoints): when
-    the source backend is Postgres, these live in Postgres, NOT SQLite. v1
-    reads them through their store APIs and writes SQLite copies into the
-    bundle so the target can ingest them uniformly. (When the source is
-    already SQLite, the file copy above already captures them.)
+    the source backend is Postgres, a custom-format dump carries these tables.
   * **The data dir's other entries** (``assets/``): everything
     :func:`kazma_core.store_registry.carried_in_bundle` says travels --
     the swarm's worker registry and templates, attachments, documents,
@@ -47,9 +44,12 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+from kazma_core.errors import described_error
 from kazma_core.migration.bundle import (
     BUNDLE_VERSION,
+    _PG_FAILURES,
     Manifest,
+    incomplete_parts,
     render_meta_env,
     sha256_file,
     sweep_working_folders,
@@ -64,9 +64,7 @@ __all__ = ["ExportRefused", "export_bundle"]
 
 
 class ExportRefused(RuntimeError):
-    """The export was not made: the data folder it would read holds no Kazma
-    installation, or the bundle (the vault and its key) could not be made
-    readable by this account only."""
+    """No usable export was made. An incomplete archive may remain."""
 
 
 def _installation_problem(data_dir: Path, backend: str) -> str | None:
@@ -136,6 +134,13 @@ _SETTINGS_ROWS = "settings_rows.json"
 #: Never copied out of a carried folder: Python's caches, and the packages a
 #: project installs again from its own lock file.
 _SKIP_INSIDE = frozenset({"__pycache__", "node_modules"})
+
+
+def _database_error(message: str, exc: Exception) -> str:
+    # A portable manifest must never include verbose development diagnostics.
+    # It also needs plain strings because asdict deep-copies its values.
+    info = described_error(message, exc, level=logging.WARNING)
+    return f"{message} ({info.code}, ref: {info.ref})."
 
 
 def export_bundle(
@@ -269,10 +274,8 @@ def export_bundle(
             if _safe_copy(src, staging / "data" / name):
                 manifest.table_counts[name] = _count_tables(src)
 
-    # 5. Postgres shared-state → SQLite for portability (v1).
-    #    settings.db / chat_sessions.db / checkpoints may live in Postgres.
-    if is_postgres():
-        _log("Source is Postgres — dumping shared-state tables to SQLite…")
+    # 5. The shared tables live only in the source database.
+    if source_backend == "postgres":
         _dump_postgres_shared_state(staging, manifest, _log)
 
     # 6. The data dir's other entries, verbatim under assets/: the swarm's
@@ -297,9 +300,18 @@ def export_bundle(
         # A missing quarantine blob used to be logged and then forgotten.
         # verify() treated the zip as valid because the absent file was
         # never hashed. Record the failure so verify refuses the bundle.
-        logger.warning("[migrate:export] document store export failed: %s", exc)
-        manifest.table_counts["_document_store"] = {"error": str(exc)[:300]}
-        _log(f"  ⚠ document store incomplete: {exc}")
+        # The document catalog may have failed on the same database connection.
+        try:
+            import psycopg
+        except ImportError:
+            psycopg = None
+        if psycopg is not None and isinstance(exc, psycopg.Error):
+            detail = _database_error("Document database unavailable", exc)
+        else:
+            detail = str(exc)
+        logger.warning("[migrate:export] document store export failed: %s", detail)
+        manifest.table_counts["_document_store"] = {"error": detail[:300]}
+        _log(f"  ⚠ document store incomplete: {detail}")
 
     # 7. meta.env — vault key (so vault.db decrypts) + public url.
     meta = {
@@ -313,6 +325,11 @@ def export_bundle(
     # account only while it is there (the one env-file writer).
     from kazma_core.env_files import write_env_text
 
+    problems = incomplete_parts(manifest.table_counts)
+    if problems and out_path.exists():
+        from uuid import uuid4
+
+        out_path = out_path.with_name(f"{out_path.stem}.incomplete-{uuid4().hex[:8]}{out_path.suffix}")
     write_env_text(staging / "meta.env", render_meta_env(meta))
     try:
         _finish_bundle(staging, out_path, manifest, meta, _log)
@@ -320,6 +337,15 @@ def export_bundle(
         (staging / "meta.env").unlink(missing_ok=True)
 
     shutil.rmtree(staging, ignore_errors=True)
+    if problems:
+        advice = "Fix the reported problems"
+        if manifest.table_counts.get("_postgres_dump", {}).get("error"):
+            advice = ("Check the database connection and client version, install compatible "
+                      "Postgres client tools or set KAZMA_DB_CONTAINER")
+        raise ExportRefused(
+            "\n".join(problems) + f"\nIncomplete bundle kept at {out_path}. "
+            f"Keep the source installation. {advice}, then export again."
+        )
     _log(f"Bundle written: {out_path} ({out_path.stat().st_size // 1024} KB)")
     return out_path
 
@@ -752,32 +778,34 @@ def _dump_postgres_shared_state(
     writes ``data/postgres.dump`` into the bundle so the importer can
     ``pg_restore`` it into a target Postgres.
 
-    Best-effort at the bundle level: a failure here logs + continues, because
-    the SQLite files (vault, memory, cron) are still valuable on their
-    own. The importer will warn that the Postgres dump is missing.
+    Keep an incomplete archive for inspection, but refuse the move.
     """
-    try:
-        from kazma_core.db.backend import get_database_url
-        from kazma_core.migration.pg_bridge import PgToolNotFound, dump_database
+    from kazma_core.db.backend import get_database_url
+    from kazma_core.db.pg_backup import _is_valid_dump
+    from kazma_core.migration.pg_bridge import PgToolNotFound, dump_database
 
-        dsn = get_database_url() or ""
+    dest = staging / "data" / "postgres.dump"
+    try:
+        dsn = get_database_url()
         if not dsn:
-            _log("  (no KAZMA_DATABASE_URL — skipping Postgres dump)")
-            return
-        dest = staging / "data" / "postgres.dump"
-        _log("  pg_dump → data/postgres.dump (this may take a minute for large DBs)…")
-        written = dump_database(dsn, dest, progress=lambda p: _log(f"    {p}"))
-        manifest.table_counts["_postgres_dump"] = {
-            "bytes": written.stat().st_size,
-            "mb": round(written.stat().st_size / (1024 * 1024), 1),
-        }
-        _log(f"  Postgres dump: {written.stat().st_size // (1024*1024)} MB")
-    except PgToolNotFound as exc:
-        # Tool not available — degrade gracefully, the SQLite files still ship.
-        _log(f"  ⚠ pg_dump unavailable: {exc}")
-        _log("    Postgres tables will NOT be in the bundle (SQLite files still included).")
-        manifest.table_counts["_postgres_dump"] = {"skipped": "pg_dump not found"}
+            reason = _PG_FAILURES["address"]
+        else:
+            # Bridge progress includes the host and stderr can contain the DSN.
+            _log("  Running pg_dump (this may take a minute for large DBs)...")
+            written = dump_database(dsn, dest)
+            if written == dest and _is_valid_dump(dest):
+                size = dest.stat().st_size
+                manifest.table_counts["_postgres_dump"] = {
+                    "bytes": size, "mb": round(size / (1024 * 1024), 1),
+                }
+                _log(f"  Postgres dump: {size // (1024 * 1024)} MB")
+                return
+            reason = _PG_FAILURES["invalid"]
+    except PgToolNotFound:
+        reason = _PG_FAILURES["missing"]
     except Exception as exc:
-        logger.warning("[migrate:export] Postgres dump failed: %s", exc)
-        _log(f"  ⚠ Postgres dump failed: {exc}")
-        manifest.table_counts["_postgres_dump"] = {"error": str(exc)[:100]}
+        reason = _database_error(_PG_FAILURES["failed"], exc)
+
+    dest.unlink(missing_ok=True)
+    manifest.table_counts["_postgres_dump"] = {"error": reason}
+    logger.warning("[migrate:export] Postgres dump incomplete: %s", reason)
