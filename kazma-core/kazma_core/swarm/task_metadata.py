@@ -76,6 +76,7 @@ KAZMA_KEYS: dict[str, str] = {
     "admission_unrecorded": "the admission write did not land",
     "code": "a refusal's code",
     "summary": "a worker registry entry's summary",
+    "edited_yaml_worker": "a worker registry entry that was edited after kazma.yaml named it",
 }
 
 

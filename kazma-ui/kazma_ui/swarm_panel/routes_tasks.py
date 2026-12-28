@@ -577,13 +577,20 @@ def register_tasks_routes(
                 status_code=503,
             )
 
-        dispatched = [name for name in worker_names if engine.get_worker(name) is not None]
+        from kazma_core.swarm.registry import worker_refusal
+        from kazma_ui.i18n import current_language
+        off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine, lang=current_language()))}
+        notice = {"code": "workers_switched_off", "off": list(off)} if off else {}
+        dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
+        reason_off = " ".join(off.values())
         missing = [name for name in worker_names if name not in dispatched]
         # workers=["auto"] is a first-class engine route (CapabilityRouter +
         # autoscaler). It is not a registered worker name — pass it through.
         if not dispatched and any(str(n).lower() == "auto" for n in worker_names):
             dispatched = ["auto"]
             missing = [n for n in worker_names if str(n).lower() != "auto"]
+        if off and task_type == TaskType.PIPELINE:
+            dispatched = []  # Approval stops and time limits belong to numbered steps.
         if not dispatched:
             # All named workers were missing: nothing was recorded or run. It
             # answered 200 "warning", so a script, the CLI and the page each
@@ -592,8 +599,8 @@ def register_tasks_routes(
             return JSONResponse(
                 {
                     "status": "error",
-                    "code": "workers_not_registered",
-                    "message": (
+                    **(notice or {"code": "workers_not_registered"}),
+                    "message": reason_off or (
                         "None of the specified workers are registered: "
                         f"{', '.join(missing)}. Nothing was recorded or run."
                     ),
@@ -640,7 +647,7 @@ def register_tasks_routes(
                 try:
                     result = await swarm_manager.dispatch(name, task, context)
                 except Exception:
-                    logger.exception("[Swarm] delegated dispatch failed for worker '%s'", name)
+                    logger.exception("[Swarm] Delegated worker dispatch failed")
                     result = {
                         "worker": name,
                         "task_id": "",
@@ -654,7 +661,7 @@ def register_tasks_routes(
             return JSONResponse(
                 {
                     "status": "ok",
-                    "message": f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
                     "dispatched": dispatched,
                     "missing": missing,
                     "task": task,
@@ -693,7 +700,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -710,7 +717,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -738,7 +745,7 @@ def register_tasks_routes(
         return JSONResponse(
             {
                 "status": "ok",
-                "message": f"Task dispatched to {len(dispatched)} worker(s)",
+                **notice, "message": reason_off or f"Task dispatched to {len(dispatched)} worker(s)",
                 "dispatched": dispatched,
                 "missing": missing,
                 "task": task,
