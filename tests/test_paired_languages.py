@@ -2713,7 +2713,7 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
     (M + "memory/time_words.py", "_SPAN_EN_TIME"): "a part of TIME_AFTER_EN",
     (M + "memory/time_words.py", "_SPAN_EN_WORDS"): "a part of _SPAN_EN; Arabic's numbers are _AR_SPAN_NUMBER",
     (M + "memory/time_words.py", "_START_OF_EN"): "Arabic's 'at the start of' is in _HISTORY_AR",
-    (M + "safety/commitment/relative_time.py", "_RE_BEFORE_EVENT_EN"): "Arabic's is _RE_AR_BEFORE",
+    (M + "safety/commitment/relative_time.py", "_RE_BEFORE_EVENT_EN"): "Arabic's is _RE_AR_DIR",
     (M + "safety/commitment/relative_time.py", "_RE_COMPACT_EN"): "'5m', '2h': Latin unit letters, no Arabic form",
     (M + "safety/commitment/relative_time.py", "_RE_IN_N_EN"): "Arabic's 'in N units' is _RE_AR_DIR",
     (M + "safety/commitment/relative_time.py", "_RE_N_UNITS_EN"): "Arabic's units are _RE_AR_UNIT",

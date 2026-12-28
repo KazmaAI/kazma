@@ -100,6 +100,8 @@ DECLARED: dict[tuple[str, str], str] = {
 _PHRASES = "'and'/'so' (or a preposition) before a closed alternation of fixed words, never an open word"
 #: file -> (its character classes of prefix letters, what follows each).
 REGEX_DECLARED: dict[str, tuple[int, str]] = {
+    "kazma-core/kazma_core/safety/commitment/relative_time.py": (
+        1, _PHRASES + " (only the reminder cues بعد, قبل and لمدة or لمده)"),
     "kazma-core/kazma_core/agent/answer_receipts.py": (2, _PHRASES + " (a receipt's verbs)"),
     _M + "denial_adds.py": (3, _PHRASES + " (the verbs of being there; the words of 'I meant')"),
     _M + "event_text.py": (4, _PHRASES + " (the user's event words, '(?:ل|ب)?' before 'this')"),

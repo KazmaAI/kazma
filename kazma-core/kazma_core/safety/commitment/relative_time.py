@@ -210,13 +210,12 @@ _RE_AR_UNIT = re.compile(
     r"(?![\u0621-\u063a\u0641-\u064a])"
     r"(?:\s++و\s*+نصف?\b)?"
 )
-_RE_AR_DIR = re.compile(r"(بعد|قبل)")
+_RE_AR_DIR = re.compile(r"(?<!\w)[وف]?(بعد|قبل|لمد[ةه])(?![ء-ي])")
 # Direction cue (before/after the event) — English
 _RE_BEFORE_EVENT_EN = re.compile(
     r"\b(before|prior\s+to|ahead\s+of)\b", re.IGNORECASE
 )
-# Arabic "قبل ... من" (before ... of)
-_RE_AR_BEFORE = re.compile(r"قبل")
+
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -780,10 +779,11 @@ def _parse_ar(norm: str, bare: list[TimeExpression]) -> list[TimeExpression]:
         if um.end() > um.end("unit"):  # trailing ونص or ونصف
             count += .5
         while pending and pending.start() <= um.start():
-            nearest = pending[1]
+            # لمدة introduces the length of the activity, ending the earlier cue.
+            nearest = None if pending[1] in ("لمدة", "لمده") else pending[1]
             pending = next(directions, None)
         direction = "before" if nearest == "قبل" else "after"
-        target = bare if num and not num.isdigit() and not nearest else out
+        target = out if nearest or (num and num.isdigit()) else bare
         target.append(TimeExpression(
             phrase=um.group(0),
             kind="relative_before_event" if direction == "before" else "relative_from_now",
@@ -1008,9 +1008,7 @@ def _has_before_cue(text: str) -> bool:
     norm = normalize_digits(text or "")
     if _RE_BEFORE_EVENT_EN.search(norm):
         return True
-    if _RE_AR_BEFORE.search(_RE_CALENDAR_AR.sub(" ", norm)):
-        return True
-    return False
+    return any(m[1] == "قبل" for m in _RE_AR_DIR.finditer(_RE_CALENDAR_AR.sub(" ", norm)))
 
 
 # ──────────────────────────────────────────────────────────────────────────
