@@ -778,19 +778,27 @@ async def _resume_runtime_tasks(
                 def refresh_wait(still: Any) -> bool:
                     from kazma_core.agent.task_parking import _advance_effect, number_effects, queued_effect
 
-                    wait = led.waiting_on
-                    queue = wait.get("remaining", [])
+                    nonlocal led
+                    fresh = store.active_for(tid)
+                    if not fresh or fresh.task_id != led.task_id or fresh.waiting_on.get("kind") != "effect_uncertain":
+                        return False
+                    led, wait = fresh, fresh.waiting_on
+                    rows = _open_effects(tid, float(led.task_created_at or 0))
+                    changed = "remaining" not in wait and wait.get("ref") == wait.get("tool")
+                    if changed:
+                        matches = [r for r in rows if r["tool"] == wait["ref"]]
+                        if len(matches) != 1:
+                            return False
+                        wait.update(ref=matches[0]["effect_id"], step_id=matches[0].get("step") or "")
+                    queue = wait.setdefault("remaining", [])
                     number_effects(wait, queue)
-                    known = {wait.get("ref"), *led.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
-                    added = False
-                    for row in _open_effects(tid, float(led.task_created_at or 0)):
-                        if row["effect_id"] in known or ("remaining" not in wait and row["tool"] == wait.get("ref")):
-                            continue
-                        known.add(row["effect_id"])
-                        wait["total"] = wait.get("total", 1 + len(queue)) + 1
-                        wait.setdefault("remaining", queue).append(queued_effect(row, wait["total"]))
-                        added = True
-                    if not _advance_effect(led) and not added:
+                    known = {wait["ref"], *led.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
+                    for row in rows:
+                        if row["effect_id"] not in known:
+                            wait["total"] += 1
+                            queue.append(queued_effect(row, wait["total"]))
+                            changed = True
+                    if not _advance_effect(led) and not changed:
                         # A typed reply took the short path but the check never ran.
                         return "answered_turn" in led.waiting_on and not effect_asked(led.waiting_on) and still()
                     if store.save(led, unless=still):
@@ -805,7 +813,8 @@ async def _resume_runtime_tasks(
                     logger.warning("[turn_resume] cannot read receipts for %s", tid[:12])
                     continue
                 if led.waiting_on and not effect_asked(led.waiting_on):
-                    await _send_effect_question(led, _format_effect_uncertain_question(led, tool_name=led.waiting_on["tool"]))
+                    question = _format_effect_uncertain_question(led, tool_name=led.waiting_on["tool"])
+                    await _send_effect_question(led, question)
         if led.task_state != "running":
             # The legacy scan must not bypass a person's decision. A task that
             # waits for their information holds none: a cut turn of its chat is

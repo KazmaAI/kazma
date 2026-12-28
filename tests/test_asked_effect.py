@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -32,8 +30,7 @@ class TestAsked:
         self.done = "تم" if ar else "done"
         self.weather = "كيف الطقس في الكويت؟" if ar else "What is the weather in Kuwait?"
         self.reply = "صحو." if ar else "Sunny."
-        self.model = mouths._QuietLLM()
-        self.model.chat = AsyncMock(return_value=mouths._Reply(self.reply))
+        self.model = SimpleNamespace(chat=AsyncMock(return_value=mouths._Reply(self.reply)))
         self.executor = SimpleNamespace(execute=AsyncMock(return_value={"content": "missing", "is_error": True}))
         self.agent = build_supervisor_graph(
             llm=self.model, system_prompt="sys", tool_definitions=[], tool_executor=self.executor,
@@ -53,8 +50,7 @@ class TestAsked:
             for i, tool in enumerate(tools):
                 clock.time.return_value = minute + 5 - i
                 self.j.begin(str(i), str(i), "t", tool, fence=journal.Fence("a", "b", step=f"s{i+1}"))
-        led = await self.restart()
-        assert led.waiting_on["ref"] == "0"
+        assert (await self.restart()).waiting_on["ref"] == "0"
         return parking.notify_origin.await_args.args[1]
 
     async def turn(self, text, uid, **kw):
@@ -62,7 +58,7 @@ class TestAsked:
                                            messages=kw.pop("history", []) + [{"role": "user", "content": text}], **kw))
         final = extract_assistant_text(out)
         assert final and out["messages"][-1]["content"] == final
-        q = parking._format_effect_uncertain_question(self.current(), tool_name=self.current().waiting_on.get("tool", ""))
+        q = cards.question(self.current(), tool_name=self.current().waiting_on.get("tool", ""))
         assert sum(str(m.get("content")).count(q) for m in out["messages"]) == final.count(q)
         return final
 
@@ -80,15 +76,14 @@ class TestAsked:
 
     @pytest.mark.parametrize("case", ["limit", "junk", "plan", "mark"])
     async def test_draft(self, ar, case, monkeypatch):
-        from kazma_core.agent.task_check import task_check_node
-
         parking.notify_origin.return_value = False
         await self.open_calls()
         if case == "mark":
             monkeypatch.setattr(type(self.store), "save", lambda *a, **kw: False)
         draft = {"junk": "<tool_call>", "plan": "```plan\n- Inspect\n```"}.get(case, self.reply)
         messages = [{"role": "assistant", "content": draft}]
-        result = await task_check_node(dict(thread_id="t", messages=messages, max_iterations=1 if case == "limit" else 6))
+        state = dict(thread_id="t", messages=messages, max_iterations=1 if case == "limit" else 6)
+        result = await cards.task_check_node(state)
         assert result["messages"] == messages and self.current().waiting_on["asked"] is None
 
     async def test_cut(self, ar):
@@ -104,17 +99,16 @@ class TestAsked:
     @pytest.mark.parametrize("summary", [False, True])
     async def test_mail_card(self, ar, summary, monkeypatch):
         self.j.begin("1", "p", "t", "git_push")
-        executor = SimpleNamespace(execute=AsyncMock(side_effect=[TimeoutError(), {"content": "sent"}]))
-        await cards._cut(executor, cards._turn("one"), "a", cards._EMAIL)
+        self.executor.execute.side_effect = [TimeoutError(), {"content": "sent"}]
+        await cards._cut(self.executor, cards._turn("one"), "a", cards._EMAIL)
         cards._restart(monkeypatch)
         assert (await self.restart()).waiting_on["tool"] == "email_send"
         words = "أرسل البريد مرة أخرى" if ar else "please send that mail again"
         state, call = cards._turn("two", said=words), cards._call("b", "email_send")
         card = journal.repeat_of(state, call, cards._EMAIL)
         assert journal.record_card_answer(state, call, card.receipts, "again")
-        assert await journal.execute_effect(executor, state, call, cards._EMAIL) == {"content": "sent"}
-        if summary:
-            self.model.chat.side_effect = [mouths._Reply("draft"), mouths._Reply(self.reply)]
+        assert await journal.execute_effect(self.executor, state, call, cards._EMAIL) == {"content": "sent"}
+        self.model.chat.side_effect = [mouths._Reply("draft"), mouths._Reply(self.reply)] if summary else None
         said = await self.turn(words, "two", force_synthesis=summary)
         self.model.chat.side_effect = None
         assert said.startswith(self.reply + "\n\n") and "git_push" in said
@@ -122,30 +116,27 @@ class TestAsked:
         await self.turn(self.done, "three")
         assert self.current().counters["effect_answers"] == ["1"]
 
-    async def test_tail(self, ar):
+    @pytest.mark.parametrize("case", ["direct", "weather", "plan"])
+    async def test_tail(self, ar, case):
         await self.open_calls()
         assert self.j.record_answer("t", "", ["1"], "call", "skip", "owner")
-        assert "deploy" in await self.turn(self.done, "two")
-        assert self.current().waiting_on["asked"] == "2"
-        assert self.current().steps[1].status == "pending"
+        if case == "weather":
+            assert await self.turn(self.weather, "two") == self.reply
+            assert [r["ref"] for r in self.current().waiting_on["remaining"]] == ["2"]
+            self.model.chat.reset_mock()
+        history = [{"role": "assistant", "content": "```plan\n- Inspect\n```"}] if case == "plan" else []
+        assert "deploy" in await self.turn(self.done, "three", history=history)
+        assert self.current().waiting_on["asked"] == "2" and self.current().steps[1].status == "pending"
         self.model.chat.assert_not_awaited()
-
-    async def test_tail_saved_first(self, ar):
-        await self.open_calls()
-        assert self.j.record_answer("t", "", ["1"], "call", "skip", "owner")
-        assert await self.turn(self.weather, "two") == self.reply
-        assert [r["ref"] for r in self.current().waiting_on["remaining"]] == ["2"]
-        assert "deploy" in await self.turn(self.done, "three")
 
     async def test_system_note(self, ar):
         from kazma_core.agent.graph_respond import respond_node
-        from kazma_core.agent.task_check import task_check_node
 
         await self.open_calls()
         turn = await mouths._drive_supervisor("t", self.done, "two")
         turn["messages"].append({"role": "system", "content": "note"})
         state = dict(turn, thread_id="t", turn_uid="two")
-        checked = await task_check_node(state)
+        checked = await cards.task_check_node(state)
         assert "git_push" in checked["messages"][-1]["content"]
         final = await respond_node({**state, **checked}, self.model)
         assert extract_assistant_text(final) == checked["messages"][-1]["content"]
@@ -162,21 +153,15 @@ class TestAsked:
         assert self.current().counters["effect_answers"] == ["0", "1", "2"]
 
     @pytest.mark.parametrize("card", [True, False, "tail"])
-    async def test_save(self, ar, monkeypatch, card):
+    async def test_save(self, ar, card):
         q = await self.open_calls()
         if card:
             assert self.j.record_answer("t", "", ["1" if card == "tail" else "0"], "call", "skip", "owner")
-        with monkeypatch.context() as patch:
-            refused = Mock(return_value=False)
-            patch.setattr(type(self.store), "save", refused)
+        with patch.object(type(self.store), "save", return_value=False) as refused:
             said = await self.turn(self.done, "two", history=[{"role": "assistant", "content": "old"}])
         original = self.current().waiting_on
         assert sum(call.args[0].waiting_on != original for call in refused.call_args_list) == 1
-        if not card:
-            assert said == q
-            return
-        assert said == self.reply
-        assert q not in said and "git_push" not in said
+        assert said == (self.reply if card else q) and (not card or (q not in said and "git_push" not in said))
         assert self.current().steps[0].status == "running"
         assert self.current().waiting_on["ref"] == "0"
 
@@ -186,7 +171,7 @@ class TestAsked:
         await self.open_calls(["email_send"] if cut else ["email_send", "git_push", "deploy"])
         wait = self.current().waiting_on
         card = {"__interrupt__": [{"interrupt_id": "other", "tool": "shell_exec"}]}
-        graph = SimpleNamespace(ainvoke=AsyncMock(side_effect=[card, {"__interrupt__": [{"interrupt_id": "second"}]}, {}]))
+        graph = SimpleNamespace(ainvoke=AsyncMock(side_effect=[card, {"__interrupt__": [{"gate_id": "b"}]}, {}]))
         for data in ({"messages": []}, Command(resume={"approved": yes}), Command(resume={"approved": True})):
             result = await drive_turn(graph=graph, thread_id="t", graph_input=data,
                                       config={"configurable": {"thread_id": "t"}},
@@ -205,49 +190,59 @@ class TestAsked:
         assert await self.turn(self.weather, "two") == self.reply
         assert "git_push" in await self.turn(self.done, "three")
 
-    async def test_weather(self, ar):
-        await self.open_calls()
-        assert await self.turn(self.weather, "two") == self.reply
-        assert self.current().waiting_on["asked"] == "0"
-
-    @pytest.mark.parametrize("old", [True, False])
-    async def test_legacy(self, ar, old):
-        await self.open_calls(["email_send"] * 2)
-        led = self.current()
-        led.waiting_on.pop("asked", None)
-        if old:
-            led.waiting_on = {"kind": "effect_uncertain", "tool": "email_send", "ref": "email_send"}
-        assert self.store.save(led)
-        said = await self.turn(self.done, "two")
-        if old:
-            assert self.current().steps[0].status == "running" and not self.current().counters["effect_answers"]
-        else:
-            assert "email_send" in said and self.current().waiting_on["asked"] == "1"
-
-    async def test_restart_asker(self, ar, monkeypatch):
+    @pytest.mark.parametrize("case", ["weather", "asker", "repeat", "stop", "race", "miss"])
+    async def test_wait(self, ar, case, monkeypatch):
         from kazma_ui import hitl_answerers
 
-        bound = ContextVar("bound", default=False)
-
-        @contextmanager
-        def bind(whose):
-            token = bound.set(True)
-            try:
-                yield
-            finally:
-                bound.reset(token)
-
-        def sent(*args):
-            return bound.get()
-
-        monkeypatch.setattr(hitl_answerers, "as_the_asker", bind)
-        parking.notify_origin.side_effect = sent
+        monkeypatch.setattr(hitl_answerers, "as_the_asker", lambda _: patch.object(self, "bound", True, create=True))
+        parking.notify_origin.side_effect = lambda *_: case != "miss" and getattr(self, "bound", False)
         await self.open_calls()
+        stale = self.current()
+        if case == "miss":
+            assert "email_send" in await self.turn(self.done, "two")
+            assert self.current().steps[0].status == "running"
         assert self.current().waiting_on["asked"] == "0"
+        if case == "race":
+            assert "git_push" in await self.turn(self.done, "mail")
+            monkeypatch.setattr(self.store, "list_runtime_tasks", lambda **kw: [stale])
+            self.j.begin("cmd", "h", "t", "shell_exec")
+            assert (await self.restart()).waiting_on["asked"] == "1"
+        if case == "weather":
+            assert await self.turn(self.weather, "two") == self.reply
+            assert self.current().waiting_on["asked"] == "0"
+        if case == "repeat":
+            for gate in ("a", "b"):
+                assert parking.park_task_for_approval("t", gate)[0]
+            assert parking.resume_parked_task("t") and self.current().waiting_on["asked"] == "0"
+        if case == "stop":
+            from kazma_ui.i18n import t
 
-    async def test_undelivered_restart(self, ar):
-        parking.notify_origin.return_value = False
-        await self.open_calls()
-        assert "email_send" in await self.turn(self.done, "two")
-        assert self.current().steps[0].status == "running"
-        assert self.current().waiting_on["asked"] == "0"
+            def stop(db, row):
+                assert db.set_stopped("t", "stop", stop_gen=row.stop_gen)
+                return False
+
+            monkeypatch.setattr(type(self.store), "save", stop)
+            assert await self.turn(self.done, "stop") == t("task.answer_stopped", "ar" if ar else "en")
+
+    @pytest.mark.parametrize("case", ["old", "queue", "unique", "many", "positions", "last"])
+    async def test_legacy(self, ar, case):
+        await self.open_calls(["email_send", "git_push" if case == "unique" else "email_send"])
+        wait = (led := self.current()).waiting_on
+        del wait["asked"], wait["total"], wait["remaining"][0]["position"]
+        if case == "last":
+            wait.update(another_at=time.time(), remaining=[])
+        if case in ("old", "unique", "many"):
+            led.waiting_on = dict(kind="effect_uncertain", tool="email_send", ref="email_send")
+        assert self.store.save(led)
+        if case not in ("old", "queue"):
+            self.j.begin("cmd", "h", "t", "shell_exec")
+            await self.restart()
+            assert len((await self.restart()).waiting_on.get("remaining", [])) == (0 if case == "many" else 2)
+        said = await self.turn(self.done, "two")
+        if case in ("old", "many"):
+            assert self.current().steps[0].status == "running" and not self.current().counters["effect_answers"]
+        else:
+            assert self.current().steps[0].status == "done" and self.current().waiting_on["asked"] == "1"
+            assert ("git_push" if case == "unique" else "email_send") in said
+            n = 3 if case == "last" else 2
+            assert case == "queue" or (f"{n} من {n+1}" if ar else f"{n} of {n+1}") in said

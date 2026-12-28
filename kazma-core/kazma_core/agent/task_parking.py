@@ -499,7 +499,7 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
 
 
 def number_effects(wait: dict[str, Any], remaining: list[dict[str, Any]]) -> None:
-    if remaining and "total" not in wait:
+    if "total" not in wait:
         # Older queues have no positions. Number before removing settled cards.
         front = 2 if wait.get("another_at") else 1
         wait["total"] = front + len(remaining)
