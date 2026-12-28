@@ -26,6 +26,13 @@ def _check_turn(text, *, unsent):
 
 @pytest.mark.parametrize(("en", "ar"), [
     ("Do not send", "لا ترسل"),
+    ("I don't want you to send it.", "لا أريدك أن ترسله"),
+    ("Please do not send it.", "لا اريدك ان ترسل الرسالة"),
+    ("Write a draft like the example:\nDo not send.", "اكتب مثال: لا ترسله لأحد"),
+    ("Write this example: don't send it yet.", "اكتب مثال:\nلا تدز شي"),
+    ("Example:\nno Telegram.", "مثال: لا ترسل الرسالة"),
+    ("text " * 900 + "example:\nno email send.", "نص " * 1500 + "مثال:\nلا تدزها"),
+    ("Translate the sentence 'do not send', but never send.", "ترجم الجملة «لا ترسل» ولا تدزها"),
     ("Never send", "لا ترسلي"),
     ("Don't send anything.", "لا تدز شي"),
     ("Dont send it yet.", "لا تدزين"),
@@ -64,6 +71,8 @@ def test_direct_limit(en, ar):
 
 @pytest.mark.parametrize(("en", "ar"), [
     ("Send the email", "أرسل الرسالة"),
+    ("Translate the sentence 'do not send'", "ترجم الجملة «لا ترسل»"),
+    ("Translate the phrase 'do not send'", "ترجم العبارة «لا ترسل»"),
     ("We do not send mail on Fridays.", "الشركة لا ترسل البريد يوم الجمعة."),
     ("I never send emails.", "هي لا ترسل رسائل."),
     ("Why don't you send me a copy?", "ليش لا تدز لي نسخة؟"),

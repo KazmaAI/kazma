@@ -831,7 +831,7 @@ _NO_SEND_RE = re.compile(
     r"no\s+(?:telegram|email\s+send|sending)|without\s+sending|"
     r"[وف]?(?:"
     r"(?:لا\s*|بلاش\s+|(?:ب?دون|من\s+غير)\s+(?:ما|[أا]ن)\s+|"
-    r"ما\s*[أا]بي[كج]\s+|لا\s+[أا]ريد\s+[أا]ن\s+)"
+    r"ما\s*[أا]بي[كج]\s+|لا\s+[أا]ريد[كج]?\s+[أا]ن\s+)"
     r"(?:ترسل|تدز|تطرش|تبعث|تبعت)(?:ي|ين|و|وا|ون|ن)?(?:ه|ها|هم|هما|هن|نا|لي|له|لها|لهم|لنا)?|"
     r"(?:عدم|ب?دون|ممنوع|لا|لا\s+تق(?:م|ومي|وم|ومين|وموا)\s+ب)\s*(?:ال)?[إا]رسال(?:ه|ها|هم)?"
     r")"
@@ -843,11 +843,11 @@ _NO_SEND_RE = re.compile(
 _SEND_EXAMPLE = re.compile(
     r"\b(?:translate|explain|example|phrase|wording|what does|meaning of|how do (?:i|you) say|"
     r"ترجمي?|اشرحي?|مثال|مثلا|عبارة|جملة|كلمة|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)"
-    r"(?:[ \t]+(?:this|the following|هذه|التالي))?[ \t:،,：]*"
+    r"(?:[ \t]+(?:this|the following|the sentence|the phrase|هذه|التالي|الجملة|العبارة))?[ \t:،,：]*"
     r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|‘[^‘'\r\n]*'|“[^“”\r\n]*”|«[^«»\r\n]*»|`[^`\r\n]*`)"""
 )
 _SEND_MENTION = re.compile(
-    r"\b(?:what does|meaning of|how do (?:i|you) say|example:|مثال:|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)$"
+    r"\b(?:what does|meaning of|how do (?:i|you) say|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)$"
 )
 _SEND_DESCRIBED = re.compile(r"""["'”»`]\s+(?:means?|is an example|is a phrase|تعني|يعني|مثال|عبارة)\b""")
 _SEND_REPORT = re.compile(r"(?:^|[.!?؟] )(?:i|we|they|هي|الشركة|المدرسة|المنصة|لماذا|ليش)$")
