@@ -32,8 +32,8 @@ every route and tool. It is **not a boundary against the operator**, who
 can read the disk, the databases and the backups, where every space is.
 A space's secrets (its mail, calendar, X and GitHub sign-ins) are sealed
 with a key of its own, so one space's secret does not open with another's
-key; the operator's vault key wraps every space's key, so this too keeps
-nothing from the operator.
+key; the operator's vault key wraps every space's key (the admin's own space
+uses the vault key itself), so this too keeps nothing from the operator.
 Encrypting a space so that only its members can open it is planned, not
 built. A person's export of their own space is sealed with a password they
 choose; once a second person exists, the only copy of a backup that leaves
@@ -49,16 +49,16 @@ owner has a second factor the secret no longer signs a browser in, nor
 does the local network's auto-login, but whoever holds it reaches the API.
 An owner who lost the phone and the recovery codes takes the factor off on
 the install's own machine, with Kazma stopped
-(`kazma account second-factor off`). Spaces has not been reviewed
+(`kazma account second-factor off --account owner`). Spaces has not been reviewed
 independently.
 
-- **The operator has full control.** Every safeguard below can be switched
-  off by whoever runs the install. Each has its own switch, off by default,
+- **The operator has full control.** Most safeguards below can be switched
+  off by whoever runs the install. Each of those has its own switch, off by default,
   listed with what it stops protecting under
   [Switches that weaken a security default](docs/reference/environment-variables.md#switches-that-weaken-a-security-default).
   Turning one on is the operator's decision, and the operator's responsibility.
 - **Anyone the operator lets in acts with the operator's authority** until
-  Spaces is on. A web login, or an allowlisted Telegram, Discord or Slack
+  Spaces is on. A web login, or an allowlisted Telegram, Discord, Slack or WhatsApp
   account, can ask the agent for anything the operator could; the older
   multi-user mode's permissions do not keep people who do not trust each
   other apart (section 6).
@@ -80,7 +80,7 @@ Spaces paragraph on 2026-11-23.
 
 | Mechanism | Stops | Does **not** stop |
 |---|---|---|
-| HITL approval | A tool running **without you seeing it** | Anything you approve. It is consent, not containment |
+| HITL approval | A dangerous tool running **without you seeing it**, unless a standing approval you gave covers it | Anything you approve. It is consent, not containment |
 | Docker jail (`python_exec`) | Network access, filesystem writes, fork bombs, memory exhaustion, a snippet reading your home directory | A kernel exploit. Docker shares your kernel |
 | Shell allowlist (`shell_exec`) | Shell interpreters, `env`, unknown binaries, paths outside the workspace | What the allowlisted binaries can do — `git` and `uv` are powerful |
 | Prompt fence | Untrusted text forging the fence; forged role tokens from five known chat templates | A model choosing to obey a polite request inside the fence |
@@ -93,22 +93,26 @@ human boundary, not a technical one.**
 
 ## 1. HITL approval — consent, not containment
 
-Every danger-tier tool routes through `LocalToolRegistry.execute()` →
+In a chat the graph asks before a danger tool runs, and
+`LocalToolRegistry.execute()` runs it only with that approval. Everywhere else
+(the swarm, the IDE, `kazma mcp`) `execute()` itself asks through
 `SafetyMiddleware.check()`. 65 tools are in `CANONICAL_DANGER_TOOLS`. The gate
 posts an approval request and waits for a human.
 
-**What it genuinely gives you.** Nothing dangerous happens while you are not
-looking. A misread web page cannot cause a `shell_exec` at 2am, because there is
-nobody to press the button. That is the product, and it is real: the whole
-surface goes through one chokepoint, and `kazma mcp` exposes that same
-chokepoint to other agents rather than a second one beside it.
+**What it genuinely gives you.** With approvals on and no standing approval
+from you, nothing dangerous happens while you are not looking. A misread web
+page cannot cause a `shell_exec` at 2am, because there is nobody to press the
+button. That is the product, and it is real: the whole surface goes through
+one chokepoint, and `kazma mcp` exposes that same chokepoint to other agents
+rather than a second one beside it.
 
 **What it does not give you.** Once you approve, the tool runs with whatever
 power it has. Approval does not sandbox, scope down, or review the command for
 you. If you approve `shell_exec` on a command you did not read, the gate did its
 job and you still ran the command.
 
-**`KAZMA_ALLOW_YOLO=1`** turns the gate off per-thread for canonical danger
+**YOLO** (`/yolo`, for one chat, one hour by default; in production only with
+`KAZMA_ALLOW_YOLO=1`) turns the gate off for canonical danger
 tools. It cannot bypass `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`,
 `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act` -- any other write of
 the X API --, `github_follow` and `github_unfollow` -- follow or unfollow
@@ -131,14 +135,15 @@ cannot be posted in the turn that saved it: the agent shows it, and the post
 waits for your next message. Separately, a call the host would refuse anyway
 (a shell command the host-shell policy or the shell syntax rules refuse, a
 browser this host cannot launch) is refused before its card, so you are never
-asked to approve something that cannot run.
+asked to approve a call the host would refuse.
 
 **An MCP server names its own tools. The name is not an approval.**
 `classify_mcp_tool` reads the tool name — supplied by the third-party server
 — and a safe-looking verb still classifies `safe` (`get_file`, `read_env`,
 `get_ssh_key`, `list_env_vars`). For a server without the trust mark that
 label is a log line. It does not skip the gate. The call runs only when the operator listed that tool in
-`KAZMA_MCP_SAFE_ALLOWLIST`, or when this specific call was actually approved.
+`KAZMA_MCP_SAFE_ALLOWLIST`, or when this specific call was actually approved
+(a standing approval you gave counts).
 A flag that only means "the graph is the HITL authority for this turn" is
 not an approval, and `KAZMA_PRODUCTION=1` does not allow the name either.
 A server the operator marked `trust: trusted` may run an ordinary read
@@ -150,6 +155,7 @@ the names, no list of words knows every change, and the arguments aren't read, s
 the mark is for servers you trust. The chat's own gate asks for every MCP tool
 off the allowlist, whatever the trust, while approvals are on. With approvals
 turned off in Settings, this gate still asks for what isn't an ordinary read. In production the trust mark is ignored unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
+With Spaces on, the allowlist and the mark count only in the admin's own space.
 Tool *names* arrive over the same channel as MCP output.
 
 **A bus-less process fails closed.** `kazma mcp` spawned by an editor has no
@@ -163,7 +169,7 @@ danger tool because it could not find a human.
 
 `python_exec` picks the first available of three tiers:
 
-**E2B (Firecracker microVM)** — only when `KAZMA_E2B_API_KEY` is set. This is a
+**E2B (Firecracker microVM)** — only when `KAZMA_E2B_API_KEY` (or `E2B_API_KEY`) is set. This is a
 real VM boundary with its own kernel, and it is the only tier here that stands
 up to a hostile snippet. It is opt-in and off by default.
 
@@ -180,7 +186,7 @@ actually is:
 --security-opt=no-new-privileges       and none can be regained via setuid
 --tmpfs /tmp:noexec,nosuid  (64m)      scratch space that cannot execute
 --user 65534:65534                     runs as nobody, not root
--v <workspace>:<workspace>:ro          your code is visible, not writable
+--mount type=bind,src=<workspace>,ro   your code is visible, not writable
 python -I                              isolated mode; no user site-packages
 ```
 
@@ -197,8 +203,8 @@ metadata. Its rules are checked before every such run and Docker does not
 start without them; an engine Kazma does not control gives nobody a network.
 
 **An import blocklist applies on top, in the container as well as locally.**
-The snippet may not import `os`, `sys`, `socket`, `subprocess`, `ctypes`,
-`pathlib`, `pickle` and about thirty-three more, and may not call
+The snippet may not import `os`, `sys`, `subprocess`, `ctypes`,
+`pathlib`, `pickle` and other restricted modules, and may not call
 `exec`/`eval`/`compile` itself — an import blocklist is worthless while those
 stay reachable. Both apply to **the snippet's own code**: it runs with its own
 builtins, and the modules it imports run normally, so the standard library
@@ -210,9 +216,10 @@ interpreter's own objects whichever way the block is applied, so this stops
 the snippet that *writes* `import os` or `exec(...)`, not a snippet built to
 escape. A snippet the blocklist would refuse is refused before the approval
 card, with the reason. This is belt-and-braces inside Docker, where escape is
-already the kernel's problem rather than Python's, and it is the *only*
-protection in the local tier below. It also means a snippet in the container
-cannot list the workspace it can see by writing `os.listdir`.
+already the kernel's problem rather than Python's. In the local tier below it
+is the *only* protection besides the guards on Kazma's own files. It also means
+a snippet in the container cannot list the workspace it can see by writing
+`os.listdir`.
 
 **It is still not a security boundary against a capable adversary.** Docker
 shares your kernel. A container escape is a kernel bug away, and kernel bugs
@@ -249,19 +256,21 @@ What constrains it:
   `uv`, `pytest`, `ruff`, `mypy`, `jq`, and a handful more.
 - **No shell interpreters.** No `bash`, `sh`, `cmd`, `powershell` — so no
   pipelines, no `$(...)`, no chaining.
-- **No `env` and no `ps`** in production. Both dump secrets on some systems, and
+- **No `env` and no `ps`**. Both dump secrets on some systems, and
   one approval should not become a credential dump.
-- **Restricted PATH with `which`-only resolution** in strict mode.
+- **Restricted PATH** in strict mode (the default in production). In every mode
+  a program is looked up only in the tool's own PATH, never in the current
+  folder.
 - **A path guard** that rejects absolute paths outside the workspace, including
   values hidden behind flags (`--file=../../etc/passwd`, `-oC:\out`).
 - **An argument guard** stopping an allowlisted binary being asked to run
   another program by name — otherwise the allowlist is decorative.
 
 What it does not constrain: **what the allowed binaries can legitimately do.**
-`git` can push. `uv` can install a package and execute its build hooks.
+`git` can commit. `uv` can install a prebuilt package.
 `pytest` runs arbitrary code in `conftest.py`. The allowlist is a meaningful
-reduction in surface, not a capability boundary — and none of it applies until
-you have approved the call.
+reduction in surface, not a capability boundary — and a command that passes it
+still needs your approval.
 
 ---
 
@@ -300,12 +309,12 @@ the above applies. Check yours:
 | Setting | Effect on this page |
 |---|---|
 | `KAZMA_CODE_EXEC_DOCKER=force` | Section 2's jail applies; host `shell_exec` is off unless `KAZMA_HOST_SHELL=1` |
-| `KAZMA_CODE_EXEC_DOCKER=0` | No container. `python_exec` is a host subprocess |
+| `KAZMA_CODE_EXEC_DOCKER=0` | No container. `python_exec` is a host subprocess, except where that is banned (production, multi-user) |
 | `KAZMA_CODE_EXEC_ALLOW_LOCAL=1` | Local fallback re-enabled **even in production** |
 | `KAZMA_E2B_API_KEY` set | The only real isolation boundary here |
-| `KAZMA_ALLOW_YOLO=1` | Section 1 is off for canonical danger tools |
+| `KAZMA_ALLOW_YOLO=1` | YOLO works in production too: while a chat has it on, section 1 is off for canonical danger tools |
 | `KAZMA_PRODUCTION=1` | Bans local `python_exec`, denies host shell unless `KAZMA_HOST_SHELL=1`, turns on the strict shell allowlist, and requires an explicit workspace policy (`security.workspace_roots` or `KAZMA_WORKSPACE_ROOT`; a stored policy cannot expand the environment root). For MCP it only ignores a server marked `trust: trusted` unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. It does not close a safe-looking MCP name: that call runs when the name is on `KAZMA_MCP_SAFE_ALLOWLIST` or this call was approved, with or without this flag |
-| `KAZMA_SHELL_STRICT=0` | Relaxes PATH restriction and binary resolution |
+| `KAZMA_SHELL_STRICT=0` | Relaxes PATH restriction |
 
 A single-operator box with `DOCKER=0`, `ALLOW_LOCAL=1` and `ALLOW_YOLO=1` is a
 **convenience posture**: the human gate is off for most tools and code runs on
@@ -339,8 +348,10 @@ In increasing order of strength and inconvenience:
 
 1. **`KAZMA_CODE_EXEC_DOCKER=force`** — actually use the jail in section 2, and
    accept that host `shell_exec` turns off with it.
-2. **Set `KAZMA_E2B_API_KEY`** — a Firecracker microVM per execution. This is
-   the tier to use if the code is genuinely untrusted.
+2. **Set `KAZMA_E2B_API_KEY`** and install the `sandbox` extra — a Firecracker
+   microVM per execution. This is the tier to use if the code is genuinely
+   untrusted. Keep step 1 set as well, but not
+   `kazma setup policy --container-required on`, which allows Docker only.
 3. **Run Kazma itself in a VM.** The honest answer for a hostile workload is
    that the boundary should be around Kazma, not inside it.
 

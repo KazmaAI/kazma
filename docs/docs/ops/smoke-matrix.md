@@ -39,7 +39,7 @@ eval, and docs presence. **Live network / LLM rows below still need a human.**
 | R2 | Let run finish | Status `done`; report path; MD open works | ☐ |
 | R3 | Start another run → **Cancel** mid-flight | Status `cancelled`; no hang; list refresh | ☐ |
 | R4 | Chat or `/research deep <topic>` (gateway) | Progress messages or summary with report | ☐ |
-| R5 | Settings: force thin network if needed | Fail closed deep shows clear error (not silent empty) | ☐ |
+| R5 | Start a **Deep** run on a topic so narrow that fewer than 4 pages can be read (leave `KAZMA_RESEARCH_ALLOW_THIN` unset) | Fail closed deep shows clear error (not silent empty) | ☐ |
 
 ---
 
@@ -49,9 +49,9 @@ eval, and docs presence. **Live network / LLM rows below still need a human.**
 |---|--------|--------|------|
 | K1 | Create lib + crawl a small public docs root | Job shows discovered/fetched/ingested | ☐ |
 | K2 | **Refresh** same lib immediately | `unchanged` / skipped rise; few or zero new embeds | ☐ |
-| K3 | Remove a page from scope, then refresh | The page is kept (a refresh never deletes indexed pages); delete the library to remove it | ☐ |
-| K4 | Enable **auto_inject** on lib; ask in chat about a doc fact | Answer cites KB / footer | ☐ |
-| K5 | Settings → Memory → **Smart Knowledge search** on; technical Q without auto_inject | Still injects from active libs with chunks | ☐ |
+| K3 | Remove a page from scope, then refresh | The page is kept; delete the library to remove it. A page the site reports as gone (410, or 404 in two refreshes at least an hour apart) is removed | ☐ |
+| K4 | Enable **auto-inject** on lib; ask in chat about a doc fact | Answer cites KB / footer | ☐ |
+| K5 | Settings → Memory → **Smart Knowledge search** on; technical Q without **auto-inject** | Still injects from active libs with chunks | ☐ |
 
 ---
 
@@ -59,8 +59,8 @@ eval, and docs presence. **Live network / LLM rows below still need a human.**
 
 | # | Action | Expect | Pass |
 |---|--------|--------|------|
-| P1 | Settings → System → Proxy = none → Test | Direct mode OK | ☐ |
-| P2 | Configure anyIP (or stub) → Test | Exit IP shown when valid | ☐ |
+| P1 | Settings → System → **Proxy Provider** (the line under it must say that the acquisition policy allows the proxy; if not, it names the two `.env` settings to change) → **Provider** **None (direct)** → **Test Connection** | Green result; without a proxy there is no exit IP to show | ☐ |
+| P2 | On the same card, choose **anyIP.io** and enter the account's username and password (or a stub) → **Test Connection** | Exit IP shown when valid | ☐ |
 | P3 | With proxy on: `read_url` hard page | httpx path may use proxy; Playwright recovery still works | ☐ |
 | P4 | KB crawl with proxy on | Discover + fetch succeed (or clear failures) | ☐ |
 
@@ -74,10 +74,10 @@ eval, and docs presence. **Live network / LLM rows below still need a human.**
 | M2 | Settings → Memory → **Explain recall** ON | Next chat turn that uses memory shows a **Memory used** row, with channels, and a reload still shows it | ☐ |
 | M3 | Panel chips | Beliefs/episodes show `fts5` / `dense` / `belief_ppr` / `session_boost` as applicable | ☐ |
 | M4 | With KB inject: technical doc question | Panel also lists **KB** rows with `kb_rrf` | ☐ |
-| M5 | Dashboard probe | Same channel chips; **Quick recall check** returns each case's result, and any unrelated memory it showed | ☐ |
+| M5 | `/memory` → **Search memory** → a question with hits → **Memory only**, then **Quick recall check** (admin) | Same channel chips; the check returns each case's result, and any unrelated memory it showed | ☐ |
 | M6 | Multi-hop beliefs (works_at → located_in) | Probe/chat can surface multi-hop object | ☐ |
 | M7 | Open `/memory` after restart | Previously payload-object concepts (literal objects) sit on a hub `related_to` edge, not a disconnected island | ☐ |
-| M8 | Inspect a grouped node → **Ungroup** | Grouping gone; beliefs unchanged | ☐ |
+| M8 | Inspect a node you placed with **Place under…** → **Unplace** | Grouping gone; beliefs unchanged | ☐ |
 | M9 | Truncation banner (graph > 200 nodes) | Banner names nodes **and** connections hidden by slicing | ☐ |
 
 ---
@@ -87,12 +87,12 @@ eval, and docs presence. **Live network / LLM rows below still need a human.**
 | # | Action | Expect | Pass |
 |---|--------|--------|------|
 | D1 | Open `/documents` → upload a small `.txt` / PDF | Document appears; state progresses to `ready` (or clear fail code) | ☐ |
-| D2 | Open detail → content preview | Fenced/readable text; BiDi OK for Arabic if used (`dir=auto`) | ☐ |
-| D3 | Index into a library_id → search | Hits return with citations inside untrusted fence | ☐ |
-| D4 | Ops panel: capacity + readiness | Snapshot loads; multi-replica honesty if applicable | ☐ |
+| D2 | Open detail → **Content preview** | Readable plain text; BiDi OK for Arabic if used (`dir=auto`) | ☐ |
+| D3 | **Choose a library…** → **Add to library** → `POST /api/documents/search` with `library_id` and `query` | Hits return with citations inside untrusted fence | ☐ |
+| D4 | **Operations** panel: capacity + readiness | Snapshot loads; multi-replica honesty if applicable | ☐ |
 | D5 | Gateway: `/documents list` (or `/docs list`) | Opaque ids + titles | ☐ |
 | D6 | Agent tool `document_import` on workspace file | Returns document_id; not a path escape | ☐ |
-| D7 | `python scripts/certify_documents.py` | `overall_status` not `FAIL`; canary_ready when core parsers ready | ☐ |
+| D7 | `python scripts/certify_documents.py` | `overall_status` is not `FAIL` (`CONDITIONAL` is normal here) and `canary_ready` is `true` | ☐ |
 | D8 | Settings → Documents → change a limit → save → re-read | Live ConfigStore update without restart (worker concurrency, leases, retry timing, storage root and the tenant quota wait for a restart: readiness `policy.pending_restart`) | ☐ |
 | D9 | (Optional) ClamAV installed → malware_scan `on` → upload clean file | Accept; readiness `malware.available` true | ☐ |
 | D10 | (Optional) PG + `KAZMA_DOCUMENTS_METADATA_BACKEND=postgres` (or `auto`/unset on a Postgres install) | `ops/readiness` `metadata_multi_replica` true when pool up | ☐ |

@@ -12,7 +12,8 @@ description: The policy gate between the LLM and durable mutations — Kazma res
 > A **policy gate between the LLM and durable mutations.** Before the agent is
 > allowed to schedule, send, execute, or change config, Kazma resolves its
 > intent against memory and policy. Ambiguous acts are disambiguated with an
-> interactive **semantic clarify/confirm card** on every platform. All phases
+> interactive **semantic clarify/confirm card** on every platform; a graph that cannot
+> pause (a sub-agent, a scheduled task) denies the action instead. All phases
 > (0–8) are shipped. The **layer kill-switch and import-unavailable
 > degradation are fail-open** (treated as layer-off). Authorization-engine
 > **exceptions on semantic tools fail CLOSED** at both chokes — a broken
@@ -35,9 +36,10 @@ on a hallucinated fact and the system lets it persist.
 Kazma resolves intent against memory **before** acting, and blocks the bad path
 at **two** layers:
 
-1. **The schedule layer** — a relative phrase ("next Tuesday", "in two days") is
-   anchored to a real memory event, and the tool's `fire_at` is rewritten to the
-   memory-correct value (the gate's value wins over the model's).
+1. **The schedule layer** — a time counted from an event ("2 days before the reset") is
+   anchored to the event's date in memory; one without an event ("in 2 days") counts from
+   now, and Kazma asks when a remembered event is near. A time it computes replaces the
+   model's `timing` (the gate's value wins over the model's).
 2. **The memory layer** — a `user_explicit` belief may not be superseded by a
    lower-trust (`llm_inferred` / `system_tool`) source (the source-trust gate).
 
@@ -47,8 +49,8 @@ Removing either invariant reintroduces the incident class.
 
 ## 2. The three choke points
 
-Every mutating path goes through `authorize_effect` (in
-`kazma_core/safety/commitment/authorize.py`). There are three call sites:
+The graph and local registry call `authorize_effect` in
+`kazma_core/safety/commitment/authorize.py`. Memory writes have a separate source-trust check.
 
 | Choke point | Path | Role |
 |---|---|---|
@@ -76,12 +78,12 @@ Plus an **audit-only** path for read tools, `mutate_fs` (containment is in
 
 | Act | Resolver behavior |
 |---|---|
-| **remind** (schedule) | Relative time anchored to a memory event → **allow + rewrite** `fire_at`. Ambiguous relative phrase with a nearby event → `clarify`. Unsatisfiable → `deny`. |
+| **remind** (schedule) | A time counted from a remembered event → **allow + rewrite** `timing`. A relative time that could mean a remembered event (the text names it, or its date is within 7 days, 30 in `strict`) → `clarify`, with both times as options. No usable time, or a date that contradicts memory → `deny` with the reason, so the model asks in the chat. |
 | **cancel_job** | Resolves against pending cron jobs. |
 | **exec** (shell) | A **denylist** blocks catastrophic commands (`rm -rf /`, fork bombs, `curl \| sh`, `dd of=/dev/`, `mkfs`, shutdown, `chmod 777 /`) **before** the HITL card. Safe commands pass through (HITL still applies). |
-| **send_outbound** | When `agent.commitment.outbound_allowed_targets` is configured, unknown targets → `clarify` with the allowlist. |
+| **send_outbound** | When `agent.commitment.outbound_allowed_targets` is configured, unknown targets → `clarify`; the question names up to five allowed ones. The chat the message was asked in needs no entry. |
 | **config_change** | **Protected keys** (`safety.*`, `agent.commitment.*`, `notifications.lifecycle.*`) cannot be mutated by the agent — self-protection. |
-| **proposal-backed post** | `x_post` / `x_schedule_post` / `book_x_post` refuse without a resolvable `proposal_id`. The gate **rewrites `text` to the stored artifact** (id wins over model context). Broken artifact store denies fail-closed. |
+| **proposal-backed post** | `x_post` / `x_schedule_post` / `book_x_post` refuse without a resolvable `proposal_id` (the id of a single draft counts too). The gate **rewrites `text` to the stored artifact** (id wins over model context). Broken artifact store denies fail-closed. |
 
 > **Rewrite-on-allow:** the gate's computed `fire_at` (for remind) **always wins**
 > over the model's original args. The original, possibly-wrong timing never
@@ -91,27 +93,29 @@ Plus an **audit-only** path for read tools, `mutate_fs` (containment is in
 
 ## 4. Semantic clarify / confirm cards
 
-When a decision is `clarify` or `confirm`, the graph suspends via LangGraph
+When a decision is `clarify` or `confirm`, a graph that can pause suspends via LangGraph
 `interrupt()` with a payload that carries a **question** and a list of
-**options** — each option bundles a `slots_patch` (a partial argument update).
+**options** — each option but the cancel one bundles a `slots_patch` (a partial argument update).
 
 ```mermaid
 flowchart LR
-    U["User: #quot;remind me about the meeting#quot;"] --> M[Model calls schedule tool with ambiguous time]
+    U["User: #quot;remind me about the project meeting in 2 days#quot;"] --> M[Model calls schedule_task with an exact time]
     M --> G[Commitment gate: authorize_effect]
-    G -->|ambiguous| C["Clarify card: #quot;Which meeting?#quot;"]
-    C --> O1[Option: Project sync — Tue 2pm]
-    C --> O2[Option: 1:1 — Wed 10am]
-    C --> OX[Cancel]
-    O1 --> R[Resume: apply slots_patch → correct fire_at]
+    G -->|ambiguous| C["Clarify card: #quot;When should the reminder go off?#quot;"]
+    C --> O1["Remind me at … (from the date in memory)"]
+    C --> O2["Remind me at … (counted from now)"]
+    C --> OX["Don't schedule it"]
+    O1 --> R[Resume: apply slots_patch → new timing]
     OX --> X[Aborted cleanly]
 ```
 
-- **Renders everywhere** — Web (chat + sidebar), Telegram, Discord, and Slack.
-  Each platform renders one button per option.
+- **Renders everywhere** — Web (chat + sidebar), Telegram, Discord, Slack and WhatsApp.
+  Each option has a button. WhatsApp uses a list for more than three options.
 - **Resume** applies the chosen option's `slots_patch` to the tool arguments and
-  continues. The existing Approve/Deny buttons map to *best-option* / *cancel*.
-- **Empty options list** → a free-text clarify (no discrete choices).
+  continues, unless the question has expired (after 24 hours by default). The existing
+  Approve/Deny buttons map to *best-option* (the first one that isn't cancel) / *cancel*.
+- **Empty options list** → nothing to pick: Approve and Deny both end the attempt.
+  Write the missing detail in the chat.
 - **Cancel** is terminal — the model is told to stop the attempt and ask the
   user, never to silently retry.
 
@@ -143,18 +147,18 @@ and **`POST /api/commitment/soul/{cid}/confirm`** (or `/reject`). Config default
 is off; **auto-ON in production / multi-user** unless the operator set the key
 explicitly (`get_commitment_config`).
 
-**Storage honesty:** Soul deltas live in `get_config_store()` under key
+**Storage honesty:** The owner's Soul deltas live in `get_config_store()` under key
 `self_improvement.agent_evolution` (`{"agents": {<id>: {soul, history}}}`) —
-**not** a markdown `SOUL.md` and **not** a live `agent_evolution.json`.
-`_load_agent_evolution` / `_save_agent_evolution` go through ConfigStore — do
+**not** a markdown `SOUL.md` and **not** a live `agent_evolution.json`. With Spaces on, other spaces use `self_improvement.space_evolution`.
+`_load_agent_evolution` / `_update_soul` go through ConfigStore — do
 NOT reintroduce a direct `path.write_text` write. A compound
 read-modify-write lock (`_agent_evo_lock`) serializes `apply_agent_mutation`
-within a process; ConfigStore's own lock only guards individual get/set. Both
+within a process; ConfigStore's `atomic_update` holds the key across the read and write. Both
 are required.
 
 A one-time migration (`_migrate_legacy_evolution_if_present`) moves any
 pre-existing `agent_evolution.json` into ConfigStore and renames it
-`.migrated`. Leave this in place.
+`agent_evolution.json.migrated`. Leave this in place.
 
 Deltas are checked at creation time (`_analyze_success`/`_analyze_failure`)
 AND at apply time (`_auto_apply`/`apply_agent_mutation`) — defense-in-depth.
@@ -175,7 +179,7 @@ both the chat/supervisor path and the swarm worker path.
 | **`strict`** | Most conservative — broadest clarify/confirm surface |
 | **`balanced`** *(default)* | Resolve clear intent, clarify only genuine ambiguity |
 | **`autonomous`** | Minimal interruption |
-| **`yolo`** | Effectively passthrough (danger tools still HITL-gated separately) |
+| **`yolo`** | No questions about times, edits and cancellations. The command denylist, protected settings, a configured target list and the approval of danger tools stay in force |
 
 ### Kill-switches (all default OFF unless noted — `SWARM_SCOPE_ENFORCE` defaults ON since 2026-08-15)
 
@@ -187,9 +191,11 @@ both the chat/supervisor path and the swarm worker path.
 | `KAZMA_COMMITMENT_SOUL_REQUIRES_CONFIRM` | Soul gate | off (auto-ON in production / multi-user unless set) | Holds Soul deltas for confirmation |
 | `KAZMA_AUTO_STORE_BELIEFS` | Memory auto-store | conservative | How aggressively beliefs are stored |
 
-Every config key is also settable in the Settings UI / ConfigStore under
-`agent.commitment.*` and is **re-read live** (`get_commitment_config`) — no
-restart required.
+The `agent.commitment.*` keys can also be saved in ConfigStore and are **re-read live**
+(`get_commitment_config`) — no restart required. A variable above wins over the saved
+value. Settings → Agent → **Safety (HITL)** shows two of them: the Soul confirmation
+and the allowed outbound targets. Belief auto-store is saved as `memory.auto_store_beliefs` (`off`,
+`conservative` or `aggressive`).
 
 ---
 
@@ -197,7 +203,8 @@ restart required.
 
 Prometheus metrics exposed at `/metrics`:
 
-- `kazma_commitment_decisions_total{decision="allow|clarify|confirm|deny|cancelled"}`
+- `kazma_commitment_decisions_total{decision="allow|clarify|confirm|deny"}` — since the process started; an `allow` counts only when the gate recorded a commitment for it
+- `kazma_commitment_terminal_total{decision="clarify_unresolved|clarify_expired|cancelled|denied|auto_denied"}` — attempts that ended at the gate
 - `kazma_commitment_pending` — currently-held commitments awaiting resolution
 
 ---
@@ -206,7 +213,7 @@ Prometheus metrics exposed at `/metrics`:
 
 | Module | Responsibility |
 |---|---|
-| `side_effects.py` | The single source-of-truth registry: tool → `ToolEffectProfile`. MCP tools (`mcp__*`) route through `classify_mcp_tool_effect`. Unregistered mutators fail-closed (tokenized) when `enforce_unknown_mutators` is on. |
+| `kazma_core/safety/side_effects.py` | The single source-of-truth registry: tool → `ToolEffectProfile`. MCP tools (`mcp__*`) route through `classify_mcp_tool_effect`. Unregistered mutators fail-closed (tokenized) when `enforce_unknown_mutators` is on. |
 | `authorize.py` | `authorize_effect` (the gate) + `EffectDecision` + act resolvers (remind, cancel_job, exec, send_outbound, config_change, proposal-backed post) |
 | `relative_time.py` | `resolve_remind` — relative-time anchoring (EN + AR), G2-measured (0 false-allow) |
 | `store.py` | `Commitment` rows + ops-SQLite tables + TTL/GC + tiered retention + `list_pending_soul()` |
@@ -226,8 +233,8 @@ Prometheus metrics exposed at `/metrics`:
 - **Conservative auto-store** — beliefs are not over-written aggressively.
   Source-trust: `user_explicit` functional beliefs cannot be superseded by
   `llm_inferred` / `system_tool`.
-- **No late approve** — a commitment cannot be retroactively approved after the
-  fact; it must be resolved in-turn.
+- **No late approve** — an in-turn tool decision cannot be retroactively approved after the
+  fact; it must be resolved in-turn. Held Soul changes use the separate confirmation queue above.
 - **GC cadence** — expired/held commitments are reaped on the 15-min
   `start_memory_worker` loop (same loop rides HITL-gate TTL).
 

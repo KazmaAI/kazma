@@ -822,7 +822,7 @@ class LocalToolRegistry:
             try:
                 import json as _json
 
-                from kazma_core.swarm.safety import get_safety
+                from kazma_core.swarm.safety import get_safety, take_card_reason
 
                 from kazma_core.safety.git_repo_programs import git_card_note
                 from kazma_core.safety.outside_text_fetch import registry_card_host, registry_memory_taint
@@ -878,6 +878,7 @@ class LocalToolRegistry:
                         return {
                             "content": f"Tool '{tool_name}' denied by HITL approval gate.",
                             "is_error": True,
+                            **take_card_reason(),
                             "refused": True,
                         }
             except Exception as exc:

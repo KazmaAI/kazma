@@ -898,7 +898,7 @@ def test_the_task_restarts_a_guard_that_exited(elevated):
 
 def test_pause_stop_leaves_the_stop_to_a_running_guard(monkeypatch, capsys):
     monkeypatch.setattr(guard, "_guard_alive", lambda: True)
-    monkeypatch.setattr(guard, "_wait_until_down", lambda url, timeout: True)
+    monkeypatch.setattr(guard, "_wait_until_held", lambda pause, url, timeout: True)
     monkeypatch.setattr(guard, "_stop_recorded_child",
                         lambda log, **kw: pytest.fail("the shell must not stop it"))
     assert guard._cmd_pause("maintenance", 600, stop_now=True) == 0
@@ -909,8 +909,8 @@ def test_pause_stop_without_a_guard_says_when_it_could_not_stop(monkeypatch, cap
     """It printed "server stopped." whatever taskkill answered."""
     monkeypatch.setattr(guard, "_guard_alive", lambda: False)
     monkeypatch.setattr(guard, "_stop_recorded_child", lambda log, **kw: 0)
-    monkeypatch.setattr(guard, "probe", lambda *a: (True, "ready"))
-    assert guard._cmd_pause("maintenance", 600, stop_now=True) == 0
+    monkeypatch.setattr(guard, "probe", lambda *a: guard.ProbeResult(True, "ready"))
+    assert guard._cmd_pause("maintenance", 600, stop_now=True) == 5
     out = capsys.readouterr().out
     assert "could not stop the server" in out and "server stopped" not in out
 
@@ -918,6 +918,7 @@ def test_pause_stop_without_a_guard_says_when_it_could_not_stop(monkeypatch, cap
 def test_negative_control_a_stop_that_worked_is_reported(monkeypatch, capsys):
     monkeypatch.setattr(guard, "_guard_alive", lambda: False)
     monkeypatch.setattr(guard, "_stop_recorded_child", lambda log, **kw: FOREIGN_PID)
+    monkeypatch.setattr(guard, "probe", lambda *a: guard.ProbeResult(False, "down", answered=False))
     assert guard._cmd_pause("maintenance", 600, stop_now=True) == 0
     assert f"server stopped (pid {FOREIGN_PID})." in capsys.readouterr().out
 
