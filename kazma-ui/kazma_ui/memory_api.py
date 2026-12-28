@@ -1775,6 +1775,7 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
         forget_count = conn.execute("SELECT COUNT(*) FROM memory_forget_applied").fetchone()[0]
         current = _current_fact(conn, bid, only)
         if not current or belief_version(current) != belief_version(row):
+            conn.rollback()
             conn.close()
             return {"ok": False, "error": "fact_changed", "code": "fact_changed"}
         # Null embedding when payload text changes so stale vectors don't rank.
@@ -1830,6 +1831,7 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
         written = belief_version(_current_fact(conn, bid, only))
         conn.commit()
         conn.close()
+        conn = None
 
         # Best-effort Neo4j edge cleanup (stale dual-write after operator edit)
         try:
@@ -1892,8 +1894,11 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
             "receipt": {"beliefs_edited": 1},
         }
     except Exception as exc:
-        if "conn" in locals():
-            conn.close()
+        if "conn" in locals() and conn is not None:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
         logger.exception("[memory_api] edit belief failed")
         return {"ok": False, "error": safe_error(exc)}
 
@@ -2055,6 +2060,9 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
                     recompute_entity_counts(conn, entity_ids_named(conn, names, tenant_id=owner), tenant_id=owner)
                 conn.commit()
                 return {"restored": restored, "skipped": len(invalidated_ids) - restored}
+            except BaseException:
+                conn.rollback()
+                raise
             finally:
                 conn.close()
 
