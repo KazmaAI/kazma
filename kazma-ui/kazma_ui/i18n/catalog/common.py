@@ -1932,8 +1932,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Delete failed (approval may be pending)",
     },
     "ide.save_changed": {
-        "ar": "تغيّر محتوى الملف {path} على القرص أو حُذف أو أُنشئ، فاحفظ مرة أخرى لكتابة نصك أو افتح الملف من جديد إن كان موجودًا.",
-        "en": "{path} was changed, deleted or created on disk, so save again to write your text or reopen the file if it exists.",
+        "ar": "تغيّر محتوى الملف {path} على القرص أو حُذف أو أُنشئ، فاحفظ مرة أخرى لكتابة نصك، أو أغلق الملف وافتحه من جديد إن كان موجودًا.",
+        "en": "{path} was changed, deleted or created on disk, so save again to write your text, or close the file and open it again if it exists.",
     },
     "ide.toast_saved": {
         "ar": "حُفظ {path}",

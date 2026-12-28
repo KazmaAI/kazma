@@ -93,5 +93,8 @@ function page(prompt) {
     await pending;
     assert.deepEqual(writes, [text, text + "!", buffer]);
     assert.equal(app._extractPathFromResult("Wrote 1 lines, 3 bytes to a.txt"), "a.txt");
+    const other = app.tabs.find(tab => tab.path !== app.currentFile), before = other.original;
+    await app._maybeRefreshOpenFile("file_write", "Wrote 1 lines, 3 bytes to " + other.path);
+    assert.equal(other.original, before);
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

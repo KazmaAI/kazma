@@ -216,7 +216,8 @@ def test_save_over_changed_file(editor, content):
     from kazma_ui.i18n import t
 
     warning = t("ide.save_changed", "ar" if content == "نصي" else "en", path="draft.txt")
-    assert ("احفظ مرة أخرى" if content == "نصي" else "save again") in warning
+    said = ("احفظ مرة أخرى", "أغلق الملف") if content == "نصي" else ("save again", "close the file")
+    assert all(word in warning for word in said)
     editor.safety.check.return_value = True
     target = editor.folder / "draft.txt"
     body = {"path": target.name, "content": content}
@@ -234,6 +235,19 @@ def test_save_over_changed_file(editor, content):
     target.unlink()
     assert _ask(editor, "write", dict(body, over=original))["changed"] == "gone"
     assert _ask(editor, "write", dict(body, over="gone"))["ok"]
+
+
+def test_a_change_while_the_save_is_approved(editor):
+    target = editor.folder / "note.py"
+    over = editor.get("/api/ide/read?path=note.py").json()["mark"]
+
+    def answer(*args, **kwargs):
+        target.write_bytes(b"other")
+        return True
+
+    editor.safety.check.side_effect = answer
+    refused = _ask(editor, "write", {"path": target.name, "content": "mine", "over": over})
+    assert not refused["ok"] and refused["changed"] and target.read_bytes() == b"other"
 
 
 def test_null_over(editor):

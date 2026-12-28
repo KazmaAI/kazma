@@ -1328,8 +1328,7 @@ function ideApp() {
         // Active tab but user has unsaved edits — don't clobber.
         this.toast(this._tx('ide.toast_changed_on_disk', '{path} changed on disk — save or discard to refresh', { path: writtenPath }), false);
       } else {
-        // Background tab was edited — mark it stale so the user knows.
-        affectedTab.original = '__STALE__';
+        // Background tab was edited: say so. Its old mark makes Save ask.
         this.toast(this._tx('ide.toast_modified', '{path} was modified — switch to it and reload', { path: writtenPath }), true);
       }
     },
