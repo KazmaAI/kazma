@@ -29,7 +29,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from kazma_core.server_port import DEFAULT_PORT, configured_port, first_free_port, port_problem, port_source
+from kazma_core import paths
+from kazma_core.server_port import DEFAULT_PORT, _key_in, configured_port, first_free_port, port_problem, port_source
 
 _KEY = "KAZMA_PORT"
 # Scoped to one CLI invocation. The loader overwrites even a matching shell value.
@@ -62,7 +63,9 @@ def _source(env_path: Path) -> tuple[int | None, Path | None]:
     context = setup_ports.get()
     files = list(context[1]) if context else []
     if env_path not in files:
-        files.insert(0, env_path)
+        # From a subfolder the loader omitted the install. Only home ranks below it.
+        after_home = files and files[0] == paths.user_home() / ".env"
+        files.insert(1 if after_home else 0, env_path)
     return port_source(files)
 
 
@@ -72,6 +75,8 @@ def _conflict(requested: int, current: int | None, env_path: Path, source: Path 
     if shell is not None and shell != requested:
         return f"KAZMA_PORT={shell} is set in this shell's environment. Remove it there first, then run this again."
     if requested != current and source and source.resolve() != env_path.resolve():
+        if source == paths.user_home() / ".env":
+            return None
         return f"KAZMA_PORT is set in {source}. Remove it there first, then run this again."
     return None
 
@@ -200,6 +205,10 @@ def run(options: argparse.Namespace, *, env_path: Path | None = None, root: Path
     configured, source = _source(env_path)
     now = configured or DEFAULT_PORT
     if options.port is None:
+        if source and configured is None and _key_in(source):
+            say(f"KAZMA_PORT in {source} is not a port, so Kazma can't start with it. "
+                f"Set one: kazma setup port {DEFAULT_PORT}")
+            return 2
         where = str(source) if source else ("this shell's environment" if configured else "the default")
         say(f"Kazma's page: http://127.0.0.1:{now} (port {now}, from {where})")
         return 0

@@ -8,9 +8,9 @@ in the install's ``.env`` reached the server but not a ``kazma`` command run
 from another shell, and a client then knocked on 9090. The owner asked for
 the port to be chosen at install (2026-11-13), so every reader asks here.
 
-* :func:`server_port` -- the last ``KAZMA_PORT`` in the
+* :func:`server_port` -- the loaded environment, else the
   install's ``.env`` files (``env_files.env_file_ladder`` without the launch
-  folder, the most specific last; one key read, nothing loaded), else the environment, else
+  folder, the most specific last; one key read, nothing loaded), else
   :data:`DEFAULT_PORT`. ``serve.py`` binds the same answer (it loads the same
   files first), and the guard keeps a standard-library copy
   (``kazma_guard.install_port``), held equal by
@@ -70,12 +70,12 @@ _KEY = "KAZMA_PORT"
 def _key_in(path: Path, name: str = _KEY) -> str | None:
     """*name*'s value in one env file (the last line setting it), or None."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")  # an old comment hides no port
     except OSError:
         return None
     found = None
     for raw in text.splitlines():
-        line = raw.strip()
+        line = raw.replace("\t", " ").strip()
         if line.startswith("export "):
             line = line[len("export "):].lstrip()
         key, sep, value = line.partition("=")
@@ -102,7 +102,10 @@ def _as_port(raw: str | None) -> int | None:
 
 
 def configured_port(env_files: list[Path] | None = None) -> int | None:
-    """The port set for this install, or None when none is (or it is no port)."""
+    """Servers and commands already loaded their files, so the environment records the port they took."""
+    raw = (os.environ.get(_KEY) or "").strip()
+    if raw:
+        return _as_port(raw)
     return port_source(env_files)[0]
 
 

@@ -116,14 +116,20 @@ BROKER_PORT_LOW, BROKER_PORT_HIGH = 20000, 29999
 
 def _env_files() -> list[Path]:
     """The ``.env`` files the server reads its port from, in its order
-    (``env_files.env_file_ladder`` without the launch folder): Kazma's home
+    (``env_files.env_file_ladder`` with the server launch folder): Kazma's home
     (``KAZMA_USER_HOME``, else ``<install>/.kazma``), the install's, then
     ``KAZMA_ENV_FILE`` (the later wins)."""
     home = (os.environ.get("KAZMA_USER_HOME") or "").strip()
-    files = [(Path(home).expanduser() if home else REPO_ROOT / ".kazma") / ".env", REPO_ROOT / ".env"]
+    cwd = Path(os.path.abspath(os.environ.get("KAZMA_GUARD_CWD") or REPO_ROOT))  # links stay, as in the server
+    if home:
+        base = Path(home).expanduser()
+    else:
+        root = next((d for d in (cwd, *cwd.parents) if (d / "pyproject.toml").is_file()), None)
+        base = (root or Path(os.environ.get("KAZMA_PROJECT_ROOT") or cwd)) / ".kazma"
+    files = [cwd / base / ".env", cwd / ".env"]
     named = (os.environ.get("KAZMA_ENV_FILE") or "").strip()
-    if named:
-        files.append(Path(named).expanduser())
+    if named and (cwd / Path(named).expanduser()) not in files:  # the server loads a file once, in its first place
+        files.append(cwd / Path(named).expanduser())
     return files
 
 
@@ -134,11 +140,11 @@ def install_port(env_files: list[Path] | None = None) -> int | None:
     raw = (os.environ.get("KAZMA_PORT") or "").strip()
     for path in env_files if env_files is not None else _env_files():
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            text = path.read_text(encoding="utf-8-sig", errors="replace")  # an old comment hides no port
         except OSError:
             continue
         for line in text.splitlines():
-            line = line.strip()
+            line = line.replace("\t", " ").strip()
             if line.startswith("export "):
                 line = line[len("export "):].lstrip()
             key, sep, value = line.partition("=")

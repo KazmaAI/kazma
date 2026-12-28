@@ -61,7 +61,7 @@ def guard(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_port_in_the_shell(monkeypatch):
-    for name in ("KAZMA_PORT", "KAZMA_ENV_FILE", "KAZMA_GUARD_HEALTH_URL", "KAZMA_PUBLIC_URL"):
+    for name in ("KAZMA_GUARD_CWD", "KAZMA_PORT", "KAZMA_ENV_FILE", "KAZMA_GUARD_HEALTH_URL", "KAZMA_PUBLIC_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -111,6 +111,132 @@ def port_cli(tmp_path, monkeypatch, real_loader):
         return result.value.code
 
     return invoke, children
+
+
+@pytest.mark.parametrize("case", ["reload", "folder", "tab", "encoding", "terminal"])
+def test_loaded_port_wins(port_cli, tmp_path, monkeypatch, case):
+    from kazma_core.env_files import load_env_files
+
+    env = tmp_path / ".env"
+    monkeypatch.setattr(sp, "_env_files", lambda: [env])
+    env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    if case == "folder":
+        folder = tmp_path / "second"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        (folder / ".env").write_text("KAZMA_PORT=9191\n", encoding="utf-8")
+    if case == "tab":
+        env.write_text("KAZMA_PORT=9191\t# my port\n", encoding="utf-8")
+    if case == "terminal":
+        monkeypatch.setenv("KAZMA_PORT", "9191")
+    load_env_files(override=case != "terminal")
+    if case == "reload":
+        env.write_text("KAZMA_PORT=9191\n", encoding="utf-8")
+    if case == "encoding":
+        env.write_bytes("# \u0645\u0646\u0641\u0630\n".encode("cp1256"))
+    expected = 9090 if case in ("reload", "encoding") else 9191
+    assert sp.configured_port() == expected
+    assert sp.local_url() == f"http://127.0.0.1:{expected}"
+
+
+@pytest.mark.parametrize("value, expected", [(None, 9191), ("9292", 9292), ("", 9090), ("9393\t# mine", 9393)])
+def test_guard_launch_folder(port_cli, guard, tmp_path, monkeypatch, value, expected):
+    from kazma_core.env_files import load_env_files
+
+    folder = tmp_path / "second"
+    folder.mkdir()
+    monkeypatch.setattr(guard, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("KAZMA_GUARD_CWD", str(folder))
+    monkeypatch.setenv("KAZMA_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KAZMA_PORT", "9191")
+    (tmp_path / ".env").write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    if value is not None:
+        (folder / ".env").write_text(f"KAZMA_PORT={value}\n", encoding="utf-8")
+    if value == "":
+        assert guard.install_port() is None
+    url = guard.health_url()
+    monkeypatch.chdir(folder)
+    load_env_files()
+    assert int(os.environ["KAZMA_PORT"] or sp.DEFAULT_PORT) == expected
+    assert url == f"http://127.0.0.1:{expected}/health/ready"
+
+
+@pytest.mark.parametrize("source", ["home", "shell", "subfolder"])
+def test_port_may_change(port_cli, tmp_path, monkeypatch, source):
+    invoke, children = port_cli
+    env = tmp_path / ".env"
+    (tmp_path / "home/.env").write_text("KAZMA_PORT=9292\n", encoding="utf-8")
+    if source != "home":
+        env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    if source == "shell":
+        monkeypatch.setenv("KAZMA_PORT", "9191")
+    if source == "subfolder":
+        folder = tmp_path / "sub"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+    assert invoke("9191") == 0
+    assert "KAZMA_PORT=9191" in env.read_text(encoding="utf-8")
+    assert children == ["9191"]
+
+
+@pytest.mark.parametrize("command", ["port", "install"])
+@pytest.mark.parametrize("source", ["sub/.env", "named.env"])
+def test_higher_file_refuses(port_cli, tmp_path, monkeypatch, capsys, command, source):
+    from kazma_cli import install, port_setup
+
+    invoke, children = port_cli
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    other = tmp_path / source
+    if source == "named.env":
+        monkeypatch.setenv("KAZMA_ENV_FILE", str(other))
+    else:
+        other.parent.mkdir()
+        monkeypatch.chdir(other.parent)
+    other.write_text("KAZMA_PORT=9292\n", encoding="utf-8")
+
+    def choose_only(options):
+        with pytest.raises(port_setup.PortRefused) as exc:
+            port_setup.choose_for_install(options.port, env, installed_before=True,
+                                          interactive=False, ask=pytest.fail, say=pytest.fail)
+        print(exc.value)
+        return 2
+
+    monkeypatch.setattr(install, "install", choose_only)
+    args = ["--port", "9191"] if command == "install" else ["9191"]
+    assert invoke(*args, command=command) == 2
+    assert str(other) in capsys.readouterr().out
+    assert not children and "9090" in env.read_text(encoding="utf-8")
+
+
+def test_subfolder_reads_install_before_home(port_cli, tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9191\n", encoding="utf-8")
+    (tmp_path / "home/.env").write_text("KAZMA_PORT=9292\n", encoding="utf-8")
+    folder = tmp_path / "sub"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert port_cli[0]() == 0
+    assert f"port 9191, from {env}" in capsys.readouterr().out
+
+
+def test_setup_reads_tab_comment(port_cli, tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9191\t# mine\n", encoding="utf-8")
+    assert port_cli[0]() == 0
+    assert f"port 9191, from {env}" in capsys.readouterr().out
+
+
+def test_an_old_comment_hides_no_port(tmp_path, guard):
+    env = tmp_path / ".env"
+    env.write_bytes("# \u0645\u0646\u0641\u0630\nKAZMA_PORT=9191\n".encode("cp1256"))
+    assert sp.port_source([env]) == (9191, env) and guard.install_port([env]) == 9191
+
+
+def test_bad_saved_port(port_cli, tmp_path, capsys):
+    (tmp_path / ".env").write_text("KAZMA_PORT=abc\n", encoding="utf-8")
+    assert port_cli[0]() == 2
+    assert "not a port" in capsys.readouterr().out
 
 
 def test_main_changes_installed_port(port_cli, tmp_path):
@@ -196,7 +322,7 @@ def test_the_default_is_9090_in_both_copies(guard):
     ({"install": "KAZMA_PORT=9191\n"}, "9696", 9191),  # serve.py loads files with override
     ({}, "9696", 9696),
 ])
-def test_the_server_and_the_guard_read_the_same_port(tmp_path, monkeypatch, guard, files, shell, expected):
+def test_the_server_and_the_guard_read_the_same_port(tmp_path, monkeypatch, guard, files, shell, expected, real_loader):
     home, install, named = tmp_path / "home", tmp_path / "install", tmp_path / "named.env"
     home.mkdir()
     install.mkdir()
@@ -211,9 +337,34 @@ def test_the_server_and_the_guard_read_the_same_port(tmp_path, monkeypatch, guar
     ladder = [places["home"], places["install"]] + ([named] if "named" in files else [])
     monkeypatch.setattr(guard, "REPO_ROOT", install)
     assert guard._env_files() == ladder
-    assert sp.configured_port(ladder) == expected
     assert guard.install_port() == expected
+    if shell and files:
+        from kazma_core.env_files import load_env_files
+
+        monkeypatch.chdir(install)
+        load_env_files()
+    assert sp.configured_port(ladder) == expected
     assert sp.server_port(ladder) == (expected or 9090)
+
+
+@pytest.mark.parametrize("variable, value", [
+    ("", ""), ("KAZMA_PROJECT_ROOT", "root"), ("KAZMA_USER_HOME", "own"), ("KAZMA_ENV_FILE", "my.env"),
+    ("KAZMA_ENV_FILE", ".env")])
+def test_the_guard_lists_the_files_the_server_loads(tmp_path, monkeypatch, guard, variable, value):
+    from kazma_core import env_files
+
+    folder = tmp_path / "code" / "start"
+    folder.mkdir(parents=True)
+    for name in ("KAZMA_PROJECT_ROOT", "KAZMA_USER_HOME", "KAZMA_ENV_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    if variable:
+        monkeypatch.setenv(variable, str(tmp_path / value) if value == "root" else value)
+    else:  # Kazma's home lies beside the pyproject.toml above the launch folder
+        (tmp_path / "code" / "pyproject.toml").touch()
+    monkeypatch.setenv("KAZMA_GUARD_CWD", str(folder))
+    monkeypatch.chdir(folder)
+    served = [os.path.abspath(path) for path in env_files.env_file_ladder()]
+    assert [os.path.abspath(path) for path in guard._env_files()] == list(dict.fromkeys(served))
 
 
 def test_the_ladder_server_port_reads_is_the_server_s_own(monkeypatch, tmp_path):

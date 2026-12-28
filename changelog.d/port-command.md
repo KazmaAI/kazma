@@ -2,4 +2,4 @@
 
 **Install** · `kazma setup port 9191` now changes the port saved during installation.
 
-Run `kazma setup port` to see where the current port comes from. The guard checks the same port the server uses, even when the shell names another one.
+Run `kazma setup port` to see where the current port comes from. The guard checks the settings in the folder where it starts the server. A running server keeps using its current port for sign-in links until it restarts.
