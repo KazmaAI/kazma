@@ -187,8 +187,11 @@ def _task_binding(task_type: str, payload: Any) -> TaskBinding:
     holds, R6) -- or runs as the install's work: a space with no asker is
     half a scope, and ``require_scope`` refused every queued deep pass.
     """
+    from kazma_core.memory.config import memory_rule
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
+    if task_type in _PERSON_TASKS and not memory_rule():
+        return TaskBinding(wait="memory is off")
     data = payload if isinstance(payload, dict) else {}
     tenant = str(data.get("tenant_id") or "").strip()
     if not spaces_enforced():
