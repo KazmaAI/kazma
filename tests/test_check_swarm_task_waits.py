@@ -228,8 +228,11 @@ def test_stored_swarm_answers(monkeypatch, tmp_path, case):
         assert not chat._result_was_handed(task.id)
 
         task = SwarmTask(prompt="failure")
-        for answer in answers(TaskStatus.FAILED, error="broken password=hiddenvalue"):
-            assert "broken" in answer and "hiddenvalue" not in answer
+        reason = "broken password=hiddenvalue"
+        for found in ([], [WorkerResult("alpha", task.id, "error", reason, error=reason)]):
+            for answer in answers(TaskStatus.FAILED, error=reason, worker_results=found):
+                assert answer.count("broken") == 1 and "hiddenvalue" not in answer
+                assert "Partial" not in answer, "a reason is no result"
         sender = AsyncMock(return_value="sent:telegram:123")
         monkeypatch.setitem(send_module._message_backends, "telegram", sender)
         asyncio.run(chat._deliver(task, task.result, "telegram", "telegram:123"))

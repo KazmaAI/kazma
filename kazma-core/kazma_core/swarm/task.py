@@ -318,11 +318,12 @@ def _fence_result(task: SwarmTask, prefix: str = "") -> tuple[str, bool]:
     error = ""
     if result:
         error = tool_error_reason(result.error or "")
-        output = stopped_findings(result, task.prompt) or next(
-            (v for v in (result.aggregated_output, result.synthesized_output) if v and v.strip()), "")
-        if not output:
-            output = "\n\n".join("[{}] {}".format(w.worker, w.output)
-                                  for w in result.worker_results if w.output and w.output.strip())
+        if result.status in STOPPED:  # the reason isn't a finding, also when a worker's text is only that
+            output = stopped_findings(result, task.prompt)
+        else:
+            output = next((v for v in (result.aggregated_output, result.synthesized_output) if v and v.strip()), "")
+            output = output or "\n\n".join("[{}] {}".format(w.worker, w.output)
+                                            for w in result.worker_results if w.output and w.output.strip())
     if not output or task.status != TaskStatus.COMPLETED:
         error = error or f"Task {task.status}" + (" without output." if not output else ".")
     if error:
