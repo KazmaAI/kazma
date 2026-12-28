@@ -18,6 +18,7 @@ escape is enabled.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -483,6 +484,30 @@ class SafetyMiddleware:
 
         return False
 
+    def _worker_notes(
+        self, tool: str, raw: str | None, always_ask: bool, notes: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]]:
+        """The display fields the registry supplies. Never copy arguments into a note."""
+        from kazma_core.safety.card_notes import REASON_CODES
+        from kazma_core.security.approval_args import redact_text
+
+        shown: list[dict[str, Any]] = []
+        for note in notes or ():
+            code = note.get("code")
+            if code == "outside_fetch":
+                shown.append({"code": code, "host": redact_text(note.get("host"))})
+            elif code == "git_programs":
+                shown.append({"code": code, "items": [redact_text(item) for item in note.get("items") or ()]})
+            elif code in REASON_CODES:
+                shown.append({"code": code})
+        # Direct callers such as MCP do not pass the registry's notes.
+        reason = one_time_reason(tool, raw, always_ask)
+        if not reason and not any(n["code"] in REASON_CODES for n in shown):
+            reason = self.danger_reason(tool)
+        if reason and not any(n["code"] == reason for n in shown):
+            shown.append({"code": reason})
+        return shown
+
     async def _ask_the_bus(
         self,
         bus: Any,
@@ -534,6 +559,13 @@ class SafetyMiddleware:
             logger.warning("[Safety] A call was refused: its arguments cannot be shown on a chat card")
             return False
 
+        from kazma_core.safety.card_notes import card_language, note_lines
+        from kazma_core.safety.outside_text_fetch import bound_tracker
+
+        tracker = bound_tracker()
+        _lang = card_language(tracker.task_text if tracker else "")
+        notes = await _aio.to_thread(self._worker_notes, tool_name, tool_args, always_ask, card_notes)
+        details = {"card_notes": notes, "card_lang": _lang}
         thread = tid or task_id or "swarm"
         gate_id = ""
         try:
@@ -559,6 +591,7 @@ class SafetyMiddleware:
                     GateRow(gate_id=gate_id, thread_id=thread, tool=tool_name,
                             tenant_id=_asking_space(),
                             mechanism="swarm_bus", args_json=tool_args or "",
+                            payload_json=json.dumps(details),
                             message=(redacted_arguments_json(tool_name, tool_args or "") or "")[:500]),
                     ttl_seconds=timeout,
                 )
@@ -574,15 +607,10 @@ class SafetyMiddleware:
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
             asker=_asking_account(), one_time=always_ask or not tid,
+            fallback_card=None if gate_id else details,
         )
         row: dict[str, Any] = {"status": "cancelled"}
-        # The card's notes, in the task's language (safety.card_notes).
-        from kazma_core.safety.card_notes import card_language, note_lines
-        from kazma_core.safety.outside_text_fetch import bound_tracker
-
-        _tracker = bound_tracker()
-        _lang = card_language(_tracker.task_text if _tracker else "")
-        _lines = note_lines(card_notes or [], _lang)
+        _lines = note_lines(notes, _lang)
         # Bounded: the card stays inside Discord's 2,000 characters.
         _noted = "".join(f"{line}\n" for line in _lines)
         if len(_noted) > 500:
