@@ -908,8 +908,8 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
             say(f"     {line}")
         return fail(live, dev, shipped, after, f"{len(errors)} ERROR/CRITICAL line(s) in the log since the boot",
                     revert, packages=packages, run=run)
-    progress(live, run, "checks", finished=True)
-    if image:
+    # A deploy that isn't recorded as finished is carried on, and may still be taken back.
+    if progress(live, run, "checks", finished=True) and image:
         try:
             code, out = run_live(live, "scripts/document_worker_image.py", "prune", timeout=1200)
         except (OSError, subprocess.SubprocessError) as exc:

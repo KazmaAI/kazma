@@ -1168,18 +1168,41 @@ def _record_bytes(live: Path) -> bytes:
     return (live / ".kazma" / "install_deploy.json").read_bytes()
 
 
-@pytest.mark.parametrize("fails", [None, "reload", "checks"])
-def test_older_worker_images_go_only_after_the_checks_passed(installs, live_code, stub, fails, monkeypatch):
-    """A deploy that is taken back needs the image it had: no step before the end may remove one."""
+@pytest.mark.parametrize("case", ["good", "reload", "checks", "record", "no core", "refused", "hangs"])
+def test_older_worker_images_go_only_when_the_deploy_is_finished(installs, live_code, stub, case, monkeypatch, capsys):
+    """A deploy that is taken back needs the image it had, so no step before its end may remove one."""
     dev, live = installs
     handler, url = stub
     after = _ship(dev, 2, packages=False)
-    if fails:
-        _fail_once(fails, live_code, handler, monkeypatch)
+    if case in ("reload", "checks"):
+        _fail_once(case, live_code, handler, monkeypatch)
+    if case == "no core":
+        monkeypatch.setattr(deploy_live, "DOCUMENT_PATHS", ("elsewhere/",))
+    steps, real_run, real_progress = [], deploy_live.run_live, deploy_live.progress
+
+    def run_live(where, *args, timeout=1800):
+        if args[0] == "scripts/document_worker_image.py":
+            steps.append(args[1:])
+            if args[1] == "prune" and case == "hangs":
+                raise subprocess.TimeoutExpired("prune", timeout)
+            if args[1] == "prune" and case == "refused":
+                return 1, "kept an old image"
+        return real_run(where, *args, timeout=timeout)
+
+    def progress(where, run, step, *, failed=False, finished=False):
+        if finished:
+            steps.append("finished")
+            if case == "record":
+                return False
+        return real_progress(where, run, step, failed=failed, finished=finished)
+
+    monkeypatch.setattr(deploy_live, "run_live", run_live)
+    monkeypatch.setattr(deploy_live, "progress", progress)
     done = deploy_live.deploy(live, dev=dev, server=_server(live, url, handler, after), revert=False)
-    images = [args[1:] for args in live_code["live"] if args[0] == "scripts/document_worker_image.py"]
-    assert (done, images) == ((1, [("build", "--no-prune")]) if fails else (0, [("build", "--no-prune"), ("prune",)]))
-    assert fails or live_code["live"][-1][1] == "prune"
+    build = [] if case == "no core" else [("build", "--no-prune")]
+    end = [] if case in ("reload", "checks") else ["finished"] if case in ("record", "no core") else ["finished", ("prune",)]
+    assert steps == build + end and done == (case in ("reload", "checks"))
+    assert ("could not all be removed" in capsys.readouterr().out) == (case in ("refused", "hangs"))
 
 
 def test_resume_pulled_finishes_a_deploy_that_pulled_and_never_recorded(installs, live_code, stub):

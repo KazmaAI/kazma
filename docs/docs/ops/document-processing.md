@@ -462,8 +462,8 @@ on Windows):
    guard's broker serves or asks for and any a running document job still uses.
    Where no running guard serves an image (a second checkout, a guard that has been
    silent for five minutes), the newest older one stays too: the next start may need it.
-   `scripts/deploy_live.py` removes them only after its checks passed, so a deploy
-   that is taken back finds its image.
+   `scripts/deploy_live.py` removes them only when its checks passed and the deploy
+   is recorded as finished: one that fails still has the image it goes back to.
    Setup makes one supervised Kazma per computer. If you run a second one by hand
    on the same Docker engine, build in both with `--no-prune`.
    `--no-prune` keeps them all. `scripts\document_worker_image.py prune`
