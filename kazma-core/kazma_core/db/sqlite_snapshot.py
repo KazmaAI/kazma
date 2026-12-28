@@ -27,7 +27,8 @@ __all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_fil
 
 
 def _source_uri(src: str | Path) -> str:
-    return "file:" + quote(os.fsencode(os.path.abspath(src)), safe=":\\") if os.name == "nt" else Path(src).resolve().as_uri()
+    """A name as SQLite's address. Links stay in it: SQLite follows them itself and knows where it keeps the log."""
+    return "file:" + quote(os.fsencode(os.path.abspath(src)), safe=":\\") if os.name == "nt" else Path(src).absolute().as_uri()
 
 
 def is_database(path: Path, *, damaged: bool = False) -> bool:
