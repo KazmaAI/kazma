@@ -741,9 +741,7 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Ow
 
 
 def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str, Any]) -> None:
-    """Count the emptied facts and queue what may be learned again. Once memory is off, the rest waits for a later pass."""
     from kazma_core.memory.belief_extractor import is_filler_turn
-    from kazma_core.memory.config import memory_rule
     from kazma_core.memory.task_queue import enqueue_task
 
     found = _emptied_facts(conn, records)
@@ -751,10 +749,7 @@ def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str
         return
     relearn = _relearn_on()
     queued = 0
-    for done_before, (eid, own) in enumerate(found.items()):
-        if not memory_rule():
-            report["waiting"] += len(found) - done_before
-            return
+    for eid, own in found.items():
         facts = own.facts
         # Small talk queues no deep pass (consolidator._run_turn_memory's rule).
         again = (relearn and queued < RELEARN_PER_PASS and not is_filler_turn(own.question)
@@ -833,7 +828,7 @@ def run_old_damage_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
     cadence). Returns what it did: memories forgotten per kind
     (``written_back``, ``kept_out``), facts counted (``facts_emptied`` on
     ``facts_turns`` memories, ``relearn_queued``), copies ``kept``, ``left``
-    by reason, ``failed`` and ``waiting`` (the chat store unreadable, or memory off)."""
+    by reason, ``failed`` and ``waiting`` (the chat store unreadable)."""
     from kazma_core.config_store import apply_sqlite_pragmas
     from kazma_core.paths import primary_memory_db
 
@@ -884,7 +879,7 @@ def _log(report: dict[str, Any]) -> None:
         "[memory] old turn damage: %d forgotten turn(s) written back forgotten now, %d turn(s) said while "
         "their chat was kept out forgotten now, %d fact(s) of %d remembered turn(s) found emptied by another "
         "turn's forget (%d queued to be learned again; ids: %s), %d left for a look by hand (%s), %d kept, "
-        "%d failed, %d waiting for the chat store or for memory to be on",
+        "%d failed, %d waiting for the chat store",
         report[WRITTEN_BACK], report[KEPT_OUT], report[FACTS_EMPTIED], report["facts_turns"],
         report["relearn_queued"], ", ".join(report["facts_ids"][:20]) or "none", left, ids or "none",
         report["kept"], report["failed"], report["waiting"])

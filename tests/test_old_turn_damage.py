@@ -527,24 +527,6 @@ def test_relearning_is_off_unless_the_owner_turns_it_on(mem, monkeypatch, lang):
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_relearning_waits_while_memory_is_off(mem, monkeypatch, lang):
-    """Two turns; memory is off for two of the scheduled passes and goes off within the third."""
-    from kazma_core.memory import config, old_turn_damage, worker_bootstrap
-
-    turns = _shared_number(mem, lang)
-    for table, time_of, held in (("episodes", "created_at", turns["second"]), ("beliefs", "valid_from", "b_second")):
-        row = dict(mem.db.execute(f"SELECT * FROM {table} WHERE id = ?", (held,)).fetchone())
-        row |= {"id": f"{held}-later", time_of: row[time_of] + 3600}
-        mem.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
-    mem.db.commit()
-    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
-    rule = iter([False, False, True, False, True])
-    monkeypatch.setattr(config, "memory_rule", lambda: next(rule))
-    queued = [(worker_bootstrap._repair_old_turn_damage(), len(_queued(mem)))[1] for _ in range(5)]
-    assert queued == [0, 0, 1, 2, 2]
-
-
-@pytest.mark.parametrize("lang", LANGS)
 def test_relearning_waits_where_a_forget_by_text_came_after_the_turn(mem, monkeypatch, lang):
     """A forget by text after the turn: before 3 December it left no keep-out
     to hold a fact back, so the turn is not read again."""

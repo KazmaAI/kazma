@@ -213,7 +213,7 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `memory.enabled` | bool | `true` | Master switch (ConfigStore overlays yaml). Off: a turn recalls nothing by itself (another Kazma process can go on recalling for up to 15 seconds), and no chat turn is stored by itself; what was said meanwhile can still be added once it is on again. Swarm results, lessons, weekly summaries and what you ask for by name go on. |
+| `memory.enabled` | bool | `true` | Master switch (ConfigStore overlays yaml). Off: the automatic memory search stops (another Kazma process that can read the settings database follows a change made in Settings within 15 seconds), and no chat turn is stored by itself; what was said meanwhile can still be added once it is on again. Swarm results, lessons, weekly summaries and what you ask for by name go on. |
 | `memory.per_turn_retrieval` | bool | `true` | Inject top-k memories on every user turn. |
 | `memory.auto_store` | bool | `true` | Stores what a chat says by itself: its turns and their facts, after each reply or later when a turn was missed. Off: this stops, as with `memory.enabled`; recall goes on. |
 | `memory.auto_store_mode` | str | `both` | `durable` \| `turns` \| `both`. |

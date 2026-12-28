@@ -266,7 +266,7 @@ def _in_memory(conn: sqlite3.Connection, tenant: str, keys: list[str],
 
 def _reconcile_session(
     conn: sqlite3.Connection, row: dict[str, Any], settled_before: float, copied: dict[str, float],
-    *, held_by_space: dict[str, set[str]] | None = None,
+    *, held_by_space: dict[str, set[str]] | None = None, leaving: bool = False,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
     young). *copied*: the threads copied here from another space, and when."""
@@ -321,7 +321,7 @@ def _reconcile_session(
         if at >= settled_before:
             young += 1  # the live pipeline's to write; checked again next pass
             continue
-        if not memory_config.memory_rule():
+        if not memory_config.memory_rule(or_last=not leaving):
             return written, young + 1  # a later pass reads the session again
         if mirror_episode(
             session_id=thread,
@@ -386,20 +386,17 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     its space (Spaces S2-12), whose missed turns no later pass would find. A
     turn younger than :data:`_LEAVING_SETTLE_S` is the live pipeline's, which
     holds its own copy of the words. Their facts follow on the next pass.
-    With memory off nothing is read or written: its missing turns stay out.
-    Returns the turns written; raises when a store, or whether memory is on,
-    cannot be read."""
+    With memory off its missing turns stay out. Returns the turns written;
+    raises when a store, or whether memory is on, cannot be read."""
     from kazma_core.spaces.threads import copied_threads
 
-    if (rule := memory_config.memory_rule(or_last=False)) is None:
-        raise RuntimeError("whether memory is on can't be read: the chat's missed turns wait")
-    if not rule:
+    if not memory_config.memory_rule(or_last=False):
         return 0
     conn = _open_primary()
     if conn is None:
         return 0
     try:
-        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads())
+        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads(), leaving=True)
         return written
     finally:
         conn.close()

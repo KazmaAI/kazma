@@ -1,19 +1,19 @@
-"""While memory is off nothing of a chat is stored by itself; work left from before waits until it is on.
-All is real but the models and the embedder."""
+"""While memory is off no chat is stored by itself, and work from before waits. Only models and embedder are stand-ins."""
 
 from __future__ import annotations
 
 import asyncio
 import itertools
-import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import yaml
 from langgraph.checkpoint.memory import MemorySaver
 
 from kazma_core import config_loader
@@ -29,7 +29,6 @@ from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph
 
 EN, AR, PLAN = "I live in Lisbon.", "أنا أعيش في مسقط.", "Plan my trip to the coast"
 SWITCHES = ("memory.enabled", "memory.auto_store")
-patched = pytest.MonkeyPatch.context
 
 
 @pytest.fixture()
@@ -67,14 +66,12 @@ class Chat:  # of a chat app; also the model of its graph
         with closing(ConfigStore(db_path=get_config_store()._db_path)) as another_process:
             another_process.set(key, on)
 
-    def queued(self, text) -> None:
-        with patched() as busy:  # every thread of memory is, as the turn ends
-            busy.setattr(consolidator, "_v2_extract_sem", Mock(acquire=lambda **_k: False))
+    def queued(self, text) -> None:  # every thread of memory is busy as the turn ends
+        with patch.object(consolidator, "_v2_extract_sem", Mock(acquire=lambda **_k: False)):
             self.say(text)
 
     def missed(self, text, **sent) -> None:
-        with patched() as patch:
-            patch.setattr(consolidator, "remember_turn", lambda *_a, **_k: False)
+        with patch.object(consolidator, "remember_turn", lambda *_a, **_k: False):
             self.say(text, **sent)
 
     def held(self) -> list[str]:
@@ -133,24 +130,23 @@ def test_work_from_before_waits_and_is_done_when_memory_is_on(chat):
 def test_a_pass_stops_after_the_step_in_which_memory_goes_off(chat, asked, stored, read):
     chat.missed(EN)
     chat.missed(AR, chat="8")
-    with patched() as patch:
-        patch.setattr(config, "memory_rule", lambda times=itertools.count(): next(times) < asked)
-        patch.setattr(consolidator, "_v2_extract_sync", facts := Mock(wraps=consolidator._v2_extract_sync))
+    with (patch.object(config, "memory_rule", lambda times=itertools.count(), **_how: next(times) < asked),
+          patch.object(consolidator, "_v2_extract_sync", wraps=consolidator._v2_extract_sync) as facts):
         turn_reconcile.run_turn_reconcile_pass()
     assert (len(chat.held()), facts.call_count) == (stored, read)
     assert [chat.work() for _ in range(3)][-1] == sorted([EN, AR]) and chat.facts.call_count == 2
 
 
 @pytest.mark.parametrize("last", [None, True, False], ids=["never read", "on", "off"])
-@pytest.mark.parametrize("why", [nullcontext(), config._rule_lock], ids=["no store", "another reading hangs"])
+@pytest.mark.parametrize("why", [patch.object(ConfigStore, "snapshot", side_effect=OSError), config._rule_lock],
+                         ids=["no store", "another reading hangs"])
 def test_switches_that_cannot_be_read_are_as_last_read(chat, why, last):
-    with patched() as patch, why:
-        patch.setattr(config, "_last_rule", last)
-        patch.setattr(config, "_RULE_WAIT_S", 0.01)
-        patch.setattr(ConfigStore, "snapshot", Mock(side_effect=OSError))
+    with patch.object(config, "_last_rule", last), patch.object(config, "_RULE_WAIT_S", 0.01), why:
         chat.say(EN)
         assert chat.work() == [EN] * bool(last)
-        assert (config.memory_rule(), config.memory_rule(or_last=False)) == (last, None)
+        assert config.memory_rule() is last
+        with pytest.raises(RuntimeError):
+            config.memory_rule(or_last=False)
     assert chat.work() == [EN]  # nothing is lost by it
 
 
@@ -164,8 +160,7 @@ def test_an_older_reading_never_replaces_a_newer_one(chat):
             goes_on.wait(30)
         return rows
 
-    with patched() as patch, ThreadPoolExecutor(2) as pool:
-        patch.setattr(ConfigStore, "snapshot", slow)
+    with patch.object(ConfigStore, "snapshot", slow), ThreadPoolExecutor(2) as pool:
         pool.submit(config.memory_rule)
         assert begun.wait(30)
         chat.switch(False)
@@ -184,7 +179,10 @@ def install(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("key", SWITCHES)
 @pytest.mark.parametrize(("file", "row", "on"), [
-    (None, None, True), ("", None, True), ("# KEY: off", None, True), ("agent: {}", None, True), ("memory:", None, True),
+    (None, None, True), ("", None, True), ("# KEY: off", None, True), ("agent: {}", None, True),
+    ("memory:\n  # KEY: off", None, True), ("---\n# KEY: off", None, True), ("~", None, True),
+    ("memory: {enabled: [on], auto_store: [on], KEY: off}", None, False), ("memory: {KEY: on}", [False], None),
+    ("memory: {enabled: [], auto_store: {}, KEY: off}", None, False), ("memory: {KEY: on}", [], None),
     ("memory: {KEY: off}", None, False), ("memory: {KEY: 'off'}", None, False), ("memory: {KEY: }", None, False),
     ("memory: {KEY: on}", None, True), ("memory: {KEY: off}", True, True), ("memory: {KEY: on}", False, False),
     ("memory: {KEY: off}", "yes", True), ("memory: {KEY: on}", "no", False)])
@@ -200,15 +198,14 @@ def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, install, mo
 
 @pytest.mark.parametrize("last", [None, True, False], ids=["never read", "on", "off"])
 @pytest.mark.parametrize("file", ["kazma.yaml", "kazma.local.yaml"])
-@pytest.mark.parametrize("damage", [b"memory: [", b"\xff\xfe\x00", b"memory off", b"false", b"[]", b"0", b"memory: off", None])
-def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, monkeypatch, file, last, damage):
+@pytest.mark.parametrize("damage", [b"memory: [", b"\xff\xfe\x00", b"memory off", b"false", b"[]", b"0",
+    b"memory: off", b'n: "\\UFFFFFFFF"', b"memory: []", b"memory: {enabled: [off]}", b"memory: {auto_store: {}}", "a folder", None])
+def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, monkeypatch, caplog, file, last, damage):
     monkeypatch.setattr(config, "_last_rule", last)
-    (install / file).write_bytes(damage or b"memory: {auto_store: true}")
-    with patched() as patch:
-        if damage is None:
-            patch.setattr(config_loader, "open", Mock(side_effect=PermissionError), raising=False)
+    (install / file).mkdir() if damage == "a folder" else (install / file).write_bytes(damage or b"memory: {auto_store: true}")
+    with nullcontext() if damage else patch.object(Path, "read_bytes", side_effect=PermissionError):
         assert config.memory_enabled()  # what else reads the file reads it as before
-        assert [config.memory_rule(), config.memory_rule()] == [last, last]
+        assert [config.memory_rule(), config.memory_rule()] == [last, last] and "memory: [" not in caplog.text  # a line can hold a key
         chat.switch(False)  # said in Settings: the file is not asked
         assert config.memory_rule() is False
         for key in SWITCHES:
@@ -216,21 +213,34 @@ def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, monkey
         assert config.memory_rule() is True
 
 
+def test_only_a_file_that_is_not_there_says_nothing(chat, install, monkeypatch):
+    """No right to look, a drive that is away, a file that is replaced just as it is opened: each is no answer."""
+    (file := install / "kazma.yaml").write_text("memory: {enabled: off}", encoding="utf-8")
+    look, read, n = config_loader.os.lstat, Path.read_bytes, itertools.count()
+    # Away at the first opening of one reading, and at the second opening of the next.
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read(install / "away" if next(n) in (0, 4) else path))
+    assert [config.memory_rule(or_last=False), config.memory_rule(or_last=False)] == [False, False]
+    monkeypatch.setattr(config_loader.os, "lstat", lambda path, **how: look("\0" if path == file else path, **how))
+    for folder in (install, install / "away"):
+        monkeypatch.setattr(config_loader, "_install_config_path", lambda at=folder: at / "kazma.yaml")
+        with pytest.raises(RuntimeError):
+            config.memory_rule(or_last=False)
+
+
 @pytest.mark.parametrize(("files", "rules"), [
-    (("on ", "off"), [False, False]), (("on ", "on ", "off"), [False, False]), (("on ", "on ", "off", "off"), [True, False])],
-    ids=["before a reading", "during it", "during the second one too"])
-def test_a_file_replaced_by_one_of_the_same_size_and_time_is_read_again(chat, install, monkeypatch, files, rules):
-    """Once within a reading; then it can't be read: the last answer counts, until the next reading."""
-    read, left = config_loader.load_merged_yaml, iter(files)
+    (("off",), [False, False]), (("on ", "off"), [False, False]), (("[x,", "off"), [False, False]),
+    (("on ", "off", "yes", "no "), [True, False])], ids=["before a reading", "in it", "in one that fails", "in the second too"])
+def test_a_file_that_changes_is_read_again(chat, install, monkeypatch, files, rules):
+    """Once within a reading; then the last answer counts, until the next. The drive's size and times never change here."""
+    file, parse, left = install / "kazma.yaml", yaml.safe_load, iter(files)
+    monkeypatch.setattr(config_loader, "_stamp", lambda _path: (1, 1))
 
-    def replace(*_a) -> None:
+    def change() -> None:
         for said in itertools.islice(left, 1):
-            (install / "new").write_text(f"memory: {{enabled: {said}}}", encoding="utf-8")
-            os.utime(install / "new", (0, 0))
-            os.replace(install / "new", install / "kazma.yaml")
+            file.write_text(f"memory: {{enabled: {said}}} # {install}", encoding="utf-8")
 
-    replace()
+    file.write_text("memory: {enabled: on}", encoding="utf-8")
     assert config.memory_rule() is True
-    replace()
-    monkeypatch.setattr(config_loader, "load_merged_yaml", lambda *a, **k: (read(*a, **k), replace())[0])
+    change()
+    monkeypatch.setattr(yaml, "safe_load", lambda *text: (change(), parse(*text))[1])
     assert [config.memory_rule(), config.memory_rule()] == rules

@@ -407,10 +407,10 @@ def test_a_turn_missed_minutes_ago_is_not_left_for_a_pass_that_never_comes(chat,
 
 
 @pytest.mark.parametrize("kept_out", [False, True], ids=["ordinary", "kept out of memory"])
-@pytest.mark.parametrize("memory", ["off", "not known"])
+@pytest.mark.parametrize("known", [None, 0, 1, 2], ids=["off", "not known", "nor at the first turn", "nor at the second"])
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_a_turn_missed_before_a_move_while_memory_is_off_or_not_known(chat, monkeypatch, lang, memory, kept_out) -> None:
-    """Off: it stays out. Not known, whatever it was: the move waits with it."""
+def test_turns_missed_before_a_move_while_memory_is_off_or_not_known(chat, monkeypatch, lang, known, kept_out) -> None:
+    """Off: they stay out. Not known, or not any more after *known* readings: the move waits with the rest."""
     import time
     from unittest.mock import Mock
 
@@ -419,23 +419,24 @@ def test_a_turn_missed_before_a_move_while_memory_is_off_or_not_known(chat, monk
     from kazma_ui.chat_move import settle_chat_moves
 
     chat.begin(OWN)
-    for (text, _word), age in zip(SAYINGS[lang], (86_400.0, 5.0), strict=True):
+    turns = [text for text, _word in SAYINGS[lang]]
+    for text, age in zip([*turns, "Good night."], (86_400.0, 3_600.0, 5.0), strict=True):
         chat.row(OWN, text, at=time.time() - age)
     if kept_out:
         forget.set_chat_remembered(chat.session, False, tenant_id=OWN, keys=[chat.session, chat.thread])
-    get_config_store().set("memory.enabled", memory != "off", "memory")
+    get_config_store().set("memory.enabled", known is not None, "memory")
+    kept = turns * (known is not None and not kept_out)
+    read, left = ConfigStore.snapshot, iter(range(known or 0))
     with monkeypatch.context() as patch:
         patch.setattr(turn_reconcile, "_open_primary", opened := Mock(wraps=turn_reconcile._open_primary))
-        if memory == "not known":
-            patch.setattr(config, "_last_rule", False)
-            patch.setattr(ConfigStore, "snapshot", Mock(side_effect=OSError))
+        patch.setattr(config, "_last_rule", False)
+        if known is not None:
+            patch.setattr(ConfigStore, "snapshot", lambda *a: read(*a) if next(left, None) is not None else Mock(side_effect=OSError)())
         chat.move(OWN, TEAM)
-        assert not opened.called  # no turn is looked for
+        assert opened.called is bool(known) and chat.remembers(OWN) == kept[:max(0, (known or 0) - 1)]
     get_config_store().set("memory.enabled", True, "memory")
     asyncio.run(settle_chat_moves(Checkpoints()))
-    assert chat.reconcile()["turns_written"] == 0
-    kept = [SAYINGS[lang][0][0]] * (memory != "off" and not kept_out)
-    assert chat.remembers(OWN) == kept and chat.held(TEAM) == 0
+    assert chat.reconcile()["turns_written"] == 0 == chat.held(TEAM) and chat.remembers(OWN) == kept
     assert chat.team.ops.execute("SELECT COUNT(*) FROM memory_task_queue").fetchone()[0] == len(kept)
 
 

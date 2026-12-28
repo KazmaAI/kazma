@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import threading
+from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,7 @@ __all__ = [
     "LOCAL_CONFIG_NAME",
     "SHIPPED_CONFIG_NAME",
     "deep_merge",
+    "install_yaml_now",
     "install_yaml_section",
     "load_merged_yaml",
     "resolve_config_paths",
@@ -68,25 +72,20 @@ def resolve_config_paths(
     return shipped, local
 
 
-def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = False) -> dict[str, Any]:
+def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load shipped defaults + optional local overrides (no ConfigStore).
 
     Missing files are treated as empty. Logs when a local override is used.
-    *strict*: a file that can't be read, or holds anything but settings, raises.
     """
     shipped_path, local_path = resolve_config_paths(config_path)
     base: dict[str, Any] = {}
     if shipped_path.is_file():
         try:
             with open(shipped_path, encoding="utf-8") as f:
-                loaded = yaml.safe_load(f)
+                loaded = yaml.safe_load(f) or {}
             if isinstance(loaded, dict):
                 base = loaded
-            elif strict and loaded is not None:
-                raise ValueError(f"{shipped_path} holds no settings")
         except Exception as exc:
-            if strict:
-                raise
             logger.warning("Failed to read %s: %s", shipped_path, exc)
     else:
         logger.debug("Shipped config not found: %s", shipped_path)
@@ -94,18 +93,14 @@ def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = Fa
     if local_path.is_file():
         try:
             with open(local_path, encoding="utf-8") as f:
-                overlay = yaml.safe_load(f)
+                overlay = yaml.safe_load(f) or {}
             if isinstance(overlay, dict) and overlay:
                 base = deep_merge(base, overlay)
                 logger.info(
                     "[config] Applied local overrides from %s",
                     local_path.resolve(),
                 )
-            elif strict and overlay is not None and not isinstance(overlay, dict):
-                raise ValueError(f"{local_path} holds no settings")
         except Exception as exc:
-            if strict:
-                raise
             logger.warning("Failed to read %s: %s", local_path, exc)
 
     return base
@@ -114,8 +109,8 @@ def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = Fa
 # ── The install's YAML, parsed once per file version ─────────────────────
 
 _PARSED_LOCK = threading.Lock()
-#: (shipped path, strict) -> ((shipped stamp, local stamp), merged YAML)
-_PARSED: dict[tuple[str, bool], tuple[tuple[Any, Any], dict[str, Any]]] = {}
+#: shipped path -> ((shipped stamp, local stamp), merged YAML)
+_PARSED: dict[str, tuple[tuple[Any, Any], dict[str, Any]]] = {}
 
 
 def _install_config_path() -> Path:
@@ -129,42 +124,74 @@ def _install_config_path() -> Path:
     return get_project_root() / SHIPPED_CONFIG_NAME
 
 
-def _stamp(path: Path) -> tuple[int, ...] | None:
+def _stamp(path: Path) -> tuple[int, int] | None:
     try:
         st = path.stat()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino, st.st_ctime_ns)
+    return (st.st_mtime_ns, st.st_size)
 
 
-def install_yaml_section(*keys: str, strict: bool = False) -> dict[str, Any]:
+def install_yaml_section(*keys: str) -> dict[str, Any]:
     """A block of the install's merged YAML, e.g. ``("memory", "embedding")``.
 
     Shipped ``kazma.yaml`` plus ``kazma.local.yaml``, parsed once per file
-    version: the parse is keyed by both files' identity, times and size, so
+    version: the parse is keyed by both files' modification time and size, so
     an edit is read on the next call, and a call without one costs two stats.
     Memory recall used to parse the file from the working directory several
     times per question (Stage 2, S4). Returns a copy the caller may change;
-    ``{}`` when the file or the block is missing. *strict*: as in
-    :func:`load_merged_yaml`; a file that changes in two readings raises too.
+    ``{}`` when the file or the block is missing.
     """
     shipped, local = resolve_config_paths(_install_config_path())
     stamp = (_stamp(shipped), _stamp(local))
     with _PARSED_LOCK:
-        hit = _PARSED.get((str(shipped), strict))
+        hit = _PARSED.get(str(shipped))
     if hit is not None and hit[0] == stamp:
         merged = hit[1]
     else:
-        merged = load_merged_yaml(shipped, strict=strict)
-        if strict and (now := (_stamp(shipped), _stamp(local))) != stamp:
-            stamp, merged = now, load_merged_yaml(shipped, strict=True)
-            if (_stamp(shipped), _stamp(local)) != stamp:
-                raise OSError(f"{shipped} changes while it is read")
+        merged = load_merged_yaml(shipped)
         with _PARSED_LOCK:
-            _PARSED[(str(shipped), strict)] = (stamp, merged)
+            _PARSED[str(shipped)] = (stamp, merged)
     node: Any = merged
     for key in keys:
         node = node.get(key) if isinstance(node, dict) else None
-    if strict and node is not None and not isinstance(node, dict):
-        raise ValueError(f"{'.'.join(keys)} of {shipped} holds no settings")
     return copy.deepcopy(node) if isinstance(node, dict) else {}
+
+
+@lru_cache(maxsize=2)
+def _block_in(key: str, *files: bytes) -> dict[str, Any]:
+    """The *key* block of *files*, a later one over an earlier one. An empty file or block says nothing."""
+    block: dict[str, Any] = {}
+    for file in files:
+        try:
+            loaded = yaml.safe_load(file.decode("utf-8"))
+        except (yaml.YAMLError, ArithmeticError, AttributeError, LookupError, TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(type(exc).__name__) from None  # PyYAML has no error of its own for some values
+        found = loaded.get(key) if isinstance(loaded, dict) else loaded
+        if not isinstance(found, dict | None):
+            raise ValueError(f"a file, or its {key}, is no settings")
+        block |= found or {}
+    return block
+
+
+def _bytes_now(path: Path) -> bytes:
+    """No bytes for a file that is not there, in a folder that is. Every other trouble raises."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        os.lstat(path.parent)
+        return b""
+    return path.read_bytes()
+
+
+def install_yaml_now(key: str) -> dict[str, Any]:
+    """A block of both files as they are now. Raises when one that is there, or their folder, can't be read as settings."""
+    paths, before = resolve_config_paths(_install_config_path()), None
+    for _ in range(3):
+        with suppress(FileNotFoundError):  # replaced just now, or away: look again
+            if (files := tuple(map(_bytes_now, paths))) == before:
+                return dict(_block_in(key, *files))
+            before = files
+        with suppress(ValueError):  # raised above, when the files stay as they are
+            _block_in(key, *before or ())
+    raise OSError(f"{paths[0]} is away, or changes while it is read")
