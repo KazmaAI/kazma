@@ -67,7 +67,7 @@ def test_confirm_not_found(client):
     assert r.json()["code"] == "not_found"
 
 
-@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word"])
+@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word", "overlap"])
 def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     from kazma_core.memory import forget
     from kazma_core.safety.commitment.store import list_pending_soul
@@ -81,6 +81,9 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
         assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
     lesson = "Use headings. " * 42 + "End clearly."
     assert len(lesson) == 600 and si._lesson_fits(lesson)
+    if remove == "overlap":
+        first = mint_soul_commitment(lesson[:-1] + "!", agent_id=agent, source={"chat": "earlier", "turn": 1})
+        assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
     source = {"chat": "brief", "turn": 3, "turn_uid": "brief-3"}
     if remove == "legacy":
         source.pop("turn_uid")
@@ -95,16 +98,16 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     elif remove in ("turn", "chat"):
         si.forget_lessons_from(["brief"], 3 if remove == "turn" else None, turn_uid="brief-3")
         assert not list_pending_soul()
-    elif remove == "prior":
+    elif remove in ("prior", "overlap"):
         si.forget_lessons_from(["earlier"])
     elif remove == "word":
         si.forget_lessons([key for key, value in si.lesson_items() if value == old])
-    if remove in ("turn", "chat", "prior", "word"):
+    if remove in ("turn", "chat", "prior", "word", "overlap"):
         from kazma_core.safety.commitment.store import get_commitment
         ended = get_commitment(pending.commitment_id)
         assert ended.status == "aborted" and not ended.slots and not ended.goal_text
     response = client.post(f"/api/commitment/soul/{pending.commitment_id}/confirm")
-    if remove in ("turn", "chat", "keep", "legacy", "prior", "word"):
+    if remove in ("turn", "chat", "keep", "legacy", "prior", "word", "overlap"):
         assert response.status_code == 409 and response.json()["code"] == "turn_forgotten"
         assert not si._held_lessons(agent, None)
     else:

@@ -1282,11 +1282,11 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
         with _agent_evo_lock:
             if source and source.get("chat") and _kept_out(source, space or c.tenant_id, question):
                 return None
-            if replaces and agent_id:
+            if agent_id:
                 entry = _load_agent_evolution(c.tenant_id).get("agents", {}).get(agent_id) or {}
-                if prior is None and replaces in _lessons(str(entry.get("soul") or ""))[1]:
-                    prior = _contributors(entry, replaces)
-                if not _contributors_kept(entry, replaces, prior, space or c.tenant_id):
+                if prior is None:
+                    prior = _contributors(entry, replaces, _lesson_of(delta))
+                if not _contributors_kept(entry, replaces, _lesson_of(delta), prior, space or c.tenant_id):
                     return None
                 c.slots["also_from"] = prior
             return create_commitment(c)
@@ -1390,7 +1390,7 @@ def apply_agent_mutation(
         new_soul = _cap_evolution_prompt(old or "You are Kazma, the main supervisor agent.", delta,
                                          replaces=replaces)
         hist = [h for h in entry.get("history") or [] if isinstance(h, dict)]
-        if not _contributors_kept(entry, replaces, prior, tenant or space, refusal):
+        if not _contributors_kept(entry, replaces, new, prior, tenant or space, refusal):
             return False
         also_from: list[dict[str, Any]] = []
         seen = {_source_key(source)} if source else set()
@@ -1513,15 +1513,18 @@ def _read_refiner_reply(reply: str, lessons: list[str]) -> dict[str, Any]:
             "reason": "merged into a lesson held" if replaces else "a new lesson"}
 
 
-def _contributors(entry, lesson):
-    return [s for h in entry.get("history") or [] if isinstance(h, dict) and h.get("delta") == lesson for s in _sources(h)]
+def _contributors(entry, lesson, new=None):
+    held = _lessons(str(entry.get("soul") or ""))[1]
+    matched = {text for text in held if text == lesson or new and _same_lesson(text, new)}
+    return [s for h in entry.get("history") or [] if isinstance(h, dict) and isinstance(h.get("delta"), str)
+            and h["delta"] in matched for s in _sources(h)]
 
 
-def _contributors_kept(entry, lesson, prior, tenant, refusal=None):
-    if prior is None:
+def _contributors_kept(entry, lesson, new, prior, tenant, refusal=None):
+    if not prior:
         return True
-    current = {_source_key(s) for s in _contributors(entry, lesson)}
-    if lesson not in _lessons(str(entry.get("soul") or ""))[1] or any(_source_key(s) not in current for s in prior):
+    current = {_source_key(s) for s in _contributors(entry, lesson, new)}
+    if any(_source_key(s) not in current for s in prior):
         if refusal is not None:
             refusal.append("turn_forgotten")
         return False
@@ -1599,9 +1602,10 @@ async def analyze_and_apply_chat_turn(
     if analysis.get("action") != "mutate":
         return analysis
     delta = analysis.get("delta") or ""
-    replaced = analysis.get("replaces") or next((text for text in lessons if text != delta and _same_lesson(text, delta)), None)
+    replaced = analysis.get("replaces")
+    prior = [s for text, sources in snapshot.items() if text == replaced or _same_lesson(text, _lesson_of(delta)) for s in sources]
     ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, source=source, space=space,
-                                 replaces=replaced, question=user_message, prior=snapshot.get(replaced))
+                                 replaces=replaced, question=user_message, prior=prior)
     analysis["applied"] = ok
     analysis["agent_id"] = agent_id
     return analysis

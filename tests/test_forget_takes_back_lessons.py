@@ -158,7 +158,7 @@ def test_negative_control_the_old_forget_kept_the_lesson(soul, monkeypatch):
 @pytest.mark.parametrize("kind", ["episode", "chat", "mention"])
 @pytest.mark.parametrize("uid", ["", "unique-turn"])
 @pytest.mark.parametrize("question", ["Remember saffron please", "تذكر الزعفران من فضلك"])
-@pytest.mark.parametrize("during", [True, False, "rewrite"])
+@pytest.mark.parametrize("during", [True, False, "rewrite", "combined"])
 def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, during):
     import asyncio
     from types import SimpleNamespace
@@ -181,23 +181,30 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
             result = forget.forget_mentions(question.split()[1], tenant_id="default")
         results.append(result["ok"])
 
+    combined = during == "combined"
+    if combined:
+        _teach("Put the date on letters.", "date", 1)
+        second = f"Always include recipients, subjects and {question.split()[1]} in printed letter headers."
+        assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, second, source={"chat": "tea", "turn": 1, "turn_uid": uid})
     if during == "rewrite":
         assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, SECOND, source={"chat": "tea", "turn": 1, "turn_uid": uid})
 
     async def chat(messages):
         if during:
             await asyncio.to_thread(remove)
+        if combined:
+            return SimpleNamespace(content="REPLACE 1: " + second.replace("include", "include dates,"))
         return SimpleNamespace(content=("REPLACE 1: " if during == "rewrite" else "NEW: ") + FIRST)
 
     monkeypatch.setattr(si, "_llm_for_delta", lambda: SimpleNamespace(chat=chat))
     outcome = asyncio.run(si._learn_from_turn(
-        question, "Done", session="new" if during == "rewrite" else "tea", turn=1, tenant_id="default", turn_uid=uid,
+        question, "Done", session="new" if combined or during == "rewrite" else "tea", turn=1, tenant_id="default", turn_uid=uid,
         signal=LessonSignal("feedback", question)))
     if not during:
         assert _lessons() == [FIRST]
         remove()
     assert results == [True]
-    assert _lessons() == []
+    assert _lessons() == (["Put the date on letters."] if combined else [])
     assert outcome["applied"] is (not during)
 
 
