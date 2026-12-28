@@ -23,8 +23,7 @@ def test_checked_answer(case, words):
     final = more if case == "ordinary" else first + (" " if case == "repeat" else "\n\n") + more
     script = Path(__file__).resolve().parents[2] / "kazma-ui/kazma_ui/static/js/modules/turn_document.js"
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
-        page = browser.new_page()
+        page = pw.chromium.launch(headless=True).new_page()
         for live in (True, False):
             if not live:
                 page.reload()
@@ -36,9 +35,8 @@ def test_checked_answer(case, words):
                 const doc = live ? td.applyEvent({...td.empty('t'), parts}, {type:'done',content})
                     : td.fromMessage({role:'assistant', turn_id:'t', parts, content});
                 document.body.innerHTML = '<div class="message-assistant"><div class="message-content"></div></div>';
-                const bubble = document.body.firstElementChild;
                 const view = window.KazmaTurnView.create({document, turnDocument:td});
-                view.render(bubble, doc, {
+                view.render(document.body.firstElementChild, doc, {
                     build: entry => document.createElement(['text','narration'].includes(entry.kind) ? 'p' : 'div'),
                     paint(entry, node) {
                         if (entry.kind === 'text') node.textContent = td.textOf(doc.parts);
@@ -47,4 +45,4 @@ def test_checked_answer(case, words):
                 });
             }""", [parts, final, live])
             expect(page.locator("p")).to_have_text(texts)
-        browser.close()
+        page.context.browser.close()

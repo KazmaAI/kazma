@@ -1034,7 +1034,7 @@ def _merge_ordered(
             rest = use[len(current):]
             if not rest.strip():
                 return out
-            if "\n\n" not in rest:
+            if "\n\n" not in rest and not any(p.get("type") == "hitl" for p in out[last + 1:]):
                 updated = dict(out[last])
                 updated["text"] = _longer_text(current, use)
                 updated["type"] = "text"

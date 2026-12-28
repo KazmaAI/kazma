@@ -809,7 +809,7 @@
       if (cur && use.indexOf(cur) === 0) {
         var rest = use.slice(cur.length);
         if (!rest.trim()) return out;
-        if (rest.indexOf('\n\n') < 0) {
+        if (rest.indexOf('\n\n') < 0 && !out.slice(last + 1).some(function (p) { return p.type === 'hitl'; })) {
           var grown = {};
           var gk;
           for (gk in out[last]) {

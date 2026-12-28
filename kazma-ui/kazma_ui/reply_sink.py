@@ -816,7 +816,7 @@ def upsert_reply(
         return False
 
 
-def stored_stretches(session_id: str, turn_id: str) -> int:
+def stored_stretches(session_id: str, turn_id: str, previous: list[str]) -> int:
     """How many text stretches the turn's stored row already numbers: the
     number the next run of the turn gives its first one
     (``DurablePresentation.continue_turn``). 0 for a turn with no row, or
@@ -831,6 +831,7 @@ def stored_stretches(session_id: str, turn_id: str) -> int:
         return 0
     for row in reversed(getattr(session, "messages", None) or []):
         if isinstance(row, dict) and row.get("turn_id") == turn_id:
+            previous.extend(str(p.get("text") or "").strip() for p in row.get("parts") or () if p.get("type") == "text")
             return next_stretch(row.get("parts"))
     return 0
 

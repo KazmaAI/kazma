@@ -11,7 +11,8 @@ import pytest
 from kazma_core.llm_provider import LLMError
 from langgraph.checkpoint.memory import MemorySaver
 
-from tests.test_a_reply_has_one_writer import chat_of as chat_of
+from kazma_core.agent.turn import extract_assistant_text
+from tests.test_a_reply_has_one_writer import _asks, _says, chat_of as chat_of
 from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp, _NoopControls, _setup_env
 
 EN = "1. Name the nearest planet.\n2. Give its distance."
@@ -182,8 +183,7 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
     from kazma_ui.session_manager import get_session_manager, reset_session_manager
     from kazma_ui.sse_chat import create_sse_chat_router
     model = delivery_model(prompt, second, monkeypatch)
-    if second == (False, "failure"):
-        monkeypatch.setattr("kazma_ui.sse_chat._streaming.DURABLE_TEXT_INTERVAL_S", 0)
+    monkeypatch.setattr("kazma_ui.sse_chat._streaming.DURABLE_TEXT_INTERVAL_S", 0)
     if second == "prior":
         from kazma_ui.sse_chat._streaming import DurablePresentation
         commits = AsyncMock(wraps=DurablePresentation.commit)
@@ -241,13 +241,11 @@ async def test_app(runtime, prompt, second, monkeypatch):
 async def test_checked_tool_resumes(runtime, prompt, monkeypatch):
     from langgraph.types import Command
     from kazma_core.agent.state import NodeName
-    from kazma_core.agent.turn import extract_assistant_text
     gate = {"enabled": True, "require_approval_for": ["web_search"]}
     monkeypatch.setattr("kazma_core.safety.hitl.get_hitl_config", lambda *_: gate)
     from functools import partial
     from kazma_core.agent import graph_builder
-    build = partial(graph_builder.build_supervisor_graph, hitl_config=gate)
-    monkeypatch.setattr(graph_builder, "build_supervisor_graph", build)
+    monkeypatch.setattr(graph_builder, "build_supervisor_graph", partial(graph_builder.build_supervisor_graph, hitl_config=gate))
     saver, cfg = MemorySaver(), config(14)
     final = "58 million km." if prompt == EN else "٥٨ مليون كم."
     model = Model(prompt, (False, final), complete=False)
@@ -255,8 +253,7 @@ async def test_checked_tool_resumes(runtime, prompt, monkeypatch):
     paused = await graph.ainvoke(question(prompt), cfg)
     assert paused["__interrupt__"][0].value["type"] == "hitl_approval"
     assert (await graph.aget_state(cfg)).next == (NodeName.TOOL_WORKER,)
-    resumed = _build_real_graph(model, checkpointer=saver)
-    result = await resumed.ainvoke(Command(resume={"approved": True}), cfg)
+    result = await _build_real_graph(model, checkpointer=saver).ainvoke(Command(resume={"approved": True}), cfg)
     assert result["checked_answer"] == ""
     assert extract_assistant_text(result) == model.first + "\n\n" + final
     history = str(result["messages"])
@@ -355,7 +352,6 @@ async def test_picture_budget(runtime, monkeypatch):
 @pytest.mark.parametrize("last", ["Let me check that.", "error", "cut", "cost", "tokens", "limit", "overflow"])
 async def test_after_checked_tool(runtime, monkeypatch, last):
     from kazma_core.agent import turn_token_budget
-    from kazma_core.agent.turn import extract_assistant_text
     model = Model(EN, (False, "The step limit was reached." if last == "limit" else last), complete=False)
     if last == "overflow":
         monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=2, min_wait=0, max_wait=0))
@@ -406,26 +402,26 @@ async def test_checked_answer_yields_to_new_work(runtime, monkeypatch, change):
     result = await _build_real_graph(model).ainvoke(question(EN), config(14))
     assert result["messages"][-1]["content"] == "Updated."
 @pytest.mark.parametrize("first,more", [("Mercury.", "Distance."), ("عطارد.", "المسافة.")])
-async def test_checked_resume_parts(chat_of, first, more):
-    from tests.test_a_reply_has_one_writer import _asks, _says
-
+@pytest.mark.parametrize("separator", [" ", "\n\n", ""])
+async def test_checked_resume_parts(chat_of, first, more, separator):
     async def play(model, say, messages, ran):
         assert ran <= 1
-        await say(more if ran else first)
-        return _says(first + "\n\n" + more) if ran else _asks(first, "gated")
+        if not ran or separator:
+            await say(more if ran else first)
+        return _says(first + (separator + more if separator else "")) if ran else _asks(first, "gated")
 
     chat, tasks = chat_of(play)
     tasks.append(chat.ask())
     tasks.append(await chat.approve())
     await asyncio.gather(*tasks)
-    assert chat.texts() == [first, more]
+    assert chat.texts() == ([first, more] if separator else [first])
+    assert chat.row()["content"] == separator.join(chat.texts())
 @pytest.mark.parametrize("prompt", [EN, AR])
 async def test_new_question(runtime, prompt, monkeypatch):
     from kazma_core.cli.ask import _still_to_say
     from kazma_core.agent.graph_respond import _finish_checked_answer
     model = Model(prompt, "DONE")
-    state = dict(question(prompt), checked_answer="Stale.")
-    result = await _build_real_graph(model).ainvoke(state, config(12))
+    result = await _build_real_graph(model).ainvoke(dict(question(prompt), checked_answer="Stale."), config(12))
     assert result["messages"][-1]["content"] == model.first
     msgs = [{"role":"assistant", "content":model.first}, *question(prompt)["messages"], {"role":"assistant","content":"DONE"}]
     _finish_checked_answer(msgs, model.first, "check")

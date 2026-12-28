@@ -375,6 +375,7 @@ class DurablePresentation:
         self._think_secs: dict[str, int] = {}
         # The number of this run's first text stretch (continue_turn).
         self._first_stretch = 0
+        self._previous: list[str] = []
 
     async def continue_turn(self) -> None:
         """Number this run's text after what the turn already holds.
@@ -389,7 +390,7 @@ class DurablePresentation:
             return
         from kazma_ui.reply_sink import stored_stretches
 
-        self._first_stretch = await asyncio.to_thread(stored_stretches, self.session_id, self.reply_turn_id)
+        self._first_stretch = await asyncio.to_thread(stored_stretches, self.session_id, self.reply_turn_id, self._previous)
 
     def _next_stretch(self, parts: list[dict[str, Any]]) -> int:
         return self._first_stretch + sum(1 for p in parts if p.get("type") == "text")
@@ -401,7 +402,7 @@ class DurablePresentation:
 
     def unshown(self, text: str, fallback: str) -> str:
         """Only complete stretches at the end of this run belong to the answer."""
-        said = [str(p["text"]).strip() for p in self._flow if p.get("type") == "text"]
+        said = self._previous + [str(p["text"]).strip() for p in self._flow if p.get("type") == "text"]
         for i in range(len(said)):
             prefix = "\n\n".join(said[i:])
             if text == prefix or text.startswith(prefix + "\n\n"):
