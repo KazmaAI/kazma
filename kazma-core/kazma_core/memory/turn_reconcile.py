@@ -265,10 +265,14 @@ def _in_memory(conn: sqlite3.Connection, tenant: str, keys: list[str],
 
 def _reconcile_session(
     conn: sqlite3.Connection, row: dict[str, Any], settled_before: float, copied: dict[str, float],
-    *, held_by_space: dict[str, set[str]] | None = None,
+    *, held_by_space: dict[str, set[str]] | None = None, leaving: bool = False,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
-    young). *copied*: the threads copied here from another space, and when."""
+    young). *copied*: the threads copied here from another space, and when.
+    With memory off none is written: they are read again on a later pass, or
+    wait in the memory queue when no pass will find the chat (*leaving*)."""
+    from kazma_core.memory.config import memory_rule
+    from kazma_core.memory.consolidator import _defer_turn_memory
     from kazma_core.memory.dual_write import mirror_episode
 
     thread = row["thread_id"] or row["session_id"]
@@ -317,8 +321,17 @@ def _reconcile_session(
         at = when if when is not None else fallback
         if at is None:
             at = settled_before - 1.0  # a legacy row with no time at all: settled
-        if at >= settled_before:
+        on = memory_rule()
+        if at >= settled_before and (on or not leaving):
             young += 1  # the live pipeline's to write; checked again next pass
+            continue
+        if not on and not leaving:
+            return written, young + 1
+        if not on:
+            if not _defer_turn_memory([{"role": "user", "content": question}, {"role": "assistant", "content": answer}],
+                                      session_id=thread, turn=index, tenant_id=row["tenant_id"], at=at, said_by=author,
+                                      outside=outside, turn_uid=uid, why="memory is off and the chat moves"):
+                raise RuntimeError("a turn of a chat that moves could not wait for memory")
             continue
         if mirror_episode(
             session_id=thread,
@@ -383,6 +396,7 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     its space (Spaces S2-12), whose missed turns no later pass would find. A
     turn younger than :data:`_LEAVING_SETTLE_S` is the live pipeline's, which
     holds its own copy of the words. Their facts follow on the next pass.
+    With memory off the missing turns wait in the memory queue.
     Returns the turns written; raises when a store cannot be read."""
     from kazma_core.spaces.threads import copied_threads
 
@@ -390,7 +404,7 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     if conn is None:
         return 0
     try:
-        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads())
+        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads(), leaving=True)
         return written
     finally:
         conn.close()
@@ -426,6 +440,7 @@ def _extract_facts(
     raises to the maintenance runner and counts nothing.
     """
     from kazma_core.memory.belief_extractor import is_filler_turn
+    from kazma_core.memory.config import memory_rule
     from kazma_core.memory.consolidator import _v2_extract_sync
     from kazma_core.memory.forget import turn_uid_of
     from kazma_core.memory.task_queue import enqueue_task
@@ -444,7 +459,7 @@ def _extract_facts(
     from kazma_core.memory.outside_source import episode_sources
 
     for rowid, episode_id, session, turn, user, answer, tenant, at, said_by, meta in rows:
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or not memory_rule():
             return report
         messages = [{"role": "user", "content": user or ""}]
         if answer:
@@ -570,9 +585,12 @@ def _write_state(conn: sqlite3.Connection | None, state: dict[str, Any]) -> None
 def run_turn_reconcile_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
     """One reconcile pass (15-minute cadence). The cursors are kept in the
     memory database (:func:`read_state`); the report under :data:`STATE_KEY`.
-    Returns the report (``{}`` without a database)."""
+    Returns the report (``{}`` without a database). With memory off it does nothing."""
     from kazma_core.config_store import get_config_store
+    from kazma_core.memory.config import memory_rule
 
+    if not memory_rule():
+        return {"done": False}
     conn = _open_primary()
     if conn is None:
         return {}

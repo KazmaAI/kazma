@@ -18,11 +18,11 @@ from typing import Any
 __all__ = [
     "DEFAULT_MEMORY_CFG",
     "RELEARN_EMPTIED_FACTS_KEY",
-    "memory_auto_store_enabled",
     "memory_auto_store_mode",
     "memory_enabled",
     "memory_per_turn_enabled",
     "memory_retrieval_top_k",
+    "memory_rule",
     "memory_v2_enabled",
     "read_memory_cfg",
     "set_memory_flag",
@@ -420,11 +420,24 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
     return bool(c.get("per_turn_retrieval", True))
 
 
-def memory_auto_store_enabled(cfg: dict[str, Any] | None = None) -> bool:
-    c = cfg if cfg is not None else read_memory_cfg()
-    if not memory_enabled(c):
-        return False
-    return bool(c.get("auto_store", True))
+_last_rule: bool | None = None  # what memory_rule read last in this process
+
+
+def memory_rule() -> bool | None:
+    """Whether memory may store what a chat says by itself, now: ``memory.enabled`` and ``memory.auto_store``, the
+    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. While the store can't be read:
+    what this process read last, None before the first. None stores nothing. Blocking."""
+    global _last_rule
+    from kazma_core.config_store import get_config_store
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        rows, base = get_config_store().snapshot("memory"), {**DEFAULT_MEMORY_CFG, **_read_yaml_memory()}
+        said = {key: rows.stored(f"memory.{key}") for key in ("enabled", "auto_store")}
+        _last_rule = all(_to_bool(base[key] if value is None else value) for key, value in said.items())
+    except store_errors():
+        logger.warning("[memory.config] the memory switches can't be read; last known: %s", _last_rule, exc_info=True)
+    return _last_rule
 
 
 def memory_auto_store_mode(cfg: dict[str, Any] | None = None) -> str:

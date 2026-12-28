@@ -32,6 +32,16 @@ def _isolated_store(tmp_path) -> ConfigStore:
     )
 
 
+@pytest.fixture
+def memory_switch_put_back(tmp_path):
+    """On Postgres every test reads the one settings table: memory is left as it was."""
+    store = _isolated_store(tmp_path)
+    was = store.snapshot("memory").stored("memory.enabled")
+    yield
+    store.delete("memory.enabled") if was is None else store.set("memory.enabled", was, "memory")
+    store.close()
+
+
 # ══════════════════════════════════════════════════════════════════════
 # VAL-CRIT-007: config writes route through ConfigStore (locked)
 # ══════════════════════════════════════════════════════════════════════
@@ -39,7 +49,7 @@ def _isolated_store(tmp_path) -> ConfigStore:
 
 @pytest.mark.postgres
 class TestConfigWritesRouteThroughConfigStore:
-    def test_config_memory_does_not_open_yaml_for_writing(self, tmp_path, monkeypatch):
+    def test_config_memory_does_not_open_yaml_for_writing(self, tmp_path, monkeypatch, memory_switch_put_back):
         """``/config memory off`` must NOT call ``open(kazma.yaml, 'w')``."""
         store = _isolated_store(tmp_path)
         monkeypatch.setattr(slash_commands, "_get_config_store", lambda: store, raising=False)
@@ -125,7 +135,7 @@ class TestSlashConfigStillFunctions:
         assert result == "✅ Switched to **claude-sonnet-4** (provider: anthropic)"
         assert isolated_store_for_slash.get("llm.model") != "claude-sonnet-4"
 
-    def test_config_memory_toggle_persists(self, isolated_store_for_slash):
+    def test_config_memory_toggle_persists(self, memory_switch_put_back, isolated_store_for_slash):
         """/config memory off persists via ConfigStore."""
         from kazma_gateway.slash_commands import resolve_slash_command
 

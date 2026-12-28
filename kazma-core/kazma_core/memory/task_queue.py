@@ -186,9 +186,13 @@ def _task_binding(task_type: str, payload: Any) -> TaskBinding:
     space's own person, or its maker; the admin for a tenant no space
     holds, R6) -- or runs as the install's work: a space with no asker is
     half a scope, and ``require_scope`` refused every queued deep pass.
+    A turn's task waits while memory is off.
     """
+    from kazma_core.memory.config import memory_rule
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
+    if task_type in _PERSON_TASKS and not memory_rule():
+        return TaskBinding(wait="memory is off")
     data = payload if isinstance(payload, dict) else {}
     tenant = str(data.get("tenant_id") or "").strip()
     if not spaces_enforced():

@@ -40,6 +40,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from kazma_core import paths
 from kazma_core.memory import forget, forget_journal
 from kazma_core.spaces import scope, threads
 
@@ -404,6 +405,48 @@ def test_a_turn_missed_minutes_ago_is_not_left_for_a_pass_that_never_comes(chat,
     chat.row(OWN, "I work at Initech.", at=time.time() - age)
     chat.move(OWN, TEAM)
     assert chat.remembers(OWN) == kept and chat.held(TEAM) == 0
+
+
+@pytest.mark.parametrize("age", [86_400.0, 5.0])
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_a_turn_missed_waits_where_it_was_said_while_memory_is_off(chat, lang, age) -> None:
+    import time
+
+    from kazma_core.config_store import get_config_store
+    from kazma_core.memory.task_queue import _MemoryWorker
+    from kazma_core.memory.worker_bootstrap import register_v2_handlers
+
+    def works() -> list[str]:
+        for task in (worker := _MemoryWorker())._claim_batch(50, "memory"):
+            asyncio.run(worker._process("memory", task))
+        return chat.remembers(OWN)
+
+    register_v2_handlers()
+    text, word = SAYINGS[lang][1]
+    chat.begin(OWN)
+    chat.row(OWN, text, at=time.time() - age)
+    get_config_store().set("memory.enabled", False, "memory")
+    chat.move(OWN, TEAM)
+    assert works() == [] and chat.held(TEAM) == 0
+    get_config_store().set("memory.enabled", True, "memory")
+    with sqlite3.connect(paths.memory_ops_db()) as ops:
+        ops.execute("UPDATE memory_task_queue SET next_attempt_at = NULL")
+    chat.reconcile()
+    assert works() == [text] and any(word in fact for fact in chat.facts(OWN))
+    assert chat.held(TEAM) == 0
+
+
+def test_a_move_is_not_past_a_turn_that_could_not_wait(chat, monkeypatch) -> None:
+    from kazma_core.config_store import get_config_store
+    from kazma_core.memory import task_queue, turn_reconcile
+    from kazma_core.memory.chat_history import sessions_changed_since
+
+    chat.begin(OWN)
+    chat.row(OWN, "I live in Lisbon.", at=T0)
+    get_config_store().set("memory.enabled", False, "memory")
+    monkeypatch.setattr(task_queue, "enqueue_task", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError):
+        turn_reconcile.reconcile_chat(sessions_changed_since()[0])
 
 
 def test_control_a_share_that_does_not_reconcile_loses_it(chat, monkeypatch) -> None:
