@@ -5,61 +5,37 @@ import json
 from html.parser import HTMLParser
 
 
-_JS_SHELL_MARKERS = (
-    "id=\"root\"",
-    "id='root'",
-    "id=\"app\"",
-    "id='app'",
-    "id=\"__next\"",
-    "__next_data__",
-    "ng-version",
-    "data-reactroot",
-    "window.__initial_state__",
-    "noscript",
-)
-
-_SHELL_TEXT_MAX = 2000
+_JS_SHELL_MARKERS = ('id="root"', "id='root'", 'id="app"', "id='app'", 'id="__next"',
+                     "__next_data__", "ng-version", "data-reactroot", "window.__initial_state__", "noscript")
 
 
-def _looks_like_js_shell(html: str) -> bool:
+def _looks_like_js_shell(html):
     sample = html[:12000].lower()
-    # Require JS app markers AND little article-like content
-    if not any(m in sample for m in _JS_SHELL_MARKERS):
-        return False
-    # Plain sites with a root div + real paragraphs are not shells
-    if sample.count("<p") >= 2 or "<article" in sample:
-        return False
-    return True
+    return sample.count("<p") < 2 and "<article" not in sample and any(m in sample for m in _JS_SHELL_MARKERS)
 
 
-def _is_thin_extraction(text: str, html: str) -> bool:
-    """Whether Playwright is worth trying.
-
-    A static page may be short. Its markup, including images and inline
-    styles, says nothing about the amount a reader can see.
-    """
-    if not text or not text.strip():
-        return True
-    # SPA documentation sites (Docusaurus, Next.js docs, GitBook) whose static HTML
-    # extract yields under 2000 chars of mostly nav chrome
-    html_sample = html[:8000].lower()
-    is_spa_doc = any(
-        m in html_sample
-        for m in ("docusaurus", "next-route-announcer", "__next", "_next/static", "gatsby", "gitbook", "mkdocs")
-    )
-    if is_spa_doc and len(text) < _SHELL_TEXT_MAX and text.count("\n") < 25:
-        return True
-    # A shell's static extract is its chrome, a few hundred characters. A
-    # longer one is the page: every Wikipedia article (a <noscript> in its
-    # head, no <p> in its first 12 KB) was "thin" with 360,000 characters
-    # read, and research showed its sources as "quality thin" (2026-10-31).
-    if _looks_like_js_shell(html) and len(text.strip()) < _SHELL_TEXT_MAX:
-        return True
-    return False
+def _is_thin_extraction(text, html):
+    """The reader's shell and short SPA documentation checks."""
+    sample = html[:8000].lower()
+    spa = ("docusaurus", "next-route-announcer", "__next", "_next/static", "gatsby", "gitbook", "mkdocs")
+    return (not text.strip() or len(text.strip()) < 2000 and _looks_like_js_shell(html)
+            or len(text) < 2000 and text.count("\n") < 25 and any(m in sample for m in spa))
 
 
-def join_lines(*parts):
-    return "\n".join(dict.fromkeys(line.strip() for part in parts for line in part.splitlines() if line.strip()))
+def join_lines(page, data):
+    present = {line.strip() for line in page.splitlines()}
+    missing = []
+    heading = ""
+    for line in data.splitlines():
+        if line.startswith("From the page's own data ("):
+            heading = line
+        elif line not in present:
+            if heading and heading not in present:
+                missing.append(heading)
+            heading = ""
+            missing.append(line)
+    extra = "\n".join(missing)
+    return page + ("\n" if page and extra else "") + extra
 
 
 class _Tags(HTMLParser):
@@ -115,7 +91,7 @@ def _decode(raw):
             if depth < 0:
                 return None
     try:
-        return json.loads(raw, parse_float=str, parse_int=str, parse_constant=_invalid_constant)
+        return json.loads(raw, strict=False, parse_float=str, parse_int=str, parse_constant=_invalid_constant)
     except ValueError:
         return None
 
@@ -130,26 +106,37 @@ def _field(obj, *keys):
     return ""
 
 
+def _price(offer):
+    spec = offer.get("priceSpecification") or offer.get("price")
+    obj = spec if isinstance(spec, dict) else offer
+    amount = _field(obj, "price", "lowPrice", "product:price:amount", "og:price:amount")
+    if obj is not offer or "currency" in obj:
+        amount = amount or _field(obj, "amount")
+    high = _field(obj, "highPrice")
+    currency = _field(obj, "priceCurrency", "currency") or _field(
+        offer, "priceCurrency", "currency", "product:price:currency", "og:price:currency")
+    if high and amount:
+        amount = f"from {amount} to {high}"
+    return f"{amount} {currency}".strip() if amount else ""
+
+
 def _line(obj):
-    if isinstance(obj.get("item"), dict):
-        obj = obj["item"]
-    offer = obj.get("offers")
-    if isinstance(offer, list) and offer:
-        offer = offer[0]
-    if not isinstance(offer, dict):
-        offer = obj
-    price = _field(offer, "price", "lowPrice", "amount", "product:price:amount", "og:price:amount")
-    currency = _field(offer, "priceCurrency", "currency", "product:price:currency", "og:price:currency")
-    fields = [
-        _field(obj, "name", "title", "headline", "og:title"),
-        f"{price} {currency}".strip() if price else "",
-        _field(offer, "availability", "product:availability").removeprefix("https://schema.org/"),
-        _field(obj, "location", "address", "city", "place"),
-        _field(obj, "datePublished", "date", "createdAt", "validFrom"),
-        _field(offer, "seller") or _field(obj, "seller"),
-        _field(obj, "url", "item", "og:url") or _field(offer, "url"),
-    ]
-    return " | ".join(filter(None, fields))
+    """One item as a line, and whether it can stand for the page: a news page's date or a shop's address can't."""
+    name = _field(obj, "name", "title", "headline", "og:title")
+    if not name:
+        return "", False
+    offers = obj.get("offers", obj)
+    offers = offers if isinstance(offers, list) else [offers]
+    prices = ", ".join(filter(None, (_price(o) for o in offers if isinstance(o, dict))))
+    place = _field(obj, "location", "address", "city", "place")
+    date = _field(obj, "datePublished", "date", "createdAt", "validFrom", "startDate")
+    if not (prices or place or date):
+        return "", False
+    offer = next((o for o in offers if isinstance(o, dict)), obj)
+    stock = _field(offer, "availability", "product:availability").rpartition("schema.org/")[2]
+    seller = _field(offer, "seller") or _field(obj, "seller")
+    url = _field(obj, "url", "item", "og:url") or _field(offer, "url")
+    return " | ".join(filter(None, (name, prices, stock, place, date, seller, url))), bool(prices or _field(obj, "startDate"))
 
 
 def _rows(root, next_data):
@@ -157,49 +144,50 @@ def _rows(root, next_data):
     while stack:
         node, total = stack.pop()
         if isinstance(node, list):
-            count = total or str(len(node))
-            stack.extend((item, count) for item in reversed(node) if isinstance(item, (dict, list)))
+            stack.extend((v, total) for v in reversed(node) if isinstance(v, (dict, list)))
         elif isinstance(node, dict):
-            items = node.get("itemListElement")
-            if isinstance(items, list):
-                stack.append((items, _field(node, "numberOfItems")))
-            elif next_data and not (total and _field(node, "title", "name", "headline")):
-                count = _field(node, "total", "totalCount", "numberOfItems")
-                stack.extend((v, count) for v in reversed(node.values()) if isinstance(v, (dict, list)))
-            else:
-                line = _line(node)
-                if line:
-                    yield total, line
-                for key in ("mainEntity", "@graph"):
-                    if key in node:
-                        stack.append((node[key], ""))
+            if node.get("@type") in ("BreadcrumbList", "WebSite", "Organization", "ImageObject"):
+                continue
+            line, offer = _line(node)
+            if line:
+                yield total, line, offer
+            count = _field(node, "numberOfItems", "totalResults", "count", "totalCount", "total")
+            for key, value in reversed(node.items()):
+                if key in ("item", "node"):
+                    stack.append((value, total))
+                elif key in ("@graph", "mainEntity", "itemListElement") or next_data and (not line or isinstance(value, list)):
+                    if isinstance(value, (dict, list)):
+                        stack.append((value, count if isinstance(value, list) and count.isdecimal() else ""))
 
 
 def extract_page_data(html):
+    """The page's items as text, and whether they can stand for the page."""
     tags = _Tags()
     try:
         tags.feed(html)
         tags.close()
     except (ValueError, AssertionError):
         pass  # Keep complete blocks preceding malformed markup.
-    meta = _line(tags.meta)
+    meta, enough = _line(tags.meta)
     remaining = 2 * 1024**2
     lines = []
     seen = set()
     for source in ("JSON-LD", "meta tags", "__NEXT_DATA__"):
         if source == "meta tags":
             if meta and meta not in seen:
+                seen.add(meta)
                 lines.extend(["From the page's own data (meta tags)", meta])
             continue
         heading = True
         for raw in tags.blocks[source]:
-            if len(raw) > remaining:
-                continue
-            size = len(raw.encode("utf8"))
+            size = max(len(raw), len(raw[:remaining].encode("utf8")))
             if size > remaining:
                 continue
             remaining -= size
-            for total, line in _rows(_decode(raw), source == "__NEXT_DATA__"):
+            for total, line, offer in _rows(_decode(raw), source == "__NEXT_DATA__"):
+                if len(seen) == 60:
+                    return "\n".join(lines)[:16_000], enough
+                enough = enough or offer
                 if line in seen:
                     continue
                 if heading:
@@ -209,6 +197,4 @@ def extract_page_data(html):
                     lines.append(f"Total: {total}")
                 lines.append(line)
                 seen.add(line)
-                if len(seen) == 60:
-                    return "\n".join(lines)[:16_000]
-    return "\n".join(lines)[:16_000]
+    return "\n".join(lines)[:16_000], enough

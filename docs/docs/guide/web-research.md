@@ -41,8 +41,8 @@ the Knowledge Library. Automated research source saves refuse it;
 JSON is refused. Observed password forms with explicit login page titles fail
 with `login_required`; this does not detect every SSO screen or paywall.
 
-When a page has little readable text, Kazma checks JSON-LD, product and Open Graph tags, then Next.js data before trying a browser.
-It labels the source, shows up to 60 items and keeps those details alongside any additional browser text.
+When a page shows little text, Kazma also reads the data that the page carries for search engines and its own scripts
+(JSON-LD, product tags, Next.js data): up to 60 entries with their price, date or place, below the page's own text.
 
 ### Origin limits and cooldowns
 
