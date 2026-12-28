@@ -283,12 +283,14 @@ Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_
 
 **Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`, `request_path_access`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Studio (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
 
-**Git-write always-gate (2026-08):** `git commit`, `push`, `merge`,
-`rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm` and friends
-require an approval card on **every** execution path — **YOLO cannot
-auto-approve repo mutations** (a misread intent must cost a dialog, never a
-commit; 2026-08-27 incident). Read-only git (`status`/`log`/`diff`) is
-exempt. YOLO windows also default to **1 hour** (was 4) —
+**Git changes ask every time.** Commit, push, pull, merge and checkout each
+require a one-time approval, even under YOLO or a task or tool grant. The same
+rule covers shell commands that change a repository, aliases, unknown Git
+commands and options that write a file or run a program. With approvals off, the chat refuses Git changes and the swarm still asks.
+Known reads such as
+`git status`, `git log` and `git diff` follow the usual tool rules.
+
+YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
