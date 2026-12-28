@@ -853,7 +853,11 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
         # A forced summary replaces the draft. Attach the question there instead.
         from kazma_core.agent.graph_helpers import is_unusable_assistant_content
 
-        if not (state.get("force_synthesis") or state.get("iteration", 0) + 1 >= state.get("max_iterations", 15)
+        from kazma_core.agent.plan_fence import is_plan_only
+
+        last = next((m.get("role") for m in reversed(messages) if m.get("role") != "system"), None)
+        if not (last in ("tool", "function") or is_plan_only(assistant_text)
+                or state.get("force_synthesis") or state.get("iteration", 0) + 1 >= state.get("max_iterations", 15)
                 or (assistant_text and is_unusable_assistant_content(assistant_text))):
             await append_effect_question(ledger, messages)
         return {**seen, "messages": messages, "next_node": NodeName.RESPOND, "task_check_nudge": False}

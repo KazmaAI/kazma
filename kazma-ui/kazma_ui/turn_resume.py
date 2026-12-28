@@ -776,9 +776,21 @@ async def _resume_runtime_tasks(
                 handled.add(tid)
             with as_the_asker(whose):
                 def refresh_wait(still: Any) -> bool:
-                    from kazma_core.agent.task_parking import _advance_effect
+                    from kazma_core.agent.task_parking import _advance_effect, number_effects, queued_effect
 
-                    if not _advance_effect(led):
+                    wait = led.waiting_on
+                    queue = wait.get("remaining", [])
+                    number_effects(wait, queue)
+                    known = {wait.get("ref"), *led.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
+                    added = False
+                    for row in _open_effects(tid, float(led.task_created_at or 0)):
+                        if row["effect_id"] in known or ("remaining" not in wait and row["tool"] == wait.get("ref")):
+                            continue
+                        known.add(row["effect_id"])
+                        wait["total"] = wait.get("total", 1 + len(queue)) + 1
+                        wait.setdefault("remaining", queue).append(queued_effect(row, wait["total"]))
+                        added = True
+                    if not _advance_effect(led) and not added:
                         # A typed reply took the short path but the check never ran.
                         return "answered_turn" in led.waiting_on and not effect_asked(led.waiting_on) and still()
                     if store.save(led, unless=still):

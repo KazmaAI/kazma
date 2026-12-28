@@ -362,6 +362,11 @@ def resume_parked_task(thread_id: str, *, approval: bool = True) -> bool:
     return True
 
 
+def queued_effect(row: dict[str, Any], position: int) -> dict[str, Any]:
+    return {"ref": row["effect_id"], "tool": row["tool"], "step_id": row.get("step") or "",
+            "another_at": row["started_at"], "position": position}
+
+
 def _park_task_effect_uncertain(
     thread_id: str,
     effect_id: str,
@@ -400,11 +405,7 @@ def _park_task_effect_uncertain(
         "total": 1 + len(remaining or ()),
         "tool": str(tool_name or ""),
         "step_id": step_id,
-        "remaining": [
-            {"ref": r["effect_id"], "tool": r["tool"], "step_id": r.get("step") or "",
-             "another_at": r["started_at"], "position": index}
-            for index, r in enumerate(remaining or (), 2)
-        ],
+        "remaining": [queued_effect(r, index) for index, r in enumerate(remaining or (), 2)],
     }
     led.touch()
     if not store.save(led, unless=unless):
@@ -497,18 +498,22 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
     return decision
 
 
-def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
-    from kazma_core.agent.effect_journal import _EffectJournal
-    from kazma_core.paths import tool_effects_db
-
-    wait = ledger.waiting_on
-    remaining = wait.get("remaining", [])
+def number_effects(wait: dict[str, Any], remaining: list[dict[str, Any]]) -> None:
     if remaining and "total" not in wait:
         # Older queues have no positions. Number before removing settled cards.
         front = 2 if wait.get("another_at") else 1
         wait["total"] = front + len(remaining)
         for index, item in enumerate(remaining, front + 1):
             item["position"] = index
+
+
+def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
+    from kazma_core.agent.effect_journal import _EffectJournal
+    from kazma_core.paths import tool_effects_db
+
+    wait = ledger.waiting_on
+    remaining = wait.get("remaining", [])
+    number_effects(wait, remaining)
     if remaining or not decision:
         rows = _EffectJournal(tool_effects_db(create=False)).inspect(ledger.thread_id, settled_only=True)
         settled = {r["effect_id"] for r in rows}

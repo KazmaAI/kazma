@@ -34,10 +34,11 @@ class TestAsked:
         self.reply = "صحو." if ar else "Sunny."
         self.model = mouths._QuietLLM()
         self.model.chat = AsyncMock(return_value=mouths._Reply(self.reply))
+        self.executor = SimpleNamespace(execute=AsyncMock(return_value={"content": "missing", "is_error": True}))
         self.agent = build_supervisor_graph(
-            llm=self.model, system_prompt="sys", tool_definitions=[], tool_executor=None,
+            llm=self.model, system_prompt="sys", tool_definitions=[], tool_executor=self.executor,
             cost_breaker=mouths._OpenBreaker(), authority=mouths._QuietAuthority(),
-            tracer=mouths._QuietTracer(), task_runtime_on=True,
+            tracer=Mock(), task_runtime_on=True,
         )
         led = self.current()
         led.goal = "أرسل البريد" if ar else "Send mail"
@@ -58,12 +59,37 @@ class TestAsked:
 
     async def turn(self, text, uid, **kw):
         out = await self.agent.ainvoke(dict(thread_id="t", turn_uid=uid, iteration=0, max_iterations=6,
-                                           messages=[{"role": "user", "content": text}], **kw))
+                                           messages=kw.pop("history", []) + [{"role": "user", "content": text}], **kw))
         final = extract_assistant_text(out)
         assert final and out["messages"][-1]["content"] == final
         q = parking._format_effect_uncertain_question(self.current(), tool_name=self.current().waiting_on.get("tool", ""))
         assert sum(str(m.get("content")).count(q) for m in out["messages"]) == final.count(q)
         return final
+
+    async def test_tool_summary(self, ar):
+        parking.notify_origin.return_value = False
+        q = await self.open_calls()
+        self.reply = "لم أجد الملف." if ar else "I could not find the file."
+        calls = [mouths._Reply("") for _ in range(3)]
+        for i, reply in enumerate(calls):
+            reply.tool_calls = [SimpleNamespace(id=str(i), name="read_file", arguments={"path": f"notes{i}.txt"})]
+        self.model.chat.side_effect = [*calls, mouths._Reply(self.reply)]
+        said = await self.turn("notes.txt?", "two")
+        assert self.executor.execute.await_count == 3
+        assert said == self.reply + "\n\n" + q
+
+    @pytest.mark.parametrize("case", ["limit", "junk", "plan", "mark"])
+    async def test_draft(self, ar, case, monkeypatch):
+        from kazma_core.agent.task_check import task_check_node
+
+        parking.notify_origin.return_value = False
+        await self.open_calls()
+        if case == "mark":
+            monkeypatch.setattr(type(self.store), "save", lambda *a, **kw: False)
+        draft = {"junk": "<tool_call>", "plan": "```plan\n- Inspect\n```"}.get(case, self.reply)
+        messages = [{"role": "assistant", "content": draft}]
+        result = await task_check_node(dict(thread_id="t", messages=messages, max_iterations=1 if case == "limit" else 6))
+        assert result["messages"] == messages and self.current().waiting_on["asked"] is None
 
     async def test_cut(self, ar):
         await self.open_calls()
@@ -135,29 +161,47 @@ class TestAsked:
         await self.turn(self.done, "four")
         assert self.current().counters["effect_answers"] == ["0", "1", "2"]
 
-    async def test_save(self, ar, monkeypatch):
+    @pytest.mark.parametrize("card", [True, False, "tail"])
+    async def test_save(self, ar, monkeypatch, card):
         q = await self.open_calls()
-        assert self.j.record_answer("t", "", ["0"], "call", "skip", "owner")
+        if card:
+            assert self.j.record_answer("t", "", ["1" if card == "tail" else "0"], "call", "skip", "owner")
         with monkeypatch.context() as patch:
-            patch.setattr(type(self.store), "save", lambda *a, **kw: False)
-            said = await self.turn(self.done, "two")
+            refused = Mock(return_value=False)
+            patch.setattr(type(self.store), "save", refused)
+            said = await self.turn(self.done, "two", history=[{"role": "assistant", "content": "old"}])
+        original = self.current().waiting_on
+        assert sum(call.args[0].waiting_on != original for call in refused.call_args_list) == 1
+        if not card:
+            assert said == q
+            return
+        assert said == self.reply
         assert q not in said and "git_push" not in said
         assert self.current().steps[0].status == "running"
         assert self.current().waiting_on["ref"] == "0"
 
     @pytest.mark.parametrize("yes", [True, False])
-    async def test_approval(self, ar, yes):
-        await self.open_calls()
+    @pytest.mark.parametrize("cut", [True, False])
+    async def test_approval(self, ar, yes, cut):
+        await self.open_calls(["email_send"] if cut else ["email_send", "git_push", "deploy"])
         wait = self.current().waiting_on
         card = {"__interrupt__": [{"interrupt_id": "other", "tool": "shell_exec"}]}
-        graph = SimpleNamespace(ainvoke=AsyncMock(side_effect=[card, {}]))
-        for data in ({"messages": []}, Command(resume={"approved": yes})):
+        graph = SimpleNamespace(ainvoke=AsyncMock(side_effect=[card, {"__interrupt__": [{"interrupt_id": "second"}]}, {}]))
+        for data in ({"messages": []}, Command(resume={"approved": yes}), Command(resume={"approved": True})):
             result = await drive_turn(graph=graph, thread_id="t", graph_input=data,
                                       config={"configurable": {"thread_id": "t"}},
                                       surface=SurfaceProfile(name="web", streams=False),
                                       enforce_budget=False, wrap_workspace=False)
-            assert result.parked == isinstance(data, dict)
+            assert result.parked == (graph.ainvoke.await_count < 3)
+            assert not self.current().spend["running_since"]
         assert self.current().waiting_on == wait
+        if cut:
+            self.j.begin("cmd", "hash", "t", "shell_exec")
+            await self.restart()
+            assert len((await self.restart()).waiting_on["remaining"]) == 1
+            said = await self.turn(self.done, "three")
+            assert "shell_exec" in said and ("2 من 2" if ar else "2 of 2") in said
+            return
         assert await self.turn(self.weather, "two") == self.reply
         assert "git_push" in await self.turn(self.done, "three")
 

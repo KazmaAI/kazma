@@ -1886,7 +1886,15 @@ async def supervisor_node(
                             led.waiting_on["answered_turn"] = uid
                         if not _get_ledger_store().save(led):
                             logger.warning("[Supervisor] plan changed before the effect answer could be saved")
-                            return _get_ledger_store().active_for(_steer_tid), None
+                            from kazma_core.agent.task_check import _said, _word
+                            from kazma_core.agent.task_parking import _format_effect_uncertain_question
+
+                            current = _get_ledger_store().active_for(_steer_tid)
+                            reply = _said(last_user_content, lambda lang: _word(lang, "task.answer_stopped"))
+                            if current and current.task_id == led.task_id and current.waiting_on.get("kind") == "effect_uncertain":
+                                reply = _format_effect_uncertain_question(current, tool_name=current.waiting_on.get("tool", ""))
+                            messages.append({"role": "assistant", "content": reply})
+                            return current, None
                         if led.waiting_on:
                             return led, None  # another action is still open
                         if len(wait.get("choices", {})) > 1:
