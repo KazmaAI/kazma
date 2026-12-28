@@ -203,8 +203,10 @@ _AR_LETTER_CLASS = r"[\u0621-\u063a\u0641-\u064a]"
 _RE_AR_UNIT = re.compile(
     # A number read once, whole, and a whitespace run from its start: from
     # every position of a long run the old pattern rescanned it (quadratic).
-    r"(?:(?P<num>(?<!\d)\d++|(?<![٠-٩])[٠-٩]++)"
-    rf"|(?<!\w)(?:بـ*+)?(?P<words>{_arabic_counts()})(?=\s))?(?<!\s)\s*+"
+    # Keep exactly two captures for both digit and word counts (num, unit).
+    # Only words take a leading ب. Digits can directly follow a unit.
+    r"(?:(?:(?=\d)|(?<!\w)(?:بـ*+(?=[ء-ي]))?)"
+    rf"(?P<num>(?<!\d)\d++|(?:{_arabic_counts()})(?=\s)))?(?<!\s)\s*+"
     r"(?<![\u0621-\u063a\u0641-\u064a])(?P<unit>شهرين|يومين|ساعتين|أسبوعين|اسبوعين|دقيقتين|"
     r"يوم|ايام|أيام|ساعة|ساعه|ساعات|أسبوع|اسبوع|أسابيع|اسابيع|دقيقة|دقيقه|دقائق|دقايق|شهر|أشهر|اشهر)"
     r"(?![\u0621-\u063a\u0641-\u064a])"
@@ -772,7 +774,7 @@ def _parse_ar(norm: str, bare: list[TimeExpression]) -> list[TimeExpression]:
         if info is None:
             continue
         per_unit, default_count = info
-        num = um.group("num") or um.group("words")
+        num = um.group("num")
         count = _arabic_count(num) if num else default_count
         if count is None:
             continue
