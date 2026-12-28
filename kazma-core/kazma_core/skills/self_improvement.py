@@ -951,7 +951,8 @@ def forget_lessons(ids: Any, tenant_id: str | None = None) -> int:
 
             for pending in list_pending_soul(space):
                 agent = pending.slots.get("agent_id")
-                if any(_lesson_id(space, agent, "soul", pending.slots.get(k) or "") in wanted for k in ("delta", "replaces")):
+                ids = {_lesson_id(space, agent, "soul", pending.slots.get(k) or "") for k in ("delta", "replaces")}
+                if wanted & ids or wanted.intersection(pending.slots.get("merged_ids") or ()):
                     if not update_status(pending.commitment_id, "aborted", expected="needs_confirm", result={"code": "turn_forgotten"}):
                         logger.warning("[SelfImprovement] pending lesson unavailable at forget")
             # A read first, so a Soul with nothing to forget is not written.
@@ -1289,6 +1290,8 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
                 if not _contributors_kept(entry, replaces, _lesson_of(delta), prior, space or c.tenant_id):
                     return None
                 c.slots["also_from"] = prior
+                c.slots["merged_ids"] = [_lesson_id(c.tenant_id, agent_id, "soul", text) for text in
+                                         _lessons(str(entry.get("soul") or ""))[1] if _same_lesson(text, _lesson_of(delta))]
             return create_commitment(c)
     except Exception:
         logger.debug("[SelfImprovement] mint_soul_commitment failed", exc_info=True)

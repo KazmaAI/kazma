@@ -226,6 +226,9 @@ def _row_to_commitment(row: sqlite3.Row) -> Commitment:
 
 def _emit_event(conn: sqlite3.Connection, cid: str, event_type: str,
                 payload: dict[str, Any] | None = None) -> None:
+    # Expiry and queue limits also close cards. Only the open card needs the proposed lesson.
+    conn.execute("UPDATE commitments SET goal_text='', slots_json='{}', thread_id='' WHERE commitment_id=? "
+                 "AND act='soul_delta' AND status IN ('aborted','expired','committed')", (cid,))
     conn.execute(
         "INSERT INTO commitment_events (commitment_id, event_type, payload_json, created_at) "
         "VALUES (?, ?, ?, ?)",
@@ -371,9 +374,6 @@ def update_status(
             conn.commit()
             return _row_to_commitment(current_row) if current_row else None
 
-        if status == "aborted" and (result or {}).get("code") == "turn_forgotten":
-            conn.execute("UPDATE commitments SET goal_text='', slots_json='{}', thread_id='' "
-                         "WHERE commitment_id=? AND act='soul_delta' AND tenant_id=?", (commitment_id, row["tenant_id"]))
         _emit_event(conn, commitment_id, event_type or status, payload or {})
         conn.commit()
     return get_commitment(commitment_id)
