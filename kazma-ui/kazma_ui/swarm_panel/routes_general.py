@@ -52,8 +52,10 @@ def register_general_routes(
         """Render the Swarm panel."""
         svc = get_swarm_service()
         # Resolve engine at request time using the services facade
-        svc.resolve_engine(swarm_manager)
-
+        engine = svc.resolve_engine(swarm_manager)
+        from kazma_core.swarm.registry import saved_workers, worker_refusal
+        book = saved_workers() if engine is not None else None
+        off = [e.name for e in book.list_all() if worker_refusal(e, engine=engine)] if book else []
         workers = svc.list_workers()
         started = svc.is_started()
         template_path = _TEMPLATE_DIR / "swarm.html"
@@ -64,7 +66,7 @@ def register_general_routes(
                     request,
                     "swarm.html",
                     {
-                        "workers": workers,
+                        "workers": workers, "off": off,
                         "worker_count": len(workers),
                         "started": started,
                         "on_demand": svc.on_demand(workers),

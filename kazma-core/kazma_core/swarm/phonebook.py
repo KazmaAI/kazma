@@ -80,15 +80,15 @@ class WorkerPhonebook:
         This is the "phonebook" pattern: query the registry, get the
         entry, build the worker.
         """
-        from kazma_core.swarm.registry import get_worker_registry
+        from kazma_core.swarm.registry import get_worker_registry, worker_refusal
 
         registry = get_worker_registry()
         entry = registry.get(worker_name)
         if entry is None:
             logger.warning("[Phonebook] summon failed — no worker named '%s'", worker_name)
             return None
-        if not entry.enabled:
-            logger.warning("[Phonebook] summon skipped — worker '%s' is disabled", worker_name)
+        if refused := worker_refusal(entry, lang="en"):
+            logger.warning("[Phonebook] %s", refused)
             return None
 
         # All worker types resolve to InProcessWorker (the legacy

@@ -14,7 +14,8 @@ from pydantic import ValidationError
 
 from kazma_core.agent.pipeline_schema import PipelineDAG, PipelineNode
 from kazma_core.errors import validation_error
-from kazma_core.swarm.registry import get_worker_registry
+from kazma_core.swarm import engine
+from kazma_core.swarm.registry import get_worker_registry, worker_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,11 @@ def create_pipeline_router() -> APIRouter:
         for node in dag.nodes:
             w_name = node.worker_name
             # Allow "auto" as a valid polymorphic system router key
-            if w_name != "auto" and w_name not in registry:
+            if w_name == "auto":
+                continue
+            if refused := worker_refusal(w_name, node.task_description, engine.get_swarm_engine()):
+                unregistered_workers.append(refused)
+            elif w_name not in registry:
                 unregistered_workers.append(
                     f"Node '{node.id}' is assigned to unregistered worker '{w_name}'."
                 )

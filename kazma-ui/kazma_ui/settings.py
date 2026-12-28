@@ -46,7 +46,6 @@ from kazma_ui.models import (
     AppearanceUpdate,
     MCPServerAddRequest,
     MCPServerToggleRequest,
-    ModelCompareRequest,
     ModelDefaultUpdate,
     ModelDetailsChanges,
     ModelTestRequest,
@@ -2321,11 +2320,6 @@ class SettingsRouterBuilder:
         def api_model_usage() -> dict[str, Any]:
             """Get token usage stats per model."""
             return _get_sm().get_model_usage()
-
-        @router.post("/api/settings/models/compare")
-        async def api_model_compare(req: ModelCompareRequest) -> list[dict[str, Any]]:
-            """Compare models with the same prompt."""
-            return await _get_sm().compare_models(req.prompt, req.models, req.temperature, req.max_tokens)
 
         @router.put("/api/settings/active_model")
         async def api_set_active_model(req: Request) -> dict[str, Any]:
