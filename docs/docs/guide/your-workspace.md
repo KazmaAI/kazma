@@ -21,7 +21,8 @@ your projects together in one **projects folder**:
 - A project you create on the Workspace page (**Create Workspace**, with no
   path) gets a folder of its own there, and can start as a git repository.
 - The project you work on now is the **active** one. The Workspace page lists
-  the projects in the folder; **Open** makes another one active.
+  the projects in the folder (the first 200 by name); **Open** makes another one
+  active.
 
 The default is `kazma-workspace` in your home folder: `~/kazma-workspace` on
 Linux and macOS, `%USERPROFILE%\kazma-workspace` on Windows.
@@ -37,13 +38,15 @@ the changed files stopped the next update. So Kazma refuses:
 - a folder inside its install (the folder you installed or cloned Kazma into);
 - a folder that holds its install (your whole home folder, when Kazma is in it);
 - Kazma's data folder, a folder inside it, or a folder that holds it (its
-  databases and secrets; on Windows it sits in the install folder).
+  databases and secrets; on Windows it sits in the install folder unless you move it with `KAZMA_DATA_DIR`).
 
 Each refusal says why, in English and Arabic.
 
 ## Choosing it
 
-Every way of installing Kazma asks once, with a default you can keep:
+Every way of installing Kazma asks once, with a default you can keep (with `-y`
+it takes the default without asking, and with `--packages-only` it leaves the
+choice for later):
 
 | How you install | Where you choose |
 |---|---|
@@ -59,12 +62,12 @@ Later: **Workspace** page or **Settings → System → Projects folder**
 ```bash
 kazma setup workspace                 # where it is now
 kazma setup workspace ~/Projects      # keep another folder
-kazma setup workspace --check D:\Work # can this folder be one?
+kazma setup workspace --check "D:\Work" # can this folder be one?
 ```
 
 The choice is the setting `workspace.home`. Running setup again, or an
 upgrade with the Windows installer, keeps the folder you chose: it is never
-asked again or replaced (`kazma setup workspace` changes it). The variable
+asked again or replaced (`kazma setup workspace FOLDER` changes it). The variable
 `KAZMA_WORKSPACE_HOME` moves only the default. The container image uses
 `/home/kazma/kazma-workspace`, which the compose files keep on a volume of
 its own (`kazma_projects`).

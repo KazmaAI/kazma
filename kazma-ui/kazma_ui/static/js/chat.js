@@ -933,7 +933,7 @@
         _ingestFrameGateViews(data);
         if (data && data.content) {
           applyTurnEvent({
-            type: 'done',
+            type: 'done', notice: data.error ? data.content : data.notice,
             content: data.content,
             seq: data.seq,
             turn_id: data.turn_id || _liveTurnId,
@@ -3793,7 +3793,7 @@
         // because the turn had already produced an answer).
         if (data && data.content) {
           applyTurnEvent({
-            type: 'done',
+            type: 'done', notice: data.error ? data.content : data.notice,
             content: data.content,
             seq: data.seq,
             turn_id: data.turn_id || _liveTurnId,

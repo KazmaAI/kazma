@@ -19,15 +19,16 @@ description: Postgres & SaaS Cutover — production ops
 | LangGraph checkpoints | LangGraph internal schema | `AsyncPostgresSaver`, opened by `kazma_core/checkpoints_pg.py` (agent and gateway). Pruned since 2026-09-27: each chat keeps its newest 200 checkpoints, one idle for `checkpoints.retention_days` (Settings → System → Chat step history, default 30; 0 keeps all) its newest 10 |
 | Web sessions | still ConfigStore keys (also Postgres via settings) | `web_sessions.py` |
 
-SQLite remains the default when no database URL is set (tests, local single-node).
+Unless `KAZMA_DB_BACKEND` forces a backend, Kazma checks `KAZMA_DATABASE_URL` then `DATABASE_URL`. SQLite remains the default when no database URL is set (tests, local single-node).
 
 ### Memory search (pgvector)
 
 Setting `KAZMA_DATABASE_URL` also promotes **V2 dense recall** from sqlite-vec
-to **pgvector** in the same database (table `kazma_memory` — the
+to **pgvector** in the same database, or in the one `memory.backends.vector.url`,
+else `memory.backends.state.url`, names (table `kazma_memory` — the
 `memory.backends.vector.collection` setting — cosine, HNSW index), **if that
 Postgres can hold vectors**. The cognitive store (`memory_state.db`) stays
-SQLite until you set `KAZMA_MEMORY_STATE_ROLE=primary`.
+SQLite. With a Postgres state backend, `memory.backends.state.role=primary` makes Postgres primary for recall. `KAZMA_MEMORY_STATE_ROLE=primary` or `KAZMA_MEMORY_STATE_ROLE=mirror` overrides that setting.
 
 Neither pgvector nor Qdrant is needed: without them memory's meaning search
 runs locally (sqlite-vec or NumPy, about 1 ms per 1,000 memories). It is exact
@@ -58,8 +59,9 @@ The server must ship the extension. `postgres:18.7-alpine` — the image in
 4. Changing embedder size: the table is sized by the embedder and never
    resized. Point `memory.backends.vector.collection` at a new name, then
    rebuild embeddings.
-5. Kill-switch: `KAZMA_PGVECTOR=0` (sqlite-vec on purpose, no check). Explicit
-   Qdrant in Settings is never overridden.
+5. Kill-switch: `KAZMA_PGVECTOR=0` keeps memory on sqlite-vec on purpose, with
+   no check. A pgvector you chose in Settings with its own address still stands.
+   Explicit Qdrant in Settings is never overridden.
 
 **Moving an existing `postgres:18.7-alpine` database to `pgvector/pgvector:pg18`**
 (use the pgvector image of your database's major version):
@@ -72,19 +74,21 @@ start Kazma. Keep the old volume until the new one has run for a while.
 (`scripts/pg_backup.py` dumps only Kazma's own tables — right for a shared
 database, not for moving a whole one.)
 
-Postgres-primary recall (`state.role=primary`) is **ILIKE + pgvector RRF**,
-not ILIKE-only.
+Postgres-primary recall (`state.role=primary`) ranks keyword matches with vector hits
+when the query has an embedding and the configured vector index is online.
 
 ## Cutover procedure
 
 1. Install extras: `pip install -e ".[postgres]"`
-2. Start Postgres:
+2. Set `POSTGRES_PASSWORD` in the Compose `.env` and start Postgres:
    ```bash
    docker compose -f docker-compose.postgres.yml up -d db
    ```
-3. Migrate **all** stores:
+3. Migrate settings, chats, swarm tasks and worker metrics. Existing checkpoints stay in SQLite.
+   Put the address in the install's `.env` first (a value there replaces the shell's):
+   `KAZMA_DATABASE_URL=postgresql://kazma:<password>@localhost:5432/kazma`, anything in
+   the password but letters, digits, `-` and `_` percent-encoded. Then:
    ```bash
-   export KAZMA_DATABASE_URL=postgresql://kazma:PASSWORD@localhost:5432/kazma
    python scripts/migrate_sqlite_to_postgres.py --data-dir kazma-data
    ```
 4. Run Kazma with the same URL (compose sets it automatically).
@@ -100,11 +104,14 @@ not ILIKE-only.
 - Settings → Account — users + tenants (admin)  
 - Header — role badge + logout  
 
-Create admin:
+Create admin from the target install. An existing `admin` gets a new password and role and is enabled again:
 
 ```python
+from getpass import getpass
+from kazma_core.env_files import load_env_files
 from kazma_core.security.platform_rbac import create_local_user
-create_local_user("admin", "long-password-here", role="admin")
+load_env_files()
+create_local_user("admin", getpass("New admin password: "), role="admin")
 ```
 
 ## Env checklist
@@ -120,6 +127,7 @@ KAZMA_PUBLIC_URL=https://…
 KAZMA_OIDC_ISSUER=…
 KAZMA_OIDC_CLIENT_ID=…
 KAZMA_OIDC_CLIENT_SECRET=…
+KAZMA_OIDC_ALLOWED_EMAILS=…  # comma-separated accounts allowed to sign in
 ```
 
 ## A database role that is not a superuser
@@ -134,7 +142,7 @@ installs end up that way.
 [`deploy/postgres/kazma_app_role.sql`](https://github.com/KazmaAI/kazma/blob/main/deploy/postgres/kazma_app_role.sql)
 makes the role `kazma_app` (no superuser, may not create roles, may create
 databases for the weekly restore rehearsal's scratch copy) and gives it the
-database, its schema and every table, sequence and function. It runs in one
+database, its `public` schema and every table, sequence and function there. It runs in one
 transaction and can be run again. Postgres refuses the shorter
 `REASSIGN OWNED BY <the first superuser>`, so the script names each object.
 `tests/test_pg_app_role.py` runs Kazma's own setup of every Postgres store,
@@ -180,7 +188,7 @@ compared, names the script, and never lets a second person in. The People
 page and the Dashboard say which of these it is, in English and Arabic, and
 so for a login without CREATEDB.
 
-1. Run the script as the superuser, in Kazma's database:
+1. Run the script as the superuser, in Kazma's database. Substitute your container name for `kazma-db-win` throughout (`kazma-db` in the Compose file):
 
    ```bash
    docker exec -i kazma-db-win psql -U kazma -d kazma -v ON_ERROR_STOP=1 < deploy/postgres/kazma_app_role.sql
@@ -202,7 +210,10 @@ so for a login without CREATEDB.
    shown or kept in your shell history (PowerShell):
 
    ```powershell
-   $line = (Get-Content <install>\.env | Where-Object { $_ -like 'KAZMA_DATABASE_URL=*' }) -replace '^KAZMA_DATABASE_URL=',''; $pw = ([uri]$line.Trim().Trim('"')).UserInfo.Split(':',2)[1]; "ALTER ROLE kazma_app PASSWORD '$pw';" | docker exec -i kazma-db-win psql -U kazma -d kazma -v ON_ERROR_STOP=1
+   Set-Location '<install>'  # substitute the install folder
+   $line = @(Get-Content -LiteralPath '.\.env' | Where-Object { $_ -like 'KAZMA_DATABASE_URL=*' })
+   if ($line.Count -ne 1 -or -not ($line[0] -cmatch '^KAZMA_DATABASE_URL=postgresql://kazma_app:([A-Za-z0-9_-]+)@')) { throw 'Check the unquoted address and password from step 2' }
+   "ALTER ROLE kazma_app PASSWORD '$($Matches[1])';" | docker exec -i kazma-db-win psql -U kazma -d kazma -v ON_ERROR_STOP=1
    ```
 
    It prints `ALTER ROLE`. Do not use psql's `\password` prompt: a password
@@ -211,8 +222,8 @@ so for a login without CREATEDB.
 4. Check the sign-in **before** reloading, with the install's own Python
    (`<install>` is the folder Kazma is installed in):
 
-   ```bash
-   <install>\.venv\Scripts\python.exe <install>\scripts\check_database_login.py
+   ```powershell
+   & '<install>\.venv\Scripts\python.exe' '<install>\scripts\check_database_login.py'
    ```
 
    It signs in as Kazma will and prints `OK: Kazma signs in to kazma as
@@ -274,8 +285,8 @@ question, `--dry-run` prints the commands, `--check` only reports):
 3. Creates the `kazma` database and the `kazma_app` role (not a superuser,
    `deploy/postgres/kazma_app_role.sql`).
 4. Turns on WAL archiving (below).
-5. Writes `KAZMA_DATABASE_URL` into the install's `.env` (never printed; the
-   file restricted to your account), and signs in once as Kazma will.
+5. Writes `KAZMA_DATABASE_URL` into the install's `.env` (not with `--no-env`; never
+   printed; the file restricted to your account), and signs in once as Kazma will.
 6. Records what it did in `kazma-data/setup_record.json`: `kazma doctor`
    checks the service from it, and the guard watches the service (it starts a
    service that stopped once per outage, and pages once if it stays down).
@@ -305,12 +316,14 @@ a second server, filled with a copy:
    is written while the data is copied.
 3. It copies Kazma's database with the new major's `pg_dump` and
    `pg_restore` (as `kazma_app`, in one transaction), then compares the row
-   count of every table and the value of every sequence.
+   count of every `public` table and the last value of every `public` sequence.
 4. It switches the servers: the new one onto the old port, the old one
    stopped and taken off the boot list. `.env` and every other address stay
    as they are.
-5. It records the new server (the old one under `previous`), starts Kazma,
-   sees it signed in, and takes the new server's first base backup.
+5. It records the new server (the old one under `previous`). If Kazma was running,
+   it starts Kazma again and waits until it has signed in. Then it takes the new
+   server's first base backup with the saved superuser password; if that fails,
+   the WAL archive sweep takes one within the hour.
 
 The old server is kept, stopped, with its data, archive and base backups:
 the way back, and the server a restore to a time before the move reads.
@@ -336,9 +349,12 @@ It sets up the new server, then, once no chat turn is running, stops Kazma
 through its guard, so nothing is written to the container while it is
 copied. It copies the container's database in (`pg_dump` inside the
 container, `pg_restore` as `kazma_app`), compares the row count of every
-Kazma table, and only then writes the new address into `.env`. Kazma is then
-started on the new database; once it is seen signed in there, the container
-is stopped and kept (it does not start again by itself). The container is the
+Kazma table, and only then writes the new address into `.env` (with `--no-env` it
+stops here, and Kazma goes on with the container). Kazma is then started on
+the new database; once it is seen signed in there, the container is stopped
+and kept (it does not start again by itself). If Kazma is not seen signed in,
+the container is left running and the command says so. If Kazma was not
+running, the container is stopped at once and you start Kazma yourself. The container is the
 way back (start it, put the old address back); remove it with `docker rm`
 once you are sure. A Kazma running with no guard to stop it is refused before
 anything is done: stop it yourself, then run the command.
@@ -448,8 +464,9 @@ with `fdesetup authrestart`) on a Mac.
 
 ## WAL archiving and point-in-time restore
 
-The 6-hourly dump below can lose up to six hours. With write-ahead-log
-archiving every change is kept, and a restore can stop at any minute.
+The 6-hourly dump below can lose up to six hours, more when a dump fails. With
+write-ahead-log archiving, a restore can stop at any minute after the oldest
+base backup kept, as long as no archived segment in between is missing.
 `kazma setup postgres` turns it on: `archive_mode = on`, a segment at least
 every 5 minutes while anything is written (`archive_timeout = 300`), each
 finished segment copied into the archive folder (Windows
@@ -470,12 +487,13 @@ before it calls the archive stale (15 minutes). The folder is the data
 folder's `postgres-<major>/wal_archive` when one is chosen, otherwise the
 absolute archive path from setup. The page says which of the two it used.
 An empty or missing folder still reports that nothing has been archived.
-It takes a base backup every week
+With the saved superuser password, it takes a base backup every week
 (`pg_basebackup` into `kazma-data/backups/pg/base-18/`, two kept; `base/`
 on an install made before 18), prunes the
 archived WAL the older one no longer needs, and sends new segments and base
 backups to your offsite backup provider (the one the universal backup uses),
-unencrypted. With Settings → Backup → **Encrypted cloud copy** on, they go to
+unencrypted. With Spaces on and a second account (or when the accounts can't be
+read) nothing is sent there. With Settings → Backup → **Encrypted cloud copy** on, they go to
 its restic repository in your bucket instead, encrypted with the backup
 passphrase, and never to the provider unencrypted; the Backup page says which
 of the two the WAL archive does.
@@ -484,10 +502,10 @@ of the two the WAL archive does.
 To restore to a time, into a new folder (the live database is never touched):
 
 ```bash
-kazma restore postgres --to "2026-11-20 14:05" --into D:\pg-restore
+kazma restore postgres --to "2026-11-20 14:05" --into 'D:\pg-restore'
 ```
 
-It lays out the newest base backup, sets it to replay the archived WAL up to
+It lays out the newest base backup before the target time, sets it to replay the archived WAL up to
 that time, and prints the steps left: start it on a spare port, check it,
 then switch. A time before a move to a newer Postgres is restored from the
 server that move replaced (its archive and base backups were kept), and is
@@ -502,12 +520,14 @@ target was reached` means a segment it needed was not found). Before
 2026-11-14 every point-in-time restore on Windows failed that way: the copy
 command lost its backslashes. Restore again with an updated Kazma.
 
-To prove your backups work without touching anything, restore to a time a
-few minutes ago (the newest archived segment is at most 5 minutes old),
-start the copy on a spare port and compare its tables with the live
+To prove your backups work, restore to a time a few minutes ago (while Kazma
+writes, the newest archived segment is at most 5 minutes old; `kazma doctor`
+says whether the archive is current), start the copy on a spare port and compare its tables with the live
 database; then stop it and delete the folder. Done on the owner's install
 on 2026-11-14, the copy matched live table for table (24 tables, 99,935
-rows).
+rows). The live database is not touched, but the command pauses X publishing on
+this install until you test the X account in Settings and resume publishing in
+X Studio.
 
 ## Backup & disaster recovery
 
@@ -521,18 +541,21 @@ shared database):
   atomic write, magic-validated). Kazma keeps 3 local dumps unless you
   change the count. Restic keeps the
   history. Set `backups.pg.retention` or override it with `KAZMA_PG_BACKUP_RETENTION`. First dump
-  ~2 min after boot. The weekly deep drill restores the newest one into a
+  ~2 min after boot, unless the newest backup and the newest dump are both younger than 6 hours. The weekly deep drill restores the newest one into a
   scratch database, checks it and drops it (on by default since 2026-09-27;
   [Disaster recovery](disaster-recovery)).
 - **Manual dump now:** `python scripts/pg_backup.py backup`
 - **Restore:** `python scripts/pg_backup.py restore --latest`
-  (`--file <name>`, `--dry-run`, `list`). Cleanup and reload share one
-  transaction. Any error stops the restore and returns a nonzero exit code.
+  (`--file <name>`, `--dry-run`, or `python scripts/pg_backup.py list` to list dumps). Cleanup and reload share one
+  transaction. An error during the load changes nothing and returns a nonzero exit code; a rare failure just after
+  the commit does too, so check the target before you run it again.
   Scheduled dumps contain only Kazma tables. A migration dump supplied by
   absolute path can cover the whole database.
-- **Boot guard:** if a required table is missing at boot, the server logs a
-  CRITICAL with the restore command instead of limping along with
-  `UndefinedTable` errors.
+- **Boot guard:** if a table this install had before is missing at boot, the server
+  logs a CRITICAL with the restore command. It still starts, so restore first: until
+  then chat history, settings or document jobs are broken (`UndefinedTable` errors).
+  A table new in this version is looked for again once Kazma has started. Works while
+  Postgres backups are on.
 - Kill-switch: `KAZMA_PG_BACKUP_ENABLED=0` (or `backups.pg.enabled=false`).
 - The dump is table-filtered on purpose — never a whole-DB dump — so no
   foreign app's data leaks into Kazma's backups.

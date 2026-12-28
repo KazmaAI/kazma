@@ -1151,11 +1151,22 @@ def _worker_off(case: tuple[str, str]) -> bool:
     return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
 
 
+def _pipeline_steps(case: tuple[str, str, str]) -> bool:
+    from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+    lang, choose, missing = case
+    workers, errors = pipeline_steps(None, ["auto", "ghost"], lang=lang)
+    return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
+
+
 PAIRS: list[Pair] = [
-    Pair("fork_name", (M + "memory/transcript_recall.py",),
-         ("en", "orchard"), ("ar", "بستان"), _fork_name, True),
+    Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
+         ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
+         ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
     Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
+    Pair("fork_name", (M + "memory/transcript_recall.py",),
+         ("en", "orchard"), ("ar", "بستان"), _fork_name, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),
