@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from kazma_core.errors import safe_error
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
+from kazma_ui.json_body import check_switches
 
 logger = logging.getLogger(__name__)
 
@@ -981,7 +982,9 @@ def _protect_entity_sync(entity_id: str, payload: Any) -> dict[str, Any]:
     if not eid:
         return {"ok": False, "error": "entity_id required"}
     body = {} if payload is _INVALID_JSON else payload
-    want = bool(body.get("protected"))
+    if (refused := check_switches(body, "protected")) is not None:
+        return refused
+    want = body.get("protected", False)
     # The core ids are always protected — reject attempts to clear them via
     # this route so the operator can't accidentally unprotect the hub.
     # Checked before the row lookup so it holds even if the core entity has no
@@ -1027,7 +1030,9 @@ def _set_major_entity_sync(entity_id: str, payload: Any) -> dict[str, Any]:
     if not eid:
         return {"ok": False, "error": "entity_id required"}
     body = {} if payload is _INVALID_JSON else payload
-    want = bool(body.get("major"))
+    if (refused := check_switches(body, "major")) is not None:
+        return refused
+    want = body.get("major", False)
     try:
         conn = _conn()
         owner = _entity_owner(conn, eid)
@@ -2599,6 +2604,8 @@ async def hygiene_run(request: Request) -> dict[str, Any]:
     """
     body = await _read_json(request)
     body = body if isinstance(body, dict) else {}
+    if (refused := check_switches(body, "purge_empty_entities", "invalidate_near_dup_noted", "archive_invalidated")) is not None:
+        return refused
     out: dict[str, Any] = {"ok": True, "actions": {}}
 
     if body.get("purge_empty_entities"):
@@ -2705,13 +2712,16 @@ async def set_chat_memory(chat_id: str, request: Request) -> Any:
     """
     from kazma_ui.thread_ownership import caller_chat, not_callers_chat
 
+    payload = await _read_json(request)
+    if (refused := check_switches(payload, "remember", "forget_past")) is not None:
+        return refused
     # The caller's own chat (its space's; inside a shared space the opener's
     # or the owner's, below), checked before anything is read or changed:
     # forgetting a chat also clears its steps, its task record and its queued
     # work, which are keyed by the chat.
     if not await asyncio.to_thread(caller_chat, chat_id):
         return not_callers_chat()
-    return await asyncio.to_thread(_set_chat_memory_sync, chat_id, await _read_json(request))
+    return await asyncio.to_thread(_set_chat_memory_sync, chat_id, payload)
 
 
 def _set_chat_memory_sync(chat_id: str, payload: Any) -> dict[str, Any]:
@@ -2727,7 +2737,7 @@ def _set_chat_memory_sync(chat_id: str, payload: Any) -> dict[str, Any]:
         # A shared chat is kept out of memory by its opener or the space's
         # owner (Spaces S1-11, N32).
         return {"ok": False, "error": NOT_YOURS, "code": NOT_YOURS}
-    out = set_chat_remembered(chat_id, bool(payload.get("remember")), tenant_id=tid)
+    out = set_chat_remembered(chat_id, payload["remember"], tenant_id=tid)
     if out.get("ok") and payload.get("forget_past"):
         out["forgot"] = forget_chat(chat_id, tenant_id=tid)
     return out

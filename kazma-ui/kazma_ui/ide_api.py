@@ -38,6 +38,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query
 
+from kazma_core.cost_breaker import note_person_acted
 from kazma_ui.rate_limit import rate_limit
 from kazma_core.errors import safe_error, validation_error
 
@@ -120,7 +121,7 @@ def create_ide_router() -> APIRouter:
                 old_string=str(payload.get("old_string") or ""),
                 new_string=str(payload.get("new_string") or ""),
                 patch=str(payload.get("patch") or ""),
-                replace_all=bool(payload.get("replace_all")),
+                replace_all=payload.get("replace_all", False),
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] apply_patch failed: %s", exc)
@@ -162,9 +163,10 @@ def create_ide_router() -> APIRouter:
             return {"ok": False, "error": "unknown checkpoint"}
         return {"ok": True, **review}
 
-    async def _restored(checkpoint_id: str, path: str = "", hunk_index: int = -1) -> dict[str, Any]:
+    async def _restored(checkpoint_id: str, path: str = "", hunk_index: int = -1,
+                        review_digest: str | None = None) -> dict[str, Any]:
         try:
-            return await (await _service()).restore_file_checkpoint(checkpoint_id, path, hunk_index)
+            return await (await _service()).restore_file_checkpoint(checkpoint_id, path, hunk_index, review_digest)
         except Exception as exc:
             return _restore_failure(exc)
 
@@ -183,7 +185,8 @@ def create_ide_router() -> APIRouter:
             return {"ok": False, "error": "Missing 'path'"}
         if idx < 0:
             return {"ok": False, "error": "hunk_index out of range"}
-        return {**await _restored(checkpoint_id, path, idx), "path": path, "hunk_index": idx}
+        return {**await _restored(checkpoint_id, path, idx, payload.get("review_digest")),
+                "path": path, "hunk_index": idx}
 
     @router.post("/checkpoints/{checkpoint_id}/restore-path")
     async def restore_one_path(checkpoint_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -363,6 +366,7 @@ def create_ide_router() -> APIRouter:
         context = str(payload.get("context", "") or "")
         workspace_id = str(payload.get("workspace_id", "") or "").strip() or None
         try:
+            await asyncio.to_thread(note_person_acted)
             return await (await _service()).send_to_swarm(
                 instruction, workers=workers, pattern=pattern,
                 context=context, workspace_id=workspace_id,
@@ -394,6 +398,7 @@ def create_ide_router() -> APIRouter:
         if not path:
             return {"ok": False, "error": "Missing 'path'", "task_id": None}
         try:
+            await asyncio.to_thread(note_person_acted)
             return await (await _service()).send_skill_to_swarm(skill_name, path)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] skill dispatch failed: %s", exc)

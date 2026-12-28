@@ -133,7 +133,7 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 | Flag | Meaning |
 |------|---------|
 | `--workspace, -w PATH` | Workspace root (default: cwd) |
-| `--yolo` | Allow danger tools without HITL |
+| `--yolo` | Skip prompts in `kazma ask` and `kazma acp`. Git changes are refused because nobody can answer the card. |
 | `--plan` | Enter plan mode (read-only until the model plans) |
 | `--json` | NDJSON events on stdout (`token` / `tool_*` / `hitl` / `done`) |
 | `--no-stream` | Wait for the full reply (with `--json`, a single object) |
@@ -359,7 +359,8 @@ engine's own apt settings.
 Run `kazma setup engine --upgrade` at a quiet time, outside a maintenance pause.
 After downloading, it waits up to 30 seconds for work to finish. If still busy,
 it stops without installing. Docker restarts unless only Buildx or Compose
-changes. `--yes` accepts the prompt. `--force` interrupts work. If it is cut off, run it again.
+changes. `--yes` accepts the prompt. `--force` interrupts work.
+If the update is cut off, run the command again.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

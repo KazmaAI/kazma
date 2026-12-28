@@ -101,6 +101,8 @@ def test_urls_inside_free_text_are_masked():
     assert "password=****" in mask_urls_in_text("dsn=postgresql://h/db?password=pw x")
     assert mask_urls_in_text("no urls here") == "no urls here"
     assert mask_urls_in_text("https://host:443/path@x") == "https://host:443/path@x"
+    for before in ("", "1", "log.1", "é", "+"):
+        assert mask_urls_in_text(before + "https://u:s3cret@h/p") == before + "https://u:****@h/p"
 
 
 # ── every way out ─────────────────────────────────────────────────────

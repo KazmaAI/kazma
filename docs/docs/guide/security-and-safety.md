@@ -283,12 +283,14 @@ Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_
 
 **Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`, `request_path_access`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Studio (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
 
-**Git-write always-gate (2026-08):** `git commit`, `push`, `merge`,
-`rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm` and friends
-require an approval card on **every** execution path — **YOLO cannot
-auto-approve repo mutations** (a misread intent must cost a dialog, never a
-commit; 2026-08-27 incident). Read-only git (`status`/`log`/`diff`) is
-exempt. YOLO windows also default to **1 hour** (was 4) —
+**Git changes ask every time.** Commit, push, pull, merge and checkout each
+require a one-time approval, even under YOLO or a task or tool grant. The same
+rule covers shell commands that change a repository, aliases, unknown Git
+commands and options that write a file or run a program. With approvals off, the chat refuses Git changes and the swarm still asks.
+Known reads such as
+`git status`, `git log` and `git diff` follow the usual tool rules.
+
+YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
@@ -379,7 +381,7 @@ Each check measures the property it names, using the same answer the rest of Kaz
 |---|---|---|
 | `check_no_hardcoded_secrets` | The install's product files, as its git repository lists them. Tests, docs, generated folders and `.env` are left out. The values are judged by `security/secret_scan.py`: issuer formats (private key blocks, AWS, GitHub, Slack, Google, Stripe, OpenAI, Anthropic, Telegram, JWT), random-looking values assigned to credential names, and URL passwords. Placeholders, templates, vault pointers and environment-variable names are not counted. Findings name the file and line, never the value. | critical |
 | `check_mcp_sandboxing` | MCP servers that keep a secret as typed rather than as a vault pointer (`mcp_servers_store.servers_with_plaintext_secrets`), and the per-task workspace guard (`KAZMA_MCP_SCOPE_GUARD`). | high |
-| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` shorter than 20 characters. | high |
+| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` that matches an example or is shorter than 20 characters. | critical for exposed switches, high for examples, medium for short secrets |
 | `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical |
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
 | `check_encrypted_communications` | Whether traffic from other machines arrives over TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. | high |

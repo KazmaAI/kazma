@@ -210,6 +210,15 @@ def normalize_cards(raw: Any, *, reject_catchall: bool = False) -> tuple[list[di
         if catchall:
             catchalls += 1
         if card is not None:
+            if "fixed_rules" in source:
+                from kazma_core.x_api.fixed_rules import normalize_fixed_rules
+
+                try:
+                    card["fixed_rules"] = normalize_fixed_rules(source["fixed_rules"])
+                except ValueError as exc:
+                    card["fixed_rules"] = source["fixed_rules"]
+                    if reject_catchall:
+                        errors.append(f"Subject {pos + 1}: {exc}")
             cards.append(card)
     if any(card["account_voice"] not in ("", "we", "female", "male") for card in cards):
         errors.append("Invalid account voice.")
@@ -228,8 +237,9 @@ def revise_cards(previous: Any, cards: list[dict[str, Any]]) -> list[dict[str, A
     for card in cards:
         before = by_id.get(card["id"].casefold())
         updated = dict(card)
-        content = {key: value for key, value in card.items() if key != "revision"}
-        old_content = {key: value for key, value in (before or {}).items() if key != "revision"}
+        updated.setdefault("fixed_rules", (before or {}).get("fixed_rules", {}))
+        content = {key: value for key, value in updated.items() if key not in ("revision", "fixed_rules")}
+        old_content = {key: value for key, value in (before or {}).items() if key not in ("revision", "fixed_rules")}
         updated["revision"] = (before["revision"] + int(content != old_content)) if before else 1
         revised.append(updated)
     return revised

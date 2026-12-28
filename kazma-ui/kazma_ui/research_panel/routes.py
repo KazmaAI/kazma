@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from kazma_ui.json_body import check_switches
 
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.sse_utils import sse_frame
@@ -363,6 +364,8 @@ def create_research_router() -> APIRouter:
         Body: ``{"topic": "...", "depth": "deep"|"brief", "max_sources": 8,
         "export_docx": false}``
         """
+        if (refused := check_switches(body, "export_docx")) is not None:
+            return refused
         topic = str(body.get("topic") or "").strip()
         if not topic:
             return JSONResponse({"ok": False, "error": "topic required"}, status_code=400)
@@ -371,7 +374,7 @@ def create_research_router() -> APIRouter:
             max_sources = int(body.get("max_sources") or 8)
         except (TypeError, ValueError):
             max_sources = 8
-        export_docx = bool(body.get("export_docx") or False)
+        export_docx = body.get("export_docx", False)
         try:
             from kazma_core.tools.research_session import start_deep_research
 

@@ -18,9 +18,11 @@ from kazma_gateway.telegram_format import (
     tg_heading,
     HEADING_RULE,
 )
+from kazma_core.cost_breaker import note_person_acted
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
+from kazma_ui.json_body import switch_error
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +487,8 @@ def register_tasks_routes(
     @router.post("/api/swarm/dispatch", dependencies=[Depends(rate_limit("swarm_dispatch", 20))])
     async def swarm_dispatch(payload: dict[str, Any]) -> JSONResponse:
         """Dispatch a task to one or more workers."""
+        if message := switch_error(payload, "background"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         from kazma_core.swarm.limits import payload_problem
 
         # Bounded inputs (Swarm audit SW-S14): 0, negative, NaN and huge
@@ -503,7 +507,7 @@ def register_tasks_routes(
         context = str(payload.get("context", ""))
         task_type = _coerce_task_type(payload, worker_names)
         timeout = _coerce_timeout(payload)
-        background = bool(payload.get("background", False))
+        background = payload.get("background", False)
 
         if task_type == getattr(TaskType, "CONSULT", None) and not worker_names:
             return JSONResponse(
@@ -610,6 +614,7 @@ def register_tasks_routes(
                 },
                 status_code=404,
             )
+        await asyncio.to_thread(note_person_acted)
         results: list[dict[str, Any]] = []
         task_result: Any | None = None
         task_metadata = dict(payload.get("metadata", {})) if isinstance(
@@ -975,6 +980,7 @@ def register_tasks_routes(
         # resumes, and its progress and ending reach the page on the task
         # stream. The route held the request until the whole remaining
         # pipeline finished, and a proxy cut it with the work still running.
+        await asyncio.to_thread(note_person_acted)
         result = await engine.approve_checkpoint(task_id, wait=False)
         if result is None:
             return JSONResponse(
@@ -1112,6 +1118,7 @@ def register_tasks_routes(
 
         # The space-and-asker check is the shared action's (task_refusal).
         acknowledge = request.query_params.get("acknowledge_unknown") in ("1", "true")
+        await asyncio.to_thread(note_person_acted)
         outcome = await retry_task(task_id, acknowledge_unknown=acknowledge)
         if outcome["code"] in _REFUSAL_STATUS:
             return _refusal_answer(outcome)

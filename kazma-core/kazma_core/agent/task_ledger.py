@@ -55,7 +55,6 @@ from kazma_core.spaces.threads import keys_of_space, require_thread, thread_refu
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "GIT_WRITE_RE",
     "LedgerStep",
     "MAX_EVIDENCE_SUMMARY_CHARS",
     "MAX_GOAL_PROMPT_CHARS",
@@ -1733,19 +1732,140 @@ def resolve_continuation(
 
 # ── Blast radius: git-write commands ──────────────────────────────────
 
-# Git mutations that must NEVER run under YOLO auto-approval — a misread
-# intent must cost a confirmation dialog, not a repo mutation (the
-# 2026-08-27 incident: "proceed with next" → git commit).
-GIT_WRITE_RE = re.compile(
-    r"\bgit\s+(?:commit|push|merge|rebase|revert|reset|checkout\s+(?:--|\.)|"
-    r"restore|clean|rm|branch\s+(?:-d|-D)|tag\s+-d|cherry-pick|stash\s+(?:drop|pop)|"
-    r"apply|am|swap|subtree|filter-branch|update-ref| symbolic-ref)\b",
-    re.IGNORECASE,
-)
+_LISTS = {"stash": {"list", "show"}, "worktree": {"list"}, "reflog": {"list", "show"},
+          "submodule": {"status", "summary"}, "notes": {"show", "list"}, "bisect": {"log"},
+          "lfs": {"ls-files", "status", "env"}, "remote": {"get-url"}}
+_EMPTY = {"remote": ([], ["-v"], ["--verbose"]), "reflog": ([],), "submodule": ([],)}
+_FILTERS = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+
+
+def _git_read(args: list[str]) -> bool:
+    from kazma_core.safety.shell_arguments import matches_blocked, split_subcommand
+    from kazma_core.safety.shell_paths import GIT_READ_SUBCOMMANDS
+
+    if args in (["--version"], ["-v"]):
+        return True
+    index, sub = split_subcommand("git", args, approval=True)
+    if any(arg in ("--paginate", "-p", "--help") for arg in args[:index]):
+        return False
+    words = args[index + 1:]
+    for word in words:
+        if word == "--":
+            break
+        flag = word.partition("=")[0]
+        if flag in {"--filter", "--text"}:  # Complete options, not abbreviations.
+            continue
+        if matches_blocked(flag, (
+            "--output", "--ext-diff", "--open-files-in-pager", "--textconv", "--filters",
+            "--exec", "--show-signature", "--recurse-submodules", "--help",
+        )) or (sub == "grep" and word.startswith("-") and not word.startswith("--") and "O" in word):
+            return False
+    if sub in GIT_READ_SUBCOMMANDS:
+        return True
+    if sub in {"branch", "tag"}:
+        listing = {"--list", "-l", "--sort", "--format", "--column", "--no-column", "--color", "--no-color"}
+        if sub == "branch":
+            listing.update({"-a", "-r", "-v", "-vv", "-av", "-avv", "-rv", "--all", "--remotes",
+                            "--verbose", "--show-current", "--contains", "--merged", "--no-merged"})
+        filtered = False
+        patterns = "--list" in words or "-l" in words
+        for word in words:
+            flag, sep, _ = word.partition("=")
+            if flag not in listing | _FILTERS and not (sub == "tag" and flag.startswith("-n") and
+                                                       (flag == "-n" or flag[2:].isdigit())):
+                if word.startswith("-") or not (filtered or patterns):
+                    return False
+            filtered = flag in _FILTERS and not sep
+        return True
+    if sub in _LISTS:
+        return words in _EMPTY.get(sub, ()) or bool(words and (
+            words[0] in _LISTS[sub] or sub == "reflog" and words[0].startswith("-") and words[0][1:].isdigit()))
+    if sub == "symbolic-ref":
+        return len([w for w in words if w not in {"--short", "-q", "--quiet"}]) == 1 and not any(
+            w.startswith(("-d", "--delete")) for w in words)
+    if sub == "config":
+        rest = [w for w in words if w not in {
+            "--global", "--local", "--system", "--worktree", "--show-origin", "--show-scope", "--includes",
+        }]
+        return rest in (["--list"], ["-l"], ["list"]) or (
+            len(rest) == 2 and rest[0] in {"--get", "--get-all", "--get-regexp", "get"}
+            and not rest[1].startswith("-")
+        ) or (len(rest) == 1 and "." in rest[0] and not rest[0].startswith("-"))
+    return False
+
+
+def _program(word: str) -> str:
+    return word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+
+
+_STARTERS = {"then", "do", "else", "!", "{", "sudo", "env", "time", "nice", "nohup", "timeout", "xargs",
+             "if", "elif", "while", "until", "call", "exec", "command", "start", ""}
+_CMD_IF = {"/i": 1, "not": 1, "exist": 2, "errorlevel": 2, "defined": 2}  # the words of cmd's `if` before its command
+_VALUES = {"sudo": "-u -g -h -p -C -D -T --user --group --host", "env": "-u -C --unset --chdir",
+           "time": "-o -f --output --format", "nice": "-n --adjustment", "timeout": "-s -k --signal --kill-after",
+           "xargs": "-n -I -P -L -s -d -a --max-args --max-procs --delimiter"}
+
+
+def _git_in_line(command: str, depth: int) -> bool:
+    from kazma_core.safety.side_effects import command_segments
+
+    if depth > 6 or "\x00" in command:
+        return True
+    for words in command_segments(command, strict=True):
+        if any(_git_in_line(w, depth + 1) for w in words if "$(" in w or "\x60" in w):
+            return True
+        i = 0
+        while i < len(words):
+            raw = words[i].lstrip("{@") or words[i]
+            program = _program(raw)
+            i += 1
+            if "=" in raw and raw.partition("=")[0].isidentifier():
+                continue
+            if program == "command" and words[i:i + 1] in (["-v"], ["-V"]):
+                break  # only looks the program up
+            if program in _STARTERS:
+                while i < len(words) and words[i].startswith("-"):
+                    i += 2 if words[i] in _VALUES.get(program, "").split() else 1
+                i += int(program == "timeout")
+                while program in {"if", "start", ""} and i < len(words):
+                    skip = _CMD_IF.get(words[i].lower(), int("==" in words[i])) if program == "if" else int(words[i][:1] == "/")
+                    if not skip:
+                        break
+                    i += skip
+                continue
+            if program == "find":
+                starts = [j for j in range(i, len(words)) if words[j] in {"-exec", "-execdir"}]
+                for start, end in zip(starts, starts[1:] + [len(words)]):
+                    if _git_in_line(" ".join(words[start + 1:end]), depth + 1):
+                        return True
+            if program == "git" and not _git_read(words[i:]):
+                return True
+            if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash", "eval", "iex"}:
+                for j in range(i, len(words)):
+                    opt = words[j].lower()
+                    if opt in {"/c", "/k", "-command"} or re.fullmatch(r"-\w*c", opt):
+                        i = j + 1
+                        break
+                else:
+                    if program not in {"powershell", "pwsh", "eval", "iex"}:
+                        break
+                if _git_in_line(" ".join(words[i:]), depth + 1):
+                    return True
+            break
+    return False
 
 
 def is_git_write_command(command: str) -> bool:
-    """True for git mutations (commit/push/reset/…) — even under YOLO these
-    require an explicit approval card. Read-only git (status/log/diff) is
-    exempt."""
-    return bool(GIT_WRITE_RE.search(str(command or "")))
+    from kazma_core.safety.shell_arguments import split_command_line
+
+    if len(command) > 20_000:
+        return True
+    try:
+        if _git_in_line(command, 0):
+            return True
+        words = split_command_line(command)
+        return bool(words and _program(words[0]) == "git" and not _git_read(words[1:]))
+    except (MemoryError, RecursionError):
+        return True
+    except ValueError:
+        return "git" in command.lower()

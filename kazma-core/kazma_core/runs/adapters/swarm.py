@@ -15,6 +15,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kazma_core.cost_breaker import note_person_acted
 from kazma_core.runs import progress
 from kazma_core.runs.adapters._common import epoch, origin_from, short_title
 from kazma_core.runs.contract import ACTIVE_STATES, ActionResult, Run, RunState
@@ -135,6 +136,8 @@ class _SwarmAdapter:
         if action == "cancel":
             outcome = await task_actions.cancel_task(native_id)
         elif action in ("retry", "retry_checked"):
+            if actor != "kazma":
+                await asyncio.to_thread(note_person_acted)
             outcome = await task_actions.retry_task(native_id, acknowledge_unknown=action == "retry_checked")
         else:
             return ActionResult(False, "not_offered", f"Swarm tasks do not take {action}.")

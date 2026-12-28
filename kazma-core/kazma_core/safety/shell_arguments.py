@@ -84,7 +84,7 @@ _UV_GLOBAL_VALUES = frozenset({
 })
 
 
-def split_subcommand(binary: str, args: list[str]) -> tuple[int, str]:
+def split_subcommand(binary: str, args: list[str], *, approval: bool = False) -> tuple[int, str]:
     """Return ``(index, subcommand)`` of git's or uv's subcommand in *args*.
 
     *args* is the argument list without the binary. Global options are
@@ -113,6 +113,20 @@ def split_subcommand(binary: str, args: list[str]) -> tuple[int, str]:
         if not arg.startswith("-") or arg == "-":
             return index, arg
         flag, has_value, _ = arg.partition("=")
+        if approval and binary == "git" and (arg.startswith("-c") or flag == "--config-env"):
+            # Only for classifying the card. Execution still refuses caller overrides.
+            value = arg[2:] if arg.startswith("-c") else arg.partition("=")[2]
+            if not value:
+                index += 1
+                value = args[index] if index < len(args) else ""
+            key, sep, _ = value.partition("=")
+            if not sep or key.lower() not in {
+                "color.ui", "color.diff", "color.status", "core.quotepath", "core.abbrev",
+                "user.name", "user.email", "log.date", "diff.algorithm", "status.short",
+            }:
+                raise ValueError("Git configuration requires review")
+            index += 1
+            continue
         if flag in refused or (binary == "git" and arg[:2] == "-c"):
             raise ValueError(
                 f"'{flag}' is not allowed for {binary}: it sets configuration "

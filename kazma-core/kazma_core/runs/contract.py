@@ -140,6 +140,7 @@ class Run:
     #: The owner already decided about this run as it is now (an incident
     #: about it was acted on, dismissed or closed): it no longer needs them.
     handled: bool = False
+    waiting_approval: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

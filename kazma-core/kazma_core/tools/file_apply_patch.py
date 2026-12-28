@@ -18,7 +18,7 @@ import hashlib
 from pathlib import Path
 from typing import Annotated, TypedDict
 
-from kazma_core.tools.text_newlines import in_newline_style, newline_of, read_exact
+from kazma_core.tools.text_newlines import in_newline_style, newline_of, read_exact, write_new_text
 from kazma_core.workspace.binding import resolve_tool_path
 from kazma_core.workspace.path_policy import check_path_access, denied_message
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
@@ -154,7 +154,7 @@ def _morph_to_unified(text: str) -> str:
 
 def apply_unified_diff(original: str, patch: str) -> str:
     """Apply unified-diff (or Morph) hunks in order. Raises :class:`PatchError`."""
-    if any(line.startswith("@@ -") for line in patch.splitlines()):
+    if any(line.startswith("@@ -") for line in patch.split("\n")):
         from kazma_core.ide.hunks import apply_numbered_patch
         from kazma_core.ide.service import _said
 
@@ -242,7 +242,7 @@ def _file_apply_patch_sync(
         # empty old_string + new_string on a missing file → create
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(new, encoding="utf-8")
+            write_new_text(p, new)
         except OSError as exc:
             return effect_unknown(f"Error: Could not create {path} — {exc}")
         _touch_index(p)

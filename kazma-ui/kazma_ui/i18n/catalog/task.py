@@ -40,6 +40,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     # A long task's step whose receipt never closed, found after a restart:
     # {check} is how to check it (agent/unknown_outcome.check_line).
+    "task.another_effect": {"en": "Another action started at {when}. ", "ar": "بدأ إجراء آخر في {when}. "},
     "task.effect_uncertain": {
         "en": (
             "The outcome of {label} is unknown (interrupted before confirmation), "

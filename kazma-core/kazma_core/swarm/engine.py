@@ -1977,7 +1977,7 @@ class SwarmEngine:
             source_result = WorkerResult(
                 worker=source_worker.name,
                 task_id=target_result.task_id,
-                status="error",
+                status="partial" if target_result.status == "partial" else "error",
                 output="",
                 error=target_result.error,
                 tokens_used=handoff_req.tokens_used,
@@ -1990,6 +1990,8 @@ class SwarmEngine:
         # The source's outcome, with its admission (SW-E11), and the shared
         # copy -- settings I/O -- in a thread (SW-E07).
         def _record_source(ok: bool = outcome_ok) -> None:
+            if target_result.status == "partial":
+                return breaker.release_probe()
             if ok:
                 breaker.record_success(admission)
             else:

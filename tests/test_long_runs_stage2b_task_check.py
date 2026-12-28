@@ -781,6 +781,20 @@ async def test_stopped_replaces_done_unpriced_on_done_and_synthesis_strictness(t
         cs_mod.reset_config_store()
 
 
+@pytest.mark.parametrize(("text", "names"), [
+    ("Wrote docs/a-b.md and /srv/x.txt, ./c.csv", ["docs/a-b.md", "srv/x.txt", "c.csv"]),
+    ("x" * 300 + "-report.pdf", ["x" * 300 + "-report.pdf"]),
+    ("خطة-" * 90 + "عمل.docx", ["خطة-" * 90 + "عمل.docx"]),
+    ("a.pdf-b.txt -.txt.pdf a.b.md", ["a.pdf", "-b.txt", "txt.pdf", "b.md"]),
+    ("a.PDF a.mdx --.csv .py", []),
+])
+def test_a_claim_and_a_result_name_the_same_files(text, names):
+    """A long name is read whole: cut at its front, "xxx-report.pdf" proved a claim that named "-report.pdf"."""
+    from kazma_core.agent.task_check import _file_names
+
+    assert _file_names(text) == names
+
+
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     found: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(tree):

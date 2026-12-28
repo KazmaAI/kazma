@@ -123,6 +123,7 @@ INSTALL_SCOPED_SECRETS: tuple[tuple[str, str], ...] = (
     # MCP servers' keys, tokens and passwords (kazma_core/mcp/secrets.py):
     # the manager connects every server at boot, with no tenant bound.
     ("cfg:mcp.servers.", "newest"),
+    ("cfg:mcp.oauth.", "newest"),
     # Offsite backup credentials (S3 access key; the NAS passwords are stored
     # global by the route already): the backup sync reads them with no tenant.
     ("cfg:backups.offsite.", "newest"),

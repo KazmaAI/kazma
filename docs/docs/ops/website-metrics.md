@@ -12,7 +12,7 @@ count, commits, contributors. (Its pages and claims follow
 [Website sync](website-sync.md); the numbers arrive by themselves.) They reach
 the site one way:
 
-1. **Daily** (04:23 UTC), or by hand (Actions → **Sync Metrics** → **Run
+1. **Weekly** (Sunday, 04:23 UTC), or by hand (Actions → **Sync Metrics** → **Run
    workflow**), `.github/workflows/sync-metrics.yml` installs the project the
    way CI's Tests job does and runs
    `scripts/generate_metrics.py --out-dir … --require-collected`. That writes
@@ -22,12 +22,13 @@ the site one way:
    repository (`KazmaAI/KazmaAI`, private) on the branch
    `chore/auto-refresh-metrics`, and makes ONE **open** pull request carry that
    commit. It reads the pull request back and fails the run if none does.
-3. Someone merges that pull request, and Cloudflare Pages deploys the site.
-   Nothing merges automatically.
+3. The website's own CI merges that pull request, and Cloudflare Pages deploys
+   the site. It merges only when every check is green and nothing but the two
+   files changes. To hold the numbers back, turn the pull request into a draft.
 
 The workflow only reads this repository (`contents: read`): `main` is
 protected ([Branch protection](branch-protection.md)) and gets no bot commits.
-A separate job checks the repository snapshot on main against the same daily
+A separate job checks the repository snapshot on main against the same weekly
 measurement. Pending changelog entries, a stale collection fingerprint or
 inconsistent README figures are only noted there until the last refresh is 7 days
 old. After that they fail the job. Website publication still proceeds after a
@@ -114,7 +115,7 @@ was green while the site got nothing:
 
 `tests/test_site_metrics_sync.py` runs the script against a fake GitHub that
 answers like the real one (merged pull requests included), and holds the
-workflow to: daily and by hand only, read-only, the same install as CI's Tests
+workflow to: weekly and by hand only, read-only, the same install as CI's Tests
 job, `--require-collected`, no `gh pr view`.
 
 ## `metrics.json`, schema_version 1

@@ -24,8 +24,8 @@ def register_external_tools(registry: Any) -> None:
             "web_search",
             web_search,
             description=(
-                "Search the public web (SearXNG if configured, else DuckDuckGo, "
-                "Bing HTML last). Returns markdown titles/URLs/**snippets only**. "
+                "Search the public web (SearXNG if it runs, then Tavily if configured, "
+                "Bing, Wikipedia last). Returns markdown titles/URLs/**snippets only**. "
                 "For thorough research: run ≥2 queries, then fetch full pages with "
                 "read_url_to_file / read_url — do not answer from snippets alone. "
                 "Prefer KAZMA_SEARXNG_URL. Args: query, max_results=8."

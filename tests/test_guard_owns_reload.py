@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -599,6 +600,171 @@ class _Cli:
                             lambda url, log: self.calls.append("reap") or False)
 
 
+@pytest.mark.parametrize("case", ["started", "last beat", "other request", "new pause",
+                                  "withdraw", "reap", "answer", "final", "probe"])
+def test_silent_reload(case, monkeypatch, tmp_path):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "state.json"))
+    wait = guard._wait_for_reload_ack
+    cli = _Cli(monkeypatch, guard_alive=False, ack=False, old_server_keeps_serving=True)
+    monkeypatch.setattr(guard, "_wait_for_reload_ack", wait)
+    clock = guard.time
+    start, sleep = clock.time(), clock.sleep
+    guard._update_state(heartbeat=start - 900)
+    guard.write_pause("old", 7200)
+    with ExitStack() as stack:
+        def advance(seconds):
+            sleep(seconds)
+            if case == "probe" and seconds == 2 and clock.time() - start > 135:
+                assert guard.consume_reload_request()
+                monkeypatch.setattr(guard, "server_started_at", lambda *a: pytest.fail("request taken"))
+            if 1 <= clock.time() - start <= 2:
+                if case in {"started", "last beat"}:
+                    guard._update_state(heartbeat=clock.time())
+                if case == "other request":
+                    guard._write_json_atomic(guard._reload_path(), {"ts": clock.time(), "pid": 7})
+                if case == "new pause":
+                    guard.write_pause("new", 7200)
+
+        monkeypatch.setattr(clock, "sleep", advance)
+        if case in {"answer", "final"}:
+            def answer(*args):
+                if case == "answer" or clock.time() - start > 175:
+                    guard._write_json_atomic(guard._reload_path(), {"ts": clock.time(), "pid": 7})
+                return 100
+            monkeypatch.setattr(guard, "server_started_at", answer)
+        if case in {"reap", "final"}:
+            monkeypatch.setattr(guard, "_kick_os_supervisor", lambda log: False)
+            if case == "reap":
+                monkeypatch.setattr(guard, "_stop_recorded_child",
+                                    lambda *a, **kw: stack.enter_context(guard._take_guard_lock()) and 0)
+        elif case != "started":
+            stack.enter_context(guard._take_guard_lock())
+        if case == "withdraw":
+            monkeypatch.setattr(guard, "consume_reload_request", lambda: False)
+        monkeypatch.setattr(guard, "_wait_for_new_boot", lambda *a: 2)
+        assert guard._cmd_reload() == (1 if case in {"started", "last beat", "new pause"} else 2)
+        assert cli.calls == {"reap": [], "other request": [], "final": ["stop_child", "reap"]}.get(case, ["kick"])
+        assert guard.reload_requested() == (case in {"other request", "withdraw", "reap", "answer", "final"})
+        assert (guard.read_pause() or {}).get("reason") == {"last beat": "old", "new pause": "new"}.get(case)
+
+
+@pytest.mark.parametrize("case", ["slow", "new", "two seconds", "taken", "retry", "systemd", "no locks",
+                                  "late lock", "late paused", "silent", "timeout", "never beat"])
+def test_reload_waits_for_progress(case, monkeypatch, tmp_path):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    real_kick = guard._kick_os_supervisor
+    wait = guard._wait_for_reload_ack
+    fresh = case in {"slow", "taken", "retry"}
+    cli = _Cli(monkeypatch, guard_alive=fresh, ack=False)
+    monkeypatch.setattr(guard, "server_started_at", lambda *a: guard._read_state().get("child_spawned"))
+
+    def wait_then_take(ts, timeout):
+        taken = wait(ts, timeout)
+        if case == "taken" and not taken:
+            assert guard.consume_reload_request()
+        return taken
+
+    monkeypatch.setattr(guard, "_wait_for_reload_ack", wait_then_take)
+    clock = guard.time
+    start, sleep = clock.time(), clock.sleep
+    if case not in {"two seconds", "never beat"}:
+        guard._update_state(heartbeat=start - (30 if fresh else 900))
+    if case in {"slow", "new", "late paused", "silent", "timeout"}:
+        guard.write_pause("repairs", 7200)
+    if case == "no locks":
+        guard._state_path().with_suffix(".lock").mkdir()
+    if case in {"systemd", "timeout"}:
+        monkeypatch.setattr(guard.sys, "platform", "linux")
+        def restart(log):
+            with monkeypatch.context() as patch:
+                patch.setattr(guard, "os", SimpleNamespace(**{**vars(os), "name": "posix"}))
+                assert real_kick(log)
+                return True
+        def run(cmd, **kw):
+            cli.calls.append(cmd)
+            if case == "timeout":
+                sleep(kw["timeout"])
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return SimpleNamespace(returncode=0)
+        monkeypatch.setattr(guard.subprocess, "run", run)
+        monkeypatch.setattr(guard, "_kick_os_supervisor", restart)
+
+    def advance(seconds):
+        sleep(seconds)
+        elapsed = clock.time() - start
+        if case in {"slow", "new"} and elapsed >= 10:
+            guard._update_state(heartbeat=clock.time())
+        if (case.startswith("late") or case == "new") and elapsed == 60:
+            stack.enter_context(guard._take_guard_lock())
+        ready = 165 if case.startswith("late") or case == "never beat" else 115
+        if case in {"slow", "taken", "retry", "systemd", "no locks"}:
+            ready = 40
+        if elapsed >= ready and not guard.read_pause():
+            guard._update_state(child_spawned=clock.time())
+
+    monkeypatch.setattr(clock, "sleep", advance)
+    with ExitStack() as stack:
+        if case not in {"no locks", "new", "late lock", "late paused"}:
+            held = stack.enter_context(guard._take_guard_lock())
+            if case == "two seconds":
+                sleep(2)
+            if case == "retry":
+                held.close()
+        assert guard._cmd_reload() == 0
+        assert guard._read_state().get("child_spawned", 0) > cli.requested_at
+    assert not guard.read_pause()
+    if case in {"systemd", "timeout"}:
+        assert cli.calls == [["systemctl", "--user", "restart", "kazma"]]
+    else:
+        assert cli.calls == ([] if case in {"slow", "taken"} else ["kick"])
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_locked_guard_without_ack_keeps_kazma_running(monkeypatch, capsys, tmp_path, fresh):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    cli = _Cli(monkeypatch, guard_alive=fresh, ack=False, old_server_keeps_serving=True)
+    guard._update_state(guard_pid=99999999, heartbeat=0)
+    pause = guard.write_pause("repairs", 600)
+    monkeypatch.setattr(guard, "_windows_image_name", lambda pid: "python.exe")
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, "python3"))
+    with guard._take_guard_lock():
+        assert guard._cmd_reload() == 1
+        assert cli.calls == ["kick"]
+        assert cli.ack_timeouts == ([guard.GUARD_ACK_S] if fresh else []) + [
+            guard._NOTIFY_LOOKUP_TIMEOUT_S + guard.SYSTEMD_STOP_S]
+        assert f"TimeoutStopSec={guard.SYSTEMD_STOP_S}" in installer.systemd_unit()
+        assert not guard.reload_requested()
+        assert guard.read_pause() == pause
+        out = capsys.readouterr().out
+        assert str(os.getpid()) in out and "99999999" not in out
+        assert "old code" in out and "kazma_guard.py --reload" in out
+        assert guard._command_here() in out and str(guard._state_path().with_suffix(".lock")) in out
+        assert ("schtasks /End" if os.name == "nt" else "systemctl --user stop") in out
+
+
+def test_unknown_lock_holder_never_names_a_stale_pid(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    cli = _Cli(monkeypatch, guard_alive=False, ack=False, old_server_keeps_serving=True)
+    guard._update_state(guard_pid=99999999, heartbeat=0)
+    monkeypatch.setattr(guard, "server_started_at", lambda *a: None)
+    monkeypatch.setattr(guard, "probe", lambda *a: (False, "offline"))
+    with guard._take_guard_lock() as held:
+        held.truncate(0)
+        assert guard._cmd_reload() == 1
+    out = capsys.readouterr().out
+    assert "99999999" not in out and "restart the PC" in out
+    assert "old code" not in out and "did not answer" in out
+    assert cli.calls == ["kick"]
+
+
+def test_unreadable_lock_is_not_proof_of_an_absent_guard(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    guard._state_path().with_suffix(".lock").mkdir()
+    cli = _Cli(monkeypatch, guard_alive=False, ack=False, old_server_keeps_serving=True)
+    assert guard._cmd_reload() == 1
+    assert cli.calls == ["kick"] and "could not check" in capsys.readouterr().out
+
+
 def test_reload_leaves_the_stop_to_a_running_guard(monkeypatch):
     cli = _Cli(monkeypatch, guard_alive=True, ack=True)
     assert guard._cmd_reload() == 0
@@ -616,8 +782,9 @@ def test_reload_with_no_guard_starts_one_instead_of_killing(monkeypatch):
 def test_a_reload_nobody_can_apply_withdraws_its_request(monkeypatch):
     """An old guard wakes on a request every second until it is gone."""
     cli = _Cli(monkeypatch, guard_alive=True, ack=False, old_server_keeps_serving=True)
+    monkeypatch.setattr(guard, "_kick_os_supervisor", lambda log: cli.calls.append("kick") or False)
     assert guard._cmd_reload() == 1
-    assert cli.calls == ["stop_child", "reap"]
+    assert cli.calls == ["kick", "stop_child", "reap"]
     assert not guard.reload_requested(), "the request must not be left behind"
 
 
@@ -625,8 +792,9 @@ def test_negative_control_an_applied_fallback_keeps_the_request(monkeypatch):
     cli = _Cli(monkeypatch, guard_alive=True, ack=False)
     # The old server went away after the fallback: the request stays for
     # the (old) guard to see when it respawns.
+    monkeypatch.setattr(guard, "_kick_os_supervisor", lambda log: cli.calls.append("kick") or False)
     assert guard._cmd_reload() == 0
-    assert cli.calls == ["stop_child"]
+    assert cli.calls == ["kick", "stop_child"]
     assert guard.reload_requested()
 
 

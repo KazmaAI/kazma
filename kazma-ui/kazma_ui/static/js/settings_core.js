@@ -461,6 +461,7 @@
         backupList: [],
         backupListLoaded: false,
         backupRetention: 7,
+        backupRetentionOverridden: false,
         offsiteKeep: 7,
         _backupPollId: null,
         // The backup folder on this computer (backup.folder_copy).
@@ -553,7 +554,7 @@
             microsoft_address: '',
             microsoft_auth_mode: 'none',
             ms_client_id_set: false,
-            ms_tenant_id: 'common',
+            ms_tenant_id: 'common', ms_tenant_fixed: false,
             imap_configured: false,
             pop_configured: false,
             sandbox_always: true,
