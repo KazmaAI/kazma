@@ -57,6 +57,10 @@ destination. A pending call during cooldown returns `origin_throttled` with
 retry guidance; changing client/proxy or choosing a hosted reader cannot bypass
 it. Missing/invalid Retry-After on HTTP 429/503 uses bounded exponential backoff.
 
+After a pause, search skips guessed addresses and tries only other configured
+SearXNG addresses before the next permitted service. Notes show known waits in
+seconds or as more than an hour. If nothing answers, search reports the pause.
+
 Readiness shows aggregate origin reservations, queued calls and cooling
 origins. Origin scheduling persists across processes/restarts through the shared settings
 store, including fixed HTTP search and native browser HTTP. Live capacity counters
