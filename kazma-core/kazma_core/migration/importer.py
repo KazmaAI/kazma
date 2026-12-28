@@ -1067,8 +1067,7 @@ def _apply_path_rewrite(
 
 
 def _move_workspace_roots(workspaces_db: Path, path_map: PathMap) -> int:
-    """A workspace's folder is a path alone, not a path in a text: it gets
-    the new computer's separators, or it is no folder there."""
+    """A workspace's folder is a whole path: it gets the new computer's separators, or it is no folder there."""
     import sqlite3
 
     with closing(sqlite3.connect(workspaces_db)) as conn, conn:
@@ -1335,8 +1334,7 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
 
     conn = sqlite3.connect(settings_db)
     try:
-        # WorkspaceStore makes the table on init, but the restored bundle's
-        # settings.db may be from before that init ran, or older.
+        # The restored settings.db may be from before WorkspaceStore made the table, or older.
         ensure_table(conn)
         # ATTACH the bundle's workspaces.db and copy rows (delete-then-insert
         # so re-runs are idempotent).

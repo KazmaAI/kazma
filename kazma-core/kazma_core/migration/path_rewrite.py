@@ -12,8 +12,8 @@ This is the single place path-translation logic lives. Three design points:
 
 1. **PathMap is ordered, longest-source-first.** When one path is a prefix
    of another (``/home/user/kazma`` vs ``/home/user/kazma-repos/ShipX``),
-   the longer counts, or the shorter would partially rewrite it and leave
-   a broken hybrid. The text is read once: no path moves twice.
+   the longer must be substituted first or the shorter would partially
+   rewrite it and leave a broken hybrid. The text is read once: no path moves twice.
 
 2. **Substitution is byte-level on the column text**, not a JSON parse.
    JSON columns hold whole conversation and state blobs that may contain
@@ -53,6 +53,11 @@ __all__ = [
 ]
 
 
+def _slashed(path: str, like: str) -> str:
+    """*path* with forward slashes, except on Linux: there a name may hold a backslash."""
+    return path if like.startswith("/") else path.replace("\\", "/")
+
+
 @dataclass
 class PathMap:
     """An ordered list of (source_path, target_path) substitution pairs.
@@ -74,8 +79,7 @@ class PathMap:
     def move(self, path: str) -> str:
         """Where a whole path lies now, written with its new computer's separators; a path that stays is unchanged."""
         for source, target in self.pairs:
-            plain = path if source.startswith("/") else path.replace("\\", "/")  # on Linux a name may hold a backslash
-            start = source.replace("\\", "/").rstrip("/")
+            plain, start = _slashed(path, source), _slashed(source, source).rstrip("/")
             if plain.startswith(start + "/") or (start and plain == start):
                 if source == target:
                     return path
@@ -165,10 +169,10 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
     forms: list[tuple[str, str]] = []  # a source as written, and its new place; "" for a folder that stays
     for source, target in path_map:
         if source == "/":
-            continue  # in a text a slash alone is no path
-        forward, back = source.replace("\\", "/"), source.replace("/", "\\")
+            continue  # in a text a slash alone is no path, nor is a drive without one
+        forward, back = _slashed(source, source), source.replace("/", "\\")
         new = "" if source == target else target
-        forms += [(forward, new.replace("\\", "/")), (back, new.replace("/", "\\")), (back.replace("\\", "\\\\"), new)]
+        forms += [(back.replace("\\", "\\\\"), new), (forward, _slashed(new, new)), (back, new.replace("/", "\\"))]
     if not any(form in text for form, _new in forms):
         return text, 0
     count = 0
@@ -181,12 +185,13 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
         if not new:
             return match[0]
         count += 1
-        if at % 3 < 2:
-            return new.rstrip("/\\") if text.startswith(("/", "\\"), match.end()) else new
-        rest = match[0][len(form):]
+        more = text.startswith(("/", "\\"), match.end())
+        rest = match[0][len(form):] or ("\\\\", "/", "\\")[at % 3] * (new.endswith(":") and not more)
+        if at % 3:
+            return (new.rstrip("/\\") if more else new) + rest
         return (new.rstrip("/") + rest.replace("\\\\", "/") or "/") if new[0] == "/" else new.replace("\\", "\\\\") + rest
 
-    choices = "|".join("(" + re.escape(form) + (r'(?:\\\\[^"\\/\s]+)*' if at % 3 == 2 else "") + ")"
+    choices = "|".join("(" + re.escape(form) + r"(?=/|\\\\)" * form.endswith(":") + r'(?:\\\\[^"\\/\s]*)*' * (at % 3 == 0) + ")"
                        for at, (form, _new) in enumerate(forms))
     return re.sub(f"(?<![{marks}{_IN_A_NAME}])(?:{choices})(?![{marks}{_IN_A_NAME}])", moved, text), count
 

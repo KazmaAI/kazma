@@ -1,9 +1,4 @@
-"""A move file carries every workspace, in the space it belongs to.
-
-With Spaces on, the export asked for one space's workspaces while no space was
-bound: the list was left out with a line in the log. A list that did travel
-lost its spaces, so on the new machine every workspace was the owner's.
-"""
+"""A move file carries every workspace, in the space it belongs to."""
 
 from __future__ import annotations
 

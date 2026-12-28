@@ -349,8 +349,7 @@ class WorkspaceStore:
         return [(str(row["space_id"] or ""), str(row["root_path"] or "")) for row in rows]
 
     def rows_of_every_space(self) -> list[dict[str, Any]]:
-        """Every workspace with its ``space_id``: the install's own read, for
-        a move of the whole install, where no space is bound."""
+        """Every workspace with its ``space_id``: for a move of the whole install, where no space is bound."""
         with self._lock:
             rows = self._get_conn().execute(
                 f"SELECT id, name, root_path, created_at, is_active, {_REPO_COLS}, space_id "
