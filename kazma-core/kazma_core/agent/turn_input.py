@@ -825,8 +825,48 @@ _AUDIT_ONLY_RE = re.compile(
     r")\b"
 )
 _NO_SEND_RE = re.compile(
-    r"(?is)\b(don'?t\s+send|do\s+not\s+send|no\s+telegram|no\s+email\s+send)\b"
+    r"\b(?:"
+    r"(?:(?:dont|do\s+not|never)\s+(?:(?:ever|actually)\s+)?|"
+    r"(?:i|we)\s+(?:dont|do\s+not)\s+want\s+you\s+to\s+)(?:send|e-?mail)|"
+    r"no\s+(?:telegram|email\s+send|sending)|without\s+sending|"
+    r"[وف]?(?:"
+    r"(?:لا\s*|بلاش\s+|(?:ب?دون|من\s+غير)\s+(?:ما|[أا]ن)\s+|"
+    r"ما\s*[أا]بي[كج]\s+|لا\s+[أا]ريد\s+[أا]ن\s+)"
+    r"(?:ترسل|تدز|تطرش|تبعث|تبعت)(?:ي|ين|و|وا|ون|ن)?(?:ه|ها|هم|هما|هن|نا|لي|له|لها|لهم|لنا)?|"
+    r"(?:عدم|ب?دون|ممنوع|لا|لا\s+تق(?:م|ومي|وم|ومين|وموا)\s+ب)\s*(?:ال)?[إا]رسال(?:ه|ها|هم)?"
+    r")"
+    r")\b"
 )
+
+# Only a closed quote introduced as an example can hide a whole clause.
+# Exclude each opener inside its own quote to keep incomplete quotes linear.
+_SEND_EXAMPLE = re.compile(
+    r"\b(?:translate|explain|example|phrase|wording|what does|meaning of|how do (?:i|you) say|"
+    r"ترجمي?|اشرحي?|مثال|مثلا|عبارة|جملة|كلمة|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)"
+    r"(?:[ \t]+(?:this|the following|هذه|التالي))?[ \t:،,：]*"
+    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|‘[^‘'\r\n]*'|“[^“”\r\n]*”|«[^«»\r\n]*»|`[^`\r\n]*`)"""
+)
+_SEND_MENTION = re.compile(
+    r"\b(?:what does|meaning of|how do (?:i|you) say|example:|مثال:|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)$"
+)
+_SEND_DESCRIBED = re.compile(r"""["'”»`]\s+(?:means?|is an example|is a phrase|تعني|يعني|مثال|عبارة)\b""")
+_SEND_REPORT = re.compile(r"(?:^|[.!?؟] )(?:i|we|they|هي|الشركة|المدرسة|المنصة|لماذا|ليش)$")
+
+
+def _has_no_send_instruction(text: str) -> bool:
+    # The apostrophe in "don't" does not end a single-quoted example.
+    text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
+    text = _SEND_EXAMPLE.sub(" … ", text)
+    for match in _NO_SEND_RE.finditer(text):
+        # Bound the context per match even in a long list of examples.
+        before = text[max(0, match.start() - 96):match.start()]
+        prefix = " ".join(before.split())
+        if _SEND_MENTION.search(prefix) or _SEND_DESCRIBED.match(text, match.end()):
+            continue
+        if _SEND_REPORT.search(prefix):
+            continue
+        return True
+    return False
 
 
 _OUTSIDE_SCOPE = re.compile(r"(?:(?:files?|code|anything)\s+)?(?:outside|beyond)\b|خارج(?:\s|$)", re.I)
@@ -907,7 +947,7 @@ def pin_read_only(state: dict[str, Any]) -> None:
     state["read_only_pinned"] = True
 
 
-def parse_hard_constraints(text: str) -> list[str]:
+def parse_hard_constraints(text: str, *, full_message: str | None = None) -> list[str]:
     """Parse structural hard constraints from the user message (iter 0)."""
     t = (text or "").strip()
     if not t:
@@ -915,7 +955,8 @@ def parse_hard_constraints(text: str) -> list[str]:
     found: list[str] = []
     if _has_global_audit_instruction(t):
         found.extend(["audit_only", "read_only", "no_code_change", "no_writes"])
-    if _NO_SEND_RE.search(t):
+    # A long draft can end with a no-send instruction beyond the goal preview.
+    if _has_no_send_instruction(t if full_message is None else full_message):
         found.append("no_send")
     # Dedupe preserving order
     seen: set[str] = set()
@@ -1133,7 +1174,7 @@ def build_turn_working_memory(
     return {
         "active_goal": goal,
         "active_attachments": deduped,
-        "hard_constraints": parse_hard_constraints(goal),
+        "hard_constraints": parse_hard_constraints(goal, full_message=user_text),
     }
 
 
