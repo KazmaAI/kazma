@@ -215,16 +215,21 @@ def _live_server_detected() -> tuple[bool, str]:
     return False, ""
 
 
+_X_QUEUES = ("x_publications.db", "x_scheduled.db")
+
+
 def _guard_restored_x(swapped: list[str], report: ImportReport, *, settings_whole: bool = False) -> bool:
     # Restoring a publishing database never restores unattended authority.
     # Nor does a Postgres dump, which brings every settings row back whole:
     # X's account binding and an owner override of its qualification with them.
-    if settings_whole or any(name in swapped for name in ("x_publications.db", "x_scheduled.db", "x_replies.db")):
+    if settings_whole or any(name in swapped for name in (*_X_QUEUES, "x_replies.db")):
         try:
             from kazma_core.x_api.restore import pause_restored_publishing
 
+            swapped.extend(name for name in _X_QUEUES if name not in swapped)
             pause_restored_publishing()
             report.warn("X publishing is paused after restore. Verify the connected account and resume in X Studio; old queues remain held.")
+            report._rollback.callback(report.warnings.remove, report.warnings[-1])
         except Exception as exc:
             report.error(f"X publishing restore guard failed: {exc}")
             return False
@@ -571,8 +576,41 @@ def _import_bundle(
     # row per leaf, on top of the whole rows a Postgres dump had restored --
     # so a revoked "Allow tool" grant or a signed-out session lived on in its
     # leaves (``get`` rebuilds a missing row from its children).
-    if not _install_settings(staging, backup_dir, bundle, swapped, report, _log):
+    if not _protect_settings(staged_data, backup_dir, report):
         return report
+    _restore_settings(staging, bundle, report, _log)
+    if report.errors:
+        return report
+
+    if not _guard_restored_x(swapped, report, settings_whole=bundle.has_file("data/postgres.dump")):
+        _log("  X restore guard failed — rolling back installed SQLite files")
+        return report
+
+    return _finish_import(staging, data_dir, backup_dir, docs_to_sqlite, report, _log,
+                          pairing.status if vault_undo is not None else None)
+
+
+def _finish_import(staging: Path, data_dir: Path, backup_dir: Path, docs_to_sqlite: bool,
+                   report: ImportReport, _log: Callable[[str], object], key_status: VaultKeyStatus | None) -> ImportReport:
+    staged_data = staging / "data"
+    # 7b. Merge the standalone workspaces table (from the bundle's
+    # workspaces.db) into the restored settings.db, where WorkspaceStore
+    # actually reads it. The exporter emits workspaces as a dedicated file
+    # for path-rewrite clarity; here we ATTACH it and copy the (already
+    # path-translated) rows into settings.db, replacing any prior rows.
+    # NOTE: runs AFTER the swap, so settings.db is at its LIVE location;
+    # workspaces.db is still in staging (not in the swap map).
+    staged_workspaces = staged_data / "workspaces.db"
+    if staged_workspaces.exists():
+        _log("Merging workspaces table into settings.db…")
+        try:
+            from kazma_core import paths as _paths
+
+            live_settings = _paths.settings_db()
+            _merge_workspaces_into_settings(live_settings, str(staged_workspaces))
+        except Exception as exc:
+            report.error(f"the list of workspaces could not be restored: {exc}")
+            return report
 
     # 7c. The Knowledge Library travels as its own store, knowledge.db, and
     # was installed with the other databases in step 6 -- staged, verified and
@@ -616,8 +654,8 @@ def _import_bundle(
     # there, and the operator needs it.
     shutil.rmtree(staging, ignore_errors=True)
     report.ok = True
-    if vault_undo is not None:
-        _say_key_written(report, pairing.status)
+    if key_status is not None:
+        _say_key_written(report, key_status)
     _log("Import complete.")
     if report.backup_path:
         _log(f"  pre-import backup: {report.backup_path}")
@@ -650,18 +688,13 @@ def _carried_in_migration(key: str) -> bool:
     return classify(key) != RUNTIME
 
 
-def _install_settings(staging: Path, backup: Path, bundle: KazmaBundle, swapped: list[str],
-                      report: ImportReport, log: Callable[[str], object]) -> bool:
+def _protect_settings(staged_data: Path, backup: Path, report: ImportReport) -> bool:
     from kazma_core import paths
     from kazma_core.db.backend import is_postgres
     from kazma_core.memory.backup import _backup_one
 
-    staged_data = staging / "data"
     postgres = is_postgres()
-    # The workspace table is local even where settings live on Postgres.
-    workspaces = staged_data / "workspaces.db"
-    merge = workspaces.exists()
-    if not postgres or merge:
+    if not postgres or (staged_data / "workspaces.db").exists():
         live = Path(paths.settings_db())
         saved = backup / "settings.db" if _present(live) else None
         if saved and not _backup_one(live, saved):
@@ -672,19 +705,6 @@ def _install_settings(staging: Path, backup: Path, bundle: KazmaBundle, swapped:
         report._rollback.callback(report.warn,
                                   "Postgres settings may still contain imported values. "
                                   "This bundle had no database dump, so no Postgres backup was made.")
-    _restore_settings(staging, bundle, report, log)
-    if report.errors:
-        return False
-    if not _guard_restored_x(swapped, report, settings_whole=bundle.has_file("data/postgres.dump")):
-        log("  X restore guard failed — rolling back installed SQLite files")
-        return False
-    if merge:
-        log("Merging workspaces table into settings.db…")
-        try:
-            _merge_workspaces_into_settings(str(live), str(workspaces))
-        except Exception as exc:
-            report.error(f"the list of workspaces could not be restored: {exc}")
-            return False
     return True
 
 
@@ -692,16 +712,14 @@ def _undo_settings(live: Path, saved: Path | None, report: ImportReport) -> None
     from kazma_core.config_store import ConfigStore, peek_config_store, reset_config_store
 
     store = peek_config_store()
-    if isinstance(store, ConfigStore) and store._db_path == live:
-        if saved is None:
-            reset_config_store(close=True)  # release the newly created database on Windows
-        else:
-            try:
-                _undo_file(live, saved, report, database=True)
-            finally:
-                store.invalidate_yaml_cache()  # also drops cached rows
-            return
-    _undo_file(live, saved, report, database=True)
+    active = isinstance(store, ConfigStore) and store._db_path == live
+    if active and saved is None:
+        reset_config_store(close=True)  # release the newly created database on Windows
+    try:
+        _undo_file(live, saved, report, database=True)
+    finally:
+        if active and saved is not None:
+            store.invalidate_yaml_cache()  # also drops cached rows
 
 
 def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
@@ -977,8 +995,9 @@ def _back_up_live_dbs(
     from kazma_core.memory.backup import _backup_one
 
     existed: set[str] = set()
+    guard = any((staged_data / name).exists() for name in (*_X_QUEUES, "x_replies.db", "postgres.dump"))
     for arc_name, resolver_name in _dest_map_for(staged_data).items():
-        if not (staged_data / arc_name).exists():
+        if not (guard and arc_name in _X_QUEUES) and not (staged_data / arc_name).exists():
             continue
         dest = _dest_for_bundle_db(arc_name, resolver_name, paths, data_dir)
         dest.parent.mkdir(parents=True, exist_ok=True)

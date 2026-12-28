@@ -348,7 +348,14 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
         workspaces.ensure_table(conn)
         conn.execute("INSERT INTO workspaces (id,name,root_path,created_at) VALUES ('w','new','/new','2026')")
         conn.commit()
+    from kazma_core.x_api import publication_store, schedule
+    monkeypatch.setattr(publication_store, "_store", None)
+    monkeypatch.setattr(schedule, "_store", None)
+    queue = schedule.get_x_scheduled_store()
+    post = queue.add(text="example", fire_at=2_000_000_000)
     bundle = _bundle(tmp_path / "all.zip", {
+        "data/x_publications.db": _sqlite_bytes(tmp_path, "pub.db", "new"),
+        **({"data/x_scheduled.db": (data / "x_scheduled.db").read_bytes()} if stop == "folder" else {}),
         "meta.env": "KAZMA_VAULT_KEY=made-up\n", "pathmap.json": "{}",
         "config.yaml": "agent:\n  language: ar\n", "data/workspaces.db": (tmp_path / "list.db").read_bytes(),
         "data/vault.db": _sqlite_bytes(tmp_path, "vault.db", "new"),
@@ -420,6 +427,7 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
                 fault.setattr(backup, "copy_object", install)
             result = import_bundle(bundle, server_stopped=True, progress=progress)
         assert not result.ok and not result.files_restored, result.errors
+        assert queue.get(post).status == "pending" and not any("X publishing is paused" in w for w in result.warnings)
         if stop == "db undo":
             assert (data / "vault.db").is_file()
             assert any(str(Path(result.backup_path) / "vault.db") in e for e in result.errors)
@@ -445,6 +453,7 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
         assert env.read_bytes() == b"OTHER=1\r\n" and os.environ["KAZMA_VAULT_KEY"] == ""
         assert store.get("agent.language") == "en"
         assert import_bundle(bundle, server_stopped=True).ok
+        assert queue.get(post).status == "held"
         assert all(path.read_bytes() == b"keep" for path in occupied)
         assert store.get("agent.language") == "ar" and old.read_bytes() == b"changed"
         assert _marker(root / "documents.db") == "new" and (root / "items/last").is_file()
