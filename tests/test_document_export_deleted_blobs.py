@@ -135,5 +135,5 @@ def test_export_ignores_a_missing_deleted_blob_and_rejects_a_missing_live_one(
     staging2 = tmp_path / "staging-live-missing"
     staging2.mkdir()
     manifest2 = Manifest()
-    with pytest.raises(RuntimeError, match="document store is incomplete"):
+    with pytest.raises(RuntimeError, match="document store is incomplete.*1 document.*live.*delete"):
         _export_document_store(staging2, manifest2, lambda _msg: None)

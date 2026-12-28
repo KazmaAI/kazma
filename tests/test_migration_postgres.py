@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import sys
 import zipfile
 from unittest.mock import Mock, patch
 
-import psycopg
 import pytest
 
 from kazma_cli import migrate
@@ -52,16 +52,17 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
         if progress:
             progress(dsn)
         if case == "missing":
-            raise pg_bridge.PgToolNotFound(dsn)
+            raise pg_bridge.PgToolNotFound("container unreachable " + dsn)
         dest.write_bytes(b"" if case == "empty" else b"PGDMP")
         if case == "failed":
             raise RuntimeError(dsn)
         return dest
 
     if case == "failed":
-        # The same outage can also affect settings and the document catalog.
+        driver = Mock(Error=ConnectionError)
+        monkeypatch.setitem(sys.modules, "psycopg", driver)
         config_store.get_config_store().export_yaml.side_effect = RuntimeError(_DSN)
-        monkeypatch.setattr(exporter, "_export_document_store", Mock(side_effect=psycopg.OperationalError(_DSN)))
+        monkeypatch.setattr(exporter, "_export_document_store", Mock(side_effect=ConnectionError(_DSN)))
     if case == "address":
         monkeypatch.setattr(backend, "get_database_url", lambda: "")
     monkeypatch.setattr(pg_bridge, "dump_database", dump)
@@ -71,7 +72,7 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
     output, log = capfd.readouterr()
     assert reason in output and "KAZMA_DB_CONTAINER" in output and "export again" in output
     assert "Bundle written" not in output and "done" not in output.lower()
-    assert "fakepassword" not in log
+    assert "fakepassword" not in log and (case != "missing" or "container unreachable" in log)
     bundle = KazmaBundle(machine)
     assert "data/postgres.dump" not in bundle.manifest.file_hashes
     for result in (bundle.verify(), import_bundle(machine, server_stopped=True)):
@@ -80,15 +81,15 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
         assert secret not in output + bundle.manifest.to_json()
 
 
+def _good_dump(dsn, dest):
+    dest.write_bytes(_GOOD)
+    return dest
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_complete_export(machine, monkeypatch, postgres):
-    def dump(dsn, dest, progress=None):
-        assert postgres
-        dest.write_bytes(_GOOD)
-        return dest
-
     monkeypatch.setattr(backend, "is_postgres", lambda: postgres)
-    monkeypatch.setattr(pg_bridge, "dump_database", dump)
+    monkeypatch.setattr(pg_bridge, "dump_database", _good_dump if postgres else pytest.fail)
     migrate._cmd_export(["--out", str(machine)])
     bundle = KazmaBundle(machine)
     assert ("data/postgres.dump" in bundle.manifest.file_hashes) == postgres
@@ -141,11 +142,7 @@ def test_dump_diagnosis(machine, monkeypatch, capfd, cause):
 
 @pytest.mark.parametrize("part", ["documents", "files", "both"])
 def test_incomplete_parts(machine, monkeypatch, capfd, part):
-    def dump(dsn, dest):
-        dest.write_bytes(_GOOD)
-        return dest
-
-    monkeypatch.setattr(pg_bridge, "dump_database", dump)
+    monkeypatch.setattr(pg_bridge, "dump_database", _good_dump)
     migrate._cmd_export(["--out", str(machine)])
     original = machine.read_bytes()
     capfd.readouterr()
@@ -167,3 +164,33 @@ def test_incomplete_parts(machine, monkeypatch, capfd, part):
     report = KazmaBundle(saved).verify()
     for reason in reasons:
         assert reason in output and any(reason in error for error in report.errors)
+
+
+@pytest.mark.parametrize("part", ["memory_state.db", "vault.db", "agent_artifacts.db", "workspaces", "settings"])
+def test_lost_store(machine, monkeypatch, part):
+    monkeypatch.setattr(backend, "is_postgres", lambda: False)
+    if part == "settings":
+        config_store.get_config_store().get_all.side_effect = OSError("full")
+    elif part == "workspaces":
+        monkeypatch.setattr(exporter, "_export_workspaces", Mock(side_effect=OSError("full")))
+    else:
+        (paths.data_dir() / part).write_bytes(b"broken database" * 100)
+        if part == "agent_artifacts.db":
+            monkeypatch.setattr("kazma_core.db.sqlite_snapshot.snapshot_to_new_file", Mock(side_effect=OSError("disk full")))
+        else:
+            monkeypatch.setattr(exporter, "_DATA_DBS", [("primary_memory_db", part)])
+            monkeypatch.setattr(paths, "primary_memory_db", lambda: paths.data_dir() / part)
+    with pytest.raises(exporter.ExportRefused, match=part):
+        exporter.export_bundle(machine)
+    assert not KazmaBundle(machine).verify().ok and not import_bundle(machine, dry_run=True).ok
+
+
+@pytest.mark.parametrize("password", ["ab#cd", "ab?cd", "ab%23cd", "ab cd"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_address(password, fallback, monkeypatch):
+    if fallback:
+        monkeypatch.setitem(sys.modules, "psycopg.conninfo", None)
+    assert pg_bridge._parse_dsn(f"postgresql://u:{password}@host/db").password == password.replace("%23", "#")
+    with pytest.raises(pg_bridge.PgBridgeError, match="address") as error:
+        pg_bridge._parse_dsn("postgresql://u:private@host:bad/db")
+    assert "private" not in str(error.value)
