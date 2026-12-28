@@ -2235,6 +2235,9 @@
             try {
                 if (file.size > 256000) throw new Error('Policy file exceeds 256 KB.');
                 const incoming = JSON.parse(await file.text());
+                const saved = JSON.parse(this.xReplySavedSignature || '{}').subjects || [];
+                const prior = new Map([...saved, ...this.xReply.subjects].map(card => [card.id, card.fixed_rules]));
+                incoming.editor_ids = [...prior.keys()].filter(Boolean);
                 const response = await fetch('/api/x/reply/policy/validate', {
                     method: 'POST', credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -2246,10 +2249,11 @@
                     throw new Error(this.xReplyProblems[0] || 'Invalid policy file.');
                 }
                 // Older policy files omit rules. Keep each matching subject's current choices.
-                const prior = new Map(this.xReply.subjects.map(card => [card.id, card.fixed_rules]));
-                this.xReply.subjects = data.subjects.map(card => ({
-                    ...card, fixed_rules: card.fixed_rules ?? prior.get(card.id) ?? {},
-                }));
+                this.xReply.subjects = data.subjects.map((card, i) => {
+                    const id = data.matches?.[i] || card.id;
+                    const rules = prior.has(id) ? prior.get(id) : {};
+                    return {...card, id, fixed_rules: card.fixed_rules ?? rules};
+                });
                 this.xReply.mode = 'draft';
                 this.xReplyPolicyStaged = true;
                 this.xReplyOpen = null;

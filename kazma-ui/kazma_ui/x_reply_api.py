@@ -167,6 +167,7 @@ class _PolicyDocumentBody(BaseModel):
     schema_version: int = Field(default=1, strict=True, ge=1, le=1)
     settings_revision: int = Field(default=0, strict=True, ge=0)
     subjects: list[SubjectBody] = Field(max_length=100)
+    editor_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class _XAISelectionBody(BaseModel):
@@ -313,7 +314,10 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
     if problems:
         return JSONResponse({"ok": False, "error": "Fix these first.", "problems": problems}, status_code=400)
     cards, _ = normalize_cards([subject.for_save() for subject in subjects])
-    return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
+    # Use the same Unicode comparison as revise_cards, including for older files.
+    prior = {key.casefold(): key for key in body.editor_ids}
+    matches = [prior.get(card["id"].casefold()) for card in cards]
+    return JSONResponse({"ok": True, "subjects": cards, "matches": matches, "mode": "draft", "staged": True})
 
 
 def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, str]]:

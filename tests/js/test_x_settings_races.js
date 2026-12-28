@@ -86,14 +86,17 @@ require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integra
     assert.strictEqual(rules.xFixedText(row, 'allowed_sites'), '');
     assert(rules.xSectionDirty(row === all ? 'limits' : 'subjects'));
   }
-  for (const explicit of [false, true]) {
-    const saved = {no_prices:true};
+  for (const explicit of [false, true]) for (const saved of [null, {no_prices:true}]) {
     all.subjects = [{id:'harbor', fixed_rules:saved}];
     rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
-    const subjects = [{id:'harbor', ...(explicit ? {fixed_rules:{}} : {})}, {id:'other'}];
-    global.fetch = async () => ({ok:true, json:async () => ({ok:true, subjects})});
+    const subjects = [{id:'Harbor', ...(explicit ? {fixed_rules:{}} : {})}, {id:'other'}];
+    global.fetch = async (_, request) => {
+      assert(JSON.parse(request.body).editor_ids.includes('harbor'));
+      return {ok:true, json:async () => ({ok:true, subjects, matches:['harbor', null]})};
+    };
     const file = {text:async () => JSON.stringify({subjects})};
     await rules.xReplyImportPolicy({target:{files:[file]}});
+    assert.strictEqual(all.subjects[0].id, 'harbor');
     assert.deepStrictEqual(all.subjects[0].fixed_rules, explicit ? {} : saved);
     assert.deepStrictEqual(all.subjects[1].fixed_rules || {}, {});
     const staged = rules.xFixedChanges(all.subjects).subjects;
