@@ -23,6 +23,9 @@ from draft to auto.
 
 المهمة اليومية التي تنشر أو تعيد النشر وقت تشغيلها تُرفض حين لا أحد يوافق على البطاقة. احجز المنشورات وإعادات النشر مسبقًا في مجدول وكيل إكس (أو بـ `x_schedule_post` و`x_schedule_repost`). كل حجز يُوافق عليه مرة. الصور تُرفع عند الحجز مع نص بديل، لا وقت النشر. النشر نفسه لا يطلب موافقة ثانية. هذا لا يحوّل ردود الإشارات من المسودة إلى التلقائي.
 
+Automatic replies can use `connectors.x.reply.fixed_rules` and each subject’s `fixed_rules` to block `words`, links (`no_links`, with optional `allowed_sites`), and other handles (`no_other_accounts`).
+All start off. Outside Unrestricted, a second violation waits for approval. Enter words (one word per entry) and allowed domains as lists and switches as booleans in settings. Arabic words are also found with the article, and from four letters on with a single joined letter; add other forms as their own entries.
+
 ## X Agent and All settings
 
 Select **Settings** after Activity in X Agent. Each row shows the current values.

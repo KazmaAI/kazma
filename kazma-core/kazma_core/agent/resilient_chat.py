@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kazma_core.agent.content_refusal import is_content_refused, other_vendor
@@ -196,6 +197,7 @@ async def resilient_chat(
     iteration: int = 0,
     label: str = "",
     frozen_failover: Any = None,
+    before_call: Callable[[], Awaitable[None]] | None = None,
     **chat_kwargs: Any,
 ) -> Any:
     """Call ``client.chat`` with transient retries, then failover chain.
@@ -210,6 +212,8 @@ async def resilient_chat(
         thread_id:    Ledger correlation id (swarm task id / turn id).
         iteration:    Ledger iteration counter.
         label:        Log prefix (e.g. worker name) for diagnostics.
+        before_call:  Asked before every attempt and every backup. What it
+                      raises ends the call: no retry, no failover.
         chat_kwargs:  Extra kwargs forwarded to ``client.chat`` (e.g.
                       ``max_tokens``). ``reasoning="off"`` reaches only a
                       client whose ``can_turn_off_reasoning()`` is True.
@@ -236,6 +240,8 @@ async def resilient_chat(
     gate = _chaos_gate()
 
     for attempt in range(1, attempts + 1):
+        if before_call is not None:
+            await before_call()
         try:
             await _maybe_inject(gate)
             response = await client.chat(
@@ -316,6 +322,8 @@ async def resilient_chat(
                 cooled_until = _cooldowns.get(fb_model, 0.0)
                 if now < cooled_until:
                     continue
+                if before_call is not None:
+                    await before_call()
                 try:
                     fb_client = dict(frozen_failover.clients)[fb_model] if frozen_failover is not None else _clients.get(fb_model)
                     if fb_client is None:

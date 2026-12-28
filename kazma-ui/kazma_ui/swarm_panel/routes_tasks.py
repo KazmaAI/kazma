@@ -18,6 +18,7 @@ from kazma_gateway.telegram_format import (
     tg_heading,
     HEADING_RULE,
 )
+from kazma_core.cost_breaker import note_person_acted
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
@@ -613,6 +614,7 @@ def register_tasks_routes(
                 },
                 status_code=404,
             )
+        await asyncio.to_thread(note_person_acted)
         results: list[dict[str, Any]] = []
         task_result: Any | None = None
         task_metadata = dict(payload.get("metadata", {})) if isinstance(
@@ -978,6 +980,7 @@ def register_tasks_routes(
         # resumes, and its progress and ending reach the page on the task
         # stream. The route held the request until the whole remaining
         # pipeline finished, and a proxy cut it with the work still running.
+        await asyncio.to_thread(note_person_acted)
         result = await engine.approve_checkpoint(task_id, wait=False)
         if result is None:
             return JSONResponse(
@@ -1115,6 +1118,7 @@ def register_tasks_routes(
 
         # The space-and-asker check is the shared action's (task_refusal).
         acknowledge = request.query_params.get("acknowledge_unknown") in ("1", "true")
+        await asyncio.to_thread(note_person_acted)
         outcome = await retry_task(task_id, acknowledge_unknown=acknowledge)
         if outcome["code"] in _REFUSAL_STATUS:
             return _refusal_answer(outcome)

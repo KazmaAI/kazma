@@ -126,9 +126,12 @@ def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = ""
 
     from kazma_core.agent.unknown_outcome import check_line
 
+    from kazma_core.agent.effect_journal import _when
     def asked(lang: str) -> str:
         label = tool_name or effect_id or t("task.unknown_outcome.a_step", lang)
-        return t("task.effect_uncertain", lang, label=label, check=check_line(tool_name, lang))
+        at = getattr(ledger, "waiting_on", {}).get("another_at")
+        prefix = t("task.another_effect", lang, when=_when(at)) if at else ""
+        return prefix + t("task.effect_uncertain", lang, label=label, check=check_line(tool_name, lang))
 
     return language_lock.in_their_language(ledger.goal or "", asked("en"), asked("ar"))
 
@@ -359,6 +362,8 @@ def _park_task_effect_uncertain(
     *,
     tool_name: str = "",
     step_id: str = "",
+    remaining: list[dict[str, Any]] | None = None,
+    open_ids: set[str] | None = None,
     unless: Any = None,
 ) -> tuple[TaskLedger | None, str]:
     """Park *thread_id*'s runtime task with ``waiting_on.kind == 'effect_uncertain'`` (§30 G).
@@ -376,12 +381,19 @@ def _park_task_effect_uncertain(
     # At boot the previous anchor predates downtime. Keep only work
     # already recorded by the last task check or segment close.
     led.spend["running_since"] = 0.0
+    # Bound the plan's answer history to receipts still open in the journal.
+    if open_ids is not None:
+        led.counters["effect_answers"] = [eid for eid in led.counters.get("effect_answers", []) if eid in open_ids]
     led.task_state = "waiting"
     led.waiting_on = {
         "kind": "effect_uncertain",
         "ref": str(effect_id or ""),
         "tool": str(tool_name or ""),
-        "step_id": str(step_id or ""),
+        "step_id": step_id,
+        "remaining": [
+            {"ref": r["effect_id"], "tool": r["tool"], "step_id": r.get("step") or "", "another_at": r["started_at"]}
+            for r in remaining or ()
+        ],
     }
     led.touch()
     if not store.save(led, unless=unless):
@@ -419,21 +431,27 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
         return None
 
     target_step_id = str(ledger.waiting_on.get("step_id") or "").strip()
-    target_step = None
-    if target_step_id:
-        for s in ledger.steps:
-            if s.id == target_step_id:
-                target_step = s
-                break
-    if target_step is None:
-        for s in ledger.steps:
-            if s.status == "running":
-                target_step = s
-                break
-
     effect_ref = str(ledger.waiting_on.get("ref") or "")
     tool_name = str(ledger.waiting_on.get("tool") or "")
-    if target_step is not None:
+    legacy = effect_ref == tool_name and "remaining" not in ledger.waiting_on
+    if legacy or not target_step_id:
+        from kazma_core.agent.effect_journal import _EffectJournal
+        from kazma_core.paths import tool_effects_db
+        rows = _EffectJournal(tool_effects_db(create=False)).inspect(
+            ledger.thread_id, open_since=float(ledger.task_created_at or 0) - 1)
+        matches = [r for r in rows if (r["tool"] == tool_name if legacy else r["effect_id"] == effect_ref)]
+        match = matches[0] if len(matches) == 1 else {}
+        effect_ref = match.get("effect_id", "" if legacy else effect_ref)
+        target_step_id = target_step_id or match.get("step")
+    target_step = next((s for s in ledger.steps if target_step_id and s.id == target_step_id), None)
+    if effect_ref:
+        answers = ledger.counters.setdefault("effect_answers", [])
+        if effect_ref not in answers:
+            answers.append(effect_ref)
+    choices = {**ledger.waiting_on.get("choices", {}), effect_ref: [target_step_id, tool_name, decision]}
+    ledger.waiting_on |= {"choices": choices}  # in place: the caller keeps this record
+    retry = any(sid == target_step_id and act == "retry" for sid, _, act in choices.values())
+    if target_step is not None and (decision == "retry" or (not retry and target_step.status not in ("done", "blocked"))):
         if decision == "done":
             target_step.status = "done"
             target_step.evidence = {
@@ -441,24 +459,42 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
                 "tool": tool_name or "human_confirmed",
                 "summary": "Marked done by user after uncertain effect.",
             }
-            for nxt in ledger.steps:
-                if nxt.status == "pending":
-                    nxt.status = "running"
-                    break
         elif decision == "skip":
             ledger.settle_step(target_step, "Skipped by user after uncertain effect.")
-            for nxt in ledger.steps:
-                if nxt.status == "pending":
-                    nxt.status = "running"
-                    break
         elif decision == "retry":
             target_step.status = "running"
+            target_step.evidence, target_step.blocked_reason, target_step.settled_by = {}, "", ""
+    _advance_effect(ledger, decision)
+    return decision
 
+
+def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
+    from kazma_core.agent.effect_journal import _EffectJournal
+    from kazma_core.paths import tool_effects_db
+
+    wait = ledger.waiting_on
+    remaining = wait.get("remaining", [])
+    if remaining or not decision:
+        rows = _EffectJournal(tool_effects_db(create=False)).inspect(ledger.thread_id, settled_only=True)
+        settled = {r["effect_id"] for r in rows}
+        if not decision and wait.get("ref") not in settled:
+            return False
+        remaining = [r for r in remaining if r["ref"] not in settled]
+    if remaining:
+        wait.update(remaining[0], remaining=remaining[1:])
+        ledger.touch()
+        return True
+
+    if any(sid for sid, _, _ in wait.get("choices", {}).values()) and not any(s.status == "running" for s in ledger.steps):
+        for nxt in ledger.steps:
+            if nxt.status == "pending":
+                nxt.status = "running"
+                break
     ledger.task_state = "running"
     ledger.spend["running_since"] = time.time()
     ledger.waiting_on = {}
     ledger.touch()
-    return decision
+    return True
 
 
 def apply_blocked_step_answer(ledger: TaskLedger, user_text: str, *, is_continuation: bool,

@@ -14,8 +14,9 @@ from typing import Any
 
 from kazma_core.runs.contract import ACTIVE_STATES, Run, RunState, Verdict
 from kazma_core.runs.kinds import KINDS
+from kazma_core.runs.spaces import space_of
 
-__all__ = ["ago", "attention", "describe_run", "ended_word", "format_listing", "gate_fate_word", "state_word"]
+__all__ = ["ago", "attention", "attention_count", "describe_run", "ended_word", "format_listing", "gate_fate_word", "state_word"]
 
 _STATE: dict[str, tuple[str, str]] = {
     RunState.QUEUED: ("Queued", "في الانتظار"),
@@ -135,10 +136,21 @@ def ended_word(reason: str, lang: str = "en", gate: str = "", tool: str = "", ta
 
 
 def attention(run: Run) -> bool:
-    """Whether the run needs the owner: stalled, stuck, failed or unknown,
+    """Whether the run needs the owner: waiting, stalled, failed or unknown,
     and not already decided about (a retried or dismissed failure stays
     listed under ``/runs all``)."""
-    return run.state in (RunState.STALLED, RunState.FAILED, RunState.UNKNOWN) and not run.handled
+    return not run.handled and run.state in (
+        RunState.WAITING_HUMAN, RunState.STALLED, RunState.FAILED, RunState.UNKNOWN,
+    )
+
+
+def attention_count(runs: list[Run]) -> int:
+    """A plan parked on its turn's approval shows two rows for one decision."""
+    turns = {(space_of(r.space), r.native_id) for r in runs if r.kind == "chat_turn"
+             and r.state == RunState.WAITING_HUMAN and r.native_state == "awaiting_approval"}
+    return sum(1 for r in runs if attention(r) and not (
+        r.kind == "chat_task" and r.state == RunState.WAITING_HUMAN and r.waiting_approval
+        and (space_of(r.space), r.native_id) in turns))
 
 
 def _line(run: Run, now: float, lang: str) -> str:
@@ -176,7 +188,7 @@ def format_listing(runs: list[Run], errors: dict[str, str], *, lang: str = "en",
     rest = [r for r in runs if r not in needs and r not in active] if include_finished else []
     lines: list[str] = []
     if needs or active:
-        lines.append(f"{_w(_WORDS['header'], lang)} ({len(needs)} {_w(_WORDS['attention'], lang)}, "
+        lines.append(f"{_w(_WORDS['header'], lang)} ({attention_count(needs)} {_w(_WORDS['attention'], lang)}, "
                      f"{len(active)} {_w(_WORDS['active'], lang)})")
     else:
         lines.append(_w(_WORDS["none"], lang))
