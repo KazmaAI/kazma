@@ -287,6 +287,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Kazma Watch refused the pairing token. Paste its PAIRING_TOKEN again.",
         "ar": "رفض المراقب رمز الربط. الصق رمز PAIRING_TOKEN الخاص به مجددًا.",
     },
+    "settings.alerts.watch_err_missing_url": {
+        "en": "Enter your outside watch's address.",
+        "ar": "أدخل عنوان المراقب الخارجي الخاص بك.",
+    },
     "settings.alerts.watch_err_bad_url": {
         "en": "Kazma Watch's address must start with https://.",
         "ar": "يجب أن يبدأ عنوان المراقب بـ https://.",
