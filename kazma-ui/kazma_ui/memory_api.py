@@ -2060,11 +2060,12 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
                     recompute_entity_counts(conn, entity_ids_named(conn, names, tenant_id=owner), tenant_id=owner)
                 conn.commit()
                 return {"restored": restored, "skipped": len(invalidated_ids) - restored}
-            except BaseException:
-                conn.rollback()
-                raise
             finally:
-                conn.close()
+                try:
+                    if conn.in_transaction:
+                        conn.rollback()
+                finally:
+                    conn.close()
 
         async def _restore() -> dict[str, Any]:
             return await asyncio.to_thread(_reactivate)
