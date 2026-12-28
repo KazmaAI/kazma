@@ -254,11 +254,11 @@ class TestAsked:
         assert self.current().counters["effect_answers"] == ["0", "1", "b"]
         self.executor.execute.assert_not_awaited()
 
-    @pytest.mark.parametrize("case", ["save", "read", "change", "approval"])
+    @pytest.mark.parametrize("case", ["save", "read", "change", "approval", "new", "new_call"])
     async def test_command_refresh_interrupted(self, ar, case, monkeypatch):
         await self.open_calls(["email_send"])
         initial = self.current().waiting_on
-        if case != "approval":
+        if case not in ("approval", "new"):
             self.j.begin("cmd", "hash", "t", "shell_exec")
         inspect = type(self.j).inspect
 
@@ -268,6 +268,11 @@ class TestAsked:
                     raise OSError("busy")
                 if case in ("change", "approval"):
                     assert parking.park_task_for_approval("t", "gate")[0]
+                if case in ("new", "new_call"):
+                    replacement = self.current()
+                    replacement.task_id, replacement.task_state = "new", "running"
+                    replacement.goal, replacement.waiting_on = "different task", {}
+                    assert self.store.save(replacement)
             return inspect(db, *args, **kwargs)
 
         monkeypatch.setattr(type(self.j), "inspect", read)
@@ -276,9 +281,20 @@ class TestAsked:
         said = await self.turn(self.done, "mail")
         current = self.current()
         assert "shell_exec" not in said and not current.counters["effect_answers"]
+        if case in ("change", "approval", "new", "new_call"):
+            from kazma_ui.i18n import t
+
+            assert said == t("task.answer_changed", "ar" if ar else "en")
+            self.model.chat.assert_not_awaited()
         assert current.steps[0].status == "running"
         if case in ("change", "approval"):
             assert current.waiting_on["ref"] == "gate" and current.waiting_on["effect"] == initial
+            assert current.task_state == "waiting"
+            assert parking.resume_parked_task("t", approval=True)
+            assert self.current().waiting_on == initial
+        elif case in ("new", "new_call"):
+            assert current.task_id == "new" and current.task_state == "running"
+            assert not current.stop_reason
         else:
             assert current.waiting_on == initial
         self.executor.execute.assert_not_awaited()

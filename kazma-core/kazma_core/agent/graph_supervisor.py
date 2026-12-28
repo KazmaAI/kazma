@@ -1879,10 +1879,29 @@ async def supervisor_node(
                         save_effect_wait,
                     )
 
+                    def changed_wait(original=None):
+                        from kazma_core.agent.task_check import _said, _word
+                        from kazma_core.agent.task_parking import _format_effect_uncertain_question
+
+                        logger.warning("[Supervisor] the waiting plan changed or could not be saved")
+                        current = _get_ledger_store().active_for(_steer_tid)
+                        live = current and current.task_state not in ("done", "stopped", "failed")
+                        if (live and current.task_id == led.task_id and current.asker == led.asker
+                                and current.task_state == "waiting" and current.waiting_on == original):
+                            return current, []  # Unchanged plan, e.g. a card answer could not be recorded.
+                        key = "task.answer_changed" if live else "task.answer_stopped"
+                        reply = _said(last_user_content, lambda lang: _word(lang, key))
+                        if (live and current.task_id == led.task_id and current.asker == led.asker
+                                and current.waiting_on.get("kind") == "effect_uncertain"):
+                            reply = _format_effect_uncertain_question(current, tool_name=current.waiting_on.get("tool", ""))
+                        messages.append({"role": "assistant", "content": reply})
+                        return None, None
+
                     wait, uid = led.waiting_on, state.get("turn_uid")
                     answered = uid and wait.get("answered_turn") == uid
+                    before_refresh = deepcopy(wait)
                     if refresh_effect_wait(led) is None:
-                        return _get_ledger_store().active_for(_steer_tid), []
+                        return changed_wait(before_refresh)
                     if answered and led.waiting_on:
                         return led, None
                     before_answer = deepcopy(wait)
@@ -1890,16 +1909,7 @@ async def supervisor_node(
                         if led.waiting_on:
                             led.waiting_on["answered_turn"] = uid
                         if not save_effect_wait(led, before_answer):
-                            logger.warning("[Supervisor] plan changed before the effect answer could be saved")
-                            from kazma_core.agent.task_check import _said, _word
-                            from kazma_core.agent.task_parking import _format_effect_uncertain_question
-
-                            current = _get_ledger_store().active_for(_steer_tid)
-                            reply = _said(last_user_content, lambda lang: _word(lang, "task.answer_stopped"))
-                            if current and current.task_id == led.task_id and current.waiting_on.get("kind") == "effect_uncertain":
-                                reply = _format_effect_uncertain_question(current, tool_name=current.waiting_on.get("tool", ""))
-                            messages.append({"role": "assistant", "content": reply})
-                            return current, None
+                            return changed_wait()
                         if led.waiting_on:
                             return led, None  # another action is still open
                         if len(wait.get("choices", {})) > 1:
@@ -1925,6 +1935,9 @@ async def supervisor_node(
 
             _active_task_ledger, _durable_steers = await asyncio.to_thread(_load_and_drain_task)
             if _durable_steers is None:
+                if _active_task_ledger is None:
+                    return {**breaker_reset, **intent_patch, **_ec("task_wait_changed"),
+                            "next_node": NodeName.RESPOND, "messages": messages}
                 # Task check asks the next question before another model or tool call.
                 return {**breaker_reset, **intent_patch, "next_node": NodeName.RESPOND, "messages": messages}
             for _st in _durable_steers:
