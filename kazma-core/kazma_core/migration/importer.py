@@ -157,6 +157,9 @@ class ImportReport:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self._rollback = ExitStack()  # internal to this import, outside the serialized report
+
     def error(self, msg: str) -> None:
         self.errors.append(msg)
 
@@ -271,7 +274,7 @@ def import_bundle(
     )
     held: list[Path] = []
     try:
-        with ExitStack() as rollback:
+        with report._rollback as rollback:
             report = _import_bundle(
                 bundle_path, report=report,
                 reset_vault_key=reset_vault_key, dry_run=dry_run, force=force,
@@ -394,14 +397,14 @@ def _import_bundle(
     # ── 3. Stage ───────────────────────────────────────────────────────
     ts = int(time.time())
     staging = data_dir / f".migrate-staging-{ts}"
+    if staging.exists():
+        staging = data_dir / f".migrate-staging-{ts}.{time.time_ns()}"
     report.staging_path = str(staging)
     # Earlier staging folders lose their meta.env. A failed import keeps its
     # staging so the operator can take the files it could not restore; one
     # older than STALE_STAGING_S (30 days) is removed, never one a running
     # import marks as its own (2026-11-11: they were kept forever).
     sweep_working_folders(data_dir, ".migrate-staging-", max_age_s=STALE_STAGING_S)
-    if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
     mark_working_folder(staging)
     held.append(staging)
     _log(f"Extracting bundle to staging ({staging.name})…")
@@ -517,14 +520,14 @@ def _import_bundle(
             continue
         dest = _dest_for_bundle_db(arc_name, resolver_name, paths, data_dir)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        swap_tmp = dest.with_name(dest.name + ".swap-tmp")
-        swap_tmp.unlink(missing_ok=True)
+        swap_tmp = _incoming_db(dest, report)
         if not _staged_copy(arc_name, src_staged, swap_tmp, dest, report, _log):
             install_failures.append(arc_name)
             swap_tmp.unlink(missing_ok=True)
             continue
         # After the copy above has read the file in place: its newest entries
         # (an opt-out, a forget) may still be in the log beside it.
+        swapped.append(arc_name)  # removal of the WAL is already a change to the database
         for suffix in ("-wal", "-shm", "-journal"):
             stale = dest.with_name(dest.name + suffix)
             stale.unlink(missing_ok=True)
@@ -535,7 +538,6 @@ def _import_bundle(
             install_failures.append(arc_name)
             swap_tmp.unlink(missing_ok=True)
             continue
-        swapped.append(arc_name)
     report.files_restored = list(swapped)  # its own list: the roll-back deletes what stands in the other
     if install_failures:
         _log(
@@ -553,12 +555,11 @@ def _import_bundle(
         try:
             vault_undo = _sync_vault_after_swap(
                 bundle_key, env_path, data_dir,
-                bundle_has_vault_db=bundle.has_file("data/vault.db"),
+                bundle_has_vault_db=bundle.has_file("data/vault.db"), report=report,
             )
         except OSError as exc:
             report.error(f"could not write KAZMA_VAULT_KEY into {env_path}: {exc}")
             return report
-        rollback.callback(vault_undo.restore)
         if vault_undo.moved_vault is not None:
             report.warnings.append(
                 f"Existing target vault.db backed up to {vault_undo.moved_vault.name} "
@@ -570,30 +571,8 @@ def _import_bundle(
     # row per leaf, on top of the whole rows a Postgres dump had restored --
     # so a revoked "Allow tool" grant or a signed-out session lived on in its
     # leaves (``get`` rebuilds a missing row from its children).
-    _restore_settings(staging, bundle, report, _log)
-
-    if not _guard_restored_x(swapped, report, settings_whole=bundle.has_file("data/postgres.dump")):
-        _log("  X restore guard failed — rolling back installed SQLite files")
+    if not _install_settings(staging, backup_dir, bundle, swapped, report, _log):
         return report
-
-    # 7b. Merge the standalone workspaces table (from the bundle's
-    # workspaces.db) into the restored settings.db, where WorkspaceStore
-    # actually reads it. The exporter emits workspaces as a dedicated file
-    # for path-rewrite clarity; here we ATTACH it and copy the (already
-    # path-translated) rows into settings.db, replacing any prior rows.
-    # NOTE: runs AFTER the swap, so settings.db is at its LIVE location;
-    # workspaces.db is still in staging (not in the swap map).
-    staged_workspaces = staged_data / "workspaces.db"
-    if staged_workspaces.exists():
-        _log("Merging workspaces table into settings.db…")
-        try:
-            from kazma_core import paths as _paths
-
-            live_settings = _paths.settings_db()
-            _merge_workspaces_into_settings(live_settings, str(staged_workspaces))
-        except Exception as exc:
-            report.error(f"the list of workspaces could not be restored: {exc}")
-            return report
 
     # 7c. The Knowledge Library travels as its own store, knowledge.db, and
     # was installed with the other databases in step 6 -- staged, verified and
@@ -618,7 +597,11 @@ def _import_bundle(
     # import so a custom storage_root is honored). documents.db carries no
     # embedded paths, so it needs no rewrite. A bundle whose list is a SQLite
     # file takes this install's list there too, first (step 2b).
-    file_failures += _restore_documents_step(staging, staged_data, data_dir, docs_to_sqlite, report, _log)
+    if not file_failures:
+        file_failures = _restore_documents_step(staging, staged_data, data_dir, docs_to_sqlite, report, _log)
+    if file_failures or report.errors:
+        _log(f"  the files that could not be restored stay in {staging}")
+        return report
 
     # 9. Notify workspace root change so MCP rebinds (AGENTS.md §10A).
     if report.target_workspace_root:
@@ -631,9 +614,6 @@ def _import_bundle(
 
     # Clean up staging on success. A file that could not be restored is still
     # there, and the operator needs it.
-    if file_failures or report.errors:
-        _log(f"  the files that could not be restored stay in {staging}")
-        return report
     shutil.rmtree(staging, ignore_errors=True)
     report.ok = True
     if vault_undo is not None:
@@ -668,6 +648,60 @@ def _carried_in_migration(key: str) -> bool:
     if key.startswith(_NEVER_CARRIED):
         return False
     return classify(key) != RUNTIME
+
+
+def _install_settings(staging: Path, backup: Path, bundle: KazmaBundle, swapped: list[str],
+                      report: ImportReport, log: Callable[[str], object]) -> bool:
+    from kazma_core import paths
+    from kazma_core.db.backend import is_postgres
+    from kazma_core.memory.backup import _backup_one
+
+    staged_data = staging / "data"
+    postgres = is_postgres()
+    # The workspace table is local even where settings live on Postgres.
+    workspaces = staged_data / "workspaces.db"
+    merge = workspaces.exists()
+    if not postgres or merge:
+        live = Path(paths.settings_db())
+        saved = backup / "settings.db" if _present(live) else None
+        if saved and not _backup_one(live, saved):
+            report.error(f"Could not back up {live}. Settings and workspaces were left as they were.")
+            return False
+        report._rollback.callback(_undo_settings, live, saved, report)
+    if postgres and not (staged_data / "postgres.dump").exists():
+        report._rollback.callback(report.warn,
+                                  "Postgres settings may still contain imported values. "
+                                  "This bundle had no database dump, so no Postgres backup was made.")
+    _restore_settings(staging, bundle, report, log)
+    if report.errors:
+        return False
+    if not _guard_restored_x(swapped, report, settings_whole=bundle.has_file("data/postgres.dump")):
+        log("  X restore guard failed — rolling back installed SQLite files")
+        return False
+    if merge:
+        log("Merging workspaces table into settings.db…")
+        try:
+            _merge_workspaces_into_settings(str(live), str(workspaces))
+        except Exception as exc:
+            report.error(f"the list of workspaces could not be restored: {exc}")
+            return False
+    return True
+
+
+def _undo_settings(live: Path, saved: Path | None, report: ImportReport) -> None:
+    from kazma_core.config_store import ConfigStore, peek_config_store, reset_config_store
+
+    store = peek_config_store()
+    if isinstance(store, ConfigStore) and store._db_path == live:
+        if saved is None:
+            reset_config_store(close=True)  # release the newly created database on Windows
+        else:
+            try:
+                _undo_file(live, saved, report, database=True)
+            finally:
+                store.invalidate_yaml_cache()  # also drops cached rows
+            return
+    _undo_file(live, saved, report, database=True)
 
 
 def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
@@ -719,6 +753,70 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         report.error(f"settings import failed: {exc}")
 
 
+def _present(path: Path) -> bool:
+    """Only definite absence permits removal on rollback, never an unreadable file."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    if path.is_symlink():
+        raise OSError(f"Cannot replace a link during import: {path}")
+    return True
+
+
+def _incoming_db(dest: Path, report: ImportReport) -> Path:
+    """Leave any earlier import's scratch files alone, even on a failed copy."""
+    from uuid import uuid4
+
+    incoming = dest.with_name(f".{dest.name}.{uuid4().hex}.importing")
+    report._rollback.callback(_undo_file, incoming, None, report)
+    return incoming
+
+
+def _undo_file(dest: Path, saved: Path | None, report: ImportReport | None, *, database: bool = False) -> None:
+    import sqlite3
+
+    try:
+        if saved is None:
+            dest.unlink(missing_ok=True)
+        elif database:
+            # _backup_one deletes its destination on failure. Never use it
+            # on a live file, including one the settings store holds open.
+            from kazma_core.db.sqlite_snapshot import snapshot_copy
+
+            snapshot_copy(saved, dest)
+        else:
+            shutil.copy2(saved, dest)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        if saved is None:
+            message = operator_message("settings.migrate.remove_failed", path=dest)
+        elif database:
+            message = operator_message("settings.migrate.sqlite_failed", path=saved)
+        else:
+            message = f"Could not put {dest} back from {saved}. Check the imported file."
+        logger.error("[migrate:import] %s", message, exc_info=True)
+        if report is not None:
+            report.error(described_error(message, exc))
+
+
+def _remove_empty(folder: Path, report: ImportReport) -> None:
+    import errno
+
+    try:
+        folder.rmdir()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.ENOENT):
+            report.error(described_error(f"Could not remove the new folder {folder}.", exc))
+
+
+def _make_folder(folder: Path, report: ImportReport) -> None:
+    if not folder.exists():
+        if folder.parent != folder:
+            _make_folder(folder.parent, report)
+        folder.mkdir()
+        report._rollback.callback(_remove_empty, folder, report)
+
+
 def _restore_data_dir_files(
     src_root: Path,
     data_dir: Path,
@@ -739,6 +837,7 @@ def _restore_data_dir_files(
     import filecmp
 
     from kazma_core.store_registry import carried_in_bundle
+    from kazma_core.workspace.real_paths import checked_child
 
     if not src_root.is_dir():
         return []
@@ -763,29 +862,32 @@ def _restore_data_dir_files(
             continue
         for src in sources:
             rel = src.relative_to(src_root)
-            dest = data_dir / rel
             try:
-                if dest.exists() and not dest.is_file():
-                    failures.append(f"{rel.as_posix()} (a folder of that name is here)")
-                    continue
-                if dest.is_file():
+                dest = checked_child(data_dir, rel.as_posix())
+                keep = None
+                if _present(dest):
+                    if not dest.is_file():
+                        failures.append(f"{rel.as_posix()} (a folder of that name is here)")
+                        continue
                     if filecmp.cmp(src, dest, shallow=False):
                         continue
                     keep = backup_root / rel
                     keep.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(dest, keep)
                     replaced += 1
-                dest.parent.mkdir(parents=True, exist_ok=True)
+                _make_folder(dest.parent, report)
+                report._rollback.callback(_undo_file, dest, keep, report)
                 shutil.copy2(src, dest)
             except OSError as exc:
                 failures.append(f"{rel.as_posix()} ({exc.strerror or exc})")
-        report.files_restored.append(label)
-        log(f"  restored {label}")
+        if not failures:
+            report.files_restored.append(label)
+            log(f"  restored {label}")
     if replaced:
         log(f"  {replaced} file(s) this install had are kept in {backup_root}")
     if failures:
         report.error(
-            f"{len(failures)} file(s) could not be restored: " + ", ".join(failures[:10])
+            f"{len(failures)} file(s) could not be restored: " + ", ".join(failures)
         )
     return failures
 
@@ -880,7 +982,7 @@ def _back_up_live_dbs(
             continue
         dest = _dest_for_bundle_db(arc_name, resolver_name, paths, data_dir)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
+        if _present(dest):
             existed.add(arc_name)
             if not _backup_one(dest, backup_dir / arc_name):
                 return existed, arc_name
@@ -899,7 +1001,7 @@ class _VaultUndo:
         self.moved_vault = moved_vault
         self.vault_path = vault_path
 
-    def restore(self) -> None:
+    def restore(self, report: ImportReport | None = None, key: str = "KAZMA_VAULT_KEY") -> None:
         try:
             if self.env_before is None:
                 self.env_path.unlink(missing_ok=True)
@@ -908,23 +1010,28 @@ class _VaultUndo:
                 # back in it (a plain write left it readable by Users).
                 from kazma_core.env_files import write_env_text
 
-                write_env_text(self.env_path, self.env_before)
-        except OSError:
+                if not write_env_text(self.env_path, self.env_before) and report:
+                    report.warn(f"Could not restrict the restored {self.env_path} to this account.")
+        except (OSError, ValueError, RuntimeError) as exc:
+            if report:
+                report.error(described_error(f"Could not put {self.env_path} back. Check {key} against your own copy.", exc))
             logger.error("[migrate:import] could not restore %s", self.env_path, exc_info=True)
         if self.environ_before is None:
-            os.environ.pop("KAZMA_VAULT_KEY", None)
+            os.environ.pop(key, None)
         else:
-            os.environ["KAZMA_VAULT_KEY"] = self.environ_before
-        if self.moved_vault is not None and self.moved_vault.exists():
+            os.environ[key] = self.environ_before
+        if self.moved_vault is not None:
             try:
                 os.replace(self.moved_vault, self.vault_path)
-            except OSError:
+            except OSError as exc:
+                if report:
+                    report.error(described_error(f"Could not put {self.vault_path} back from {self.moved_vault}.", exc))
                 logger.error("[migrate:import] could not put back %s", self.vault_path,
                              exc_info=True)
 
 
 def _sync_vault_after_swap(bundle_key: str, env_path: Path, data_dir: Path, *,
-                           bundle_has_vault_db: bool) -> _VaultUndo:
+                           bundle_has_vault_db: bool, report: ImportReport | None = None) -> _VaultUndo:
     """Write the bundle's key; return what to undo if a later step rolls back.
 
     When the bundle carried a vault.db, the swap already put it in place (the
@@ -934,13 +1041,16 @@ def _sync_vault_after_swap(bundle_key: str, env_path: Path, data_dir: Path, *,
     """
     env_before = env_path.read_bytes() if env_path.exists() else None
     environ_before = os.environ.get("KAZMA_VAULT_KEY")
-    moved = sync_vault_key(
+    undo = _VaultUndo(env_path, env_before, environ_before, None, data_dir / "vault.db")
+    if report:
+        report._rollback.callback(undo.restore, report)
+    undo.moved_vault = sync_vault_key(
         bundle_vault_key=bundle_key,
         env_path=env_path,
         target_data_dir=data_dir,
         move_existing_vault=not bundle_has_vault_db,
     )
-    return _VaultUndo(env_path, env_before, environ_before, moved, data_dir / "vault.db")
+    return undo
 
 
 def _rollback_postgres(saved: Path, dsn: str, report: ImportReport) -> None:
@@ -972,24 +1082,13 @@ def _rollback_sqlite_swap(
     A file is deleted only when it did not exist before the swap
     (``existed_before``), never because its backup is missing (AUD-003).
     """
-    from kazma_core.memory.backup import _backup_one
-
     if report is not None:
         report.files_restored = []
     for arc_name in swapped:
         resolver_name = _BUNDLE_DB_TO_DEST_RESOLVER.get(arc_name)
         dest = _dest_for_bundle_db(arc_name, resolver_name, paths, data_dir)
         bak = backup_dir / arc_name
-        if bak.exists():
-            if not _backup_one(bak, dest):
-                if report is not None:
-                    report.error(operator_message("settings.migrate.sqlite_failed", path=bak))
-                logger.error(
-                    "[migrate:import] rollback of %s failed; its pre-import copy "
-                    "is %s", arc_name, bak,
-                )
-            continue
-        if arc_name in existed_before:
+        if arc_name in existed_before and not bak.exists():
             if report is not None:
                 report.error(operator_message("settings.migrate.missing_copy", path=bak))
             logger.error(
@@ -997,13 +1096,7 @@ def _rollback_sqlite_swap(
                 "imported file is left in place", arc_name,
             )
             continue
-        # File did not exist live before the swap — drop the new one.
-        try:
-            dest.unlink(missing_ok=True)
-        except OSError as exc:
-            problem = described_error(operator_message("settings.migrate.remove_failed", path=dest), exc)
-            if report is not None:
-                report.error(problem)
+        _undo_file(dest, bak if arc_name in existed_before else None, report, database=True)
 
 
 # ── Path-rewrite orchestration ────────────────────────────────────────────
@@ -1145,7 +1238,10 @@ def _restore_documents_step(staging: Path, staged_data: Path, data_dir: Path, do
     bundle's is (step 2b). What could not be restored, or ``[]``."""
     if docs_to_sqlite and not _keep_document_list_in_sqlite(data_dir, report, _log):
         return ["document store"]
-    return _restore_documents_reported(staging, staged_data, report, _log)
+    failures = _restore_documents_reported(staging, staged_data, report, _log)
+    if docs_to_sqlite and not failures:
+        report.warn(_DOCS_SQLITE_NOTE)
+    return failures
 
 
 def _keep_document_list_in_sqlite(data_dir: Path, report: Any, _log: Any) -> bool:
@@ -1157,16 +1253,15 @@ def _keep_document_list_in_sqlite(data_dir: Path, report: Any, _log: Any) -> boo
         report.error("could not write KAZMA_DOCUMENTS_METADATA_BACKEND: no .env found")
         return False
     try:
-        _set_env_key(env_path, "KAZMA_DOCUMENTS_METADATA_BACKEND", "sqlite")
+        key = "KAZMA_DOCUMENTS_METADATA_BACKEND"
+        undo = _VaultUndo(env_path, env_path.read_bytes(), os.environ.get(key), None, data_dir / "vault.db")
+        report._rollback.callback(undo.restore, report, key)
+        _set_env_key(env_path, key, "sqlite")
     except OSError as exc:
         report.error(f"could not write KAZMA_DOCUMENTS_METADATA_BACKEND into {env_path}: {exc}")
         return False
-    os.environ["KAZMA_DOCUMENTS_METADATA_BACKEND"] = "sqlite"
+    os.environ[key] = "sqlite"
     _log(f"  {_DOCS_SQLITE_NOTE}")
-    report.warn(
-        "The document list stays in SQLite, as the source kept it "
-        "(KAZMA_DOCUMENTS_METADATA_BACKEND=sqlite was written into .env)."
-    )
     return True
 
 
@@ -1250,7 +1345,8 @@ def _restore_document_store(
     if metadata == "postgres" and jobs != "postgres":
         raise RuntimeError(UNSUPPORTED_SHAPE)
     target_root = Path(get_document_storage_root())
-    target_root.mkdir(parents=True, exist_ok=True)
+    recovery = report if isinstance(report, ImportReport) else ImportReport()
+    _make_folder(target_root, recovery)
 
     if staged_db.exists() and metadata == "postgres":
         _log("  documents.db not installed: the target's document catalog is on Postgres")
@@ -1262,7 +1358,8 @@ def _restore_document_store(
         # when a copy fails, and the destination WAS the live file -- left
         # the target with no documents.db while the log said "restored".
         live_db = target_root / "documents.db"
-        if live_db.exists():
+        backup_to = None
+        if _present(live_db):
             backup_to = (
                 Path(report.backup_path) / "documents.db" if report.backup_path
                 else target_root / "documents.db.pre-import"
@@ -1274,11 +1371,12 @@ def _restore_document_store(
                 )
         # Copied beside the live file, then swapped in: a copy that fails
         # never touches it.
-        incoming = live_db.with_name(live_db.name + ".importing")
+        incoming = _incoming_db(live_db, recovery)
         if not _backup_one(staged_db, incoming):
             raise RuntimeError(
                 "could not copy the bundle's documents.db; the live one was left as it was"
             )
+        recovery._rollback.callback(_undo_file, live_db, backup_to, recovery, database=True)
         for suffix in ("-wal", "-shm", "-journal"):
             stale = live_db.with_name(live_db.name + suffix)
             stale.unlink(missing_ok=True)
@@ -1287,13 +1385,15 @@ def _restore_document_store(
 
     if staged_tree.exists():
         from kazma_core.documents.backup import copy_object
+        from kazma_core.workspace.real_paths import checked_child
 
         count = 0
         damaged: list[str] = []
         for src in _bundle_files(staged_tree):
             rel = src.relative_to(staged_tree)
-            dst = target_root / rel
-            if not dst.exists():
+            dst = checked_child(target_root, rel.as_posix())
+            if not _present(dst):
+                _make_folder(dst.parent, recovery)
                 # Each original and manifest is checked against its digest as
                 # it is put back: a damaged one is never installed, and a copy
                 # cut short never stands at its name (``copy_object``), which
@@ -1301,6 +1401,7 @@ def _restore_document_store(
                 if not copy_object(src, dst, rel.as_posix(), keep_damaged=False, roots=(staged_tree, target_root))[1]:
                     damaged.append(rel.as_posix())
                     continue
+                recovery._rollback.callback(_undo_file, dst, None, recovery)
                 count += 1
         if damaged:
             raise RuntimeError(
@@ -1312,7 +1413,12 @@ def _restore_document_store(
         # fall back to the root and the next start copies them again.
         from kazma_core.documents.storage import SPACE_FILES_JOURNAL
 
-        (target_root / SPACE_FILES_JOURNAL).unlink(missing_ok=True)
+        journal = target_root / SPACE_FILES_JOURNAL
+        if _present(journal) and recovery.backup_path:
+            saved = Path(recovery.backup_path) / SPACE_FILES_JOURNAL
+            shutil.copy2(journal, saved)
+            recovery._rollback.callback(_undo_file, journal, saved, recovery)
+        journal.unlink(missing_ok=True)
         _log(f"  restored {count} document content file(s)")
 
 

@@ -210,11 +210,10 @@ done
 [ -d "$backup/files" ] && cp -r "$backup/files/." kazma-data/
 ```
 
-The backup holds neither `.env` nor a SQLite install's settings. If the import
-wrote the bundle's vault key, put your old `KAZMA_VAULT_KEY` back from your own
-copy of `.env`, or the old vault can't be read; settings the import wrote stay.
-Before an import you may want to undo, stop Kazma and copy `.env` and
-`kazma-data/settings.db`.
+The backup includes the existing SQLite `settings.db` before importing settings or workspaces.
+A failed import tries to put it and the replaced files back and removes newly imported files.
+Keep your own copy of `.env` for a manual rollback. If the import changed the vault key,
+restore the old `KAZMA_VAULT_KEY` so the old vault can be read.
 
 An export that cannot read a file names it in the manifest, and `verify` (and so `import`) refuses that bundle. An import that cannot restore a file reports it, does not report success, and leaves the bundle's copy in its staging folder.
 

@@ -94,6 +94,20 @@ def test_the_import_holds_kazma_and_starts_it_again(bundle, calls, monkeypatch, 
     assert "Kazma is running again." in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_relative_workspace_is_absolute_from_first_check(bundle, monkeypatch, flags):
+    seen = []
+
+    def check(path, **kwargs):
+        seen.append(kwargs["target_workspace_root"])
+        return _report()
+
+    monkeypatch.chdir(bundle.parent)
+    monkeypatch.setattr("kazma_core.migration.import_bundle", check)
+    assert _run([str(bundle), "--workspace", "new/kazma", *flags], _Hold(), monkeypatch) == 0
+    assert seen == [str(bundle.parent / "new/kazma")] * (1 if flags else 2)
+
+
 def test_a_bundle_the_check_refuses_never_stops_kazma(bundle, calls, monkeypatch, capsys):
     calls.importer.reports = [_report(errors=["Re-run with --reset-vault-key"], ok=False)]
     hold = _Hold(log=calls.log)
