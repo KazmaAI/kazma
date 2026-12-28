@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -14,6 +15,140 @@ import pytest
 from kazma_core.security import process_budget
 from kazma_core.web_acquire import resources, search_http, search_runtime
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
+
+
+@pytest.fixture
+def services(monkeypatch, tmp_path):
+    from kazma_core import config_store
+    from kazma_core.web_acquire import origins
+
+    store = config_store.ConfigStore(str(tmp_path / "settings.db"))
+    monkeypatch.setattr(config_store, "get_config_store", lambda: store)
+    monkeypatch.setattr(origins, "_SCHEDULER", origins._OriginScheduler(durable=True))
+    ws = importlib.import_module("kazma_core.tools.web_search")
+    bases = ["http://127.0.0.1:8088", "http://localhost:8088", "http://localhost:8080"]
+    monkeypatch.setattr(ws, "_searxng_cache", {})
+    monkeypatch.setattr(ws, "_searxng_candidate_bases", lambda: bases)
+    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_only")
+    monkeypatch.setattr("kazma_core.proxy.client.get_active_proxy_url", lambda: None)
+    calls, replies = [], []
+
+    def worker(command, **kwargs):
+        request = json.loads(kwargs["input"])
+        calls.append((request["base"] or request["backend"], request["query"]))
+        assert replies, "Unexpected search dispatch"
+        reply = replies.pop(0)
+        data = dict(status="ok", reached=True, results=[], detail="")
+        if isinstance(reply, int):
+            url = search_http._endpoint(request["backend"], request["base"])
+            data.update(status="http", detail=str(reply),
+                        origin_feedback=dict(url=url, status=reply, retry_after="120"))
+        elif reply == "hit":
+            data["results"] = [dict(title=request["query"], href="https://example.org", body="")]
+        else:
+            data.update(reply)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(process_budget, "run_bounded", worker)
+    yield ws, bases, calls, replies
+    store.close()
+
+
+def test_search_429_skips_alias_and_uses_second_address(services):
+    ws, bases, calls, replies = services
+    query = "تاريخ الكويت"
+    replies.extend([429, "hit"])
+    rows, attempts, winner = ws._run_search(query, 2)
+    assert calls == [(bases[0], query), (bases[2], query)]
+    assert winner == "searxng" and rows[0]["title"] == query
+    assert "searxng:cooldown" in attempts[0] and "120" in attempts[0]
+    assert attempts[-1].startswith("searxng:ok")
+
+
+def test_503_then_saved_pause_across_searches(services, monkeypatch):
+    from kazma_core.web_acquire import origins
+
+    ws, bases, calls, replies = services
+    del bases[1:]
+    replies.extend([503, "hit", "hit"])
+    for _ in range(2):
+        monkeypatch.setattr(origins, "_SCHEDULER", origins._OriginScheduler(durable=True))
+        rows, attempts, winner = ws._run_search("Kuwait", 2)
+        assert winner == "bing" and rows
+        assert attempts[0].startswith("searxng:cooldown") and "seconds" in attempts[0]
+    assert [name for name, _ in calls] == [bases[0], "bing", "bing"]
+    assert not ws._searxng_cache.get("dead_until")
+
+
+@pytest.mark.asyncio
+async def test_every_service_paused(services, monkeypatch):
+    from kazma_core.web_acquire import serp
+
+    _, _, calls, replies = services
+    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_first_with_remote_fallback")
+    monkeypatch.setenv("KAZMA_ACQUISITION_REMOTE_PROVIDERS", "tavily")
+    monkeypatch.setenv("KAZMA_TAVILY_API_KEY", "tvly-demo-fixture-key")
+    replies.extend([429, 503, 429, 429, 429])
+    result = await serp.search("Kuwait")
+    assert not result.ok and not result.urls and len(calls) == 5
+    assert "pause" in result.markdown and "120 seconds" in result.error
+    assert result.error.count("searxng:cooldown") == 2
+    assert "tavily:cooldown" in result.error
+    assert "bing:cooldown" in result.error and "wikipedia:cooldown" in result.error
+
+
+@pytest.mark.parametrize("status,code", [("routing", FetchErrorCode.ROUTING),
+                                        ("limit", FetchErrorCode.LIMIT),
+                                        ("broken", FetchErrorCode.DECODING)])
+def test_pause_cannot_hide_a_fatal_receipt(services, status, code):
+    ws, bases, calls, replies = services
+    feedback = dict(url=bases[0], status=429, retry_after="120")
+    replies.append(dict(status=status, origin_feedback=feedback))
+    with pytest.raises(AcquisitionError) as failure:
+        ws._run_search("Kuwait", 2)
+    assert failure.value.code == code and len(calls) == 1
+    if status == "routing":
+        assert "direct fallback refused" in str(failure.value)
+
+
+def test_clock_refusal_is_not_a_service_pause(services, monkeypatch):
+    from kazma_core.web_acquire import origin_state
+
+    ws, _, calls, _ = services
+    refusal = AcquisitionError(FetchErrorCode.THROTTLED, "System clock moved backwards")
+    monkeypatch.setattr(origin_state, "start", Mock(side_effect=refusal))
+    with pytest.raises(AcquisitionError, match="clock moved"):
+        ws._run_search("Kuwait", 2)
+    assert not calls
+
+
+def test_spent_allowance_after_pause_asks_the_next_service(services, monkeypatch):
+    ws, bases, calls, replies = services
+    del bases[1:]
+    replies.extend([503, "hit"])
+    monkeypatch.setattr(ws, "_tavily_search", lambda q, n: (None, "tavily:resource_limit"))
+    rows, attempts, winner = ws._run_search("Kuwait", 2)
+    assert winner == "bing" and rows and attempts[1] == "tavily:resource_limit"
+
+
+@pytest.mark.parametrize("answer,pause", [('307, headers={"Retry-After": "75", "Location": "/x"}', True),
+                                          ('200, headers={"Retry-After": "75"}, json={"results": []}', False),
+                                          ('502, headers={"Retry-After": "75"}', False)])
+def test_what_counts_as_a_pause(child_http, answer, pause):
+    child_http[0](f"  return httpx.Response({answer})")
+    if pause:
+        with pytest.raises(search_http.SearchCooldown, match="75 seconds"):
+            search_http.run_http_search("searxng", "Kuwait", 2, base="http://search.example")
+    else:
+        search_http.run_http_search("searxng", "Kuwait", 2, base="http://search.example")
+
+
+def test_missing_pause_feedback_is_a_damaged_receipt(services):
+    ws, _, calls, replies = services
+    replies.append(dict(status="http", detail="429"))
+    with pytest.raises(AcquisitionError) as failure:
+        ws._run_search("Kuwait", 2)
+    assert failure.value.code == FetchErrorCode.DECODING and len(calls) == 1
 
 
 @pytest.fixture

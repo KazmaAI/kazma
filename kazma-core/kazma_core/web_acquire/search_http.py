@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import subprocess
+import time
 from urllib.parse import urlsplit
 
 _TIMEOUT = 30
@@ -43,17 +45,74 @@ def _proxy_for(backend, local, active=None):
     return active()
 
 
+if __name__ != '__main__':  # The isolated HTTP child cannot import the application.
+    from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
+
+    class SearchCooldown(AcquisitionError):
+        def __init__(self, seconds, status=None):
+            self.status = status
+            self.wait = f" ({math.ceil(seconds)} seconds)" if math.isfinite(seconds) else ""
+            super().__init__(FetchErrorCode.THROTTLED, "Search origin requested a cooldown" + self.wait, transient=True)
+
+
+def _saved_delay(origins):
+    from kazma_core.web_acquire import durable_state, origin_state
+
+    def read(table):
+        delay = 0.
+        for origin in origins:
+            row = table.get(origin_state._key(origin))
+            if row is not None:
+                now = durable_state.checked_clock(row)
+                until = row['cooldown']
+                delay = max(delay, math.inf if until is None else until - now)
+        return durable_state.Unchanged(delay)
+
+    return durable_state.mutate('origins', read)
+
+
 def run_http_search(backend, query, count, *, base=None, local=False, key=None):
-    from kazma_core.web_acquire.origins import origin_scheduler
+    from kazma_core.web_acquire.origins import _origin, origin_scheduler
     from kazma_core.web_acquire.search_sdk import search_cancel
     endpoint = _endpoint(backend, base)
-    with origin_scheduler().request_sync(endpoint, cancel_event=search_cancel.get()):
-        return _run_http_search(backend, query, count, base=base, local=local, key=key)
+    scheduler = origin_scheduler()
+    scheme, host, port = origin = _origin(endpoint)
+    if local and scheduler.durable:
+        aliases = {'localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal', 'searxng'}
+        delay = _saved_delay([(scheme, alias, port) for alias in aliases if alias != host])
+        if delay:
+            raise SearchCooldown(delay)
+    try:
+        with scheduler.request_sync(endpoint, cancel_event=search_cancel.get()):
+            return _run_http_search(backend, query, count, base=base, local=local, key=key)
+    except AcquisitionError as exc:
+        # A clock rollback also uses THROTTLED and must stop the entire search.
+        if exc.code == FetchErrorCode.THROTTLED and str(exc).startswith('Durable HTTP origin cooldown active;'):
+            raise SearchCooldown(_saved_delay([origin])) from exc
+        raise
 
 
 def _candidate_limit(backend, count):
     # Only SearXNG returns a mixed page to rank in the parent.
     return min(3 * count, 30) if backend == 'searxng' else count
+
+
+def _save_feedback(data, endpoint):
+    if 'origin_feedback' not in data:
+        return None
+    feedback = data.pop('origin_feedback')
+    from kazma_core.web_acquire.origins import origin_scheduler, _origin
+    if (not isinstance(feedback, dict) or set(feedback) != {'status', 'url', 'retry_after'}
+            or type(feedback.get('status')) is not int
+            or _origin(feedback.get('url', '')) != _origin(endpoint)
+            or not isinstance(feedback.get('retry_after'), (str, type(None)))
+            or len(feedback.get('retry_after') or '') > 8192):
+        raise ValueError('Invalid origin feedback')
+    code, retry = feedback['status'], feedback['retry_after']
+    if code not in (429, 503) and (retry is None or not 300 <= code < 400):
+        raise ValueError('Invalid cooldown')
+    origin_scheduler().observe(endpoint, code, {'retry-after': retry})
+    return feedback
 
 
 def _run_http_search(backend, query, count, *, base=None, local=False, key=None):
@@ -109,18 +168,8 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
         data = json.loads(result.stdout)
         if result.returncode != 0 or not isinstance(data, dict):
             raise ValueError('Invalid search receipt')
-        feedback = data.pop('origin_feedback', None)
-        if feedback is not None:
-            from kazma_core.web_acquire.origins import origin_scheduler, _origin
-            endpoint = _endpoint(backend, base)
-            if (not isinstance(feedback, dict) or type(feedback.get('status')) is not int
-                    or _origin(feedback.get('url', '')) != _origin(endpoint)
-                    or not isinstance(feedback.get('retry_after'), (str, type(None)))
-                    or len(feedback.get('retry_after') or '') > 8192):
-                raise ValueError('Invalid origin feedback')
-            origin_scheduler().observe(endpoint, feedback['status'], {'retry-after': feedback['retry_after']})
-            if feedback['status'] in (429, 503) or 300 <= feedback['status'] < 400 and feedback['retry_after'] is not None:
-                raise AcquisitionError(FetchErrorCode.THROTTLED, 'Search origin requested a cooldown; no alternate backend dispatched.', transient=True)
+        endpoint = _endpoint(backend, base)
+        feedback = _save_feedback(data, endpoint)
         status = data.get('status')
         if status == 'limit':
             raise AcquisitionError(FetchErrorCode.LIMIT, 'Search worker exceeded its memory or response budget.')
@@ -130,6 +179,8 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
             raise ValueError('Invalid search status')
         if type(data['reached']) is not bool or not isinstance(data['detail'], str) or len(data['detail']) > 1024:
             raise ValueError('Invalid search metadata')
+        if status == 'http' and data['detail'] in {'429', '503'} and feedback is None:
+            raise ValueError('Missing origin feedback')
         rows = data['results']
         if not isinstance(rows, list) or len(rows) > _candidate_limit(backend, count):
             raise ValueError('Invalid search rows')
@@ -138,6 +189,13 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
                 raise ValueError('Invalid search fields')
             if any(not isinstance(value, str) or len(value) > 8192 for value in row.values()):
                 raise ValueError('Invalid search text')
+        if feedback is not None:
+            from kazma_core.web_acquire.origins import _origin, _retry_after, origin_scheduler
+            code, retry = feedback['status'], feedback['retry_after']
+            if status != 'http' or not data['reached'] or rows or data['detail'] != str(code):
+                raise ValueError('Inconsistent origin feedback')
+            delay = _saved_delay([_origin(endpoint)]) if origin_scheduler().durable else _retry_after(retry, time.time())
+            raise SearchCooldown(delay if delay is not None else math.inf, code)
     except (ValueError, TypeError):
         raise AcquisitionError(FetchErrorCode.DECODING, 'Search worker returned no valid complete receipt.') from None
     return data

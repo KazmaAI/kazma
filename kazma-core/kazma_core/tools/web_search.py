@@ -24,6 +24,7 @@ from typing import Any
 
 
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
+from kazma_core.web_acquire.search_http import SearchCooldown
 
 __all__ = ["web_search"]
 
@@ -139,7 +140,7 @@ def _better_note(current: str, new: str) -> str:
     return new if _note_rank(new) <= _note_rank(current) else current
 
 
-def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] | None, str]:
+def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] | None, str | list[str]]:
     """Try SearXNG across candidate bases. Returns (results|None, status_note)."""
     import time as _time
 
@@ -154,12 +155,16 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
     if good and good in candidates:
         candidates = [good] + [c for c in candidates if c != good]
 
+    from kazma_core.web_acquire.origins import _origin
     from kazma_core.web_acquire.search_http import run_http_search
+    from kazma_core.web_acquire.search_sdk import search_cancel
 
     if len(candidates) > 8:
         raise AcquisitionError(FetchErrorCode.LIMIT, 'SearXNG discovery exceeds eight service endpoints.')
     last_note = "searxng:unavailable"
     reached_any = False
+    paused = set()
+    notes = []
     for base in candidates:
         from urllib.parse import urlsplit
 
@@ -167,7 +172,20 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
         if (len(base) > 8192 or parsed.scheme not in {'http', 'https'} or not parsed.hostname
                 or parsed.username or parsed.password or parsed.query or parsed.fragment):
             raise AcquisitionError(FetchErrorCode.INVALID_URL, 'Invalid SearXNG endpoint; configure an HTTP(S) base without credentials or query.')
-        receipt = run_http_search('searxng', query, max_results, base=base, local=_is_loopback_base(base))
+        local = _is_loopback_base(base)
+        scheme, host, port = _origin(base)
+        address = (scheme, 'localhost' if local else host, port)
+        if address in paused:
+            continue
+        cancelled = search_cancel.get()
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('Search cancelled')
+        try:
+            receipt = run_http_search('searxng', query, max_results, base=base, local=local)
+        except SearchCooldown as exc:
+            paused.add(address)
+            notes.append(f"searxng:cooldown{exc.wait}@{base}")
+            continue
         reached_any |= receipt['reached']
         results = receipt['results']
         status = receipt['status']
@@ -182,7 +200,7 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
                 terms = content_terms(query)
                 if terms:
                     results = sorted(results, key=lambda row: not _matches_terms(row, terms))
-                return results[:max_results], note
+                return results[:max_results], [*notes, note] if notes else note
             last_note = note
             break
         elif status == 'http':
@@ -190,11 +208,15 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
         else:
             note = f"searxng:unavailable@{base} ({status})"
         last_note = _better_note(last_note, note)
-    if not reached_any:
+    if not reached_any and not paused:
         _searxng_cache.update(base=None, dead_until=now + 60.0)
+    if notes:
+        if last_note != "searxng:unavailable":
+            notes.append(last_note)
+        last_note = ", ".join(notes)
     _searxng_cache['note'] = last_note
     _note_searxng_silent(now, last_note)
-    return None, last_note
+    return None, notes or last_note
 
 
 #: SearXNG answering nothing for this long is a page (resilience plan F1).
@@ -256,7 +278,12 @@ def _tavily_search(query: str, max_results: int, *, run: Any = None) -> tuple[li
     except AcquisitionError as exc:
         logger.warning("[web_search] Tavily not asked: %s", exc)
         return None, f"tavily:{exc.code}"
-    receipt = run("tavily", query, max_results, key=key)
+    try:
+        receipt = run("tavily", query, max_results, key=key)
+    except SearchCooldown as exc:
+        if exc.status is not None:
+            accounting.record_response(reservation, exc.status)
+        raise
     rows, status = receipt["results"], receipt["status"]
     answered = 200 if status == "ok" else int(receipt["detail"]) if status == "http" and receipt["detail"].isdigit() else None
     if answered is not None:
@@ -348,9 +375,15 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
         cancelled = search_cancel.get()
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('Search cancelled')
-        results, note = fn(query, max_results)
+        try:
+            results, note = fn(query, max_results)
+        except SearchCooldown as exc:
+            results, note = None, f"{name}:cooldown{exc.wait}"
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('Search cancelled')
+        if isinstance(note, list):
+            attempts.extend(note[:-1])
+            note = note[-1]
         if results and not _answers_the_query(query, results):
             logger.warning(
                 "[web_search] %s answered %r with %d unrelated results; trying the next backend",
@@ -366,6 +399,8 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
 
 def _format_empty(query: str, attempts: list[str]) -> str:
     tried = ", ".join(attempts) if attempts else "(none)"
+    if any(note.partition(":")[2].startswith("cooldown") for note in attempts):
+        return f"Error: Search services requested a pause. Retry after the indicated delays.\n\n**Backends tried:** {tried}"
     return (
         f"No web results for: {query!r}\n\n"
         f"**Backends tried:** {tried}\n\n"
