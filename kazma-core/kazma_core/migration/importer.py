@@ -1011,10 +1011,8 @@ def _rollback_sqlite_swap(
 
 def _moved_folders(bundle: KazmaBundle, target_root: str, target_data_dir: str) -> PathMap:
     """Where the folders the bundle names lie on this computer."""
-    return build_path_map(
-        bundle.manifest.source_workspace_root, target_root,
-        source_data_dir=bundle.manifest.source_data_dir, target_data_dir=target_data_dir,
-    )
+    return build_path_map(bundle.manifest.source_workspace_root, target_root,
+                          source_data_dir=bundle.manifest.source_data_dir, target_data_dir=target_data_dir)
 
 
 def _plan_path_rewrite(
@@ -1060,10 +1058,8 @@ def _apply_path_rewrite(
                 _log(f"      {db_name}: {done}/{total} rows")
 
         try:
-            if db_name == "workspaces.db":
-                changed = _move_workspace_roots(db_file, path_map)
-            else:
-                changed = rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog)
+            changed = (_move_workspace_roots(db_file, path_map) if db_name == "workspaces.db"
+                       else rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog))
             if changed:
                 report.rows_rewritten[db_name] = changed
         except Exception as exc:
@@ -1353,8 +1349,8 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
                 return conn.execute(
                     "INSERT INTO workspaces "
                     "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,space_id) "
-                    "SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,"
-                    f"{space} FROM src.workspaces"
+                    f"SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,{space} "
+                    "FROM src.workspaces"
                 ).rowcount
         finally:
             conn.execute("DETACH DATABASE src")

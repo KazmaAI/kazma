@@ -50,8 +50,9 @@ def test_every_workspace_stays_in_its_space(moved, tmp_path, there):
     """What the target held is replaced, whatever columns its table has."""
     if there != "nothing":
         with closing(sqlite3.connect(tmp_path / "target.db")) as conn:
-            conn.executescript(workspaces._SCHEMA)
-            conn.execute("INSERT INTO workspaces VALUES ('old', 'Old', '/old', '2026', 1)")
+            conn.execute("CREATE TABLE workspaces (is_active INTEGER NOT NULL DEFAULT 0, root_path TEXT NOT NULL UNIQUE, "
+                         "name TEXT NOT NULL, created_at TEXT NOT NULL, id TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO workspaces VALUES (1, '/old', 'Old', '2026', 'old')")
             conn.commit()
     if there == "today's":
         workspaces.WorkspaceStore(str(tmp_path / "target.db"))
@@ -78,18 +79,30 @@ def test_with_spaces_off_the_folder_in_use_is_the_one_kazma_uses(tmp_path, monke
     assert _export_workspaces(tmp_path / "bundle.db") == theirs["root_path"]
 
 
+def _staged(tmp_path, folders: dict[str, str]) -> Path:
+    staging = tmp_path / "kazma" / "kazma-data" / ".migrate-1"
+    (staging / "data").mkdir(parents=True)
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        conn.executescript(workspaces._SCHEMA)
+        conn.executemany("INSERT INTO workspaces VALUES (?, ?1, ?, '2026', 0)", folders.items())
+        conn.commit()
+    return staging
+
+
+def _folders(staging) -> dict[str, str]:
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        return dict(conn.execute("SELECT id, root_path FROM workspaces"))
+
+
 @pytest.mark.parametrize("in_use", [True, False], ids=["a folder in use", "none in use"])
 def test_each_path_moves_once(tmp_path, in_use):
     """The new data folder may lie below a folder that moves too, and a folder
     that isn't in use moves with the data folder all the same."""
     root = (tmp_path / "kazma").as_posix()
-    staging = tmp_path / "kazma" / "kazma-data" / ".migrate-1"
-    (staging / "data").mkdir(parents=True)
-    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
-        conn.executescript(workspaces._SCHEMA)
-        for name, folder in (("data", "far/down/data/projects/a"), ("root", "b"), ("other", "far/down/database")):
-            conn.execute("INSERT INTO workspaces VALUES (?, ?, ?, '2026', 0)", (name, name, f"{root}/{folder}"))
-        conn.commit()
+    staging = _staged(tmp_path, {"data": f"{root}/far/down/data/projects/a", "root": f"{root}/b",
+                                 "other": f"{root}/far/down/database"})
+    with closing(sqlite3.connect(staging / "data" / "cron.db")) as conn:
+        conn.executescript(f"CREATE TABLE cron_jobs (prompt TEXT); INSERT INTO cron_jobs VALUES ('read {root}/far/down/data/a')")
     bundle = SimpleNamespace(has_file=lambda _name: False, manifest=SimpleNamespace(
         source_workspace_root=root if in_use else "", source_data_dir=f"{root}/far/down/data"))
     plan: list[str] = []
@@ -100,35 +113,29 @@ def test_each_path_moves_once(tmp_path, in_use):
     moves = [f"{root}/far/down/data -> {staging.parent}"] + [f"{root} -> /new/work"] * in_use
     assert plan[:len(moves)] == [f"  would rewrite {move}" for move in moves]
     assert done[:len(moves)] == [f"  rewriting paths: {move}" for move in moves]
-    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
-        found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
+    assert not report.warnings and report.rows_rewritten["cron.db"] == 1, "its text moves too, by its own rule"
     rest = "/new/work" if in_use else root
-    assert found == {"data": str(staging.parent / "projects" / "a"), "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
+    assert _folders(staging) == {"data": str(staging.parent / "projects" / "a"), "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
 
 
 def test_from_windows_to_linux_a_workspace_is_found(tmp_path):
-    staging = tmp_path / "kazma-data" / ".migrate-1"
-    (staging / "data").mkdir(parents=True)
-    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
-        conn.executescript(workspaces._SCHEMA)
-        for name, folder in (("in", r"C:\work\my project\api"), ("out", r"D:\else\where"), ("share", r"\\srv\data\x")):
-            conn.execute("INSERT INTO workspaces VALUES (?, ?, ?, '2026', 0)", (name, name, folder))
-        conn.commit()
+    staging = _staged(tmp_path, {"in": r"C:\work\my project\api", "out": r"D:\else\where", "share": r"\\srv\data\x"})
     bundle = SimpleNamespace(manifest=SimpleNamespace(source_workspace_root=r"C:\work", source_data_dir=""))
     importer._apply_path_rewrite(staging, bundle, "/srv/data", importer.ImportReport(), lambda _line: None)
-    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
-        found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
-    assert found == {"in": "/srv/data/my project/api", "out": r"D:\else\where", "share": r"\\srv\data\x"}
+    assert _folders(staging) == {"in": "/srv/data/my project/api", "out": r"D:\else\where", "share": r"\\srv\data\x"}
 
 
-def test_a_folder_that_stays_is_no_move(tmp_path):
+@pytest.mark.parametrize(("target", "says"), [("/w", ["  no recorded folder moves"] * 2),
+                                              ("D:\\", ["  would rewrite /w -> D:\\", "  rewriting paths: /w -> D:\\"])])
+def test_a_folder_that_stays_is_no_move(tmp_path, target, says):
     here = str(tmp_path / "kazma-data")
-    bundle = SimpleNamespace(manifest=SimpleNamespace(source_workspace_root="/w", source_data_dir=here))
+    bundle = SimpleNamespace(has_file=lambda _name: False,
+                             manifest=SimpleNamespace(source_workspace_root="/w", source_data_dir=here))
     lines: list[str] = []
-    report = importer.ImportReport(target_workspace_root="/w", target_data_dir=here)
+    report = importer.ImportReport(target_workspace_root=target, target_data_dir=here)
     importer._plan_path_rewrite(bundle, report, lines.append)
-    importer._apply_path_rewrite(tmp_path / "kazma-data" / ".migrate-1", bundle, "/w", report, lines.append)
-    assert lines == ["  no recorded folder moves"] * 2
+    importer._apply_path_rewrite(tmp_path / "kazma-data" / ".migrate-1", bundle, target, report, lines.append)
+    assert lines == says
 
 
 def test_an_older_move_file_gives_its_workspaces_to_the_owner(moved, tmp_path):

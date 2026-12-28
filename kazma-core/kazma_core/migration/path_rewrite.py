@@ -64,8 +64,8 @@ class PathMap:
     pairs: list[tuple[str, str]] = field(default_factory=list)
 
     def moves(self) -> list[tuple[str, str]]:
-        """The pairs without the folders that stay."""
-        return [(source, target) for source, target in self.pairs if source != target]
+        """The pairs to show, a drive as ``D:\\``, without the folders that stay."""
+        return [(s + "\\" * s.endswith(":"), t + "\\" * t.endswith(":")) for s, t in self.pairs if s != t]
 
     def is_empty(self) -> bool:
         """Whether nothing moves."""
@@ -73,23 +73,22 @@ class PathMap:
 
     def move(self, path: str) -> str:
         """Where a whole path lies now, written with its new computer's separators; a path that stays is unchanged."""
-        plain = path.replace("\\", "/")
         for source, target in self.pairs:
-            start = source.replace("\\", "/")
-            if plain.rstrip("/") == start or plain.startswith(start + "/"):
+            plain = path if source.startswith("/") else path.replace("\\", "/")  # on Linux a name may hold a backslash
+            start = source.replace("\\", "/").rstrip("/")
+            if plain.startswith(start + "/") or (start and plain == start):
                 if source == target:
                     return path
                 rest = plain[len(start):].rstrip("/")
                 if target.startswith("/"):
-                    return target + rest
+                    return target.rstrip("/") + rest or "/"
                 return target.replace("/", "\\") + (rest.replace("/", "\\") or "\\" * target.endswith(":"))
         return path
 
     def add(self, source: str, target: str) -> None:
         """Register a source→target path pair (both normalized as given). A
         folder that stays is a pair too: it doesn't move with the folder around it."""
-        source = (source or "").rstrip("/\\")
-        target = (target or "").rstrip("/\\")
+        source, target = (p.rstrip("/" if p.startswith("/") else "/\\") or p[:1] for p in (source or "", target or ""))
         if not source or not target:
             return
         # De-dup; keep first.
@@ -143,7 +142,7 @@ def build_path_map(
 #: A path form counts only as a whole prefix, not inside a longer name (audit
 #: L-17: ``/home/u/kazma-backup`` became ``<target>-backup`` when only
 #: ``/home/u/kazma`` was registered).
-_NOT_AFTER, _NOT_BEFORE = r"(?<![\w.-])", r"(?![\w.-])"
+_IN_A_NAME = r"\w.-"
 
 
 def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
@@ -165,31 +164,31 @@ def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
         return text, 0
     forms: list[tuple[str, str]] = []  # a source as written, and its new place; "" for a folder that stays
     for source, target in path_map:
+        if source == "/":
+            continue  # in a text a slash alone is no path
         forward, back = source.replace("\\", "/"), source.replace("/", "\\")
         new = "" if source == target else target
         forms += [(forward, new.replace("\\", "/")), (back, new.replace("/", "\\")), (back.replace("\\", "\\\\"), new)]
     if not any(form in text for form, _new in forms):
         return text, 0
     count = 0
-
-    def in_a_name(at: int) -> bool:  # a combining mark belongs to its letter, and is no \\w
-        return 0 <= at < len(text) and unicodedata.category(text[at]).startswith("M")
+    marks = "".join(c for c in sorted(set(text)) if unicodedata.category(c).startswith("M"))  # part of a name, no \\w
 
     def moved(match: re.Match[str]) -> str:
         nonlocal count
         at = int(match.lastindex or 1) - 1
         form, new = forms[at]
-        if not new or in_a_name(match.start() - 1) or in_a_name(match.end()):
+        if not new:
             return match[0]
         count += 1
         if at % 3 < 2:
-            return new
+            return new.rstrip("/\\") if text.startswith(("/", "\\"), match.end()) else new
         rest = match[0][len(form):]
-        return new + rest.replace("\\\\", "/") if new.startswith("/") else new.replace("\\", "\\\\") + rest
+        return (new.rstrip("/") + rest.replace("\\\\", "/") or "/") if new[0] == "/" else new.replace("\\", "\\\\") + rest
 
     choices = "|".join("(" + re.escape(form) + (r'(?:\\\\[^"\\/\s]+)*' if at % 3 == 2 else "") + ")"
                        for at, (form, _new) in enumerate(forms))
-    return re.sub(f"{_NOT_AFTER}(?:{choices}){_NOT_BEFORE}", moved, text), count
+    return re.sub(f"(?<![{marks}{_IN_A_NAME}])(?:{choices})(?![{marks}{_IN_A_NAME}])", moved, text), count
 
 
 def _parses(text: str) -> bool:

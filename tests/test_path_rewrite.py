@@ -33,19 +33,27 @@ def test_a_path_that_moved_is_not_moved_again() -> None:
     (r"C:\workshop", r"C:\workshop"), (r"\srv\data\x", r"\srv\data\x"), (r"C:\work\stays\a", r"C:\work\stays\a"),
     ("D:\\", "/mnt/d"), (r"D:\ع\z", "/mnt/d/ع/z"), (r"\\nas\team\a", "/mnt/team/a"),
     ("/old", "E:\\"), ("/old/عَ/old/f", r"E:\عَ\old\f"), ("/home/x", r"\\nas\home\x"),
+    ("/here/a\\b\\", "/there/a\\b\\"), ("/top", "/"), ("/top/a", "/a"), ("/", "/all"), ("/else/a/", "/all/else/a"),
 ])
 def test_a_whole_path_moves_once_and_is_written_as_the_new_computer_does(path: str, now: str) -> None:
     pm = PathMap()
     for source, target in ((r"C:\work", "/srv/data"), (r"C:\work\stays", r"C:\work\stays"), ("D:\\", "/mnt/d"),
-                           (r"\\nas\team", "/mnt/team"), ("/old", "E:\\"), ("/home", r"\\nas\home")):
+                           (r"\\nas\team", "/mnt/team"), ("/old", "E:\\"), ("/home", r"\\nas\home"),
+                           ("/here", "/there/"), ("/top", "/"), ("/", "/all")):
         pm.add(source, target)
     assert pm.move(path) == now
 
 
-def test_a_name_with_a_combining_mark_is_one_name() -> None:
+@pytest.mark.parametrize(("pairs", "text", "now"), [
+    ([("/old", "/new"), ("/old/part", "/else")], "/old/عَ/old/f /oldَ /old/हि/old /old/part\u0301/a /old/part/a",
+     ("/new/عَ/old/f /oldَ /new/हि/old /new/part\u0301/a /else/a", 4)),
+    ([("/old", "/"), ("/", "/mnt")], "/old/a or /old, 1 / 2", ("/a or /, 1 / 2", 2)),  # a slash alone is no path
+], ids=["a combining mark is part of a name", "a root is a folder"])
+def test_a_text_keeps_its_names(pairs, text, now) -> None:
     pm = PathMap()
-    pm.add("/old", "/new")
-    assert rewrite_text("/old/عَ/old/f /oldَ /old/हि/old", pm) == ("/new/عَ/old/f /oldَ /new/हि/old", 2)
+    for pair in pairs:
+        pm.add(*pair)
+    assert rewrite_text(text, pm) == now
 
 
 def test_forward_slash_linux_source_still_rewrites() -> None:
