@@ -222,13 +222,14 @@ class FileCheckpointStore:
         and an unchanged CRLF file was listed as changed.
         """
         from kazma_core.ide.hunks import file_diff, split_hunks
-        from kazma_core.tools.text_newlines import read_exact
-
         rec = self.get(checkpoint_id)
         if rec is None:
             return None
         files: list[dict[str, Any]] = []
         not_shown = 0
+        # Bound both DOM rows and long lines across all files. Keep the
+        # original snapshots for API callers, never a partial restore target.
+        rows_left, chars_left = 10_000, 500_000
         for item in rec.get("files") or []:
             path = str(item.get("path") or "")
             if not check_path_access(path, "read").allowed:
@@ -236,20 +237,40 @@ class FileCheckpointStore:
                 continue
             before = str(item.get("content") or "")
             after = ""
+            review_digest = ""  # As in _digest, missing differs from empty.
             try:
                 p = Path(path)
                 if p.is_file():
-                    after = read_exact(p)
+                    raw = p.read_bytes()
+                    review_digest = hashlib.sha256(raw).hexdigest()
+                    after = raw.decode("utf-8")
             except (OSError, UnicodeDecodeError):
                 after = ""
-            lines = file_diff(before, after, Path(path).name).splitlines()
-            diff_text = "\n".join(lines[:400])
+            diff_text = file_diff(before, after, Path(path).name)
+            shown = []
+            omitted_hunks = omitted_lines = 0
+            for hunk in split_hunks(diff_text):
+                body = hunk["diff"]
+                rows = body.count("\n") + 1
+                if rows > rows_left or len(body) > chars_left:
+                    omitted_hunks += 1
+                    omitted_lines += rows
+                    continue
+                shown.append(hunk)
+                rows_left -= rows
+                chars_left -= len(body)
+            if omitted_hunks:
+                headers = diff_text.split("\n", 2)[:2]
+                diff_text = "\n".join(headers + [h["diff"] for h in shown]) if shown else ""
             files.append({
                 "path": path,
                 "before": before,
                 "after": after,
+                "review_digest": review_digest,
                 "diff": diff_text,
-                "hunks": split_hunks(diff_text),
+                "hunks": shown,
+                "omitted_hunks": omitted_hunks,
+                "omitted_lines": omitted_lines,
                 "changed": before != after,
             })
         if not_shown:
@@ -258,7 +279,8 @@ class FileCheckpointStore:
         return {"id": rec["id"], "reason": rec.get("reason") or "", "files": files,
                 "not_shown": not_shown}
 
-    def plan(self, checkpoint_id: str, path: str = "", hunk_index: int | None = None) -> list[RestoreStep]:
+    def plan(self, checkpoint_id: str, path: str = "", hunk_index: int | None = None,
+             review_digest: str | None = None) -> list[RestoreStep]:
         """What a restore would do to each file, with nothing done yet.
 
         Every file the checkpoint holds, or with *path* that one, or with
@@ -288,36 +310,38 @@ class FileCheckpointStore:
             held = Path(access.resolved)
             if want is not None and held.resolve() != want:
                 continue
-            steps.append(self._step(item, held, str(rec["workspace_root"]), hunk_index))
+            steps.append(self._step(item, held, str(rec["workspace_root"]), hunk_index, review_digest))
         if want is not None and not steps:
             raise ValueError(refused or f"path not in checkpoint: {path}")
         return steps
 
     @staticmethod
-    def _step(item: dict[str, Any], p: Path, root: str, hunk_index: int | None) -> RestoreStep:
+    def _step(item: dict[str, Any], p: Path, root: str, hunk_index: int | None,
+              review_digest: str | None = None) -> RestoreStep:
         try:
             name = p.relative_to(root).as_posix()
         except ValueError:
             name = str(p)
-        now = _digest(p)
         # The stored text is the file's exact text, its own line endings
         # included: it goes back as bytes, never through text mode.
         held = str(item.get("content") or "")
         if hunk_index is None:
-            return RestoreStep(p, name, now, None if item.get("missing") else held.encode("utf-8"))
+            return RestoreStep(p, name, _digest(p), None if item.get("missing") else held.encode("utf-8"))
 
         from kazma_core.ide.hunks import apply_reverse_hunk, file_diff, split_hunks
-        from kazma_core.tools.text_newlines import existing_newline, in_newline_style, newline_of, read_exact
-
-        after = read_exact(p) if p.is_file() else ""
+        # Bind the review and approval to the same bytes used for numbering.
+        data = p.read_bytes() if p.is_file() else None
+        now = hashlib.sha256(data).hexdigest() if data is not None else ""
+        if review_digest is not None and now != review_digest:
+            raise StaleRestore("ide.review_stale")
+        after = (data or b"").decode("utf-8")
         hunks = split_hunks(file_diff(held, after, p.name))
         if not 0 <= hunk_index < len(hunks):
             raise ValueError("hunk_index out of range")
         header = str(hunks[hunk_index].get("header") or "")
-        body = str(hunks[hunk_index].get("diff") or "").splitlines()[1:]
+        body = str(hunks[hunk_index].get("diff") or "").split("\n")[1:]
         rewritten = apply_reverse_hunk(after, header, body)
-        newline = existing_newline(p) or newline_of(held)
-        return RestoreStep(p, name, now, in_newline_style(rewritten, newline).encode("utf-8"), header)
+        return RestoreStep(p, name, now, rewritten.encode("utf-8"), header)
 
     def apply(self, steps: list[RestoreStep]) -> list[str]:
         """Do what :meth:`plan` said, or nothing: a file that is no longer as

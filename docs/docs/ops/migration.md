@@ -169,7 +169,7 @@ Checks bundle integrity: structure, manifest compatibility, per-file sha256, vau
 ### `kazma migrate import`
 
 ```bash
-kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
+kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run] [--force]
 ```
 
 | Flag | Default | Purpose |

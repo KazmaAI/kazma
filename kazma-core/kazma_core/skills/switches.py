@@ -148,6 +148,9 @@ def _tools_switched_off() -> set[str]:
 
 def load_tool_switches() -> frozenset[str]:
     """Read the tool switches now (at boot); the names switched off."""
+    from kazma_core.division_runtime import prime_division
+
+    prime_division()
     return frozenset(_tools_switched_off())
 
 

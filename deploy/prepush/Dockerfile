@@ -24,5 +24,5 @@ WORKDIR /work
 COPY requirements.txt /tmp/requirements.txt
 # An environment of that account's own: each run installs Kazma into it.
 RUN python -m venv /home/runner/venv \
-    && /home/runner/venv/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt
+    && /home/runner/venv/bin/pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.txt
 ENV PATH=/home/runner/venv/bin:$PATH PYTHONUNBUFFERED=1 KAZMA_DB_BACKEND=sqlite

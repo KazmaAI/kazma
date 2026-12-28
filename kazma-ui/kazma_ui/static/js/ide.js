@@ -829,11 +829,14 @@ function ideApp() {
 
     reviewHunkHtml(file) {
       var esc = function (s) {
-        return String(s || ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return window.KazmaBidi.markHidden(s || ' ')[0].replace(/&/g, '&amp;').replace(/</g, '&lt;');
       };
       var diff = String((file && file.diff) || '');
       if (diff) {
-        return diff.split('\n').slice(0, 120).map(function (ln) {
+        const rows = diff.split('\n');
+        return (file.preview ? rows.slice(0, file.preview) : rows).map(function (ln, i) {
+          // A CR before the EOF marker belongs to the unterminated line.
+          if (rows[i + 1] !== '\\ No newline at end of file') ln = ln.replace(/\r$/, '');
           var cls = 'hitl-diff-ctx';
           if (ln.charAt(0) === '+' && ln.charAt(1) !== '+') cls = 'hitl-diff-add';
           else if (ln.charAt(0) === '-' && ln.charAt(1) !== '-') cls = 'hitl-diff-del';
@@ -842,13 +845,37 @@ function ideApp() {
         }).join('');
       }
       var lines = [];
-      String((file && file.before) || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String((file && file.before) || '').split(/\r?\n/).forEach(function (ln) {
         lines.push('<div class="hitl-diff-del"' + window.KazmaBidi.rowDir(ln) + '>- ' + esc(ln) + '</div>');
       });
-      String((file && file.after) || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String((file && file.after) || '').split(/\r?\n/).forEach(function (ln) {
         lines.push('<div class="hitl-diff-add"' + window.KazmaBidi.rowDir(ln) + '>+ ' + esc(ln) + '</div>');
       });
       return lines.join('');
+    },
+
+    reviewPreview(hunk) {
+      const preview = 120;
+      const extra = hunk.diff.split('\n').length - preview;
+      return {
+        ...hunk, preview, expanded: false,
+        more: extra > 0 ? window.kazmaCount('ide.review_more', extra) : '',
+        html: this.reviewHunkHtml({ diff: hunk.diff, preview }),
+      };
+    },
+
+    toggleReview(hunk) {
+      hunk.expanded = !hunk.expanded;
+      hunk.html = this.reviewHunkHtml({ diff: hunk.diff, preview: hunk.expanded ? 0 : hunk.preview });
+    },
+
+    reviewEnding(text) {
+      if (!text) return '';
+      const styles = [];
+      if (/(^|[^\r])\n/.test(text)) styles.push('LF');
+      if (text.includes('\r\n')) styles.push('CRLF');
+      if (/\r(?!\n)/.test(text)) styles.push('CR');
+      return styles.join(' + ');
     },
 
     async openLatestReview() {
@@ -869,14 +896,19 @@ function ideApp() {
         }
         var self = this;
         changed.forEach(function (f) {
-          f.hunks = (f.hunks || []).map(function (h) {
-            return {
-              index: h.index,
-              header: h.header,
-              diff: h.diff,
-              html: self.reviewHunkHtml({ diff: h.diff }),
-            };
-          });
+          f.hunks = (f.hunks || []).map(h => self.reviewPreview(h));
+          f.omission = f.omitted_hunks ? self._tx('ide.review_omitted', '', {
+            changes: f.omitted_hunks, lines: f.omitted_lines,
+          }) : '';
+          const before = self.reviewEnding(f.before);
+          const after = self.reviewEnding(f.after);
+          f.endings = before && after && before !== after
+            ? self._tx('ide.review_endings', '', { before, after }) : '';
+          if (before === after && before.includes('+') &&
+              f.before.match(/\r\n?|\n/g).join(',') !== f.after.match(/\r\n?|\n/g).join(',')) {
+            f.endings = self._tx('ide.review_mixed', '', { before });
+          }
+          f.displayPath = window.KazmaBidi.markHidden(f.path)[0];
         });
         this.review = { id: data.id, files: changed, notShown: notShown };
         this.reviewOpen = true;
@@ -887,20 +919,24 @@ function ideApp() {
       this.reviewOpen = false;
     },
 
-    async rejectHunk(path, hunkIndex) {
+    async rejectHunk(path, hunkIndex, reviewDigest) {
       if (!this.review.id || !path) return;
       this.busy = true;
       try {
         var data = await this._post(
           '/api/ide/checkpoints/' + encodeURIComponent(this.review.id) + '/restore-hunk',
-          { path: path, hunk_index: hunkIndex }
+          { path: path, hunk_index: hunkIndex, review_digest: reviewDigest }
         );
         if (data.ok) {
           this.toast(this._tx('ide.toast_hunk_restored', 'Hunk restored'), true);
           await this.openLatestReview();
           if (this.currentFile) this.openFile(this.currentFile);
+        } else if (data.stale) {
+          this.toast(this._tx('ide.review_stale', ''), false);
+          await this.openLatestReview();
         } else {
           this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);
+          await this.openLatestReview();  // The file may have changed while the card waited.
         }
       } catch (err) {
         this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);

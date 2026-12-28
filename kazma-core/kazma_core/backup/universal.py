@@ -22,6 +22,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from kazma_core.atomic_files import atomic_write_text
+from kazma_core.backup import rclone_policy
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +314,7 @@ async def _rclone_list_copies(base_remote: str) -> dict[str, Any]:
             subprocess.run,
             [rclone, "lsf", "--dirs-only", "--", base_remote],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_RCLONE_PRUNE_CALL_S,
+            env=rclone_policy.remote_env(), timeout=_RCLONE_PRUNE_CALL_S,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"rclone lsf timed out after {_RCLONE_PRUNE_CALL_S}s"}
@@ -339,7 +340,7 @@ async def _rclone_delete_copy(base_remote: str, name: str) -> dict[str, Any]:
             subprocess.run,
             [rclone, "purge", "--drive-use-trash=false", "--", target],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_RCLONE_PRUNE_CALL_S,
+            env=rclone_policy.remote_env(), timeout=_RCLONE_PRUNE_CALL_S,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"rclone purge timed out after {_RCLONE_PRUNE_CALL_S}s"}
@@ -648,6 +649,16 @@ def _plain_copy_refused() -> str:
             "Offsite Backup (Cloud Sync) turn off \"Send an unencrypted copy (a zip) after each backup\".")
 
 
+def _copy_message(value: Any) -> str:
+    """Provider replies, command output and old manifests can quote credentials."""
+    from kazma_core.errors import redact_secrets
+    from kazma_core.security.url_credentials import mask_url_userinfo
+
+    lines = str(value or "").splitlines()
+    message = " ".join(lines).strip()
+    return redact_secrets(mask_url_userinfo(message or "Offsite copy failed"))[:300]
+
+
 def _offsite_sync(dest: Path) -> dict[str, Any]:
     """Upload the finished backup to the configured cloud provider (fail-open).
 
@@ -655,7 +666,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
     into ONE archive (manifest included) and uploaded as a single file via the
     native cloud_sync providers (Google Drive / OneDrive / WebDAV / S3).
     Falls back to the legacy rclone folder copy if only ``rclone_remote`` is
-    set. Never raises — any error logs and skips.
+    set. An enabled destination that cannot upload reports a failure.
     """
     import asyncio
 
@@ -686,12 +697,10 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
             }
         rclone = await asyncio.to_thread(_rclone_exe)
         if rclone is None:
-            return {"skipped": "rclone not found on PATH (configure a native provider instead)"} if not reason else {
+            return {"ok": False, "error": "rclone not found on PATH"} if not reason else {
                 "ok": False, "error": reason, "note": "rclone not on PATH",
             }
         import subprocess
-
-        from kazma_core.backup import rclone_policy
 
         try:
             base_remote = rclone_policy.validate_remote(cfg["rclone_remote"])
@@ -706,6 +715,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                 [rclone, "copy", "--transfers", "4",
                  *_offsite_rclone_excludes(dest),
                  "--", str(dest), remote],
+                env=rclone_policy.remote_env(),
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=1800,
@@ -730,7 +740,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                 pattern=_RCLONE_COPY, current=f"{dest.name}/", keep=offsite_keep(cfg.get("keep")),
             ))
             return out
-        err = (proc.stderr or "")[:300]
+        err = _copy_message(proc.stderr)
         logger.warning("[universal-backup] rclone offsite sync failed: %s", err)
         return {"ok": False, "remote": remote, "via": "rclone",
                 "error": f"{reason} | rclone: {err}" if reason else err}
@@ -739,12 +749,12 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
         # Native providers take priority
         if cfg["provider"]:
             try:
-                from kazma_core.backup.cloud_sync import get_sync_provider
+                from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 # Settings and vault reads, then a zip of the backup (audit 2026-10-26 AUD-111).
                 provider = await asyncio.to_thread(get_sync_provider)
                 if provider is None:
-                    return {"skipped": f"unknown provider: {cfg['provider']}"}
+                    return {"ok": False, "error": f"Unknown provider: {provider_label(cfg['provider'])}"}
                 try:
                     zip_path = await asyncio.to_thread(_zip_backup_dir, dest)
                 except Exception as exc:
@@ -771,16 +781,11 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                         pattern=_NATIVE_COPY, current=zip_path.name, keep=offsite_keep(cfg.get("keep")),
                     ))
                     return result
-                logger.warning(
-                    "[universal-backup] offsite sync failed: %s — trying rclone",
-                    result.get("error"),
-                )
-                primary_error = str(result.get("error") or "native provider failed")
+                primary_error = _copy_message(result.get("error"))
+                logger.warning("[universal-backup] offsite sync failed: %s — trying rclone", primary_error)
             except Exception as exc:
-                logger.warning(
-                    "[universal-backup] native offsite sync error: %s — trying rclone", exc
-                )
-                primary_error = str(exc)
+                primary_error = _copy_message(str(exc) or type(exc).__name__)
+                logger.warning("[universal-backup] native offsite sync error: %s — trying rclone", primary_error)
             # The fallback runs once, outside the native path's handler
             # (audit 2026-10-26 AUD-045): inside it, a fallback that raised
             # was caught there and rclone ran again.
@@ -1253,24 +1258,46 @@ def _prune(retention: int) -> int:
     return deleted
 
 
-def _read_retention() -> int:
-    """Live-read the backup retention (env override → ``backups.retention``).
+_retention_warned = False
+_retention_lock = threading.Lock()
 
-    ``KAZMA_BACKUP_RETENTION`` wins, then the
-    ConfigStore key, then the default of 7. Clamped to >= 1, never raises.
-    """
+
+def _warn_retention(env: str, why: str, kept: int) -> None:
+    global _retention_warned
+    with _retention_lock:
+        if not _retention_warned:
+            logger.warning("%s %s, using %d backup(s)",
+                           "KAZMA_BACKUP_RETENTION" if env else "backups.retention", why, kept)
+            _retention_warned = True
+
+
+def retention_setting(unreadable: int = _DEFAULT_RETENTION) -> tuple[int, bool]:
+    """Effective number of local copies and whether the environment sets it;
+    *unreadable* when the settings can't be read now."""
+    env = (os.environ.get("KAZMA_BACKUP_RETENTION") or "").strip()
     try:
-        env = (os.environ.get("KAZMA_BACKUP_RETENTION") or "").strip()
         if env:
-            return max(1, int(env))
-        from kazma_core.config_store import get_config_store
+            value = int(env)
+        else:
+            from kazma_core.config_store import get_config_store
 
-        val = get_config_store().get("backups.retention")
-        if val is not None:
-            return max(1, int(val))
+            stored = get_config_store().get("backups.retention")
+            value = _DEFAULT_RETENTION if stored is None else int(stored)
+    except (TypeError, ValueError):
+        _warn_retention(env, "is not a whole number", _DEFAULT_RETENTION)
+        return _DEFAULT_RETENTION, bool(env)
     except Exception:
-        logger.debug("[universal-backup] retention read failed", exc_info=True)
-    return _DEFAULT_RETENTION
+        logger.warning("[universal-backup] retention read failed", exc_info=True)
+        return unreadable, bool(env)
+    if value < 1:
+        _warn_retention(env, "is below the minimum", 1)
+        value = 1
+    return value, bool(env)
+
+
+def _read_retention() -> int:
+    # Settings that can't be read now delete no backup: the next run does.
+    return retention_setting(unreadable=3650)[0]
 
 
 # Offsite failure is a slow-moving condition, not an incident: it stays
@@ -1604,7 +1631,7 @@ def _alert_on_backup_gaps(
             alert(
                 "backup.offsite_failed",
                 "Backups are LOCAL ONLY -- the offsite copy is failing.",
-                f"{str(offsite.get('error') or 'unknown error')[:300]} "
+                f"{_copy_message(offsite.get('error'))} "
                 "A single disk failure would take the data and every backup "
                 "generation with it. Re-authorise the cloud provider in "
                 "Settings to restore offsite protection.",
@@ -1923,6 +1950,8 @@ def list_universal_backups() -> list[dict[str, Any]]:
                 # Cloud sync status from the manifest (written after the sync).
                 offsite = m.get("offsite") or {}
                 entry["cloud_synced"] = bool(offsite.get("ok"))
+                if offsite.get("ok") is False:
+                    entry["cloud_error"] = _copy_message(offsite.get("error"))
                 entry["cloud_remote"] = offsite.get("remote", "")
                 # The encrypted cloud copy (restic's "cloud" repository): a
                 # backup whose zip is off is not "local only" when it went.

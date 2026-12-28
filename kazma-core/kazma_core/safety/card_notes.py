@@ -80,7 +80,7 @@ NOTE_TEXT: dict[str, dict[str, str]] = {
     },
     "print_limits": {
         "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
-        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. لا تُنشأ النسخة إذا كان في الملف نماذج أو تعليقات أو روابط غير مدعومة. احتفظ بالأصل.",
     },
     "document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. "
@@ -354,6 +354,14 @@ def _budgets(lang: str) -> list[tuple[str, int]]:
     if lang in ("ar", "en"):
         return [(lang, _FORGET_BUDGET)]
     return [("ar", _FORGET_BUDGET // 2), ("en", _FORGET_BUDGET // 2)]
+
+
+def text_missing(card: Any) -> bool:
+    """A card missing any of its text can only be denied."""
+    return isinstance(card, dict) and any(
+        isinstance(note, dict) and note.get("code") == "text_missing"
+        for note in card.get("card_notes") or ()
+    )
 
 
 def card_fields(card: Any) -> dict[str, Any]:

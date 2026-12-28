@@ -66,6 +66,8 @@ async def compose(req: SendRequest, sender: str,
         mark = "Re" if req.action == "reply" else "Fwd"
         try:
             original = await read(req.message_id)
+        except NotSent:
+            raise  # The backend requires a verified original even for a reply.
         except Exception as exc:  # noqa: BLE001 -- whatever stopped it, there is nothing to forward
             if req.action == "forward":
                 raise NotSent(f"The mail to forward could not be read, so nothing was sent ({exc}).") from exc

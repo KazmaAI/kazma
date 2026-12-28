@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
+import kazma_core.swarm.task
 from kazma_core.swarm.config import SwarmConfig
 from kazma_core.swarm.engine import SwarmEngine
 from kazma_core.swarm.task import SwarmTask, TaskResult, TaskStatus
@@ -142,8 +144,8 @@ def test_stored_swarm_answers(monkeypatch, tmp_path, case):
                                           aggregated_output=words, error="deadline" if failed else None)
                 assert checked in answer
                 assert task.id in answer and task.status.value in answer
-            assert len(fence_spans(answer)) == (2 if case == "failed" else 1)
-            assert words in answer
+            ((_, _, left, right),) = fence_spans(answer)
+            assert words in answer[left:right] and (case != "failed" or "deadline" in answer[left:right])
             assert turn_sources([{"role": "user", "content": "go"},
                                  {"role": "tool", "name": "wait_for_child_run", "content": answer}])
             assert classify_tool_result({"content": answer}) == ToolOutcome.OK
@@ -158,12 +160,21 @@ def test_stored_swarm_answers(monkeypatch, tmp_path, case):
         if case in ("pause", "restart"):
             task.status = TaskStatus.PAUSED
             assert store.persist_task(task)
+            looks, look = [], child._query_child
+            monkeypatch.setattr(child, "_query_child", lambda *a: looks.append(1) or look(*a))
+            monkeypatch.setattr(child, "_POLL_INTERVAL_S", 0.0)
+            now = [0.0]
+            monkeypatch.setattr(child, "time", SimpleNamespace(monotonic=lambda: now.append(now[-1] + 10) or now[-1]))
+            answer = asyncio.run(child.wait_for_child_run_impl("swarm", task.id, 600, reattaching=case == "restart"))
+            assert "paused" in answer and answer.startswith(STILL_RUNNING_PREFIX) == (case == "pause")
             if case == "restart":
-                answer = asyncio.run(child.wait_for_child_run_impl("swarm", task.id, 0, reattaching=True))
-                assert "paused" in answer and not answer.startswith(STILL_RUNNING_PREFIX)
-            else:
-                for answer in (wait(), check()):
-                    assert answer.startswith(STILL_RUNNING_PREFIX) and "approval" in answer
+                assert len(looks) == 1, "the chat goes on at once"
+                return
+            assert len(looks) > 1 and now[-1] <= 120, "it waits, but not until the tool's own time is up"
+            seen, read_task = [], kazma_core.swarm.task.readable_task
+            monkeypatch.setattr(kazma_core.swarm.task, "readable_task", lambda *a: seen.append(1) or read_task(*a))
+            answer = asyncio.run(reg.execute("check_swarm_task", {"task_id": task.id, "wait_seconds": 1}))["content"]
+            assert answer.startswith(STILL_RUNNING_PREFIX) and "approval" in answer and len(seen) > 1
             return
         if case == "cancelled":
             task.status = TaskStatus.CANCELLED

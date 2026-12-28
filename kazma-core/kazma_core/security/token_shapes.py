@@ -31,10 +31,21 @@ __all__ = ["MASK", "TOKEN_SHAPES", "has_token", "mask_tokens"]
 MASK = "****"
 
 _B64 = r"[A-Za-z0-9_\-]"
+_HTTP = r"https?:\\?/\\?/"
+# JSON may escape a slash. Shell separators and closing punctuation end the URL.
+_HOOK_TAIL = r"(?:[-a-z0-9._~%/?&=+:@!*]|\\/)++"
 
-#: (name, pattern). A pattern with a group named ``keep``/``keep_bot`` keeps
-#: that part (an Authorization scheme's word) and masks the rest.
+#: Groups in _KEEP_GROUPS preserve an authorization scheme or webhook host.
 TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
+    ("slack_hook", r"(?i:(?P<keep_slack>" + _HTTP + r"hooks\.slack(?:-gov)?\.com(?::443)?)"
+                   r"\\?/(?:services|workflows|triggers|actions|commands)\\?/" + _HOOK_TAIL + ")"),
+    ("discord_hook", r"(?i:(?P<keep_discord>" + _HTTP + r"(?:(?:canary|ptb|www)\.)?discord(?:app)?\.com(?::443)?)"
+                     r"\\?/api\\?/(?:v\d++\\?/)?webhooks\\?/\d++\\?/" + _HOOK_TAIL + ")"),
+    ("teams_hook", r"(?i:(?P<keep_teams>" + _HTTP + r"(?:[\w-]++\.webhook|outlook)\.office\.com(?::443)?)"
+                   r"\\?/webhook(?:b2)?\\?/" + _HOOK_TAIL + ")"),
+    ("workflow", r"(?i:(?P<keep_flow>" + _HTTP + r"[\w.-]+?\.(?:logic\.azure|api\.powerplatform)\.com(?::443)?)"
+                 r"(?=\\?/|\?)" + _HOOK_TAIL + ")"),
+    ("signature", r"(?i:(?P<keep_sig>(?:[?&]|\\u0026|%26)(?:amp;)*+sig(?:=|%3d))(?:[-a-z0-9._~%/?=+:@!*]|\\/)++)"),
     # An Authorization header's credential: Bearer/Basic/Token, 16+ with a
     # digit or 24+ ("basic configuration" is prose); Discord's "Bot" carries
     # its dotted token.
@@ -44,6 +55,8 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
     ("discord_token", r"(?<![A-Za-z0-9_\-])[MNO]" + _B64 + r"{23,27}\." + _B64 + r"{6}\." + _B64 + r"{27,}+"),
     ("openai_stripe", r"\b(?:sk|rk)[\-_]" + _B64 + r"{8,}+"),
     ("slack", r"\bx(?:ox[abeoprs]|app)-[A-Za-z0-9\-]{8,}+"),
+    ("npm", r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}+(?:_[A-Za-z0-9]{36,}+)*+"),
+    ("pypi", r"\bpypi-AgE" + _B64 + r"{29,}+"),
     ("github", r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}+"),
     ("gitlab", r"\bglpat-[A-Za-z0-9_\-]{16,}+"),
     ("huggingface", r"\bhf_[A-Za-z0-9]{20,}+"),
@@ -60,7 +73,7 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
 )
 
 _COMPILED = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in TOKEN_SHAPES))
-_KEEP_GROUPS = ("keep", "keep_bot")
+_KEEP_GROUPS = ("keep", "keep_bot", "keep_slack", "keep_discord", "keep_teams", "keep_flow", "keep_sig")
 
 
 def _replace(match: re.Match[str], mask: str) -> str:

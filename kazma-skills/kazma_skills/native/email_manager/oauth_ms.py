@@ -105,13 +105,13 @@ async def start_device_code_flow(*, purpose: str = "mail", account: str = "") ->
         problem = alias_problem(alias, kind="microsoft")
         if problem:
             return {"ok": False, "code": "bad_account_name", "error": problem}
-    client_id = _client_id()
+    client_id = await asyncio.to_thread(_client_id)
     if not client_id:
         return {
             "ok": False,
             "error": "EMAIL_MS_CLIENT_ID is not set. Register an Azure app (public client) first.",
         }
-    tenant = _tenant()
+    tenant = await asyncio.to_thread(_tenant)
     url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode"
     async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as client:
         r = await client.post(

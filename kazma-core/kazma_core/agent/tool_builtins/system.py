@@ -949,6 +949,10 @@ def register_system_tools(registry: Any) -> None:
         # "auto" task to the alphabetically first worker: a coding task went
         # to "analyst".
         auto = (worker or "auto").strip().lower() == "auto"
+        from kazma_core.swarm.registry import worker_refusal
+
+        if not auto and (reason := worker_refusal(worker, prompt, engine)):
+            raise RefusedBeforeEffect(reason)
         workers = ["auto"] if auto else [worker]
 
         # Whether the chat is under /unrestricted, recorded on the task: the

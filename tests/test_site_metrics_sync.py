@@ -293,7 +293,10 @@ def workflow_problems(sync_text: str, ci_text: str) -> list[str]:
     problems = []
     triggers = set(_triggers(wf))
     if triggers != {"schedule", "workflow_dispatch"}:
-        problems.append(f"runs on {sorted(triggers)}: daily and by hand only (each run rebuilds a site preview)")
+        problems.append(f"runs on {sorted(triggers)}: weekly and by hand only (each run rebuilds a site preview)")
+    crons = [str(entry.get("cron")) for entry in _triggers(wf).get("schedule") or []]
+    if not (len(crons) == 1 and re.fullmatch(r"\d+ \d+ \* \* [0-6]", crons[0])):
+        problems.append(f"scheduled at {crons}: once a week")
     grants = [wf.get("permissions")] + [j.get("permissions") for j in (wf.get("jobs") or {}).values()]
     if wf.get("permissions") != {"contents": "read"} or any(
         "write" in json.dumps(g) for g in grants if g is not None
@@ -315,6 +318,13 @@ def test_the_sync_workflow_keeps_its_rules():
     assert workflow_problems(
         WORKFLOW.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8")
     ) == []
+
+
+@pytest.mark.parametrize("cron", ["23 4 * * *", "23 4 * * 1-5", "23 * * * 0"])
+def test_negative_control_more_than_one_run_a_week_is_a_problem(cron):
+    sync = WORKFLOW.read_text(encoding="utf-8").replace("23 4 * * 0", cron)
+    problems = workflow_problems(sync, CI.read_text(encoding="utf-8"))
+    assert problems == [f"scheduled at {[cron]}: once a week"]
 
 
 def secret_isolation_problems(sync_text: str) -> list[str]:
@@ -402,7 +412,7 @@ def refresh_gates(sync, ci):
                and not step.get("continue-on-error") for step in gate["steps"])
 
 
-def test_daily_and_pr_gates_are_wired_and_independent_of_publication():
+def test_weekly_and_pr_gates_are_wired_and_independent_of_publication():
     sync, ci = WORKFLOW.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8")
     refresh_gates(sync, ci)
     with pytest.raises(AssertionError):

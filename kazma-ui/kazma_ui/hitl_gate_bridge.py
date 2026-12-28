@@ -36,6 +36,7 @@ __all__ = [
     "gate_claimed",
     "gate_claimed_for_thread",
     "gate_is_pending",
+    "json_card",
     "gate_names_interrupt",
     "gate_not_pending",
     "gate_resuming",
@@ -51,8 +52,7 @@ __all__ = [
 async def _gate_row(gate_id: str) -> Any | None:
     """The registry's row for *gate_id*, or None: off, unreadable, or unknown.
 
-    Fail-open on plumbing, never on a recorded decision: a registry that
-    cannot be read must not block a human who is waiting.
+    For display and probes only. An answer must distinguish a read failure.
     """
     try:
         from kazma_core.safety.hitl_gates import (
@@ -68,40 +68,39 @@ async def _gate_row(gate_id: str) -> Any | None:
         return None
 
 
-async def gate_not_pending(thread_id: str, gate_id: str) -> str:
-    """The gate's state when the registry says it is NOT awaiting an answer.
-
-    Returns ``""`` to mean "no objection": the registry is off, has never
-    heard of this id, or still has it ``pending``. Only a definite,
-    on-the-record "this gate already has its decision" refuses a resume,
-    because the dashboard, the TUI and the gateway all reach the approve
-    routes with ids the registry may not carry, and none of them should
-    start failing over a lookup miss.
-
-    ``LIVE_STATES`` is ``("pending", "claimed", "resuming")``: a claimed or
-    resuming gate has already been answered by someone. Only ``pending`` is
-    an open question.
-
-    **This lives here, and not in a route module, because there is more than
-    one mouth.** It was written inside ``routes_direct/misc.py`` for the HTTP
-    approve route, which left the WebSocket ``approve_tool`` path resuming
-    whatever interrupt happened to be live — the identical defect, one
-    transport over, closed on one side only. Establishing that a THREAD is
-    paused is not the same question as "is the gate the human answered still
-    open": after a resume the graph pauses again, so a retry or a double
-    click arriving late finds a pause and decides the NEXT ask. A gate
-    identity check that only one caller performs is not a check.
-    """
+async def gate_not_pending(thread_id: str, gate_id: str, *,
+                           live: tuple[str, dict[str, Any]] | None = None, approved: bool = False) -> str:
+    """Report recorded decisions. A live answer also needs positive proof of identity."""
     if not gate_id:
         return ""
-    row = await _gate_row(gate_id)
+    if live is None:
+        row = await _gate_row(gate_id)
+    else:
+        from kazma_core.safety.hitl_gates import gate_for_async
+
+        try:
+            if not registry_on():
+                return "unavailable"
+            row = await gate_for_async(gate_id)
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
+            return "unavailable"
+    from kazma_core.safety.card_notes import text_missing
+
     if row is None:
-        return ""
+        if live is not None and gate_id != live[0]:
+            return "missing"
+        # The very pause the chat waits on, whose row was never written: the claim writes it.
+        return "text_missing" if live is not None and approved and text_missing(live[1]) else ""
     if str(getattr(row, "thread_id", "") or "") not in ("", thread_id):
         # Someone else's gate id on this thread. Refusing by state would
         # be an accident; refuse by ownership and say so.
         return "foreign"
     state = str(getattr(row, "state", "") or "")
+    if state == "pending" and live is not None:
+        if not _matches(row, thread_id, *live):
+            return "different"
+        if approved and (row.text_missing() or text_missing(live[1])):
+            return "text_missing"
     return "" if state == "pending" else (state or "")
 
 
@@ -126,19 +125,12 @@ async def gate_is_pending(thread_id: str, gate_id: str) -> bool:
 async def gate_names_interrupt(
     thread_id: str, gate_id: str, live_iid: str, live_payload: dict[str, Any] | None,
 ) -> bool:
-    """Whether the card *gate_id* is the interrupt the checkpoint is paused at.
-
-    True when the registry's row for it is that interrupt's and holds its very
-    calls (``hitl_gates.is_card_of``); True too for an id the registry has
-    never heard of (legacy clients, a registry that is off). False only on a
-    definite answer: the registry holds *gate_id* and it is another gate, or
-    shows other calls. After a Time Travel restore, gate A's still-live card
-    decided whatever the graph would run next (TT-02); a card for two file
-    writes approved two others (2026-12-25).
-    """
+    """A transcript card can only stand for a verified live interrupt."""
     row = await _gate_row(gate_id) if gate_id else None
-    if row is None:
-        return True
+    return row is not None and _matches(row, thread_id, live_iid, live_payload)
+
+
+def _matches(row: Any, thread_id: str, live_iid: str, live_payload: dict[str, Any] | None) -> bool:
     from kazma_core.safety.hitl_gates import is_card_of
 
     return is_card_of(row, live_iid, _alias_for(thread_id, live_payload or {}))
@@ -249,10 +241,12 @@ async def gate_claimed(
     tool: str = "",
     payload: dict[str, Any] | None = None,
     strict: bool = False,
+    named_gate: str = "",
 ) -> str:
-    """Record the human decision. Missing row ⇒ create-then-claim (the
-    crash-between-interrupt-and-write case — checkpoint said it existed,
-    the approve endpoint verified it, so the registry must reflect it)."""
+    """Record the human decision on the pause the caller verified.
+    Its row may not be written yet (a crash between the pause and the write): it is written here.
+    *named_gate* is the card the answer named: by any other id than the pause's own, its row must still be there.
+    """
     if not registry_on():
         if strict:
             raise RuntimeError("Durable approval recording is disabled")
@@ -268,6 +262,8 @@ async def gate_claimed(
         )
 
         gid = str(interrupt_id or "").strip()
+        if named_gate not in ("", gid) and await gate_for_async(named_gate) is None:
+            raise TransitionConflict(named_gate, "pending", None)
         row = await gate_for_async(gid) if gid else None
         if row is None:
             # Reconcile-on-approve: legacy verified a real pending interrupt.
@@ -514,6 +510,33 @@ async def gate_claimed_for_thread(
     return ""
 
 
+def json_card(value: Any) -> Any:
+    """Keep non-finite arguments visible on registry, checkpoint and sampling cards."""
+    import math
+
+    if isinstance(value, float) and not math.isfinite(value):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {key: json_card(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_card(item) for item in value]
+    return value
+
+
+def worker_tip(row: Any) -> str:
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.safety.yolo import yolo_allowed
+    from kazma_ui.i18n import current_language, t
+    from kazma_ui.routes_direct.misc import worker_may_use_yolo
+
+    try:
+        if worker_may_use_yolo(row) and yolo_allowed():
+            return t("chat.worker_yolo_tip", current_language())
+    except (*store_errors(), LookupError) as exc:
+        logger.warning("Worker hint unavailable (%s)", type(exc).__name__)
+    return ""
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -561,13 +584,14 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
         item["answered_by"] = list(payload["answered_by"])
         item["answered_by_names"] = list(payload.get("answered_by_names") or [])
     if item["mechanism"] == "swarm_bus":
-        item.update(always_ask=True, yolo_allowed=False)
-    return item
+        item.update(always_ask=True, yolo_allowed=False, worker_tip=payload.get("worker_tip", ""))
+    return json_card(item)
 
 
 def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
     item = gate_row_to_pending_item_fields(row)
     if item["mechanism"] == "swarm_bus":
+        item["worker_tip"] = worker_tip(row)
         return item
     # Countdown surface: an unattended card auto-denies at the watchdog
     # deadline — show it counting down instead of dropping silently.

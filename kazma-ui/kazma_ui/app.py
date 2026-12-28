@@ -21,7 +21,7 @@ import time
 
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from kazma_core.security.boot_guard import env_flag
+from kazma_core.security.boot_guard import env_flag, secret_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +102,23 @@ def _ensure_generated_secrets() -> None:
         os.environ["KAZMA_SECRET"] = generated
         try:
             where = persist_generated_secret("KAZMA_SECRET", generated)
-            logger.info("[Auth] Auto-generated KAZMA_SECRET and kept it in %s", where)
+            logger.info("[Auth] Saved the sign-in secret in %s", where)
         except Exception as exc:  # noqa: BLE001 -- boot goes on; sessions end at a restart
-            logger.warning("[Auth] Could not keep the auto-generated KAZMA_SECRET: %s", exc)
+            from kazma_core.env_files import _install_env_file
+
+            reason = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
+            logger.warning("[Auth] Could not save the sign-in secret. Reason: %s", reason)
+            try:
+                where = _install_env_file()
+            except OSError:
+                where = "the installation's .env"
+            told = (f"Could not save the secret. You cannot sign in with it. Set KAZMA_SECRET in {where} "
+                    "and restart Kazma. تعذّر حفظ السر ولا يمكن الدخول به. اضبطه في الملف وأعد تشغيل كاظمه.")
+        else:
+            told = (f"If Kazma asks you to sign in, use KAZMA_SECRET from {where}. "
+                    "إذا طلبت كاظمه تسجيل الدخول، استخدم قيمة KAZMA_SECRET من هذا الملف.")
+        with suppress(OSError, ValueError):  # a closed terminal must not stop the start
+            print(told)
 
     if os.environ.get("KAZMA_VAULT_KEY", "").strip():
         return
@@ -240,6 +254,13 @@ class KazmaAppBuilder:
             logger.debug("[env] Failed to load .env: %s", e)
             # Logging has no file yet; _adopt_process_environment repeats it.
             self._env_load_error = f"{type(e).__name__}: {e}"[:300]
+        # The installation file can override the factory's process environment.
+        if refusal := secret_refusal():
+            import sys
+
+            print(refusal, file=sys.stderr)
+            raise SystemExit(1)
+
         from kazma_core.paths import data_dir
         from kazma_core.runtime_ownership import RuntimeOwnership
 
@@ -1083,6 +1104,13 @@ class KazmaAppBuilder:
             swarm_cfg_path = self.config_path or "kazma.yaml"
             swarm_cfg = SwarmConfig.from_yaml(swarm_cfg_path)
             if swarm_cfg is not None and swarm_cfg.enabled:
+                from kazma_core.swarm.registry import default_registry_path, get_worker_registry
+
+                try:
+                    get_worker_registry().apply_to_yaml(swarm_cfg.workers)
+                except (AttributeError, OSError, TypeError, ValueError) as exc:
+                    logger.warning("[Swarm] The page's edits and removals are left out, %s can't be read: %s",
+                                   default_registry_path(), exc)
                 self.swarm_manager = SwarmManager(swarm_cfg, task_store=swarm_task_store)
                 logger.info(
                     "[Swarm] SwarmManager initialized from %s — %d worker(s)",
@@ -1100,12 +1128,14 @@ class KazmaAppBuilder:
             # Load persisted workers from WorkerRegistry (swarm_registry.json)
             try:
                 from kazma_core.swarm.config import WorkerConfig as _WC
-                from kazma_core.swarm.registry import get_worker_registry
+                from kazma_core.swarm.registry import get_worker_registry, worker_refusal
                 from kazma_core.swarm.task import WorkerCapabilities as _Caps
 
                 _reg = get_worker_registry()
                 _yaml_count = len(self.swarm_manager.worker_names)
                 for entry in _reg.list_all():
+                    if worker_refusal(entry):
+                        continue
                     if self.swarm_manager.engine.get_worker(entry.name) is None if hasattr(self.swarm_manager.engine, "get_worker") else entry.name not in getattr(self.swarm_manager.engine, "_workers", {}):
                         self.swarm_manager.engine.add_worker(
                             _WC(
@@ -1129,7 +1159,7 @@ class KazmaAppBuilder:
                         _total - _yaml_count,
                     )
             except Exception as e:
-                logger.warning("[Swarm] Failed to load persisted workers: %s", e)
+                logger.warning("[Swarm] Failed to load persisted workers: %s", type(e).__name__)
 
             try:
                 self.swarm_manager.engine.restore_paused_tasks()

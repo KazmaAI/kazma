@@ -52,7 +52,7 @@ SPACE_SECRET_PREFIX = "space:"
 #: code and the vault's space scope both read it).
 INSTALL_ACCOUNT_SECRETS = frozenset({
     "email.gmail.client_id", "email.gmail.client_secret",
-    "email.microsoft.client_id", "email.microsoft.client_secret",
+    "email.microsoft.client_id", "email.microsoft.client_secret", "email.microsoft.tenant_id",
 })
 
 #: Vault names of the owner's space's own mailbox and calendar (its tokens,

@@ -829,15 +829,14 @@ curl http://127.0.0.1:9091/health
 # expect JSON with "status":"ok"
 ```
 
-### 15.1 Server won't start on public bind without secret
+### 15.1 Server stops at the sign-in secret check
 
-**Cause:** CLI/serve refuse non-loopback bind when `KAZMA_SECRET` is missing, or refuse the known-bad historical default secret.
+**Cause:** Every launcher stops if `KAZMA_SECRET` contains an example value. The launch commands also require a secret for a non-loopback address.
 
-**Fix:**
+**Fix:** Set at least 32 random characters in the installation's `.env` and update any environment override. For local startup, you can instead remove the line and unset the variable so Kazma generates a secret.
 
 ```bash
-# set a strong secret, then:
-export KAZMA_SECRET='…'          # PowerShell: $env:KAZMA_SECRET='…'
+# First set a strong KAZMA_SECRET in the installation's .env file.
 export KAZMA_HOST=0.0.0.0
 kazma serve 9090
 ```

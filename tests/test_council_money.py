@@ -43,7 +43,7 @@ import pytest
 from kazma_core.council import engine, spend, store, view
 from kazma_core.llm_provider import LLMError
 
-from tests._council_world import default_answer, kind_of, make_world, real_client, seats_of, wait_for
+from tests._council_world import default_answer, kind_of, make_world, real_client, seats_of, stopped_at_once, wait_for
 
 SUBJECT = "Should a small clinic move its booking to a cloud service?"
 
@@ -332,8 +332,7 @@ def test_continue_refuses_a_raised_cap_that_leaves_no_room_for_the_closing(monke
     world = make_world(monkeypatch, 2)
 
     async def go():
-        cid = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
-        await engine.stop(cid)
+        cid = await stopped_at_once(world, 2, subject=SUBJECT)
         council = (await _state(cid))["council"]
         with pytest.raises(engine.CouncilRefused) as refused:
             await engine.continue_council(cid, cap_usd=council["close_reserve_usd"] / 2)

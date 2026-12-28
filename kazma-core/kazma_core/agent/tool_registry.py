@@ -699,14 +699,11 @@ class LocalToolRegistry:
             return {"content": "Permissions check failed. Nothing ran.", "is_error": True, "refused": True}
 
         # ── Division sandbox / MCP allowlist (fail-open if unset) ──
-        try:
-            from kazma_core.division_runtime import check_division_tool
+        from kazma_core.division_runtime import check_division_tool, division_result
 
-            _div_err = await check_division_tool(tool_name)
-            if _div_err:
-                return {"content": _div_err, "is_error": True, "refused": True}
-        except Exception as exc:
-            logger.debug("[ToolRegistry] division check skipped: %s", exc)
+        _div_err = await division_result(check_division_tool(tool_name))
+        if _div_err:
+            return {"content": _div_err, "is_error": True, "refused": True}
 
         # ── A call that cannot run is refused before any card ──
         # (safety/call_preflight): the bus must not ask the operator to
@@ -1009,7 +1006,10 @@ class LocalToolRegistry:
                 else:
                     logger.info("Tool '%s' refused before running: %s", tool.name, preview)
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
-                return await _with_post({"content": exc.content(), "is_error": True, "refused": True})
+                payload = {"content": exc.content(), "is_error": True, "refused": True}
+                if isinstance(exc, KnownEffectError):
+                    payload["known_effect_error"] = True
+                return await _with_post(payload)
 
             except TypeError as exc:
                 # Argument-shape mismatch (e.g. wrong types from the model).

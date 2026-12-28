@@ -51,6 +51,11 @@ def run_http_search(backend, query, count, *, base=None, local=False, key=None):
         return _run_http_search(backend, query, count, base=base, local=local, key=key)
 
 
+def _candidate_limit(backend, count):
+    # Only SearXNG returns a mixed page to rank in the parent.
+    return min(3 * count, 30) if backend == 'searxng' else count
+
+
 def _run_http_search(backend, query, count, *, base=None, local=False, key=None):
     from kazma_core.security.process_budget import OutputLimitExceeded, run_bounded
     from kazma_core.web_acquire.process_worker import current_process_owner
@@ -126,7 +131,7 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
         if type(data['reached']) is not bool or not isinstance(data['detail'], str) or len(data['detail']) > 1024:
             raise ValueError('Invalid search metadata')
         rows = data['results']
-        if not isinstance(rows, list) or len(rows) > count:
+        if not isinstance(rows, list) or len(rows) > _candidate_limit(backend, count):
             raise ValueError('Invalid search rows')
         for row in rows:
             if not isinstance(row, dict) or set(row) != {'title', 'href', 'body'}:
@@ -287,7 +292,9 @@ def _rows(backend, raw, count, data):
     if backend == 'wikipedia':
         return _wikipedia(json.loads(raw), count)
     payload = json.loads(raw)
-    if not isinstance(payload, dict) or not isinstance(payload.get('results', []), list):
+    # Another program at this address may answer JSON too: only SearXNG's own list means "nothing found".
+    missing = None if backend == 'searxng' else []
+    if not isinstance(payload, dict) or not isinstance(payload.get('results', missing), list):
         raise ValueError(f'Invalid {backend} shape')
     if backend == 'tavily':
         return [{'title': row.get('title') or 'Untitled', 'href': row.get('url', ''), 'body': row.get('content', '')}
@@ -366,8 +373,17 @@ def _request(request, transport=None):
                             return {'status': 'limit'}
                         raw.extend(chunk)
                     break
-        rows = _rows(backend, bytes(raw), count, data)
-        data['results'] = [{key: str(row[key])[:8192] for key in ('title', 'href', 'body')} for row in rows]
+        rows = _rows(backend, bytes(raw), _candidate_limit(backend, count), data)
+        # Extra candidates must fit the same ASCII JSON pipe, including
+        # escaped Unicode, the envelope, list separators and line ending.
+        space = _OUTPUT - len(json.dumps(data)) - 2
+        for row in rows:
+            fields = {key: str(row[key])[:8192] for key in ('title', 'href', 'body')}
+            if backend == 'searxng':
+                space -= len(json.dumps(fields)) + 2
+                if space < 0:
+                    break
+            data['results'].append(fields)
         return data
     except httpx.ProxyError:
         return {'status': 'routing'}

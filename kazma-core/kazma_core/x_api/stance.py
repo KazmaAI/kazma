@@ -359,6 +359,7 @@ class Subject:
     counterexamples: tuple[str, ...] = ()
     owner: str = ""
     change_reason: str = ""
+    fixed_rules: dict[str, Any] = field(default_factory=dict)
     reply_style: dict[str, Any] = field(default_factory=dict)
     account_voice: str = ""
     account_facts: str = ""
@@ -436,6 +437,7 @@ class ReplyConfig:
     job_limit: str = "qualified"
     job_revision: int = 0
     config_errors: tuple[str, ...] = ()
+    fixed_rules: dict[str, Any] = field(default_factory=dict)
     reply_style: dict[str, Any] = field(default_factory=dict)
 
     def can_draft(self) -> bool:
@@ -515,6 +517,8 @@ def _cs_get(key: str, default: Any = None) -> Any:
         from kazma_core.config_store import get_config_store
         from kazma_core.x_api.ownership import x_config_key
 
+        if key == "connectors.x.reply.fixed_rules":
+            return get_config_store().get(x_config_key(key), {})
         val = get_config_store().get(x_config_key(key))
         return default if val is None else val
     except Exception:
@@ -639,6 +643,7 @@ def get_reply_config() -> ReplyConfig:
         poll_interval_s=_as_int(
             _cs_get("connectors.x.reply.poll_interval_s"), 600, lo=60, hi=3600
         ),
+        fixed_rules=_cs_get("connectors.x.reply.fixed_rules"),
         subjects=_parse_subjects(raw_subjects),
         config_errors=_subject_config_errors(raw_subjects) + style_errors,
         reply_style=reply_style,

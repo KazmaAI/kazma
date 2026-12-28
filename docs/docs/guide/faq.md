@@ -18,7 +18,7 @@ The core agent, swarm orchestration, HITL gates, gateways, and chat memory (V2 c
 
 ### What language is the UI in by default?
 
-Arabic, RTL (`agent.language: ar`, `agent.rtl: true`). Set to `en` for English. **Language** in the web app's account menu sets it per browser without a restart, and saves it on your account, so another browser or a private window signs you in to your own language.
+English by default (`agent.language: en`, `agent.rtl: false`). Set `ar` for the Arabic interface (right to left). **Language** in the web app's account menu sets it per browser without a restart, and saves it on your account, so another browser or a private window signs you in to your own language.
 
 ### What's "Kazma" mean?
 
@@ -150,7 +150,7 @@ Kazma uses the daemon only when it answers; without one every scan runs `clamsca
 
 ### Which LLM providers work?
 
-Ten presets ship: OpenAI, Anthropic, DeepSeek, Google Gemini (ADC), xAI, OpenRouter, Ollama, LM Studio, NVIDIA NIM, Custom. Any OpenAI-compatible endpoint works. See [Configuration → provider presets](configuration#52-built-in-provider-presets).
+Nineteen presets ship seeded (OpenAI, Anthropic, Groq, DeepSeek, Google, xAI, Z.AI, OpenRouter, Ollama, LM Studio, NVIDIA NIM, Mistral, Together, Cohere, Fireworks, Perplexity, AI21, Azure, Bedrock); the catalog offers 35 providers in all, plus Custom. Any OpenAI-compatible endpoint works. See [Configuration → provider presets](configuration#52-built-in-provider-presets).
 
 ### Do I need LiteLLM?
 
@@ -207,7 +207,7 @@ V2 recall on **one node** uses **sqlite-vec** (bundled via the `[rag]` extra), n
 
 Three things to check (see [Troubleshooting §3](troubleshooting-and-workarounds#3-hitl--safety-issues)):
 
-1. Was `hitl_config` passed to your graph build? (Custom builds via `create_supervisor_graph()` without it = dormant gate.)
+1. Does your custom `build_supervisor_graph()` receive the current `hitl_config` and a checkpointer for resumable approvals?
 2. Is the tool on the **right** danger list? (Three lists: yaml, `_EXTENDED_DANGER`, `classify_mcp_tool`.)
 3. Is `allow_headless_danger=True` set? (Should be `False` in production.)
 
@@ -219,7 +219,7 @@ Your own files in the install folder (notes, research, downloads), the data fold
 
 ### Do I need `KAZMA_SECRET`?
 
-**Yes** for any non-localhost deployment. It protects `/api/approve`. Without it, approval endpoints are unauthenticated. `kazma serve` only binds `0.0.0.0` when it's set.
+For a non-loopback address, set `KAZMA_SECRET` before starting `kazma serve`. On localhost, Kazma generates a missing secret. If prompted to sign in, use its value in the installation’s `.env` file.
 
 ### Are skills cryptographically signed?
 
@@ -249,7 +249,7 @@ Handoffs are capped at depth 5 and 2 visits per worker (`handoff_guards.py`). A�
 
 ### Is there Prometheus?
 
-No. Metrics are in-memory + SQLite. See [Roadmap](roadmap-and-future#8-observability).
+Yes. `GET /metrics` and `GET /api/metrics` serve Prometheus text metrics. Install the `observability` extra for additional metrics from the core Prometheus registry. See [Roadmap](roadmap-and-future#8-observability).
 
 ---
 
@@ -265,7 +265,7 @@ No. Kazma is a stateful Python service. Don't attempt serverless packaging.
 
 ### Is there a Kubernetes manifest?
 
-No. The old `kubernetes/` files described a separate Hub service this repo never built, and were removed. [Deployment §4](deployment#4-kubernetes) lists what a manifest for the main agent needs.
+Yes. `deploy/kubernetes/` contains a single-owner StatefulSet template (`runtime.yaml` and `kustomization.yaml`). Set the image digest and fenced storage class, create `kazma-runtime-secrets`, and follow the deployment drills in [Deployment §4](deployment#4-kubernetes).
 
 ### Why does the container bind 0.0.0.0?
 

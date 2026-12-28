@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import faulthandler
 import os
-import secrets
 import sys
 import traceback
 
@@ -18,7 +17,6 @@ faulthandler.enable()
 # Can override the app factory via environment variable
 app_factory = "kazma_ui.app:create_app"
 
-_KNOWN_BAD_SECRET = "kazma-local-dev-secret"
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
@@ -57,34 +55,28 @@ def _bootstrap_bind_and_secret() -> str:
     # load_dotenv() (audit 2026-09-22).
     from kazma_core.env_files import load_env_files
 
+    from kazma_core.security.boot_guard import secret_refusal
+
     load_env_files()
+    if refusal := secret_refusal():
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
+
     from kazma_ui.database_reach import stop_without_the_database
 
     stop_without_the_database("serve")
     host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
     existing = (os.environ.get("KAZMA_SECRET") or "").strip()
 
-    if existing == _KNOWN_BAD_SECRET:
-        print(
-            "\n  [SECURITY] KAZMA_SECRET is the old hardcoded default — "
-            "refusing to start. Unset it or set a strong random secret.\n",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
     if not existing:
         if not _is_loopback(host):
             print(
                 "\n  [SECURITY] Non-loopback bind requires KAZMA_SECRET.\n"
+                "  An empty KAZMA_SECRET= in the install's .env overrides the shell value.\n"
                 "  Set a strong secret, or bind loopback: KAZMA_HOST=127.0.0.1\n",
                 file=sys.stderr,
             )
             sys.exit(1)
-        generated = secrets.token_urlsafe(32)
-        os.environ["KAZMA_SECRET"] = generated
-        print("\n  [SECURITY] Generated KAZMA_SECRET for this process (not persisted):")
-        print(f"    {generated}")
-        print("  Pin it with:  export KAZMA_SECRET='…'  (or put it in .env)\n")
 
     # The secret check above asks "is there a secret?"; kazma_ui.auth asks
     # "is this labelled production?". Neither asks "are you exposed?", so an

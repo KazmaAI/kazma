@@ -1111,7 +1111,7 @@ class FallbackChain:
             accumulated on the returned result.
         """
         # Successful primary -- nothing to do.
-        if primary_result.status == "success" or not primary_result.retry_safe:
+        if primary_result.status in ("success", "partial") or not primary_result.retry_safe:
             return primary_result
 
         # Empty chain -- no fallback.
@@ -1172,6 +1172,8 @@ class FallbackChain:
                 handoffs.extend(fallback_result.handoffs)
             fallback_result.handoffs = list(handoffs)
 
+            if fallback_result.status == "partial":
+                return fallback_result
             if not fallback_result.retry_safe:
                 logger.warning("[FallbackChain] holding uncertain effects from '%s'", fallback_name)
                 return fallback_result

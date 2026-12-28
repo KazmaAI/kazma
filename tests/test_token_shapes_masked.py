@@ -42,6 +42,8 @@ def _tokens() -> dict[str, tuple[str, str]]:
         "openai": "",
         "slack_app": "",
         "slack_bot": "",
+        "npm": "",
+        "pypi": "",
         "github": "",
         "gitlab": "",
         "huggingface": "",
@@ -62,6 +64,8 @@ def _tokens() -> dict[str, tuple[str, str]]:
         "openai": "s" + "k-proj-" + _PAD,
         "slack_app": "xa" + "pp-1-A0" + "12345678-" + "9" * 13 + "-" + "abc123" * 8,
         "slack_bot": "xo" + "xb-1234567890-" + "abc" * 8,
+        "npm": "np" + "m_" + "9aB" * 12,
+        "pypi": "py" + "pi-AgE" + "Ab_9-z" * 18,
         "github": "gh" + "p_" + _PAD + "1234",
         "gitlab": "gl" + "pat-" + _PAD,
         "huggingface": "h" + "f_" + _PAD,
@@ -82,6 +86,58 @@ def _tokens() -> dict[str, tuple[str, str]]:
 
 TOKENS = _tokens()
 
+_HOOKS = [
+    ("hooks.slack-gov.com", "/commands/A/"),
+    ("hooks.slack.com:443", "/actions/B/"),
+    ("HOOKS.SLACK.COM", "/SERVICES/C/"),
+    ("DISCORD.COM", "/API/WEBHOOKS/123/"),
+    ("www.discord.com", "/api/webhooks/456/"),
+    ("discord.com:443", "/api/webhooks/789/"),
+    ("outlook.office.com", "/webhook/example/"),
+    ("outlook.office.com:443", "/webhook/other/"),
+    ("prod.region.logic.azure.com", "/workflows/test?sig="),
+    ("prod.region.logic.azure.com:443", "/workflows/other?sig="),
+    ("x.api.powerplatform.com", "/run?x=1&sig="),
+    ("x.environment.api.powerplatform.com", "/other/"),
+    *(("hooks.slack.com", f"/{kind}/T123/B456/") for kind in
+      ("services", "workflows", "triggers", "actions", "commands")),
+    ("discord.com", "/api/webhooks/123/"),
+    ("ptb.discordapp.com", "/api/v10/webhooks/456/"),
+    ("canary.discord.com", "/api/webhooks/789/"),
+    ("example.webhook.office.com", "/webhookb2/example/IncomingWebhook/"),
+]
+for _host, _path in _HOOKS:
+    TOKENS[_host + _path] = (f"call this: https://{_host}{_path}{_PAD} please", _path + _PAD)
+
+
+@pytest.mark.parametrize("suffix", [")", ",", "\x60", "|name", r"\n", '"', "'", "<", ">", ";curl", "$var"])
+def test_repair_hook_boundary(suffix):
+    from kazma_core.security.approval_args import redact_arguments
+
+    host = "https://hooks.slack.com"
+    command = "curl " + host + "/services/" + _PAD + suffix
+    assert token_shapes.mask_tokens(command) == "curl " + host + "****" + suffix
+    assert redact_arguments("shell_exec", {"command": command})["command"].endswith(suffix)
+
+
+@pytest.mark.parametrize("scheme", ["http://", r"https:\/\/"])
+def test_repair_hook_scheme(scheme):
+    slash = scheme[-2:] if "\\" in scheme else "/"
+    host = scheme + "hooks.slack.com"
+    assert token_shapes.mask_tokens(host + slash + "services" + slash + "T" + slash + _PAD) == host + "****"
+
+
+@pytest.mark.parametrize("query", ["?sig=", "?other=1&sig=", r"?a=1\u0026sig=", "?a=1&amp;amp;sig=", "?a=1%26sig%3D"])
+def test_repair_signature(query):
+    prefix = "https://example.org/a" + query
+    assert token_shapes.mask_tokens(prefix + _PAD + "&end=2") == prefix + "****&end=2"
+
+
+@pytest.mark.parametrize("host,path", _HOOKS)
+def test_webhook_keeps_only_host(host, path):
+    text, _ = TOKENS[host + path]
+    assert token_shapes.mask_tokens(text) == f"call this: https://{host}**** please"
+
 
 @pytest.mark.parametrize("name", sorted(TOKENS))
 def test_each_shape_is_masked(name):
@@ -90,6 +146,12 @@ def test_each_shape_is_masked(name):
     assert secret not in out, out
     assert out.startswith("call this:") and out.endswith("please")  # the rest stays
     assert token_shapes.has_token(text)
+
+
+@pytest.mark.parametrize("suffix,left", [("_", "_"), ("\u0639", "\u0639"), ("7", ""), ("x", ""), (TOKENS["npm"][1], ""),
+                                         ("_" + TOKENS["npm"][1], "_****"), ("\u0639" + TOKENS["npm"][1], "\u0639****")])
+def test_npm_edge(suffix, left):
+    assert token_shapes.mask_tokens(TOKENS["npm"][1] + suffix) == "****" + left
 
 
 def test_an_authorization_scheme_word_stays():
@@ -103,6 +165,9 @@ def test_an_authorization_scheme_word_stays():
     "the basic configuration of the bearer of good news",
     "kazma_core.security.token_shapes",
     "sort_key and public_key are settings",
+    "npm_config_registry", "npm_" + "z" * 35,
+    "docs/pypi-simple-index-mirror-configuration-guide.md", "pypi-package-index-mirror-configuration-tools",
+    "anpm_" + "z" * 36, "pypi-package-index", "mypypi-" + "z" * 90,
     "token 12 of 40",
     "C:\\Users\\me\\Documents\\notes.md",
     "https://api.example.com/v1/models?page=2",

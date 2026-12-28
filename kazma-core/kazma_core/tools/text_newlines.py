@@ -17,11 +17,46 @@ The rule for every file tool: read with :func:`read_exact`, write with
 
 from __future__ import annotations
 
+import codecs
+import stat
 from pathlib import Path
 
-__all__ = ["existing_newline", "in_newline_style", "newline_of", "read_exact"]
+__all__ = ["existing_newline", "in_newline_style", "newline_of", "read_exact", "write_new_text"]
 
 _SNIFF_BYTES = 65536
+
+
+def save_problem(path: Path) -> str:
+    """Check the original only for in-place edits or possible replacement letters."""
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return "not_file"
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        with path.open("rb") as source:  # in pieces, so a large file is checked whole
+            while chunk := source.read(1 << 20):
+                if b"\0" in chunk:
+                    return "not_utf8"
+                decoder.decode(chunk)
+            decoder.decode(b"", final=True)
+    except FileNotFoundError:
+        return ""
+    except UnicodeDecodeError:
+        return "not_utf8"
+    except OSError:
+        return "unchecked"
+    return ""
+
+
+def save_refusal(path: Path, name: str) -> str:
+    problem = save_problem(path)
+    if not problem:
+        return ""
+    advice = {
+        "not_file": "is not a regular file. Choose a file name",
+        "unchecked": "could not be checked. Check file permissions or try again after closing the file",
+        "not_utf8": "holds non-UTF-8 bytes or NUL characters. Convert to UTF-8 first or write under another name",
+    }
+    return f"Error: {name} {advice[problem]}. No save was made and nothing was changed."
 
 
 def _majority(crlf: int, breaks: int) -> str:
@@ -50,6 +85,12 @@ def in_newline_style(text: str, newline: str) -> str:
     """*text* with every line break written as *newline*."""
     lf = text.replace("\r\n", "\n")
     return lf.replace("\n", "\r\n") if newline == "\r\n" else lf
+
+
+def write_new_text(path: Path, text: str) -> None:
+    """A new file takes the platform's line endings. Text with CRLF ends is
+    written as it is: text mode made them \\r\\r\\n."""
+    path.write_text(text, encoding="utf-8", newline="" if "\r\n" in text else None)
 
 
 def read_exact(path: Path, encoding: str = "utf-8") -> str:

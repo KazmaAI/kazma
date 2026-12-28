@@ -1,33 +1,10 @@
 """Startup posture check: never open the API to a network by accident.
 
-Two guards already existed and did not compose:
+The launchers require KAZMA_SECRET off loopback. The app generates a
+missing local secret. Either secret takes priority over KAZMA_AUTH_DISABLED.
 
-* ``serve.py`` / ``kazma serve`` refuse a non-loopback bind without a
-  ``KAZMA_SECRET`` — they ask *"is there a secret?"*.
-* ``kazma_ui.auth`` refuses ``KAZMA_AUTH_DISABLED`` / ``KAZMA_DEMO_MODE``
-  when ``KAZMA_PRODUCTION`` is set — it asks *"is this labelled production?"*.
-
-Neither asks **"are you exposed?"**, so this combination started cleanly and
-served every ``/api/*`` endpoint to the network:
-
-    KAZMA_HOST=0.0.0.0  KAZMA_SECRET=<strong>  KAZMA_AUTH_DISABLED=1
-
-The secret satisfies the boot check, and the kill switch then makes the
-secret irrelevant. ``KAZMA_PRODUCTION`` is opt-in, so a VPS, a LAN box or a
-tunnel without that label inherits nothing from the second guard either.
-(TypeSafe audit R2, 2026-09-19 — the one residual risk in that sweep that
-survived being read against the real code.)
-
-The kill switches are NOT the same risk and are not treated the same:
-
-* ``KAZMA_AUTH_DISABLED`` is a local-development convenience. It has no
-  documented remote use, so pairing it with a non-loopback bind is refused.
-* ``KAZMA_DEV_WS_BYPASS`` is the same shape one layer down: it skips auth on
-  every WebSocket handshake. It was gated only on ``KAZMA_PRODUCTION``, which
-  is exactly the opt-in label the paragraph above explains nobody sets on a
-  VPS — so the original composition survived here after being closed for its
-  sibling. WS is not a lesser surface: the chat socket carries the turn
-  stream. Refused on a non-loopback bind, same as ``KAZMA_AUTH_DISABLED``.
+* KAZMA_AUTH_DISABLED and KAZMA_DEV_WS_BYPASS require a loopback bind
+  without a declared proxy, regardless of the secret.
 * ``KAZMA_DEMO_MODE`` exists precisely to serve a public throwaway demo
   without login (``fly.toml``). Refusing it would break the thing it is for,
   so it is allowed and announced loudly instead. It is checked LAST, so the
@@ -55,6 +32,7 @@ __all__ = [
     "env_flag",
     "exposure",
     "is_loopback",
+    "secret_refusal",
     "open_switches_on",
     "check_exposure_posture",
     "note_launcher_checked",
@@ -68,6 +46,43 @@ LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
 #: generated one is 32 hex characters (128 bits). ``kazma_ui.auth`` warns at
 #: boot, and the security report fails its access check below it.
 WEAK_SECRET_CHARS = 20
+
+_SECRET_EXAMPLES = (
+    "kazma-local-dev-secret",
+    "your-strong-random-secret-here",
+    "generate-a-long-random-string",
+    "your-strong-secret-here",
+    "your-strong-secret",
+    "your-secure-secret-here",
+    "your-secret",
+    "your-secret-here",
+    "long-random-string",
+    "xxx",
+    "...",
+    "…",
+)
+
+
+def secret_refusal() -> str:
+    """Return the start-up guidance for a configured example, otherwise nothing."""
+    value = os.environ.get("KAZMA_SECRET", "").strip()
+    if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+        value = value[1:-1].strip()
+    if value.casefold() not in _SECRET_EXAMPLES and not (value.startswith("<") and value.endswith(">")):
+        return ""
+
+    from kazma_core.env_files import _install_env_file
+
+    try:
+        where = str(_install_env_file())
+    except (OSError, RuntimeError):
+        where = "the installation's .env"
+    return (
+        "Kazma cannot start. KAZMA_SECRET matches a hardcoded default or example. "
+        f"In {where}, remove the line to let Kazma generate one "
+        "on local startup, or set at least 32 random characters. "
+        "Update the environment too if set there."
+    )
 
 
 #: The switches that decide how open Kazma is. Product code reads them only
@@ -214,9 +229,8 @@ def check_exposure_posture(host: str) -> tuple[bool, str]:
         return False, (
             f"\n  [SECURITY] KAZMA_AUTH_DISABLED with {reached} — "
             "refusing to start.\n"
-            "  Every /api endpoint would be open to the network. A secret "
-            "does not help:\n"
-            "  the switch disables the gate that checks it.\n\n"
+            "  A secret does not help meet the local-only requirement for this switch.\n"
+            "  KAZMA_SECRET takes priority over KAZMA_AUTH_DISABLED.\n\n"
             "  Fix one of:\n"
             "    unset KAZMA_AUTH_DISABLED         (use the secret you set)\n"
             "    KAZMA_HOST=127.0.0.1, no proxy    (keep it local)\n"

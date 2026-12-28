@@ -419,7 +419,7 @@ Smoke-test:
 curl http://127.0.0.1:9091/health
 ```
 
-> **Binding security:** Default host is **`127.0.0.1`**. Non-loopback (`KAZMA_HOST=0.0.0.0`) **requires** a strong `KAZMA_SECRET` or the process exits. On loopback, a secret is auto-generated for the process if unset (not persisted).  
+> **Binding security:** Kazma listens on `127.0.0.1` by default. On first local start, Kazma saves a missing `KAZMA_SECRET` in the installation’s `.env` file. Open the local URL and use that value if prompted to sign in. For a non-loopback address, set a strong secret in that file before starting.
 > **Windows `ERR_CONNECTION_RESET` on :9090:** often a stale WSL/Docker **portproxy** on 9090, not Kazma — see [Troubleshooting §15.0](troubleshooting-and-workarounds#150-browser-err_connection_reset-on-http1270019090-windows) and run `kazma serve 9091`.
 
 ### TUI

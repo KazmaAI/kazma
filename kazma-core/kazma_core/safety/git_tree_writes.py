@@ -356,11 +356,10 @@ def git_command_refusal(git_args: Sequence[str], cwd: str | Path) -> str | None:
     return _refusal_for(f"git {sub}", found, "shell_exec") if found else None
 
 
-def switch_refusal(cwd: str | Path, target: str, *, tool: str, rebase: bool = False) -> str | None:
+def switch_refusal(cwd: str | Path, target: str, *, tool: str) -> str | None:
     """Why bringing commit *target* into the work tree at *cwd* is refused, or None.
 
-    For the git tools: checkout and merge of *target*; ``rebase`` also
-    counts the files the local commits rewrite when replayed on it.
+    For the git tools: checkout and merge of *target*.
     Blocking.
     """
     cwd_text = str(cwd)
@@ -370,10 +369,6 @@ def switch_refusal(cwd: str | Path, target: str, *, tool: str, rebase: bool = Fa
     try:
         head = "HEAD" if _has_head((), cwd_text) else None
         names = _between((), cwd_text, head, target)
-        if rebase and head:
-            base = _read((), cwd_text, ["merge-base", head, target]).strip()
-            if base:
-                names += _between((), cwd_text, base, head)
     except _UnknownFilesError as exc:
         return f"Kazma could not tell which files {tool} would write ({exc}); nothing was changed."
     if len(names) > _MAX_FILES:

@@ -174,11 +174,13 @@ class SwarmService:
                 logger.warning("kazma_core.swarm failed to import; the swarm cannot run", exc_info=True)
             return False
 
-    def is_started(self) -> bool:
+    def is_started(self, *, enabled_only: bool = False) -> bool:
         """Return whether any worker is running."""
         engine = self._get_engine()
         if engine is None:
             return False
+        if not enabled_only and any(getattr(w, "_running", False) for w in getattr(engine, "_workers", {}).values()):
+            return True
         workers = self.list_workers()
         return any(worker.get("status") in ("online", "busy") for worker in workers)
 
@@ -272,7 +274,7 @@ class SwarmService:
         target = {
             "platform": str(payload.get("platform") or "telegram"),
             "chat_id": chat_id,
-            "enabled": bool(payload.get("enabled", True)),
+            "enabled": payload.get("enabled", True),
             "bot_token": bot_token,
         }
         cs.set("swarm.output_target", target, category="swarm")

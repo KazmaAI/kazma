@@ -40,6 +40,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from kazma_ui.json_body import switch_error
 
 from kazma_core.errors import validation_error
 from kazma_core.spaces.scope import OWNER_SPACE_ID, require_space_id
@@ -264,6 +265,13 @@ def create_a2a_router(agent_getter: Callable[[], Any]) -> APIRouter:
         try:
             if method == "message/send":
                 text, context, _continues = read_send_params(params)
+                configuration = {} if params.get("configuration") is None else params["configuration"]
+                if not isinstance(configuration, dict):
+                    raise A2AError("invalid_params", "configuration must be a JSON object")
+                if configuration.get("blocking") is None:
+                    configuration = {}
+                if message := switch_error(configuration, "blocking"):
+                    raise A2AError("invalid_params", message)
                 if _STORE.running() >= MAX_RUNNING:
                     raise A2AError("busy", f"Kazma is answering {MAX_RUNNING} requests; try again shortly")
                 task = _Task(id=str(uuid.uuid4()), context=context, request=text, space=require_space_id())
@@ -271,8 +279,7 @@ def create_a2a_router(agent_getter: Callable[[], Any]) -> APIRouter:
                 from kazma_core.background import spawn_background
 
                 task.handle = spawn_background(_run(task, agent_getter), name=f"a2a:{task.id}")
-                blocking = (params.get("configuration") or {}).get("blocking", True) is not False
-                if blocking:
+                if configuration.get("blocking", True):
                     await asyncio.wait({task.handle}, timeout=TURN_BUDGET_S + 10)
                 return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": await _shown(task)})
             if method == "tasks/get":

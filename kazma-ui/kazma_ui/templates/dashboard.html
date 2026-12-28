@@ -249,6 +249,7 @@
           <p class="card-sub">{{ t('memory.hub_blurb') }}</p>
         </div>
       </div>
+      <p id="memory-hub-error" class="card-sub" role="status" hidden>{{ t('load_failed') }}</p>
       <div id="memory-hub-kpis" class="dash-kpi-row">
         <div class="card-nested dash-kpi-tile"><div class="dash-kpi-label">{{ t('dashboard.kpi_beliefs') }}</div><div class="dash-kpi-val" id="hub-beliefs">–</div></div>
         <div class="card-nested dash-kpi-tile"><div class="dash-kpi-label">{{ t('dashboard.kpi_entities') }}</div><div class="dash-kpi-val" id="hub-entities">–</div></div>
@@ -283,20 +284,6 @@
       </div>
     </section>
   </div>
-  <script>
-  (function() {
-    fetch('/api/memory/v2/admin/summary', { credentials: 'same-origin' })
-      .then(function(r) { return r.json(); })
-      .then(function(d) {
-        if (!d || !d.ok) return;
-        var el = function(id, t) { var n = document.getElementById(id); if (n) n.textContent = t; };
-        el('hub-beliefs', String(d.beliefs_live ?? '–'));
-        el('hub-entities', String(d.entities ?? '–'));
-        el('hub-empty', String(d.entities_empty ?? '–'));
-        el('hub-isolated', String(d.entities_isolated ?? '–'));
-      }).catch(function() {});
-  })();
-  </script>
 
   <!-- ── Recent chats (Session Management: show 5, expand rest) ── -->
   {# Every chat's checkpoints (/api/sessions) are the admin's: hidden on a

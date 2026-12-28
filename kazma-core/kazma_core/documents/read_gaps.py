@@ -77,6 +77,8 @@ def unreadable_scan(ir: DocumentIR) -> str | None:
         return None
     ocr = _ocr(ir)
     status = str(ocr.get("status") or "")
+    if status == "disabled":
+        return str(ocr["reason"])
     if status == "unavailable":
         return f"OCR is unavailable ({str(ocr.get('reason') or 'no engine')[:200]})"
     if status == "failed":

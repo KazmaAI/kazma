@@ -40,6 +40,26 @@ def base_key(key: str) -> str:
     return key
 
 
+def _x_fixed_rules(value: Any) -> dict:
+    from kazma_core.x_api.fixed_rules import normalize_fixed_rules
+
+    try:
+        return normalize_fixed_rules(value)
+    except ValueError as exc:
+        raise SettingRejected(str(exc)) from None
+
+
+def _x_subjects(value: Any) -> list:
+    from kazma_core.x_api.subject_policy import normalize_cards
+
+    cards, errors = normalize_cards(value)
+    if errors:
+        raise SettingRejected(str(errors[0]))
+    for card in cards:
+        _x_fixed_rules(card.get("fixed_rules", {}))
+    return cards
+
+
 def _x_thread_limit(value: Any) -> int:
     from kazma_core.x_api.owner_override import reply_limit
 
@@ -334,6 +354,12 @@ def _telegram_chat(value: Any) -> Any:
                           "or a public @name.")
 
 
+def _update_mode(value: Any) -> str:
+    if value not in ("all", "off"):
+        raise SettingRejected("Choose all or off.")
+    return value
+
+
 def _alerts_bot_choice(value: Any) -> Any:
     # Which bot sends Kazma's alerts (ops_alerts.ALERTS_BOT_KEY).
     from kazma_core.observability.ops_alerts import ALERTS_BOT_CHOICES
@@ -555,6 +581,17 @@ def _backups_kept(value: Any) -> int:
     return number
 
 
+def _offsite_provider(value: Any) -> str:
+    from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
+
+    if isinstance(value, str):
+        name = value.strip()
+        if not name or get_sync_provider(name):
+            return name
+        raise SettingRejected(f"Unknown provider: {provider_label(name)}")
+    raise SettingRejected("Unknown provider")
+
+
 def _offsite_keep(value: Any) -> int:
     """``backups.offsite.keep``: a whole number, 0 keeps every offsite copy.
 
@@ -753,6 +790,8 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.fixed_rules": (_x_fixed_rules, "connectors"),
+        "connectors.x.reply.subjects": (_x_subjects, "connectors"),
         "connectors.x.reply.max_replies_per_thread": (_x_thread_limit, "connectors"),
         "connectors.x.reply.summoner_ids": (_x_observed_ids, "connectors"),
         "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
@@ -790,6 +829,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         ENGINE_KEY: (_container_engine, "containers"),
         EVENTS_KEY: (_lifecycle_events, "notifications"),
         # Settings -> Alerts (the unified alerts plan, Stage 3).
+        "notifications.update_watch": (_update_mode, "notifications"),
         "notifications.ops.channels": (_alert_routes, "notifications"),
         NOTICES_TO_CHATS_KEY: (_strict_bool, "notifications"),
         EMAIL_TO_KEY: (_email_address, "notifications"),
@@ -809,6 +849,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         MODEL_DETAILS_KEY: (_model_details, "models"),
         "backups.retention": (_backups_kept, "backups"),
         "backups.pg.retention": (_backups_kept, "backups"),
+        "backups.offsite.provider": (_offsite_provider, "backups"),
         OFFSITE_KEEP_KEY: (_offsite_keep, "backups"),
         # The backup folder on this computer (backup.folder_copy).
         FOLDER_ENABLED_KEY: (_strict_bool, "backups"),
@@ -938,7 +979,7 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
         if name == DOCUMENT_WORKER_ISOLATION_KEY:
             return normalize_document_worker_isolation(value), "security"
         # A parent mapping save or backup restore must enforce the same rules.
-        if name in ("security", "security.execution", "knowledge") and isinstance(value, dict):
+        if name in ("security", "security.execution", "knowledge", "backups", "backups.offsite") and isinstance(value, dict):
             return {child: validate_setting(name + "." + child, item)[0]
                     for child, item in value.items()}, name.split(".")[0]
         if name == "memory" and isinstance(value, dict) and "tenant_mode" in value:

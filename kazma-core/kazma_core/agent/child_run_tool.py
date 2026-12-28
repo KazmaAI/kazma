@@ -38,6 +38,9 @@ CHILD_RUN_KINDS: tuple[str, ...] = ("research", "crawl", "swarm")
 _VALID_KINDS = frozenset(CHILD_RUN_KINDS)
 
 _MAX_TIMEOUT_S = 600.0
+#: What one call of the model waits at most: below the tool timeout (120 s),
+#: which would answer "timed out" where this answers "still running".
+_MAX_CALL_S = 90.0
 _POLL_INTERVAL_S = 1.0
 _HEARTBEAT_EVERY_S = 10.0
 
@@ -72,7 +75,7 @@ _WAIT_FOR_CHILD_RUN_SCHEMA: dict[str, Any] = {
             "type": "number",
             "minimum": 0,
             "maximum": _MAX_TIMEOUT_S,
-            "description": "Maximum seconds to wait before returning a still-running status (default 60, max 600).",
+            "description": "Maximum seconds to wait before returning a still-running status (default 60; one call waits at most 90).",
         },
     },
     "required": ["kind", "id"],
@@ -271,7 +274,8 @@ async def wait_for_child_run_impl(
     if not child_id:
         raise RefusedBeforeEffect("Error: child run id is required.")
     try:
-        wait_limit = max(0.0, min(float(timeout_s if timeout_s is not None else 60.0), _MAX_TIMEOUT_S))
+        longest = _MAX_TIMEOUT_S if reattaching else _MAX_CALL_S
+        wait_limit = max(0.0, min(float(timeout_s if timeout_s is not None else 60.0), longest))
     except (TypeError, ValueError):
         raise RefusedBeforeEffect("Error: timeout_s must be a non-negative number.") from None
 

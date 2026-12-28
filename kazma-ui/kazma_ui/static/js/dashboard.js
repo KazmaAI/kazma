@@ -19,7 +19,26 @@
   function $(id) { return document.getElementById(id); }
 
   // ── Initialize ────────────────────────────────────────
+  async function fetchMemorySummary() {
+    var error = $('memory-hub-error');
+    if (!error) return;
+    try {
+      var response = await fetch('/api/memory/v2/admin/summary');
+      var data = response.ok && await response.json();
+      if (!data || !data.ok) throw new Error('unavailable');
+      if (!error.isConnected) return;
+      $('hub-beliefs').textContent = data.beliefs_live ?? '–';
+      $('hub-entities').textContent = data.entities ?? '–';
+      $('hub-empty').textContent = data.entities_empty ?? '–';
+      $('hub-isolated').textContent = data.entities_isolated ?? '–';
+      error.hidden = true;
+    } catch (_) {
+      error.hidden = false;
+    }
+  }
+
   function init() {
+    fetchMemorySummary();
     ws = KS.ws('/ws/dashboard', {
       onOpen: function() {
         updateConnectionStatus('connected');
@@ -74,7 +93,10 @@
 
     // Refresh button
     var refreshBtn = $('dash-refresh');
-    if (refreshBtn) refreshBtn.addEventListener('click', fetchInitialData);
+    if (refreshBtn) refreshBtn.addEventListener('click', function() {
+      fetchMemorySummary();
+      fetchInitialData();
+    });
 
     // Render feature cards (static — native skills don't change at runtime)
     initFeatureCards();

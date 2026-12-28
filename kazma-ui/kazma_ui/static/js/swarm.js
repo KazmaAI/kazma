@@ -710,7 +710,9 @@
       .then(function(data) {
         if (data.status === 'ok' || data.status === 'warning') {
           var dispatchedCount = (data.dispatched || []).length;
-          showToast(window.kazmaCount('swarm.task_dispatched_to', dispatchedCount), true);
+          var summary = window.kazmaCount('swarm.task_dispatched_to', dispatchedCount);
+          if (data.code === 'workers_switched_off') summary += ' ' + dispatchRefusalText(data);
+          showToast(summary, true);
 
           // Connect SSE for live updates using the real task id; a
           // background dispatch's results arrive on it (SW-S08).
@@ -1135,6 +1137,9 @@
     if (data && data.code === 'swarm_engine_unavailable') {
       return t('swarm.engine_unavailable');
     }
+    if (data && data.code === 'workers_switched_off') {
+      return t('swarm.workers_switched_off', {names: data.off.join(', ')});
+    }
     if (data && data.code === 'workers_not_registered') {
       return t('swarm.workers_not_registered', {names: (data.missing || []).join(', ')});
     }
@@ -1194,7 +1199,8 @@
     var out = task.synthesized_output || task.aggregated_output || '';
     if (!out) {
       var withOutput = (task.worker_results || []).filter(function(r) { return r && r.output; });
-      if (withOutput.length) out = withOutput[0].output;
+      var finished = withOutput.find(function(r) { return r.status === 'success'; });
+      if (withOutput.length) out = (finished || withOutput[0]).output;
     }
     return String(out || '');
   }
@@ -3029,6 +3035,7 @@
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (data.status === 'ok' || data.status === 'warning') {
+          if (data.off) addTerminalLine('', esc(dispatchRefusalText(data)));
           if (data.task_id) {
             currentPlaygroundTaskId = data.task_id;
             connectPlaygroundSSE(data.task_id);

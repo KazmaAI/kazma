@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
+from kazma_core.errors import described_error
 
 from kazma_core.tools.vision_analyze import analyze_image
 from kazma_core.tools.image_gen import generate_image
@@ -26,16 +30,17 @@ async def analyze_local_image(path: str, query: str = "Describe this image in de
         if scope_err:
             return scope_err
 
-        if not p.exists():
+        if not await asyncio.to_thread(p.exists):
             return f"Error: Image file not found: {path}"
         # analyze_image resolves again; hand it the path this check approved.
         path = str(p)
 
     try:
         return await analyze_image(path, question=query)
+    except RefusedBeforeEffect:
+        raise
     except Exception as e:
-        logger.error("Error analyzing image %s: %s", path, e)
-        return f"Error analyzing image: {e}"
+        return described_error("Error: analyzing image", e)
 
 
 async def generate_ui_mockup(prompt: str, aspect_ratio: str = "1:1") -> str:
@@ -49,7 +54,7 @@ async def generate_ui_mockup(prompt: str, aspect_ratio: str = "1:1") -> str:
         Local path to the saved generated image.
     """
     if not prompt or not prompt.strip():
-        return "Error: No prompt provided."
+        raise RefusedBeforeEffect("Error: No prompt provided.")
 
     # Map aspect ratio to width/height dimensions
     ratio_map = {
@@ -63,7 +68,15 @@ async def generate_ui_mockup(prompt: str, aspect_ratio: str = "1:1") -> str:
 
     try:
         img_path = await generate_image(prompt, width=width, height=height)
+        # The delegate also returns failures as text. Only these checks
+        # are known to run before the provider is asked.
+        if img_path.startswith(("Error: Prompt too long", "Error: Could not initialise image backend",
+                                "Error: This space's files have reached their limit")):
+            raise RefusedBeforeEffect(img_path)
+        if img_path.startswith("Error:"):
+            return effect_unknown(img_path)
         return f"Successfully generated design/image.\nSaved path: {img_path}"
+    except RefusedBeforeEffect:
+        raise
     except Exception as e:
-        logger.error("Error generating UI mockup: %s", e)
-        return f"Error generating UI mockup: {e}"
+        return effect_unknown(described_error("Error: generating UI mockup", e))
