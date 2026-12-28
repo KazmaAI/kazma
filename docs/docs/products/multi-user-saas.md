@@ -11,13 +11,15 @@ description: Platform RBAC, opaque sessions, OIDC, tenants, and Postgres cutover
 
 Kazma ships a **multi-user foundation** (not a full multi-tenant cloud product): local users, roles, opaque sessions, optional OIDC, and shared Postgres state for multi-replica.
 
+This page is about several people on one Kazma without [Spaces](../guide/spaces). With Spaces on, everyone has a space of their own, and you add people in **Settings → People**.
+
 ## Auth modes (login)
 
 | Mode | Use |
 |------|-----|
 | Shared secret | Single-operator / automation |
 | Local user + password | Multi-user without IdP |
-| OIDC PKCE | SSO |
+| OIDC PKCE | SSO (not once Spaces is on: an OIDC sign-in is then refused) |
 
 ## Roles (platform RBAC)
 
@@ -37,6 +39,8 @@ SQLite remains default for local single-node. See [Postgres & SaaS](../ops/postg
 
 ## Create an admin (bootstrap)
 
+Put in your own name and password. If that name already exists (`Admin` and `admin` count as the same), the call gives that account the new password and role, and turns it back on if it was disabled.
+
 ```python
 from kazma_core.security.platform_rbac import create_local_user
 create_local_user("admin", "long-password-here", role="admin")
@@ -44,9 +48,9 @@ create_local_user("admin", "long-password-here", role="admin")
 
 ## UI
 
-- `/login` — User · Secret · SSO tabs  
-- Settings → Account — users / tenants (admin)  
-- Header — role badge + logout  
+- `/login` — User and Secret tabs. **Continue with SSO (OIDC)** appears when the issuer and client ID are set.
+- Settings → Account — users / tenants (admin). With Spaces on, add, reset or delete people in **Settings → People**.  
+- Account button (bottom of the side menu) — role badge; **Sign out** is in its menu  
 
 ## Env checklist
 
