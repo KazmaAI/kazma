@@ -8,16 +8,16 @@ skills on top of the domain-agnostic Kazma engine.
 
 | Module | Description |
 |--------|-------------|
-| `drone_inspection/` | FPV drone telemetry ingestion, YOLOv11 object detection, inspection report generation, fleet management |
+| `drone_inspection/` | FPV drone telemetry ingestion, YOLOv11 object detection (you supply the model file), inspection report generation, fleet management |
 | `trading_intel/` | Market data correlation, autonomous intelligence loop, trading intel reports in Kuwaiti Arabic |
 | `branding/` | ALMuhalab division-specific brand guidelines (Gas & Oil, Tourism, General Trading) |
-| `asset_generation/` | Division-branded image and video generation pipeline |
+| `asset_generation/` | Division-branded image and video pipeline (a pattern: the images and videos are placeholders) |
 
 ## Quick Start
 
 ```python
-# Import from the extracted skills
-from almuhalab_custom_skills.drone_inspection import YOLODetector, FleetManager
+# Start Python in the repository's examples/ directory.
+from almuhalab_custom_skills.drone_inspection import YOLODetector, DroneFleetManager
 from almuhalab_custom_skills.trading_intel import TradingIntelligenceLoop
 from almuhalab_custom_skills.branding import BrandGuidelines
 from almuhalab_custom_skills.asset_generation import DivisionImageGenerator
@@ -33,10 +33,10 @@ MCP server configuration, and permissions required by these skills.
 These skills demonstrate how to:
 
 1. **Build domain modules** that depend on `kazma-core` for infrastructure
-   (checkpointing, tracing, RBAC, cultural context) while owning all
+   (here the SQLite helpers behind the report store) while owning all
    domain-specific logic.
 
-2. **Wire MCP servers** for external data sources (oil pricing, booking).
+2. **Declare MCP servers** in the manifest for external data sources (oil pricing, booking).
 
 3. **Structure tests** that run independently from core engine tests.
 
@@ -48,7 +48,7 @@ These skills demonstrate how to:
 # Run only ALMuhalab skill tests
 pytest examples/almuhalab_custom_skills/tests/ -v
 
-# Run core engine tests (should have zero domain-specific references)
+# Run core engine tests
 pytest kazma-core/ -v
 ```
 
@@ -65,6 +65,6 @@ examples/
     tests/
 ```
 
-The core engine has **zero** ALMuhalab-specific references. These skills
+The core engine does not depend on these skills. They
 are the extension point — drop in your own domain modules following this
 same pattern.

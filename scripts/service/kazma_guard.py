@@ -45,8 +45,8 @@ Configuration (all optional, env vars):
     KAZMA_GUARD_CMD             command to run       (default: serve.py)
     KAZMA_GUARD_CWD             working directory    (default: repo root)
     KAZMA_GUARD_HEALTH_URL      health endpoint      (default: the port the server
-                                binds, KAZMA_PORT from the environment or the
-                                install's .env, else :9090/health/ready)
+                                binds, KAZMA_PORT from the install's .env or
+                                the environment, else :9090/health/ready)
     KAZMA_GUARD_START_TIMEOUT   seconds to first ready       (default: 900)
     KAZMA_GUARD_INTERVAL        seconds between probes       (default: 30)
     KAZMA_GUARD_FAILURES        consecutive fails = dead     (default: 3)
@@ -116,37 +116,40 @@ BROKER_PORT_LOW, BROKER_PORT_HIGH = 20000, 29999
 
 def _env_files() -> list[Path]:
     """The ``.env`` files the server reads its port from, in its order
-    (``env_files.env_file_ladder`` without the launch folder): Kazma's home
+    (``env_files.env_file_ladder`` with the server launch folder): Kazma's home
     (``KAZMA_USER_HOME``, else ``<install>/.kazma``), the install's, then
     ``KAZMA_ENV_FILE`` (the later wins)."""
     home = (os.environ.get("KAZMA_USER_HOME") or "").strip()
-    files = [(Path(home).expanduser() if home else REPO_ROOT / ".kazma") / ".env", REPO_ROOT / ".env"]
+    cwd = Path(os.path.abspath(os.environ.get("KAZMA_GUARD_CWD") or REPO_ROOT))  # links stay, as in the server
+    if home:
+        base = Path(home).expanduser()
+    else:
+        root = next((d for d in (cwd, *cwd.parents) if (d / "pyproject.toml").is_file()), None)
+        base = (root or Path(os.environ.get("KAZMA_PROJECT_ROOT") or cwd)) / ".kazma"
+    files = [cwd / base / ".env", cwd / ".env"]
     named = (os.environ.get("KAZMA_ENV_FILE") or "").strip()
-    if named:
-        files.append(Path(named).expanduser())
+    if named and (cwd / Path(named).expanduser()) not in files:  # the server loads a file once, in its first place
+        files.append(cwd / Path(named).expanduser())
     return files
 
 
 def install_port(env_files: list[Path] | None = None) -> int | None:
-    """``KAZMA_PORT`` as ``serve.py`` reads it: the environment, else the
-    install's ``.env``. One key is read from the file; the file is never
+    """``KAZMA_PORT`` as ``serve.py`` reads it: the install's ``.env`` overrides
+    the inherited environment. One key is read from the file; the file is never
     loaded into the guard's environment (every server inherits it, §33)."""
     raw = (os.environ.get("KAZMA_PORT") or "").strip()
-    if not raw:
-        for path in env_files if env_files is not None else _env_files():
-            try:
-                text = path.read_text(encoding="utf-8-sig")
-            except OSError:
-                continue
-            for line in text.splitlines():
-                line = line.strip()
-                if line.startswith("export "):
-                    line = line[len("export "):].lstrip()
-                key, sep, value = line.partition("=")
-                if sep and key.strip() == "KAZMA_PORT":
-                    found = value.split(" #", 1)[0].strip().strip("'\"")
-                    if found:
-                        raw = found
+    for path in env_files if env_files is not None else _env_files():
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")  # an old comment hides no port
+        except OSError:
+            continue
+        for line in text.splitlines():
+            line = line.replace("\t", " ").strip()
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "KAZMA_PORT":
+                raw = value.split(" #", 1)[0].strip().strip("'\"")
     if not raw.isdigit():
         return None
     port = int(raw)
@@ -7269,7 +7272,11 @@ def _cmd_pause(
     rec = write_pause(reason, ttl)
     log("warn", "maintenance.pause_requested", reason=rec["reason"], ttl_s=ttl)
     until = float(rec.get("until") or 0.0)
-    print("Supervision PAUSED. Kazma will not be auto-restarted.")
+    live_guard = _guard_alive()
+    if live_guard:
+        print("Supervision PAUSED. Kazma will not be auto-restarted.")
+    else:
+        print("No guard is running, so the pause applies if one starts before it expires.")
     print(f"  reason  : {rec['reason']}")
     print("  expires : " + (
         datetime.fromtimestamp(until, UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -7278,28 +7285,29 @@ def _cmd_pause(
 
     if stop_now:
         health = health_url(of_running_guard=True)
-        if _guard_alive():
+        if live_guard:
             # The guard stops its own child the moment it sees the pause, and
             # gracefully; this shell may not have the rights to (the same
             # "Access is denied" as --reload, 2026-09-26).
             print("  the guard is stopping the server…")
-            if _wait_until_down(health, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 15.0):
+            if _wait_until_held(rec, health, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 15.0):
                 log("info", "maintenance.server_stopped", by="guard")
                 print("  server stopped.")
             else:
                 log("error", "maintenance.server_still_up", by="guard")
-                print("  the server is still answering; check --status.")
+                print("  Could not confirm the server stopped. Run python scripts/service/kazma_guard.py --status.")
+                return 5
         else:
             # No guard to do it: stop the recorded child from here, the whole
             # tree, including the uvicorn grandchild that would otherwise keep
             # holding the port -- and say so only if it worked.
             stopped = _stop_recorded_child(log)
+            if probe(health, 5.0).answered:
+                print("  could not stop the server. Run python scripts/service/kazma_guard.py --status.")
+                return 5
             if stopped:
                 log("info", "maintenance.server_stopped", pid=stopped)
                 print(f"  server stopped (pid {stopped}).")
-            elif probe(health, 5.0)[0]:
-                print("  could not stop the server: it runs with more rights than "
-                      "this shell. Run this from an elevated terminal.")
             else:
                 print("  no running server; nothing to stop.")
     print("")
@@ -7327,7 +7335,10 @@ def _cmd_resume() -> int:
     log = GuardLog(_default_log_path())
     if clear_pause():
         log("info", "maintenance.resume_requested")
-        print("Supervision RESUMED. The guard will restart Kazma within ~10s.")
+        if _guard_alive():
+            print("Supervision RESUMED. The guard will restart Kazma within ~10s.")
+        else:
+            print("Pause lifted. No guard runs now. If no guard starts it, start Kazma by hand.")
     else:
         print("Not paused; nothing to resume.")
     return 0

@@ -45,6 +45,7 @@ import os
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,7 @@ async def request_approval_via_registry(
     thread_id: str = "",
     timeout: float = 300.0,
     origin: str = "bus_bridge",
+    on_refusal: Callable[[str], object] | None = None,
 ) -> bool:
     """Register a gate, wait for a human, return their decision.
 
@@ -327,7 +329,14 @@ async def request_approval_via_registry(
             decision or "no decision",
             row.actor or "unknown",
         )
+        if not approved and on_refusal:
+            if row.state == "timeout" or decision == "timeout":
+                on_refusal("timeout")
+            elif decision == "deny":
+                on_refusal("denied")
         return approved
 
+    if on_refusal:
+        on_refusal("timeout")
     logger.warning("[BusBridge] approval timed out after %.0fs (gate=%s)", timeout, gate_id)
     return False

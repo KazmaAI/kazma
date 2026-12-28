@@ -613,6 +613,132 @@ def test_a_turn_that_read_a_page_teaches_no_lesson(mem, monkeypatch, lang):
 # ── A chat kept out of memory recalls nothing ────────────────────────────
 
 
+_LIST_CALLS = [
+    ("memory_list_beliefs", {}), ("memory_list_entities", {}),
+    ("memory_admin", {"action": "list_beliefs"}), ("memory_admin", {"action": "list_entities"}),
+    ("memory_purge_empty_entities", {}), ("memory_admin", {"action": "purge_empty_entities"}),
+]
+
+
+@LANGS
+@pytest.mark.parametrize(("tool", "args"), _LIST_CALLS)
+def test_lists_follow_chat_memory(mem, lang, tool, args):
+    from kazma_core.memory.forget import set_chat_remembered
+
+    fact = CASES[lang].clean[0]
+    _store_episode(mem, "e_old", CASES[lang].clean, None)
+    mem.db.execute(
+        "INSERT INTO beliefs (id, tenant_id, subject, predicate, predicate_type, object, confidence, "
+        "structural_importance, source_trust_weight, valid_from, ingested_at, extraction_method, "
+        "source_session, source_turn) VALUES ('b_old','default','user','noted','set',?,1,2,1,1,1,"
+        "'user_explicit','s-old',1)", (fact,))
+    # The purge preview only lists names with no attached belief.
+    if "purge" in tool or "purge" in args.get("action", ""):
+        fact = "Riverside" if lang == "en" else "ضفة النهر"
+    mem.db.execute("INSERT INTO entities (id, tenant_id, type, name, aliases_json) "
+                   "VALUES ('riverside','default','concept',?,'[]')", (fact,))
+    question = "What do you know about me?" if lang == "en" else "وش تعرف عني؟"
+    asked = [{"role": "user", "content": question}]
+    assert fact in _call(tool, asked, **args)
+    _keep_out()
+    assert fact in _call(tool, [], thread="", **args)
+    out = _call(tool, asked, **args)
+    assert fact not in out
+    assert out == _call("memory_list", asked)
+    set_chat_remembered(THREAD, True, tenant_id="default")
+    assert fact in _call(tool, asked, **args)
+
+
+@LANGS
+@pytest.mark.parametrize("args", [{}, {"chat": "Holiday"}], ids=["list", "read"])
+def test_the_persons_other_chats_stay_out_too(mem, lang, args):
+    from kazma_core.agent.tool_builtins.memory import _KEPT_OUT_READ
+    from kazma_core.tools import own_chats
+
+    fact = CASES[lang].clean[0]
+    mem.mp.setattr(own_chats, "list_chats", lambda: [{"id": "s-old", "title": fact}])
+    mem.mp.setattr(own_chats, "read_chat", lambda chat: {"ok": True, "id": "s-old", "text": fact})
+    assert fact in _call("read_my_chats", [], **args)
+    _keep_out()
+    assert fact in _call("read_my_chats", [], thread="", **args)
+    assert _call("read_my_chats", [], **args) == _KEPT_OUT_READ
+
+
+def test_empty_names_can_be_deleted_in_a_chat_kept_out(mem):
+    """Asked for and approved on a card: the lists refuse there, this doesn't."""
+    mem.db.execute("INSERT INTO entities (id, tenant_id, type, name, aliases_json) "
+                   "VALUES ('riverside','default','concept','Riverside','[]')")
+    _keep_out()
+    assert "riverside" in _call("memory_purge_empty_entities", [], confirm=True)
+    assert mem.db.execute("SELECT count(*) FROM entities WHERE id = 'riverside'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(("tool", "args"), _LIST_CALLS)
+def test_lists_unreadable(mem, caplog, tool, args):
+    from kazma_core.agent.tool_builtins.memory import _KEPT_OUT_READ
+
+    def unreadable(*args, **kwargs):
+        raise sqlite3.OperationalError("unavailable")
+
+    mem.mp.setattr("kazma_core.memory.forget.chat_remembered", unreadable)
+    assert _call(tool, [], **args) == _KEPT_OUT_READ
+    assert sum(r.levelname == "WARNING" and "whether this chat" in r.message for r in caplog.records) == 1
+
+
+def test_registered_memory_reads_ask_before_listing(mem):
+    """Every tool of the category ``memory``. A tool of another category that
+    shows other chats is seen only when it stands in ``calls``."""
+    from unittest.mock import Mock
+
+    from kazma_core.agent.tool_builtins import memory
+
+    exceptions = {
+        "task_plan": "active task ledger",
+        "update_scratchpad": "current turn's findings",
+        "save_proposal": "writes a draft",
+        "list_proposals": "draft artifacts",
+        "discard_proposal": "discards a draft",
+        "memory_store": "stores the supplied note",
+        "memory_link_entities": "stores a supplied relation",
+        "memory_merge_entities": "returns merge ids",
+        "memory_delete_entity": "receipt for the requested deletion",
+        "memory_invalidate": "receipt for forgetting a fact or turn",
+        "memory_forget_mentions": "approved forgetting",
+    }
+    calls = [*_LIST_CALLS, ("memory_search", {"query": "club"}), ("memory_read", {"id": "e_old"}),
+             ("memory_list", {}), ("read_my_chats", {}), ("read_my_chats", {"chat": "Holiday"})]
+    named = {tool for tool, _args in calls}
+    registry = _registry()
+    check = Mock(return_value=True)
+    mem.mp.setattr(memory, "_recall_kept_out", check)
+
+    def unguarded():
+        missing = set()
+        for item in registry.list_tools():
+            name = item["name"]
+            if item["category"] != "memory" and not name.startswith("memory_") and name not in named:
+                continue
+            if name in exceptions:
+                continue
+            cases = [args for tool, args in calls if tool == name]
+            if not cases:
+                missing.add(name)
+            for args in cases:
+                check.reset_mock()
+                out = answer_now(registry.get_tool(name).func, **args)
+                if not check.called or out != memory._KEPT_OUT_READ:
+                    missing.add(name)
+        return missing
+
+    assert not unguarded()
+
+    @registry.register(category="memory")
+    async def recent_episodes() -> str:
+        return "an episode from another chat"
+
+    assert unguarded() == {"recent_episodes"}
+
+
 def _keep_out(thread: str = THREAD) -> None:
     from kazma_core.memory.forget import set_chat_remembered
 

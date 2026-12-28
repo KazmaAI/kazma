@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 import uuid
+from contextvars import ContextVar
 from typing import Any
 
 from kazma_core.safety.hitl import CANONICAL_DANGER_TOOLS
@@ -30,6 +31,16 @@ from kazma_core.swarm.wait_clock import waiting_for_card
 __all__ =["SafetyMiddleware", "SafetyViolationError", "get_safety", "set_safety"]
 
 logger = logging.getLogger(__name__)
+
+# check() remains boolean for all callers. Only the requesting task reads
+# the reason, immediately after a negative answer.
+_card_reason: ContextVar[str] = ContextVar("card_reason", default="")
+
+
+def take_card_reason() -> dict[str, str]:
+    reason = _card_reason.get()
+    _card_reason.set("")
+    return {"card_reason": reason} if reason else {}
 
 
 async def _notify_cron_denial(tool_name: str, reason: str) -> None:
@@ -296,6 +307,7 @@ class SafetyMiddleware:
         async and sync paths enforce consistently — previously the async
         path silently auto-approved via ``NullBusAdapter.request_approval``.
         """
+        _card_reason.set("")
         git_change = False
         if not self.enabled or self.allow_headless_danger:
             from kazma_core.safety.side_effects import git_write_call
@@ -361,15 +373,17 @@ class SafetyMiddleware:
                 )
 
                 if await asyncio.to_thread(live_watcher) is not None:
+                    _card_reason.set("unavailable")
                     with waiting_for_card():
                         bridged = await request_approval_via_registry(
                             tool_name=tool_name,
                             tool_args=tool_args,
                             thread_id=tid or task_id or "",
                             timeout=timeout,
-                            origin="bus_bridge",
+                            origin="bus_bridge", on_refusal=_card_reason.set,
                         )
                     if bridged:
+                        _card_reason.set("")
                         self._approved_count += 1
                         logger.info("[Safety] A danger tool call was APPROVED via the gate registry (no bus)")
                         return True
@@ -385,6 +399,7 @@ class SafetyMiddleware:
 
             self._rejected_count += 1
             logger.warning("[Safety] A danger tool call was BLOCKED: no approval bus (allow_headless_danger=False)")
+            _card_reason.set("unavailable")
             await _notify_cron_denial(tool_name, "blocked (no approval bus)")
             return False
 
@@ -514,6 +529,7 @@ class SafetyMiddleware:
         from kazma_core.safety.commitment.proposals import is_proposal_tool
 
         on_web = not card.complete and is_proposal_tool(tool_name)
+        _card_reason.set("unavailable")
         if not card.complete and not on_web:
             logger.warning("[Safety] A call was refused: its arguments cannot be shown on a chat card")
             return False
@@ -613,7 +629,12 @@ class SafetyMiddleware:
         if row.get("status") == "approved" and not bound:
             logger.error("[Safety] approval %s does not match its call's arguments: refused", approval_id)
             return False
-        logger.info("[Safety] approval %s: %s", approval_id, row.get("status"))
+        status = row.get("status")
+        if status in ("denied", "timeout"):
+            _card_reason.set(status)
+        elif status == "approved":
+            _card_reason.set("")
+        logger.info("[Safety] approval %s: %s", approval_id, status)
         return row.get("status") == "approved"
 
     @staticmethod

@@ -7,11 +7,12 @@ other direction, and it is the more useful one.
 
 > **There are two MCP servers in this repo.** `kazma_gateway.mcp_server`
 > ("kazma-ide", `python -m kazma_gateway.mcp_server`) is the older, narrow one:
-> seven hand-written IDE tools behind a `KAZMA_SECRET`, gated with
+> seven tools over one folder for an editor (search, read, write and list files,
+> run the tests, run a command, git status), gated with
 > `check_sync()` — which can only *block* a danger tool, never queue it for
 > approval. This page is about `kazma mcp`, the general one: the whole tool
-> registry, routed through the real gate. Use the IDE server for a fixed,
-> secret-gated file/test surface; use this one to hand an arbitrary agent
+> registry, routed through the real gate. Use the IDE server for a fixed
+> file/test surface; use this one to hand an arbitrary agent
 > Kazma's tools.
 
 Point any MCP client — Claude Desktop, an editor, another agent — at
@@ -47,7 +48,7 @@ stdio:
 ```
 
 Restart the client. Kazma's tools appear in its tool list. Ask it to read a
-file and it just works. Whether *write* tools appear depends on whether an
+file in your Kazma workspace and it just works. Whether *write* tools appear depends on whether an
 approval path is reachable — see the next section, and check the startup
 banner.
 
@@ -55,7 +56,7 @@ banner.
 
 ## What the client sees
 
-Read-tier tools — `file_read`, `web_search`, `sqlite_search` — are marked
+Read-tier tools — `file_read`, `web_search`, `sqlite_query` — are marked
 `readOnlyHint` and run immediately.
 
 Danger-tier tools — `shell_exec`, `file_write`, `file_apply_patch_set`,
@@ -81,28 +82,29 @@ state; you get the same card, in the same place, and click the same button.
 instance heartbeats into that database from the loop that reads pending gates,
 and `kazma mcp` refuses to queue without a fresh beat — because a card nobody
 will ever see costs the caller the full approval timeout and then denies it
-anyway. So there are two honest outcomes, and the banner tells you which:
+anyway. So there are two honest outcomes, and the banner tells you which (your
+numbers may differ):
 
 ```
-[kazma mcp] 155 tools; no approval bus, but a live Kazma instance is watching
+[kazma mcp] 186 tools; no approval bus, but a live Kazma instance is watching
 the gate registry (14s ago): danger tools queue for approval there
 
-[kazma mcp] 100 tools; HITL is enabled, no approval bus is reachable from this
+[kazma mcp] 123 tools; HITL is enabled, no approval bus is reachable from this
 process, and no running Kazma instance is watching the gate registry, so
 danger tools would be denied, not queued
 ```
 
 In the second case danger tools are withheld rather than published and
-refused: 55 tools that can only ever fail are just something for the client's
+refused: some 60 tools that can only ever fail are just something for the client's
 model to plan around and lose turns on.
 
-Start Kazma, and your MCP client gets the write tools. Stop it, and they
-disappear at the next reconnect.
+Start Kazma, restart your MCP client, and it gets the write tools. Stop Kazma,
+and they disappear the next time the client starts.
 
 | Variable | Effect |
 |----------|--------|
 | `KAZMA_BUS_BRIDGE=0` | Turn the bridge off. Restores the previous behaviour exactly: no bus, no approval, danger tools withheld. |
-| `KAZMA_WATCHER_STALE_SECONDS` | How old a heartbeat may be and still count (default 120 — four missed watchdog ticks). |
+| `KAZMA_WATCHER_STALE_SECONDS` | How old a heartbeat may be and still count (default 120 — eight missed watchdog ticks). |
 
 **The server anchors to the Kazma install, not your editor's folder.** An MCP
 client spawns `kazma mcp` with the working directory of whatever project it has
@@ -110,7 +112,8 @@ open, and Kazma's paths used to resolve by walking up from there — so it looke
 for `kazma-data` beside an unrelated project, found no heartbeat, and withheld
 every danger tool while reporting that no Kazma instance was running. It now
 resolves from the package's own location. `KAZMA_PROJECT_ROOT` and
-`KAZMA_DATA_DIR` still override, for a deliberately relocated install.
+`KAZMA_DATA_DIR` still override, for a deliberately relocated install; a Kazma
+installed with `pip` from the release wheel needs one of them.
 
 Verify any of this without an editor in the loop:
 
@@ -161,10 +164,10 @@ model will plan around, so they are not advertised and then refused. The
 startup banner (on stderr) tells you which mode you are in:
 
 ```
-[kazma mcp] 155 tools; HITL enabled: danger tools require approval
-[kazma mcp] 155 tools; no approval bus, but a live Kazma instance is watching the gate registry (14s ago): danger tools queue for approval there
-[kazma mcp] 100 tools; HITL is enabled, no approval bus is reachable from this process, and no running Kazma instance is watching the gate registry, so danger tools would be denied, not queued
-[kazma mcp] 100 tools; HITL is disabled (safety.hitl.enabled), so execute() would run danger tools unattended
+[kazma mcp] 186 tools; HITL enabled: danger tools require approval
+[kazma mcp] 186 tools; no approval bus, but a live Kazma instance is watching the gate registry (14s ago): danger tools queue for approval there
+[kazma mcp] 123 tools; HITL is enabled, no approval bus is reachable from this process, and no running Kazma instance is watching the gate registry, so danger tools would be denied, not queued
+[kazma mcp] 123 tools; HITL is disabled (safety.hitl.enabled), so execute() would run danger tools unattended
 ```
 
 Calling a withheld tool returns an error explaining how to fix it rather than
@@ -176,11 +179,11 @@ a bare refusal.
 
 | Variable | Effect |
 |----------|--------|
-| `KAZMA_MCP_TOOLS` | Comma-separated allowlist. Unset publishes everything. Enforced on `tools/call` as well as `tools/list`, because a client can call a name it was never offered. |
-| `KAZMA_MCP_ALLOW_UNGATED` | Publish danger tools even with no verified approval path. For a lab box where that is genuinely what you want. The banner says so loudly. |
+| `KAZMA_MCP_TOOLS` | Comma-separated allowlist. Unset publishes everything that isn't withheld (see above). Enforced on `tools/call` as well as `tools/list`, because a client can call a name it was never offered. |
+| `KAZMA_MCP_ALLOW_UNGATED=1` | Publish danger tools even with no verified approval path. For a lab box where that is genuinely what you want. The banner says so loudly. |
 
 Narrowing the surface is worth doing. A focused server is easier to reason
-about than 155 tools:
+about than 186 tools:
 
 ```json
 {
