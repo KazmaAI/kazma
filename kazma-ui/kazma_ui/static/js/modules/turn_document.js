@@ -796,6 +796,7 @@
       if (bit) earlier.push(bit);
     }
     var prefix = earlier.join('\n\n');
+    if ([' ', '\n\n'].some(function (gap) { return ('\n\n' + prefix + gap + String(out[last].text || '').trim()).endsWith('\n\n' + bare); })) return out;
     var use = bare;
     if (prefix && bare.indexOf(prefix + '\n\n') === 0) use = bare.slice(prefix.length).trim();
     if (!use) return out;
@@ -1395,6 +1396,7 @@
       if (bit) earlier.push(bit);
     }
     var prefix = earlier.join('\n\n');
+    if ([' ', '\n\n'].some(function (gap) { return ('\n\n' + prefix + gap + String(parts[last].text || '').trim()).endsWith('\n\n' + finalText); })) return;
     var use = finalText;
     if (prefix && finalText.indexOf(prefix + '\n\n') === 0) use = finalText.slice(prefix.length).trim();
     if (!use) return;

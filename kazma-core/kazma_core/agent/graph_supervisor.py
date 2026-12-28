@@ -2232,7 +2232,7 @@ async def supervisor_node(
                     _served_by.append(fb_model)
                     _served_clients.append(client)
                     if refused:
-                        if checking_answer:  # a confirmation gets no line about the filter
+                        if checking_answer and not response.tool_calls:  # filter bare confirmations
                             response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
@@ -2445,16 +2445,22 @@ async def supervisor_node(
     # partial acknowledgement. Restore the original answer before empty
     # recovery and before any consumer reads the terminal assistant message.
     if checking_answer:
-        response.content = answer_addition(response.content or "", tail["content"])
+        response.content = answer_addition(response.content or "", tail["content"], after_tool=bool(response.tool_calls))
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
                                 last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
-        first = tail["content"]
+    elif checked and response.tool_calls:
+        response.content = answer_addition(response.content or "", checked, after_tool=True)
+    if (checking_answer or checked) and response.tool_calls:
+        first = tail["content"] if checking_answer else checked
         if response.content:
             suffix = "\n\n" + response.content
             emit_token_delta(suffix, thread_id=state.get("thread_id"))
+            for i in reversed(range(len(messages))):
+                if messages[i].get("role") == "assistant" and messages[i].get("content") == first:
+                    messages[i] = {**messages[i], "content": first + suffix}
+                    break
             first += suffix
-            messages = [{**m, "content": first} if m is tail else m for m in messages]
             response.content = ""
         breaker_reset["checked_answer"] = first
 

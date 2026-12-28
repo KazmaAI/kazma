@@ -394,6 +394,20 @@ class DurablePresentation:
     def _next_stretch(self, parts: list[dict[str, Any]]) -> int:
         return self._first_stretch + sum(1 for p in parts if p.get("type") == "text")
 
+    def presented(self, stream: str, answer: str, resumed: bool) -> str:
+        leg = stream.strip()
+        matches = self.holds_text and answer and " ".join(leg.split()).endswith(" ".join(answer.split()))
+        return stream if matches or (resumed and leg and answer.endswith(leg)) else answer
+
+    def unshown(self, text: str, fallback: str) -> str:
+        """Only complete stretches at the end of this run belong to the answer."""
+        said = [str(p["text"]).strip() for p in self._flow if p.get("type") == "text"]
+        for i in range(len(said)):
+            prefix = "\n\n".join(said[i:])
+            if text == prefix or text.startswith(prefix + "\n\n"):
+                return text[len(prefix):].strip()
+        return fallback
+
     def _open_text(self, text: str) -> str:
         """The part of *text* no closed stretch covers: what is being said now.
 
@@ -535,8 +549,10 @@ class DurablePresentation:
         if thinking is not None:  # a call thinks before it speaks or asks for a tool
             self._place(flow, thinking)
         closed, rest = self._closed, self._open_text(body)
-        if settled and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
+        if settled and rest and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
             rest = body  # the answer only begins with the same words
+        if settled or notice:
+            rest = self.unshown(body, rest)
         if self._arm_close:
             stretch = rest.strip()
             if stretch:
@@ -1969,7 +1985,7 @@ async def _stream_langgraph_events(
                     logger.debug("[SSE] add_usage skipped for %s", session_id, exc_info=True)
             if stream_error and not interrupted:
                 content_acc = stream_error
-            notice = content_acc if failed and not interrupted else ""
+            notice = _durable.unshown(content_acc, content_acc) if failed and not interrupted else ""
             _done_payload = {
                 "notice": notice,
                 "tokens": total_tokens,
@@ -1992,11 +2008,7 @@ async def _stream_langgraph_events(
             # survived all of.
             # Preserve the run's own boundaries. It may start before the
             # checked answer, or after its first part on approval resume.
-            leg = _narration_acc.strip()
-            same_tail = (_durable.holds_text and content_acc and leg.endswith(content_acc)) or (
-                _is_resume and leg and content_acc.endswith(leg)
-            )
-            presented = _narration_acc if same_tail else content_acc
+            presented = _durable.presented(_narration_acc, content_acc, _is_resume)
             settled = not interrupted and not _run_cut and not failed
             written = await _durable.commit(
                 partial if notice else presented, force=True, settled=settled, notice=notice,

@@ -599,16 +599,10 @@ def resolve_reply_text(
 # ══════════════════════════════════════════════════════════════════════
 
 
-def _text_across_tool(parts: list[dict[str, Any]], last: str, terminal: str) -> str:
-    """Keep the graph's exact answer if a tool separates its two text parts."""
-    if not last or not terminal.endswith(last):
-        return last
-    prefix = terminal.removesuffix(last).rstrip()
-    if prefix and any(
-        p.get("type") == "text" and str(p.get("text") or "").strip() == prefix for p in parts
-    ):
-        return terminal
-    return last
+def _saved_text(parts, last, whole):
+    from kazma_ui.turn_document import spans_texts
+    texts = [str(p.get("text") or "").strip() for p in parts if p.get("type") == "text"]
+    return whole if spans_texts(texts[:-1], last, whole) else last
 
 
 def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]:
@@ -730,7 +724,7 @@ def upsert_reply(
                     whole = text.strip() if not open_turn else ""
                     if not whole and existing_state == _CLOSED:
                         whole = str(row.get("content", "")).strip()
-                    row["content"] = _text_across_tool(merged, derived, whole)
+                    row["content"] = _saved_text(merged, derived, whole)
                 derived_act = activity_of(merged)
                 if derived_act:
                     row["activity"] = derived_act

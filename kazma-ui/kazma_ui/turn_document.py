@@ -885,6 +885,11 @@ def _same_stretch(a: Any, b: Any) -> bool:
     return one.startswith(other) or other.startswith(one)
 
 
+def spans_texts(earlier: list[str], last: str, answer: str) -> bool:
+    prefix = "\n\n" + "\n\n".join(earlier)
+    return any((prefix + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
+
+
 def _merge_ordered(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -1006,14 +1011,13 @@ def _merge_ordered(
         out.append({"type": "text", "text": bare})
         return out
     last = stretches[-1]
-    for index in stretches[:-1]:
-        if str(out[index].get("text") or "").strip() == bare:
-            return out
     earlier = [
         str(out[index].get("text") or "").strip()
         for index in stretches[:-1]
         if str(out[index].get("text") or "").strip()
     ]
+    if bare in earlier or spans_texts(earlier, str(out[last].get("text", "")).strip(), bare):
+        return out
     prefix = "\n\n".join(earlier)
     use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare
     if not use:

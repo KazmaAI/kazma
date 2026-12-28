@@ -272,27 +272,39 @@ def _replacement(first: str, last: str) -> bool:
         return True
     if last.startswith(first) and last[len(first):][:1].isspace():
         return True
-    if first.startswith(("{", "[")) and last.startswith(("{", "[")):
-        try:
-            return all(isinstance(json.loads(t), (dict, list)) for t in (first, last))
-        except (ValueError, RecursionError):
-            return False
+    try:
+        return _covers(_structured(first), _structured(last))
+    except (ValueError, RecursionError):
+        return False
 
-    def column(table: str) -> list[str]:
-        rows = table.splitlines()
-        if len(rows) < 3 or not all(row.startswith("|") for row in rows) or "---" not in rows[1]:
-            return []
-        return [row.split("|", 2)[1].strip() for i, row in enumerate(rows) if i != 1]
 
-    old = column(first)
-    return bool(old and column(last)[:len(old)] == old)
+def _structured(text: str) -> Any:
+    if text.startswith(("{", "[")):
+        return json.loads(text)
+    rows = text.splitlines()
+    if len(rows) < 3 or "---" not in rows[1] or not all(r.startswith("|") for r in rows):
+        raise ValueError
+    header, _, *body = [[c.strip() for c in r.removesuffix("|").split("|")[1:]] for r in rows]
+    if len(set(header)) != len(header) or not all(header):
+        raise ValueError
+    return tuple(dict(zip(header, row, strict=True)) for row in body)
+
+
+def _covers(old: Any, new: Any) -> bool:
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, dict):
+        return all(k in new and _covers(v, new[k]) for k, v in old.items())
+    if isinstance(old, (tuple, list)):
+        remaining = iter(new)
+        return all(any(_covers(item, x) for x in remaining) for item in old)
+    return old == new
 
 
 def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id: str) -> None:
     """After recovery, move the checked answer to the final message exactly once."""
     from kazma_core.agent.task_check import answer_addition
     from kazma_core.llm_stream import emit_token_delta
-
     for i in range(len(messages) - 2, -1, -1):
         m = messages[i]
         if m.get("role") == "user":
@@ -305,7 +317,7 @@ def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id
     if _replacement(first, last):
         suffix = last.removeprefix(first)
     else:
-        extra = answer_addition(last, first)
+        extra = answer_addition(last, first, after_tool=True)
         suffix = "\n\n" + extra if extra else ""
         messages[-1] = {**messages[-1], "content": first + suffix}
     if suffix:
