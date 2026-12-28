@@ -761,7 +761,9 @@ def _parse_ar(norm: str, bare: list[TimeExpression]) -> list[TimeExpression]:
     """
     out: list[TimeExpression] = []
     norm = re.sub(r"[\u064b-\u065f\u0670]", "", norm).translate(str.maketrans("أإآى", "اااي"))
-    directions = _RE_AR_DIR.finditer(norm)
+    # Calendar phrases own their direction words (بعد غد, الأسبوع المقبل).
+    # Keep offsets aligned with the units in the original sentence.
+    directions = _RE_AR_DIR.finditer(_RE_CALENDAR_AR.sub(lambda m: " " * len(m[0]), norm))
     pending = next(directions, None)
     nearest = None
     for um in _RE_AR_UNIT.finditer(norm):
@@ -1006,7 +1008,7 @@ def _has_before_cue(text: str) -> bool:
     norm = normalize_digits(text or "")
     if _RE_BEFORE_EVENT_EN.search(norm):
         return True
-    if _RE_AR_BEFORE.search(norm):
+    if _RE_AR_BEFORE.search(_RE_CALENDAR_AR.sub(" ", norm)):
         return True
     return False
 

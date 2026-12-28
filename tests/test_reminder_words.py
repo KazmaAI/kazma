@@ -65,6 +65,9 @@ def test_articles_are_not_deadlines(beliefs):
     ("remind me next week to request two days off", 168),
     ("remind me a day after tomorrow", 48),
     ("ذكرني الأسبوع القادم أطلب إجازة ثلاث أيام", 168),
+    ("ذكرني الأسبوع المقبل أطلب إجازة ثلاث أيام", 168),
+    ("ذكرني بعد غد أطلب إجازة ثلاثة أيام", 48),
+    ("ذكرني بعد باچر أطلب إجازة ثلاث أيام", 48),
     ("remind me in two days to book next week", 48),
     ("ذكرني بعد ثلاث أيام أحجز للأسبوع القادم", 72),
 ])
