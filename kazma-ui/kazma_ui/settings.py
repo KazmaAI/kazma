@@ -2449,7 +2449,7 @@ class SettingsRouterBuilder:
             stopped = await self.agent.stop_mcp_server(name)
             if stopped.get("status") != "ok":
                 logger.warning("[settings] MCP server %s removed but still running: %s", name, stopped.get("error"))
-            return {"status": "ok"}
+            return result if isinstance(result, dict) else {"status": "ok"}
 
         @router.put("/api/settings/mcp/{name}/toggle")
         async def api_toggle_mcp(name: str, req: MCPServerToggleRequest) -> Any:

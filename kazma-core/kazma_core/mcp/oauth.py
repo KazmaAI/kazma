@@ -891,22 +891,28 @@ async def get_valid_token(server_name: str, *, resource_url: str | None = None) 
     return None
 
 
-def clear_oauth(server_name: str) -> bool:
+def clear_oauth(server_name: str, *, store=None) -> bool:
     """Delete stored OAuth state for *server_name*."""
     with _writes:
-        _revision.pop(server_name, None)
-        pending = _pending.pop(server_name, None)
-        if pending:
-            pending.error = "Sign-in cancelled"
-            if not pending.loop.is_closed():
-                pending.loop.call_soon_threadsafe(pending.done.set)
+        from kazma_core.config_store import peek_config_store
+        key = _config_key(server_name)
+        if store is not None and store is not peek_config_store():
+            return store.delete(key) or store._stored_row(key) is None
+        for alias in set(_revision) | set(_pending):
+            if _config_key(alias) == key:
+                _revision.pop(alias, None)
+                pending = _pending.pop(alias, None)
+                if pending:
+                    pending.error = "Sign-in cancelled"
+                    if not pending.loop.is_closed():
+                        pending.loop.call_soon_threadsafe(pending.done.set)
         try:
             from kazma_core.config_store import (
                 ConfigStore, _try_get_vault, _vault_entry_name, get_config_store, is_vault_ref,
             )
 
-            key = _config_key(server_name)
-            store = get_config_store()
+            if store is None:
+                store = get_config_store()
             stored = store._stored_raw if isinstance(store, ConfigStore) else store.get
             vaulted = is_vault_ref(stored(key))
             vault = _try_get_vault()

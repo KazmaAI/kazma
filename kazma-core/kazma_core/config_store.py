@@ -2819,6 +2819,7 @@ class ConfigStore(_ChangeNotices):
         if isinstance(to_store, _Veto):
             logger.debug("Setting skip (%s): %s (category=%s)", to_store.reason, key, category)
             return
+        dropped = self._mcp_names([key])
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -2857,6 +2858,7 @@ class ConfigStore(_ChangeNotices):
                     logger.debug("set() write failed, rolling back for key=%s", key)
                     conn.execute("ROLLBACK")
                     raise
+        self._forget_mcp_logins(dropped)
         logger.info("Setting updated")
 
     @_ONE_KEY_IF_WRITTEN
@@ -3166,6 +3168,7 @@ class ConfigStore(_ChangeNotices):
         if not prepared:
             return 0
         revisions = _expected_revisions(expected, prepared)
+        dropped = self._mcp_names(keys)
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3243,6 +3246,7 @@ class ConfigStore(_ChangeNotices):
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
+        self._forget_mcp_logins(dropped)
         logger.debug("Batch set: %d keys updated atomically", len(prepared))  # routine: plan G1
         return len(prepared) + len(remove)
 
@@ -3352,6 +3356,41 @@ class ConfigStore(_ChangeNotices):
             cursor[parts[-1]] = json.loads(val) if isinstance(val, str) else val
         return merged or None
 
+    def mcp_rows(self) -> dict[str, Any]:
+        """Read just the server lists and removal markers, without resolving secrets."""
+        with self._statement_lock(write=False):
+            if self._use_postgres():
+                with self._pg_access():
+                    pool = self._pg_pool()
+                    if pool is None:
+                        raise RuntimeError("Postgres pool unavailable")
+                    rows = pool.execute(
+                        "SELECT key, value FROM kazma_settings WHERE key IN ('mcp.servers','mcp.removed_servers') "
+                        "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'")
+            else:
+                rows = self._get_conn().execute(
+                    "SELECT key, value FROM settings WHERE key IN ('mcp.servers','mcp.removed_servers') "
+                    "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'").fetchall()
+        return {r["key"]: json.loads(r["value"]) if isinstance(r["value"], str) else r["value"]
+                for r in rows if base_key(r["key"]) in ("mcp.servers", "mcp.removed_servers")}
+
+    def _mcp_names(self, keys: Iterable[str]) -> set[str]:
+        lists = [key for key in keys if base_key(key) == "mcp.servers"]
+        if not lists:
+            return set()
+        from kazma_core.mcp_servers_store import _editing_servers, _normalize_list
+        if _editing_servers.get():  # The page reports its own cleanup result after saving.
+            return set()
+        return {str(s["name"]) for key in lists for s in _normalize_list(self._stored_raw(key))}
+
+    def _forget_mcp_logins(self, names: set[str]) -> None:
+        if names:
+            from kazma_core.mcp_servers_store import forget_unused_logins
+            with contextlib.suppress(Exception):  # the list is saved: this may not undo that answer
+                if forget_unused_logins(names, self):
+                    return
+            logger.warning("An MCP sign-in could not be cleared")
+
     @_ONE_KEY_IF_WRITTEN
     def delete(self, key: str) -> bool:
         """Delete a setting. Returns True if a row was deleted.
@@ -3363,6 +3402,7 @@ class ConfigStore(_ChangeNotices):
         # The row's pointer, to remove the vault copy a URL password was kept
         # under. A store that cannot be read raises here as the delete would.
         raw = None if is_sensitive_config_key(key) else self._stored_raw(key)
+        dropped = self._mcp_names([key])
         deleted = False
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3390,6 +3430,8 @@ class ConfigStore(_ChangeNotices):
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
+        if deleted:
+            self._forget_mcp_logins(dropped)
         names: list[str] = []
         if is_sensitive_config_key(key):
             names.append(_vault_entry_name(key))
@@ -3398,7 +3440,8 @@ class ConfigStore(_ChangeNotices):
             # A URL password moved out of the row: under ``cfg-url:<key>``,
             # or a space's setting's own name (``cfg:tenant.<id>.<key>``).
             names.append(str(raw)[len(_VAULT_REF_PREFIX):])
-        if deleted and names:
+        # An offline import owns its settings rows, never the active installation's MCP vault.
+        if deleted and names and not (key.startswith("mcp.oauth.") and self is not peek_config_store()):
             vault = _try_get_vault()
             if vault is not None:
                 for name in names:

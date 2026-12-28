@@ -195,6 +195,11 @@ async function runSaves(patch, only, refuse) {
   ok("negative control: the old kazmaSave check reports a refused write as saved",
     Object.values(old).some((r) => r.calledServer && r.successes.length > 0));
 
+  const refusedAdd = load(), mcp = refusedAdd.sb.settingsApp();
+  refusedAdd.sb.kazmaSave = async () => ({ error: "previous sign-in" });
+  mcp.newMcpServer = {name: "files"};
+  await mcp.saveMcpServer();
+  ok("a refused MCP add says why", refusedAdd.toasts.some(t => t.type === "error" && t.msg.includes("previous sign-in")));
   // PR 307's review, 2026-12-19: a line meant for the X override landed in
   // the MCP switch, so a server that did not start was reported as
   // "secondLevel is not defined" instead of its own reason.
