@@ -500,12 +500,12 @@ def _count_tables(db_path: Path) -> dict[str, int]:
 
 def _export_workspaces(dest: Path) -> str:
     """Write a SQLite file containing only the ``workspaces`` table, each row
-    with its space. Returns the folder of the owner's workspace in use ("" for
-    none).
+    with its space. Returns the folder of the workspace in use, the owner's
+    while Spaces is on ("" for none).
 
     Reads via WorkspaceStore (backend-agnostic) so it works under Postgres too.
     """
-    from kazma_core.spaces.scope import OWNER_SPACE_ID
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, OWNER_SPACE_ID, bind_scope
     from kazma_core.stores.workspaces import WorkspaceStore
 
     store = WorkspaceStore()
@@ -541,7 +541,8 @@ def _export_workspaces(dest: Path) -> str:
         conn.commit()
     finally:
         conn.close()
-    return next((w["root_path"] for w in workspaces if w["is_active"] and w["space_id"] == OWNER_SPACE_ID), "")
+    with bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID):
+        return (store.get_active_workspace() or {}).get("root_path") or ""
 
 
 def _export_document_store(

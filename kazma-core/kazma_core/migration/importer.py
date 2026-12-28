@@ -592,7 +592,7 @@ def _import_bundle(
             live_settings = _paths.settings_db()
             _merge_workspaces_into_settings(live_settings, str(staged_workspaces))
         except Exception as exc:
-            report.warn(f"workspaces merge failed: {exc}")
+            report.error(f"the list of workspaces could not be restored: {exc}")
 
     # 7c. The Knowledge Library travels as its own store, knowledge.db, and
     # was installed with the other databases in step 6 -- staged, verified and
@@ -1033,18 +1033,13 @@ def _apply_path_rewrite(
     """Rewrite embedded paths in the staged data DBs (invariant B)."""
     src_root = bundle.manifest.source_workspace_root
     src_data_dir = bundle.manifest.source_data_dir
-    if not src_root:
-        _log("  no source workspace root recorded — skipping path rewrite")
-        return
-    if src_root == target_root and (not src_data_dir or src_data_dir == str(staging.parent)):
-        _log("  source root == target root — skipping path rewrite")
-        return
-
     path_map = build_path_map(src_root, target_root, source_data_dir=src_data_dir, target_data_dir=str(staging.parent))
     if path_map.is_empty():
+        _log("  no recorded folder moved — skipping path rewrite")
         return
 
-    _log(f"  rewriting paths: {src_root} -> {target_root}")
+    for source, target in path_map:
+        _log(f"  rewriting paths: {source} -> {target}")
     staged_data = staging / "data"
     for db_name, cols in _PATH_REWRITE_TARGETS:
         db_file = staged_data / db_name
@@ -1317,24 +1312,13 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
     """
     import sqlite3
 
-    from kazma_core.db.sqlite_columns import add_missing_columns
+    from kazma_core.stores.workspaces import ensure_table
 
     conn = sqlite3.connect(settings_db)
     try:
-        # Ensure the workspaces table exists in settings.db (WorkspaceStore
-        # creates it on init, but the restored bundle's settings.db may be
-        # from before that init ran).
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS workspaces (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL,
-                created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0,
-                repo_url TEXT, owner TEXT, repo TEXT, default_branch TEXT, is_github INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);
-            """
-        )
-        add_missing_columns(conn, "workspaces", (("space_id", "TEXT NOT NULL DEFAULT 'default'"),))
+        # WorkspaceStore makes the table on init, but the restored bundle's
+        # settings.db may be from before that init ran, or older.
+        ensure_table(conn)
         # ATTACH the bundle's workspaces.db and copy rows (delete-then-insert
         # so re-runs are idempotent).
         conn.execute("ATTACH DATABASE ? AS src", (workspaces_db,))

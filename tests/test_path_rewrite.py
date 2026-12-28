@@ -15,6 +15,17 @@ def test_linux_source_rewrites_stored_backslash_variant() -> None:
     assert "C:\\Users\\user\\kazma" in out or "C:/Users/user/kazma" in out
 
 
+def test_a_path_that_moved_is_not_moved_again() -> None:
+    pm = PathMap()
+    pm.add("C:/old", r"D:\new")
+    pm.add("C:/old/data", r"C:\old\kazma\data")  # beneath a folder that moves too
+    pm.add("C:/old/stays", "C:/old/stays")
+    text = 'C:/old/data/a C:/old/b C:\\old\\data\\c {"root": "C:\\\\old\\\\data\\\\d"} C:/old/stays/e C:/older/f'
+    assert rewrite_text(text, pm) == (
+        'C:/old/kazma/data/a D:/new/b C:\\old\\kazma\\data\\c {"root": "C:\\\\old\\\\kazma\\\\data\\\\d"} '
+        'C:/old/stays/e C:/older/f', 4)
+
+
 def test_forward_slash_linux_source_still_rewrites() -> None:
     pm = PathMap()
     pm.add("/home/user/kazma", "/opt/kazma")

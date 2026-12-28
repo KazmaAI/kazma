@@ -113,6 +113,12 @@ def _first_root() -> Path:
         return default_sandbox_root()
 
 
+def ensure_table(conn: sqlite3.Connection) -> None:
+    """The ``workspaces`` table with every column of today; an older one gets what it lacks."""
+    conn.executescript(_SCHEMA)
+    WorkspaceStore._migrate_repo_columns(conn)
+
+
 class WorkspaceStore:
     """SQLite-backed store for multi-project workspaces.
 
@@ -145,8 +151,7 @@ class WorkspaceStore:
     def _init_db(self) -> None:
         with self._lock:
             conn = self._get_conn()
-            conn.executescript(_SCHEMA)
-            self._migrate_repo_columns(conn)
+            ensure_table(conn)
 
             # Boot-time: a fresh store seeds its first active row
             # (:func:`_first_root`): the operator's KAZMA_WORKSPACE, else the

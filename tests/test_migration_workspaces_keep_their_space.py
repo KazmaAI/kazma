@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from kazma_core.migration import importer
 from kazma_core.migration.exporter import _export_workspaces
 from kazma_core.migration.importer import _merge_workspaces_into_settings
 from kazma_core.spaces import scope
@@ -33,7 +36,7 @@ def moved(tmp_path, monkeypatch):
     (tmp_path / "first").mkdir()
     monkeypatch.setenv("KAZMA_WORKSPACE", str(tmp_path / "first"))
     store = workspaces.WorkspaceStore()
-    for who, name in ((OWNER, "Mine"), (MEMBER, "Theirs")):
+    for who, name in ((MEMBER, "Theirs"), (OWNER, "Mine")):
         (tmp_path / name).mkdir()
         with scope.bind_scope(*who):
             store.set_active_workspace(store.create_workspace(name, str(tmp_path / name))["id"])
@@ -42,14 +45,58 @@ def moved(tmp_path, monkeypatch):
     return tmp_path / "bundle" / "workspaces.db"
 
 
-def test_every_workspace_stays_in_its_space(moved, tmp_path):
+@pytest.mark.parametrize("there", ["nothing", "today's", "an old install's"])
+def test_every_workspace_stays_in_its_space(moved, tmp_path, there):
+    """What the target held is replaced, whatever columns its table has."""
+    if there != "nothing":
+        with closing(sqlite3.connect(tmp_path / "target.db")) as conn:
+            conn.executescript(workspaces._SCHEMA)
+            conn.execute("INSERT INTO workspaces VALUES ('old', 'Old', '/old', '2026', 1)")
+            conn.commit()
+    if there == "today's":
+        workspaces.WorkspaceStore(str(tmp_path / "target.db"))
     for _ in range(2):  # an import that runs again changes nothing
         assert _merge_workspaces_into_settings(str(tmp_path / "target.db"), str(moved)) == 3
     target = workspaces.WorkspaceStore(str(tmp_path / "target.db"))
     assert _names(target, OWNER) == ["first", "Mine"]
     assert _names(target, MEMBER) == ["Theirs"]
+    for who, name in ((MEMBER, "Theirs"), (OWNER, "Mine")):
+        with scope.bind_scope(*who):
+            assert target.get_active_workspace()["name"] == name
+
+
+def test_with_spaces_off_the_folder_in_use_is_the_one_kazma_uses(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspaces, "_DEFAULT_DB", str(tmp_path / "source.db"))
+    (tmp_path / "first").mkdir()
+    monkeypatch.setenv("KAZMA_WORKSPACE", str(tmp_path / "first"))
+    store = workspaces.WorkspaceStore()
+    monkeypatch.setattr(scope, "_enforced", True)
     with scope.bind_scope(*MEMBER):
-        assert target.get_active_workspace()["name"] == "Theirs"
+        theirs = store.create_workspace("Theirs", str(tmp_path / "theirs"))
+    monkeypatch.setattr(scope, "_enforced", False)
+    store.set_active_workspace(theirs["id"])
+    assert _export_workspaces(tmp_path / "bundle.db") == theirs["root_path"]
+
+
+@pytest.mark.parametrize("in_use", [True, False], ids=["a folder in use", "none in use"])
+def test_each_path_moves_once(tmp_path, in_use):
+    """The new data folder may lie below a folder that moves too, and a folder
+    that isn't in use moves with the data folder all the same."""
+    root = (tmp_path / "kazma").as_posix()
+    staging = tmp_path / "kazma" / "kazma-data" / ".migrate-1"
+    (staging / "data").mkdir(parents=True)
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        conn.executescript(workspaces._SCHEMA)
+        for name, folder in (("data", "far/down/data/projects/a"), ("root", "b"), ("other", "far/down/database")):
+            conn.execute("INSERT INTO workspaces VALUES (?, ?, ?, '2026', 0)", (name, name, f"{root}/{folder}"))
+        conn.commit()
+    bundle = SimpleNamespace(manifest=SimpleNamespace(
+        source_workspace_root=root if in_use else "", source_data_dir=f"{root}/far/down/data"))
+    importer._apply_path_rewrite(staging, bundle, "/new/work", importer.ImportReport(), lambda _line: None)
+    with closing(sqlite3.connect(staging / "data" / "workspaces.db")) as conn:
+        found = dict(conn.execute("SELECT id, root_path FROM workspaces"))
+    rest = "/new/work" if in_use else root
+    assert found == {"data": f"{root}/kazma-data/projects/a", "root": f"{rest}/b", "other": f"{rest}/far/down/database"}
 
 
 def test_an_older_move_file_gives_its_workspaces_to_the_owner(moved, tmp_path):
@@ -57,5 +104,5 @@ def test_an_older_move_file_gives_its_workspaces_to_the_owner(moved, tmp_path):
         conn.execute("ALTER TABLE workspaces DROP COLUMN space_id")
     assert _merge_workspaces_into_settings(str(tmp_path / "target.db"), str(moved)) == 3
     target = workspaces.WorkspaceStore(str(tmp_path / "target.db"))
-    assert _names(target, OWNER) == ["first", "Mine", "Theirs"]
+    assert _names(target, OWNER) == ["first", "Theirs", "Mine"]
     assert _names(target, MEMBER) == []
