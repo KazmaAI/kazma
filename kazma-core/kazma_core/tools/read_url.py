@@ -348,7 +348,7 @@ class _Refusal:
 _refusals: OrderedDict[tuple, _Refusal] = OrderedDict()
 
 
-def _read_key(url):
+def _page_key(url):
     from urllib.parse import urlsplit
     from kazma_core.spaces.scope import require_space_id
     from kazma_core.web_acquire.origins import _origin
@@ -412,7 +412,7 @@ async def _refusal_result(status, url):
     result = _failed(FetchErrorCode.CHALLENGE, f"{site} refuses automated readers (HTTP {status}). {detail} "
                      "Do not ask this site again for now. Use another source or the search result snippet.")
     if remember and (refused or unavailable):
-        asked, final = _read_key(trace.url), _read_key(url)
+        asked, final = _page_key(trace.url), _page_key(url)
         _refusal(asked, message=result.error, alias=asked[0] != final[0])
         if final != asked:
             _refusal(final, message=result.error, alias=asked[0] == final[0])
@@ -423,11 +423,11 @@ async def _refusal_result(status, url):
 
 async def _remembered(url, *, dispatch=False):
     trace = active_trace.get()
-    if hit := trace.remember and url and _refusal(_read_key(url)):
+    if hit := trace.remember and url and _refusal(_page_key(url)):
         expires, message = hit
         if dispatch and url != trace.url:
-            asked = _read_key(trace.url)
-            _refusal(asked, message=message, alias=asked[0] != _read_key(url)[0], expires=expires)
+            asked = _page_key(trace.url)
+            _refusal(asked, message=message, alias=asked[0] != _page_key(url)[0], expires=expires)
         if any(acquisition_policy().permits(p) for p in ("firecrawl", "jina")):
             if not dispatch:
                 return None
@@ -1076,7 +1076,7 @@ async def _bounded_fetch_result(
                     if scope is not None and scope.violation:
                         return _failed(FetchErrorCode.SCOPE, scope.violation)
                     if active_trace.get().remember and text.page_ok and text.backend in ("httpx", "chromium") and str(text.final_url).startswith("http"):
-                        _refusal(_read_key(text.final_url), success=True)
+                        _refusal(_page_key(text.final_url), success=True)
                     return text
         except AcquisitionScopeError as exc:
             return _failed(FetchErrorCode.SCOPE, str(exc))

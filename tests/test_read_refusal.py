@@ -171,10 +171,10 @@ async def test_json(ladder):
 
 def test_bounded_table(ladder):
     for i in range(ru._REFUSAL_LIMIT + 3):
-        ru._refusal(ru._read_key(f"https://shop{i}.example/"), message="blocked")
-    assert len(ru._refusals) == ru._REFUSAL_LIMIT and not ru._refusal(ru._read_key("https://shop0.example/"))
+        ru._refusal(ru._page_key(f"https://shop{i}.example/"), message="blocked")
+    assert len(ru._refusals) == ru._REFUSAL_LIMIT and not ru._refusal(ru._page_key("https://shop0.example/"))
     for i in range(70):
-        ru._refusal(ru._read_key(SITE+str(i)), message="blocked")
+        ru._refusal(ru._page_key(SITE+str(i)), message="blocked")
     assert len(next(reversed(ru._refusals.values())).addresses) == 64
 
 @pytest.mark.parametrize("deadline, phrase", [(112.2, "13 seconds"), (None, "no scheduled end")])
@@ -209,7 +209,7 @@ async def test_browser_origin(ladder, monkeypatch, final):
 async def test_closed_during_http(ladder):
     async def delayed(*args, **kwargs):
         for path in "ab":
-            ru._refusal(ru._read_key(SITE+path), message="blocked")
+            ru._refusal(ru._page_key(SITE+path), message="blocked")
         return page()
     ladder[0].side_effect = delayed
     assert "blocked" in (await read(SITE+"c")).error and not ladder[1].called
