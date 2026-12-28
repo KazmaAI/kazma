@@ -77,6 +77,15 @@ require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integra
     rules.xFixedSet(all, key, true);
     assert(!rules.xSectionDirty('limits'));
   }
+  for (const row of [all, card]) {
+    row.fixed_rules = {no_links:true, allowed_sites:['before.example.org']};
+    rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+    rules.xFixedSet(row, 'allowed_sites', '');
+    rules.xFixedSet(row, 'no_links', false);
+    rules.xFixedSet(row, 'no_links', true);
+    assert.strictEqual(rules.xFixedText(row, 'allowed_sites'), '');
+    assert(rules.xSectionDirty(row === all ? 'limits' : 'subjects'));
+  }
   const page = Object.assign({ xReply: { subjects: [], trigger: 'first', reply_style: { slang: 'none' },
     ai: { selection: 'global' } }, xReplySummonersText: '', xReplyOpen: null },
     global.KazmaSettingsMixins.integrations());

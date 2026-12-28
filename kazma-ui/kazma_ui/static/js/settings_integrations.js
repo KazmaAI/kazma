@@ -2079,6 +2079,7 @@
             const rules = {...row.fixed_rules};
             if (!key) {
                 row._fixedReset = true;
+                row._wordLines = row._siteLines = null;
                 row.fixed_rules = {};
                 return;
             }
@@ -2087,14 +2088,16 @@
                 else rules[key] = undefined;
             } else if (value) {
                 rules[key] = key === 'words' ? row._wordLines || [''] : true;
-                if (key === 'no_links' && row._siteLines) rules.allowed_sites = row._siteLines;
+                if (key === 'no_links' && row._siteLines) {
+                    rules.allowed_sites = row._siteLines.length ? row._siteLines : undefined;
+                }
             } else {
                 if (key === 'words') row._wordLines = rules.words;
                 const saved = JSON.parse(this.xReplySavedSignature || '{}');
                 const original = row._fixedReset ? {} :
                     (row.id ? saved.subjects?.find(s => s.id === row.id) : saved.values)?.fixed_rules;
                 if (key === 'no_links') {
-                    row._siteLines = rules.allowed_sites;
+                    row._siteLines = rules.allowed_sites ?? [];
                     if (original?.allowed_sites) rules.allowed_sites = original.allowed_sites;
                     else rules.allowed_sites = undefined;
                 }

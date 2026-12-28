@@ -25,7 +25,7 @@ from draft to auto.
 
 Automatic replies can use `connectors.x.reply.fixed_rules` and each subject’s `fixed_rules` to block `words`, links (`no_links`, with optional `allowed_sites`), other handles (`no_other_accounts`), prices (`no_prices`), and contact details (`no_contacts`).
 All start off. Open **X → Settings → Limits → Fixed rules** for all replies, or open **Fixed rules** on a card under **Subjects** to add rules for that subject. Both sets apply. Switch on the rules you want and select **Apply changes**. Enter one blocked word per line. Under **No links**, enter one allowed domain per line, or leave the box empty to block all links.
-Unrestricted skips these checks. Otherwise Kazma tries one rewrite and waits for your approval if the reply still breaks a rule. Arabic words are also found with the article, and from four letters on with a single joined letter; add other forms as their own entries.
+Unrestricted skips these checks. Otherwise Kazma may try one rewrite. A reply that still breaks a rule waits for your approval. Arabic words are also found with the article, and from four letters on with a single joined letter; add other forms as their own entries.
 
 The price rule looks for a number or number word beside a currency, including phrases like “five Swiss francs”. Arabic dual currency names also count, except for “سنتين” and “سنتان”, which can mean two years. A year after a currency name, as in “Euro 2024”, does not.
 The contact rule checks email addresses and numbers with 7 to 15 digits. It also holds longer groups that could be several phone numbers together. It sets aside dates, year ranges, times, an amount with its currency and numbers grouped with thousands commas.

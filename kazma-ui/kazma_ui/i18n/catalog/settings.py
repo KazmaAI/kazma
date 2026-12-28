@@ -283,7 +283,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.fixed_title": {"en": "Fixed rules", "ar": "القواعد الثابتة"},
     "settings.xt.fixed_invalid": {"en": "Check saved rules", "ar": "راجع القواعد المحفوظة"},
     "settings.xt.fixed_paused": {"en": "Unrestricted is on. These rules are paused.", "ar": "وضع «بلا قيود» مفعّل. هذه القواعد متوقفة مؤقتًا."},
-    "settings.xt.fixed_help": {"en": "Kazma checks automatic replies before sending them, tries one rewrite if a rule is broken and waits for your approval if the rewrite still breaks a rule. Unrestricted skips these checks.", "ar": "تراجع كاظمه الردّ التلقائي قبل إرساله وتعيد صياغته مرة واحدة إذا خالف قاعدة، ثم تنتظر موافقتك إذا استمرت المخالفة. في وضع «بلا قيود» تتخطى كاظمه هذه المراجعة."},
+    "settings.xt.fixed_help": {"en": "Kazma checks automatic replies before sending them and may try one rewrite. A reply that still breaks a rule waits for your approval. Unrestricted skips these checks.", "ar": "تراجع كاظمه الردّ التلقائي قبل إرساله وقد تعيد صياغته مرة واحدة. إذا بقي الردّ مخالفًا لقاعدة، تنتظر موافقتك. في وضع «بلا قيود» تتخطى كاظمه هذه المراجعة."},
     "settings.xt.fixed_inherit": {"en": "The rules for all replies also apply to this subject.", "ar": "تنطبق قواعد جميع الردود على هذا الموضوع أيضًا."},
     "settings.xt.fixed_repair": {"en": "Kazma cannot read the saved rules. Automatic replies covered by these rules wait for approval unless Unrestricted is on. Start over, choose your rules and apply changes.", "ar": "تعذّر على كاظمه قراءة القواعد المحفوظة. تنتظر الردود التلقائية المشمولة بهذه القواعد موافقتك إلا في وضع «بلا قيود». ابدأ من جديد واختر القواعد ثم طبّق التغييرات."},
     "settings.xt.fixed_reset": {"en": "Start with all rules off", "ar": "ابدأ بكل القواعد معطّلة"},

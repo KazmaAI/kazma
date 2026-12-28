@@ -204,6 +204,10 @@ def test_x_fixed_rules(language, width):
             "السطر 2" if language == "ar" else "Line 2", use_inner_text=True)
         expect(words).to_have_value("خصم\ntwo words")
         words.fill("خصم\nsale")
+        account_links = page.locator("#xr-fixed-no_links-all")
+        account_sites = page.locator("#xr-fixed-allowed_sites-text-all")
+        account_links.check()
+        account_sites.fill("example.org")
         subject()
         links.check()
         sites.fill("example.org\nwrong/site")
@@ -221,7 +225,24 @@ def test_x_fixed_rules(language, width):
         page.reload(wait_until="domcontentloaded")
         limits()
         expect(words).to_have_value("خصم\nsale")
+        for toggle, box in ((account_links, account_sites), (links, sites)):
+            if toggle is links:
+                subject()
+            expect(toggle).to_be_checked()
+            expect(box).to_have_value("example.org")
+            box.fill("")
+            toggle.uncheck()
+            toggle.check()
+            expect(box).to_have_value("")
+        with page.expect_response("**/api/x/reply") as response:
+            save.click()
+        assert response.value.ok
+        expect(save).to_be_hidden()
+        page.reload(wait_until="domcontentloaded")
+        limits()
+        expect(account_links).to_be_checked()
+        expect(account_sites).to_have_value("")
         subject()
         expect(links).to_be_checked()
-        expect(sites).to_have_value("example.org")
+        expect(sites).to_have_value("")
         assert not errors
