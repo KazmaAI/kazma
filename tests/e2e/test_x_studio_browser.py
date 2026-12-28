@@ -333,7 +333,7 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     expect(page.locator("#xr-scope-0")).to_be_visible()
                     expect(page.locator("#xr-scope-0")).to_have_value("Commercial sourcing")
                     assert page.locator("#xr-tones-0").evaluate("e => Array.from(e.selectedOptions).map(o => o.value)") == ["dry", "supportive"]
-                    page.locator(".x-policy-card").first.locator("details summary").click()
+                    page.locator(".x-policy-card").first.get_by_text("Scope and permissions" if language == "en" else "نطاق التطبيق والصلاحيات", exact=True).click()
                     draft_permission = page.locator(".x-policy-card input[x-model='s.allow_draft']").first
                     expect(draft_permission).to_be_checked()
                     assert draft_permission.evaluate("e => {const s=getComputedStyle(e); return s.appearance === 'none' && s.backgroundColor === s.borderTopColor;}")
