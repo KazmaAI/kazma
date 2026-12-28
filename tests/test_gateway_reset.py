@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, AsyncMock, Mock, call
@@ -99,6 +100,33 @@ def test_reset_reaches_a_chat_saved_only_in_the_spool(store, monkeypatch):
     store._sessions.clear()
     assert store.held(chat.session_id).messages
     graph._clear_web_chat(chat.thread_id)
+    assert not store.held(chat.session_id).messages
+
+
+@pytest.mark.parametrize("surface", ["app", "web"])
+def test_pending_messages_must_not_return_after_reset(web, store, monkeypatch, surface):
+    chat = store.get_or_create("spooled", thread_id="th-spooled")
+    chat.messages = [{"role": "user", "content": "earlier message"}]
+    with monkeypatch.context() as offline:
+        offline.setattr(store, "_upsert_db", Mock(side_effect=OSError("offline")))
+        store.put(chat)
+    assert store.held(chat.session_id).messages
+
+    def reset_web():
+        web.graph.checkpointer = AsyncMock()
+        return web.client.post("/api/chat/stream", json={"session_id": chat.session_id, "message": "/reset"}).text
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(store._spool, "discard", Mock(side_effect=sqlite3.OperationalError("busy")))
+        if surface == "web":
+            assert PARTIAL["en"] in reset_web()
+        else:
+            with pytest.raises(OSError):
+                graph._clear_web_chat(chat.thread_id)
+    if surface == "web":
+        assert FRESH["en"] in reset_web()
+    else:
+        graph._clear_web_chat(chat.thread_id)
     assert not store.held(chat.session_id).messages
 
 

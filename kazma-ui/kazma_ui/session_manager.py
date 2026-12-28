@@ -528,6 +528,10 @@ class SessionManager:
         spool = self._spool
         if spool is not None and spool.has(tenant_id, session.session_id):
             self._spool_discard(tenant_id, session.session_id)
+            # A pending transcript is merged back on read. The primary
+            # accepting an empty row does not prove that the reset stuck.
+            if not session.messages and spool.has(tenant_id, session.session_id):
+                raise OSError("The pending chat save could not be cleared")
             logger.info(
                 "[SessionManager] spooled session %s written to the primary store",
                 session.session_id,
