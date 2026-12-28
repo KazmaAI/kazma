@@ -152,6 +152,12 @@ A verified checkout alone does not establish that installation finished.
 
 State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off.
 
+## Daily update alerts
+
+Settings shows the last daily GitHub check beside **Check for Updates**.
+Each newer Kazma release gets one alert with instructions. Off hides the result
+and stops automatic checks. Failures retry after an hour. Nothing is installed.
+
 ## Commands
 
 ```bash

@@ -143,11 +143,14 @@ dependencies or an unreadable structure cannot authorize a file.
   without these limits (and the CPU cap capped nothing). The configured
   wall-clock deadline remains the total runtime bound; this is not an
   aggregate CPU-seconds quota. Unix applies memory (address space) and
-  CPU-time limits with `setrlimit`, per process, not per tree; a parse
-  that the neural OCR engine may read (OCR on, its packages and verified
-  models installed, Tesseract not chosen) gets 1,024 MiB of address space
-  more than the setting, whether or not a page then needs OCR;
+  CPU-time limits with `setrlimit`, per process, not per tree;
   process-count limiting is not yet implemented there.
+  On Linux, a process parser that reaches a PDF page or image ready for
+  neural OCR with less than 2,048 MiB of address space can restart once
+  at 2,048 MiB. Both attempts share any caller-supplied budget. Otherwise
+  each gets the configured timeout. The parent checks the file
+  signature and neural model availability first. Container limits stay
+  separate. Turning off OCR also disables forced OCR.
 - Configurable timeout — process killed, not leaked.
 - Stdout/stderr bounded; output size limited.
 - On timeout/OOM/silent exit: **fail closed** — no partial data escapes.

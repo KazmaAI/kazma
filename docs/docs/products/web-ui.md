@@ -194,7 +194,7 @@ Coverage matrix: [Web research](../guide/web-research#bulletproof-scraping-proxy
 Configurable self-healing supervisor watchdog and model failover controls for long-running autonomous workflows:
 
 - **Master Toggle:** Enable/disable supervisor stall watchdog and automated checkpoint recovery.
-- **Stall & Timeout Controls:** Configure stall threshold (default 60s) and per-tool execution timeout (`agent.tool_timeout_seconds`, default 120s).
+- **Stall & Timeout Controls:** Configure stall threshold (default 180s) and per-tool execution timeout (`agent.tool_timeout_seconds`, default 120s).
 - **Recovery Budget:** Set maximum recovery attempts (default 3) and exponential backoff parameters (`backoff_base_seconds`, `backoff_max_seconds`).
 - **Model Failover Chain:** Toggle failover and specify an ordered list of fallback models with per-model cooldown periods (default 300s).
 - **Call Ledger:** Toggle durable SQLite logging (`kazma-data/llm_calls.db`) for all LLM calls.

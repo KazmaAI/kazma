@@ -11,7 +11,7 @@ from typing import Any
 from kazma_core.agent.dispatch_effects import DispatchEffects, track_effects
 from kazma_core.swarm.aggregator import ResultAggregator
 from kazma_core.swarm.blackboard import BlackboardStore, SwarmDispatchContext
-from kazma_core.swarm.dispatch_helpers import pattern_dispatch_context, step_timeout_result, wait_timeout
+from kazma_core.swarm.dispatch_helpers import keep_findings, pattern_dispatch_context, step_findings, step_timeout_result, wait_timeout
 from kazma_core.swarm.reliability import BoundedConcurrency
 from kazma_core.swarm.task import SwarmTask, WorkerCapabilities, WorkerResult
 from kazma_core.swarm.wait_clock import current_clock, step_deadline
@@ -172,8 +172,8 @@ async def execute_consult(
 
         step_effects = DispatchEffects()
         try:
-            async with concurrency:
-                with track_effects(step_effects):
+            with track_effects(step_effects), step_findings() as findings:
+                async with concurrency:
                     async with step_deadline(wait_timeout(task.timeout), task_clock):
                         worker_result = await dispatch_worker_by_name(worker_name, task.prompt, dispatch_context)
         except TimeoutError:
@@ -196,6 +196,7 @@ async def execute_consult(
                 error=str(exc)[:500],
             )
 
+        keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
             worker_result.task_id = task.id
 

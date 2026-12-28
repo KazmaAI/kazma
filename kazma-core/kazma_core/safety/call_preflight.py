@@ -214,7 +214,7 @@ OWN_MEMORY_ASKS = frozenset({"memory_forget_mentions"})
 #: with a project folder (N21, ``spaces.approvals``).
 ALWAYS_ASK_TOOLS = frozenset({*ALWAYS_HITL_TOOLS, "request_path_access"}) - OWN_MEMORY_ASKS
 
-FILE_CHECKS = frozenset({"python_exec", "code_exec", "document_import", "convert_document"})
+FILE_CHECKS = frozenset({"file_write", "python_exec", "code_exec", "document_import", "convert_document"})
 
 
 def needs_preflight(name: str) -> bool:

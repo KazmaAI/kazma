@@ -1514,6 +1514,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تغيير كلمة المرور",
         "en": "Change Password",
     },
+    "settings.update_mode": {"en": "Daily update alerts", "ar": "تنبيهات التحديث اليومية"},
+    "settings.update_all": {"en": "All updates", "ar": "كل التحديثات"},
+    "settings.update_off": {"en": "Off", "ar": "متوقف"},
+    "settings.update_command": {
+        "en": "Kazma \u2068{latest}\u2069 is out. This computer runs \u2068{current}\u2069. The link says what’s new.\nTo update, open a terminal in the folder below and run the last line.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والإصدار المثبّت هو \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، افتح نافذة أوامر في المجلد المذكور أدناه وشغّل السطر الأخير."},
+    "settings.update_image": {
+        "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069. The link says what’s new.\nTo update, get the new release’s source, rebuild the image and recreate the container.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
+    "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
+    "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {
         "ar": "التحقق من التحديثات",
         "en": "Check for Updates",
@@ -2832,10 +2843,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "8 أحرف على الأقل",
         "en": "Min 8 characters",
     },
-    "settings.model_comparison": {
-        "ar": "مقارنة النماذج",
-        "en": "Model Comparison",
-    },
     "settings.model_name": {
         "ar": "اسم النموذج",
         "en": "Model Name",
@@ -2847,10 +2854,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.models_label": {
         "ar": "النماذج:",
         "en": "Models:",
-    },
-    "settings.models_to_compare": {
-        "ar": "النماذج للمقارنة (مفصولة بفواصل)",
-        "en": "Models to compare (comma-separated)",
     },
     "settings.name_id": {
         "ar": "الاسم (المعرّف)",
@@ -2906,10 +2909,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.no_providers": {
         "ar": "لا يوجد مزودون مُعدّون. انقر على \"إضافة مزود\" للبدء.",
         "en": "No providers configured. Click \"Add Provider\" to get started.",
-    },
-    "settings.no_response": {
-        "ar": "لا توجد استجابة",
-        "en": "No response",
     },
     "settings.no_saved_profiles": {
         "ar": "لا توجد ملفات محفوظة. أدخل اسم ملف أعلاه وانقر على \"حفظ الملف\".",
@@ -3182,14 +3181,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.role": {
         "ar": "الدور",
         "en": "Role",
-    },
-    "settings.run_comparison": {
-        "ar": "تشغيل المقارنة",
-        "en": "Run Comparison",
-    },
-    "settings.running": {
-        "ar": "جاري التشغيل…",
-        "en": "Running…",
     },
     "settings.running_latest": {
         "ar": "تعمل بأحدث إصدار",
@@ -4602,14 +4593,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "اختبار الاتصال",
         "en": "Test Connection",
     },
-    "settings.test_prompt": {
-        "ar": "نص الاختبار",
-        "en": "Test Prompt",
-    },
-    "settings.test_prompt_placeholder": {
-        "ar": "أدخل نصاً لتجربته عبر النماذج…",
-        "en": "Enter a prompt to test across models…",
-    },
     "settings.testing": {
         "ar": "جاري الاختبار…",
         "en": "Testing…",
@@ -5694,6 +5677,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "السحابة",
         "en": "Cloud",
     },
+    "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
+    "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.webdav_address": {"ar": "عنوان WebDAV مفقود أو غير صالح", "en": "WebDAV address missing or not usable"},
+    "settings.bk.ftp_address": {"ar": "عنوان خادم FTP مفقود أو غير صالح", "en": "FTP host missing or not usable"},
+    "settings.bk.invalid_port": {"ar": "رقم منفذ FTP غير صالح", "en": "Invalid FTP port"},
+    "settings.bk.s3_incomplete": {"ar": "تحقّق من اسم حاوية S3 وعنوان الخدمة والمفاتيح", "en": "S3 bucket, endpoint or key not usable"},
     "settings.bk.not_synced": {
         "ar": "لم تُنسخ إلى السحابة",
         "en": "Not synced to cloud",
@@ -6625,11 +6614,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.xt.trusted_limits": {
         "en": "These people have no reply limits and use none of the places for others. Account post limits and safety checks still apply. Names are matched to X account IDs.",
-        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات X.",
+        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات إكس.",
     },
     "settings.xt.trusted_changed": {
         "en": "These names no longer match their X account IDs. They have no special access.",
-        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على X. لا تتمتع بأي امتياز.",
+        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على إكس، فلا يشملها الاستثناء.",
     },
     "settings.xt.trusted_hint": {
         "ar": "مفصولة بفواصل. الفراغ يعني لا أحد — خطأ في الإعداد يجب ألا يفتح الحساب للجميع.",
@@ -7677,14 +7666,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.hub.failed_to_delete_profile": {
         "ar": "فشل حذف الملف الشخصي: ",
         "en": "Failed to delete profile: ",
-    },
-    "settings.hub.enter_a_prompt_and_select": {
-        "ar": "اكتب طلبًا واختر النماذج",
-        "en": "Enter a prompt and select models",
-    },
-    "settings.hub.comparison_failed": {
-        "ar": "فشلت المقارنة: ",
-        "en": "Comparison failed: ",
     },
     "settings.hub.gateway_refresh_failed": {
         "ar": "فشل تحديث البوابة: ",

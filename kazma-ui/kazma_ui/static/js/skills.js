@@ -13,6 +13,8 @@ function skillsApp() {
         tab: 'installed',
         hubQuery: '',
         hubResults: [],
+        hubError: '',
+        marketError: '',
         marketQuery: '',
         marketResults: [],
         marketResultsLoaded: false,
@@ -114,6 +116,7 @@ function skillsApp() {
             // install's skills); a member's page draws none of them.
             if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
             var asked = this._hubAsked = (this._hubAsked || 0) + 1; // an older answer, come late, is dropped
+            this.hubError = '';
             if (!this.hubQuery.trim()) {
                 this.hubResults = [];
                 return;
@@ -121,10 +124,12 @@ function skillsApp() {
             try {
                 var resp = await fetch('/api/skills/hub/search?q=' + encodeURIComponent(this.hubQuery));
                 var found = await resp.json();
-                if (asked === this._hubAsked) this.hubResults = Array.isArray(found) ? found : [];
+                if (!resp.ok || !Array.isArray(found)) throw new Error();
+                if (asked === this._hubAsked) this.hubResults = found;
             } catch (e) {
-                console.error('Hub search failed:', e);
-                if (asked === this._hubAsked) this.hubResults = [];
+                if (asked !== this._hubAsked) return;
+                this.hubResults = [];
+                this.hubError = _k('skills.search_failed', 'Search failed. Please try again.');
             }
         },
 
@@ -132,24 +137,32 @@ function skillsApp() {
             if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
             var asked = this._marketAsked = (this._marketAsked || 0) + 1;
             var q = (this.marketQuery || '').trim();
+            this.marketError = '';
+            this.marketResultsLoaded = false;
             if (!q) {
                 this.marketResults = [];
                 this.marketSearching = false;
                 return;
             }
             this.marketSearching = true;
-            // "No matching skills" answers a search that came back; a failed
-            // one says nothing (tests/test_empty_states_after_load.py).
-            this.marketResultsLoaded = false;
             try {
                 var resp = await fetch('/api/skills/marketplace/search?q=' + encodeURIComponent(q));
                 var found = await resp.json();
                 if (asked !== this._marketAsked) return;
-                this.marketResults = Array.isArray(found) ? found : [];
                 this.marketResultsLoaded = resp.ok && Array.isArray(found);
+                this.marketResults = this.marketResultsLoaded ? found : [];
+                if (this.marketResultsLoaded) return;
+                if (found && found.error === 'rate_limited') {
+                    this.marketError = found.retry_after
+                        ? _k('skills.search_wait', 'GitHub allows only a few searches per minute. Try again in {seconds}s.', { seconds: found.retry_after })
+                        : _k('skills.search_limit', 'GitHub allows only a few searches per minute. Try again shortly.');
+                    return;
+                }
+                throw new Error();
             } catch (e) {
-                console.error('Marketplace search failed:', e);
-                if (asked === this._marketAsked) this.marketResults = [];
+                if (asked !== this._marketAsked) return;
+                this.marketResults = [];
+                this.marketError = _k('skills.search_failed', 'Search failed. Please try again.');
             } finally {
                 if (asked === this._marketAsked) this.marketSearching = false;
             }

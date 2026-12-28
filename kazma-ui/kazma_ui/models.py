@@ -21,7 +21,6 @@ __all__ = [
     "MCPServerAddRequest",
     "MCPServerTestRequest",
     "MCPServerToggleRequest",
-    "ModelCompareRequest",
     "ModelDefaultUpdate",
     "ModelProfileUpdateRequest",
     "ModelTestRequest",
@@ -405,18 +404,6 @@ class ToolTestRequest(BaseModel):
     """Test a tool with arguments."""
 
     arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-# ── Model Comparison ──────────────────────────────────────────────────
-
-
-class ModelCompareRequest(BaseModel):
-    """Compare multiple models with the same prompt."""
-
-    prompt: str
-    models: list[str]
-    temperature: float = 0.7
-    max_tokens: int = 256
 
 
 class ModelDefaultUpdate(BaseModel):

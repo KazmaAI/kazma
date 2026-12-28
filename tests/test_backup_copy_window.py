@@ -149,13 +149,13 @@ def test_control_a_queued_dump_past_the_grace_is_a_failure(cloud, tmp_path, late
 
 
 def test_a_fresh_dump_newer_than_the_copys_is_still_being_copied(cloud, tmp_path, no_dumps):
-    (no_dumps / f"pg_shared_{int(time.time()) - 20}.dump").write_bytes(b"PGDMP")
+    (no_dumps / f"pg_shared_{int(time.time()) - 20}.dump").write_bytes(b"PGDMP" + bytes(2048))
     res = _drill(tmp_path)
     assert _status(res, "cloud:postgres").get("copying"), res.summary()
 
 
 def test_control_a_dump_older_than_the_grace_that_never_arrived_fails(cloud, tmp_path, no_dumps):
-    (no_dumps / f"pg_shared_{int(time.time()) - _GRACE - 60}.dump").write_bytes(b"PGDMP")
+    (no_dumps / f"pg_shared_{int(time.time()) - _GRACE - 60}.dump").write_bytes(b"PGDMP" + bytes(2048))
     res = _drill(tmp_path)
     assert _status(res, "cloud:postgres")["status"] == "failed", res.summary()
 
@@ -319,7 +319,7 @@ def backups(tmp_path, monkeypatch):
     base = tmp_path / "universal"
     base.mkdir()
     monkeypatch.setattr(universal, "_universal_dir", lambda: base)
-    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda: None)
+    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda damaged: None)
     monkeypatch.setattr("kazma_core.db.pg_backup.pg_backup_enabled", lambda: False)
     seen: list[str] = []
 
@@ -373,7 +373,7 @@ def test_the_kept_verdict_names_what_is_still_being_copied(store, monkeypatch):
 
 
 def _deep(monkeypatch, cloud_result: DrillResult) -> DrillResult:
-    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda: None)
+    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda damaged: None)
     monkeypatch.setattr("kazma_core.db.pg_backup.pg_backup_enabled", lambda: False)
     monkeypatch.setattr(restore_drill, "_check_restic_data", lambda res: None)
     monkeypatch.setattr(ec, "repo_for_backup", lambda: _REPO)

@@ -10,7 +10,7 @@ sidebar_position: 2
 
 - Python 3.11+
 - Type hints required
-- Line length: 100 characters
+- Line length: 120 characters
 - Formatter: Ruff
 - Linter: Ruff + MyPy
 

@@ -24,15 +24,15 @@ over legacy generators for multi-user deployments.
 
 ## Server binding
 
-Kazma defaults to **localhost-only** (`127.0.0.1`) for security. To bind on all interfaces:
+Kazma listens on `127.0.0.1` by default. To listen on all interfaces, set a strong `KAZMA_SECRET` in the installation’s `.env` and choose the address with `KAZMA_HOST`.
 
 ```powershell
 # Windows PowerShell
-$env:KAZMA_SECRET="your-secure-secret-here"
+$env:KAZMA_HOST="0.0.0.0"
 uv run kazma-web
 
 # Linux/macOS
-export KAZMA_SECRET="your-secure-secret-here"
+export KAZMA_HOST=0.0.0.0
 uv run kazma-web
 ```
 

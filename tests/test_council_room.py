@@ -102,6 +102,13 @@ def test_control_the_same_question_asked_after_the_opening_settles_is_answered(m
     world, cap = _crunch_world(monkeypatch)
 
     async def go():
+        asked = asyncio.Event()
+
+        async def hold(client, kind, round_no):
+            if kind == "full":  # the council must not end before the question is asked
+                await asked.wait()
+
+        world.before_answer = hold
         cid = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3, cap_usd=cap)
         for _ in range(500):
             st = await state_of(cid)
@@ -109,6 +116,7 @@ def test_control_the_same_question_asked_after_the_opening_settles_is_answered(m
                 break
             await asyncio.sleep(0.01)
         saved = await engine.say(cid, "Which would you pick for a two-doctor clinic?", to="A")
+        asked.set()
         return saved, await wait_for(cid, ("done", "paused"))
 
     saved, end = _run(go())

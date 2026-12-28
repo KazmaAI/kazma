@@ -11,8 +11,12 @@ from __future__ import annotations
 import asyncio
 import json as _json
 import logging
+import sqlite3
+from collections.abc import Awaitable
 from typing import Any
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
+from kazma_core.errors import described_error, safe_error
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +25,12 @@ def _out(payload: dict[str, Any]) -> str:
     return _json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-async def _refused() -> str | None:
+async def _refused() -> dict[str, Any] | None:
     from kazma_core.cron.single_operator import REFUSAL_CODE, scheduled_refusal
 
     refusal = await asyncio.to_thread(scheduled_refusal)
     if refusal:
-        return _out({"ok": False, "code": REFUSAL_CODE, "error": refusal})
+        return {"ok": False, "code": REFUSAL_CODE, "error": refusal}
     return None
 
 
@@ -49,6 +53,52 @@ def _context() -> dict[str, Any]:
             "thread": thread, "actor": actor, "source": source}
 
 
+def _failure(message: str, exc: Exception) -> str:
+    # Even verbose errors can contain private scheduler settings.
+    info = safe_error(exc)
+    return f"{message} ({info.code}, ref: {info.ref})."
+
+
+async def _job_context() -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(_context)
+    except Exception as exc:
+        raise RefusedBeforeEffect(_failure("Error: Could not load scheduling context", exc)) from None
+
+
+def _unchanged(verb: str, data: dict[str, Any]) -> RefusedBeforeEffect:
+    reason = data.get("status") or data.get("code")
+    return RefusedBeforeEffect(f"Error: The job was not {verb} ({reason}).\n{_out(data)}")
+
+
+async def _change(call: Awaitable[dict[str, Any]], verb: str, *success: str) -> str:
+    from kazma_core.cron.scheduler import CronLimitError
+    from kazma_core.cron.timing import TimingError
+    from kazma_core.spaces.identity import IdentityUnavailable
+
+    try:
+        # Each store method writes the job and event in one write_transaction.
+        # A SQLite failure rolls back, including a failed commit. The scheduler
+        # makes no database calls after that write. Keep reply formatting outside.
+        try:
+            result = await call
+        except (sqlite3.Error, IdentityUnavailable) as exc:
+            raise RefusedBeforeEffect(_failure(f"Error: The job was not {verb}", exc)) from None
+        except RuntimeError as exc:
+            if str(exc) != "CronStore DB not initialized":  # SQLiteCronStore._conn
+                raise
+            raise RefusedBeforeEffect(_failure(f"Error: The job was not {verb}", exc)) from None
+        if not success:
+            return _out({"ok": True, **_public(result)})
+        if result["status"] not in success:
+            raise _unchanged(verb, result)
+        return _out(result)
+    except (RefusedBeforeEffect, CronLimitError, TimingError):
+        raise
+    except Exception as exc:
+        return effect_unknown(_failure(f"Error: Could not confirm whether the job was {verb}", exc))
+
+
 def _booking_refused(exc: Exception, code: str) -> RefusedBeforeEffect:
     """A booking the scheduler refused before it wrote anything -- a job
     cap, the prompt, the address (``CronLimitError``), a timing it cannot
@@ -60,7 +110,7 @@ def _booking_refused(exc: Exception, code: str) -> RefusedBeforeEffect:
     limit = getattr(exc, "limit", None)
     if limit is not None:
         answer["limit"] = limit
-    return RefusedBeforeEffect(_out(answer))
+    return _unchanged("scheduled", answer)
 
 
 def _public(job: dict[str, Any]) -> dict[str, Any]:
@@ -99,7 +149,7 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
     """
     refused = await _refused()
     if refused:
-        raise RefusedBeforeEffect(refused)
+        raise _unchanged("scheduled", refused)
     from kazma_core.cron.capabilities import normalize_capabilities, normalize_kind
     from kazma_core.cron.scheduler import CronLimitError, get_cron_scheduler, needs_own_address
     from kazma_core.cron.timing import TimingError
@@ -111,6 +161,14 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
         normalize_capabilities(tools)
     except ValueError as e:
         raise _booking_refused(e, "invalid_request") from None
+
+    try:
+        minutes = int(catchup_minutes)
+    except (TypeError, ValueError, OverflowError):
+        minutes = None
+    if (minutes is None or minutes < 0 or isinstance(catchup_minutes, bool)
+            or (not isinstance(catchup_minutes, str) and minutes != catchup_minutes)):
+        raise RefusedBeforeEffect("Error: catchup_minutes must be a finite whole number.")
 
     scheduler = get_cron_scheduler()
     if scheduler is None:
@@ -124,16 +182,16 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
     # A person with no chat app of their own linked (S3-05): the scheduler
     # refuses it (``no_own_address``), saying how to link one.
     if not delivery_target and not needs_own_address():
-        raise RefusedBeforeEffect(_out({
-            "ok": False,
+        raise _unchanged("scheduled", {
+            "ok": False, "code": "no_address",
             "error": (
                 "Cannot schedule: no delivery address. Book from Telegram, or "
                 "set connectors.telegram.swarm_chat_id / allowed_users so a "
                 "Web-booked reminder can alert you."
             ),
-        }))
+        })
     platform = delivery_target.split(":", 1)[0] if ":" in delivery_target else "telegram"
-    ctx = await asyncio.to_thread(_context)
+    ctx = await _job_context()
     # A task booked after this turn read outside text: its prompt is the
     # model's words, so the fired turn starts having read outside text, with
     # the hosts the real user named (safety.outside_text_fetch).
@@ -141,7 +199,7 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
 
     carried = delegation_state()
     try:
-        result = await scheduler.schedule(
+        return await _change(scheduler.schedule(
             timing=timing,
             prompt=prompt,
             platform=platform,
@@ -151,24 +209,18 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
             delivery_target=delivery_target,
             kind=kind,
             capabilities=tools,
-            catchup_minutes=catchup_minutes or None,
+            catchup_minutes=minutes or None,
             tenant_id=ctx["tenant"] or None,
             actor=ctx["actor"],
             source=ctx["source"],
             zone=ctx["zone"],
             zone_name=ctx["zone_name"],
             outside_text=carried,
-        )
-        return _out({"ok": True, **_public(result)})
+        ), "scheduled")
     except CronLimitError as e:
         raise _booking_refused(e, e.code) from None
     except TimingError as e:
         raise _booking_refused(e, "invalid_timing") from None
-    except ValueError as e:
-        return _out({"ok": False, "code": "invalid_timing", "error": str(e)})
-    except Exception as e:  # noqa: BLE001 — the tool answers; the log has the traceback
-        logger.error("Error scheduling task: %s", e, exc_info=True)
-        return f"Error scheduling task: {e}"
 
 
 async def list_scheduled() -> str:
@@ -180,20 +232,21 @@ async def list_scheduled() -> str:
     """
     refused = await _refused()
     if refused:
-        return refused
+        return _out(refused)
     from kazma_core.cron.scheduler import get_cron_scheduler
 
     scheduler = get_cron_scheduler()
     if scheduler is None:
         return "Error: Cron scheduler not initialized."
     try:
-        ctx = await asyncio.to_thread(_context)
+        ctx = await _job_context()
         jobs = await scheduler.list_jobs(tenant_id=ctx["tenant"], scoped=ctx["tenant"] is not None,
                                          zone=ctx["zone"], zone_name=ctx["zone_name"])
         return _out([_public(j) for j in jobs])
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error listing scheduled tasks: %s", e, exc_info=True)
-        return f"Error listing scheduled tasks: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as e:
+        return described_error("Error: listing scheduled tasks", e)
 
 
 async def cancel_scheduled(job_id: str) -> str:
@@ -209,19 +262,15 @@ async def cancel_scheduled(job_id: str) -> str:
     """
     refused = await _refused()
     if refused:
-        raise RefusedBeforeEffect(refused)
+        raise _unchanged("cancelled", refused)
     from kazma_core.cron.scheduler import get_cron_scheduler
 
     scheduler = get_cron_scheduler()
     if scheduler is None:
         raise RefusedBeforeEffect("Error: Cron scheduler not initialized.")
-    try:
-        ctx = await asyncio.to_thread(_context)
-        result = await scheduler.cancel(job_id, tenant_id=ctx["tenant"], actor=ctx["actor"], source=ctx["source"])
-        return _out(result)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error cancelling scheduled task: %s", e, exc_info=True)
-        return f"Error cancelling scheduled task: {e}"
+    ctx = await _job_context()
+    call = scheduler.cancel(job_id, tenant_id=ctx["tenant"], actor=ctx["actor"], source=ctx["source"])
+    return await _change(call, "cancelled", "cancelled", "cancel_pending")
 
 
 async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str:
@@ -243,7 +292,7 @@ async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str
     """
     refused = await _refused()
     if refused:
-        raise RefusedBeforeEffect(refused)
+        raise _unchanged("changed", refused)
     from kazma_core.cron.scheduler import get_cron_scheduler
 
     scheduler = get_cron_scheduler()
@@ -253,24 +302,19 @@ async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str
     if not (timing or "").strip() and not (prompt or "").strip():
         raise RefusedBeforeEffect("Error: provide at least one of timing or prompt to edit.")
 
-    try:
-        ctx = await asyncio.to_thread(_context)
-        # A prompt rewritten after this turn read outside text takes the
-        # turn's state, as a booking does (safety.outside_text_fetch).
-        from kazma_core.safety.outside_text_fetch import delegation_state
+    ctx = await _job_context()
+    # A prompt rewritten after this turn read outside text takes the
+    # turn's state, as a booking does (safety.outside_text_fetch).
+    from kazma_core.safety.outside_text_fetch import delegation_state
 
-        result = await scheduler.reschedule(
-            job_id,
-            timing=(timing or "").strip() or None,
-            prompt=(prompt or "").strip() or None,
-            tenant_id=ctx["tenant"],
-            actor=ctx["actor"],
-            source=ctx["source"],
-            zone=ctx["zone"],
-            zone_name=ctx["zone_name"],
-            outside_text=delegation_state(),
-        )
-        return _out(result)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error editing scheduled task: %s", e, exc_info=True)
-        return f"Error editing scheduled task: {e}"
+    return await _change(scheduler.reschedule(
+        job_id,
+        timing=(timing or "").strip() or None,
+        prompt=(prompt or "").strip() or None,
+        tenant_id=ctx["tenant"],
+        actor=ctx["actor"],
+        source=ctx["source"],
+        zone=ctx["zone"],
+        zone_name=ctx["zone_name"],
+        outside_text=delegation_state(),
+    ), "changed", "rescheduled", "edit_pending")

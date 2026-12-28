@@ -113,6 +113,18 @@ def test_a_daily_test_is_found_by_its_condition_or_its_id(group, name, source):
     assert ci_reach.of_group(group, _IN + f"def {test}():{other}", "tests/test_x.py") == [], "another engine's readiness"
 
 
+def test_a_test_that_is_chosen_by_its_name_is_there(monkeypatch, capsys):
+    """Renamed, it would leave its daily group, and the rest of the group would stay green."""
+    named = [group for group, what in ci_reach.EVERY.items() if what.named]
+    assert named == ["chromium", "temporal", "neural-ocr"]
+    assert [ci_reach.lost(group, ci_reach.tests_of(group)) for group in named] == [[], [], []]
+    monkeypatch.setattr(ci_reach, "tests_of", lambda _: ["tests/test_swarm_chaos.py::test_each_fault_x"])
+    monkeypatch.setattr(ci_reach, "not_run", lambda *_: [])
+    monkeypatch.setattr(ci_reach.subprocess, "call", lambda *_, **__: 0)
+    assert ci_reach.main(["temporal"]) == 1
+    assert "tests/test_swarm_chaos.py::test_the_chaos_harness_" in capsys.readouterr().out
+
+
 def _seen(**calls: str) -> SimpleNamespace:
     return SimpleNamespace(calls={f"tests/test_x.py::{name.replace('__', '[')}": did for name, did in calls.items()})
 

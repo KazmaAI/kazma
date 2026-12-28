@@ -14,6 +14,8 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from kazma_ui.services import get_swarm_service
+from kazma_ui.i18n import current_language
+from kazma_core.swarm.registry import worker_refusal
 from kazma_core.db.pg_helpers import store_errors
 from kazma_core.errors import safe_error, validation_error
 
@@ -186,6 +188,8 @@ def register_workers_routes(
                 status_code=503,
             )
 
+        if reason := worker_refusal(name, engine=engine, lang=current_language()):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine.get_worker(name) is not None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' already exists"},
@@ -251,6 +255,8 @@ def register_workers_routes(
                 status_code=503,
             )
 
+        if reason := worker_refusal(name, engine=engine, lang=current_language()):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine.get_worker(name) is not None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' already exists"},
@@ -282,13 +288,14 @@ def register_workers_routes(
         svc = get_swarm_service()
         engine = svc._get_engine() if hasattr(svc, "_get_engine") else None
         gone = JSONResponse({"status": "error", "message": f"Worker '{name}' not found"}, status_code=404)
-        if engine is None or engine.get_worker(name) is None:
+        off = worker_refusal(name, engine=engine)
+        if engine is None or (not off and engine.get_worker(name) is None):
             return gone
 
         if unsaved := await _not_saved(lambda registry: registry.delete(name)):
             return unsaved
         if engine.get_worker(name) is None:  # pressed twice: the other press removed it meanwhile
-            return gone
+            return JSONResponse({"status": "ok"}) if off else gone
         if hasattr(engine, 'remove_worker'):
             engine.remove_worker(name)
         _sync_external_manager_remove(swarm_manager, name, engine)
@@ -310,18 +317,31 @@ def register_workers_routes(
 
         if refused := _refusal(payload):
             return refused
-        changes = {key: payload[key] for key in ("model", "provider", "system_prompt", "expertise") if key in payload}
+        fields = ("model", "provider", "system_prompt", "expertise", "tools")
+        changes = {key: payload[key] for key in fields if key in payload}
         if "role" in payload:
             changes["roles"] = [payload["role"]]
-        if unsaved := await _not_saved(lambda registry: registry.update(name, **changes)):
+        yaml_worker = engine.config.get_worker(name)
+        initial = None  # a worker started for one task isn't kept by an edit
+        if yaml_worker:
+            initial = _entry_of(worker, yaml_worker.type, worker.system_prompt)
+            initial.roles = [worker.role or worker.capabilities.role]
+            initial.expertise = list(worker.capabilities.expertise)
+        saved: list[Any] = []
+        if unsaved := await _not_saved(lambda registry: saved.append(registry.update(name, initial=initial, **changes))):
             return unsaved
+        if yaml_worker and saved[0] is None:  # its list couldn't be read at the start, so it ran again
+            return JSONResponse(
+                {"status": "error", "message": f"Worker '{name}' was removed earlier, so nothing was changed"},
+                status_code=404,
+            )
 
         # The running worker: also what it is told it is and is chosen by
         # (its capabilities), which kept the old role until a restart.
         for key in ("model", "provider", "role", "system_prompt"):
             if key in payload:
                 setattr(worker, key, payload[key])
-        for key in ("role", "expertise"):
+        for key in ("role", "expertise", "tools"):
             if key in payload:
                 setattr(worker.capabilities, key, payload[key])
 
@@ -372,7 +392,7 @@ def register_workers_routes(
                 {"status": "error", "message": "No workers registered — add workers first"},
                 status_code=400,
             )
-        if svc.is_started():
+        if svc.is_started(enabled_only=True):
             return JSONResponse({"status": "ok", "message": "Swarm already started"})
 
         await engine.start_all()
@@ -409,6 +429,8 @@ def register_workers_routes(
         """Start a single worker by name."""
         svc = get_swarm_service()
         engine = svc._get_engine()
+        if engine is not None and (reason := worker_refusal(name, engine=engine, lang=current_language())):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine is None or engine.get_worker(name) is None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' not found"},

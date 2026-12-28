@@ -4032,6 +4032,23 @@
                 <button class="btn btn-secondary" x-show="restoreUndo" x-cloak @click="undoRestore()" :disabled="restoring"><span class="ki" aria-hidden="true" x-html="KazmaIcons.get('clock')"></span> {{ t('settings.undo_restore') }}</button>
                 <button class="btn btn-secondary" @click="checkUpdates()"><span class="ki" aria-hidden="true" x-html="KazmaIcons.get('refresh')"></span> {{ t('settings.check_updates') }}</button>
             </div>
+            {% if install_area and update_check is defined %}
+            <label for="update-mode">{{ t('settings.update_mode') }}</label>
+            <select id="update-mode" class="form-select" data-saved="{{ update_mode | e }}" x-init="savedUpdateMode = updateMode = $el.dataset.saved" x-model="updateMode" :disabled="savingUpdateMode" @change="saveUpdateMode()">
+                <option value="all" {% if update_mode == 'all' %}selected{% endif %}>{{ t('settings.update_all') }}</option>
+                <option value="off" {% if update_mode == 'off' %}selected{% endif %}>{{ t('settings.update_off') }}</option>
+            </select>
+            <div x-show="savedUpdateMode !== 'off'" x-cloak>
+            {% for item in update_check['items'] %}
+            <div>{{ t('shell.brand') if item.name == 'Kazma' else item.name }} <bdi>{{ item.current }}</bdi> ·
+                {{ t('settings.update_new') }} <bdi>{{ item.latest }}</bdi></div>
+            {% endfor %}
+            {% if update_check.checked %}
+            <div>{% if update_check.failed %}{{ t('settings.update_check_failed') }}{% else %}
+                {% if not update_check['items'] %}{{ t('settings.running_latest') }} · {% endif %}{{ t('settings.update_checked') }}{% endif %} <bdi>{{ update_check.checked }}</bdi></div>
+            {% endif %}
+            </div>
+            {% endif %}
             <div x-show="updateInfo" class="card-nested" style="margin-top:12px;padding:12px 16px" x-cloak>
                 <template x-if="updateInfo?.update_available">
                     <div>
@@ -5281,6 +5298,8 @@
                               x-text="'☁ ' + (b.cloud_remote ? b.cloud_remote.split(':')[0] : t('settings.bk.cloud_label'))" x-cloak></span>
                         <span x-show="b.cloud_encrypted" class="badge badge-success" style="margin-inline-start:4px"
                               title="{{ t('settings.bkc.badge_title') }}" x-cloak>☁ {{ t('settings.bkc.badge') }}</span>
+                        <span x-show="b.cloud_error" style="white-space:normal;overflow-wrap:anywhere;max-width:100%" class="badge badge-warning" dir="auto" x-cloak
+                              x-text="t('settings.bk.not_synced') + ' · ' + b.cloud_error"></span>
                         <span x-show="!b.cloud_synced && b.cloud_skipped_reason" class="badge badge-warning" style="margin-inline-start:4px"
                               title="{{ t('settings.bk.not_synced') }}"
                               x-text="t('settings.bk.local_only')" x-cloak></span>

@@ -171,9 +171,9 @@ Also run document rows in the [Smoke matrix](./smoke-matrix).
 
 - [ ] `kazma-data/hitl_gates.db` is writing rows (`pending → claimed → settled`)
 - [ ] Web paints from `_serverGates` — no ghost Approved stamp; second claim is **409**
-- [ ] Swarm FanOut (2+ platforms) is **tri-state** (Deny is a vote, not an instant settle)
+- [ ] Swarm FanOut (2+ platforms) settles each shared request with the first valid approval or denial (a denial is final)
 - [ ] `KAZMA_GATE_REGISTRY=0` is **not** set in prod (thin execution fallback only)
-- [ ] `close_turn` keeps the turn open while a pending row exists
+- [ ] `close_turn` preserves an active approval pause and reconciles stale pending records
 
 ## Backup & ops alerting
 

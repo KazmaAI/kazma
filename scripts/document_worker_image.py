@@ -8,9 +8,10 @@ fingerprint of everything the build reads
 (``kazma_core/documents/worker_image.py``)::
 
     python scripts/document_worker_image.py build     # build (or say it is built),
-                                                      # then remove older builds
+                                                      # then remove older builds and
+                                                      # build files unused for a week
     python scripts/document_worker_image.py status    # what is built, what serves
-    python scripts/document_worker_image.py prune     # remove older builds
+    python scripts/document_worker_image.py prune     # remove both
 
 Run it in the install folder with the install's Python. A build takes a few
 minutes the first time (the engines) and seconds after that (only the code
@@ -28,18 +29,22 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "kazma-core"))
 
+from kazma_core import docker_cli  # noqa: E402
 from kazma_core.atomic_files import read_shared_text  # noqa: E402
 from kazma_core.container_services import docker_call  # noqa: E402
 from kazma_core.docker_cli import docker_argv  # noqa: E402
 from kazma_core.documents import worker_image  # noqa: E402
 from kazma_core.documents.worker_bundle import code_fingerprint  # noqa: E402
+from kazma_core.security.process_budget import run_bounded  # noqa: E402
 
 DOCKERFILE = Path("deploy") / "document-worker" / "Dockerfile"
+_ON_WINDOWS = os.name == "nt"
 
 
 def _docker():
@@ -53,10 +58,18 @@ def _docker():
 
 
 def _run(docker, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # nosec B603 - fixed argv, docker by docker_cli's route, no shell
-        docker_call(docker, list(args)), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
-    )
+    argv = docker_call(docker, list(args))
+    if not _ON_WINDOWS:  # run_bounded's limits there are not made for Docker's client
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",  # nosec B603 - fixed argv, no shell
+                              errors="replace", timeout=timeout)
+    # The whole tree ends in time: wsl.exe starts a second wsl.exe, and
+    # subprocess.run waits past its limit for the output that one holds.
+    return run_bounded(argv, env=dict(os.environ), text=True, timeout=timeout, output_bytes=8 * 1024 * 1024)
+
+
+def _why(exc: Exception) -> str:
+    """The reason first: a timeout's own words begin with the whole command."""
+    return f"timed out after {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
 
 
 def _image(docker, ref: str) -> dict | None:
@@ -120,6 +133,8 @@ def _fingerprints() -> tuple[str, str]:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
+    # deploy_live and engine_move allow an hour including the build and image removals.
+    deadline = time.monotonic() + 3600 - 30
     docker = _docker()
     source, documents = _fingerprints()
     tag = worker_image.tag_for(source)
@@ -127,7 +142,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     if existing and not args.force:
         print(f"Already built for this code: {tag} ({existing['id'][:19]})")
         if not args.no_prune:
-            _prune_older(docker, tag, keep_older=1)
+            _prune_older(docker, tag, keep_older=1, deadline=deadline)
         return 0
     print(f"Building {tag} for the code in {REPO} ...", flush=True)
     # Absolute paths: through wsl.exe they are read as the engine's distro
@@ -151,7 +166,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     print("The guard's broker switches to it by itself within a minute when it serves an "
           "older one, or starts with it the next time it starts.")
     if not args.no_prune:
-        _prune_older(docker, tag, keep_older=1)
+        _prune_older(docker, tag, keep_older=1, deadline=deadline)
     return 0
 
 
@@ -185,7 +200,38 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _prune_older(docker, tag: str, *, keep_older: int) -> int:
+def _prune_cache(docker, deadline: float | None) -> int:
+    """Count a refused cache cleanup like a refused image removal."""
+    def own_engine(args):
+        # Pin the route even if the active Docker context changes after the check.
+        argv = docker(args, context=docker_cli.KAZMA_CONTEXT)
+        if not argv:
+            raise OSError("Kazma's Docker engine is unavailable")
+        return argv
+
+    try:
+        # BUILDX_BUILDER sends the command to that builder, whatever the engine.
+        if docker_cli.engine_in_force() != "kazma" or os.environ.get("BUILDX_BUILDER"):
+            return 0
+        timeout = 300 if deadline is None else min(300, deadline - time.monotonic())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired("builder prune", 0)
+        result = _run(own_engine, "builder", "prune", "--force", "--filter", "until=168h", timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = _why(exc)
+    else:
+        if result.returncode == 0:
+            last = result.stdout.rstrip().rpartition("\n")[2]
+            label, _, size = last.partition(":")
+            if label in ("Total reclaimed space", "Total") and any(c in "123456789" for c in size):
+                print(f"Build cache reclaimed: {size.strip()}")
+            return 0
+        reason = result.stderr.strip() or result.stdout.strip() or f"Docker exit {result.returncode}"
+    print(("Could not clear build cache: " + " ".join(reason.split()))[:200], file=sys.stderr)
+    return 1
+
+
+def _prune_older(docker, tag: str, *, keep_older: int, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
     guard's broker serves or asks for, and the *keep_older* newest others (a
     revert finds its image). An image still in use (a job's container) is
@@ -198,10 +244,19 @@ def _prune_older(docker, tag: str, *, keep_older: int) -> int:
     for key in ("image", "image_requested"):
         if broker.get(key):
             keep.add(str(broker[key]))
-    older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
+    try:
+        older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not list older builds: {_why(exc)}"[:200], file=sys.stderr)
+        return 1 + _prune_cache(docker, deadline)
     failed = 0
     for ref in older:
-        result = _run(docker, "image", "rm", ref, timeout=120)
+        try:
+            result = _run(docker, "image", "rm", ref, timeout=120)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Could not remove {ref}: {_why(exc)}"[:200], file=sys.stderr)
+            failed += 1
+            break
         if result.returncode == 0:
             print(f"removed older build {ref}")
         else:
@@ -209,7 +264,7 @@ def _prune_older(docker, tag: str, *, keep_older: int) -> int:
             print(f"kept {ref}: {(result.stderr or result.stdout).strip()[:200]}")
     if not older:
         print("No older builds to remove.")
-    return failed
+    return failed + _prune_cache(docker, deadline)
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
@@ -225,12 +280,12 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--force", action="store_true", help="build even when it is built")
     build.add_argument("--no-cache", action="store_true", help="rebuild every layer")
     build.add_argument("--no-prune", action="store_true",
-                       help="keep older builds (by default the build removes all but the newest other one)")
+                       help="keep older builds and the build cache")
     build.set_defaults(func=cmd_build)
     status = sub.add_parser("status", help="what this code needs, what is built, what serves")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
-    prune = sub.add_parser("prune", help="remove older builds (never this code's or the serving one)")
+    prune = sub.add_parser("prune", help="remove older builds and week-old unused cache on Kazma's engine")
     prune.add_argument("--keep", type=int, default=1, help="older builds to keep besides (default 1)")
     prune.set_defaults(func=cmd_prune)
     args = parser.parse_args(argv)

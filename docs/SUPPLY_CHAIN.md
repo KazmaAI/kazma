@@ -181,7 +181,7 @@ verifying its Sigstore bundle first makes the checksums meaningful.
 than from the build machine's environment. That distinction matters: it
 describes the exact pinned set that `uv sync` installs for you, not whatever
 the CI runner happened to resolve on the day. The generator itself is one
-release too (`cyclonedx-bom==8.0.1`), as is every tool a workflow or build
+release too (`cyclonedx-bom==9.0.2`), as is every tool a workflow or build
 script runs through `uvx` or `npx`: with no version they run whatever the
 registry serves that day.
 

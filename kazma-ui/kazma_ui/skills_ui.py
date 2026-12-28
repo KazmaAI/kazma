@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from kazma_ui.models import SkillInstallRequest, SkillToggleRequest
 from kazma_ui.rate_limit import rate_limit
 from kazma_core.errors import safe_error, validation_error
-from kazma_core.http_tls import shared_ssl_context
+from kazma_core.agent_skills.tools import marketplace_items
 from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
 
 if TYPE_CHECKING:
@@ -254,14 +254,16 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
                 skills.append(entry if admin else _without_host_paths(entry))
         return skills
 
-    async def _search_hub(query: str = "") -> list[dict[str, Any]]:
+    async def _search_hub(query: str = "") -> list[dict[str, Any]] | JSONResponse:
         """Search the Kazma Hub for skills."""
         try:
             from kazma_core.hub.registry import KazmaHub
 
             hub = KazmaHub()
-            manifests = await hub.search(query=query if query else None)
-            await hub.close()
+            try:
+                manifests = await hub.search(query=query or None)
+            finally:
+                await hub.close()
             return [
                 {
                     "id": f"kazma-hub://{m.data.get('author', '')}/{m.data.get('name', '')}@{m.data.get('version', '')}",
@@ -273,9 +275,9 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
                 }
                 for m in manifests
             ]
-        except Exception as e:
-            logger.warning("Failed to search hub: %s", e)
-            return []
+        except Exception as exc:
+            logger.warning("Failed to search hub (%s)", type(exc).__name__)
+            return JSONResponse({"error": "failed"}, status_code=502)
 
     def _request_lang(request: Request) -> str:
         from kazma_ui.i18n import current_language
@@ -306,11 +308,11 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
             lang=_request_lang(request), admin=await asyncio.to_thread(_is_admin, request))
 
     @router.get("/api/skills/hub/search")
-    async def api_search_hub(request: Request, q: str = "") -> list[dict[str, Any]]:
+    async def api_search_hub(request: Request, q: str = "") -> Any:
         """Search the Kazma Hub."""
         results = await _search_hub(q)
         lang = _request_lang(request)
-        for r in results:
+        for r in results if isinstance(results, list) else ():
             if isinstance(r, dict):
                 r["description"] = _localize_skill_desc(
                     str(r.get("name") or ""),
@@ -322,7 +324,7 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
     @router.get("/api/skills/marketplace/search")
     async def api_search_marketplace(
         request: Request, q: str = "", limit: int = 10
-    ) -> list[dict[str, Any]]:
+    ) -> Any:
         """Search the open Agent Skills marketplace (GitHub topic:agent-skills).
 
         Returns repos with full_name, stars, description, html_url. Uses
@@ -335,37 +337,35 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
             return []
         lim = max(1, min(int(limit or 10), 30))
         import httpx
-        from kazma_core.spaces.connected_accounts import owners_environment
-        from kazma_core.spaces.scope import NoSpaceBound
 
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma"}
-        # The environment's token is the owner's sign-in: the owner's space's
-        # only (Spaces S1-17 part c); elsewhere the search goes out without it.
         try:
-            token = owners_environment("GITHUB_TOKEN").strip()
-        except NoSpaceBound:
-            token = ""
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        try:
-            async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
-                resp = await client.get(
-                    "https://api.github.com/search/repositories",
-                    params={
-                        "q": f"topic:agent-skills {query}",
-                        "sort": "stars",
-                        "order": "desc",
-                        "per_page": lim,
-                    },
-                    headers=headers,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            items = await marketplace_items(query, lim)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            logger.warning("Marketplace search failed (HTTP %d)", status)
+            headers = exc.response.headers
+            if status == 429 or (status == 403 and (
+                headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in headers
+                or "rate limit" in exc.response.text[:2000].lower()
+            )):
+                import time
+
+                body: dict[str, Any] = {"error": "rate_limited"}
+                for key, offset in (("Retry-After", 0), ("X-RateLimit-Reset", int(time.time()))):
+                    raw = headers.get(key, "")
+                    if len(raw) <= 10 and raw.isdecimal() and 0 < int(raw) - offset <= 3600:
+                        body["retry_after"] = int(raw) - offset
+                        break
+                return JSONResponse(body, status_code=429)
+            return JSONResponse({"error": "failed"}, status_code=502)
+        except httpx.TransportError as exc:
+            logger.warning("GitHub unreachable (%s)", type(exc).__name__)
+            return JSONResponse({"error": "unreachable"}, status_code=502)
         except Exception as exc:
-            logger.warning("[skills] marketplace search failed: %s", exc)
-            return []
+            logger.warning("Marketplace search failed (%s)", type(exc).__name__)
+            return JSONResponse({"error": "failed"}, status_code=502)
         out: list[dict[str, Any]] = []
-        for it in (data.get("items") or [])[:lim]:
+        for it in items[:lim]:
             full = it.get("full_name", "")
             out.append(
                 {

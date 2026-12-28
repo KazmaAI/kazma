@@ -58,8 +58,10 @@ _QUERY_PASSWORD = re.compile(
 )
 
 #: URL userinfo anywhere inside free text: a ``repr``, a JSON blob, a log line.
+#: It starts at ``://``: looking for the scheme's first letter was quadratic on
+#: ``a.a.a.`` (tests/test_regex_sweep.py).
 _EMBEDDED_USERINFO = re.compile(
-    r"(?P<head>\b[A-Za-z][A-Za-z0-9+.\-]*://[^/?#\s'\"@:]*:)"
+    r"(?P<head>://[^/?#\s'\"@:]*:)"
     r"(?P<password>[^/?#\s'\"]+)(?P<at>@)"
 )
 

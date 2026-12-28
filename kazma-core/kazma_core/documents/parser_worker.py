@@ -52,7 +52,7 @@ def _config(value: object) -> DocumentConfig:
     return DocumentConfig(**normalized)
 
 
-def execute(request_path: Path, result_path: Path) -> int:
+def execute(request_path: Path, result_path: Path, *, process: bool = False) -> int:
     started = time.monotonic()
     try:
         request = _load_request(request_path)
@@ -106,7 +106,7 @@ def execute(request_path: Path, result_path: Path) -> int:
         force_ocr = bool(ocr.get("force", False))
         # A text-layer-only read (a chat attachment's excerpt, the first look
         # of a batched OCR): no OCR at all, however the settings stand.
-        no_ocr = bool(ocr.get("disable", False)) and not force_ocr
+        no_ocr = bool(ocr.get("disable", False))
         raw_pages = ocr.get("pages")
         if raw_pages is not None and not isinstance(raw_pages, list):
             raise ValueError("invalid OCR page selector")
@@ -129,12 +129,13 @@ def execute(request_path: Path, result_path: Path) -> int:
         max_pages = ocr.get("max_pages")
         if max_pages is not None and (isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1):
             raise ValueError("invalid OCR page cap")
-        if (config.ocr_enabled and not no_ocr) or force_ocr:
+        if config.ocr_enabled and not no_ocr:
             ir = apply_ocr(
                 source,
                 ir,
                 config,
                 force=force_ocr,
+                first_process=process and not request.get("retry", False),
                 language=language,
                 pages=ocr_pages,
                 work_dir=result_path.parent,
@@ -199,7 +200,7 @@ def main() -> int:
     mark()  # a worker: its own engines, never Kazma's settings
     if len(sys.argv) != 3:
         return 2
-    return execute(Path(sys.argv[1]), Path(sys.argv[2]))
+    return execute(Path(sys.argv[1]), Path(sys.argv[2]), process=True)
 
 
 if __name__ == "__main__":

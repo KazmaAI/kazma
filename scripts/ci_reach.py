@@ -51,7 +51,7 @@ class Group(NamedTuple):
     job: str
     #: In the text of every file that has one of its tests: the others are not parsed.
     word: re.Pattern[str]
-    #: Found in the skip condition of each of its tests, or in its id.
+    #: Found in the skip condition of each of its tests.
     needs: re.Pattern[str]
     #: Tests with one of these marks have a job of their own.
     not_marked: frozenset[str] = frozenset()
@@ -59,6 +59,8 @@ class Group(NamedTuple):
     unless: tuple[re.Pattern[str], ...] = (OPT_IN, WINDOWS)
     #: Other jobs whose named files are left to them.
     beside: tuple[str, ...] = ()
+    #: Its tests whose condition says nothing of the need, by how their id begins. Each is there, or the group fails.
+    named: tuple[str, ...] = ()
 
 
 GROUPS: dict[str, Group] = {
@@ -85,16 +87,16 @@ DAILY: dict[str, Group] = {
     "postgres-upgrade": Group("daily", re.compile("KAZMA_TEST_PG_"), re.compile(r"\bKAZMA_TEST_PG_(?:COMPOSE_UPGRADE|UPGRADE_BIN)\b"),
                               unless=_but_for("TEST_PG_COMPOSE_UPGRADE|TEST_PG_UPGRADE_BIN")),
     "chromium": Group("daily", re.compile("playwright|chromium"),
-                      re.compile(r"importorskip\('playwright|^tests/test_crawl_canary\.py::test_a_real_chromium_"),
-                      beside=("unified-turn-lifecycle",)),
+                      re.compile(r"importorskip\('playwright"), beside=("unified-turn-lifecycle",),
+                      named=("tests/test_crawl_canary.py::test_a_real_chromium_",)),
     "temporal": Group("daily", re.compile("temporal"),
-                      re.compile(r"importorskip\('temporalio'|^tests/test_swarm_chaos\.py::test_(?:each_fault|the_chaos_harness)_"),
-                      beside=("temporal-recovery-drill", "runtime-compatibility")),
+                      re.compile(r"importorskip\('temporalio'"), beside=("temporal-recovery-drill", "runtime-compatibility"),
+                      named=("tests/test_swarm_chaos.py::test_each_fault_", "tests/test_swarm_chaos.py::test_the_chaos_harness_")),
     "bandit": Group("daily", re.compile("bandit"), re.compile(r"importorskip\('bandit")),
     "sandbox-image": Group("daily", re.compile("_docker_with_image"), re.compile(r"\b_docker_with_image\(")),
     "neural-ocr": Group("daily", re.compile("neural_models|OCR_ENGINES|cv2"),
-                        re.compile(r"\bneural_models\.verify_model_directory\(|importorskip\('cv2'"
-                                   r"|^tests/test_document_fidelity\.py::test_case_holds_its_floor_")),
+                        re.compile(r"\bneural_models\.verify_model_directory\(|importorskip\('cv2'"),
+                        named=("tests/test_document_fidelity.py::test_case_holds_its_floor_",)),
 }
 EVERY = {**GROUPS, **DAILY}
 
@@ -242,7 +244,7 @@ def of_group(group: str, source: str, name: str) -> list[str]:
     if not any("skip" in text and what.word.search(text) for text in near):
         return []
     return [case.id for case in cases_in(source, name)
-            if not case.marks & what.not_marked and any(map(what.needs.search, (case.id, *case.conditions)))
+            if not case.marks & what.not_marked and (case.id.startswith(what.named) or any(map(what.needs.search, case.conditions)))
             and not any(there.search(said) for there in what.unless for said in case.conditions)]
 
 
@@ -255,6 +257,11 @@ def tests_of(group: str) -> list[str]:
     files = {fast_test.name_of(f): f for f in fast_test.discover_test_files()}
     return [test for name in sorted(files.keys() - named)
             for test in of_group(group, files[name].read_text(encoding="utf-8", errors="replace"), name)]
+
+
+def lost(group: str, tests: Iterable[str]) -> list[str]:
+    """What :attr:`Group.named` names and *tests* does not have: a test that was renamed would leave its group in silence."""
+    return [name for name in EVERY[group].named if not any(test.startswith(name) for test in tests)]
 
 
 def not_run(tests: Iterable[str], results: Iterable, each_case: bool = False) -> list[str]:
@@ -351,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
     if not tests:
         print(f"[ci-reach] no test needs {group}: refusing to report an empty pass")
         return 1
+    gone = lost(group, tests)
+    for name in gone:
+        print(f"::error::no test's id begins with {name}: name the new one in scripts/ci_reach.py")
     with tempfile.TemporaryDirectory(prefix="kazma-reach-") as folder:
         chosen, results = Path(folder) / "tests.txt", Path(folder) / "results"
         chosen.write_text("\n".join(tests) + "\n", encoding="utf-8")
@@ -361,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     for test in silent:
         print(f"::error::{test} did not run: this job has {group} so that it does")
     print(f"[ci-reach] {group}: {len(set(tests) - set(silent))} of {len(tests)} tests ran")
-    return code or int(bool(silent))
+    return code or int(bool(silent or gone))
 
 
 if __name__ == "__main__":

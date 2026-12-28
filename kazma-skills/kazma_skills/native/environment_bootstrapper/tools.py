@@ -8,30 +8,36 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from kazma_core.tools.file_write import _get_workspace
 
 # 90s pip/npm installs used to run ON the event loop (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
-from kazma_core.errors import described_error, redact_secrets
+from kazma_core.errors import ErrorInfo, redact_secrets, safe_error
 from kazma_core.security.url_credentials import mask_url_userinfo
 
 logger = logging.getLogger(__name__)
 
 
-def _installer_error(name: str, exc: Exception) -> str:
-    if isinstance(exc, subprocess.TimeoutExpired):
-        return effect_unknown(described_error(
-            f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds.", exc))
-    # Windows launch refusals carry winerror. The runner's own containment
-    # and cleanup errors are plain OSErrors and can follow a successful start.
-    if isinstance(exc, (FileNotFoundError, NotADirectoryError, PermissionError)) or (
-        isinstance(exc, OSError) and getattr(exc, "winerror", None) is not None
-    ):
-        reason = redact_secrets(mask_url_userinfo(exc.strerror or str(exc)))
-        raise RefusedBeforeEffect(f"Error: Could not start the {name} installer: {reason}") from exc
-    return effect_unknown(described_error(f"Error: Could not confirm {name} installation", exc))
+def _installer_error(name: str, exc: Exception, started: bool) -> str:
+    kind = type(exc).__name__
+    if not started:
+        if isinstance(exc, RefusedBeforeEffect):
+            raise exc
+        reason = (exc.strerror or str(exc)) if isinstance(exc, OSError) else kind
+        reason = redact_secrets(mask_url_userinfo(reason))
+        raise RefusedBeforeEffect(f"Error: Could not start the {name} installer: {reason}") from None
+    info = safe_error(exc, log=False)
+    if isinstance(exc, subprocess.TimeoutExpired):  # its own words hold the command
+        reason = ""
+        message = f"Error: Some packages may be installed. The {name} installer was stopped after 90 seconds ({kind}, ref: {info.ref})."
+    else:
+        reason = redact_secrets(mask_url_userinfo(str(exc)))
+        message = f"Error: Could not confirm {name} installation ({kind}, ref: {info.ref})."
+    logger.warning("[error] ref=%s %s %s", info.ref, message, reason)
+    return effect_unknown(ErrorInfo(message, code=info.code, ref=info.ref))
 
 
 def _installer_output(res: subprocess.CompletedProcess[str]) -> str:
@@ -54,10 +60,10 @@ def _refuse_bad_package_args(packages: list[str]) -> None:
     for pkg in packages:
         text = str(pkg or "")
         if not text.strip() or any(char in text for char in ";|&<>`$()"):
-            raise RefusedBeforeEffect(f"Error: Invalid package name: {pkg}")
+            raise RefusedBeforeEffect(f"Error: Invalid package name: {redact_secrets(mask_url_userinfo(text))}")
         if text.lstrip().startswith("-"):
             raise RefusedBeforeEffect(
-                f"Error: {pkg!r} is an installer option, not a package; "
+                f"Error: {redact_secrets(mask_url_userinfo(text))!r} is an installer option, not a package; "
                 "options are not accepted (name each package)."
             )
 
@@ -107,16 +113,17 @@ async def install_python_packages(packages: list[str]) -> str:
         cmd = [interpreter, "-P", "-m", "pip", "install", "--isolated"] + packages
     neutral = await asyncio.to_thread(tempfile.gettempdir)
 
+    started = threading.Event()
     try:
         logger.info("Executing Python package install")
-        res = await run_off_loop(cmd, cwd=neutral, capture_output=True, text=True, timeout=90)
-    except RefusedBeforeEffect:
-        raise
+        res = await run_off_loop(cmd, cwd=neutral, capture_output=True, text=True, timeout=90,
+                                 on_started=lambda *_: started.set())
     except Exception as exc:
-        return _installer_error("Python", exc)
+        return _installer_error("Python", exc, started.is_set())
     output = await asyncio.to_thread(_installer_output, res)
     if res.returncode == 0:
-        return f"Successfully installed packages: {', '.join(packages)}\n\nOutput:\n{output}"
+        names = redact_secrets(mask_url_userinfo(", ".join(packages)))
+        return f"Successfully installed packages: {names}\n\nOutput:\n{output}"
     raise KnownEffectError(
         f"Error: Failed to install Python packages (Exit code {res.returncode}). "
         f"Some packages may be installed.\n{output}"
@@ -165,16 +172,17 @@ async def install_npm_packages(packages: list[str]) -> str:
     from kazma_core.security.low_integrity import low_command
 
     cmd = await asyncio.to_thread(low_command, cmd, tool="npm", cwd=str(cwd), home=True)
+    started = threading.Event()
     try:
         logger.info("Executing npm install")
-        res = await run_off_loop(cmd, cwd=cwd, capture_output=True, text=True, timeout=90)
-    except RefusedBeforeEffect:
-        raise
+        res = await run_off_loop(cmd, cwd=cwd, capture_output=True, text=True, timeout=90,
+                                 on_started=lambda *_: started.set())
     except Exception as exc:
-        return _installer_error("npm", exc)
+        return _installer_error("npm", exc, started.is_set())
     output = await asyncio.to_thread(_installer_output, res)
     if res.returncode == 0:
-        return f"Successfully installed npm packages: {', '.join(packages)}\n\nOutput:\n{output}"
+        names = redact_secrets(mask_url_userinfo(", ".join(packages)))
+        return f"Successfully installed npm packages: {names}\n\nOutput:\n{output}"
     raise KnownEffectError(
         f"Error: Failed to install npm packages (Exit code {res.returncode}). "
         f"Some packages may be installed.\n{output}"

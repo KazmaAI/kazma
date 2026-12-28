@@ -521,28 +521,6 @@ def test_the_neural_engine_reads_the_arabic_indic_number_tesseract_misses(tmp_pa
     assert number not in " ".join(b.text for b in control.blocks)
 
 
-def test_a_unix_worker_has_room_for_the_models_only_where_the_engine_may_read(tmp_path, monkeypatch):
-    from kazma_core.documents import service as documents
-
-    limits, page, models = [], tmp_path / "page.png", _fake_model_set(tmp_path / "models")
-    page.write_bytes(b"x")
-    monkeypatch.setattr(documents, "run_isolated_subprocess", lambda asked: limits.append(asked.memory_limit_bytes) or 1 / 0)
-    monkeypatch.setitem(documents._worker_memory.__kwdefaults__, "posix", True)
-    monkeypatch.setattr(neural, "_runtime_problem", lambda: None)
-
-    def room(models=models, read="_parse_isolated", how=None, **changes) -> int:
-        monkeypatch.setenv("KAZMA_OCR_MODEL_DIR", str(models))
-        service = documents.DocumentService(config=_config(tmp_path, **{"ocr_engine": "neural", **changes}))
-        with pytest.raises(ZeroDivisionError):
-            getattr(service, read)(page, **(how or {}))
-        return limits[-1] - service.config.worker_memory_mb * 1024 * 1024
-
-    assert room() == room(ocr_engine="auto") == room(how={"force_ocr": True}, ocr_enabled=False) == documents._NEURAL_ADDRESS_ROOM
-    assert room(models=tmp_path) == room(read="inspect_path") == room(how={"allow_ocr": False}) == room(ocr_enabled=False) == room(ocr_engine="tesseract") == 0
-    monkeypatch.setattr(neural, "_runtime_problem", lambda: "not installed")
-    assert room() == 0, "Tesseract reads"
-
-
 def test_the_worker_reads_with_the_engine_the_setting_names(tmp_path):
     directory = _installed()
     from kazma_core.documents.service import DocumentService

@@ -29,6 +29,12 @@ def _jobs(text: str | None = None) -> dict:
     return yaml.safe_load(text or WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
 
+def _go_on(jobs: dict) -> list[str]:
+    """The jobs and steps that pass although they failed: none does."""
+    return [f"{name} goes on after a failure" for name, job in jobs.items()
+            if any("continue-on-error" in part for part in (job, *job["steps"]))]
+
+
 def _quiet(step: dict) -> bool:
     """Whether a command of *step* can fail and the step still pass."""
     run = re.sub(r"^\s*#.*$", "", str(step.get("run") or ""), flags=re.M).strip()
@@ -52,7 +58,7 @@ def _problems(jobs: dict) -> list[str]:
             found.append(f"{group} can fail quietly")
         if missing := {name for name in SETS.get(group, ()) if name not in {*step.get("env", {})} and f"{name}=" not in step["run"]}:
             found.append(f"{group} lacks {sorted(missing)}")
-    return found + _unreported(jobs) + _image_problems(jobs["image"])
+    return found + _go_on(jobs) + _unreported(jobs) + _image_problems(jobs["image"])
 
 
 def _unreported(jobs: dict) -> list[str]:
@@ -116,6 +122,9 @@ def test_a_coverage_night_that_is_cut_off_is_seen():
     ("  daily:\n", "  daily:\n    if: false\n"),
     ("  image:\n", "  image:\n    if: false\n"),
     ("      - name: Keep the one issue", "      - if: false\n        name: Keep the one issue"),
+    ("      - name: Keep the one issue", "      - continue-on-error: true\n        name: Keep the one issue"),
+    ("      - name: Build the image", "      - continue-on-error: true\n        name: Build the image"),
+    ("  report:\n", "  report:\n    continue-on-error: true\n"),
 ])
 def test_control_a_group_left_out_or_quiet_is_found(old, new):
     text = WORKFLOW.read_text(encoding="utf-8")

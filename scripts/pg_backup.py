@@ -104,7 +104,14 @@ def main() -> int:
         if args.file:
             dump = pg_backup_dir() / args.file
         elif args.latest:
-            dump = latest_pg_backup()
+            damaged: list[Path] = []
+            dump = latest_pg_backup(damaged=damaged)
+            names = ", ".join(p.name for p in damaged)
+            if dump is None and damaged:
+                print(f"ERROR: All dumps are damaged or can't be read: {names}", file=sys.stderr)
+                return 1
+            if damaged:
+                print(f"WARNING: Newer dumps are damaged or can't be read: {names}", file=sys.stderr)
         else:
             print("ERROR: pass --file <name> or --latest.", file=sys.stderr)
             return 1

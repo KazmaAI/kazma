@@ -35,7 +35,7 @@ from kazma_core.eventloop import run_coroutine_sync
 from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
-from kazma_core.settings_validation import SettingRejected, switch_is_on, validate_setting
+from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
     MAX_TASK_RETENTION_DAYS,
@@ -46,7 +46,6 @@ from kazma_ui.models import (
     AppearanceUpdate,
     MCPServerAddRequest,
     MCPServerToggleRequest,
-    ModelCompareRequest,
     ModelDefaultUpdate,
     ModelDetailsChanges,
     ModelTestRequest,
@@ -56,7 +55,7 @@ from kazma_ui.models import (
     VoiceSettingsUpdate,
 )
 from kazma_core.http_tls import shared_ssl_context
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import InvalidJsonBody, check_switches, invalid_json_response, read_json
 
 if TYPE_CHECKING:
     from kazma_core.agent import KazmaAgent
@@ -73,6 +72,26 @@ __all__ = [
     "key_is_secret",
     "MASK",
 ]
+
+def offsite_message(message: str) -> str:
+    """Translate configuration failures shared by Save, Test and backup history."""
+    from kazma_ui.i18n import current_language, t
+
+    lang = current_language()
+    if message.startswith("Unknown provider: "):
+        return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
+    if message == "rclone not found on PATH":
+        return t("settings.bk.missing_rclone", lang=lang)
+    if message in ("WebDAV URL not configured", "WebDAV address not usable"):
+        return t("settings.bk.webdav_address", lang=lang)
+    if message in ("FTP host not configured", "FTP host not usable"):
+        return t("settings.bk.ftp_address", lang=lang)
+    if message == "Invalid FTP port":
+        return t("settings.bk.invalid_port", lang=lang)
+    if message.startswith(("S3 not configured", "S3 bucket, endpoint or key not usable")):
+        return t("settings.bk.s3_incomplete", lang=lang)
+    return message
+
 
 def _mask_sensitive_values(data: dict[str, dict[str, Any]]) -> None:
     """Mask every secret-named value in *data*, in place, at any depth."""
@@ -225,6 +244,7 @@ class SettingsRouterBuilder:
                     "temperature": config_store.get("llm.temperature", llm_cfg["temperature"]),
                     "timeout": config_store.get("llm.timeout", llm_cfg["timeout"]),
                 }
+            from kazma_core.update_watch import MODE, last_check
             agent_settings = {
                 "name": config_store.get("agent.name", agent.config.name),
                 "language": config_store.get("agent.language", agent.config.language),
@@ -243,6 +263,8 @@ class SettingsRouterBuilder:
                 request,
                 "settings.html",
                 {
+                    "update_mode": config_store.get(MODE, "all"),
+                    "update_check": last_check(config_store),
                     "model": model_settings,
                     "agent": agent_settings,
                     "connectors": connector_settings,
@@ -401,7 +423,7 @@ class SettingsRouterBuilder:
                 try:
                     value, category = validate_setting(u.key, u.value)
                 except SettingRejected as exc:
-                    raise HTTPException(status_code=400, detail=f"{u.key}: {refusal_message(exc)}") from None
+                    raise HTTPException(status_code=400, detail=f"{u.key}: {offsite_message(refusal_message(exc))}") from None
                 items.append((u.key, value, category or u.category))
             count = config_store.batch_set(items)
             return {"status": "ok", "updated": str(count)}
@@ -419,7 +441,7 @@ class SettingsRouterBuilder:
             try:
                 value, category = validate_setting(setting.key, setting.value)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
+                raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             config_store.set(setting.key, value, category=category or setting.category)
             return {"status": "ok"}
 
@@ -813,7 +835,6 @@ class SettingsRouterBuilder:
             copy is switched off: that always works). The passwords go to the vault, then the settings in one
             step; a refusal puts the old passwords back. A stop in between leaves a new password beside the
             old address: the copy fails until the form is saved again."""
-            from kazma_core.backup.cloud_sync import get_sync_provider
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY
             from kazma_core.config_store import get_config_store as _gcs
             from kazma_core.config_store import is_masked_secret_placeholder
@@ -828,12 +849,14 @@ class SettingsRouterBuilder:
             provider = str(req.get("provider") or "").strip()
             enabled = req.get("enabled")
             if enabled is not None:
-                enabled = switch_is_on(enabled)
                 items.append(("backups.offsite.enabled", enabled, "backups"))
-            if not provider or get_sync_provider(provider):
+            try:
+                provider, _category = validate_setting("backups.offsite.provider", provider)
+            except SettingRejected:
+                if enabled is not False:
+                    raise
+            else:
                 items.append(("backups.offsite.provider", provider, "backups"))
-            elif enabled is not False:
-                raise SettingRejected(f"Unknown provider: {provider}")
 
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
@@ -859,15 +882,19 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/backup/offsite")
         def api_set_offsite_config(req: dict[str, Any]) -> dict[str, str]:
             """Configure the offsite backup provider."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             try:
                 _apply_offsite_payload(req)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
+                raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             return {"status": "ok"}
 
         @router.post("/api/settings/backup/offsite/test")
         async def api_test_offsite_remote(req: dict[str, Any]) -> dict[str, Any]:
             """Test the cloud provider connection."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             provider_name = str(req.get("provider") or "").strip()
             if not provider_name:
                 # Legacy: test rclone remote
@@ -890,18 +917,20 @@ class SettingsRouterBuilder:
                 try:
                     proc = await _aio.to_thread(
                         _sp.run, [rclone, "lsd", "--max-depth", "1", "--", remote],
-                        capture_output=True, text=True, timeout=15,
+                        env=rclone_policy.remote_env(), capture_output=True, text=True, timeout=15,
                     )
                     if proc.returncode == 0:
                         return {"ok": True, "message": "Connection successful"}
-                    return {"ok": False, "error": f"rclone: {(proc.stderr or '')[:200]}"}
+                    from kazma_core.backup.universal import _copy_message
+
+                    return {"ok": False, "error": f"rclone: {_copy_message(proc.stderr)}"}
                 except Exception as exc:
                     return {"ok": False, "error": safe_error(exc)}
 
             # Native provider test — persist the form first so freshly-typed
             # credentials are what gets tested, then call test_connection().
             try:
-                from kazma_core.backup.cloud_sync import get_sync_provider
+                from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
                     _apply_offsite_payload(req)
@@ -911,10 +940,13 @@ class SettingsRouterBuilder:
                 # vault reads (audit 2026-10-26 AUD-111).
                 provider = await asyncio.to_thread(_saved_provider)
                 if provider is None:
-                    return {"ok": False, "error": f"Unknown provider: {provider_name}"}
-                return await provider.test_connection()
+                    return {"ok": False, "error": offsite_message(f"Unknown provider: {provider_label(provider_name)}")}
+                result = await provider.test_connection()
+                if result.get("error"):
+                    result["error"] = offsite_message(result["error"])
+                return result
             except SettingRejected as exc:
-                return {"ok": False, "error": refusal_message(exc)}
+                return {"ok": False, "error": offsite_message(refusal_message(exc))}
             except Exception as exc:
                 return {"ok": False, "error": safe_error(exc)}
 
@@ -1142,6 +1174,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/agent/safety")
         def api_save_safety(req: dict[str, Any]) -> dict[str, str]:
             """Save safety/HITL settings."""
+            if (refused := check_switches(req, "hitl_enabled", "auto_deny_on_timeout", "soul_requires_confirm")):
+                return refused
             _get_sm().save_safety_settings(req)
             return {"status": "ok"}
 
@@ -1216,6 +1250,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/proxy")
         def api_save_proxy(req: dict[str, Any]) -> dict[str, str]:
             """Save proxy provider config. Password auto-vault-encrypts."""
+            if (refused := check_switches(req, "session_sticky")):
+                return refused
             _get_sm().save_proxy_settings(req)
             return {"status": "ok"}
 
@@ -1993,6 +2029,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/tools/{tool_name}/toggle")
         def api_toggle_tool(tool_name: str, req: dict[str, Any]) -> dict[str, str]:
             """Toggle a tool enabled/disabled."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             _get_sm().toggle_tool(tool_name, req.get("enabled", True))
             return {"status": "ok"}
 
@@ -2318,11 +2356,6 @@ class SettingsRouterBuilder:
         def api_model_usage() -> dict[str, Any]:
             """Get token usage stats per model."""
             return _get_sm().get_model_usage()
-
-        @router.post("/api/settings/models/compare")
-        async def api_model_compare(req: ModelCompareRequest) -> list[dict[str, Any]]:
-            """Compare models with the same prompt."""
-            return await _get_sm().compare_models(req.prompt, req.models, req.temperature, req.max_tokens)
 
         @router.put("/api/settings/active_model")
         async def api_set_active_model(req: Request) -> dict[str, Any]:
