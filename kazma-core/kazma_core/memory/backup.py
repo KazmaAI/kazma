@@ -201,6 +201,18 @@ def is_memory_backup_name(name: str) -> bool:
     return _memory_backup_stamp(name) is not None
 
 
+def memory_backup_files() -> list[Path]:
+    """List and restore only regular copies found directly in the backup directory."""
+    from kazma_core.paths import backups_dir
+
+    root = Path(backups_dir()).resolve()
+    return [
+        p for p in root.glob("memory_*_*.db")
+        if is_memory_backup_name(p.name) and not p.is_symlink()
+        and p.is_file() and p.resolve().parent == root
+    ]
+
+
 def memory_backup_path(name: str) -> Path | None:
     """Where the memory database's backup a request names is, or None.
 

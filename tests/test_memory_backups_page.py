@@ -86,6 +86,17 @@ def test_the_list_shows_only_the_memory_databases_backups(mem):
     assert ops.name in old
 
 
+def test_only_regular_copies_are_offered_and_restored(mem, monkeypatch):
+    state, _ops = _backups(mem)
+    (state.parent / "memory_state_123.db").mkdir()
+    real = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == state or real(path))
+    client = _client()
+    assert client.get("/api/system/memory/backups").json()["backups"] == []
+    assert client.post("/api/system/memory/restore", json={"backup_name": state.name}).status_code == 404
+    assert _beliefs(mem) == 1
+
+
 def test_restoring_the_operations_copy_is_refused_and_memory_stays(mem):
     _state, ops = _backups(mem)
     resp = _client().post("/api/system/memory/restore", json={"backup_name": ops.name})

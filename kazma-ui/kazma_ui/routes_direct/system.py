@@ -290,32 +290,22 @@ def register_system_routes(self: Any) -> None:
         }
     @self.app.get("/api/system/memory/backups")
     def _list_memory_backups():
-        """The memory database's backups (memory_state_<ts>.db), the ones
-        Restore takes. The operations database's copies beside them
-        (memory_ops_<ts>.db) are not listed: restoring one replaced every
-        memory with the task queue (2026-11-18)."""
-        from pathlib import Path
-
-        from kazma_core.memory.backup import is_memory_backup_name
-        from kazma_core.paths import backups_dir
+        """Show only copies accepted by Restore."""
+        from kazma_core.memory.backup import memory_backup_files
 
         try:
-            bdir = Path(backups_dir())
             backups: list[dict[str, Any]] = []
-            if bdir.is_dir():
-                for f in sorted(bdir.glob("memory_*_*.db"), reverse=True):
-                    if not is_memory_backup_name(f.name):
-                        continue
-                    try:
-                        st = f.stat()
-                    except Exception:
-                        continue
-                    backups.append({
-                        "name": f.name,
-                        "size": st.st_size,
-                        "timestamp": int(st.st_mtime),
-                        "path": str(f),
-                    })
+            for f in sorted(memory_backup_files(), reverse=True):
+                try:
+                    st = f.stat()
+                except Exception:
+                    continue
+                backups.append({
+                    "name": f.name,
+                    "size": st.st_size,
+                    "timestamp": int(st.st_mtime),
+                    "path": str(f),
+                })
             return {"backups": backups}
         except Exception as e:
             from fastapi import HTTPException
@@ -851,7 +841,8 @@ def register_system_routes(self: Any) -> None:
         from pathlib import Path
 
         from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, memory_backup_path
-        from kazma_core.paths import backups_dir, primary_memory_db
+        from kazma_core.memory.backup import memory_backup_files
+        from kazma_core.paths import primary_memory_db
 
         # Only a backup of the memory database, never the operations
         # database's copy beside it: restored over the memory database, it
@@ -863,14 +854,8 @@ def register_system_routes(self: Any) -> None:
             raise HTTPException(status_code=400, detail="not_a_memory_backup")
 
         try:
-            _backups_root = Path(backups_dir()).resolve()
-            src = named.resolve()
-            try:
-                src.relative_to(_backups_root)
-            except ValueError:
-                from fastapi import HTTPException
-                raise HTTPException(status_code=400, detail="invalid backup name")
-            if not src.exists() or not src.is_file():
+            src = next((p for p in memory_backup_files() if p.name == named.name), None)
+            if src is None:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=404, detail=f"backup {backup_name!r} not found")
             dest = Path(primary_memory_db())
