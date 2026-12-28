@@ -515,7 +515,13 @@ def register_memory_tools(registry: Any) -> None:
     # @registry.register decorator, so they moved with their callers when
     # this module was split out of tool_builtins.py (audit O5).
     # ── Memory admin helpers (shared by thin tools + memory_admin) ──
+    def _own_list_message(text: str) -> bool:
+        return text == _KEPT_OUT_READ or text.startswith("Error:")
+
     def _mem_list_beliefs(q: str = "", limit: int = 30) -> str:
+        if _recall_kept_out():
+            return _KEPT_OUT_READ
+
         import sqlite3
 
         from kazma_core.memory.schema_v2 import ensure_primary_schema
@@ -562,6 +568,9 @@ def register_memory_tools(registry: Any) -> None:
             logger.warning("[memory_list_beliefs] failed: %s", exc)
             return f"Error: memory_list_beliefs failed — {exc}"
     def _mem_list_entities(q: str = "", limit: int = 40) -> str:
+        if _recall_kept_out():
+            return _KEPT_OUT_READ
+
         import sqlite3
 
         from kazma_core.memory.schema_v2 import ensure_primary_schema
@@ -1068,6 +1077,10 @@ def register_memory_tools(registry: Any) -> None:
         """
         import sqlite3
 
+        # The preview lists names. A confirmed deletion returns its receipt.
+        if not confirm and _recall_kept_out():
+            return _KEPT_OUT_READ
+
         from kazma_core.memory.entity_retire import plain_empty_shells, retire_empty_entities
         from kazma_core.memory.schema_v2 import ensure_primary_schema
         from kazma_core.paths import primary_memory_db
@@ -1553,10 +1566,10 @@ def register_memory_tools(registry: Any) -> None:
         # Every action is SQLite: in a thread, like memory_store.
         if act in ("list_beliefs", "beliefs"):
             text = await asyncio.to_thread(_mem_list_beliefs, q=q, limit=limit)
-            return _fence_result(text, own=text.startswith("Error:"))
+            return _fence_result(text, own=_own_list_message(text))
         if act in ("list_entities", "entities"):
             text = await asyncio.to_thread(_mem_list_entities, q=q, limit=limit)
-            return _fence_result(text, own=text.startswith("Error:"))
+            return _fence_result(text, own=_own_list_message(text))
         if act in ("invalidate", "invalidate_belief"):
             return await asyncio.to_thread(_mem_invalidate, id)
         if act in ("delete_entity", "delete"):
@@ -1609,7 +1622,7 @@ def register_memory_tools(registry: Any) -> None:
     )
     async def memory_list_beliefs(q: str = "", limit: int = 30) -> str:
         text = await asyncio.to_thread(_mem_list_beliefs, q=q, limit=limit)
-        return _fence_result(text, own=text.startswith("Error:"))
+        return _fence_result(text, own=_own_list_message(text))
     @registry.register(
         description=(
             "WRITE: Soft-invalidate one belief by id (from memory_list_beliefs). "
@@ -1663,7 +1676,7 @@ def register_memory_tools(registry: Any) -> None:
     )
     async def memory_list_entities(q: str = "", limit: int = 40) -> str:
         text = await asyncio.to_thread(_mem_list_entities, q=q, limit=limit)
-        return _fence_result(text, own=text.startswith("Error:"))
+        return _fence_result(text, own=_own_list_message(text))
     @registry.register(
         description=(
             "WRITE: Delete one memory entity by id (e.g. empty shell). "
