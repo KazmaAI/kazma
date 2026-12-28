@@ -25,26 +25,27 @@ Built with **Textual** (`kazma-tui`). Provides a dashboard for chat, status, fil
 | HITL | Approval modal widgets for danger tools |
 | Status | Models, gateway, health |
 | Language | English or Arabic: **Ctrl+L**, or **Ctrl+P** → *Switch language*; the choice is saved. The tabs and the navigation rail follow it in the web UI's words, with right-to-left styling for Arabic |
-| Demo mode | `KAZMA_DEMO_MODE` (never use in real prod) |
+| Demo mode | `KAZMA_DEMO_MODE` on the server (never use in real prod) |
 
 ### Documents tab
 
 - Nav rail entry **Documents** (keyboard **8**).
 - Reads the running server (`kazma serve`) through `GET /api/documents`; with no
-  server it says the platform is unavailable. The server applies the same ACL
-  as on the Web page to the TUI's credential (the shared secret header, so the
-  `operator` principal; `local` when no secret is configured), so it lists the
-  documents that principal can read. **Refresh** reloads the list.
-- Select a row to preview the first 8,000 characters of its fenced content
+  server it says "Open Documents on the web (/documents)." The TUI signs in with
+  `KAZMA_SECRET` and counts as the install's owner, so it lists the documents
+  the owner can read on the Web page (with Spaces on, those of the owner's
+  personal space; in the older multi-user mode, those of the user name
+  `operator`, or `local` when no secret is set). **Refresh** reloads the list.
+- Select a row to preview the first 8,000 characters of its text
   (`GET /api/documents/{document_id}/content`); a document that is not `ready`
-  yet shows "Preview failed".
+  yet shows that same sentence instead.
 - **Upload / convert / GC** remain on Web `/documents` or agent tools — TUI is inspect-first.
 
 Guide: [Document Intelligence](../guide/document-intelligence).
 
 ## Config
 
-Respects the same `kazma.yaml`, ConfigStore, and env vars as the Web UI (`KAZMA_SECRET` when talking to a remote server, vector memory envs, etc.).
+Respects the same `kazma.yaml`, ConfigStore, and env vars as the Web UI (`KAZMA_SECRET` when talking to a remote server, vector memory envs, etc.). When a variable stands both in your shell and in a `.env` file, the TUI takes the shell's value and the server takes the file's.
 
 ## Related
 

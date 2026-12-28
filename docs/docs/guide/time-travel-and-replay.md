@@ -11,7 +11,7 @@ description: Saved steps of the agent's state, and how to restore a conversation
 
 Kazma saves the agent's full state after steps of a turn (supervisor
 iterations), so a conversation can be looked at, restored or branched from
-any of those points. The code is `kazma_core/time_travel.py` (the steps) and
+any of those points (one too large to keep whole can only be looked at). The code is `kazma_core/time_travel.py` (the steps) and
 `kazma_ui/thread_rewind.py` (restore and fork, one service for every
 surface).
 
@@ -28,8 +28,11 @@ A step is named by its **id**. The iteration number restarts at 0 on every
 turn, so it is shown as "turn 2, step 1", never used as an address.
 
 In a long turn not every step is kept: every step up to the 20th, then every
-10th, and always the turn's last. A state larger than 2 MB is stored with its
-long texts cut and marked so: it can be read, but not restored or forked.
+10th, and the one that finishes the turn, within the limits under
+[Storage and settings](#storage-and-settings). A state larger than 2 MB
+(`max_snapshot_bytes`) is stored with its long texts cut and marked so: it can
+be read, but not restored or forked. One that is still too large then keeps no
+messages.
 
 ## Using it
 
@@ -57,7 +60,9 @@ the page, where a step can be read before it is used.
 <step>`, `/replay clear` and `/fork <step>` use the HTTP routes below.
 
 **Over HTTP**, for your own conversations only (each route checks that the
-thread is yours):
+thread is yours). In a shared space, members can also read the steps of each
+other's chats, but only the person who started a chat or an owner of the space
+can restore it, fork it or clear its steps:
 
 | Route | What it does |
 |---|---|
@@ -70,14 +75,18 @@ thread is yours):
 | `DELETE /api/replay/threads/{thread_id}` | Delete a conversation's steps |
 
 A restore or a fork that cannot happen answers with a code: 409
-`turn_running` (a turn is running in the chat), 409 `approval_pending` (an
-approval is waiting; the answer names the cards in `gates`), 409
+`turn_running` (a turn is running in the chat, or another change to it is), 409
+`approval_pending` (a restore only: an approval is waiting; the answer names the
+cards in `gates`), 409
 `snapshot_truncated`, 404 `not_found`, 503 `store_unavailable` (the step
 store cannot be read; a list never answers "no steps" for that).
+A fork is also refused with 409 `effect_unknown` while nobody knows whether
+something the chat sent outside Kazma went out: check it where it was sent, then
+settle it on its card. The same code with 503 means that Kazma could not look.
 
 ## What a restore does
 
-A restore is one operation, the same on every surface:
+A restore follows the same steps on every surface:
 
 1. It is refused while a turn runs in the chat, and while an approval is
    waiting there. Answer the approval (or let it expire) first; nothing is
@@ -85,12 +94,16 @@ A restore is one operation, the same on every surface:
 2. It writes the step as a finished turn: nothing pending, nothing that runs
    on its own, and the step's scratchpad in place of the current one.
 3. It takes the later turns back: from the chat's transcript (the rows after
-   the step), from what Kazma remembered of them (their memories and facts
-   are forgotten), and from Time Travel itself (the steps saved after it).
+   the step), from what Kazma remembered of them (their memories and facts),
+   and from Time Travel itself (the steps saved after it).
 4. Every open tab of the chat reloads it.
 5. It is written to the audit trail (`time_travel_audit.db`: who, from which
    surface, which chat and step, and the checkpoint the chat was at before),
    and so is a refused one.
+
+If Kazma cannot tell where the step sits among the chat's messages, the later
+ones stay visible. The page or the reply then says so, and Kazma still goes on
+from the step.
 
 The next message continues from the restored step.
 
@@ -109,8 +122,8 @@ the agent's state.
 
 - Deleting a chat deletes its steps (they are copies of the chat).
 - Forgetting a memory deletes the chat's steps from that turn on (each step
-  holds the conversation up to it); forgetting a whole chat ("Also forget
-  what Kazma learned", or `/memory off`) deletes all of them.
+  holds the conversation up to it). Forgetting a whole chat ("Also forget
+  what Kazma learned from this chat", or `/memory off` followed by `/memory off confirm` in a chat app) deletes all of them.
 - `/reset` keeps the steps; `/replay clear` deletes them.
 - Steps are **not backed up** and do not travel in a migration bundle: a copy
   elsewhere would bring back the steps of a chat deleted or forgotten since.
