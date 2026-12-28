@@ -101,26 +101,30 @@ def is_remember_request(text: str | None) -> bool:
     return asks_to_remember(own_words(text))
 
 
-def asks_to_remember(text: str | None) -> bool:
+def asks_to_remember(text: str | None, *, heading: bool = False) -> bool:
     """Whether *text*, as it stands, asks Kazma to remember something.
+    With *heading*, require the request itself followed only by a colon.
     ``own_words`` asks it of the words before a quote ("remember this:
     "..."": the quote is then the user's own statement); everything else
     asks :func:`is_remember_request`."""
     if not text:
         return False
     lowered = " ".join(text.strip().lower().replace("’", "'").split())
-    if _asks(lowered, _ENGLISH_RE, _ENGLISH_OPENERS, _ENGLISH_ASKING):
+    if _asks(lowered, _ENGLISH_RE, _ENGLISH_OPENERS, _ENGLISH_ASKING, heading):
         return True
     from kazma_core.documents.arabic import fold_for_search
 
-    return _asks(" ".join(fold_for_search(text).split()), _ARABIC_RE, _ARABIC_OPENERS, _ARABIC_ASKING)
+    return _asks(" ".join(fold_for_search(text).split()), _ARABIC_RE, _ARABIC_OPENERS, _ARABIC_ASKING, heading)
 
 
-def _asks(text: str, phrases: re.Pattern[str], openers: frozenset[str], asking: tuple[str, ...]) -> bool:
+def _asks(text: str, phrases: re.Pattern[str], openers: frozenset[str], asking: tuple[str, ...],
+          heading: bool = False) -> bool:
     """Whether a phrase of *phrases* in *text* opens its clause, and asks
     there (the module's rule)."""
     for found in phrases.finditer(text):
         starts = [m.end() for m in _CLAUSE_START.finditer(text, 0, found.start())]
+        if heading and (starts or text[found.end():].strip() != ":"):
+            continue
         lead = text[starts[-1] if starts else 0:found.start()].split()
         asked = _opens(lead, openers, asking)
         if asked is None:

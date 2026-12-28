@@ -1541,9 +1541,12 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
     words = own_words(user_text).strip()
     # A label introducing someone's words may itself be a whole sentence.
     # Keep the speaker's explicit "Remember:" heading.
-    lead = re.search(r"(?<!\d):", words)
-    if lead and not asks_to_remember(words[:lead.end()]):
-        words = words[:lead.start()]
+    label = re.search(r"(?<!\d):", words)
+    if label and asks_to_remember(words[:label.end()], heading=True):
+        words = words[label.end():].lstrip()
+        label = re.search(r"(?<!\d):", words)
+    if label:
+        words = words[:label.start()]
     opening = words.split(maxsplit=2)
     if len(opening) == 3 and opening[1] in {"أني", "اني", "أنني", "انني"} and asks_to_remember(opening[0]):
         words = "أنا " + opening[2]
@@ -1553,7 +1556,7 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
     for match in re.finditer(r"\b[Ii] live (?:in|at)\s+", words):
         if not stated(match.start()):
             continue
-        tail = " ".join(words[match.end():].split())
+        tail = " ".join(words[match.end():].partition("\n")[0].split())
         for end in re.finditer(r"[;؛]|\s+but\b|" + _value_end_en(), tail):
             place = tail[:end.start()].strip()
             if end[0] == "." and re.search(r"\b(?:[A-Z]|[Ss]t|[Mm]t|[Ff]t|[Ss]te)$", place):
