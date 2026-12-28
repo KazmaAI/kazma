@@ -73,7 +73,7 @@ def copy_asset(src: Path, dest: Path) -> bool:
                 for part, target in [*sides, (src, dest)]:
                     if target == dest or part.is_file():
                         _raw(part, stage / target.name, src)
-                for part in stage.iterdir():
+                for part in sorted(stage.iterdir(), key=lambda p: p.name == dest.name):  # the database last
                     os.replace(part, dest.with_name(part.name))
         return True
     if src.name.lower().endswith(_DB_SIDECARS) or Path(str(src) + "-shm").exists():

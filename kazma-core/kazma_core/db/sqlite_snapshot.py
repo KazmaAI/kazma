@@ -39,7 +39,10 @@ def is_database(path: Path, *, damaged: bool = False) -> bool:
             return conn.execute("PRAGMA schema_version").fetchone() is not None
     except sqlite3.DatabaseError as exc:
         code = damaged and getattr(exc, "sqlite_errorcode", 0) & 0xFF
-        if code == sqlite3.SQLITE_NOTADB:  # SQLite can't hold it open: a plain read drops no lock
+        if code == sqlite3.SQLITE_NOTADB:
+            # A new database's first large write has no header yet, and holds locks: its journal says so.
+            if any(os.path.lexists(f"{path}{end}") for end in ("-journal", "-wal")):
+                return True
             with suppress(OSError), path.open("rb") as fh:
                 return fh.read(16) == b"SQLite format 3\x00"
         return code == sqlite3.SQLITE_CORRUPT

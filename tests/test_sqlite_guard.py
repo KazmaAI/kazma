@@ -60,7 +60,7 @@ def test_raw_copy_is_another_programs_and_names_its_failure(tmp_path, monkeypatc
     assert ran == ["/bin/cp"] * 2
 
 
-@pytest.mark.parametrize("why", ["locked", "linked", "full"])
+@pytest.mark.parametrize("why", ["locked", "linked", "full", "rename"])
 def test_a_copy_that_fails_leaves_nothing(tmp_path, monkeypatch, why):
     db, out = tmp_path / "db", tmp_path / "out"
     out.mkdir()
@@ -71,9 +71,11 @@ def test_a_copy_that_fails_leaves_nothing(tmp_path, monkeypatch, why):
             monkeypatch.setattr(os.path, "islink", lambda path: str(path).endswith("-wal"))
         if why == "full":
             monkeypatch.setattr(data_files, "_raw", lambda src, dest, main: dest.touch() if src != db else _fails(OSError("no space left"))())
+        if why == "rename":  # the database comes last, so it never lies there without its log
+            monkeypatch.setattr(os, "replace", lambda a, b: Path(a).rename(b) if b != out / "db" else _fails(OSError(why))())
         with pytest.raises(OSError, match={"full": "space"}.get(why, why)):
             copy_asset(db, out / "db")
-    assert not list(out.iterdir())
+    assert [p.name for p in out.iterdir()] == (["db-wal"] if why == "rename" else [])
 
 
 def test_busy(tmp_path):
@@ -95,12 +97,10 @@ def test_busy(tmp_path):
 def test_assets(tmp_path, monkeypatch, case):
     from kazma_core.backup import universal as u
 
-    folder = tmp_path / "data"
+    folder, out = tmp_path / "data", tmp_path / "copy"
     folder.mkdir()
-    db = folder / "custom"
-    out = tmp_path / "copy"
     out.mkdir()
-    dest = out / db.name
+    db, dest = folder / "custom", out / "custom"
     with closing(sqlite3.connect(db)) as c:
         c.executescript("CREATE TABLE t(x); INSERT INTO t VALUES (zeroblob(20000));")
         if case != "journal":
@@ -136,8 +136,7 @@ os._exit(0)"""
         with closing(sqlite3.connect(db)) as c:
             c.execute("PRAGMA application_id=987")
             if case == "alias":
-                alias = folder / "alias"
-                alias.hardlink_to(db)
+                (alias := folder / "alias").hardlink_to(db)
                 assert copy_asset(alias, dest) and dest.stat().st_size
                 monkeypatch.setattr(snap, "snapshot_copy", _fails(sqlite3.OperationalError("disk I/O error")))
                 assert copy_asset(alias, out / "again") and (out / "again").stat().st_size == db.stat().st_size
@@ -175,20 +174,18 @@ def test_no_plain_open(tmp_path, monkeypatch, filename):
         return original(file, *args, **kwargs)
 
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA application_id=123")
+        conn.executescript("PRAGMA journal_mode=WAL; PRAGMA application_id=123")
         alias.hardlink_to(db)
         monkeypatch.setattr(io, "open", watch)
         monkeypatch.setattr(builtins, "open", watch)
         monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("per-file child"))
-        mark = space_move._mark_of(db)
-        assert store_registry._has_sqlite_header(alias)
+        assert space_move._mark_of(db) == 123 and store_registry._has_sqlite_header(alias)
         alias.unlink()
         failures = []
         exporter._copy_carried(root, tmp_path / "export", "data", failures, tmp_path, [])
         assert not failures
         assert universal._robust_copytree(root, tmp_path / "backup") >= 1
-        assert not seen and mark == 123
+        assert not seen
         for folder in ("export", "backup"):
             assert {p.name for p in (tmp_path / folder).iterdir()} == {filename}
             with closing(sqlite3.connect(tmp_path / folder / db.name)) as copy:
@@ -200,16 +197,12 @@ def test_no_plain_open(tmp_path, monkeypatch, filename):
 def test_locks(tmp_path, reader, alias):
     from kazma_core.spaces.space_move import _mark_of
 
-    db = tmp_path / "live.db"
-    wal = tmp_path / "live.db-wal"
+    db, wal = tmp_path / "live.db", tmp_path / "live.db-wal"
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA application_id=123")
-        conn.execute("PRAGMA wal_checkpoint(FULL)").fetchall()
+        conn.executescript("PRAGMA journal_mode=WAL; PRAGMA application_id=123; PRAGMA wal_checkpoint(FULL)")
         path = db
         if alias:
-            path = tmp_path / "alias"
-            path.hardlink_to(db)
+            (path := tmp_path / "alias").hardlink_to(db)
         if reader == "registry":
             assert _has_sqlite_header(path)
         elif reader == "copy":
@@ -236,6 +229,10 @@ def test_probe(tmp_path, monkeypatch):
     whole = tmp_path / "whole"
     with closing(sqlite3.connect(whole)) as conn:
         conn.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (zeroblob(20000));")
+    with closing(sqlite3.connect(tmp_path / "new")) as conn:  # a first write larger than the cache: no header yet
+        conn.executescript("BEGIN; CREATE TABLE t (x); INSERT INTO t VALUES (zeroblob(5000000));")
+        assert _has_sqlite_header(tmp_path / "new")
+
     # A damaged first page or half a copy: still a store, and copied as it is.
     for left in (whole.read_bytes()[:16] + b"rows" * 50, whole.read_bytes()[:9000]):
         path.write_bytes(left)
