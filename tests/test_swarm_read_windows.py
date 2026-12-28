@@ -18,7 +18,6 @@ from kazma_core.tools.read_url import _slice_window
 @pytest.mark.asyncio
 async def test_worker_windows(monkeypatch):
     page = "".join(f"{i:04}researchبحث!" for i in range(3000))[:40000]
-    assert len(page) == 40000
     url = "https://example.invalid/page"
     windows = [
         "Acquisition: local HTTP\n" + fence_untrusted(_slice_window(page, offset=i, max_chars=16000), source=f"web:{url}")
@@ -94,8 +93,7 @@ def test_cuts():
         assert trim.process("new_reader", raw[:16000], paged=True).output == raw[:16000]
         window = fence_untrusted(_slice_window(raw, offset=200, max_chars=20000), source="web:test")
         cut = trim.process("crawl_page", window, paged=True).output
-        assert whole_fences(cut, source="web:test")
-        assert "next offset=16200" in cut and "20200" not in cut
+        assert whole_fences(cut, source="web:test") and "next offset=16200" in cut and "20200" not in cut
         assert observation_text(cut).split("\n\n", 1)[1] == raw[:16000]
         lines = "\n".join(f"{i}|" + "a" * 995 for i in range(100, 120))
         cut = trim.process("file_read", lines, paged=True).output
@@ -115,14 +113,20 @@ def test_heads_alone_can_fill_history():
     assert messages[-2]["content"] == messages[-1]["content"] == "z" * 16000
 
 
-def test_reads_leave_before_what_the_worker_did():
+@pytest.mark.parametrize("ids", ["own", "equal"])
+def test_the_worker_keeps_what_it_did_and_the_list_of_what_it_read(ids):
+    """The oldest reads leave first; the place says which call goes with an answer, for providers repeat ids."""
     history, messages = ToolHistory(), []
-    for i, name in enumerate(["send_message", *["read_url"] * 100, "read_url_to_file", "read_url", "read_url"]):
-        owner = {"role": "assistant", "tool_calls": [{"id": i}]}
-        messages += [owner, {"role": "tool", "tool_call_id": i, "content": "z" * 16000 if i else "Message sent."}]
-        history.add(messages, owner, f"{name}:{i}")
-    assert [m["role"] for m in messages] == ["assistant", "tool"] * (len(messages) // 2) and len(messages) < 120
-    assert messages[1]["content"] == "Message sent." and "do not make this call again" in messages[-5]["content"]
+    for turn in range(130):
+        calls = [{"id": f"{turn}-{i}" if ids == "own" else "call_0", "n": (turn, i)} for i in range(3)]
+        messages.append(owner := {"role": "assistant", "tool_calls": list(calls)})
+        for call, name in zip(calls, ["send_message", "read_url", "activate_skill"], strict=True):
+            messages.append({"role": "tool", "n": call["n"], "tool_call_id": call["id"], "content": "تم. " * 200})
+            history.add(messages, owner, f"{name}:{turn}")
+        seen = [call["n"] for m in messages for call in m.get("tool_calls", ())]
+        assert seen == [m["n"] for m in messages if m["role"] == "tool"] and all(m.get("tool_calls", 1) for m in messages)
+        assert sum(len(m.get("content", "")) for m in messages) < 60000 and (turn > 40 or len(seen) == 3 * turn + 3)
+    assert {(turn, 0) for turn in range(60, 130)} <= set(seen) and len(seen) < 390
 
 
 def test_other_paging_units():

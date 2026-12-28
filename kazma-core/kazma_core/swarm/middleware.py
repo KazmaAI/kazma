@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,7 +35,10 @@ _WINDOW = re.compile(r"\[chars (\d{1,16}):(\d{1,16}) of \d+[^\n]{0,160}\]\n\n")
 _CHUNK = re.compile(r"\[chunk \d+/\d+ chars (\d{1,16}):\d+ of \d+[^\n]{0,80}\]\n\n")
 _PAGE = 16_000
 _HISTORY = 60_000
-_READERS = {"ocr_document", "digest_research_file", "summarize_research_file"}  # write tier, but asked again they give the same
+_READ = "[already read; repeat the call to see it again]"
+# Not reads by name or tier, but asked again they give the same and change nothing outside.
+_READERS = {"ocr_document", "digest_research_file", "summarize_research_file", "activate_skill",
+            "plan_research_queries", "browser_screenshot"}
 
 
 def _bounds(text: str) -> tuple[int, int, str]:
@@ -51,8 +53,7 @@ def _bounds(text: str) -> tuple[int, int, str]:
 
 
 def _posts(text: str, offset: int, end: int, tail: str) -> str:
-    # Posts, not characters. Trim complete rows before the ledger's
-    # continuation field, which otherwise points past omitted posts.
+    # Whole posts only: the ledger's continuation field counts posts, not characters.
     try:
         kept, used = [], 0
         for post in json.loads(text)["recent_posts"]:
@@ -98,8 +99,7 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int, tools: set[
         if chunk:
             start = max(start, chunk.end())
         if header:
-            start = header.end()
-            offset = int(header[1])
+            start, offset = header.end(), int(header[1])
         end = start + _PAGE
         if stop <= end or (header and 0 <= int(header[2]) - offset <= _PAGE):
             return text
@@ -108,8 +108,7 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int, tools: set[
             return (text[:header.start()] + f"[chars {offset}:{offset + _PAGE}; "
                     f"next offset={offset + _PAGE}]\n\n" + text[start:end] + tail)
         if chunk:
-            # A chunk selector has no character offset. Rebase onto the
-            # smallest supported chunks and name any overlap explicitly.
+            # A chunk selector has no character offset: name the smallest chunk and the overlap.
             position = int(chunk[1]) + _PAGE
             index, skip = divmod(position, 500)
             return (text[chunk.end():end] + tail + f"\n[truncated; resume at character {position} "
@@ -150,8 +149,8 @@ class ToolHistory:
 
     def __init__(self) -> None:
         self.size = 0
-        self.full: deque[tuple[dict, dict, str]] = deque()
-        self.heads: deque[tuple[dict, dict, bool]] = deque()
+        self.full: list[tuple[dict, dict, str]] = []
+        self.heads: list[tuple[dict, dict, bool]] = []
         self.reread: set[str] = set()
 
     def add(self, messages: list[dict], assistant: dict, key: str) -> None:
@@ -159,7 +158,7 @@ class ToolHistory:
         self.size += len(message["content"])
         self.full.append((message, assistant, key))
         while self.size >= _HISTORY and len(self.full) > 2:
-            old, owner, old_key = self.full.popleft()
+            old, owner, old_key = self.full.pop(0)
             name = old_key.partition(":")[0]
             read = is_plain_read(name) or name in _READERS
             self.heads.append((old, owner, read))
@@ -171,19 +170,23 @@ class ToolHistory:
                     if read else "shortened; do not make this call again")
             head = text[:end] + tail + f"\n[{hint}]"
             if len(head) < len(text):
-                self.size -= len(text) - len(head)
-                old["content"] = head
+                old["content"], self.size = head, self.size - len(text) + len(head)
                 if read and all(k != old_key for _, _, k in self.full):
                     self.reread.add(old_key)
 
-        # Even heads can fill the budget on a 400-round run. Retire the
-        # oldest call and reply together, preserving the provider protocol:
-        # reads first, or the worker forgets what it did and does it again.
+        # Even heads can fill the budget on a 400-round run. The worker keeps a line for what it
+        # has read; then the oldest call and reply go together, reads before what it did itself.
         while self.size >= _HISTORY and self.heads:
-            old, owner, _ = gone = next((head for head in self.heads if head[2]), self.heads[0])
-            self.heads.remove(gone)
+            at = min(range(len(self.heads)), key=lambda i: (
+                not self.heads[i][2], len(self.heads[i][0]["content"]) <= len(_READ)))
+            old, owner, read = self.heads[at]
             self.size -= len(old["content"])
-            messages.remove(old)
-            owner["tool_calls"][:] = [call for call in owner["tool_calls"] if call["id"] != old["tool_call_id"]]
+            if read and len(old["content"]) > len(_READ):
+                old["content"], self.size = _READ, self.size + len(_READ)
+                continue
+            del self.heads[at]
+            # By place: providers repeat ids, and tools their words.
+            place, start = (next(i for i, m in enumerate(messages) if m is one) for one in (old, owner))
+            del messages[place], owner["tool_calls"][place - start - 1]
             if not owner["tool_calls"]:
-                messages.remove(owner)
+                del messages[start]
