@@ -396,8 +396,9 @@ def test_a_new_size_keeps_the_chat_at_its_end_while_it_works(harness: Harness, l
             seen, got = page.evaluate("[window.steady.seen, window.steady.now()]")
             assert seen["below"] > 500 and got["below"] > 100, (side, "the reader was pulled to the end", seen, got)
             _left(page, _ROOM, [side, ""])
-            page.wait_for_timeout(250)  # The wheel's moment is over.
-            _left(page, up_by, -9999)
+            # End this gesture before the next independent resize.
+            page.evaluate("window.dispatchEvent(new PointerEvent('pointerup'))")
+            assert _left(page, up_by, -9999) <= 2
         # The turn ends in the same frame: the older lines in view stay.
         _left(page, up_by, 1200)
         assert _left(page, """() => { const s = window.steady, top = (el) => el.getBoundingClientRect().top;
