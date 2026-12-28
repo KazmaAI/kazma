@@ -1297,7 +1297,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         trace = active_trace.get()
         parsed = await parse_document(html, final_url, profile='knowledge' if trace and trace.profile == 'knowledge' else 'generic')
         text, links, links_complete = parsed['text'], parsed['links'], parsed['links_complete']
-        page_data = parsed.get('page_data', '')
+        if not trace or trace.profile == 'generic':  # a library and its walk over the links read the page only
+            page_data = parsed.get('page_data', '')
     else:
         text = html[:PAGE_TEXT_MAX]
         links, links_complete = (), True
@@ -1327,12 +1328,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             final_url, why=f"thin_extract text={len(text)} html={len(html)}"
         )
         if recovered and (enrich_tabs or enrich_links or len(recovered) > len(text)):
-            whole = await asyncio.to_thread(join_lines, recovered, page_data)
-            result = _succeeded(whole[:PAGE_TEXT_MAX], recovery=True)
-            if len(whole) > PAGE_TEXT_MAX:
-                return replace(result, truncated=True, quality="partial", links_complete=False,
-                               truncation_reasons=result.truncation_reasons + ("text_limit",))
-            return result
+            whole = await asyncio.to_thread(join_lines, recovered, page_data) if page_data else recovered
+            return _succeeded(whole if len(whole) <= PAGE_TEXT_MAX else recovered, recovery=True)
         if enrich_tabs:
             return _failed(FetchErrorCode.UNAVAILABLE,
                            "Dynamic documentation panels could not be verified. Check local Chromium; incomplete tabs were not indexed.")
@@ -1341,10 +1338,10 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             trace.http_source = replace(source, truncated=True, links_complete=False,
                                         truncation_reasons=source.truncation_reasons + ("navigation_enrichment_unavailable",))
 
-    # The data never stands for the page: it stays thin, and a library keeps the copy it has.
+    # The data never stands for the page: beside a little text it stays thin, and alone it is no page.
     thin = is_html and _is_thin_extraction(text, html)
-    if not (trace and trace.profile == "knowledge"):
-        text = join_lines(text, page_data)
+    if page_data and text.strip():
+        text = await asyncio.to_thread(join_lines, text, page_data)
     if not text:
         if not tried_playwright:
             recovered = await _recover_hard_page(final_url, why="empty_extract")

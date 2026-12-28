@@ -48,20 +48,20 @@ async def test_arabic_listing():
     assert any(all(word in line for word in ("سيارة", "450 KWD", "حولي", "/car")) for line in text.splitlines())
 
 
-@pytest.mark.parametrize("browser", ["Menu\n  Details\n  Details", "OK", "x" * ru.PAGE_TEXT_MAX], ids=["long", "short", "cap"])
+@pytest.mark.parametrize("browser", ["Menu\n  Details\n  Details", "x" * ru.PAGE_TEXT_MAX], ids=["fits", "full"])
 async def test_offer_and_browser(target, browser):
     offer = {"price": 12, "priceCurrency": "USD", "availability": "https://schema.org/InStock",
              "seller": {"name": "Bookshop"}, "url": "https://shop.example/book"}
     tags = ('<meta property="og:title" content="Book"><meta property="product:price:amount" content="13">'
             '<meta property="product:price:currency" content="USD">') + script(json.dumps({"@type": "Product", "name": "Atlas", "offers": offer}))
-    result = await visit(target, tags + '<div id="__next">Menu</div>', browser, "kb_discovery")
+    result = await visit(target, tags + '<div id="__next">Menu</div>', browser, "chat")
+    assert result.quality == "usable" and not result.truncated and result.links == ("/seen",)
     if len(browser) == ru.PAGE_TEXT_MAX:
-        assert result.text == browser and result.truncated and "text_limit" in result.truncation_reasons
+        assert result.text == browser  # no room: the page's own text is worth more
         return
     assert result.text.index("JSON-LD") < result.text.index("13 USD")
     assert all(s in result.text for s in ("Atlas", "12 USD", "InStock", "Bookshop", "/book"))
-    # A walk over the links goes on with what the browser saw, however short its text is.
-    assert result.text.startswith(browser + "\n") and result.links == ("/seen",)
+    assert result.text.startswith(browser + "\n")
 
 
 async def test_next_list():
@@ -71,6 +71,9 @@ async def test_next_list():
     text = await read(script(json.dumps(data), next_data=True))
     assert "__NEXT_DATA__" in text and text.count("Flat ") == 60 and "Flat 59" in text and "Flat 60" not in text
     assert "0 KWD" in text and "Total: 200" in text and "Newest" not in text
+    text = await read('<meta property="og:title" content="Homes"><meta property="og:price:amount" content="1">'
+                      + script(json.dumps(data), next_data=True))
+    assert text.count("Flat ") == 59
 
 
 @pytest.mark.parametrize("bad", [
@@ -92,7 +95,7 @@ async def test_normal_article():
 
 async def test_a_long_list_is_fenced_and_marked_thin_without_the_browser(target):
     items = [{"title": f"House {i} " + "x" * 300, "price": 1, "url": "https://other.example/"} for i in range(60)]
-    html = script(json.dumps({"items": items}), next_data=True)
+    html = '<div id="root">Menu</div>' + script(json.dumps({"items": items}), next_data=True)
     target(lambda r: httpx.Response(200, text=html, headers={"content-type": "text/html"}))
     answer = await ru.read_url("https://first.example/houses")
     assert "House 0" in answer and "UNTRUSTED" in answer.upper()
@@ -133,6 +136,7 @@ def test_shapes(raw, expected):
 def test_limits():
     assert extract_page_data(script('{"@type":"BreadcrumbList","itemListElement":[{"name":"Menu","price":3}]}')) == ""
     assert extract_page_data(script(json.dumps([{"url": "/" + str(i)} for i in range(70)]))) == ""
+    assert extract_page_data('<meta property="og:title" content="Docs">') == ""  # a title alone is no entry
     assert _looks_like_js_shell("window.__INITIAL_STATE__")
     tags = script(json.dumps({"total": 199.5, "itemListElement": [{"name": "\ud800" + "x" * 600, "price": 4}]}))
     text = extract_page_data(tags + '{"name":"Leak","price":5}<![invalid]>')
@@ -143,12 +147,6 @@ def test_limits():
         _decode(SimpleNamespace(stdout=json.dumps(data), returncode=0))
 
 
-@pytest.mark.parametrize("browser", [None, "Tea\n1.500\nCoffee\n1.500"])
-async def test_empty_meta(target, browser):
-    result = await visit(target, '<meta property="og:title" content="Docs"><div id="__nuxt"></div>', browser)
-    assert result.text == browser if browser else not result.ok and "Could not extract" in result.error
-
-
 @pytest.mark.parametrize(("item", "line"), [
     (script('{"headline":"News","datePublished":"2026-12-28"}'), "News | 2026-12-28"),
     (script('{"name":"Café","address":"Kuwait City"}'), "Café | Kuwait City"),
@@ -156,16 +154,20 @@ async def test_empty_meta(target, browser):
     (script('{"name":"غلاية","price":"24.99"}'), "غلاية | 24.99"),
     ('<meta property="og:title" content="Tea"><meta property="product:price:amount" content="1.500">', "Tea | 1.500"),
 ])
-@pytest.mark.parametrize("browser", ["The whole story, as the script writes it.", None])
+@pytest.mark.parametrize("browser", ["The whole story, as the script writes it.", "OK", None])
 async def test_data_never_stands_for_the_page(target, item, line, browser):
     result = await visit(target, '<div id="root">Loading</div>' + item, browser, "crawl")
+    browser = browser if browser != "OK" else None  # the longer text is the page's
     assert result.text.startswith((browser or "Loading") + "\n") and result.text.endswith("\n" + line)
     assert result.quality == ("usable" if browser else "thin") and result.links == (("/seen",) if browser else ())
 
 
-@pytest.mark.parametrize("browser", ["# Notely\nHow to take notes.", None])
-async def test_a_library_keeps_its_copy_when_only_data_came(target, browser):
-    item = script('{"name":"Notely","price":"0","priceCurrency":"USD"}')
-    result = await visit(target, '<div id="root"></div>' + item, browser, "kb")
-    assert result.ok == bool(browser)
-    assert result.text.startswith(browser) and "Notely | 0 USD" in result.text if browser else "Notely" not in result.text
+@pytest.mark.parametrize("purpose", ["chat", "research", "research_save", "crawl", "kb", "kb_discovery"])
+async def test_data_alone_is_no_page(target, purpose):
+    """The browser is missing or failed: nothing is kept, and the next try asks it again. A library reads the page only."""
+    data = script('{"headline":"News","datePublished":"2026-12-28"}')
+    result = await visit(target, '<div id="__next"></div>' + data, None, purpose)
+    assert not result.ok and "Could not extract" in result.error and "News" not in result.text
+    ru._recover_hard_page.reset_mock()
+    result = await visit(target, '<div id="__next"></div>' + data, "Loading...", purpose)
+    assert result.text == "Loading..." if purpose.startswith("kb") else result.text.endswith("\nNews | 2026-12-28")
