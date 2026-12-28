@@ -1128,7 +1128,14 @@ def _swarm_timeout(case: tuple[str, str]) -> bool:
     return reason in message and "17" in message and "42" in message
 
 
+def _worker_off(case: tuple[str, str]) -> bool:
+    from kazma_core.swarm.registry import WorkerEntry, worker_refusal
+
+    return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
+
+
 PAIRS: list[Pair] = [
+    Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),
@@ -2441,6 +2448,7 @@ DECLARED: dict[str, str] = {
     M + "documents/fidelity.py": "the fidelity corpus's EN/AR/bilingual cases (tests/test_document_fidelity.py)",
     M + "documents/hostile_corpus.py": "a hostile Arabic file name in the hostile corpus",
     M + "documents/ocr/neural.py": "Arabic OCR reading rules; tests/test_document_ocr_reading_rules.py",
+    M + "documents/service.py": "Bilingual OCR messages tested by tests/test_document_ocr_memory.py::test_chat",
     M + "documents/operations.py": "Arabic script ranges in fuzzy content checks",
     M + "documents/parsers/pdf_rtl.py": "right-to-left PDF reading; tests/test_document_pdf_rtl.py and "
                                          "tests/test_document_pdf_number_stays_beside_its_words.py (FA-230)",
@@ -2500,6 +2508,9 @@ DECLARED: dict[str, str] = {
                                     "strings that language_lock.in_their_language chooses between; "
                                     "nothing is decided by Arabic text; "
                                     "tests/test_content_refusal_failover.py",
+    M + "swarm/dispatch_helpers.py": "the heading above what a step had written when its time ended, two fixed "
+                                     "strings that language_lock.in_their_language chooses between; nothing is "
+                                     "decided by Arabic text; tests/test_swarm_step_keeps_findings.py (both)",
     M + "reasoning_text.py": "the marks a sentence ends with before a closing tag: the Arabic question "
                              "mark beside the Latin ones, one rule for both languages; "
                              "tests/test_reasoning_is_never_the_answer.py (both)",

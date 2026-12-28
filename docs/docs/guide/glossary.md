@@ -13,10 +13,10 @@ description: Kazma Glossary — code-audited reference (unified docs, v0.9+)
 ## A
 
 **Adapter (platform)**
-A class that translates a platform's native events (Telegram updates, Discord gateway events, Slack socket events) into Kazma's `IncomingMessage` and renders `OutboundMessage` back. All extend `BaseAdapter` (`kazma-gateway/.../gateway.py:239`). Distinct from **bus adapter**.
+A class that translates a platform's native events (Telegram updates, Discord gateway events, Slack socket events) into Kazma's `IncomingMessage` and renders `OutboundMessage` back. All extend `BaseAdapter` (`kazma-gateway/.../gateway.py`). Distinct from **bus adapter**.
 
 **Adapter (bus)**
-A separate adapter for swarm HITL approvals (`TelegramBusAdapter`, `DiscordBusAdapter`, `SlackBusAdapter`), all subclassing `BusAdapter` (`kazma_core/swarm/bus.py:66`). Only one is active at a time; priority Telegram > Discord > Slack.
+A separate adapter for swarm human approvals. `TelegramBusAdapter`, `DiscordBusAdapter` and `SlackBusAdapter` subclass `BusAdapter` (`kazma_core/swarm/bus.py`). `kazma_gateway/chat_adapters.py` selects one available sender directly, combines multiple senders with `FanOutBusAdapter`, or uses `NullBusAdapter` when none is available. The first valid decision settles a shared approval.
 
 **Agent handler**
 The bridge between platform adapters and the supervisor graph. Now an `agent_handler/` **package** (decomposed from the old `agent_handler.py` file). Owns platform isolation.
@@ -44,13 +44,13 @@ The shared context passed between pipeline stages; each stage sees prior stages'
 The shared scratchpad object passed between pipeline/fan-out/consult workers; each stage reads prior outputs and writes its own.
 
 **Bounded concurrency**
-`BoundedConcurrency` (`reliability.py:872`) — an `asyncio.Semaphore` wrapper limiting parallel dispatches (default 5).
+`BoundedConcurrency` (`reliability.py`) — an `asyncio.Semaphore` wrapper limiting parallel dispatches (default 5).
 
 **Breaker (circuit)**
-`CircuitBreaker` (`reliability.py:238`) — three-state (CLOSED/OPEN/HALF_OPEN) failure isolator. The half-open state allows exactly one probe (`_probe_in_flight`).
+`CircuitBreaker` (`reliability.py`) — three-state (CLOSED/OPEN/HALF_OPEN) failure isolator. The half-open state allows exactly one probe (`_probe_in_flight`).
 
 **Bus (message)**
-The singleton (`get_message_bus()`, `bus.py:282`) that routes swarm HITL approval requests to the active platform bus adapter.
+The singleton (`get_message_bus()`, `bus.py:428`) that routes swarm HITL approval requests to the active platform bus adapter.
 
 ---
 
@@ -63,7 +63,7 @@ The LangGraph persistence layer (`AsyncSqliteSaver` on `kazma-data/checkpoints.d
 `swarm/checkpoint_manager.py` — owns paused-pipeline state, arms auto-reject timeouts, persists to SQLite, restores on restart.
 
 **Classify (MCP tool)**
-`classify_mcp_tool()` (`mcp/manager.py:71`) — classifies a runtime-discovered MCP tool as `danger`/`safe`/`unknown` by name pattern. Unknown defaults to danger.
+`classify_mcp_tool()` (`mcp/manager.py:448`) classifies a runtime-discovered MCP tool by its underlying tool name as `danger`, `safe` or `unknown`. Unknown tools require approval by default.
 
 **Code-switch token**
 An English/Latin run embedded inside Arabic text, tagged `CODE_SWITCH` by the dual tokenizers so it is preserved rather than transliterated or stemmed.
@@ -84,7 +84,7 @@ A swarm pattern: gather parallel opinions from multiple workers, then LLM-synthe
 See *Authority*.
 
 **CostCircuitBreaker**
-`cost_breaker.py` — trips when spend exceeds a ceiling (default $0.50) after a silence window (default 5 min). Not auto-wired into `chat()`.
+`cost_breaker.py` checks cumulative spend. By default, the soft limit trips at $5.00 after 15 minutes without user interaction. The hard limit trips immediately at $15.00. Both limits and the silence window are configurable.
 
 ---
 
@@ -135,7 +135,7 @@ A HITL gate that is inactive because `hitl_config` was not passed at graph build
 A swarm pattern: parallel execution across workers with bounded concurrency, then aggregation.
 
 **Fallback chain**
-Sequential worker fallbacks after primary failure (`reliability.py:734`).
+Sequential worker fallbacks after primary failure (`reliability.py`).
 
 ---
 
@@ -161,7 +161,7 @@ The EN/AR translation system in `kazma-ui/kazma_ui/i18n/`: one catalog module pe
 LangGraph's suspension primitive, called in `tool_worker_node` for danger tools. Resumed via `Command(resume=...)`.
 
 **InProcessWorker**
-The worker implementation for both `in_process` and `telegram_bot` worker types (`worker_factory.py:17`).
+The worker implementation for both `in_process` and `telegram_bot` worker types (`worker_factory.py`).
 
 ---
 
@@ -181,14 +181,14 @@ The Gulf cultural conversational protocol (`majlis.py`) — 4-phase: GREETING �
 Model Context Protocol. External tool servers (stdio or SSE) proxied into the agent. SSE supports bearer auth; stdio does not.
 
 **ModelRegistry**
-The process-wide singleton (`model_registry.py:81`) managing providers, models, discovery, and the active selection. Alias: `UnifiedModelRegistry`.
+The process-wide singleton (`model_registry.py:199`) managing providers, models, discovery, and the active selection. Alias: `UnifiedModelRegistry`.
 
 ---
 
 ## O
 
 **OutputValidator**
-`reliability.py:488` — validates worker output against a Pydantic model, JSON Schema, or simple type dict.
+`reliability.py` — validates worker output against a Pydantic model, JSON Schema, or simple type dict.
 
 ---
 
@@ -217,17 +217,17 @@ Reciprocal Rank Fusion — a rank-blending algorithm. The V1 `UnifiedMemoryAdapt
 `swarm/reliability_registry.py` — a config holder for per-worker breakers, retries, timeouts, validators, concurrency. The state machines live in `reliability.py`.
 
 **RetryPolicy**
-`reliability.py:66` — exponential backoff (default 3 retries, 1–60 s). Does not retry 4xx.
+`reliability.py` — exponential backoff (no retries by default, waits of 1–60 s when they are set). Refused keys, missing resources and spent quotas are not tried again; a rate limit (429) is.
 
 ---
 
 ## S
 
 **SafetyMiddleware**
-`swarm/safety.py:47` — the swarm bus HITL gate. `check_sync()` is fail-closed. (There is no class named `SafetyGate`/`SafetyChecker`.)
+`SafetyMiddleware` (`swarm/safety.py`) handles swarm tool approvals. Its synchronous `check_sync()` path declines danger tools by default because it cannot wait for an interactive decision.
 
 **SessionStore**
-The platform ID ↔ thread_id mapping (`gateway.py:185`). SQLite or in-memory. Never holds graph state.
+The platform ID ↔ thread_id mapping (`gateway.py`). SQLite or in-memory. Never holds graph state.
 
 **Skill**
 A manifest + Python module registering one or more tools. Kazma's own are loaded at start from `kazma-skills/kazma_skills/native/` by `NativeSkillLoader`; the Hub lists skills but cannot install them. Not to be confused with an Agent Skill (a `SKILL.md` of instructions).
@@ -248,7 +248,7 @@ Postgres extension for vector search. When Kazma already has a Postgres DSN, V2 
 A SQLite extension for vector search. In V2 it backs `memory/vector_engine.py` (native sqlite-vec with a guarded NumPy fallback) for episode dense-vector recall on a single node. Declared in the `[rag]` optional extra (`sqlite-vec>=0.1.6`).
 
 **SwarmEngine**
-`swarm/engine.py:103` — the central async orchestrator for swarm workers.
+`swarm/engine.py` — the central async orchestrator for swarm workers.
 
 ---
 
@@ -258,7 +258,7 @@ A SQLite extension for vector search. In V2 it backs `memory/vector_engine.py` (
 The enum of swarm patterns: `DISPATCH`, `BROADCAST`, `PIPELINE`, `FAN_OUT`, `CONSULT`, `CONDITIONAL`.
 
 **TimeoutGuard**
-`reliability.py:397` — per-task timeout (default 300 s) with `fail`/`retry`/`skip` behavior.
+`reliability.py` — per-task timeout (default 300 s) with `fail`/`retry`/`skip` behavior.
 
 **Tool hooks**
 PreToolUse / PostToolUse callbacks (`agent/tool_hooks.py`). Deny or rewrite before a tool runs, or append a note after. Not a HITL substitute — they cannot auto-approve danger tools. Kill-switch: `KAZMA_TOOL_HOOKS=0`.
@@ -267,7 +267,7 @@ PreToolUse / PostToolUse callbacks (`agent/tool_hooks.py`). Deny or rewrite befo
 `agent/tool_registry.py` — the registry the supervisor consults each turn. `execute()` is the single execution path and the swarm bus HITL gate.
 
 **TUI**
-The Textual terminal dashboard (`kazma-tui`), a read-mostly consumer of the core singletons.
+The Textual terminal dashboard (`kazma-tui`), a client of the running Kazma server.
 
 ---
 

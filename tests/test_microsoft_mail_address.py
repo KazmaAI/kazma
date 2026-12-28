@@ -126,4 +126,5 @@ def test_one_place_keeps_a_microsoft_token_response() -> None:
     # that grant is still held (2026-09-29).
     assert sorted(writers) == ["oauth_ms.py", "refreshed_grants.py"], writers
     for flow in ("oauth_ms.py", "oauth_ms_browser.py"):
-        assert "store_microsoft_tokens(" in (EMAIL / flow).read_text(encoding="utf-8"), flow
+        src = (EMAIL / flow).read_text(encoding="utf-8")
+        assert re.search(r"store_microsoft_tokens\(|to_thread\(store_microsoft_tokens,", src), flow

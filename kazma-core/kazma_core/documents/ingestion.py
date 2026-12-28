@@ -368,9 +368,7 @@ class DocumentIngestionService:
             poll_interval=0.25,
             lease_seconds=float(self.config.worker_lease_seconds),
             heartbeat_interval=float(self.config.worker_heartbeat_seconds),
-            # A stage makes progress at least once per isolated run (each
-            # bounded by worker_timeout_seconds); the host-side steps around
-            # it (a copy, a scan, a promotion) get as long again.
+            # A Linux neural OCR restart can take a second full worker timeout.
             stall_seconds=2.0 * float(self.config.worker_timeout_seconds) + float(self.config.worker_lease_seconds),
         )
         self._manager = DocumentWorkerManager(worker)
@@ -1747,6 +1745,7 @@ class DocumentIngestionService:
             # parse runs again), then a failure the Dashboard says, with Retry.
             raise TransientDocumentError(
                 "ocr_unavailable",
+                unreadable if (ir.metadata.get("ocr") or {}).get("status") == "disabled" else
                 f"This document is a scan and none of its text could be read: {unreadable}. "
                 "Turn on OCR or install its engine, then press Retry.",
             )

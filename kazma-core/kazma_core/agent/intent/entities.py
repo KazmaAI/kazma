@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 
 _EXPLICIT_PATH_RE = re.compile(
     r"(?:\"([^\"]+\.\w{2,5})\"|'([^']+\.\w{2,5})'"
-    r"|(\b[\w\-./\\]+\.(?:pdf|docx|xlsx|pptx|md|txt|csv)\b))",
+    # A run is tried from its first letter only: from each letter, 12,000 took 2 s.
+    r"|(?<![\w\-./\\])[\-./\\]*(\w[\w\-./\\]*\.(?:pdf|docx|xlsx|pptx|md|txt|csv)\b))",
     re.IGNORECASE,
 )
 

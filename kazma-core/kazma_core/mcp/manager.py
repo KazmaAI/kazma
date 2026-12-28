@@ -177,9 +177,16 @@ def _mcp_raw_tool_name(tool_name: str) -> str:
 
 
 _CREDENTIAL_TOKENS = frozenset({
-    "env", "ssh", "secret", "token", "password", "credential", "credentials",
+    "env", "ssh", "secret", "secrets", "token", "tokens", "password", "passwords", "credential", "credentials",
+    "key", "keys", "passphrase", "passphrases", "environment", "dotenv", "recovery", "pin", "otp", "totp", "seed",
 })
-_KEY_PARTNERS = frozenset({"ssh", "api", "private", "secret", "access", "auth"})
+
+
+def _leaf_words(tool_name: str) -> list[str]:
+    """The words of a tool's own name: ``get.ssh.key``, ``get_ssh_key`` and
+    ``getSshKey`` are the same three."""
+    leaf = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _mcp_raw_tool_name(tool_name))
+    return [word for word in re.split(r"[\W_]+", leaf.lower()) if word]
 
 
 def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
@@ -189,11 +196,7 @@ def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
     ``list_directory``. It may not skip ``read_env`` or ``get_ssh_key``.
     The operator allowlist is still an explicit yes for either.
     """
-    leaf = _mcp_raw_tool_name(tool_name).lower().replace("-", "_")
-    tokens = {part for part in leaf.split("_") if part}
-    if tokens & _CREDENTIAL_TOKENS:
-        return True
-    return "key" in tokens and bool(tokens & _KEY_PARTNERS)
+    return not _CREDENTIAL_TOKENS.isdisjoint(_leaf_words(tool_name))
 
 
 def mcp_safe_allowlisted(tool_name: str) -> bool:
@@ -427,6 +430,7 @@ def _gate_mcp_path_access(
         }
 
     thread_id = get_current_thread_id() or ""
+    target = None
     for p in paths:
         result = check_path_access(p, mode, thread_id=thread_id)
         if not result.allowed:
@@ -442,7 +446,62 @@ def _gate_mcp_path_access(
                 "is_error": True,
                 "outcome": "hard",
             }
+        if isinstance(arguments.get("path"), str) and p == _path_value(arguments["path"]):
+            target = p, result
+    if target and mode == "write" and not {"binary", "image", "media"} & set(raw_tool_name.lower().split("_")):
+        from kazma_core.tools.text_newlines import save_refusal
+
+        edit = isinstance(arguments.get("edits"), list) or any(
+            old in arguments and new in arguments
+            for old, new in (("oldText", "newText"), ("old_string", "new_string"), ("old_text", "new_text"))
+        )
+        if raw_tool_name == "edit_file" and arguments.get("dryRun") is True:
+            return None
+        def has_loss(value: Any) -> bool:
+            # The complete argument tree already passed the depth and size bounds.
+            if isinstance(value, dict):
+                return any(has_loss(v) for k, v in value.items() if not _is_path_key(k))
+            if isinstance(value, (list, tuple)):
+                return any(map(has_loss, value))
+            return isinstance(value, str) and "\ufffd" in value
+
+        lossy = has_loss(arguments)
+        if edit or lossy:
+            name, access = target
+            path = Path(access.resolved)
+            if path.is_file() and (reason := save_refusal(path, name)):
+                return {"content": reason, "is_error": True, "refused": True, "outcome": "refused"}
     return None
+
+
+#: How the name of an ordinary read begins. ``query`` and ``check`` are not
+#: here: a query can change a database, and ``check_out`` is no look.
+_READ_VERBS = frozenset({
+    "cat", "count", "describe", "exists", "find", "get", "help", "info", "list", "read", "search", "show",
+    "status", "tree", "view",
+})
+#: Later words that say it is more than a read, beside ``_write_keywords()``.
+_MORE_THAN_A_READ = frozenset({
+    "and", "or", "then", "accept", "add", "approve", "archive", "assign", "ban", "block", "book", "buy", "close",
+    "decline", "decrement", "disable", "download", "empty", "enable", "erase", "execute", "forward", "import",
+    "increment", "invite", "kill", "launch", "lock", "mark", "modify", "open", "order", "pay", "pin", "publish",
+    "purge", "reject", "reply", "replace", "restart", "restore", "share", "start", "stop", "submit", "subscribe",
+    "sync", "tag", "toggle", "transfer", "trash", "trigger", "truncate", "unlock", "unsubscribe", "upload", "upsert",
+})
+
+
+def _is_ordinary_read(tool_name: str) -> bool:
+    """What ``trust: trusted`` lets pass the gate: a safe label, a name that
+    begins with a read verb and holds no word of a change, and no credential.
+    A list of words can't know every change, and one in another script isn't
+    in it, so such a name asks."""
+    if classify_mcp_tool(tool_name) != "safe" or mcp_leaf_is_credential_shaped(tool_name):
+        return False
+    words = _leaf_words(tool_name)
+    if words in (["directory", "tree"], ["file", "tree"]):
+        return True
+    return (bool(words) and words[0] in _READ_VERBS and "".join(words).isascii()
+            and (_write_keywords() | _MORE_THAN_A_READ).isdisjoint(words))
 
 
 def classify_mcp_tool(tool_name: str) -> str:
@@ -567,7 +626,7 @@ class MCPServerHandle:
     connected: bool = False
     read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     timeout: float = 60.0
-    # trust level: "trusted" (no HITL), "approval_required" (HITL for danger tools)
+    # trust level: "trusted" (its ordinary reads pass this gate), "approval_required"
     trust: str = "approval_required"
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
@@ -675,6 +734,15 @@ class _SyncProcessAdapter:
 # ══════════════════════════════════════════════════════════════════════════
 # AsyncMCPManager
 # ══════════════════════════════════════════════════════════════════════════
+
+
+async def _division_refusal(server: str, tool: str, *, ask: bool = True) -> dict[str, Any] | None:
+    from kazma_core.division_runtime import check_division_tool, division_result
+
+    error = await division_result(check_division_tool(tool, server=server, ask=ask))
+    if error:
+        return {"content": error, "is_error": True, "refused": True}
+    return None
 
 
 class AsyncMCPManager:
@@ -1054,7 +1122,9 @@ class AsyncMCPManager:
 
     # ── Spec surfaces (resources / prompts / sampling / roots) ──────
 
-    async def list_resources(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_resources(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``resources/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1063,6 +1133,11 @@ class AsyncMCPManager:
                 continue
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
+                continue
+            refusal = await _division_refusal(handle.name, "resources/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -1092,6 +1167,9 @@ class AsyncMCPManager:
                 "content": f"MCP server '{server_name}' not connected.",
                 "is_error": True,
             }
+        refusal = await _division_refusal(handle.name, "resources/read")
+        if refusal:
+            return refusal
         routed, scope_err = await self._route_workspace_scope(server_name, handle)
         if scope_err is not None:
             return scope_err
@@ -1124,7 +1202,9 @@ class AsyncMCPManager:
             "is_error": False,
         }
 
-    async def list_prompts(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_prompts(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``prompts/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1133,6 +1213,11 @@ class AsyncMCPManager:
                 continue
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
+                continue
+            refusal = await _division_refusal(handle.name, "prompts/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -1167,6 +1252,9 @@ class AsyncMCPManager:
                 "content": f"MCP server '{server_name}' not connected.",
                 "is_error": True,
             }
+        refusal = await _division_refusal(handle.name, "prompts/get")
+        if refusal:
+            return refusal
         routed, scope_err = await self._route_workspace_scope(server_name, handle)
         if scope_err is not None:
             return scope_err
@@ -1386,6 +1474,17 @@ class AsyncMCPManager:
         Returns:
             Dict with ``content`` (str) and ``is_error`` (bool).
         """
+        handle = self._servers.get(server_name)
+        if handle is not None:
+            server_name = handle.name
+            refusal = await _division_refusal(server_name, tool_name)
+            if refusal:
+                return refusal
+        return await self._execute_checked_tool(server_name, tool_name, arguments)
+
+    async def _execute_checked_tool(
+        self, server_name: str, tool_name: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
         handle = self._servers.get(server_name)
         if handle is None or not handle.connected:
             return {
@@ -2220,7 +2319,7 @@ class AsyncMCPManager:
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[MCP] OAuth token lookup skipped for '%s': %s", name, exc)
+                logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
         http = httpx.AsyncClient(
             base_url=url,
@@ -2483,16 +2582,6 @@ class UnifiedToolExecutor:
         # check those keys fed ran only when the MODEL named a user_id: an
         # authorization decided by model-written text, which protected nothing.
 
-        try:
-            from kazma_core.division_runtime import check_division_tool
-
-            _div_err = await check_division_tool(tool_name)
-            if _div_err:
-                # Refused before effect: nothing ran (tool_loop_breaker).
-                return {"content": _div_err, "is_error": True, "refused": True}
-        except Exception:
-            logger.debug("[Unified] division check skipped", exc_info=True)
-
         # ── Try local first ────────────────────────────────────────
         if self._local is not None:
             local_tool = self._local.get_tool(tool_name)
@@ -2501,12 +2590,12 @@ class UnifiedToolExecutor:
                 return await self._local.execute(tool_name, arguments)
 
         # ── Try MCP ────────────────────────────────────────────────
-        if self._mcp is not None and self._mcp.is_mcp_tool(tool_name):
+        if self._mcp is not None:
             # An MCP server's tool is a host tool (Spaces S1-20): the server
             # is a command Kazma runs as itself, for every space.
             from kazma_core.spaces.scope import spaces_enforced
 
-            if spaces_enforced():
+            if spaces_enforced() and self._mcp.is_mcp_tool(tool_name):
                 from kazma_core.spaces.tools import tool_refusal
 
                 refusal = await asyncio.to_thread(tool_refusal, tool_name)
@@ -2514,13 +2603,17 @@ class UnifiedToolExecutor:
                     return {"content": refusal, "is_error": True, "refused": True}
             server_name = self._mcp.get_server_for_tool(tool_name)
             if server_name:
+                refusal = await _division_refusal(server_name, tool_name)
+                if refusal:
+                    return refusal
                 # ── HITL gate for MCP tools ──────────────────────────
                 # MCP tools are runtime-discovered. A read-shaped name is not
                 # an approval. Skip the bus only when this call was actually
                 # approved (``_hitl_approved_ctx``, YOLO, or a thread grant)
                 # or the operator allowlisted the name. The graph-authority
                 # flag is set for the whole turn and is not that approval.
-                # Skip if the server is explicitly trusted (trust: trusted).
+                # An explicitly trusted server (trust: trusted) skips it for its
+                # ordinary reads only: a change or an unclear name asks.
                 # We NEVER trust _hitl_approved from LLM args (prompt-injection
                 # risk); only the ContextVar set after interrupt() is honored.
                 arguments.pop("_hitl_approved", None)
@@ -2569,7 +2662,7 @@ class UnifiedToolExecutor:
                 _server_trusted = (
                     not _asks_here
                     and self._mcp.get_server_trust(server_name) == "trusted"
-                    and not mcp_leaf_is_credential_shaped(tool_name)
+                    and _is_ordinary_read(tool_name)
                 )
                 _allowlisted = not _asks_here and mcp_safe_allowlisted(tool_name)
                 if _unasked_by and not _server_trusted and not _allowlisted:
@@ -2631,7 +2724,14 @@ class UnifiedToolExecutor:
                 from kazma_core.agent.dispatch_effects import note_effect_invocation
 
                 note_effect_invocation(tool_name)
-                _mcp_result = await self._mcp.execute_mcp_tool(server_name, tool_name, arguments)
+                dispatch = (
+                    self._mcp._execute_checked_tool
+                    if isinstance(self._mcp, AsyncMCPManager)
+                    else self._mcp.execute_mcp_tool
+                )
+                _mcp_result = await dispatch(server_name, tool_name, arguments)
+                if _mcp_result.get("refused"):
+                    return _mcp_result
                 _was_error = bool(_mcp_result.get("is_error"))
                 try:
                     from kazma_core.agent.tool_hooks import apply_post_tool_hooks

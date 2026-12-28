@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from kazma_ui.json_body import switch_error
 
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
 from kazma_ui.swarm_panel.routes_approvals import valid_approval_id
@@ -52,8 +53,10 @@ def register_general_routes(
         """Render the Swarm panel."""
         svc = get_swarm_service()
         # Resolve engine at request time using the services facade
-        svc.resolve_engine(swarm_manager)
-
+        engine = svc.resolve_engine(swarm_manager)
+        from kazma_core.swarm.registry import saved_workers, worker_refusal
+        book = saved_workers() if engine is not None else None
+        off = [e.name for e in book.list_all() if worker_refusal(e, engine=engine)] if book else []
         workers = svc.list_workers()
         started = svc.is_started()
         template_path = _TEMPLATE_DIR / "swarm.html"
@@ -64,7 +67,7 @@ def register_general_routes(
                     request,
                     "swarm.html",
                     {
-                        "workers": workers,
+                        "workers": workers, "off": off,
                         "worker_count": len(workers),
                         "started": started,
                         "on_demand": svc.on_demand(workers),
@@ -126,6 +129,8 @@ def register_general_routes(
     @router.put("/api/swarm/output-target")
     def set_output_target(payload: dict[str, Any]) -> JSONResponse:
         """Set or clear the swarm output-routing target."""
+        if message := switch_error(payload, "clear", "enabled"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         svc = get_swarm_service()
         if svc.get_config_store() is None:
             return JSONResponse(

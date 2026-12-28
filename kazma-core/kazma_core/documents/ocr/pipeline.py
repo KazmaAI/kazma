@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import time
 from dataclasses import replace
 from difflib import SequenceMatcher
@@ -412,6 +413,20 @@ def _selected_pages(
     return selected
 
 
+NEURAL_MEMORY_BYTES = 2048 * 1024 * 1024
+NEURAL_MEMORY_EXIT = 86
+
+
+def _check_neural_memory(first_process: bool) -> None:
+    if not first_process or sys.platform != "linux":
+        return
+    import resource
+
+    soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+    if 0 <= soft < NEURAL_MEMORY_BYTES:
+        raise SystemExit(NEURAL_MEMORY_EXIT)
+
+
 def _read_page(
     provider: Any,
     capability: Any,
@@ -422,6 +437,7 @@ def _read_page(
     source: Path,
     source_mime: str,
     rasterizer: Any,
+    first_process: bool,
     language: str | None,
     work_dir: Path,
 ) -> tuple[DocumentPage, list[str]]:
@@ -472,6 +488,8 @@ def _read_page(
             from .tables import table_regions
 
             skipped = tuple(table_regions(temporary_image))
+        if capability.provider == "neural-onnx":
+            _check_neural_memory(first_process)
         result = provider.recognize(
             temporary_image, **recognize_page, **({"skip_regions": skipped} if skipped else {}))
         ocr_blocks = result.blocks
@@ -526,6 +544,7 @@ def apply_ocr(
     language: str | None = None,
     pages: tuple[int, ...] | None = None,
     work_dir: Path,
+    first_process: bool = False,
     provider: Any = None,
     model_dir: Path | None = None,
     deadline: float | None = None,
@@ -637,8 +656,8 @@ def apply_ocr(
         try:
             read, notes = _read_page(
                 provider, capability, page, quality_by_page[page.page_number], config,
-                source=source, source_mime=source_mime, rasterizer=rasterizer, language=language,
-                work_dir=work_dir,
+                source=source, source_mime=source_mime, rasterizer=rasterizer,
+                first_process=first_process, language=language, work_dir=work_dir,
             )
             output_pages.append(read)
             succeeded.append(page.page_number)

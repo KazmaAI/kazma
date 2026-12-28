@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -32,14 +33,15 @@ from .models import DocumentIR, DocumentResult
 from .mutation import get_mutation_registry
 from .ocr import OcrHealth, get_ocr_health
 from .ocr.neural_models import model_directory
+from .ocr.pipeline import NEURAL_MEMORY_BYTES, NEURAL_MEMORY_EXIT, select_ocr_provider
 from .operations import DocumentOperations, OperationScope
 from .parsers.common import sha256_path
 from .policy import DocumentPolicy, policy_operation
 from .registry import ParserRegistry, get_parser_registry
 from .renderers import RendererRegistry, get_renderer_registry
 from .repository import DocumentAccessError, DocumentRepository
-from .sandbox import SandboxRequest, run_isolated_subprocess
-from .sniff import SniffResult
+from .sandbox import SandboxRequest, SandboxResult, run_isolated_subprocess
+from .sniff import SniffResult, ocr_signature
 from .storage import ContentAddressedStorage
 from .worker_container import (
     CONTAINER,
@@ -210,6 +212,32 @@ class DocumentReadResult:
             f"[Document continuation: next_offset={self.continuation['next_offset']}, "
             f"total_chars={self.continuation['total_chars']}]"
         )
+
+
+def _log_retry_refusal(result: SandboxResult) -> None:
+    logger.error("Parser retry refused returncode=%s timed_out=%s output_limit=%s stderr=%r stdout=%r",
+                 result.returncode, result.timed_out, result.output_limit_exceeded,
+                 result.stderr[-500:], result.stdout[-500:])
+
+
+def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
+    from .ocr.neural import NeuralOcrProvider
+
+    with source.open("rb") as stream:
+        if not ocr_signature(stream.read(12)):
+            return False
+    provider, _ = select_ocr_provider(config, model_dir=models)
+    return isinstance(provider, NeuralOcrProvider)
+
+
+_OCR_WORDS = {
+    "en": ("OCR is turned off in Settings → Documents.", "This page has little or no text, so it may be a scan.",
+           "All {total} pages have little or no text, so this may be a scan.",
+           "{n} of {total} pages have little or no text ({pages}), so they may be scans."),
+    "ar": ("التعرف الضوئي على النصوص معطل في الإعدادات ← المستندات.", "النص في هذه الصفحة قليل أو معدوم، فقد تكون ممسوحة ضوئيًا.",
+           "النص قليل أو معدوم في {total}، فقد يكون المستند ممسوحًا ضوئيًا.",
+           "النص قليل أو معدوم في {n} من أصل {total} ({pages})، فقد تكون هذه الصفحات ممسوحة ضوئيًا."),
+}
 
 
 class DocumentService:
@@ -707,6 +735,23 @@ class DocumentService:
             ocr_pages=pages,
         )
 
+    def ocr_off_note(self) -> str:
+        return "" if self.config.ocr_enabled else self.scan_note(0, ())
+
+    def scan_note(self, total: int, numbers: tuple[int, ...]) -> str:
+        ar = getattr(sys.modules.get("kazma_ui.i18n"), "current_language", lambda: "en")() == "ar"
+        off, one, all_pages, some = _OCR_WORDS["ar" if ar else "en"]
+        if not numbers:
+            return off
+        def count(n: int) -> str:
+            if not ar:
+                return str(n)
+            return {1: "صفحة واحدة", 2: "صفحتين"}.get(n, f"{n} صفحات" if n <= 10 else f"{n} صفحة")
+        pages = _page_ranges(numbers)
+        template = one if total == 1 else all_pages if total == len(numbers) else some
+        whole = ("كلتا الصفحتين" if total == 2 else "جميع الصفحات البالغ عددها " + count(total)) if ar else count(total)
+        return template.format(n=count(len(numbers)), total=whole if total == len(numbers) else count(total), pages=f"\u2066{pages}\u2069" if ar else pages) + " " + off
+
     def pages_needing_ocr(self, document: DocumentIR) -> tuple[int, ...]:
         """Pages whose text layer is too thin to read: OCR's own rule.
 
@@ -763,15 +808,15 @@ class DocumentService:
         whole document in one run and time out with nothing.
         """
 
-        source = self._validate_approved_path(path, approved_path)
+        source = await asyncio.to_thread(self._validate_approved_path, path, approved_path)
         started = time.monotonic()
         document = await run_cancellable(self._parse_isolated, source, allow_ocr=False)
         note = ""
-        if self.config.ocr_enabled and document.pages:
+        if document.pages:
             first = page if page is not None else (page_start or 1)
             last = page if page is not None else (page_end or len(document.pages))
-            scanned = tuple(n for n in self.pages_needing_ocr(document) if first <= n <= last)
-            if scanned:
+            scanned = tuple(n for n in await asyncio.to_thread(self.pages_needing_ocr, document) if first <= n <= last)
+            if scanned and self.config.ocr_enabled:
                 left = budget_seconds - (time.monotonic() - started)
                 result = await run_cancellable(
                     self.ocr_in_batches, source, force=True, language=language,
@@ -781,6 +826,8 @@ class DocumentService:
                 note = ocr_continuation_note(
                     read=result.read, remaining=result.remaining,
                     total_pages=len(document.pages))
+            elif scanned:
+                note = "\n\n" + self.scan_note(len(document.pages), scanned)
         return self.read_ir(
             document, page=page, page_start=page_start, page_end=page_end,
             block=block, offset=offset, max_chars=max_chars, fence=fence,
@@ -804,7 +851,9 @@ class DocumentService:
         (2026-10-22: every chat OCR of a 54-page scan past page 2 did).
         """
 
-        source = self._validate_approved_path(path, approved_path)
+        source = await asyncio.to_thread(self._validate_approved_path, path, approved_path)
+        if note := self.ocr_off_note():
+            raise DocumentOcrUnavailableError(note)
         return await run_cancellable(
             self.ocr_in_batches, source, force=force, language=language,
             pages=pages, budget_seconds=budget_seconds,
@@ -957,13 +1006,15 @@ class DocumentService:
         (:meth:`ocr_in_batches`), *on_progress* told as pages are read.
         """
 
-        if not (self.config.ocr_enabled or force_ocr):
-            return self._parse_isolated(
-                Path(source),
-                force_ocr=force_ocr,
-                ocr_language=ocr_language,
-                ocr_pages=ocr_pages,
-            )
+        if note := self.ocr_off_note():
+            document = self._parse_isolated(Path(source))
+            unread = self.pages_needing_ocr(document)
+            if not unread:
+                return document
+            return replace(document, metadata={
+                **document.metadata, "warnings": [self.scan_note(len(document.pages), unread), *(document.metadata.get("warnings") or ())],
+                "ocr": {"status": "disabled", "reason": note, "failed_pages": list(unread)},
+            })
         return self.ocr_in_batches(
             Path(source), force=force_ocr, language=ocr_language, pages=ocr_pages,
             on_progress=on_progress, check_cancelled=check_cancelled,
@@ -1583,6 +1634,7 @@ class DocumentService:
         source_abs = source.resolve()
         request_abs = request_path.resolve()
         result_abs = result_path.resolve()
+        models = model_directory()
         request = {
             "protocol_version": _PROTOCOL_VERSION,
             "source_path": str(source_abs),
@@ -1601,13 +1653,9 @@ class DocumentService:
                 # The neural engine's models: the worker's environment is
                 # scrubbed, so it is told where they are (a container run
                 # reads the image's own copy instead).
-                "models": str(model_directory()),
+                "models": str(models),
             },
         }
-        request_path.write_text(
-            json.dumps(request, ensure_ascii=False, sort_keys=True),
-            encoding="utf-8",
-        )
         repo_root = Path(__file__).resolve().parents[3]
         core_root = repo_root / "kazma-core"
         python_exe = _resolve_python_executable(repo_root)
@@ -1662,7 +1710,34 @@ class DocumentService:
                 refusal = process_profile_refusal()
                 if refusal is not None:
                     raise refusal
-                result = run_isolated_subprocess(sandbox_request)
+                deadline = time.monotonic() + sandbox_request.timeout_seconds
+                for first in (True, False):
+                    if not first:
+                        remaining = config.worker_timeout_seconds if timeout_seconds is None else deadline - time.monotonic()
+                        if remaining <= 0:
+                            _log_retry_refusal(result)
+                            raise DocumentSandboxError("Document parser exceeded its time limit", code="parser_timeout")
+                        request["retry"] = True
+                        request["config"]["worker_timeout_seconds"] = max(1, int(remaining))
+                        sandbox_request = replace(
+                            sandbox_request, memory_limit_bytes=NEURAL_MEMORY_BYTES, timeout_seconds=remaining,
+                        )
+                    request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+                    result = run_isolated_subprocess(sandbox_request)
+                    if result.returncode != NEURAL_MEMORY_EXIT:
+                        break
+                    if result.timed_out or result.output_limit_exceeded:
+                        _log_retry_refusal(result)
+                        break
+                    if (not first or sys.platform != "linux" or operation != "parse"
+                            or not config.ocr_enabled or not allow_ocr
+                            or config.worker_memory_mb * 1024 * 1024 >= NEURAL_MEMORY_BYTES
+                            or not _neural_input(source_abs, config, models)):
+                        _log_retry_refusal(result)
+                        raise DocumentSandboxError("Document parser produced no result", code="parser_result_missing")
+                    # Rebuild from the parent's request, including the original digest.
+                    shutil.rmtree(run_dir)
+                    run_dir.mkdir()
             if result.resource_limit_degraded_reason:
                 logger.warning(
                     "[documents.service] Parser resource limits were partially "

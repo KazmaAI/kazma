@@ -180,7 +180,7 @@ def test_a_long_call_is_drawn_again_whole(monkeypatch):
 @pytest.mark.parametrize("calls", [1, 3])
 def test_a_card_whose_text_the_record_lost_says_so(monkeypatch, calls):
     """Each page then offers Deny alone (tests/js/test_hitl_drafts_whole.js)."""
-    write = {**WRITE, "arguments": {"path": "a.txt", "content": _draft("1", 420_000 // calls)}}
+    write = {**WRITE, "arguments": {"path": "a.txt", "content": _draft("1", 1_700_000 // calls)}}
     for page, card in zip(("the Dashboard", "the chat page"), _drawn_again(monkeypatch, [write] * calls), strict=True):
         assert _says_text_is_missing(card), f"{page} asks to approve a call it cannot show"
         assert card.get("yolo_allowed") is False, f"{page} offers YOLO for a call it cannot show"

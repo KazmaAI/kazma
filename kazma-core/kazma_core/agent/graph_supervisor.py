@@ -425,9 +425,26 @@ async def supervisor_node(
         if cost_breaker and hasattr(cost_breaker, "record_user_interaction"):
             cost_breaker.record_user_interaction()
 
+    from kazma_core.agent.task_check import answer_addition
+    from kazma_core.llm_stream import emit_token_delta
+
+    def finish_check(extra: str = "", **usage: Any) -> dict[str, Any]:
+        history = [m for m in messages if note_kind(m) != "task_ledger"]
+        suffix = "\n\n" + extra if extra else ""
+        if suffix:
+            emit_token_delta(suffix, thread_id=state.get("thread_id"))
+        return {**breaker_reset, **usage, "next_node": NodeName.RESPOND, **_ec("model_done"),
+                "messages": [m for m in history if m is not tail] + [{**tail, "content": tail["content"] + suffix}]}
+
+    tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
+
+    checking_answer = (state.get("no_plan_bounce") and state.get("task_check_nudge")
+                       and tail.get("role") == "assistant" and isinstance(tail.get("content"), str))
     # ── Cost breaker gate ──────────────────────────────────────────
     if cost_breaker.should_halt():
         logger.warning("[Supervisor] Cost breaker tripped — forcing respond")
+        if checking_answer:
+            return finish_check()
         from kazma_core.agent.turn_input import extract_latest_user_text
         from kazma_core.language_lock import in_their_language
 
@@ -1900,13 +1917,17 @@ async def supervisor_node(
     # on the turn's first call to record its steps with task_plan before any
     # other work (the plan card and the step checks need them).
     if _task_runtime_on and _active_task_ledger is None and iteration == 0:
-        from kazma_core.agent.intent.heuristics import has_several_asks
         from kazma_core.agent.plan_fence import latest_person_text
-        from kazma_core.agent.task_check import plan_first_note
+        from kazma_core.agent.task_check import plan_first_note, should_request_plan
 
         _person_text = latest_person_text(messages)
-        if has_several_asks(_person_text):
+        if should_request_plan(_person_text):
             messages.append({"role": "system", "content": plan_first_note(_person_text)})
+
+    if checking_answer:
+        # A steer arriving after TASK_CHECK is a new instruction.
+        tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
+        checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
@@ -1915,6 +1936,8 @@ async def supervisor_node(
             "[Supervisor] turn token budget reached (%d of %d) — stopping the turn",
             _turn_tokens_used, _token_limit,
         )
+        if checking_answer:
+            return finish_check()
         return {
             **breaker_reset,
             **intent_patch,
@@ -1987,6 +2010,11 @@ async def supervisor_node(
         # (the review of Spaces S2-04: the build-time client's was recorded).
         _served_clients: list[Any] = []
         _llm_messages = list(messages) + ([_budget_nudge] if _budget_nudge else [])
+        if checking_answer:
+            from kazma_core.agent.plan_fence import latest_person_text
+            from kazma_core.agent.task_check import answer_check_prompt
+
+            _llm_messages.append(answer_check_prompt(latest_person_text(messages)))
         if _token_limit and _turn_tokens_used >= _token_limit * _ttb.WARN_FRACTION:
             # Call-local, like the recheck below: never kept in the checkpoint.
             _llm_messages.append(_ttb.budget_note(_turn_tokens_used, _token_limit))
@@ -2025,7 +2053,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1),
+                        emit_deltas=(attempt == 1 and not checking_answer),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2069,7 +2097,7 @@ async def supervisor_node(
                             _llm_messages = await semantic_compact_messages(
                                 _llm_messages, llm=turn_llm
                             )
-                            messages = list(_llm_messages)
+                            messages = messages if checking_answer else list(_llm_messages)
                         except Exception:
                             logger.warning(
                                 "[Supervisor] overflow compact failed",
@@ -2177,6 +2205,8 @@ async def supervisor_node(
                     _served_by.append(fb_model)
                     _served_clients.append(client)
                     if refused:
+                        if checking_answer:  # a confirmation gets no line about the filter
+                            response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
                             line = refusal_line(person_text(messages), _primary_model_name(), fb_model)
@@ -2238,6 +2268,8 @@ async def supervisor_node(
         from kazma_core.retry import friendly_llm_error
 
         await _record_call_failure(exc, start)
+        if checking_answer:
+            return finish_check()
 
         # Name the endpoint that rejected us. `turn_llm` is the client
         # actually used for this call (registry-resolved, not the compile-time
@@ -2381,6 +2413,18 @@ async def supervisor_node(
         response, _served_clients[-1] if _served_clients else turn_llm,
         (time.monotonic() - start) * 1000, _served_by[-1] if _served_by else "",
     )
+
+    # Keep the receipt above, but never publish the check's thinking or a
+    # partial acknowledgement. Restore the original answer before empty
+    # recovery and before any consumer reads the terminal assistant message.
+    if checking_answer:
+        response.content = answer_addition(response.content or "", tail["content"])
+        if not response.tool_calls:
+            return finish_check(response.content, **intent_patch, last_model=response.model,
+                                last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
+        # A missing part that needs a tool goes on as an ordinary step.
+        if response.content:
+            emit_token_delta("\n\n" + response.content, thread_id=state.get("thread_id"))
 
     # ── Task Ledger persistence: plan steps + declared next action ────
     # Deterministic extraction — no extra LLM call. The reply's plan fence

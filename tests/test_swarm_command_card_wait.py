@@ -81,7 +81,7 @@ async def test_long_card(command, advance, monkeypatch, pattern):
 
 async def test_broadcast_keeps_finished_worker(command, advance, monkeypatch):
     engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
-    monkeypatch.setattr(engine, "_workers", {"a": object(), "b": object()})
+    monkeypatch.setattr(engine, "_workers", {name: SimpleNamespace(name=name) for name in "ab"})
 
     async def dispatch(task):
         return await engine._run_admitted(task, perf_counter(), None)
