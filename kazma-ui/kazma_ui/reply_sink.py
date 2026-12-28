@@ -599,6 +599,18 @@ def resolve_reply_text(
 # ══════════════════════════════════════════════════════════════════════
 
 
+def _text_across_tool(parts: list[dict[str, Any]], last: str, terminal: str) -> str:
+    """Keep the graph's exact answer if a tool separates its two text parts."""
+    if not last or not terminal.endswith(last):
+        return last
+    prefix = terminal.removesuffix(last).rstrip()
+    if prefix and any(
+        p.get("type") == "text" and str(p.get("text") or "").strip() == prefix for p in parts
+    ):
+        return terminal
+    return last
+
+
 @chaos_injection(InjectionTarget.DATABASE)
 def upsert_reply(
     session_id: str,
@@ -695,7 +707,11 @@ def upsert_reply(
                 row["parts"] = merged
                 derived = text_of(merged)
                 if derived:
-                    row["content"] = derived
+                    # A late activity-only write must keep the terminal answer too.
+                    whole = text.strip() if not open_turn else ""
+                    if not whole and existing_state == _CLOSED:
+                        whole = str(row.get("content", "")).strip()
+                    row["content"] = _text_across_tool(merged, derived, whole)
                 derived_act = activity_of(merged)
                 if derived_act:
                     row["activity"] = derived_act

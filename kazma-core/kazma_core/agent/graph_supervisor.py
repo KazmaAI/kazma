@@ -27,6 +27,7 @@ from kazma_core.agent.graph_helpers import (
 from kazma_core.agent.plan_fence import (
     AUTO_CONTINUE_PROMPT,
     normalize_plan_fence,
+    running_turn,
     tools_ran_this_turn,
 )
 from kazma_core.agent.plan_fence import (
@@ -1929,6 +1930,22 @@ async def supervisor_node(
         tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
+    # A check that called tools leaves the finished answer immediately
+    # before their chain in the checkpoint. Never cross a steer or take
+    # the narration on a tool call for that answer.
+    checked = None
+    if state.get("no_plan_bounce") and not checking_answer and _active_task_ledger is None:
+        saw_result = False
+        for msg in reversed(running_turn(messages)):
+            if msg.get("role") == "tool":
+                saw_result = True
+            elif msg.get("role") == "system" or msg.get("tool_calls"):
+                continue
+            else:
+                if saw_result and msg.get("role") == "assistant" and isinstance(msg.get("content"), str):
+                    checked = msg
+                break
+
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
 
@@ -2053,7 +2070,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1 and not checking_answer),
+                        emit_deltas=(attempt == 1 and not checking_answer and checked is None),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2097,7 +2114,8 @@ async def supervisor_node(
                             _llm_messages = await semantic_compact_messages(
                                 _llm_messages, llm=turn_llm
                             )
-                            messages = messages if checking_answer else list(_llm_messages)
+                            if not checking_answer and checked is None:
+                                messages = list(_llm_messages)
                         except Exception:
                             logger.warning(
                                 "[Supervisor] overflow compact failed",
@@ -2425,6 +2443,24 @@ async def supervisor_node(
         # A missing part that needs a tool goes on as an ordinary step.
         if response.content:
             emit_token_delta("\n\n" + response.content, thread_id=state.get("thread_id"))
+
+    if checked is not None:
+        first = checked["content"].strip()
+        extra = answer_addition(response.content or "", first)
+        suffix = "\n\n" + extra if extra else ""
+        if response.tool_calls:
+            response.content = extra
+        else:
+            # Move the answer to the terminal message. The web stream
+            # already has its first part, and history needs only one copy.
+            messages = [m for m in messages if m is not checked]
+            if extra.startswith(first) and extra[len(first):][:1].isspace():
+                response.content = extra
+                suffix = extra.removeprefix(first)
+            else:
+                response.content = first + suffix
+        if suffix:
+            emit_token_delta(suffix, thread_id=state.get("thread_id"))
 
     # ── Task Ledger persistence: plan steps + declared next action ────
     # Deterministic extraction — no extra LLM call. The reply's plan fence

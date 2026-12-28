@@ -39,6 +39,14 @@ class Model:
 
     async def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        if isinstance(self.second, tuple):
+            ordinary, final = self.second
+            step = len(self.calls) + ordinary
+            assert step <= 3
+            if step == 2:
+                return _FakeResp(content="Let me check." if ordinary else "", tool_calls=[
+                    SimpleNamespace(id="a", name="web_search", arguments={})])
+            return _FakeResp(content=self.first if step == 1 else final)
         recovering = self.second in ("retry", "backup", "other", "overflow")
         assert len(self.calls) <= 2 + (recovering or self.second == "tool")
         if len(self.calls) == 2:
@@ -60,7 +68,8 @@ class Model:
 
     async def chat_stream(self, messages, **kwargs):
         reply = await self.chat(messages, **kwargs)
-        if len(self.calls) == 2:
+        ordinary = isinstance(self.second, tuple) and self.second[0]
+        if len(self.calls) == 2 and not ordinary:
             yield SimpleNamespace(thinking="private-check")
             if self.second == "cut":
                 yield SimpleNamespace(content="partial")
@@ -101,6 +110,10 @@ async def test_terminal_answer(runtime, prompt, second, addition, monkeypatch):
     assert ("تم" if prompt == AR else "DONE") in model.calls[1][-1]["content"]
 
 delivery = pytest.mark.parametrize("prompt,second", [
+    (EN, (False, "58 million km.")), (AR, (False, "٥٨ مليون كم.")),
+    (EN, (False, "DONE")), (AR, (False, "تم")), (EN, (False, "Done ✅")), (AR, (False, "")),
+    (EN, (False, "Mercury. 58 million km.")), (AR, (False, "عطارد. ٥٨ مليون كم.")),
+    ("Distance?", (True, "58 million km.")),
     (EN, "DONE"), (AR, "تم"), (EN, "58 million km."), (AR, "٥٨ مليون كم."),
     (EN, "retry"), (AR, "retry"), (EN, "backup"), (AR, "backup"),
     (EN, "timeout"), (AR, "refusal"), (EN, "error"), (AR, "cut"), (AR, "تم ✅"), (EN, "other"), (AR, "other"),
@@ -121,6 +134,12 @@ def delivery_model(prompt, second, monkeypatch):
     return model
 
 def expected_reply(model, second):
+    if isinstance(second, tuple):
+        ordinary, final = second
+        assert len(model.calls) == 3 - ordinary and "ok:web_search" in str(model.calls[-1])
+        if ordinary or final.startswith(model.first):
+            return final
+        return model.first if final in ("", "DONE", "تم", "Done ✅") else model.first + "\n\n" + final
     if second in ("retry", "backup"):
         assert len(model.calls) == 3
         return model.first + ("\n\n٥٨" if model.first.startswith("ع") else "\n\n58")
@@ -150,7 +169,14 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
             assert "private-check" not in body + str(rows)
             tokens = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
                              for frame in body.split("\n\n") if "event: token\n" in frame)
-            assert tokens == expected
+            if isinstance(second, tuple):
+                parts = [p["text"] for p in rows[-1]["parts"] if p["type"] == "text"]
+                shown = " ".join(t.strip() for t in parts)
+                assert shown == ("Let me check. " if second[0] else "") + expected.replace("\n\n", " ")
+                if not second[0]:
+                    assert tokens == expected
+            else:
+                assert tokens == expected
     finally:
         [reset() for reset in reversed(resets)]
 
@@ -165,13 +191,44 @@ async def test_app(runtime, prompt, second, monkeypatch):
     assert [call.args[0].text for call in manager.send.call_args_list] == [expected_reply(model, second)]
 
 @pytest.mark.parametrize("prompt", [EN, AR])
+async def test_checked_tool_resumes(runtime, prompt, monkeypatch):
+    from langgraph.types import Command
+    from kazma_core.agent.graph_builder import build_supervisor_graph
+    from kazma_core.agent.state import NodeName
+    from kazma_core.agent.turn import extract_assistant_text
+    from tests.test_long_runs_stage2d_safety_and_acceptance import _RealPlanToolExecutor, _TOOL_DEFS
+
+    gate = {"enabled": True, "require_approval_for": ["web_search"]}
+    monkeypatch.setattr("kazma_core.safety.hitl.get_hitl_config", lambda *_: gate)
+    saver = MemorySaver()
+    final = "58 million km." if prompt == EN else "٥٨ مليون كم."
+    model = Model(prompt, (False, final), complete=False)
+    def build():
+        controls = _NoopControls()
+        return build_supervisor_graph(
+            llm=model, system_prompt="You are Kazma.", tool_definitions=_TOOL_DEFS,
+            tool_executor=_RealPlanToolExecutor(), cost_breaker=controls, authority=controls,
+            tracer=controls, checkpointer=saver, hitl_config=gate, task_runtime_on=True)
+
+    graph = build()
+    cfg = config(14)
+    paused = await graph.ainvoke(question(prompt), cfg)
+    assert paused["__interrupt__"][0].value["type"] == "hitl_approval"
+    assert (await graph.aget_state(cfg)).next == (NodeName.TOOL_WORKER,)
+    resumed = build()
+    result = await resumed.ainvoke(Command(resume={"approved": True}), cfg)
+    assert extract_assistant_text(result) == model.first + "\n\n" + final
+    history = str(result["messages"])
+    assert history.count(model.first) == 1 and "[KAZMA_TASK_CHECK]" not in history
+
+@pytest.mark.parametrize("prompt", [EN, AR])
 async def test_missing_part_may_use_a_tool(runtime, monkeypatch, prompt):
     said = []
     monkeypatch.setattr("kazma_core.llm_stream.emit_token_delta", lambda text, **_: said.append(text))
     model = Model(prompt, "tool")
     result = await _build_real_graph(model).ainvoke(question(prompt), config(14))
     told = [(m["role"], m["content"]) for m in result["messages"] if m["role"] in ("assistant", "tool")]
-    assert [text for role, text in told if role == "assistant"] == [model.first, "58 km", "Saved."]
+    assert [text for role, text in told if role == "assistant"] == ["58 km", model.first + "\n\nSaved."]
     assert "ok:web_search" in str(told) and "\n\n58 km" in said
 
 @pytest.mark.parametrize("prompt", [EN, AR])
