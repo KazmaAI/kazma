@@ -85,7 +85,7 @@ def test_pg_copy_continues_after_exception(mem, tmp_path):
 
     mem.mp.setattr(repo, "configured_repos", lambda: {"local": "a", "folder": "b"})
     mem.mp.setattr(repo, "restic_available", lambda: True)
-    mem.mp.setattr(repo, "ensure_password", lambda: ("fake", None))
+    mem.mp.setattr(repo, "ensure_password", lambda **_: ("fake", None))
     mem.mp.setattr(repo, "backup", copy)
     assert wb._snapshot_pg_to_restic(tmp_path / "fake") == ["local", "folder"]
     assert calls == ["a", "b"]
@@ -160,6 +160,17 @@ def test_disk_full(mem, tmp_path, both):
     assert len(list(tmp_path.rglob("memory_*_*.db"))) == 2
 
 
+@pytest.mark.parametrize("outage", [False, True])
+def test_only_a_backup_row_can_take_backup_progress(mem, outage):
+    original = {"tenant": "test", "turn_uid": "kept"}
+    assert tq.enqueue_task("post_turn_memory", original)
+    worker = tq._MemoryWorker()
+    task, = worker._claim_batch()
+    task.update(task_type="native_backup", retry_payload={"pending_parts": ["memory"]})
+    worker._ack(task, success=False, error="failed", outage=outage)
+    assert json.loads(_rows(mem)[0]["payload_json"]) == original
+
+
 def test_stale_progress(mem):
     assert tq.enqueue_task("native_backup", {})
     worker = tq._MemoryWorker()
@@ -206,7 +217,7 @@ def test_sqlite_documents_that_fail(mem, svc, tmp_path, late):
     ("no tables", "1", None, 0), ("a table gone", "1", "UndefinedTable", 0),
     ("a table gone", "0", "UndefinedTable", 0), ("late error", "1", None, 1)])
 def test_pg_documents(mem, pg_store, tmp_path, case, dumps, says, folders):
-    import psycopg
+    psycopg = pytest.importorskip("psycopg")
     from kazma_core.documents import backup_pg
     from kazma_core.migration.pg_bridge import PgToolNotFound
 

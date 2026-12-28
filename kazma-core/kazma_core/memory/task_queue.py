@@ -794,21 +794,18 @@ class _MemoryWorker:
                 apply_sqlite_pragmas(conn)
                 now = time.time()
                 token = task.get("lease_token")
-                # Keep backup progress in the same lease-guarded transaction
-                # as the retry, including database waits and operator retries.
-                if "retry_payload" in task:
-                    conn.execute(
-                        "UPDATE memory_task_queue SET payload_json=? WHERE id=? AND lease_token=?",
-                        (json.dumps(task["retry_payload"]), task["id"], token),
-                    )
+                # Persist partial results only on the installation backup row itself.
+                progress = json.dumps(task["retry_payload"]) if "retry_payload" in task else None
                 if not success and outage:
                     conn.execute(
                         """UPDATE memory_task_queue
                            SET status='pending', updated_at=?, error_log=?, lease_token=NULL,
-                               next_attempt_at=?
+                               next_attempt_at=?,
+                               payload_json=CASE WHEN task_type='native_backup'
+                                   THEN COALESCE(?,payload_json) ELSE payload_json END
                            WHERE id=? AND lease_token=?""",
                         (now, ("waits for the database: " + (error or ""))[:1000],
-                         now + _OUTAGE_RETRY_S, task["id"], token),
+                         now + _OUTAGE_RETRY_S, progress, task["id"], token),
                     )
                     logger.debug("[task_queue] %s waits for the database", task.get("task_type"))
                 elif success:
@@ -827,10 +824,12 @@ class _MemoryWorker:
                     # increment opens this ack's transaction, so the status
                     # write below decides on the count it made.
                     rows = conn.execute(
-                        """UPDATE memory_task_queue SET attempts = attempts + 1
+                        """UPDATE memory_task_queue SET attempts = attempts + 1,
+                               payload_json=CASE WHEN task_type='native_backup'
+                                   THEN COALESCE(?,payload_json) ELSE payload_json END
                            WHERE id=? AND lease_token=?
                            RETURNING attempts, max_attempts""",
-                        (task["id"], token),
+                        (progress, task["id"], token),
                     ).fetchall()  # all: a RETURNING statement left unstepped blocks the commit
                     counted = rows[0] if rows else None
                     if counted is None:
