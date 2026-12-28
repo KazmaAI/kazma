@@ -26,6 +26,16 @@ __all__ = ["existing_newline", "in_newline_style", "newline_of", "read_exact", "
 _SNIFF_BYTES = 65536
 
 
+def looks_utf16(raw: bytes) -> bool:
+    """UTF-16 without its mark: every second byte is the letter's block, below 9
+    for English (0), Greek, Cyrillic, Hebrew and Arabic (6). A lone NUL is text."""
+    sample = raw[:8192]
+    if b"\0" not in sample:
+        return False
+    even, odd = (sum(byte < 9 for byte in sample[lane::2]) for lane in (0, 1))
+    return max(even, odd) >= 2 and abs(even - odd) * 4 >= len(sample)
+
+
 def save_problem(path: Path) -> str:
     """Check the original only for in-place edits or possible replacement letters."""
     try:
@@ -34,7 +44,7 @@ def save_problem(path: Path) -> str:
         decoder = codecs.getincrementaldecoder("utf-8")()
         with path.open("rb") as source:  # in pieces, so a large file is checked whole
             while chunk := source.read(1 << 20):
-                if b"\0" in chunk:
+                if looks_utf16(chunk):
                     return "not_utf8"
                 decoder.decode(chunk)
             decoder.decode(b"", final=True)
@@ -47,16 +57,17 @@ def save_problem(path: Path) -> str:
     return ""
 
 
-def save_refusal(path: Path, name: str) -> str:
+def save_refusal(path: Path, name: str, *, before_card: bool = False) -> str:
     problem = save_problem(path)
     if not problem:
         return ""
     advice = {
         "not_file": "is not a regular file. Choose a file name",
         "unchecked": "could not be checked. Check file permissions or try again after closing the file",
-        "not_utf8": "holds non-UTF-8 bytes or NUL characters. Convert to UTF-8 first or write under another name",
+        "not_utf8": "holds non-UTF-8 bytes. Convert to UTF-8 first or write under another name",
     }
-    return f"Error: {name} {advice[problem]}. No save was made and nothing was changed."
+    reason = f"{name} {advice[problem]}."
+    return reason if before_card else f"Error: {reason} No save was made and nothing was changed."
 
 
 def _majority(crlf: int, breaks: int) -> str:

@@ -22,6 +22,7 @@ module and keeps import-time environment writes on an allowlist.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import re
@@ -165,18 +166,24 @@ def _env_text_with(text: str, values: dict[str, str]) -> str:
     appended. Every other line is kept as it is."""
     out: list[str] = []
     done: set[str] = set()
-    for line in text.splitlines():
+    newline = "\r\n" if "\r\n" in text else "\n"
+    for line in io.StringIO(text, newline=""):
         name, commented = _line_key(line)
         if name in values:
             if name not in done:
-                out.append(f"{name}={values[name]}")
+                ending = line[len(line.rstrip("\r\n")):]
+                out.append(f"{name}={values[name]}{ending}")
                 done.add(name)
                 continue
             if not commented:
                 continue  # a later line would win over the one just written
         out.append(line)
-    out.extend(f"{name}={value}" for name, value in values.items() if name not in done)
-    return "\n".join(out) + "\n"
+    for name, value in values.items():
+        if name not in done:
+            if out and not out[-1].endswith(("\r", "\n")):
+                out.append(newline)
+            out.append(f"{name}={value}{newline}")
+    return "".join(out)
 
 
 def set_env_values(path: Path, values: dict[str, str]) -> bool:
@@ -196,13 +203,19 @@ def set_env_values(path: Path, values: dict[str, str]) -> bool:
     """
     path = Path(path)
     try:
-        before = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_bytes()
     except FileNotFoundError:
-        before = ""
-    return write_env_text(path, _env_text_with(before, values))
+        raw = b""
+    # dotenv expects UTF-8. Even unmarked UTF-16 has NULs in ASCII assignments.
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\0" in raw:
+        raise OSError("Convert the UTF-16 or NUL-containing env file to UTF-8 before updating it. "
+                      "حوّل ملف الإعدادات من UTF-16 إلى UTF-8 وأزل المحارف الصفرية قبل تحديثه.")
+    mark = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    before = raw[len(mark):].decode("utf-8", "surrogateescape")
+    return write_env_text(path, mark + _env_text_with(before, values).encode("utf-8", "surrogateescape"))
 
 
-def write_env_text(path: Path, text: str) -> bool:
+def write_env_text(path: Path, text: str | bytes) -> bool:
     """Replace the env file *path* with *text*, readable by this account
     only (an import's rollback puts the file it changed back whole). Returns
     True when the file ends restricted; raises ``OSError`` when it cannot be

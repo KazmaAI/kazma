@@ -889,7 +889,7 @@ def _back_up_live_dbs(
 class _VaultUndo:
     """What the vault-key sync changed, and how to put it back."""
 
-    def __init__(self, env_path: Path, env_before: str | None,
+    def __init__(self, env_path: Path, env_before: bytes | None,
                  environ_before: str | None, moved_vault: Path | None,
                  vault_path: Path) -> None:
         self.env_path = env_path
@@ -931,7 +931,7 @@ def _sync_vault_after_swap(bundle_key: str, env_path: Path, data_dir: Path, *,
     aside here. Without one, the target's vault.db -- encrypted with a key
     that is about to be replaced -- is moved aside as before.
     """
-    env_before = env_path.read_text(encoding="utf-8") if env_path.exists() else None
+    env_before = env_path.read_bytes() if env_path.exists() else None
     environ_before = os.environ.get("KAZMA_VAULT_KEY")
     moved = sync_vault_key(
         bundle_vault_key=bundle_key,
