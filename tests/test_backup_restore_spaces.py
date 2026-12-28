@@ -47,6 +47,7 @@ import pytest
 from kazma_core import paths
 from kazma_core.config_store import get_config_store
 from kazma_core.spaces import identity, scope, space_data
+from kazma_core.stores import workspaces
 
 from tests._space_world import A, B, plant_world
 
@@ -297,10 +298,18 @@ print("IMPORTED" + json.dumps({"ok": not report.errors, "errors": report.errors}
 def test_a_migration_carries_the_identity_store_and_keeps_spaces_apart(world, tmp_path, monkeypatch) -> None:
     from kazma_core.migration.exporter import export_bundle
 
+    folders = {space: tmp_path / f"folder-{space}" for space in (A, scope.OWNER_SPACE_ID)}
+    monkeypatch.setattr(workspaces, "_DEFAULT_DB", str(paths.settings_db()))
+    for space, folder in folders.items():
+        folder.mkdir()
+        with scope.bind_scope(space, "owner"):
+            store = workspaces.WorkspaceStore()
+            store.set_active_workspace(store.create_workspace(f"of {space}", str(folder))["id"])
     before = _before(world)
     bundle = tmp_path / "bundle.zip"
     export_bundle(bundle)
     with zipfile.ZipFile(bundle) as zipped:
+        assert json.loads(zipped.read("manifest.json"))["source_workspace_root"] == str(folders[scope.OWNER_SPACE_ID])
         rows = json.loads(zipped.read("settings_rows.json"))
     assert any(row["key"] == identity.REGISTRY_KEY for row in rows)
     target = tmp_path / "target" / "kazma-data"
@@ -311,6 +320,9 @@ def test_a_migration_carries_the_identity_store_and_keeps_spaces_apart(world, tm
                           stdin=subprocess.DEVNULL)
     line = next((ln for ln in done.stdout.splitlines() if ln.startswith("IMPORTED")), "")
     assert line and json.loads(line[len("IMPORTED"):])["ok"], (done.stdout[-3000:], done.stderr[-3000:])
+    with closing(sqlite3.connect(target / "settings.db")) as conn:  # each space's folder in use, in its space
+        in_use = dict(conn.execute("SELECT space_id, name FROM workspaces WHERE is_active = 1"))
+    assert in_use == {space: f"of {space}" for space in folders}
     # The bundle carries the vault's file with the key that opens it
     # (invariant A), and the space keys are inside the file: each space
     # reads its own secret on the target, sealed with its own key.

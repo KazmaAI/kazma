@@ -13,7 +13,7 @@ This is the single place path-translation logic lives. Three design points:
 1. **PathMap is ordered, longest-source-first.** When one path is a prefix
    of another (``/home/user/kazma`` vs ``/home/user/kazma-repos/ShipX``),
    the longer must be substituted first or the shorter would partially
-   rewrite it and leave a broken hybrid.
+   rewrite it and leave a broken hybrid. The text is read once: no path moves twice.
 
 2. **Substitution is byte-level on the column text**, not a JSON parse.
    JSON columns hold whole conversation and state blobs that may contain
@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
@@ -51,6 +53,10 @@ __all__ = [
 ]
 
 
+def _drive(path: str) -> bool:
+    return re.fullmatch("[A-Za-z]:", path) is not None
+
+
 @dataclass
 class PathMap:
     """An ordered list of (source_path, target_path) substitution pairs.
@@ -61,14 +67,32 @@ class PathMap:
 
     pairs: list[tuple[str, str]] = field(default_factory=list)
 
+    def moves(self) -> list[tuple[str, str]]:
+        """The pairs to show, a drive as ``D:\\``, without the folders that stay."""
+        return [(s + "\\" * _drive(s), t + "\\" * _drive(t)) for s, t in self.pairs if s != t]
+
     def is_empty(self) -> bool:
-        return not self.pairs
+        return not self.moves()
+
+    def move(self, path: str) -> str:
+        """Where a whole path lies now, written with its new computer's separators; a path that stays is unchanged."""
+        for source, target in self.pairs:
+            # On Linux a name may hold a backslash.
+            plain, start = (p if source[0] == "/" else p.replace("\\", "/") for p in (path, source.rstrip("/")))
+            if plain.startswith(start + "/") or (start and plain == start):
+                if source == target:
+                    return path
+                rest = plain[len(start):].rstrip("/")
+                if target.startswith("/"):
+                    return target.rstrip("/") + rest or "/"
+                return target.replace("/", "\\") + (rest.replace("/", "\\") or "\\" * _drive(target))
+        return path
 
     def add(self, source: str, target: str) -> None:
-        """Register a source→target path pair (both normalized as given)."""
-        source = (source or "").rstrip("/\\")
-        target = (target or "").rstrip("/\\")
-        if not source or not target or source == target:
+        """Register a source→target path pair (both normalized as given). A
+        folder that stays is a pair too: it doesn't move with the folder around it."""
+        source, target = (p.rstrip("/" if p.startswith("/") else "/\\") or p[:1] for p in (source or "", target or ""))
+        if not source or not target:
             return
         # De-dup; keep first.
         for s, _ in self.pairs:
@@ -118,90 +142,57 @@ def build_path_map(
 # ── Text substitution ────────────────────────────────────────────────────
 
 
-def _boundary_aware_replace(text: str, source: str, target: str) -> tuple[str, int]:
-    """Replace *source* only at path boundaries (audit L-17).
-
-    A bare substring replace turned an unregistered sibling like
-    ``/home/u/kazma-backup`` into ``<target>-backup`` when only
-    ``/home/u/kazma`` was registered. A match counts only when the char
-    before it is start/``/``/``\\``/``:`` (drive colon) and the char after
-    it is end/``/``/``\\`` — i.e. the source is a complete path prefix, not
-    a lexical substring of a longer name.
-    """
-    import re as _re
-
-    pattern = _re.compile(
-        r"(?<![A-Za-z0-9_.-])" + _re.escape(source) + r"(?![A-Za-z0-9_.-])"
-    )
-    out, count = pattern.subn(target.replace("\\", "\\\\"), text)
-    return out, count
+#: A path form counts only as a whole prefix, not inside a longer name (audit
+#: L-17: ``/home/u/kazma-backup`` became ``<target>-backup`` when only
+#: ``/home/u/kazma`` was registered).
+_IN_A_NAME = r"\w.-"
 
 
 def rewrite_text(text: str, path_map: PathMap) -> tuple[str, int]:
     """Apply path substitutions to a text blob. Returns (new_text, replacement_count).
 
-    For each (source, target) pair (longest source first), substitutes BOTH
-    separator variants of ``source`` (forward-slash and backslash) with the
-    target in its native form. Backslash variants only apply when the source
-    actually contains a backslash form (Linux paths won't, Windows paths will).
-    Matches are path-boundary anchored (see :func:`_boundary_aware_replace`).
+    One pass over the text: each path moves once, by the longest source it
+    begins with. A pass per pair moved a path a second time when its new place
+    lay below another source.
+
+    Each source is looked for in three forms, whatever its own separators: a
+    Linux source ``/home/u/kazma`` still appears as ``\\home\\u\\kazma`` inside
+    some JSON blobs after a Windows-authored row (audit M-10), and a Windows
+    path inside a JSON column has every backslash doubled (Time Travel audit
+    TT-09). The first two get the target with the same separators. After the
+    doubled form the rest of the path follows the target: a POSIX target turns
+    ``\\\\ws\\\\notes.md`` into ``/ws/notes.md``, a Windows target keeps it.
     """
     if not isinstance(text, str) or path_map.is_empty():
         return text, 0
-    out = text
-    total = 0
+    forms: list[tuple[str, str]] = []  # a source as written, and its new place; "" for a folder that stays
     for source, target in path_map:
-        if not source:
-            continue
-        # Always try both separator variants. A Linux source
-        # ``/home/u/kazma`` still appears as ``\home\u\kazma`` inside some
-        # JSON blobs after a Windows-authored row (audit M-10). Longest-
-        # source-first ordering on PathMap is unchanged.
-        fs_source = source.replace("\\", "/")
-        fs_target = target.replace("\\", "/")
-        if fs_source and fs_source in out:
-            out, count = _boundary_aware_replace(out, fs_source, fs_target)
-            total += count
-        bs_source = source.replace("/", "\\")
-        if bs_source and bs_source != fs_source:
-            bs_target = target.replace("/", "\\")
-            if bs_source in out:
-                out, count = _boundary_aware_replace(out, bs_source, bs_target)
-                total += count
-            # The JSON-escaped form: a Windows path inside a JSON column is
-            # stored with every backslash doubled (``C:\\Users\\...``), which
-            # neither form above matches -- a Windows-source migration left
-            # every snapshot's workspace_root, and the chat messages' paths,
-            # on the old machine (Time Travel audit TT-09).
-            js_source = bs_source.replace("\\", "\\\\")
-            if js_source in out:
-                out, count = _json_escaped_replace(out, js_source, target)
-                total += count
-    return out, total
+        if source == "/" or any(p[0] == "/" and "\\" in p for p in (source, target)):
+            continue  # a slash alone is no path in a text, and a Linux name's backslash looks like an escape there
+        forward, back = source.replace("\\", "/"), source.replace("/", "\\")
+        new = "" if source == target else target
+        forms += [(back.replace("\\", "\\\\"), new), (forward, new.replace("\\", "/")), (back, new.replace("/", "\\"))]
+    if not any(form in text for form, _new in forms):
+        return text, 0
+    count = 0
+    marks = "".join(c for c in sorted(set(text)) if unicodedata.category(c).startswith("M"))  # part of a name, no \\w
 
+    def moved(match: re.Match[str]) -> str:
+        nonlocal count
+        at = int(match.lastindex or 1) - 1
+        form, new = forms[at]
+        if not new:
+            return match[0]
+        count += 1
+        more = text.startswith(("/", "\\"), match.end())
+        rest = match[0][len(form):] or ("\\\\", "/", "\\")[at % 3] * (_drive(new) and not more)
+        if at % 3:
+            return (new.rstrip("/\\") if more else new) + rest
+        return (new.rstrip("/") + rest.replace("\\\\", "/") or "/" * (not more)) if new[0] == "/" else new.replace("\\", "\\\\") + rest
 
-def _json_escaped_replace(text: str, js_source: str, target: str) -> tuple[str, int]:
-    """Replace a JSON-escaped Windows path prefix *js_source* with *target*.
-
-    The rest of the path (``\\\\ws\\\\notes.md``) follows the target's
-    separators: a POSIX target turns it into ``/ws/notes.md``, a Windows
-    target keeps it escaped. Boundaries as :func:`_boundary_aware_replace`.
-    """
-    import re as _re
-
-    posix = target.startswith("/")
-    pattern = _re.compile(
-        r"(?<![A-Za-z0-9_.-])" + _re.escape(js_source)
-        + r"((?:\\\\[^\"\\\\/\s]+)*)(?![A-Za-z0-9_.-])"
-    )
-
-    def _sub(match: Any) -> str:
-        rest = match.group(1)
-        if posix:
-            return target + rest.replace("\\\\", "/")
-        return target.replace("\\", "\\\\") + rest
-
-    return pattern.subn(_sub, text)
+    choices = "|".join("(" + re.escape(form) + r"(?=/|\\\\)" * _drive(form) + r'(?:\\\\[^"\\/\s]*)*' * (at % 3 == 0) + ")"
+                       for at, (form, _new) in enumerate(forms))
+    return re.sub(f"(?<![{marks}{_IN_A_NAME}])(?:{choices})(?![{marks}{_IN_A_NAME}])", moved, text), count
 
 
 def _parses(text: str) -> bool:
