@@ -621,6 +621,7 @@ function ideApp() {
         this._captureToTab();
         this.tabs.push({
           path: filePath,
+          mark: data.mark,
           name: filePath.split('/').pop(),
           lang: lang,
           content: data.content || '',
@@ -722,9 +723,14 @@ function ideApp() {
         : window.prompt(this._tx('ide.dlg.new_file_message', 'Path (relative to workspace root)'), 'new_file.py');
       if (!name || !name.trim()) return;
       name = name.trim();
+      if (this.tabs.some(function (tab) { return tab.path === name; })) {
+        this.switchTab(name);
+        return;
+      }
       this._captureToTab();
       this.tabs.push({
         path: name,
+        mark: "gone",
         name: name.split('/').pop(),
         lang: this._langFromName(name),
         content: '',
@@ -800,21 +806,32 @@ function ideApp() {
 
     // ── Save (HITL-gated via file_write) ──
     async save() {
-      if (!this.currentFile) return;
+      var tab = this._activeTab();
+      if (!tab || tab.saving || !tab.mark) return;
+      var saved = this.getContent();
+      var over = tab.asked && tab.asked.text === saved ? tab.asked.mark : tab.mark;
+      tab.asked = null;
+      tab.saving = true;
       this.busy = true;
       try {
         var data = await this._post('/api/ide/write', {
-          path: this.currentFile,
-          content: this.getContent(),
+          path: tab.path, content: saved, over: over,
         });
-        if (data.ok) {
-          var saved = this.getContent();
-          this.originalContent = saved;
-          this.dirty = false;
-          // Sync the active tab.
-          var tab = this._activeTab();
-          if (tab) { tab.original = saved; tab.content = saved; tab.dirty = false; }
-          this.toast(this._tx('ide.toast_saved', 'Saved {path}', { path: this.currentFile }), true);
+        if (data.changed) {
+          tab.asked = { text: saved, mark: data.changed };
+          var warning = this._tx('ide.save_changed', '', { path: tab.path });
+          this.showResult(this._tx('ide.res_save_failed', 'Save failed'), warning);
+          this.toast(warning, false);
+        } else if (data.ok) {
+          tab.mark = data.mark;
+          tab.original = saved;
+          if (tab === this._activeTab()) {
+            tab.content = this.getContent();
+            this.originalContent = saved;
+            this.dirty = tab.content !== saved;
+          }
+          tab.dirty = tab.content !== saved;
+          this.toast(this._tx('ide.toast_saved', 'Saved {path}', { path: tab.path }), true);
           this.showResult(this._tx('ide.res_save', 'Save'), data.output || this._tx('ide.ok', 'OK'));
         } else {
           this.showResult(this._tx('ide.res_save_failed', 'Save failed'), data.error || data.output || this._tx('ide.unknown_error', 'Unknown error'));
@@ -823,6 +840,7 @@ function ideApp() {
       } catch (err) {
         this.toast(this._tx('ide.res_save_failed', 'Save failed'), false);
       } finally {
+        tab.saving = false;
         this.busy = false;
       }
     },
@@ -1290,7 +1308,9 @@ function ideApp() {
       if (writtenPath === this.currentFile && !this.dirty) {
         try {
           var data = await this._get('/api/ide/read?path=' + encodeURIComponent(writtenPath));
-          if (data.ok) {
+          if (data.ok && affectedTab === this._activeTab() && !this.dirty && !affectedTab.saving) {
+            affectedTab.mark = data.mark;
+            affectedTab.asked = null;
             this.setContent(data.content || '');
             affectedTab.content = data.content || '';
             affectedTab.original = data.content || '';

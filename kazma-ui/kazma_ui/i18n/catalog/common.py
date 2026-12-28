@@ -1931,6 +1931,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "فشل الحذف (قد تكون الموافقة معلّقة)",
         "en": "Delete failed (approval may be pending)",
     },
+    "ide.save_changed": {
+        "ar": "تغيّر الملف {path} على القرص منذ فتحته، فاحفظ مرة أخرى لاستبداله بنصك أو أغلقه وافتحه مجددًا لرؤية النص الجديد.",
+        "en": "{path} changed on disk since you opened it, so save again to overwrite it or close and reopen it to see the new text.",
+    },
     "ide.toast_saved": {
         "ar": "حُفظ {path}",
         "en": "Saved {path}",

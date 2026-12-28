@@ -741,6 +741,23 @@ def _forget_changed(approval: Any, fingerprints: dict[str, str]) -> bool:
     return any(str(shown.get(call) or "") != fp for call, fp in fingerprints.items())
 
 
+@contextlib.contextmanager
+def _approved_write(tc: Any, approval: Any, user_text: str) -> Any:
+    from kazma_core.safety.card_notes import card_language
+    from kazma_core.tools.file_write import approved_write
+
+    marks = approval.get("file_marks") if isinstance(approval, dict) else None
+    mark = marks.get(str(tc.get("id") or "")) if isinstance(marks, dict) else None
+    if tc.get("name") != "file_write" or not mark:
+        yield
+        return
+    token = approved_write.set((mark, card_language(user_text)))
+    try:
+        yield
+    finally:
+        approved_write.reset(token)
+
+
 def _approved_forget(tc: Any, approval: Any) -> Any:
     """Within: the fingerprint approved for this forget by text
     (``forget.APPROVED_FORGET``, read by the tool); nothing for another call."""
@@ -2116,7 +2133,14 @@ async def tool_worker_node(
             # Each forget by text's fingerprint, by call: what its card shows
             # (forget_by_text.fingerprint). "" when no card could show it.
             _forget_fps: dict[str, str] = {}
+            _file_marks: dict[str, str] = {}
             for _tc in danger_tools:
+                if _tc.get("name") == "file_write" and _answer is None:
+                    from kazma_core.tools.file_write import file_mark
+
+                    _path = (_tc.get("arguments") or {}).get("path")
+                    if _mark := await asyncio.to_thread(file_mark, _path):
+                        _file_marks[str(_tc.get("id") or "")] = _mark
                 _git_note = await git_card_note(str(_tc.get("name") or ""), _tc.get("arguments") or {})
                 if _git_note:
                     _card_notes.append(_git_note)
@@ -2141,6 +2165,7 @@ async def tool_worker_node(
                 # (hitl_gates._PAYLOAD_MAX), and this is what an approval of
                 # a forget by text approves.
                 **({"forget_fp": _forget_fps} if _forget_fps else {}),
+                **({"file_marks": _file_marks} if _file_marks else {}),
                 "tool": primary_tool,
                 "args": primary_args,
                 "tools": tools_payload,
@@ -2318,7 +2343,7 @@ async def tool_worker_node(
                         tc["name"],
                         tc.get("arguments") or {},
                         tc_id,
-                    ), _approved_forget(tc, approval):
+                    ), _approved_forget(tc, approval), _approved_write(tc, approval, _user_text):
                         results.append(await _exec_one(tc, human=approval_mode == "human"))
                 else:
                     logger.info("[ToolWorker] HITL denied: %s", tc["name"])

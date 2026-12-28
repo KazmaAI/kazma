@@ -446,13 +446,24 @@ class IdeService:
         if "\ufffd" in content and (problem := await asyncio.to_thread(save_problem, target)):
             key = "ide." + problem
             return {"ok": False, "error": _said(key, path=target.name), "error_key": key, "path": rel_path}
-        from kazma_core.tools.file_write import still_wanted
+        from kazma_core.tools.file_write import editor_receipt, still_wanted
 
-        token = still_wanted.set((lambda: self._read_file_sync(rel_path).get("mark") == over) if over else None)
+        receipt: dict[str, str] = {}
+
+        def unchanged() -> bool:
+            current = self._read_file_sync(rel_path).get("mark")
+            if current and current != over:
+                receipt["changed"] = current
+            return current == over
+
+        capture = editor_receipt.set(receipt if over else None)
+        token = still_wanted.set(unchanged if over else None)
         try:
             res = await self._call_tool("file_write", {"path": str(target), "content": content})
         finally:
             still_wanted.reset(token)
+            editor_receipt.reset(capture)
+        res.update(receipt)
         res["path"] = rel_path
         return res
 
