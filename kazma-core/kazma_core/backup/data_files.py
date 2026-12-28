@@ -14,6 +14,10 @@ backup_kazma.py`` loads both by their path.
 from __future__ import annotations
 
 import os
+import shutil
+import sqlite3
+import subprocess
+import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +27,60 @@ __all__ = ["leads_out", "linked_files_at_top", "links_below", "named"]
 
 #: A manifest names at most this many links (its count is always whole).
 NAMED = 1000
+
+
+def _raw(src: Path, dest: Path, main: Path | None = None) -> None:
+    """Copy one file of the database *main* byte for byte, whole or not at all."""
+    from kazma_core.security.child_env import tool_child_env
+
+    try:
+        if os.name == "nt":
+            shutil.copy2(src, dest)
+        else:
+            subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
+                           env=tool_child_env(), capture_output=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        dest.unlink(missing_ok=True)
+        said = (getattr(exc, "stderr", None) or str(exc).encode()).decode(errors="replace").strip()
+        # Callers skip a database that is gone. A missing /bin/cp or journal must not read as one.
+        gone = not (main or src).exists()
+        raise (FileNotFoundError if gone else OSError)(f"Database recovery copy failed: {said[-160:]}") from exc
+
+
+def copy_asset(src: Path, dest: Path) -> bool:
+    """Prefer a locked snapshot. Preserve recovery files if SQLite cannot read it."""
+    from kazma_core.db.sqlite_snapshot import is_database, snapshot_copy
+    from kazma_core.store_registry import _DB_SIDECARS
+
+    # Check the main file first. Never probe shared memory with SQLite.
+    if src.name.lower().endswith(_DB_SIDECARS):
+        base = src.name.rsplit("-", 1)[0]
+        if base and is_database(src.with_name(base), damaged=True):
+            return False
+    elif is_database(src, damaged=True):
+        sides = [(Path(str(src) + suffix), Path(str(dest) + suffix)) for suffix in ("-journal", "-wal")]
+        if any(os.path.islink(p) for p, _ in sides):
+            raise OSError("Cannot snapshot a database with a linked recovery file")
+        try:
+            # SQLite cleans up its own temporary WAL files on a normal last close.
+            snapshot_copy(src, dest, read_only=src.stat().st_nlink > 1 or any(p.exists() for p, _ in sides))
+            shutil.copystat(src, dest)
+        except sqlite3.Error as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                raise OSError(f"Database snapshot failed: {exc}") from exc
+            with tempfile.TemporaryDirectory(dir=dest.parent) as folder:  # every part, or none
+                stage = Path(folder)
+                for part, target in [*sides, (src, dest)]:
+                    if target == dest or part.is_file():
+                        _raw(part, stage / target.name, src)
+                for part in sorted(stage.iterdir(), key=lambda p: p.name == dest.name):  # the database last
+                    os.replace(part, dest.with_name(part.name))
+        return True
+    if src.name.lower().endswith(_DB_SIDECARS) or Path(str(src) + "-shm").exists():
+        _raw(src, dest)
+    else:
+        shutil.copy2(src, dest)
+    return True
 
 
 def _links(real_paths: ModuleType | None) -> Any:

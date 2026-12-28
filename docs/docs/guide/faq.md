@@ -167,7 +167,7 @@ Save keys in Settings → Providers. DeepSeek and Anthropic use their own enviro
 
 ### How do I switch models safely?
 
-Use `set_active_model()` (auto-switches provider) or the Web UI / `POST /api/provider/switch`. Never set model without provider — `get_client()` auto-corrects, but explicit is safer.
+Use `set_active_model()` (auto-switches provider) or the Web UI / `POST /api/provider/switch`. While `KAZMA_MODEL` or `KAZMA_PROVIDER` is set, the active model is pinned and a switch has no effect. Never set model without provider — `get_client()` auto-corrects, but explicit is safer.
 
 ### How do I use a local model?
 
@@ -185,7 +185,7 @@ By default, memory **is** automatic:
 2. **Auto-store** writes durable user facts (and optional turn snapshots) after each reply (`memory.auto_store`).
 3. The LLM can also call `memory_store` / `memory_search` tools explicitly.
 
-If recall is empty: install the RAG extra (`pip install -e ".[rag]"`), confirm Dashboard memory health is `ACTIVE`, and ensure `memory.enabled` is true (TUI Settings or `kazma.yaml`). See [Memory & RAG](memory-and-rag).
+If recall is empty: install the RAG extra (`pip install -e ".[rag]"`), confirm Dashboard memory health is `ACTIVE`, and ensure `memory.enabled` is true (TUI Settings overrides `kazma.yaml`). See [Memory & RAG](memory-and-rag).
 
 ### Is the "4-layer memory" real?
 
@@ -193,11 +193,11 @@ That was the **V1** stack (`UnifiedMemoryAdapter`: Chroma L1 + graph L2 + FTS5 L
 
 ### Do I need to install ChromaDB?
 
-V2 recall on **one node** uses **sqlite-vec** (bundled via the `[rag]` extra), not ChromaDB. When `KAZMA_DATABASE_URL` (or the memory state DSN) is set, dense search auto-selects **pgvector** (`KAZMA_PGVECTOR=0` keeps sqlite-vec). Install `pip install -e ".[rag]"` for local embeddings (sqlite-vec + sentence-transformers; chromadb is still pulled in for embedder types and the semantic router). Without embeddings, V2 degrades to FTS5-only episode search; the Dashboard memory health board shows what is available.
+V2 recall on **one node** uses **sqlite-vec** (bundled via the `[rag]` extra), not ChromaDB. When `KAZMA_DATABASE_URL` (or the memory state DSN) points to a Postgres that has the pgvector extension, dense search auto-selects **pgvector** (`KAZMA_PGVECTOR=0` keeps sqlite-vec). Install `pip install -e ".[rag]"` for local embeddings (sqlite-vec + sentence-transformers; chromadb is still pulled in for embedder types and the semantic router). Without embeddings, V2 degrades to FTS5-only episode search; the Dashboard memory health board shows what is available. The rest is in [Memory & RAG](memory-and-rag).
 
 ### Why is `tiktoken` mentioned if it's not a dependency?
 
-`TokenCounter` uses `tiktoken` if installed, else a chars/4 heuristic. Install it yourself (`pip install tiktoken`) for accurate counts.
+`TokenCounter` uses `tiktoken` if installed, else a chars/4 heuristic. Install it yourself (`pip install tiktoken`) for accurate counts with the OpenAI models it knows; other models keep the heuristic.
 
 ---
 
@@ -227,7 +227,7 @@ Yes. `kazma hub sign` writes an HMAC-SHA256 signature; the loader verifies it fa
 
 ### Are MCP servers authenticated?
 
-Only SSE transport (bearer/custom header). **Stdio has no auth** — sandbox it.
+SSE and Streamable HTTP support bearer tokens and custom headers. Streamable HTTP can also use a saved OAuth token if no `Authorization` header is set. **Stdio has no auth** — sandbox it.
 
 ---
 
@@ -277,7 +277,7 @@ Required inside Docker so the published port reaches the service. Docker's netwo
 
 ### I got "database is locked" — what now?
 
-WAL + `busy_timeout=5000` is set everywhere. You likely have a long write transaction or a second connection. Use `batch_set()` for multi-key writes and always use `get_config_store()`. See [Troubleshooting §4](troubleshooting-and-workarounds#4-sqlite-concurrency).
+WAL + `busy_timeout=5000` is Kazma's default. You likely have a long write transaction or a second connection. Use `batch_set()` for multi-key writes and always use `get_config_store()`. See [Troubleshooting §4](troubleshooting-and-workarounds#4-sqlite-concurrency).
 
 ### Can I run multiple Kazma processes on the same DB?
 

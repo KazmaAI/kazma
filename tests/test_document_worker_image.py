@@ -452,7 +452,7 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     def run(docker, *args, timeout=60.0):
         if args[:2] == ("image", "rm"):
-            ref = args[2]
+            (ref,) = args[2:]  # never --force: Docker itself keeps one in use
             if ref.endswith("0003"):  # a document job's container still uses it
                 return SimpleNamespace(returncode=1, stdout="", stderr="conflict: image is being used by running container")
             removed.append(ref)
@@ -465,7 +465,8 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
-    monkeypatch.setattr(module, "_guard_broker", lambda: {"image": "kazma-document-worker:src-0000000000000004"})
+    module.guard = {"heartbeat": time.time(), "document_broker": {"state": "running", "image": images[4], "image_requested": images[5]}}
+    monkeypatch.setattr(module, "read_shared_text", lambda path: json.dumps(module.guard))
     monkeypatch.setattr(module.subprocess, "call", call)
     return module, tag, images, removed
 
@@ -493,7 +494,7 @@ def test_cache_respects_build_deadline(monkeypatch, capsys, elapsed, expected):
     module, _, images, _ = _image_script(monkeypatch, built_now=True)
     images.clear()
     ticks = iter([0, elapsed])
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(ticks)))
     monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
     calls = []
 
@@ -550,20 +551,19 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
     assert "build cache" not in (out + err).lower()  # a path may hold the word
 
 
-@pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
-def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now):
+@pytest.mark.parametrize("built_now,argv,code", [(False, ["build"], 0), (True, ["build"], 0), (True, ["prune"], 1)],
+                         ids=["a new build", "already built", "prune"])
+def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now, argv, code):
     """Every build used to stay: one per deploy, 34 on the live engine
-    (2026-11-14). A build now removes the others, keeping this code's, what
-    the guard's broker serves, the newest other one (a revert finds its
-    image) and one a job's container still uses -- said, never a failed
-    build."""
+    (2026-11-14). A build now removes every other one, keeping this code's,
+    what the guard's broker serves or asks for, and
+    one a job's container still uses -- said, never a failed build."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=built_now)
-    assert module.main(["build"]) == 0
-    assert removed == ["kazma-document-worker:src-0000000000000002",
-                       "kazma-document-worker:src-0000000000000005"]
-    assert images == [tag, "kazma-document-worker:src-0000000000000001",
-                      "kazma-document-worker:src-0000000000000003",
-                      "kazma-document-worker:src-0000000000000004"]
+    assert module.main(argv) == code
+    assert removed == ["kazma-document-worker:src-0000000000000001",
+                       "kazma-document-worker:src-0000000000000002"]
+    assert images == [tag, "kazma-document-worker:src-0000000000000003",
+                      "kazma-document-worker:src-0000000000000004", "kazma-document-worker:src-0000000000000005"]
     assert "kept kazma-document-worker:src-0000000000000003: conflict" in capsys.readouterr().out
 
 
@@ -575,11 +575,29 @@ def test_control_a_build_without_the_prune_keeps_every_build(monkeypatch):
     assert removed == [] and images == before
 
 
-def test_prune_alone_says_a_kept_build_failed(monkeypatch):
-    """``prune`` run by hand still exits 1 when a removal was refused."""
-    module, _tag, _images, removed = _image_script(monkeypatch, built_now=True)
-    assert module.main(["prune", "--keep", "0"]) == 1
+@pytest.mark.parametrize("command", ["build", "prune"])
+@pytest.mark.parametrize("guard,broker,kept", [
+    (None, {}, "13"), ({}, {"image": None}, "135"), ({}, {"state": "idle"}, "1345"),
+    ({"heartbeat": 1.0}, {}, "1345"), ({}, {"image": "kazma-document-worker:src-0000000000000009"}, "135"),
+], ids=["no guard", "nothing served yet", "broker stopped", "guard gone", "served image is gone"])
+def test_without_a_served_image_the_newest_older_build_stays(monkeypatch, command, guard, broker, kept):
+    """A second checkout on the same engine can't know what the live install
+    serves, and a stopped guard may start with an older build again."""
+    module, tag, images, removed = _image_script(monkeypatch, built_now=True)
+    module.guard = {} if guard is None else {**module.guard, **guard, "document_broker": {**module.guard["document_broker"], **broker}}
+    module.main([command])
+    assert (images[0], "".join(ref[-1] for ref in images[1:])) == (tag, kept)
+    module.main(["prune", "--keep", "0"])
     assert "kazma-document-worker:src-0000000000000001" in removed
+
+
+def test_a_list_that_docker_refuses_is_said(monkeypatch, capsys):
+    module, *_ = _image_script(monkeypatch, built_now=True)
+    monkeypatch.undo()
+    monkeypatch.setattr(module, "_run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="engine is off"))
+    monkeypatch.setattr(module, "_prune_cache", lambda *a: 0)
+    assert module._prune_older(None, "x") == 1
+    assert "Could not list older builds: engine is off" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])

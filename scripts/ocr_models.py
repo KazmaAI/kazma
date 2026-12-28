@@ -90,17 +90,26 @@ def _download(url: str, target: Path, *, sha256: str, size: int) -> Path:
         raise SystemExit(f"refusing a non-HTTPS source: {url}")
     partial = target.with_suffix(target.suffix + ".partial")
     print(f"downloading {url}", flush=True)
-    with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response, partial.open("wb") as handle:  # nosec B310 - https only, pinned URL and SHA-256
-        received = 0
-        while chunk := response.read(1 << 20):
-            received += len(chunk)
-            if received > _MAX_DOWNLOAD:
-                raise SystemExit(f"{url} is larger than {_MAX_DOWNLOAD} bytes")
-            handle.write(chunk)
-    if partial.stat().st_size != size or _sha256(partial) != sha256:
+    try:
+        from kazma_core.http_tls import SetupDownload
+    except ImportError:  # standalone worker image build
+        from contextlib import nullcontext as SetupDownload
+
+    try:
+        with SetupDownload() as download, urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response, partial.open("wb") as handle:  # nosec B310 - https only, pinned URL and SHA-256
+            received = 0
+            while chunk := response.read(1 << 20):
+                received += len(chunk)
+                if received > _MAX_DOWNLOAD:
+                    raise SystemExit(f"{url} is larger than {_MAX_DOWNLOAD} bytes")
+                handle.write(chunk)
+            if download is not None:
+                download.check_length(response, received)
+        if partial.stat().st_size != size or _sha256(partial) != sha256:
+            raise SystemExit(f"{url} does not match its pinned size and SHA-256; nothing was installed")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise SystemExit(f"{url} does not match its pinned size and SHA-256; nothing was installed")
-    os.replace(partial, target)
     return target
 
 

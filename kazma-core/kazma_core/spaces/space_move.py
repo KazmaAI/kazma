@@ -1767,15 +1767,14 @@ def _make_checkpoint_file(space: str, mark: int) -> None:
 
 
 def _mark_of(path: Path) -> int:
-    """The mark a checkpoint file carries, 0 for none: read from the file's
-    header (SQLite's ``application_id``, bytes 68 to 71), never by opening a
-    database another program may hold."""
+    """Ask SQLite so we see committed marks in the WAL and keep its locks."""
+    from kazma_core.db.sqlite_session import connect_read_only
+
     try:
-        with open(path, "rb") as held:
-            head = held.read(72)
-    except OSError:
+        with closing(connect_read_only(path)) as conn:
+            return int(conn.execute("PRAGMA application_id").fetchone()[0])
+    except (OSError, sqlite3.Error):
         return 0
-    return int.from_bytes(head[68:72], "big") if head.startswith(b"SQLite format 3\x00") else 0
 
 
 def _write_rows(bundle: _Bundle, targets: dict[tuple[str, str], _Target], people: _Import,

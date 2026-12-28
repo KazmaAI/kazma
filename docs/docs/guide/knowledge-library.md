@@ -24,7 +24,7 @@ This is RAG (Retrieval-Augmented Generation) over a curated, updatable corpus �
 | Update when docs change | Refresh the library; unchanged pages are skipped |
 | Access from several places | The same library works from the Web page, Telegram, Discord and Slack (`/kb`), and the agent's tools |
 
-The Knowledge Library works on a **single-operator install**. Libraries, chunks and crawl jobs are not separated per user, so an install with platform users (or `KAZMA_MULTI_USER`) refuses every Knowledge surface — the Web API answers `409 kb_single_operator`, the page shows a banner, `/kb` and the agent's tools reply with the reason — until per-user libraries are built.
+With Spaces off, the Knowledge Library works on a **single-operator install**. Libraries, chunks and crawl jobs are then not separated per user, so an install with platform users (or `KAZMA_MULTI_USER`) refuses every Knowledge surface — the Web API answers `409 kb_single_operator`, the page shows a banner, `/kb` and the agent's tools reply with the reason. With Spaces on, each space has its own libraries, chunks and crawl jobs, and a chat that is not tied to a space yet is told so.
 
 If you instead want the agent to *search the live web* per question, see [Web research](./web-research.md) — that's a different feature (ephemeral results, no indexed corpus).
 
@@ -63,10 +63,10 @@ same name gets none of the old text. See
 When you give Kazma a seed URL (e.g. `https://developers.facebook.com/docs/whatsapp/cloud-api`):
 
 1. **Admission.** The seed must be an http or https URL (no `javascript:`, `data:` or other scheme is ever stored), the library store must be below its quota, and no other crawl of the same library may be running. A crawl seed on a private network is refused before anything is created: the address check acquisition makes of every page (each address the host resolves to) is made of the seed at admission, and a private, loopback or link-local address is refused as `security_blocked`, a name that resolves to nothing as `connect_error` (worth retrying). A refused crawl creates nothing: a library is created only once its first page was fetched (single page) or its crawl was admitted.
-2. **Discovery (sitemap-first).** Kazma reads `robots.txt` for `Sitemap:` directives, then tries `/sitemap.xml`, `/sitemap_index.xml`, `/docs/sitemap.xml`. The resulting URLs are filtered to the seed's scope, so the crawl stays inside the doc subtree. Fallback: a breadth-first link walk over the rendered page.
+2. **Discovery (sitemap-first).** Kazma reads the site's `llms.txt`, if it has one, and `robots.txt` for `Sitemap:` directives, then tries `/sitemap.xml`, `/sitemap_index.xml`, `/docs/sitemap.xml` and `/docs/sitemap-index.xml`. Only URLs inside the [scope you chose](#preview-and-scope) are kept: **This section**, the default, keeps the crawl inside the doc subtree. Fallback: a breadth-first link walk over the rendered page. With **Just this page** none of this runs: only that page is fetched.
 3. **Fetch.** Each page goes through the shared acquisition ladder. By default acquisition is **local only**: HTTP first, then local Chromium for pages that need JavaScript. Hosted readers (Firecrawl, Jina) are used only when the operator allows remote acquisition (see [Web research](./web-research.md)). Tabbed pages get a full-DOM pass that reads hidden panels too. A page that redirects is stored once, under the address it was served from.
 4. **Chunk.** Markdown is split on `#`/`##`/`###`/`####` headings with a section breadcrumb (`"Messages > Send Text Message"`). **Fenced code blocks are atomic** — never split. A chunk's id names its position on the page, so a page that repeats a section keeps every copy.
-5. **Publish.** A page is published in **one transaction**: its old chunks and keyword-index rows go and its new ones arrive together, so a search sees the old page or the new one, never a mix. A page that cannot be written is counted as failed and the crawl ends **partial**, never "completed".
+5. **Publish.** A page is published in **one transaction**: its old chunks and keyword-index rows go and its new ones arrive together, so a search sees the old page or the new one, never a mix. A page that cannot be written is counted as failed and the crawl ends **partial** (**failed** when no page was stored, or when the library is full), never "completed".
 6. **Embed.** After the page is committed, its chunks are embedded (local `BAAI/bge-m3` by default, or any OpenAI-compatible `/embeddings`) into the library's own vector collection. A chunk the vector store missed is embedded by the maintenance pass.
 
 A crawl defaults to **1,000 pages**. Admins can change the [page limit](#page-limit-and-continuation) in Settings. The other defaults are a link depth of 10 (`KAZMA_KB_MAX_DEPTH`), a 300 ms wait (`KAZMA_KB_DELAY_MS`) and `tree` scope (`KAZMA_KB_SCOPE_MODE`).
@@ -83,9 +83,9 @@ A crawl defaults to **1,000 pages**. Admins can change the [page limit](#page-li
 | The **same text** under another address (a site's root and its index page, `http` and `https`, a `?ref=` tag) | Stored once, under the first address; the other is kept out as a duplicate, and any old text the library held under it leaves the library |
 | A page the library holds now **redirects** to another page | Stored under the page it lands on; the old text under its own address leaves the library |
 | The page that holds the text is not in the library when the old address would leave (an older resume point, a library made again) | Nothing is taken out: the store checks the page holding the text in the same transaction, and the crawl stores the page instead. A resumed crawl knows which page a redirect was stored under |
-| A page the library could not take out (the store refused, even tried again) | Counted as **failed** ("its old text could not be taken out"), never kept out: the crawl ends partial, and a later Refresh tries again |
+| A page the library could not take out (the store refused, even tried again) | Counted as **failed** ("its old text could not be taken out"), never kept out: the crawl ends partial (failed when no page was stored), and a later Refresh tries again |
 | Many addresses of one page that differ only after `?` (a calendar's months, a catalogue's filters) | At most 5 per page are crawled, so the page cap is spent on pages |
-| A page that **fails** | Counted as failed; the crawl ends partial and says so |
+| A page that **fails** | Counted as failed; the crawl ends partial (failed when no page was stored) and says so |
 
 A **Refresh** asks the site again for the pages the library holds that discovery did not list, so a page that left the sitemap is still checked. They go to the pages a crawl asked about least recently, so each Refresh moves on through a large library instead of asking for the same oldest pages every time; a page counts as asked whatever its answer, so one whose removal keeps failing is tried again in its turn without holding up the rest. Pages whose first 404 is an hour old, which a crawl can now confirm gone, come first but take at most half of those places, rounded down. These checks count toward the page cap with what discovery found: they take what discovery leaves, and a quarter of the cap when discovery fills it (at most 200 a refresh). Below a cap of four that quarter is carried from one Refresh to the next: at a cap of one, one Refresh in four checks a held page, at a cap of two one in two. Each of the H held pages discovery did not list is checked within ⌈4H ÷ cap⌉ refreshes at caps up to four. Only the site's own answer for a page takes it out, never its absence from a list. A Document's chunks are never touched by a crawl.
 
@@ -100,7 +100,7 @@ Every site crawl and refresh is a job in the **crawl journal** (`web_acquire.cra
 - **One row per job.** A page update writes only its own job, so a large finished crawl never makes the next one fail with "journal is busy". Each job is bounded (4 MiB) and the journal as a whole (16 MiB, at most 24 jobs, at most 4 running). Each running job reserves its full 4 MiB. At the job count limit the oldest eligible job goes first. Under byte pressure the oldest job that frees enough room goes first, or the largest eligible job if several must go. A running job is never evicted, and neither is a stopped one waiting for Resume because its pending pages are its only resume point. It keeps its place for 30 days after it stopped (`resume_until` in the job's status), then it is history like a finished one. A journal holding nothing else to evict refuses a new crawl and says so. `kazma acquisition purge-finished` removes this install's finished jobs by hand, and stopped ones too with `--include-interrupted`.
 - **One crawl per library.** A second crawl of a library that is being crawled is refused (`library_busy`); deleting a library while it is crawled is refused too (`crawl_owns_library`).
 - **Owners are proven, never guessed.** A running job names its install, host, process and a lease the crawl renews (5 minutes). After a restart, a job whose process is gone on this host is marked interrupted; a job owned by another host is taken over only once its lease has lapsed, and the old owner's next write is refused. Jobs are this install's own (`crawl_journal_scope: this_install` in `kazma acquisition status`): the Knowledge Library is single-install.
-- **Resume is explicit.** An interrupted job resumes from the page, through `POST /api/kb/jobs/{job_id}/resume` (the one resume path). Pages whose outcome was uncertain are fetched again; completed pages are not. A resumed crawl keeps the retries it had left (20 a crawl) and its run of refusals: a site that refused nine pages in a row before the stop stops it at the next refusal. Only Resume of a crawl the refusing site stopped asks the site again from a clean run.
+- **Resume.** A crawl that a restart cut off can go on by itself at the next start, within a day and up to three times a day ([when exactly](#what-a-crawl-did-page-by-page)). Every other interrupted job waits for **Resume pending pages** on the page. Both go through `POST /api/kb/jobs/{job_id}/resume` (the one resume path). Pages whose outcome was uncertain are fetched again; completed pages are not. A resumed crawl keeps the retries it had left (20 a crawl) and its run of refusals: a site that refused nine pages in a row before the stop stops it at the next refusal. Only Resume of a crawl the refusing site stopped asks the site again from a clean run.
 - **A Stop always lands.** A Stop that comes before the crawl's task has started ends the crawl as stopped, and the library is free for another crawl.
 
 ### Recall + inject (one hybrid stack)
@@ -115,9 +115,9 @@ Chat does **not** merge the Knowledge Library into the memory schema. Product pa
 6. **The turn's record** — the turn's **Memory used** row lists exactly the chunks that were injected.
 7. **Kill switches** — `KAZMA_KB_AUTO_INJECT=0`, and `memory.v2.merge_knowledge_into_chat` (Settings → Memory).
 
-**Auto-inject** only includes **non-archived** libraries with the toggle on.
+**Auto-inject** only includes **non-archived** libraries with the toggle on (with smart search on, also the other active libraries when the message looks technical).
 
-**Smart search (optional):** set `KAZMA_KB_SMART_SEARCH=1` (or ConfigStore
+**Smart search (optional):** set `KAZMA_KB_SMART_SEARCH=1` (or, with the variable unset, ConfigStore
 `knowledge.smart_search=true`) to also retrieve from **active libraries with
 chunks** when the user message looks technical (API/docs/how-to), even if
 per-library auto-inject is off.
@@ -129,7 +129,7 @@ per-library auto-inject is off.
 Open **`/knowledge`** → "Add a library" → enter an ID (e.g. `shipx_whatsapp_api`), a name, and the seed URL → choose:
 
 - **Ingest single page** — one URL, now. The reply says whether the page was stored, unchanged or refused, and why.
-- **Crawl whole doc tree** — a background job; watch live progress (discovered / fetched / ingested / failed). A crawl with failed pages ends **Finished with failures**, never "Done".
+- **Crawl whole doc tree** — a background job; watch live progress (discovered / fetched / ingested / failed). A crawl with failed pages ends **Finished with failures** (**Error** when nothing was stored), never "Done".
 
 Per library you can: **Test search** (try a query in-page), **Refresh** (re-crawl from seed), **Browse** chunks, **Archive**, **Delete**. A refusal is shown in the page's language from its stable code (`knowledge.err.<code>`).
 
@@ -162,13 +162,13 @@ By default the agent calls `knowledge_search` when *it* decides the question nee
 
 When auto-inject is on, the chunks about the user's latest message (at most top-k, and none when nothing in the libraries is about it) are retrieved and added to the turn — **fenced as untrusted data** (`<kazma:data source="knowledge" untrusted="true">`), so a malicious doc page can't smuggle instructions. The supervisor is the one place that builds this block, once per turn; a turn rebuilt from history drops an earlier turn's block first.
 
-**Kill switch:** `KAZMA_KB_AUTO_INJECT=0` disables the whole subsystem at runtime (checked live, per turn). Per-library opt-in is still required with the kill switch on, so behaviour is strictly opt-in.
+**Kill switch:** `KAZMA_KB_AUTO_INJECT=0` disables the whole subsystem at runtime (checked live, per turn). With auto-inject enabled, per-library opt-in is required except for technical messages when smart search is on.
 
 Tunable: `KAZMA_KB_AUTO_INJECT_TOP_K` (default 3, max 10) controls how many chunks per turn.
 
 ## Citation footer
 
-Every answer derived from Knowledge Library data carries a visible footer so you can tell where the information came from:
+Kazma asks the model to end every answer derived from Knowledge Library data with a visible footer so you can tell where the information came from:
 
 > 📚 This data is from Knowledge "shipx_whatsapp_api".
 
@@ -278,7 +278,7 @@ Not measured: the corpus is small (76 chunks) and written for the purpose, and s
 
 ## The Web API
 
-`/api/kb/*` (`kazma-ui/kazma_ui/kb_api.py`) has 18 routes. Every refusal is a JSON body `{"ok": false, "code": ..., "transient": ..., "error": ...}` with a stable `code`: an acquisition code (`invalid_url`, `robots_disallowed`, `resource_limit`, ...) or one of the Knowledge codes (`kb_single_operator`, `invalid_request`, `request_too_large`, `not_found`, `library_exists`, `url_refused`, `kb_storage_full`, `library_busy`, `crawl_owns_library`, `documents_unavailable`, `page_not_ingested`, `no_seed`, `resume_refused`, `internal_error`). Expected refusals are logged once at INFO or WARNING, never as an ERROR with a traceback. Request bodies are read under 64 KiB and validated: `top_k` 1-20, `query` up to 2,000 characters, name and description up to 500, seed up to 2,048 and http(s) only, a library id slugged to at most 48 characters. A single-page ingest answers `ok` only when the page was stored.
+`/api/kb/*` (`kazma-ui/kazma_ui/kb_api.py`) has 18 routes. Every refusal is a JSON body `{"ok": false, "code": ..., "transient": ..., "error": ...}` with a stable `code`: an acquisition code (`invalid_url`, `robots_disallowed`, `resource_limit`, ...) or a Knowledge code such as `kb_single_operator`, `invalid_request`, `request_too_large`, `not_found`, `library_exists`, `url_refused`, `kb_storage_full`, `library_busy`, `crawl_owns_library`, `documents_unavailable`, `page_not_ingested`, `no_seed`, `resume_refused`, `internal_error`. Expected refusals are logged once at INFO or WARNING, never as an ERROR with a traceback. Request bodies are read under 64 KiB and validated: `top_k` 1-20, `query` up to 2,000 characters, name and description up to 500, seed up to 2,048 and http(s) only, a library id up to 200 characters slugged to at most 48 characters. A single-page ingest answers `ok` only when the page was stored, or was stored before and has not changed.
 
 ## What a crawl did, page by page
 
@@ -289,17 +289,17 @@ Every page a crawl reaches ends one of these ways:
 - **Removed**: the library held the page and the site no longer has it (410 at once, a 404 when a later crawl confirms it): its text left the library.
 - **Failed**: the site had an error, refused the page, the connection failed, the address is on a private network, a bot check stood in the way, the page had no readable text, or the library could not take out the old text of a page the site no longer has.
 
-A crawl is **Completed** (green) when nothing failed, **Finished with failures** (yellow) when a page failed or is uncertain, **Stored nothing** (yellow) when every page was kept out, and **Failed** (red) when the crawl itself could not run. The page cap, a link walk stopped at its depth, a very large sitemap read in part, pages removed and duplicates are notes on a completed crawl, never failures. The job card counts the pages each way and lists the ones that were not stored, failures first, each with what to do.
+A crawl is **Done** (green) when nothing failed, **Finished with failures** (yellow) when a page failed or Kazma could not be sure it found every page, **Stored nothing** (yellow) when every page was kept out, and **Error** (red) when the crawl itself could not run, or pages failed and none was stored. The page cap, a link walk stopped at its depth, a very large sitemap read in part, pages removed and duplicates are notes on a completed crawl, never failures. The job card counts the pages each way and lists the ones that were not stored, failures first, each with what to do.
 
 A dropped connection, a server's "try later" (408, 425, 429, 5xx) or a DNS answer that came back private while the line was down is tried again inside the crawl, after 5 and then 30 seconds, at most 20 times a crawl.
 
-**A site that refuses page after page stops the crawl.** After 10 pages in a row refused the same way (a bot check, an HTTP refusal, a server error, a failed connection) with nothing stored between, the crawl stops as **Interrupted** and says why. The pages not reached wait, each marked "not reached", and **Resume** continues with them when the site answers again. Kazma never resumes such a crawl on its own: it stops rather than keep asking a site that refuses it.
+**A site that refuses page after page stops the crawl.** After 10 pages refused the same way (a bot check, an HTTP refusal, a server error, a failed connection) with nothing stored between, the crawl stops as **Interrupted** and says why. The pages not reached wait, each marked "not reached", and **Resume** continues with them when the site answers again. Kazma never resumes such a crawl on its own: it stops rather than keep asking a site that refuses it.
 
-**A crawl a restart cut off resumes on its own** at the next start, within a day, up to three times a day, each time only if it stored or settled more pages since its last automatic resume (a Windows update restarts the machine twice). One that made no progress, and one you stopped, waits for **Resume**.
+**A crawl a restart cut off can resume on its own** at the next start, within a day, up to three times a day, each time only if it stored or settled more pages since its last automatic resume (a Windows update restarts the machine twice). With Spaces enforced, the library must still exist and the person who started the crawl must still have Knowledge access there. One that made no progress, and one you stopped, waits for **Resume**.
 
 **A crawl outlives its browser.** Pages that need a browser are rendered in a Chromium that has a 30-minute lifetime and a memory cap. Kazma starts a fresh one between pages before either is reached (and after every 150 pages), and a page under which the browser died (a crash, out of memory) is rendered once more in a fresh browser. A crawl of several hours renders its last page as well as its first.
 
-robots.txt is read as RFC 9309 says: a 4xx answer means no rules apply, and a redirect is followed to another host (http://python.org/robots.txt moves to https://www.python.org/robots.txt). KazmaBot names a contact link in its user agent.
+robots.txt is read as RFC 9309 says: a 4xx answer means no rules apply (except 429, "too many requests": then nothing is fetched until robots.txt can be read), and a redirect is followed to another host (http://python.org/robots.txt moves to https://www.python.org/robots.txt). KazmaBot names a contact link in its user agent.
 
 ### Preview and scope
 
@@ -384,12 +384,12 @@ Indexed retrieval needs the `rag` extra (`pip install -e ".[rag]"` → `chromadb
 ## Limits & honest caveats
 
 - **Acquisition defaults to local-only.** Install the `web` extra and Chromium for JavaScript pages. Some bot walls defeat both HTTP and local Chromium; those pages must remain visible failures. Hosted Firecrawl/Jina require `KAZMA_ACQUISITION_MODE=local_first_with_remote_fallback` and their names in `KAZMA_ACQUISITION_REMOTE_PROVIDERS`, plus credentials where required. Stored keys and legacy Jina flags alone cannot authorize hosted fetching. See [web research](./web-research) for the policy and current accounting limitations.
-- **Refreshes preserve retained pages.** Missing a URL in discovery, including sparse/capped/failed discovery, does not delete its indexed content; only the site's own 410 (or a 404 confirmed an hour later) for that page does. An ingest where every page fails ends in error and keeps the reasons.
-- **Robots checks default on.** KB discovery and ingest use bounded raw KazmaBot policies before content, redirects and browser assets. Missing 404/410 differs from failed or malformed checks, which refuse crawling. Explicit `KAZMA_CRAWL_RESPECT_ROBOTS=0` is recorded in acquisition evidence. Hosted readers cannot bypass enforcement; cross-origin control-file redirects are conservatively refused. See [web research](./web-research#robots-policy) for limits and remaining qualification.
+- **Refreshes preserve retained pages.** Missing a URL in discovery, including sparse/capped/failed discovery, does not delete its indexed content; the site's own 410 (or a 404 confirmed at least an hour later) removes it. Redirects and duplicate text can also retire an old address. A crawl where every page fails ends in error and keeps the reasons unless repeated refusals interrupt it first.
+- **Robots checks default on.** KB discovery and ingest use bounded raw KazmaBot policies before content, redirects and browser assets. Missing 404/410 differs from failed or malformed checks, which refuse crawling. Explicit `KAZMA_CRAWL_RESPECT_ROBOTS=0` is recorded in acquisition evidence. Hosted readers cannot bypass enforcement; a robots.txt that redirects to another host is followed (up to five redirects), a sitemap or `llms.txt` that does is not. See [web research](./web-research#robots-policy) for limits and remaining qualification.
 - **Chromium binary is separate from the Python package.** `pip install -e ".[web]"` installs the playwright Python bindings; you still need `playwright install chromium` to download the browser binary itself. The job error names this explicitly: *"Chromium binary not installed (run: playwright install chromium)"*.
 - **Linux Chromium needs delegated cgroup v2 controls.** The driver and browser share an aggregate memory/CPU/task budget. Missing memory, pids, CPU or group-kill controls cause a visible unavailable error; configure service delegation or `KAZMA_BROWSER_CGROUP_ROOT`. See [web research](./web-research) for limits, watchdog cleanup and remaining qualification.
 - A small fraction of heavily-obfuscated SPA doc sites can resist all of the above. Pages that fail are reported in the job so you can add them manually.
 - Local embeddings (`BAAI/bge-m3`) are free but slower on CPU; remote (e.g. NVIDIA NIM `nvidia/llama-3.2-nv-embedqa-1b-v1`) is faster/better but costs money. See `memory.embedding:` in `kazma.yaml` or the **Settings → Memory** page.
 - Crawl admission checks the install and space limits. The journal, Knowledge storage quota and free disk minimum also apply to admin crawls.
-- **Library IDs are slugged automatically** to keep them collection-safe (`"Meta WhatsApp Docs"` → `meta_whatsapp_docs`, at most 48 characters).
+- **Library IDs are slugged automatically** to keep them collection-safe (`"Meta WhatsApp Docs"` → `meta_whatsapp_docs`, at most 48 characters). With Spaces on, a library made outside the owner's space gets an ID that ends in a dot and eight characters standing for that space (such as `meta_whatsapp_docs.1a2b3c4d`), still at most 48 characters.
 - **Not measured yet:** throughput, search latency and repair cost at 100,000 chunks and more are open work (`docs/plans/KNOWLEDGE_INDUSTRIAL_HARDENING_GOAL.md`, KB-Q01); meaning search's recall and time in one library are measured to 200,000 chunks (see [Meaning search at scale](#meaning-search-at-scale)). Retrieval quality is measured on a small benchmark: see [Retrieval quality](#retrieval-quality).

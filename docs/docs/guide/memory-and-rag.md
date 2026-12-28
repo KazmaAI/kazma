@@ -9,9 +9,9 @@ description: Kazma V2 cognitive memory — beliefs, episodes, KB inject, /memory
 
 > **Live SoT (2026-09).** V2 is the **only** chat memory stack. Invariants: [`AGENTS.md`](https://github.com/KazmaAI/kazma/blob/main/AGENTS.md) §15, §20 (source-trust), §29 (context integrity / shift).
 >
-> - **Personal memory** — bi-temporal beliefs, 4-tier episodes, PPR, FTS5 + dense (sqlite-vec on one node; **pgvector** when Postgres is on), durable queue.
+> - **Personal memory** — bi-temporal beliefs, 4-tier episodes, PPR, FTS5 + dense (sqlite-vec; **pgvector** when Kazma has a Postgres address and that server ships it), durable queue.
 > - **Knowledge Library** — separate store; **product merge** via labeled inject + federated search (not one table).
-> - **Scale adapters** — pgvector auto-selects from the Postgres DSN; Qdrant if you set it; Neo4j dual-write; Postgres state mirror / primary.
+> - **Scale adapters** — pgvector auto-selects from the Postgres DSN when that server ships it; Qdrant if you set it; Neo4j dual-write; Postgres state mirror / primary.
 > - **V1 4-layer RRF** (Chroma / L1–L4 concepts) was **removed**. Do not resurrect it in docs or UI copy. Earlier notes referencing `UnifiedMemoryAdapter` / `VectorMemory` are obsolete.
 
 Operator checklist: [Memory best path](./memory-best-path.md).  
@@ -48,7 +48,7 @@ Do **not** merge these — background consolidation must not WAL-contend with ch
 | Knowledge Library | Docs + citations | Separate KB indexes |
 | Neo4j | Optional dual-write of belief triples | Off unless configured |
 | Postgres state | Dual-mirror or `state.role=primary` | Off unless configured |
-| Dense vectors | sqlite-vec (one node) / **pgvector** (Postgres DSN) / Qdrant | Auto pgvector when you leave one node |
+| Dense vectors | sqlite-vec / **pgvector** (Postgres DSN) / Qdrant | sqlite-vec; pgvector by itself once Kazma has a Postgres address and that server ships it ("Dense engine" below) |
 
 **Physical one-table merge of KB + beliefs is wontfix** ([#79](https://github.com/KazmaAI/kazma/issues/79)). Chat unifies via inject; stores do not.
 
@@ -61,9 +61,9 @@ Do **not** merge these — background consolidation must not WAL-contend with ch
 | Control | Effect |
 |---------|--------|
 | Tenant mode | Retired: memory is one memory per install today, and per space once Spaces is on. An install that stored `per_platform` or `per_user` keeps it until its owner presses **Use one memory** |
-| Inject Knowledge into chat | `merge_knowledge_into_chat` (default on; library text is injected into the turn, never saved into chat memory) |
+| Inject Knowledge Library into every chat turn | `merge_knowledge_into_chat` (default on; matching text from libraries with auto-inject on or selected by smart search is injected into the turn, never saved into chat memory) |
 | Graph store | `sqlite` (default) or `neo4j` dual-write |
-| Vector / embedder | sqlite-vec on one node; **pgvector** when `KAZMA_DATABASE_URL` / state URL is set (`KAZMA_PGVECTOR=0` to keep local) |
+| Vector / embedder | sqlite-vec; **pgvector** when `KAZMA_DATABASE_URL` / state URL is set and that Postgres ships the extension (`KAZMA_PGVECTOR=0` to keep local; "Dense engine" below) |
 
 Legacy deep-links: `?tab=embedder` → Memory (scroll to embedder); `?tab=connectors` → LLM Providers → Platform Connectors.
 
@@ -77,10 +77,12 @@ Legacy deep-links: `?tab=embedder` → Memory (scroll to embedder); `?tab=connec
 > **The model is pinned (2026-11):** Kazma loads, downloads and checks
 > `BAAI/bge-m3` at one commit (`5617a9f61b028005a4858fdac845db406aefb181`),
 > never at the repository's `main` branch, so a change pushed to the model's
-> repository does not reach an install. It is the commit every install's cache
-> already holds, so nothing downloads again. A model you configure yourself
-> follows its repository's main branch unless you give a revision
-> (`memory.embedding.revision`, or `KAZMA_EMBED_REVISION`). The Light model
+> repository does not reach an install. An install that already has that commit
+> in its cache downloads nothing again. A model you configure yourself
+> follows its repository's main branch unless you give a revision in the same
+> place as the model: `KAZMA_EMBED_REVISION` beside `KAZMA_EMBED_MODEL`,
+> `memory.embedding.revision` in `kazma.yaml`, or the stored setting
+> `embedding.revision` beside a model chosen in Settings. The Light model
 > below is pinned the same way (`835ad14087e140460703cf0fae09f97d469d65c2`).
 
 > **Standard or Light (2026-12):** two local models are offered by name in
@@ -196,7 +198,7 @@ related or not.
    مرة", "عطني كل خططي") gets up to 12 facts and 12 conversations (a list whose
    entries were kept under several names, "plans to" and "intends to", as one), shown shorter, and a rule
    telling the model these are only the best matches. The `memory_list`
-   tool (a read tool: no approval) lists every memory that holds some words
+   tool (a read tool: no approval) lists every memory that holds every search word
    or comes from a period, newest first, 30 a page, each with its id: the
    current facts (for a period, the values that held then and what
    happened in it) and the conversations. An Arabic word is found in any usual spelling, with or
@@ -273,11 +275,11 @@ words.
 
 **Quality is measured.** `python scripts/memory_bench.py run` scores recall
 on a persona's life -- 1,187 chat turns and 69 facts inside unrelated chat
-that says each of its turns once (dataset v8),
-127 questions (single facts, paraphrases, things only the assistant said,
+that says each of its turns once (dataset v9),
+131 questions (single facts, paraphrases, things only the assistant said,
 updates, codes, Arabic, overviews, questions with no answer, and since
 dataset v6 one topic of many turns, follow-ups, counts and lists, and
-periods) -- and a second set of 51: written after the last tuning, and no threshold is swept
+periods) -- and a second set of 52: written after the last tuning, and no threshold is swept
 on them. They are a second check, not an unseen test: two decisions were
 taken by looking at them (the report below), and they are gated like every
 other score (renamed from "held out" on 2026-11-20, benchmark audit R8; a
@@ -293,27 +295,31 @@ is refused, naming its margin, unless the question is named on the edge
 list (`lock --edge QUESTION "why"`); no threshold moves to save one
 question. One question is on it: "what is it that I do for a living?",
 whose answer clears the fact floor by 0.0004 (`tests/test_memory_benchmark_edges.py`).
-The report for this dataset is under "Benchmark report" below.
+The report for the earlier v8 dataset is under "Benchmark report" below.
 
 **Meaning search is exact over every memory** (`vector_engine.py`, since
-2026-09-26): every episode and every current fact whose vector comes from
+2026-09-26; past 20,000 memories it picks the nearest candidates first, see
+[Search past a size](#how-memory-is-watched)): every episode and every current fact whose vector comes from
 the current model is scored in SQL (`vec_distance_cosine`; about 1 ms per
 1,000 rows), with a NumPy fallback. It used to compare an unordered slice of
 episodes (the newest 60 of 300 were never searched) and the 400 "most
 important" facts, and fact meaning search ran only when keywords came up
 short.
 
-**Dense engine:** sqlite-vec while you stay on one SQLite node. When the
-process already has a Postgres DSN, recall uses **pgvector** (hybrid
+**Dense engine:** sqlite-vec as long as Kazma has no Postgres address (NumPy
+does the search where the sqlite-vec package is missing). Once it has one, on a
+single PC too, recall uses **pgvector** by itself (hybrid
 dual-write, or remote-first if `KAZMA_MEMORY_STATE_ROLE=primary`) — if that
-Postgres ships the extension. `postgres:18.7-alpine`, the image in Kazma's
-compose files, does not; Kazma then
+Postgres ships the extension. Kazma takes the first address it finds: the vector
+URL, then the Postgres DSN, both in Settings → Memory, then `KAZMA_DATABASE_URL`,
+then `DATABASE_URL`. `postgres:18.7-alpine`, the image in Kazma's
+compose files, does not ship the extension; Kazma then
 stays on sqlite-vec, says so once at boot, and Settings → Memory shows why
 ([Postgres & SaaS](../ops/postgres-and-saas) has the states and the fix).
 Postgres-primary ranks the mirror's keyword matches and the index's
 nearest memories on the same evidence (a keyword match's meaning comes from
 the index) — not keyword-only. pgvector may answer from its HNSW index,
-which is approximate (the local search compares every row). CI asks the
+which is approximate (the local search compares every row, up to 20,000 memories). CI asks the
 retrieval benchmark's questions on both Postgres paths: the mirror's keyword
 search with the local vector index (held within 0.01 hit rate, 0.01 MRR and
 0.02 precision of local recall), and pgvector, measured with its own search
@@ -332,7 +338,7 @@ the embedder is slow or failing, recall answers from keywords, the memory
 search tool says its search was incomplete (never "nothing remembered"),
 and the embedder rests for 30 seconds, then longer, before it is asked again;
 memory health shows it as degraded meanwhile.
-Kill-switch: `KAZMA_PGVECTOR=0`.
+To disable automatic pgvector selection, set `KAZMA_PGVECTOR=0`.
 
 ### Long memories {#long-memories}
 
@@ -383,8 +389,11 @@ it, and a text past it keeps its start with a warning in the log.
   (turn reconcile, the forget ledger, the weekly summaries' copy check)
   compares the first 4,000 characters, so a memory written before still
   counts as the same turn and is never written a second time.
-- **Model inputs stay bounded.** The deep pass reads the first 1,500
-  characters of a message and 800 of the answer; a weekly summary reads 400
+- **Model inputs stay bounded.** The deep pass reads 1,500
+  characters of a message and 800 of the answer. Of a longer message these are
+  its start and its last paragraph (its last sentences, when it has no blank
+  line), if that end is your own words and takes no more than half of the
+  1,500; otherwise its first 1,500. A weekly summary reads 400
   and 600 of each turn. With a turn the deep pass is shown up to 30 facts
   Kazma holds (4,000 characters at most, as many in Arabic as in English) so
   that a new one can replace an old one: the facts of the people and things
@@ -422,7 +431,7 @@ by id):
 python scripts/memory_reopen_lists.py size
 ```
 
-Then, when Kazma is idle, run `apply --db <path to memory_state.db> --yes`.
+Then, when Kazma is idle, run `python scripts/memory_reopen_lists.py apply --db <path to memory_state.db> --yes`.
 The file is copied to `memory_state.db.pre_reopen` first, and each reopened
 entry is written to the memory audit log.
 
@@ -497,7 +506,7 @@ when it is provably the one erased: a backup must be a copy of the same row
 whose text reproduces the stub; any other source must reproduce the
 episode's id (a SHA-256 of session, turn and text) *and* the stub. Sources
 must agree, existing text is never overwritten, and a source that cannot be
-read leaves the row for the next pass. Memory health on the Dashboard shows
+read leaves the row for the next pass. Memory health under Health and maintenance on the Memory page shows
 what is restored, pending, or kept only as its stub ("Every memory
 findable").
 
@@ -511,14 +520,19 @@ Export writes `kazma_beliefs_latest.jsonl`, GraphML, plus episodes, `beliefs_arc
 
 Memory health shows how long the oldest queued task has waited, how long the oldest running one has run, when each kind of task last succeeded, and each maintenance sweep's last outcome. A sweep that fails three passes in a row, a task the queue refuses, and a task that fails every attempt are reported, not just logged.
 
-The Postgres mirror is kept whole by a sync pass on the 15-minute maintenance cadence. Every memory or fact written here, or changed in something the mirror holds (a tier move, a forgotten memory, an ended fact), is queued in the same transaction as the change, and the pass pushes the queued rows as they are now, in batches over pooled connections. Once a day (`memory.v2.mirror_verify_hours`, 1-168) it also compares every row with the mirror and pushes whatever differs, newest first, up to 5,000 rows a pass; while it is still pushing with more behind, the next pass compares again rather than a day later. A pass also asks the mirror for the newest rows it was already sent, and compares in full at once when one is missing: a restore of the shared database takes rows back that no pass would push again (at most once an hour). A push that keeps failing is retried five times and then left to that comparison. A row only the mirror holds is counted in memory health and left alone. Recall tops up a thin answer only with memories another install wrote; a memory this install removed never comes back through the mirror.
+The Postgres mirror is kept whole by a sync pass on the 15-minute maintenance cadence. Every memory or fact written here, or changed in something the mirror holds (a tier move, a forgotten memory, an ended fact), is queued in the same transaction as the change, and the pass pushes the queued rows as they are now, in batches over pooled connections. Once a day (`memory.v2.mirror_verify_hours`, 1-168) it also compares every row with the mirror (a memory's tier and text; a fact's value and whether it is still current) and pushes whatever differs, memories first, then facts, each newest first, up to 5,000 rows a pass. When `memory.backends.state.conflict_policy` is `origin_wins` or `fail_closed`, a row another region wrote is left as it is (`fail_closed` also alerts you). While it is still pushing with more behind, the next pass compares again rather than a day later. A pass also asks the mirror for the newest rows it was already sent, and compares in full at once when one is missing: a restore of the shared database takes rows back that no pass would push again (at most once an hour). A push that keeps failing is tried five times and then left to that comparison. A row only the mirror holds is counted in memory health and left alone. Recall tops up a thin answer only with memories another install wrote; a memory this install removed never comes back through the mirror.
 
 What the agent stores with its memory tools (`memory_store`, linking two entities) records the chat and turn it was said in: forgetting that turn or chat forgets those notes and facts too, and in a chat kept out of memory the tools store nothing. Compacting a long conversation no longer stores its summary as a memory; the turns themselves are remembered.
 
-Postgres mirror drift (dead facts still live in `kazma_beliefs`): the backup handler logs a warning. Reconcile with:
+Postgres mirror drift (dead facts still live in `kazma_beliefs`): the backup handler logs a warning. Look first; this changes nothing:
 
 ```bash
 python scripts/reconcile_memory_mirror.py --dry-run
+```
+
+It prints the database it read (`SoT:`) and `deleted_mirror_only`: how many facts only the mirror holds. The repair deletes those from the mirror for good, also the ones another install wrote there, and sends it this install's facts. Run it only when `SoT:` names this install's own database and you want those facts gone. Both commands stop when that database holds fewer than ten facts, a sign of the wrong folder (`--force` skips this check). The repair:
+
+```bash
 python scripts/reconcile_memory_mirror.py
 ```
 
@@ -529,7 +543,7 @@ Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until that check is clean — c
 ## Knowledge Library + chat (product merge)
 
 - **Inject** — supervisor can add labeled KB observation blocks next to V2 memory.  
-- **Federated search** — `POST /api/memory/v2/federated-search` and Dashboard “Search all knowledge” (`MEM` / `KB` chips).  
+- **Federated search** — `POST /api/memory/v2/federated-search` and Memory → Search memory → Include the Knowledge Library → Search (`MEM` / `KB` chips).
 - **Never written into memory** — Knowledge Library text is shown to the model for the turn and never stored as a memory of the conversation. Copies earlier builds made are emptied by the maintenance pass (the library keeps the text).
 
 Deep dive: [Knowledge Library](./knowledge-library.md).
@@ -538,8 +552,8 @@ Deep dive: [Knowledge Library](./knowledge-library.md).
 
 ## Neo4j (optional dual-write)
 
-- **SoT for beliefs remains SQLite** (bi-temporal, scrub, Dashboard filters).  
-- **Dashboard topology paints from SQLite** when Neo4j is configured (types + bi-temporal).  
+- **SoT for beliefs remains SQLite** (bi-temporal, scrub, Memory map filters).
+- **Memory map paints from SQLite** when Neo4j is configured (types + bi-temporal).
 - Neo4j receives dual-writes on mutate, and soft-invalidate / supersede / **graph-clear** delete edges at once (tenant-scoped). Both are best effort.  
 - **The copy converges by itself** (since 2026-11-13). The maintenance pass "memory graph sync" runs every 15 minutes: it brings across every fact changed since the last pass, and once a day compares every current fact with every edge. A fact written, superseded or forgotten while Neo4j was down reaches it at the next pass; a forgotten value leaves with its node. An install that had memories before Neo4j was added is filled at the first pass. A Neo4j recreated empty or restored from an older backup is compared in full at once, and so is the copy after a memory restore. A pass makes at most 2,000 writes (removals first, then the newest facts); a larger set takes a few passes.  
 - **Sync beliefs → Neo4j** runs the same pass now, with the full comparison.  
@@ -560,7 +574,7 @@ on Kazma's container engine (`deploy/docker-compose.neo4j.yml`, project
 2. Install the driver in Kazma's Python: the `neo4j` extra (`kazma setup install --with graph_neo4j`, or Settings → Packages). Without it the graph stays in SQLite, and Kazma says so once at boot and Settings shows `driver_missing`.  
 3. Settings → Memory → Graph store **Neo4j**, URL `bolt://localhost:7687`, password, **Save**.  
 4. **Test Neo4j** (masked `***` passwords do not overwrite the vault secret).  
-5. **Sync beliefs → Neo4j** fills the copy now; without it, the next maintenance pass does (within 15 minutes).  
+5. **Sync beliefs → Neo4j** fills the copy now; without it, the next maintenance pass does (within 15 minutes). More than 2,000 facts take a few passes.
 
 ### Env install default (fail-open)
 
@@ -570,7 +584,7 @@ export KAZMA_NEO4J_PASSWORD=...
 # optional: KAZMA_NEO4J_URL=bolt://localhost:7687
 ```
 
-If unset, default graph provider stays **sqlite**. Server down → topology falls back to SQLite.
+If none of `KAZMA_NEO4J_DEFAULT`, an address (`KAZMA_NEO4J_URL`, `NEO4J_URI` or `NEO4J_URL`) or `KAZMA_GRAPH_PROVIDER=neo4j` is set, the graph store stays **sqlite**, unless you chose Neo4j in Settings. Server down → topology falls back to SQLite.
 
 ---
 
@@ -578,9 +592,9 @@ If unset, default graph provider stays **sqlite**. Server down → topology fall
 
 | Panel | Role |
 |-------|------|
-| Memory & Governance | Component health (V2 stack, Neo4j, KB inject, packages) |
-| V2 Cognitive Engine | KPIs, probe/federated, queue, memory map |
-| Topology | SQLite paint; accent UI; path-from-query; episode overlay; PNG/SVG |
+| Memory & Governance | Counts of facts and entities, with links to the Memory page, its clean-up tools and Settings |
+| Health and maintenance (on the Memory page) | KPIs and quality; for admins also component health (V2 stack, Neo4j, KB inject, packages), the queue and backups |
+| Memory map and Search memory (on the Memory page) | SQLite paint; accent UI; path-from-query; episode overlay; PNG/SVG; search with or without the Knowledge Library |
 
 ---
 
@@ -594,7 +608,7 @@ You decide what Kazma keeps:
   the memories holding every word you type, an Arabic word in any usual
   spelling. **Forget** removes one, from
   that list or from a search result on the same page (the memory search and
-  "Search both stores"); weekly summaries page and forget the same way. Kazma
+  "Include the Knowledge Library"); weekly summaries page and forget the same way. Kazma
   keeps nothing it said -- the question, the answer, the search vector --
   and the facts it learned from that part of the conversation lose their
   value, their vector and their edit history, wherever a copy was kept: the
@@ -642,12 +656,13 @@ You decide what Kazma keeps:
   number), every memory that repeats it is forgotten too, Kazma's own earlier
   answers quoting it included; a plain word such as a city is not swept.
   "Forget everything that mentions BLUE-HERON-42" forgets every memory of a
-  conversation and every current fact that holds that text as whole words
+  conversation and every fact (current, ended or archived) that holds that text as whole words
   (three letters at least; Latin letters in any case), not only the few a memory search
   shows, and removes every lesson Kazma wrote for itself that holds it. Each
   of these asks for your approval first, and the message in which you ask to
-  forget is not remembered either. A fact that had already ended keeps its
-  value in the fact history.
+  forget is not remembered either. "Forget my codeword" forgets the value Kazma
+  holds now: an earlier codeword that had already ended keeps its value in the
+  fact history until you forget everything that mentions it.
 - **Don't remember a chat.** In the chat list, a chat's menu has
   **Memory...**: turn it off and Kazma remembers nothing new from that chat
   and forgets what it already remembered from it. It does not use its
@@ -698,9 +713,14 @@ its own collection in `vector_memory/`; nothing reads them), and space the
 database has freed but not yet reused. What that first system kept in
 `memory.db` and `knowledge_graph.db` is cleared with the memory. Restoring a memory backup (the Memory page's Restore) does not bring
 a forget back: every forget is journaled in a file of its own and applied
-again to the restored copy. A restore of the whole data folder from an older
-full backup takes that journal back to its time too. The Forget dialog says
-so too.
+again to the restored copy. Restoring a full backup (the whole data folder)
+keeps them too, as long as this install's data folder is still there: Kazma
+copies the forgets made since the backup from it, and applies them when it
+starts on the restored folder. On a new computer, when that folder is gone, or
+with a backup so old that it holds no such journal, only the forgets in the
+backup are known: what you forgot later comes back, and you have to forget it
+again. The Forget dialog says that older backups keep a copy until they are
+replaced.
 
 **A forgotten fact keeps nothing you could read.** Its subject, its name and
 its value are emptied together (since 2026-11-21; before then the subject and
@@ -764,9 +784,10 @@ turn.
 that you write: your name, your work, where you are, how you like to be
 answered. Kazma reads it at the start of every reply, in every chat. It is
 never filled in by Kazma, and what you say later in a conversation wins over
-it. Clear the text to remove it. On an install with several users, only an
+it. Clear the text to remove it. On an install with several users and Spaces off, only an
 administrator can change it: Kazma takes it into account for everyone who
-uses that tenant.
+uses that tenant. With Spaces on, everyone writes their own, and in a shared
+space it counts only for their own messages.
 
 **Suggested lines.** The Memory page's card "Suggested for About me" offers
 lines made from facts you told Kazma yourself -- "I live in Porto.", "أسكن في
@@ -886,7 +907,7 @@ and lists facts by id, never by what they say):
 python scripts/memory_relabel_provenance.py size
 ```
 
-Then, when Kazma is idle, `apply --db <path to memory_state.db> --yes`: the
+Then, when Kazma is idle, `python scripts/memory_relabel_provenance.py apply --db <path to memory_state.db> --yes`: the
 file is copied to `memory_state.db.pre_relabel` first. A fact changes only
 when what the memory recorded shows a memory tool wrote it -- a note the tool
 saved names it, or the fact names the chat turn the tool ran in -- and keeps
@@ -1022,7 +1043,7 @@ the changes requested per action (`kazma_memory_operator_actions_total`).
 Reworked 2026-11-18 so a person can tell what each part is and does. From
 top to bottom:
 
-1. **Status** -- whether memory is on and working, one sentence, with a link
+1. **Status** (admins) -- whether memory is on and working, one sentence, with a link
    to Settings -> Memory. When something needs attention, a warning above
    the map opens **Health and maintenance**.
 2. **Memory map** -- what Kazma knows as dots (things: people, places,
@@ -1044,8 +1065,9 @@ top to bottom:
    tidy-up ask first and name what will happen. **Tidy up** also holds
    [the tidy-up review](#the-tidy-up-review), where Kazma's model proposes
    clean-ups and you decide each one.
-6. **Health and maintenance** (folded) -- memory's parts and checks, the
-   background queue, backups (a restore asks first and only takes a backup
+6. **Health and maintenance** (folded) -- memory's figures and quality; for
+   admins also its parts and checks, the background queue and backups (a restore
+   asks first and only takes a backup
    of the memory database).
 
 The map draws flat, in the theme's colours (light and dark): a label under
@@ -1060,12 +1082,12 @@ in view once settled. On a phone, two fingers pinch to zoom.
 |------------|-------|-------|
 | **Pagination + real counts** | every list in Clean up memory | "Showing 1–150 of 3,412" + **Load more**. The graph reports `total_nodes`/`truncated` and shows an amber banner when capped — including **connections hidden by slicing**. No more silent 200-row cap. |
 | **Diacritic-insensitive search** | Entities, Beliefs search boxes | Routes through `beliefs_fts` / `entities_fts` (FTS5) — `francais` matches `Français`, aliases are searchable. Falls back to `LIKE` if FTS is unavailable. |
-| **"Why recalled"** | belief drawer | Click a belief → see `recalled N× · last <date> · via <method> · from <episode>`, plus a **Probe from this belief →** button. Endpoint: `GET /beliefs/{id}/recall-trail`. |
+| **"Why recalled"** | belief drawer | Click a belief → see `Recalled N× · last <date> · source <method>` and the original episode or session if recorded, plus a **What would Kazma recall with this?** button. Endpoint: `GET /api/memory/v2/beliefs/{id}/recall-trail`. |
 | **Undo** | action toast | Invalidate-batch, link, edit, delete-entity return a receipt + a 60s single-use undo token; the toast has an **[Undo]** button. Merge shows a "N beliefs rewired" receipt (not undoable — restore from backup). |
 | **Single belief edit** | belief row **Edit** | One modal form (subject/predicate/object), not a multi-step prompt. |
-| **Single ops bar** | graph Ops bar | The duplicate Link/merge slots card was removed — graph Ops bar is the one source of truth; row **Src**/**Tgt** buttons + Shift-click sync to it. |
-| **Multi-tenant** | env flag + posture | Tenants are enforced with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production (`KAZMA_PRODUCTION=1`) and with multi-user on. Then every `/api/memory` route reads, counts and changes only the request tenant's rows -- another tenant's id reads as not found -- including health, quality, hygiene, undo tokens and **graph-clear**; the engine's task queue, reconsolidation and golden eval are admin-only. A user bound to no tenant sees the install (single-tenant `default`). There is no all-tenants wipe. Entities are keyed by tenant and id (2026-10-15): each tenant has its own row of a name and its own hub; a database made earlier keeps one shared key until `scripts/memory_entity_key.py apply` changes it over (health: `entity_key`). |
-| **Group / Move / Tier / Ungroup** | graph inspect | View-only clustering (`POST/DELETE /api/memory/v2/graph/groups*`). Does not mutate beliefs. **Group under→** on a node that already has a parent moves it (`…/member/{id}/move`: the old parent goes and the nodes below shift with it); **Tier…** sets a grouped node's tier, 0 to 4 (`…/node/{id}/tier`). The map's 30s poll uses groups already on `GET /api/memory/v2/graph` (no extra fetch). |
+| **Single ops bar** | graph Ops bar | The duplicate Link/merge slots card was removed — graph Ops bar is the one source of truth; row **From**/**To** buttons + Shift-click sync to it. |
+| **Multi-tenant** | env flag + posture | Tenants are enforced with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production (`KAZMA_PRODUCTION=1`), with multi-user on and with Spaces on. Then every `/api/memory` route reads, counts and changes only the request tenant's rows -- another tenant's id reads as not found -- including health, quality, hygiene, undo tokens and **graph-clear**; the engine's task queue, reconsolidation and golden eval cover the whole install and are admin-only. With Spaces off, a user bound to no tenant sees the install (single-tenant `default`); with Spaces on, a request without a space is refused. There is no all-tenants wipe. Entities are keyed by tenant and id (2026-10-15): each tenant has its own row of a name and its own hub; a database made earlier keeps one shared key until `scripts/memory_entity_key.py apply` changes it over (health: `entity_key`). |
+| **Group / Move / Tier / Ungroup** | graph inspect | View-only clustering (`POST/DELETE /api/memory/v2/graph/groups*`). Does not mutate beliefs. **Place under…** on a node that already has a parent moves it (`…/member/{id}/move`: the old parent goes and the nodes below shift with it); **Level…** sets a grouped node's tier, 0 to 4 (`…/node/{id}/tier`). The map's 30s poll uses groups already on `GET /api/memory/v2/graph` (no extra fetch). |
 
 **Performance:** entity `belief_count` / `graph_degree` are materialized columns
 (maintained on every write, self-healing from the `-1` sentinel), so the page
@@ -1087,7 +1109,7 @@ subqueries on every load — a ~10× page-open speedup at scale.
 - **API:** `POST /api/memory/v2/entities/{id}/rename` body `{ "name": "ShipX" }`.  
 - Canonical **id** stays stable so belief subjects/objects keep linking.  
 - Previous labels go into `aliases_json` (resolution still finds old nicknames).  
-- UI: graph inspect **Rename**, Entities table **Rename**.  
+- UI: graph inspect **Rename**, Things table **Rename**.
 - The map soft-updates labels when only names change (does not reset layout).
 
 ### Self / hub identity (User → Mubder)
@@ -1114,7 +1136,7 @@ not a hardcoded “You”.
 | **Double-click** graph node | Highlight matching list row + scroll ops (`kazma:memory-graph-select`) |
 | Single-click / drag node | Select + inspect only — **does not** jump the page (free explore) |
 | Drag node then release | Node is **pinned** at that position (survives refresh / filter retune) |
-| Inspect **In list** | Explicit jump to list (same as double-click) |
+| Inspect **Show in list** | Explicit jump to list (same as double-click) |
 | Merge / link / invalidate / rename | Refresh graph payload; pinned positions restored from client cache |
 
 ### Belief operator edit
@@ -1124,7 +1146,7 @@ not a hardcoded “You”.
 - Active beliefs only (not invalidated/superseded).  
 - Sets `extraction_method=user_explicit`; clears embedding when object text
   changes (FTS triggers keep search in sync).  
-- UI: Clean up memory → Facts → **Edit** (guided prompts for object → predicate → subject).
+- UI: Clean up memory → Facts → **Edit** (one form: subject, predicate, object).
 
 ### Other entity ops (unchanged contract)
 
@@ -1201,7 +1223,7 @@ the hub, never from its code (`memory/entity_protection.py`).
 | `memory/graph_backend.py` | SQLite default + Neo4j dual-write + tenant edge clear |
 | `memory/backends.py` | Vector / state / graph factory; pgvector auto-select; env Neo4j defaults |
 | `memory/federated_search.py` | Memory + KB labeled search |
-| `memory/vector_engine.py` | Exact meaning search over every episode and fact; `RECALLABLE_TIERS` |
+| `memory/vector_engine.py` | Exact meaning search over every episode and fact (past 20,000, over the nearest candidates); `RECALLABLE_TIERS` |
 | `memory/reembed.py` | Rebuild + the 15-minute vector repair |
 | `memory/rehydrate.py` | Recovery of memories the pre-2026-09-26 archive rule erased |
 | `memory/chat_history.py` | The one reader of chat history (chat store + spool, checkpoints) |
@@ -1232,8 +1254,8 @@ Three problems page once each, and once more when they are over:
 | Page | When |
 |------|------|
 | The model's reading of turns is failing | Three deep passes failed since the last that worked, the first ten minutes back or more |
-| Recall cannot search by meaning | Most of the last twenty recalls degraded or failed |
-| Recall is slow | The slowest twentieth of the last twenty over 8 seconds |
+| Recall cannot search by meaning | At least 8 in 10 of the last twenty recalls degraded or failed (only the last six hours count, and at least ten recalls are needed) |
+| Recall is slow | The slowest of the last twenty recalls took over 8 seconds (all twenty within six hours) |
 
 While the first is open, a deep pass given up on does not page again.
 
@@ -1250,14 +1272,16 @@ all of them about the question, keeps them all: the rule waits until a
 store holds more than a handful. The benchmark page has a small-store run
 of its own.
 
-**Search past a size.** Below 20,000 memories, search by meaning compares
+**Search past a size.** Below 20,000 memories (conversations and facts are
+counted apart, each space by itself), search by meaning compares
 every memory exactly. Past it, a short code of each vector picks the
 nearest candidates first (eight times what was asked, at least 400; a
 memory with no code yet is always one), and every candidate is compared
 exactly; the retrieval benchmark answers every question the same with this
-on. The first narrowed search after a start, and every 50th, also compares
+on. The first narrowed search after a start, and every 50th after it, also compares
 every memory, and the full answer is used when they differ (memory health,
-`narrowing`).
+`narrowing`). Without the NumPy package, or when the codes cannot be used,
+every memory is compared, as before.
 
 **The memory sweeps.** Each memory sweep of the 15-minute maintenance pass
 has a time budget, and one over it is said in the log. A sweep whose work
@@ -1338,7 +1362,7 @@ Showing more of every conversation stops helping at 0.59, and a budget of
 4,000 tokens instead of 1,500 adds nothing. What helps is giving the best
 conversation room, around the words the question asks about, and keeping
 the others short (500 characters, 250 when the 1,500-token budget needs it;
-no line is ever left out). Questions that count across conversations
+lines that still do not fit are left out). Questions that count across conversations
 ("how many") gain most when their list lines are handled the same way.
 On the benchmark's own store nothing changes: its conversations are all
 shorter than the bounds before.
@@ -1607,7 +1631,8 @@ the lock's floors are locked from a named run (benchmark audit R7):
   known, second set 1 of 8) or Arabic answers (at half); the one setting inside
   the rule (two thirds known) leaves the second set's abstention at 0.
 
-Extraction (`python scripts/memory_bench.py extraction`): 30 single turns
+Extraction (`python scripts/memory_bench.py extraction`), as measured in
+October 2026 on 30 single turns (the set has 72 now)
 in English, Arabic and both, scored on what a reader would keep from each.
 A fact counts as **found** when its whole value is kept about the right
 person, whatever the pass called it, unless the name turns it around
@@ -1664,9 +1689,9 @@ and counts, and so is what you add after the text you asked about
 ("Summarize https://x.y and my name is Sam", "Can you review my text?" then
 "Also my name is Sam" on a line of its own). Only the first 2,000 characters
 of a message are read this way, up to their last blank line. The end of a
-longer message (its last paragraph) is read only to ask you: a correction
+longer message (its last paragraph, or its last sentences when it has no blank line) is read only to ask you: a correction
 there that the model's deep pass reads becomes a question, never your word.
-The deep pass reads the first 1,500 characters of a message and 800 of the
+The deep pass reads 1,500 characters of a message, its start and that end, and 800 of the
 answer (the memory itself keeps all of both: "Long memories" above). A fact only
 the model's deep pass reads is never your own word by itself: whether the
 model's name fits your words ("I'm visiting Dubai next week" read as your
@@ -1678,10 +1703,22 @@ reading on the Memory page and asks nothing. Another name for the same fact
 ("home city", "resides in") counts as the same fact.
 "My sister moved to Rotterdam" is never asked about, whoever the model files
 it under. What it misses --
-relatives, jobs, dates -- is the model's deep pass to find. That pass is scored from the configured model's recorded
-replies (`scripts/memory_extraction_record.py --out <fixture>`, run with an
-install's own Python, one model call per turn); a turn with no recorded reply
-is an error, never a guess, and a recording of another prompt is refused.
+relatives, jobs, dates -- is the model's deep pass to find. That pass is scored from a model's recorded
+replies. A turn with no recorded reply
+is an error, never a guess, and a recording of another prompt is refused, unless
+the benchmark's lock declares the changed prompt until a new recording is made.
+Making a new recording calls a paid model, so the script (run with an install's
+own Python, with `VERTEX_API_KEY` and `VERTEX_PROJECT_ID` set)
+wants the model, the most calls it may make and a limit in dollars:
+
+```bash
+python scripts/memory_extraction_record.py --out replies.json --provider vertex-key --model gemini-3.1-flash-lite --limit 72 --askings 1 --stop-usd 1
+```
+
+This asks each of the 72 turns once; without `--askings` it asks each five times
+(`--limit 360`). `--stop-usd` is a hard stop: a request that could take the run
+past it, at list prices, is never sent.
+
 Recorded 2026-10-15 with DeepSeek's `deepseek-flash`, one asking a turn:
 
 | Model's pass | Found | Same name | Right | Turns with nothing to keep that kept nothing |
@@ -1728,12 +1765,13 @@ priority. Seconds:
 
 What the numbers mean:
 
-- **Recall is the limit.** Meaning search compares the question with every
-  memory and every fact (no approximate index), so its cost grows with the
+- **Recall is the limit.** In this run meaning search compared the question with every
+  memory and every fact (no approximate index), so its cost grew with the
   store: about 0.7 s at 17,000 memories, 8 s at 170,000. Keep a store under
   roughly 40,000 memories and as many facts for recall under two seconds on
-  a machine like this one. Past that, an approximate vector index is the
-  change to make.
+  a machine like this one. Since this run, past 20,000 memories search picks the
+  nearest candidates first (see [How memory is watched](#how-memory-is-watched));
+  these figures do not show that.
 - **The mirror no longer grows with the store.** A pass pushes only what
   changed; only the daily comparison reads everything (5 s at 100x). Before
   this, every 15-minute pass read every text and both digests, and pushed
@@ -1835,13 +1873,15 @@ danger tools, no permissions. Suppressed-recall turns skip it too.
   leftover from July — and ranked the 400 most recent matches of any
   tenant. A missing store is a silent no-op.
 - Kill-switch: `KAZMA_TRANSCRIPT_RECALL=0` env or ConfigStore
-  `memory.transcript_fallback=false` (live-read, default ON).
+  `memory.transcript_fallback=false` (live-read, default ON). `KAZMA_TRANSCRIPT_RECALL=1`, `true` or `on` overrides that setting.
 - Module: `kazma_core/memory/transcript_recall.py`; wired in
   `graph_supervisor.py` (log line: `[Supervisor] transcript fallback: N
   past-session hit(s)`).
 - Tip for durable facts: after the agent finds such data, tell it to
-  *remember it permanently* — an explicit user store becomes a high-trust
-  belief that recall surfaces first, no fallback needed.
+  *remember it permanently*, with the value itself in that message and in your
+  own words (nothing pasted or quoted): Kazma then keeps it as a fact you
+  stated, its highest trust, and recall brings it back when a question is about
+  it, no fallback needed.
 
 ## Related
 

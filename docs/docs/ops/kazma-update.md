@@ -158,6 +158,14 @@ Settings shows the last daily GitHub check beside **Check for Updates**.
 Each newer Kazma release gets one alert with instructions. Off hides the result
 and stops automatic checks. Failures retry after an hour. Nothing is installed.
 
+If you use PostgreSQL, the same alert can report a newer minor release of
+your server’s major version or the end of support for that major version.
+Kazma reads the server version locally and checks
+[PostgreSQL’s version list](https://www.postgresql.org/versions.json).
+The request includes no installed version or installation ID. Settings shows
+the date of the last successful PostgreSQL check separately. An unavailable
+server or list produces no new PostgreSQL notice.
+
 ## Commands
 
 ```bash

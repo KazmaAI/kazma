@@ -933,7 +933,7 @@
         _ingestFrameGateViews(data);
         if (data && data.content) {
           applyTurnEvent({
-            type: 'done',
+            type: 'done', notice: data.error ? data.content : data.notice,
             content: data.content,
             seq: data.seq,
             turn_id: data.turn_id || _liveTurnId,
@@ -3793,7 +3793,7 @@
         // because the turn had already produced an answer).
         if (data && data.content) {
           applyTurnEvent({
-            type: 'done',
+            type: 'done', notice: data.error ? data.content : data.notice,
             content: data.content,
             seq: data.seq,
             turn_id: data.turn_id || _liveTurnId,
@@ -9527,6 +9527,7 @@
   // Where the view was last known to be: after a scroll event, and after the
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
+  var _heightAtEnd = 0, _viewHeight = 0;  // the chat's as _paintTurnEnd left it (nothing new to follow), the view's
 
   function _jumpToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -9551,6 +9552,18 @@
       else if (top < _lastScrollTop) _userPinnedToBottom = false;
       _lastScrollTop = top;
     }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
+  }
+
+  /** A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room: away from the end only what is scrolled past. */
+  function _viewResized() {
+    var lost = _viewHeight - messagesEl.clientHeight, top = messagesEl.scrollTop, first = messagesEl.firstElementChild;
+    var room = first ? parseFloat(first.style.marginTop) || 0 : 0, atEnd = messagesEl.scrollHeight - top - _viewHeight <= 80;
+    _viewHeight = messagesEl.clientHeight;
+    var taken = Math.min(lost, room, atEnd ? lost : top);
+    if (!(taken > 0)) return;
+    first.style.marginTop = room - taken + 'px';
+    messagesEl.scrollTop = _lastScrollTop = Math.max(0, top - taken);
   }
 
   function scrollToBottom() {
@@ -9560,7 +9573,7 @@
     _scrollRafPending = true;
     requestAnimationFrame(function() {
       _scrollRafPending = false;
-      if (messagesEl && _userPinnedToBottom) _jumpToEnd();
+      if (messagesEl && _userPinnedToBottom && messagesEl.scrollHeight !== _heightAtEnd) _jumpToEnd();
     });
   }
 
@@ -9568,6 +9581,8 @@
   function scrollToBottomForce() {
     _userPinnedToBottom = true;
     if (!messagesEl) return;
+    if (messagesEl.firstElementChild) messagesEl.firstElementChild.style.marginTop = '';
+    _heightAtEnd = 0;  // with the room above, all that _paintTurnEnd left
     if (_scrollRafPending) return;
     _scrollRafPending = true;
     requestAnimationFrame(function() {
@@ -10757,17 +10772,16 @@
       var p = parts[i];
       if (!p) continue;
       if (p.type === 'thinking' && String(p.segment || '') === segment) { seen = true; continue; }
-      if (seen && (p.type === 'text' || p.type === 'tool' || p.type === 'hitl')) return false;
+      if (seen && (p.type === 'text' || p.type === 'tool' || p.type === 'hitl' || p.type === 'thinking')) return false;
     }
     return seen;
   }
 
-  function _lastThinkLine(text) {
-    var lines = String(text || '').split('\n');
-    for (var i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim()) return lines[i].trim();
-    }
-    return '';
+  function _foldThinking(el, open) {
+    el.classList.toggle('is-open', open);
+    el.querySelector('.turn-flow-think-body').hidden = !open;
+    el.querySelector('.turn-flow-think-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+    el.querySelector('.turn-flow-think-chev').textContent = open ? '\u25BE' : '\u25B8';
   }
 
   function _buildFlowThinking() {
@@ -10788,17 +10802,14 @@
     el.appendChild(btn);
     el.appendChild(body);
     btn.addEventListener('click', function () {
-      if (el.classList.contains('is-live')) return;
-      var open = !el.classList.contains('is-open');
-      el.classList.toggle('is-open', open);
-      body.hidden = !open;
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      var chev = el.querySelector('.turn-flow-think-chev');
-      if (chev) chev.textContent = open ? '\u25BE' : '\u25B8';
+      // The reader's own choice: no event opens or closes this block again.
+      el._kzOpen = !el.classList.contains('is-open');
+      _foldThinking(el, el._kzOpen);
     });
     return el;
   }
 
+  /** Open while the turn runs or waits, closed once it ended (owner, 2026-12-27), unless the reader clicked. */
   function _paintFlowThinking(el, part, doc) {
     var text = String((part && part.text) || '').trim();
     var live = _thinkingIsLive(doc, part);
@@ -10824,19 +10835,38 @@
     var titleEl = el.querySelector('.turn-flow-think-title');
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
-    var shown = live ? _lastThinkLine(text) : text;
-    if (body && body.textContent !== shown) body.textContent = shown;
-    var open = live || el.classList.contains('is-open');
-    if (body) body.hidden = !open;
-    var btn = el.querySelector('.turn-flow-think-toggle');
-    if (btn && btn.getAttribute('aria-expanded') !== String(open)) {
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-    var chev = el.querySelector('.turn-flow-think-chev');
-    var chevText = open ? '\u25BE' : '\u25B8';
-    if (chev && chev.textContent !== chevText) chev.textContent = chevText;
-    var cls = 'turn-flow-think' + (live ? ' is-live' : '') + (el.classList.contains('is-open') ? ' is-open' : '');
-    if (el.className !== cls) el.className = cls;
+    el.classList.toggle('is-live', live);
+    var open = el._kzOpen == null ? !_turnEnded(doc) : el._kzOpen;
+    if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
+    var was = body.textContent;
+    if (was === text) return;
+    // New words join the text node: what the reader marked stays marked.
+    if (was && text.startsWith(was)) body.firstChild.appendData(text.slice(was.length));
+    else body.textContent = text;
+  }
+
+  /** Paints a turn's end, the thinking closing, with the answer's words kept in place. What a
+   *  short chat cannot scroll becomes room above its first message, until the next is sent. */
+  function _paintTurnEnd(turnId, paint) {
+    var bubble = messagesEl && _bubbleForTurn(turnId, false);
+    var answer = bubble && Array.from(bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration')).pop();
+    if (!answer) return paint();
+    var words = document.createRange();
+    var place = function() { words.selectNodeContents(answer); return words.getBoundingClientRect(); };
+    var was = place(), view = messagesEl.getBoundingClientRect(), chat = messagesEl.style;
+    // Else Chromium remembers the place before and goes back to it once there is room (a block is opened).
+    chat.overflowAnchor = 'none';
+    requestAnimationFrame(function() { chat.overflowAnchor = ''; });
+    paint();
+    if (!answer.isConnected || was.bottom <= view.top || was.top >= view.bottom) return;
+    // A reader at the end reads the last line, one who scrolled up the first.
+    var line = _userPinnedToBottom && was.bottom <= view.bottom ? 'bottom' : 'top';
+    messagesEl.scrollTop -= was[line] - place()[line];
+    var left = was[line] - place()[line], first = messagesEl.firstElementChild;
+    if (left >= 1) first.style.marginTop = (parseFloat(getComputedStyle(first).marginTop) || 0) + left + 'px';
+    _lastScrollTop = messagesEl.scrollTop;
+    // Only the answer's frame is still below. More is new text, to be followed.
+    if (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 24) _heightAtEnd = messagesEl.scrollHeight;
   }
 
   function _buildMemoryRow() {
@@ -11401,7 +11431,8 @@
     var next = TD.applyEvent(prev, ev);
     if (next === prev) return false;
     _docs[turnId] = next;
-    renderTurn(next, { source: ev.source || ev.type || '' });
+    var paint = function() { renderTurn(next, { source: ev.source || ev.type || '' }); };
+    if (_turnEnded(prev) || !_turnEnded(next)) paint(); else _paintTurnEnd(turnId, paint);
     return true;
   }
 

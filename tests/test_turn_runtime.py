@@ -290,7 +290,7 @@ def test_negative_control_the_last_assistant_text_of_the_whole_chat(
 ) -> None:
     from kazma_ui.sse_chat import _helpers
 
-    monkeypatch.setattr(_helpers, "_this_turn_assistant_text", _helpers._last_assistant_text)
+    monkeypatch.setattr(_helpers, "_this_turn_assistant_text", lambda rows, **_: _helpers._last_assistant_text(rows))
     rows = _abort_closes(store)
     assert any(PREVIOUS in str(r.get("content")) for r in rows), rows
 

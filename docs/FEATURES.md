@@ -63,7 +63,7 @@ Every line below describes that setup.
 | Plans checked against memory before they act: a reminder date is anchored to what you said, not what the model guessed; catastrophic shell commands are refused before the approval card | Shipped | [Commitment layer](docs/guide/commitment-layer.md) |
 | Web pages, search results, documents and recalled memory are fenced as untrusted data; the effect is measured on a public benchmark | Shipped | [Prompt injection: the numbers](INJECTION.md) |
 | Secrets in an encrypted vault (AES-256-GCM); never passed to programs a tool starts; masked on every screen and API | Shipped | `security/vault.py`, `security/child_env.py` |
-| A credential phrase is masked by the value's shape, in English and Arabic, in an error, an approval, the log and a weekly summary. A plain word after "is", with no separator, stays | Shipped | [What Kazma masks](docs/docs/security/safety-design.md#what-kazma-masks) |
+| A credential phrase is masked by the value's shape, in English and Arabic, in an error, an approval, the log and a weekly summary. A plain word after "is", with no separator, stays | Shipped | [What Kazma masks](docs/security/safety-design.md#what-kazma-masks) |
 | Protections against server-side request forgery, cross-site requests, and request floods | Shipped | `security/ssrf.py`, `kazma_ui/csrf.py`, `rate_limit.py` |
 | Login by secret, local users or OIDC single sign-on; admin, operator and viewer roles | Shipped | `/login`, [OIDC setup](docs/ops/oidc-setup.md) |
 | Several people on one install, each kept apart from the others | Opt-in — Spaces (below): it keeps nothing from whoever runs the machine and has not been reviewed independently. Without Spaces, everyone let in acts with the operator's authority | [Spaces](docs/guide/spaces.md) |
@@ -123,13 +123,13 @@ Every line below describes that setup.
 | GitHub: branches, commits, pull requests and issues, through a GitHub App or a token; read-only history and diffs (`git_log`, `git_diff`) need no approval | Shipped | `git_github_manager` skill |
 | Code search across the repository (ripgrep plus symbols) | Shipped | `kazma_core/code_index/` |
 | Steer a running task (`/steer`), abort it, plan first (`/plan`), long missions (`/long`) | Shipped | chat commands |
-| Rewind or branch a conversation from any earlier step | Shipped | `/replay`, `/fork`, [Time travel](docs/guide/time-travel-and-replay.md) |
+| Rewind or branch a conversation from an earlier step | Shipped | `/replay`, `/fork`, [Time travel](docs/guide/time-travel-and-replay.md) |
 
 ## Many agents at once
 
 | Feature | Status | Where |
 |---|---|---|
-| Six ways to run workers: dispatch, broadcast, pipeline (with approval checkpoints), fan-out with voting, consult, conditional | Shipped | `/swarm`, `kazma swarm` |
+| Six ways to run workers: dispatch, broadcast, pipeline (with approval checkpoints), fan-out with voting, consult, conditional | Shipped | `/swarm`, `kazma swarm` (all except conditional) |
 | A swarm task keeps its place until its ending is stored. A task whose ending is recorded is not active to a caller while that write is still in flight | Shipped | [Swarm](docs/guide/swarm-orchestration.md#admission-slot) |
 | Workers created on demand from templates — none need registering first | Shipped | `swarm/autoscaler.py` |
 | Circuit breakers, retries, timeouts and output checks per worker | Shipped | `swarm/reliability.py` |
@@ -175,16 +175,16 @@ independently ([Spaces](docs/guide/spaces.md#what-spaces-does-not-promise)).
 | A supervisor that restarts on real failure, reloads gracefully and pages you over Telegram | Shipped | `scripts/service/kazma_guard.py` |
 | Kazma Watch: a watcher outside the computer, on your own Cloudflare account, that tells you on Telegram when the machine, the tunnel or Kazma stops answering; set up in one command | Opt-in — a free Cloudflare account and a Telegram bot | `kazma observer setup`, [Outside watch](docs/ops/outside-watch.md) |
 | Report a problem from anywhere: you see the whole report first, and it holds nothing private (a chat only if you tick it) | Shipped | Report a problem in the account menu, `kazma report`, `/report` |
-| The port of Kazma's page chosen at install (9090 by default) and changed later with one command; the supervisor and every `kazma` command follow it | Shipped | `kazma setup port`, [Quickstart](docs/guide/quickstart.md) |
+| The port of Kazma's page chosen at install (9090 by default) and changed later with `KAZMA_PORT` in the install's `.env` and a restart; the supervisor and every `kazma` command follow it | Shipped | `.env`, [Quickstart](docs/guide/quickstart.md) |
 | On Windows, Kazma installs its own container engine (Docker as a service in a WSL distro of its own), which starts at boot with nobody signed in; Docker Desktop stays a choice | Shipped | `kazma setup engine`, Settings → System, [Quickstart](docs/guide/quickstart.md) |
-| An install whose containers run on Docker Desktop moves them to Kazma's engine in one command: only Kazma's own, their data checked file by file, and everything put back if a step fails | Shipped | `kazma setup engine --move-from-desktop`, [CLI reference](docs/guide/cli-reference.md) |
+| An install whose containers run on Docker Desktop moves them to Kazma's engine in one command: only Kazma's own, their data checked file by file, and everything put back if a step fails (it says what it could not put back, and a second run finishes that) | Shipped | `kazma setup engine --move-from-desktop`, [CLI reference](docs/guide/cli-reference.md) |
 | Kazma's container engine stops its containers cleanly when Windows shuts down or restarts, so nothing they just wrote is lost | Shipped | `kazma setup engine` |
 | When an update leaves Docker stopped, the supervisor starts it again (Kazma's own engine or Docker Desktop) and then the stopped containers Kazma uses (never another project's) | Shipped | `kazma_guard.py --status`, [Document processing](docs/ops/document-processing.md) |
 | One status card per restart: how long Kazma was down and whether each chat app connected (start and stop messages are optional) | Shipped | Settings → Alerts → Server status messages |
-| Backups of everything every 6 hours, snapshotted locally and offsite (restic), checked daily, with a weekly restore rehearsal of the database; a zip copy to a cloud provider that keeps only the newest N copies | Shipped | [Disaster recovery](docs/ops/disaster-recovery.md) |
+| Backups of Kazma's databases and files every 6 hours, snapshotted locally and offsite once restic is set up, checked daily, with a weekly restore rehearsal of a Postgres database; a zip copy to a cloud provider that keeps only the newest N copies | Shipped | [Disaster recovery](docs/ops/disaster-recovery.md) |
 | A copy of every backup in a folder you choose (another drive, a USB disk or a network share), encrypted with the backup passphrase; a disk that is not plugged in never fails a backup | Shipped | Settings → Backup → A copy on another drive, [Disaster recovery](docs/ops/disaster-recovery.md) |
 | Move an install to another machine or OS in one bundle | Shipped | `kazma migrate` |
-| Back up your settings to a file and restore them: you see what will change first, the keys you have are never replaced, a lost key comes back from the vault without typing it, and the restore can be undone | Shipped | Settings → System, [Configuration](docs/guide/configuration.md#settings-backup) |
+| Back up your settings to a file and restore them: you see what will change first, the keys you have are never replaced, a lost key that is still in the vault comes back without typing it, and the restore can be undone | Shipped | Settings → System, [Configuration](docs/guide/configuration.md#settings-backup) |
 | Health checks that make a real round trip; alerts to Telegram, Discord or Slack; a daily digest and a weekly resilience report | Shipped | `/health/deep` |
 | A daily check crawls one known page for real and renders it in Kazma's own browser; a failure is an alert the same day | Shipped | Settings → System → Web acquisition |
 | Old chat step history pruned on a schedule you set | Shipped | Settings → System |
@@ -193,11 +193,11 @@ independently ([Spaces](docs/guide/spaces.md#what-spaces-does-not-promise)).
 | Postgres for settings, chats, tasks and checkpoints; SQLite with no setup | Shipped | [Postgres](docs/ops/postgres-and-saas.md) |
 | Admin answer-quality signals without storing answer text in the signal record | Shipped | [Documentation](docs/guide/api-and-extension-points.md) |
 | Prometheus metrics; OpenTelemetry and Langfuse traces | Shipped / Opt-in | `/metrics`, [OpenTelemetry](docs/ops/opentelemetry.md) |
-| A Windows installer: no git and no terminal; it installs a release and runs the same setup, and `kazma update` keeps it current from each release's signed source | Partial — from the release after 0.21.2; Windows shows a SmartScreen notice for installers that aren't signed yet, and signed releases are on the way | [Quickstart](docs/guide/quickstart.md#windows-installer) |
-| Updates in one command: on a supervised install it waits for the chats to go quiet, stops Kazma, installs and starts it again | Shipped | [`kazma update`](docs/ops/kazma-update.md) |
+| A Windows installer: no git and no terminal; it installs a release and runs the same setup, and `.venv\Scripts\python.exe -m kazma_cli update` from the install folder keeps it current from each release's signed source | Partial — from the release after 0.21.2; Windows shows a SmartScreen notice for installers that aren't signed yet, and signed releases are on the way | [Quickstart](docs/guide/quickstart.md#windows-installer) |
+| Updates in one command: on a supervised install it waits for the chats to go quiet, stops Kazma, installs and starts it again | Shipped | [`python -m kazma_cli update`](docs/ops/kazma-update.md) |
 | Updates install the package versions Kazma was tested with, and every release is tested as an upgrade from the one before | Shipped | [`kazma update`](docs/ops/kazma-update.md) |
 | Uninstall: takes off what setup put on; your data is kept unless you ask, and then moved aside (Kazma's database backed up first) | Shipped | `kazma uninstall`, [CLI reference](docs/guide/cli-reference.md) |
-| A Postgres install moves to a new major version in one command, put back if a step fails | Shipped | `kazma setup postgres --upgrade`, [Postgres](docs/ops/postgres-and-saas.md) |
+| A Postgres install moves to a new major version in one command, put back if a step fails (if that fails too, Kazma stays stopped and says what to run) | Shipped | `kazma setup postgres --upgrade`, [Postgres](docs/ops/postgres-and-saas.md) |
 | Active-passive recovery preparation with one active runtime owner, fencing and paired backups | Partial — target-cluster drills are required; shared Postgres alone does not qualify concurrent runtimes | [Documentation](docs/ops/multi-region.md) |
 | Fault injection to test retries and failover: slow or failing model calls, tool calls and reply saves (other targets have no injection point yet); off unless enabled | Opt-in | `KAZMA_CHAOS_ENABLED`, [Chaos testing](docs/ops/chaos-testing.md) |
 
@@ -209,7 +209,7 @@ independently ([Spaces](docs/guide/spaces.md#what-spaces-does-not-promise)).
 | Installs and updates use the exact package versions Kazma was tested with, each checked by its hash | Shipped | [`kazma update`](docs/ops/kazma-update.md) |
 | Checked on every change: CodeQL and SonarCloud code scanning, fuzzing of the code that reads outside text, and the test suite's coverage published on Codecov | Shipped | the README's badges |
 | OpenSSF Best Practices passing badge (100%) and an OpenSSF Scorecard published weekly | Shipped | [bestpractices.dev](https://www.bestpractices.dev/projects/16743), the README's badges |
-| A defensive security review of the whole code base, every gap it found fixed with a test | Shipped — 2026-11-15; the independent outside review is still to come | [Safety design](docs/docs/security/safety-design.md) |
+| A defensive security review of the whole code base, every gap it found fixed with a test | Shipped — 2026-11-15; the independent outside review is still to come | [Safety design](docs/security/safety-design.md) |
 | A read-only report you run: health, the security report, whether the latest backup can be restored now, the installed skills' signatures, the release signature, and which known gaps match this install's settings | Shipped — you run it; it does not run at startup. A check that did not run is reported as not run, never as passed. Where this install keeps no signature bundle, the release check is not applicable (a release install is not called a source checkout); a bundle that is present is still checked. The dependency check says so when it asked OSV. An empty or mistyped data folder is reported and not created. The command creates nothing, including Kazma's home folder | [`kazma self-check`](docs/guide/cli-reference.md#kazma-self-check) |
 | A signed receipt of one run (`kazma receipt`), and a check of that file (`kazma verify-receipt`) with a public key or this install's key | Partial — one run is one turn, and the turn journal lives in the server process, so a separate command says the turn was not recorded instead of listing the whole chat; a memory record is keyed by a hash the command cannot rebuild; values are masked by name, by shape (including Arabic credential labels) and by vault value; a commitment result is a digest. A valid signature proves the key's holder wrote the file and it is unchanged, and does not prove an outside effect happened exactly once. The key is made once for this install and stays in the vault. With Spaces enforced, another space's run is refused. This is not signed delegation between agents | [CLI reference](docs/guide/cli-reference.md#kazma-receipt) |
 

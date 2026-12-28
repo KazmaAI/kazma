@@ -21,7 +21,7 @@ function declared(source, name) {
 }
 const REAL = ["_isRetiredTurn", "_isOlderTurn", "_retireLiveTurn", "_resetTurnState", "_messageIsThisTurn",
   "_resyncDelivery", "_paintStop", "abortGeneration", "_paintToolCall", "_paintToolResult", "_paintHeartbeat", "_paintMemory",
-  "applyJournalFrame", "logProgress", "_bubbleForTurn", "renderTurn", "_retagDoc", "_turnOfGate", "applyTurnEvent"];
+  "applyJournalFrame", "logProgress", "_bubbleForTurn", "renderTurn", "_retagDoc", "_turnOfGate", "_turnEnded", "applyTurnEvent"];
 
 /** The chat page: its bubbles, what the server answers, and its Stop. */
 function page(source = chat) {
@@ -59,6 +59,7 @@ function page(source = chat) {
     function _ingestStatus(said) { _serverGenerating = !!said.generating; }
     function forceEndTurn() { endTurn(); }
     function endTurn() { _isGenerating = false; currentMsgEl = null; }
+    function _paintTurnEnd(id, paint) { paint(); }
     function beginTurn() { _isGenerating = true; }
     function isPlanOnlyMessage() { return false; }
     function _toolDetailWithGist(gist, raw) { return raw || ''; }
