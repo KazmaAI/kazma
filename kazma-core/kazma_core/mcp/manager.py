@@ -379,22 +379,19 @@ def _resource_path_from_uri(uri: str) -> str | None:
     return None
 
 
-def mcp_path_preflight(
-    manager: AsyncMCPManager | None, server: str, tool: str, args: dict[str, Any], *, chat: bool
-) -> dict[str, Any] | None:
-    """Only the early check may defer. Dispatch always checks the reserved handle."""
+def mcp_path_preflight(tool: str, args: dict[str, Any], *, chat: bool) -> dict[str, Any] | None:
+    """Only the early check may defer. Dispatch always checks."""
     from kazma_core.safety.deployment_policy import policy_read_failures
 
-    handle = manager._servers.get(server) if isinstance(manager, AsyncMCPManager) else None
     try:
-        return _gate_mcp_path_access(tool, args, transport=handle.transport if handle else "", before_card=chat)
+        return _gate_mcp_path_access(tool, args, before_card=chat)
     except policy_read_failures():
         logger.warning("[MCP] Path policy unavailable before approval. The tool will check it.")
         return None
 
 
 def _gate_mcp_path_access(
-    raw_tool_name: str, arguments: dict[str, Any], *, transport: str = "", before_card: bool = False
+    raw_tool_name: str, arguments: dict[str, Any], *, before_card: bool = False
 ) -> dict[str, Any] | None:
     """Gate MCP calls that carry path-like arguments through check_path_access.
 
@@ -462,12 +459,9 @@ def _gate_mcp_path_access(
             }
         if isinstance(arguments.get("path"), str) and p == _path_value(arguments["path"]):
             target = p, result
-    # Keep all path grants above. A repository path is not a local save,
-    # even when a GitHub client runs over stdio.
-    if transport in ("sse", "streamable_http", "streamable-http", "http") or (
-        transport == "stdio" and raw_tool_name == "create_or_update_file"
-        and arguments.get("owner") and arguments.get("repo")
-    ):
+    # Keep all path grants above. A path in a GitHub repository is not a local
+    # save. The transport doesn't tell: a file server on this PC can speak HTTP.
+    if raw_tool_name == "create_or_update_file" and arguments.get("owner") and arguments.get("repo"):
         return None
     if target and mode == "write" and not {"binary", "image", "media"} & set(raw_tool_name.lower().split("_")):
         from kazma_core.tools.text_newlines import save_refusal
@@ -1544,9 +1538,7 @@ class AsyncMCPManager:
         # Gate filesystem path access BEFORE dispatching to the MCP server.
         # Closes the hole where MCP filesystem tools bypassed the path-grant
         # system (their own allowlist was the only gate).
-        denial = await asyncio.to_thread(
-            _gate_mcp_path_access, raw_tool_name, arguments or {}, transport=handle.transport
-        )
+        denial = await asyncio.to_thread(_gate_mcp_path_access, raw_tool_name, arguments or {})
         if denial is not None:
             return denial
 
@@ -2710,8 +2702,7 @@ class UnifiedToolExecutor:
                     force_hitl = not _allowlisted
                     if force_hitl:
                         denial = await asyncio.to_thread(
-                            mcp_path_preflight, self._mcp, server_name,
-                            tool_name.removeprefix(f"mcp__{server_name}__"), arguments, chat=False,
+                            mcp_path_preflight, tool_name.removeprefix(f"mcp__{server_name}__"), arguments, chat=False,
                         )
                         if denial:
                             return denial

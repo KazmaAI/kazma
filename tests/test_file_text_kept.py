@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 from unittest.mock import Mock
 
 import pytest
@@ -189,7 +190,6 @@ async def test_card_text_once(tmp_path):
 
 @pytest.mark.parametrize("tool", ["file_write", "mcp__filesystem__write_file"])
 def test_locked_policy(monkeypatch, caplog, tool):
-    import sqlite3
     from kazma_core.safety.file_preflight import file_refusal
 
     monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
@@ -214,11 +214,19 @@ async def test_remote_write(tmp_path, monkeypatch, transport):
     args = {"path": "old.txt", "content": "\ufffd"}
     name = "mcp__repo__create_or_update_file"
     async with workspace_path_scope(tmp_path):
-        if transport == "stdio":
-            assert await call_refusal(name, args)
-            args.update(owner="example", repo="project")
+        assert await call_refusal(name, args)  # a file server, also one on http://localhost
+        args.update(owner="example", repo="project")
+        assert await call_refusal("mcp__repo__write_file", args)
         assert not await call_refusal(name, args)
         await manager._execute_tool_on_handle(handle, "repo", name, args)
+        send.assert_awaited_once()
+        monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
+                            Mock(side_effect=sqlite3.OperationalError("locked")))
+        with pytest.raises(sqlite3.OperationalError):
+            await manager._execute_tool_on_handle(handle, "repo", name, args)
+        monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
+                            Mock(return_value=Mock(allowed=False, reason="outside")))
+        assert (await manager._execute_tool_on_handle(handle, "repo", name, args))["is_error"]
         send.assert_awaited_once()
 
 

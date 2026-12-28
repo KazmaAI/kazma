@@ -186,6 +186,15 @@ def _env_text_with(text: str, values: dict[str, str]) -> str:
     return "".join(out)
 
 
+_UTF16 = "Save this settings file as UTF-8, not UTF-16. احفظ ملف الإعدادات بترميز UTF-8 لا UTF-16."
+
+
+def _is_utf16(raw: bytes) -> bool:
+    from kazma_core.tools.text_newlines import looks_utf16
+
+    return raw.startswith((b"\xff\xfe", b"\xfe\xff")) or looks_utf16(raw)
+
+
 def set_env_values(path: Path, values: dict[str, str]) -> bool:
     """Set each ``NAME=value`` of *values* in the env file *path* (made when
     missing): THE way Kazma writes an env file.
@@ -206,10 +215,8 @@ def set_env_values(path: Path, values: dict[str, str]) -> bool:
         raw = path.read_bytes()
     except FileNotFoundError:
         raw = b""
-    # dotenv expects UTF-8. Even unmarked UTF-16 has NULs in ASCII assignments.
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\0" in raw:
-        raise OSError("Convert the UTF-16 or NUL-containing env file to UTF-8 before updating it. "
-                      "حوّل ملف الإعدادات من UTF-16 إلى UTF-8 وأزل المحارف الصفرية قبل تحديثه.")
+    if _is_utf16(raw):  # dotenv would never read a value added to it
+        raise OSError(_UTF16)
     mark = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
     before = raw[len(mark):].decode("utf-8", "surrogateescape")
     return write_env_text(path, mark + _env_text_with(before, values).encode("utf-8", "surrogateescape"))
@@ -269,7 +276,12 @@ def load_env_files(*, override: bool = True, include_cwd: bool = True) -> list[s
             if key in seen:
                 continue
             seen.add(key)
-            load_dotenv(dotenv_path=path, override=override)
+            # A comment in an old encoding must not cost the keys beside it:
+            # a start without them would make new ones.
+            raw = path.read_bytes()
+            if _is_utf16(raw):
+                raise ValueError(f"{path}: {_UTF16}")
+            load_dotenv(stream=io.StringIO(raw.decode("utf-8", "replace")), override=override)
             loaded.append(str(path))
         except OSError:
             continue

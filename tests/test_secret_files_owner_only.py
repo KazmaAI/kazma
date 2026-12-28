@@ -381,6 +381,26 @@ def test_env_bytes(tmp_path):
     assert fresh.read_bytes() == b"NEW=two\n"
 
 
+def test_an_env_file_with_an_old_comment_keeps_its_keys(tmp_path, monkeypatch):
+    import dotenv
+    from kazma_cli.setup import _env_file_value
+    from kazma_core.container_services import ensure_secret
+    from kazma_core.env_files import load_env_files, set_env_values
+
+    path = tmp_path / ".env"
+    path.write_bytes("# تعليق\r\nOTHER_VALUE=mine\r\n".encode("cp1256") + b"# a\0b\r\n")
+    monkeypatch.setattr("kazma_core.env_files.env_file_ladder", lambda **kw: [path])
+    monkeypatch.setattr(dotenv, "load_dotenv", dotenv.main.load_dotenv)
+    for name in ("OTHER_VALUE", "NEW_VALUE"):
+        monkeypatch.setenv(name, "")
+    set_env_values(path, {"NEW_VALUE": "kept"})
+    assert load_env_files() == [str(path)]
+    assert (os.environ["OTHER_VALUE"], os.environ["NEW_VALUE"]) == ("mine", "kept")
+    assert _env_file_value(path, "NEW_VALUE") == "kept"
+    monkeypatch.delenv("NEW_VALUE")
+    assert not ensure_secret(path, "NEW_VALUE")
+
+
 def test_a_rolled_back_import_puts_the_env_file_back_byte_for_byte(tmp_path, monkeypatch):
     from kazma_core.migration.importer import _sync_vault_after_swap
 
@@ -395,14 +415,17 @@ def test_a_rolled_back_import_puts_the_env_file_back_byte_for_byte(tmp_path, mon
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
-def test_env_bytes_utf16(tmp_path, encoding, caplog):
-    from kazma_core.env_files import set_env_values
+def test_env_bytes_utf16(tmp_path, encoding, caplog, monkeypatch):
+    from kazma_core.env_files import load_env_files, set_env_values
 
     path = tmp_path / "settings.txt"
     original = "EDIT=old\r\n".encode(encoding)
     path.write_bytes(original)
     with pytest.raises(OSError, match="UTF-16") as error:
         set_env_values(path, {"EDIT": "planted-value"})
-    assert "Convert" in str(error.value) and "ملف الإعدادات" in str(error.value)
+    assert "Save this settings file" in str(error.value) and "ملف الإعدادات" in str(error.value)
+    monkeypatch.setattr("kazma_core.env_files.env_file_ladder", lambda **kw: [path])
+    with pytest.raises(ValueError, match="Save this settings file"):
+        load_env_files()
     assert "planted-value" not in str(error.value) + caplog.text
     assert path.read_bytes() == original
