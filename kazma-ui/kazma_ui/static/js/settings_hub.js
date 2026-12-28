@@ -164,20 +164,6 @@
         },
 
 
-        async runModelComparison() {
-            if (!this.comparePrompt || this.compareModels.length === 0) {
-                showToast(_k('settings.hub.enter_a_prompt_and_select', 'Enter a prompt and select models'), 'error');
-                return;
-            }
-            this.comparing = true;
-            try {
-                this.compareResults = await ModelsManager.compare(this.comparePrompt, this.compareModels);
-            } catch (e) {
-                showToast(_k('settings.hub.comparison_failed', 'Comparison failed: ') + e.message, 'error');
-            }
-            this.comparing = false;
-        },
-
         async refreshGateway() {
             this.saving = true;
             try {
