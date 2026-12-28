@@ -18,9 +18,9 @@ from kazma_core.web_acquire import browser_driver as bd
 from kazma_core.web_acquire.result import AcquisitionError
 
 
-def _whole_tree(leader: psutil.Process, at_least: int) -> list[psutil.Process]:
+def _whole_tree(leader: psutil.Process, at_least: int, within: float = 1) -> list[psutil.Process]:
     """The driver and all it started. Chromium answers a moment before its helpers run (seen on CI's Windows)."""
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + within
     while len(tree := [leader, *leader.children(recursive=True)]) < at_least and time.monotonic() < deadline:
         time.sleep(0.02)
     return tree
@@ -130,7 +130,8 @@ async def test_real_chromium_hung_close_ends_descendants_before_releasing_capaci
     async def verify():
         owner = BrowserJob()
         await owner._start_impl()
-        processes = _whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3)
+        processes = await asyncio.to_thread(
+            _whole_tree, psutil.Process(owner._driver.transport.proc.pid), 3, within=30)
         assert len(processes) >= 3, 'Chromium descendants did not start'
         async def hang():
             await asyncio.Event().wait()
@@ -371,7 +372,7 @@ asyncio.run(main())
         # A short-lived Chromium helper can exit while the marker is locked.
         # Observe the live tree too, including replacements since publication.
         parent = psutil.Process(pids[0])
-        descendants = _whole_tree(psutil.Process(pids[1]), 3)
+        descendants = _whole_tree(psutil.Process(pids[1]), 3, within=30)
         assert len(descendants) >= 3
         # Only the job can stop suspended processes when the parent exits.
         for descendant in descendants:
