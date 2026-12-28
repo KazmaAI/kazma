@@ -224,11 +224,15 @@ def _row_to_commitment(row: sqlite3.Row) -> Commitment:
 
 # ── CRUD ───────────────────────────────────────────────────────────────────
 
-def _emit_event(conn: sqlite3.Connection, cid: str, event_type: str,
-                payload: dict[str, Any] | None = None) -> None:
+def _clear_closed_lesson(conn: sqlite3.Connection, cid: str) -> None:
     # Expiry and queue limits also close cards. Only the open card needs the proposed lesson.
     conn.execute("UPDATE commitments SET goal_text='', slots_json='{}', thread_id='' WHERE commitment_id=? "
                  "AND act='soul_delta' AND status IN ('aborted','expired','committed')", (cid,))
+
+
+def _emit_event(conn: sqlite3.Connection, cid: str, event_type: str,
+                payload: dict[str, Any] | None = None) -> None:
+    _clear_closed_lesson(conn, cid)
     conn.execute(
         "INSERT INTO commitment_events (commitment_id, event_type, payload_json, created_at) "
         "VALUES (?, ?, ?, ?)",
@@ -390,6 +394,15 @@ def _space(tenant_id: str | None) -> str:
     return require_space_id()
 
 
+def forget_lesson_card(card: Commitment) -> None:
+    if card.status == "needs_confirm":
+        if not update_status(card.commitment_id, "aborted", expected=card.status, result={"code": "turn_forgotten"}):
+            logger.warning("Waiting lesson unavailable at forget")
+    else:
+        with _connect() as conn:
+            _clear_closed_lesson(conn, card.commitment_id)
+
+
 def list_pending_soul(tenant_id: str | None = None) -> list[Commitment]:
     """All needs_confirm soul_delta commitments (the confirm-card queue)."""
     tenant_id = _space(tenant_id)
@@ -434,7 +447,7 @@ def list_by_thread(
 
 
 def _list_recorded(
-    thread_id: str, *, tenant_id: str | None = None, turn_ids: list[str] | None = None,
+    thread_id: str, *, tenant_id: str | None = None, turn_ids: list[str] | None = None, lessons: bool = False,
 ) -> list[Commitment]:
     """The thread's commitments, read without creating the database or its schema.
 
@@ -458,10 +471,14 @@ def _list_recorded(
         columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(commitments)")}
         needed = {"commitment_id", "thread_id", "turn_id", "tenant_id", "goal_text", "slots_json",
                   "evidence_json", "conflicts_json", "result_json"}
+        if lessons and not columns:
+            return []
         if not needed <= columns:
             raise NotReadableError("commitments")
         where = "thread_id = ?"
         args: list[Any] = [thread_id]
+        if lessons:
+            where, args = "act='soul_delta' AND (goal_text!='' OR slots_json!='{}')", []
         if turn_ids is not None:
             if not turn_ids:
                 return []

@@ -67,10 +67,10 @@ def test_confirm_not_found(client):
     assert r.json()["code"] == "not_found"
 
 
-@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word", "overlap", "merged_word"])
+@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word", "overlap", "merged_word", "draft_word"])
 def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     from kazma_core.memory import forget
-    from kazma_core.safety.commitment.store import list_pending_soul
+    from kazma_core.safety.commitment.store import _connect, list_pending_soul
     from kazma_core.skills import self_improvement as si
 
     monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(tmp_path / "memory_state.db"))
@@ -82,9 +82,11 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     if remove in ("replace", "prior", "word", "overlap", "merged_word"):
         first = mint_soul_commitment(earlier, agent_id=agent, source={"chat": "earlier", "turn": 1})
         assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
-    source = {"chat": "brief", "turn": 3, "turn_uid": "brief-3"}
-    if remove == "legacy":
-        source.pop("turn_uid")
+        if remove == "word":
+            with _connect() as db:
+                db.execute("UPDATE commitments SET goal_text=?, slots_json=? WHERE commitment_id=?",
+                           (old, '{"agent_id":"reports-word","delta":"Include the date in reports."}', first))
+    source = {"chat": "brief", "turn": 3, **({} if remove == "legacy" else {"turn_uid": "brief-3"})}
     assert not apply_agent_mutation(agent, lesson, source=source, replaces=old, question="private-question")
     pending, = list_pending_soul()
     assert "private-question" not in str(pending.slots)
@@ -98,17 +100,18 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
         assert not list_pending_soul()
     elif remove in ("prior", "overlap"):
         si.forget_lessons_from(["earlier"])
-    elif remove in ("word", "merged_word"):
-        si.forget_lessons([key for key, value in si.lesson_items() if value == earlier])
-    from kazma_core.safety.commitment.store import get_commitment
-    if remove in ("turn", "chat", "prior", "word", "overlap", "merged_word"):
+    elif remove.endswith("word"):
+        si.forget_lessons([key for key, value in si.lesson_items() if value == (lesson if remove == "draft_word" else earlier)])
+    if remove in ("turn", "chat", "prior", "overlap") or remove.endswith("word"):
         assert get_commitment(pending.commitment_id).status == "aborted"
     response = client.post(f"/api/commitment/soul/{pending.commitment_id}/confirm")
     ended = get_commitment(pending.commitment_id)
     assert not ended.slots and not ended.goal_text
-    if remove in ("turn", "chat", "keep", "legacy", "prior", "word", "overlap", "merged_word"):
+    if remove not in ("replace", "absent"):
         assert response.status_code == 409 and response.json()["code"] == "turn_forgotten"
         assert not si._held_lessons(agent, None)
+        if remove == "word":
+            assert not get_commitment(first).goal_text
     else:
         assert response.is_success and si._held_lessons(agent, None) == [lesson]
         assert si.forget_lessons_from(["brief"], 3, turn_uid="brief-3") == 1

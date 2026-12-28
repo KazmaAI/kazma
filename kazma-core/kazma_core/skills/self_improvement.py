@@ -896,8 +896,12 @@ def lesson_items(tenant_id: str | None = None) -> list[tuple[str, str]]:
     or written (the approval card of a forget by text reads it,
     ``memory.forget_by_text``; until 2026-12-02 its count ran the legacy
     migration, a write on a read path)."""
+    from kazma_core.safety.commitment.store import _list_recorded
     out: list[tuple[str, str]] = []
     for space in _soul_spaces(tenant_id):
+        for card in _list_recorded("", tenant_id=space, lessons=True):
+            if (agent := card.slots.get("agent_id")) and (text := card.slots.get("delta")):
+                out.append((_lesson_id(space, agent, "soul", text), text))
         data = _load_agent_evolution(space)
         if space == _owner_space() and not (data.get("agents") or {}):
             data = _legacy_evolution() or data
@@ -947,14 +951,12 @@ def forget_lessons(ids: Any, tenant_id: str | None = None) -> int:
     with _agent_evo_lock:
         _migrate_legacy_evolution_if_present()
         for space in _soul_spaces(tenant_id):
-            from kazma_core.safety.commitment.store import list_pending_soul, update_status
-
-            for pending in list_pending_soul(space):
+            from kazma_core.safety.commitment.store import _list_recorded, forget_lesson_card
+            for pending in _list_recorded("", tenant_id=space, lessons=True):
                 agent = pending.slots.get("agent_id")
                 ids = {_lesson_id(space, agent, "soul", pending.slots.get(k) or "") for k in ("delta", "replaces")}
                 if wanted & ids or wanted.intersection(pending.slots.get("merged_ids") or ()):
-                    if not update_status(pending.commitment_id, "aborted", expected="needs_confirm", result={"code": "turn_forgotten"}):
-                        logger.warning("[SelfImprovement] pending lesson unavailable at forget")
+                    forget_lesson_card(pending)
             # A read first, so a Soul with nothing to forget is not written.
             if not strip(space, copy.deepcopy(_load_agent_evolution(space))):
                 continue
@@ -984,25 +986,15 @@ def _source_key(src: dict[str, Any]) -> tuple[str, str, str]:
 def _source_groups(item: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """Each independent teaching needs every contributor to its rewrite."""
     sources = _sources(item)
-    if "groups" not in item:
-        return [sources]
-    return [[sources[i] for i in group] for group in item["groups"]]
+    return [[sources[i] for i in group] for group in item.get("groups", [range(len(sources))])]
 
 
 def _pack_sources(item: dict[str, Any], groups: list[list[dict[str, Any]]]) -> None:
     """Store each source once. Group indices distinguish repeats from rewrites."""
-    sources: list[dict[str, Any]] = []
-    indices = []
-    by_turn: dict[tuple[str, str, str], int] = {}
-    for group in groups:
-        positions = []
-        for src in group:
-            index = by_turn.setdefault(_source_key(src), len(sources))
-            if index == len(sources):
-                sources.append(src)
-            positions.append(index)
-        indices.append(positions)
-    item.update(source=sources[0], also_from=sources[1:], groups=indices)
+    unique = {_source_key(src): src for group in groups for src in group}
+    first, *rest = unique.values()
+    index = {key: i for i, key in enumerate(unique)}
+    item.update(source=first, also_from=rest, groups=[[index[_source_key(s)] for s in group] for group in groups])
 
 
 def _lesson_history(history: list[dict[str, Any]], standing: list[str]) -> list[dict[str, Any]]:
@@ -1012,20 +1004,13 @@ def _lesson_history(history: list[dict[str, Any]], standing: list[str]) -> list[
         if stale is not None:
             history.remove(stale)
             continue
-        # At most twelve distinct lessons. Fold the oldest repeated teaching
-        # into its next copy. Source-free worker entries need no provenance.
-        counts = Counter(h["delta"] for h in history)
+        # Fold the oldest repeat into its next copy, keeping worker entries separate.
         for i, older in enumerate(history):
-            if counts[older["delta"]] < 2:
-                continue
-            if not _sources(older):
-                if any(h["delta"] == older["delta"] and not _sources(h) for h in history[i + 1:]):
-                    history.pop(i)
-                    break
-                continue
-            target = next((h for h in history[i + 1:] if h["delta"] == older["delta"] and _sources(h)), None)
+            sourced = bool(_sources(older))
+            target = next((h for h in history[i + 1:] if h["delta"] == older["delta"] and bool(_sources(h)) == sourced), None)
             if target:
-                _pack_sources(target, _source_groups(target) + _source_groups(older))
+                if sourced:
+                    _pack_sources(target, _source_groups(target) + _source_groups(older))
                 history.pop(i)
                 break
     return history
@@ -1115,14 +1100,10 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
     with _agent_evo_lock:
         _migrate_legacy_evolution_if_present()
         for space in _soul_spaces(tenant_id):
-            from kazma_core.safety.commitment.store import list_pending_soul, update_status
-
-            for pending in list_pending_soul(space):
+            from kazma_core.safety.commitment.store import _list_recorded, forget_lesson_card
+            for pending in _list_recorded("", tenant_id=space, lessons=True):
                 if came_from_it(pending.slots):
-                    ended = update_status(pending.commitment_id, "aborted", expected="needs_confirm",
-                                          result={"code": "turn_forgotten"})
-                    if ended is None:
-                        logger.warning("[SelfImprovement] pending lesson unavailable at forget")
+                    forget_lesson_card(pending)
             counted = [0]
 
             def change(data: dict[str, Any]) -> bool:
