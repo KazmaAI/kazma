@@ -272,7 +272,7 @@ and a job that is red on day one gets ignored.
 
 **Accepted: `KAZMA_DATA_DIR` does not isolate a Postgres-backed
 ConfigStore**, by design. The settings store picks Postgres from
-`KAZMA_DB_BACKEND` / `KAZMA_DATABASE_URL` only, so a script that sets only the
+`KAZMA_DB_BACKEND` / `KAZMA_DATABASE_URL` (or `DATABASE_URL`) only, so a script that sets only the
 data folder on a machine with `.env` loaded reads, and can write, the real
 settings store. Making the data folder imply SQLite would detach a relocated
 install from its own database, so the answer is visibility: a boot warning
@@ -303,12 +303,13 @@ door (`db/space_doors.py`); the callers known to go through none are listed in
 `KNOWN_OPEN` in `tests/_space_door_lists.py`, empty on 2026-12-17. With Spaces
 off, the vault's tripwire is the only guard: a read with no tenant bound that
 misses a name stored under a tenant logs one WARNING naming the tenant, never
-the value (`tests/test_vault_scoped_miss_tripwire.py`). Provider keys and mail
-and calendar sign-ins are install-scoped, so they need no tenant. The vault
+the value (`tests/test_vault_scoped_miss_tripwire.py`). Provider keys are install-scoped, and so are mail
+and calendar sign-ins until Spaces is on, so they need no tenant. The vault
 falls back from a tenant to the install, never the reverse.
 
 **Accepted, by design: X connector credentials need a tenant bound to
-read.** Provider keys, mail and calendar are install-scoped; X stays per
+read.** Provider keys are install-scoped, and so are mail and calendar until
+Spaces is on; X stays per
 tenant, because the account the agent posts as is an authorization
 question, not a storage one. Every background reader binds its tenant:
 scheduled posts their post's (`x_api/scheduled_fire.py`), the mentions
@@ -455,7 +456,7 @@ reason it is kept).
 `classify_mcp_tool` still labels `get_file`, `read_env`, `get_ssh_key` and
 `list_env_vars` as **safe**. For a server without the trust mark that label
 is not a gate. The tool runs only when it is on `KAZMA_MCP_SAFE_ALLOWLIST`, or when that specific call was
-approved. `KAZMA_PRODUCTION=1` does not add names to the allowlist, and the
+approved (a standing approval you gave counts). `KAZMA_PRODUCTION=1` does not add names to the allowlist, and the
 turn-wide "graph owns HITL" flag is not an approval of the call. A server
 marked `trust: trusted` is an explicit opt-in: its ordinary reads skip the
 executor gate, by the names the server gave them. A name that holds a word of
@@ -487,8 +488,10 @@ rewritten `hitl_gates.db` and forged approvals for everything after. Adding a
 second, weaker version of that mechanism for clients with *less* identity is
 the wrong direction.
 
-The designed answer to twenty prompts already exists and is the better one:
-`KAZMA_MCP_SAFE_ALLOWLIST` names the specific tools you want unattended. It is
+The designed answer to twenty prompts already exists for the tools of the MCP
+servers Kazma uses, and is the better one:
+`KAZMA_MCP_SAFE_ALLOWLIST` names the specific tools you want unattended (it
+does not cover Kazma's own tools, such as `file_write`). It is
 explicit rather than implicit, per-tool rather than per-session, and lives in
 configuration where it can be audited — instead of a time window nobody
 remembers opening. Documented in `.env.example`, `THREAT_MODEL.md` and
@@ -509,8 +512,8 @@ attempts produced three different wrong numbers before the probe settled it.
 
 ## The commitment / date guard
 
-**Accepted trade-offs:** each is the friction the guard keeps so that it never
-lets a wrong date through; none lets one through.
+**Accepted trade-offs:** each is the friction the guard keeps so that a date
+that contradicts a stored one is held back.
 
 **Short relative reminders are unchecked when the text names no subject.**
 "Remind me in 10 minutes" still schedules. An offset longer than 24 hours is
@@ -540,7 +543,7 @@ date can still be refused after a bare confirmation.
 **The test count is the Tests badge in `README.md`**; this page keeps no
 number of its own.
 
-**Accepted, ratcheted: timing, not order.** 50 `sleep_then_assert` sites (a
+**Accepted, ratcheted: timing, not order.** 49 `sleep_then_assert` sites (a
 test that sleeps under two seconds, then asserts) are on the ratchet in
 `tests/test_debt_ratchet.py` and may only go down. Each needs reading: where
 the sleep is the stimulus, it is correct. Order dependence is closed as a
@@ -611,7 +614,7 @@ not by how it is spelled. Still open:
 - On Windows, the Low integrity level (`security/low_integrity.py`, off by
   default) stops both from writing Kazma's files and from reading its
   secrets. Reading its other stores stays possible.
-- A Postgres gate registry is not a file, so no path rule covers it. A file
+- A store kept in Postgres is not a file, so no path rule covers it. A file
   tool cannot write a Postgres table either.
 
 ---
