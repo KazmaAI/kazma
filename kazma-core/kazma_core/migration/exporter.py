@@ -499,9 +499,8 @@ def _count_tables(db_path: Path) -> dict[str, int]:
 
 
 def _export_workspaces(dest: Path) -> str:
-    """Write a SQLite file containing only the ``workspaces`` table, each row
-    with its space. Returns the folder of the workspace in use, the owner's
-    while Spaces is on ("" for none).
+    """Write a SQLite file containing only the ``workspaces`` table, each row with its
+    space. Returns the folder in use, with Spaces on the owner's ("" for none).
 
     Reads via WorkspaceStore (backend-agnostic) so it works under Postgres too.
     """
