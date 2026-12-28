@@ -44,9 +44,12 @@ The single source of truth for a document's **direction + design + chrome**.
   `kazma_core/documents/arabic.py`.
 - `shape_arabic` — the content holds *any* right-to-left character, so a visual
   engine must shape it. A different question from `direction`: a mostly-English
-  document quoting Arabic is LTR **and** needs shaping.
+  document quoting Arabic is LTR **and** needs shaping. (Looked for in the title,
+  subtitle, header, footer and headings, the first 1,500 characters of each
+  section and the first 12 rows of each table.)
 - `block_direction(text)` — the direction of one block. A document need not be
-  one language; every engine resolves each block on its own, and a block with no
+  one language; every engine but XLSX (one direction for the whole workbook)
+  resolves each block on its own, and a block with no
   strong character (a rule, a bare number, a date) inherits the document
   direction.
 - `theme` — colours, fonts, sizes, page size (A4), shared from `style_theme.THEME`.
@@ -71,9 +74,10 @@ The single source of truth for a document's **direction + design + chrome**.
 ### Layer 2 — `ContentModel` (`kazma_core/documents/content_model.py`)
 
 Format-agnostic blocks: `Title`, `Heading`, `Body` (Markdown), `Table`, `TOC`,
-`Citation`, plus header/footer/metadata. Every input path produces this tree;
-every *document-shaped* engine consumes it. (XLSX/PPTX keep their own
-sheets/slides payloads — see below — but still consume a `DocProfile`.)
+`Citation`, plus header/footer/metadata. Word, PDF and HTML documents are
+generated from this tree. (XLSX/PPTX keep their own
+sheets/slides payloads — see below — but still consume a `DocProfile`; Markdown
+output takes only its labels from one.)
 
 ### Layer 3 — engines (`kazma_core/documents/engines/`)
 
@@ -113,8 +117,8 @@ These are the non-obvious facts each engine encodes once:
   the process tree on timeout. Each conversion first copies the bundled faces
   into LibreOffice's own profile (`fonts.give_soffice_the_bundled_fonts`):
   LibreOffice uses only system and profile fonts, and a host or worker image
-  without IBM Plex rendered DejaVu Sans and Noto Serif. Without LibreOffice, or when it fails, the
-  reportlab path is used with a warning; it shapes each paragraph once
+  without IBM Plex rendered DejaVu Sans and Noto Serif. Without LibreOffice, or when the conversion fails,
+  the reportlab path is used instead, normally with a warning; it shapes each paragraph once
   (`arabic.shape_spans`) and refuses to render (`arabic_font_unavailable`)
   rather than emit a blank Arabic PDF when no font covers the Arabic
   presentation forms. Documents without RTL script stay on reportlab directly.
@@ -123,6 +127,7 @@ These are the non-obvious facts each engine encodes once:
   Arabic, regular and bold, as Word embeds fonts (obfuscated font parts and
   `w:embedTrueTypeFonts`, `engines/docx_fonts.py`). Without it, a device with
   no IBM Plex drew the file in another face. It adds about 210 KB a file, compressed.
+  If embedding fails, the file is saved without the fonts and the log says so.
 - **Every font slot names the house face** — an Office file names a face in
   far more places than its text: each run has three slots (Latin, East Asian
   and complex script; Arabic is drawn from the complex-script one), and
@@ -165,7 +170,7 @@ These are the non-obvious facts each engine encodes once:
   In LibreOffice an embedded font is used in a Word file and ignored in a
   deck, whatever the font (measured in Kazma's worker image).
 - **Per block, not per document** — a bilingual document keeps each language's
-  blocks aligned to their own reading start in every engine: `w:bidi` per
+  blocks aligned to their own reading start in every engine but XLSX: `w:bidi` per
   paragraph (DOCX), per-block styles (PDF), a `dir` wrapper (HTML).
 - **Tables** read in their own language, whatever the document's
   (`profile.table_direction`): an English table in an Arabic document reads
@@ -176,8 +181,8 @@ These are the non-obvious facts each engine encodes once:
   `tests/test_document_table_direction.py` checks this through real
   LibreOffice.
 - **One type scale** — `theme_cs_size()` sizes complex script in DOCX
-  (`w:szCs`), HTML and the PDF engine alike, so the same document paginates the
-  same way in each. `tests/test_document_layout.py` measures this on rendered
+  (`w:szCs`), HTML and the PDF engine alike, so a document is set in the same
+  size in each. `tests/test_document_layout.py` measures this on rendered
   PDFs.
 - **PPTX** — paragraph RTL needs `rtl="1"` **and** an explicit `algn`
   alignment; `rtl` alone leaves text left-aligned (inherits the layout).
@@ -189,11 +194,17 @@ These are the non-obvious facts each engine encodes once:
 
 ## 4. The pipeline
 
-All generation and Markdown→X conversion flows through one translator:
-`renderer_worker._build_model_and_profile(payload)` → `(ContentModel, DocProfile)`
-→ the chosen engine. The skill layer, the service layer, and the HTTP `/generate`
-endpoint all reach the engines through this single door, so a design change
-applies to every output at once.
+Every job goes through one door, the renderer worker
+(`renderer_worker._render`): the skill layer, the service layer, and the HTTP
+`/generate` endpoint all reach the engines there. The design lives in
+`DocProfile`, so a change to it applies to every output at once.
+
+| Job | Way to the file |
+|---|---|
+| DOCX, PDF or HTML from a payload; Markdown→DOCX | `_build_model_and_profile(payload)` → `(ContentModel, DocProfile)` → the engine |
+| XLSX or PPTX from a payload | its own sheets or slides and a `DocProfile` → the engine |
+| Markdown from a payload | written directly; only the labels come from a `DocProfile` |
+| Markdown→HTML, Markdown→PDF | `HtmlEngine.render_markdown`; for PDF then WeasyPrint (without WeasyPrint, the PDF engine) |
 
 **A Markdown source keeps its shape:** a hard line break (two trailing spaces
 or a backslash) stays a line break in paragraphs and quotes; a section's
@@ -213,9 +224,9 @@ formatting by design.
 paragraphs, lists, tables, `dir` marks) goes into the `HtmlEngine` shell, with
 the brand face embedded, heading bars and the table style; its own fonts,
 colours, presentation attributes and CSS are dropped, and the page breaks it
-asked for are kept. The printed page carries the DOCX engine's chrome: the
-short brand at the top, and the brand with the page number at the bottom, on
-the reading-start side (`HtmlEngine.page_chrome_css`). Paragraphs written as
+asked for are kept. The printed page carries the page number at the bottom, on
+the reading-start side (`HtmlEngine.page_chrome_css`), and no Kazma brand:
+Kazma did not write the document. Paragraphs written as
 list items ("▪ …") become a list, bullet and check symbols the face lacks are
 drawn as • and ✓, and a Latin run in right-to-left text is marked, so
 "50 °C" does not draw "C° 50". The path-based tool
@@ -262,9 +273,11 @@ it has its own shape (like sheets/slides), keep that payload but consume the
 ## 6. Verification
 
 `scripts/verify_documents.py` generates Arabic + English samples for all six
-formats and checks each for the expected theme + direction signals, including a
-**rendered-PDF pixel check** (Arabic on the right, English on the left) that
-XML-flag assertions cannot make. Run it before any rendering change:
+formats and checks each for the expected labels, theme or direction, including
+where the text stands on the **rendered PDF page** (Arabic on the right, English
+on the left), which XML-flag assertions cannot show; without LibreOffice or
+PyMuPDF the PDF part is skipped. Run it before any rendering change; its three
+colour checks (HTML, XLSX, PPTX) still look for the old palette and fail today:
 
 ```bash
 python scripts/verify_documents.py
@@ -277,9 +290,10 @@ complex-script `szCs/bCs`, the PPTX `algn`, and the cross-format theme tokens.
 complex-script type scale, RTL table column order, per-block direction and
 alignment, headings kept with their text, and shaped lines inside their
 column. `tests/test_document_table_direction.py` (each table in its own
-language), `tests/test_document_house_bullets.py` (bullets in the house face)
-and `tests/test_document_html_house_style.py` (HTML→PDF in the house style)
-render through real LibreOffice. `tests/test_docx_rtl_visual.py` skips without
+language) and `tests/test_document_house_bullets.py` (bullets in the house face)
+render through real LibreOffice. `tests/test_document_html_house_style.py` checks
+the HTML that HTML→PDF prints in the house style, without printing it.
+`tests/test_docx_rtl_visual.py` skips without
 LibreOffice or PyMuPDF.
 The fidelity corpus (`kazma_core/documents/fidelity.py`) also renders English,
 Arabic and bilingual DOCX, HTML and PDF with these engines and parses them
@@ -294,7 +308,7 @@ rich-content capabilities:
 
 | Feature | Where | Notes |
 |---|---|---|
-| **Code/syntax highlighting** | `documents/rich_render.py`, `engines/html.py` | Fenced code blocks get syntax-colored output in both **HTML and PDF** render paths. |
+| **Code/syntax highlighting** | `documents/rich_render.py`, `engines/html.py` | Fenced code blocks get syntax-colored output in HTML and in PDFs made by reportlab; the DOCX→PDF route (documents with Arabic) prints them in one color. |
 | **XLSX charts** | `engines/xlsx.py` | `BarChart` / `LineChart` (+ more types) with **multi-series** support and **axis titles** via `add_chart`. |
 | **Pictures** | `documents/image_inputs.py`, `documents/image_clean.py`, the engines | A picture is placed where its line stands, centred, with its caption under it, in Word, PDF and HTML; a slide's picture goes beside its text. See [Pictures in a document](#pictures-in-a-document). |
 | **Real PDF TOC** | PDF engine | Structural table-of-contents generated from heading outline (not just an outline field). |
@@ -339,7 +353,7 @@ document call never fetches anything. At most 40 pictures, 20 MB each and
 160 MB together.
 
 **What is refused, and why.** Everything below refuses the call before
-anything is made, naming the picture:
+anything is made, naming the picture or the limit:
 
 - an address instead of a file (the message names `download_image`);
 - a file the file tools may not read (a Kazma store or secret file among them);
@@ -369,9 +383,10 @@ no text chunks, no comments, and nothing a polyglot file carried beside its
 pixels. A picture the worker cannot read fails the document with
 `invalid_image`, and the error names the user's file.
 
-**How it is placed.** Each picture is centred, as wide as the page allows
-(6.5 in), never more than 8 in tall, and never drawn larger than its own size
-on a 96 dpi screen, so a small logo is not blown up. The caption follows in
+**How it is placed.** In Word, PDF and HTML each picture is centred, as wide as
+the page allows (6.5 in), never more than 8 in tall, and never drawn larger than
+its own size on a 96 dpi screen, so a small logo is not blown up; a slide's
+picture fills its place on the slide, keeping its shape. The caption follows in
 its own language's direction. A legacy `images` payload naming no approved
 picture is still skipped; a picture that was approved and cleaned and cannot
 be embedded fails the document, never a document without it.

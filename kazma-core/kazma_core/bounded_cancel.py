@@ -129,14 +129,20 @@ async def wait_then_cancel(
 
 async def wait_for_bounded(
     aw: Awaitable[_T], timeout: float, *, what: str, cancel_timeout: float = 5.0,
+    deadline: asyncio.Timeout | None = None,
 ) -> _T:
     """``asyncio.wait_for`` whose cancel on timeout is bounded too.
 
     Returns *aw*'s result or raises its exception; raises ``TimeoutError``
     after *timeout* seconds, having waited at most *cancel_timeout* more for
     *aw* to end. A cancel of the caller cancels *aw* the same bounded way.
+
+    For a limit that *aw* can pause, pass *deadline*: a fresh
+    ``asyncio.timeout(None)`` that *aw* knows and this wait enters.
     """
     task = asyncio.ensure_future(aw)
+    if deadline is not None:
+        return await _wait_on(task, deadline, timeout, what, cancel_timeout)
     try:
         await asyncio.wait({task}, timeout=max(0.0, timeout))
     except asyncio.CancelledError:
@@ -146,6 +152,29 @@ async def wait_for_bounded(
         return task.result()
     await cancel_and_wait(task, what=what, timeout=cancel_timeout)
     raise TimeoutError(f"{what} did not finish in {timeout:.0f} s")
+
+
+async def _wait_on(
+    task: asyncio.Future[_T], deadline: asyncio.Timeout, timeout: float, what: str, cancel_timeout: float,
+) -> _T:
+    """:func:`wait_for_bounded` on a limit that *task* can move. A result that
+    comes in the same moment as the limit is kept; a Stop always ends the wait."""
+    unfinished = False
+    try:
+        async with deadline:
+            deadline.reschedule(asyncio.get_running_loop().time() + max(0.0, timeout))
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                unfinished = not task.done()
+                if not deadline.expired():
+                    deadline.reschedule(None)  # a Stop has the whole bound to clean up
+                await cancel_and_wait(task, what=what, timeout=cancel_timeout)
+                raise
+    except TimeoutError:
+        if unfinished:
+            raise
+    return task.result()
 
 
 def _retrieve(task: asyncio.Future[Any], what: str) -> None:

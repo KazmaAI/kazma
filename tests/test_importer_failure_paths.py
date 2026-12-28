@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ from kazma_core.migration import importer
 from kazma_core.migration.bundle import BUNDLE_VERSION, Manifest
 from kazma_core.migration.importer import import_bundle
 from kazma_core.migration.vault_pairing import sync_vault_key
+from kazma_core.stores import workspaces
 
 
 def _sqlite_bytes(tmp: Path, name: str, marker: str) -> bytes:
@@ -138,6 +140,40 @@ def test_the_old_rollback_rule_deletes_it(tmp_path: Path) -> None:
     with patch("kazma_core.paths.data_dir", lambda **_: data):
         importer._rollback_sqlite_swap(empty_backup, ["cron.db"], paths, data, set())
     assert not live.exists()
+
+
+@pytest.mark.parametrize("fails", ["the list of workspaces", "a file"])
+def test_rollback_leaves_the_files_of_the_data_folder(tmp_path: Path, target, fails: str) -> None:
+    """The databases are put back. The same file, never copied for that, was
+    deleted with them: its name stood in the list of installed databases."""
+    data, _env = target
+    (data / "notes.txt").write_text("mine", encoding="utf-8")
+    (data / "photos").mkdir()
+    _write_sqlite(data / "settings.db", "ORIGINAL-LIVE")
+    listed = tmp_path / "workspaces.db"
+    with closing(sqlite3.connect(listed)) as conn:
+        workspaces.ensure_table(conn)
+        conn.execute("INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('w', 'New', '/new', '2026')")
+        conn.commit()
+    if fails == "the list of workspaces":
+        with closing(sqlite3.connect(data / "settings.db")) as conn:
+            workspaces.ensure_table(conn)
+            conn.executescript(
+                "INSERT INTO workspaces (id, name, root_path, created_at) VALUES ('old', 'Old', '/old', '2026');"
+                "CREATE TRIGGER no BEFORE INSERT ON workspaces BEGIN SELECT RAISE(ABORT, 'bad workspace'); END;")
+    report = import_bundle(_bundle(tmp_path / "b.zip", {
+        "meta.env": "KAZMA_VAULT_KEY=\n", "config.yaml": "{}\n", "pathmap.json": "{}\n",
+        "data/cron.db": _sqlite_bytes(tmp_path, "cron.db", "FROM-BUNDLE"), "data/workspaces.db": listed.read_bytes(),
+        "assets/notes.txt": "mine", "assets/new.txt": "new",
+        **({"assets/photos": "a file where a folder is"} if fails == "a file" else {}),
+    }), target_workspace_root=str(tmp_path))
+    assert not report.ok and not (data / "cron.db").exists()
+    assert (data / "notes.txt").read_text(encoding="utf-8") == "mine"
+    if fails == "the list of workspaces":
+        assert report.errors == ["the list of workspaces could not be restored: bad workspace"]
+        assert not (data / "new.txt").exists(), "nothing goes on after it"
+        with closing(sqlite3.connect(data / "settings.db")) as conn:
+            assert conn.execute("SELECT name FROM workspaces").fetchall() == [("Old",)]
 
 
 # ── AUD-004 ────────────────────────────────────────────────────────────────

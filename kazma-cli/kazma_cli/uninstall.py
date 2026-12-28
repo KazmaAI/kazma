@@ -192,7 +192,7 @@ def _service_items(machine: Machine, owner: str | None) -> list[Item]:
         guard = str(root / "scripts" / "service" / "kazma_guard.py")
         items.append(Item("Stop Kazma (through its guard, once no chat is running)", "remove",
                           argv=(machine.python, "-P", guard, "--pause", "--stop", "--reason", "uninstall"),
-                          ok_codes=(0, 1, 2)))
+                          ok_codes=(0, 1, 2, 5) if elsewhere else (0, 1, 2)))
         if machine.os_name == "windows" and not elsewhere:
             if owner is not None:
                 items.append(Item(f"Stop the guard ({SERVICE_TASK} task)", "remove",

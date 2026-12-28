@@ -36,8 +36,8 @@ There is **no** `kazma-memory` package (retired; V2 lives in `kazma_core.memory`
 ## Critical rules (see AGENTS.md)
 
 1. Model + provider always switch together (`model_registry.py`).
-2. Platform IDs never enter LangGraph state (`SessionStore` only).
-3. Three HITL **execution** paths (graph interrupt, swarm bus, pipeline checkpoints) + one **registry** (`hitl_gates.db`). Swarm FanOut is tri-state, not first-wins.
+2. Keep raw platform fields out of top-level LangGraph state. `SessionStore` holds the context and `_gateway` carries the delivery target.
+3. Three HITL **execution** paths (graph interrupt, swarm bus, pipeline checkpoints) + one **registry** (`hitl_gates.db`). A shared swarm approval is first-wins. The first valid approval or denial settles the pending row once (`shared_approvals.resolve`). A denial is final.
 4. IDE mutations go through `LocalToolRegistry` (shared HITL).
 5. ConfigStore singleton via `get_config_store()`; sensitive keys prefer the vault when `KAZMA_VAULT_KEY` is set.
 6. Turn Delivery: `close_turn` is the only closer; the client projects; no second painter (`chat.js`).

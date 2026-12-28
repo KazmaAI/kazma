@@ -9,7 +9,7 @@
 **Earlier deep audits:** `docs/audits/AUDIT_DEEP_STRUCTURE_2026-08-19.md`, `docs/audits/AUDIT_INDUSTRY_STACK_2026-08-25.md`  
 **Companion docs:** `docs/docs/ops/diagnosis-map.md`, `docs/docs/guide/architecture.md`, `AGENTS.md`
 
-**Honesty note:** This map prioritizes **production-wired paths** and catalogs **all source modules** under main packages. Generated artifacts (`docs/node_modules`, `docs/build`, `__pycache__`, `.venv`) are excluded. Library-only modules are labeled **[LIBRARY]**.
+**Honesty note:** This map prioritizes **production-wired paths** and lists selected source modules under main packages. Generated artifacts (`docs/node_modules`, `docs/build`, `__pycache__`, `.venv`) are excluded. Library-only modules are labeled **[LIBRARY]**.
 
 ---
 
@@ -17,22 +17,22 @@
 
 ### Philosophy
 
-Kazma is a **multi-platform autonomous agent framework**: one **LangGraph supervisor brain**, many **mouths** (Telegram/Discord/Slack/Web/TUI/`kazma ask`/`kazma acp`), one **IDE/tool execution layer**, and optional **swarm multi-worker orchestration**. Platform IDs never enter LangGraph state. Danger tools require **HITL** (three execution paths: graph interrupt, swarm bus, pipeline checkpoint) plus one **gate registry** (`hitl_gates.db`). A shared swarm approval records the first valid approval or denial. Config is runtime-mutable via **ConfigStore** (SQLite or Postgres). There is **no** `kazma-memory` package.
+Kazma is a **multi-platform autonomous agent framework**: one **LangGraph supervisor brain**, many **mouths** (Telegram/Discord/Slack/Web/TUI/`kazma ask`/`kazma acp`), one **IDE/tool execution layer**, and optional **swarm multi-worker orchestration**. The gateway keeps raw platform fields out of top-level graph state and passes the delivery target in `_gateway`. Danger tools require **HITL** (three execution paths: graph interrupt, swarm bus, pipeline checkpoint) plus one **gate registry** (`hitl_gates.db`). A shared swarm approval records the first valid approval or denial. Config is runtime-mutable via **ConfigStore** (SQLite or Postgres). There is **no** `kazma-memory` package.
 
 ### Runtime requirements
 
 | Requirement | Notes |
 |-------------|--------|
-| Python | 3.11–3.14 |
+| Python | 3.11.5–3.14 |
 | Default data | `kazma-data/` SQLite WAL |
 | Optional RAG | `[rag]` → ChromaDB + sentence-transformers |
-| Optional multi-replica | `[postgres]` + `KAZMA_DATABASE_URL` |
+| Optional Postgres | `[postgres]` + `KAZMA_DATABASE_URL`; still one running server per data folder |
 | Default bind | Loopback preferred; Docker `0.0.0.0` with secret |
 
 ### Operational boundaries
 
 - **Single-operator trusted host** by default.  
-- **Production profile:** `KAZMA_PRODUCTION=1` (Docker code_exec, YOLO off, vault key required, workspace root required).  
+- **Production profile:** `KAZMA_PRODUCTION=1` (`python_exec` in a container and YOLO off unless you allow otherwise, vault key required, workspace root required).  
 - **Multi-user SaaS foundation:** platform RBAC + OIDC + opaque sessions + Postgres cutover.  
 - **Not:** multi-primary multi-region write DBs without external DB product.
 
@@ -90,7 +90,7 @@ Kazma is a **multi-platform autonomous agent framework**: one **LangGraph superv
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ DATASTORES                                                                   │
 │  ConfigStore (settings / vault / Soul) · SessionManager · checkpoints        │
-│  hitl_gates.db · turn journal / agent_artifacts.db                           │
+│  hitl_gates.db · turn journal (in memory) · agent_artifacts.db               │
 │  TaskStore · cron.db · memory_state.db + memory_ops.db (split, do not merge) │
 │  WorkspaceStore · optional Postgres (KAZMA_PG_TABLES, not whole-DB)          │
 └──────────────────────────────────────────────────────────────────────────────┘
@@ -110,7 +110,7 @@ kazma/
 ├── kazma.local.yaml.example # Local overrides template
 ├── docker-compose.yml       # Single-node container
 ├── docker-compose.postgres.yml
-├── docker-compose.ha.yml    # Multi-replica + optional nginx
+├── docker-compose.ha.yml    # One active replica + optional nginx
 ├── Dockerfile               # [rag,postgres] image
 ├── deploy/nginx-ha.conf
 ├── scripts/                 # backup, restore, migrate, smoke, entrypoint
@@ -135,7 +135,7 @@ kazma/
 | `agent_runner.py` | KazmaAgent lifecycle, graph ensure, turn timeout, Postgres/SQLite checkpointer |
 | `audit_logger.py` | Structured security/ops audit events |
 | `authority.py` | Context authority / compaction threshold helpers |
-| `authorization_flow.py` | **[LIBRARY]** Cross-division approval flows |
+| `authorization_flow.py` | Cross-division approval flows (used when `agent.division` is set) |
 | `compaction.py` | Message history compaction |
 | `config_loader.py` | Merged YAML (`kazma.yaml` + `kazma.local.yaml`) |
 | `config_schema.py` | Pydantic config models |
@@ -144,7 +144,7 @@ kazma/
 | `cost_breaker.py` | Session budget circuit breaker |
 | `cultural_context.py` / `cultural_context_enrichment.py` | Cultural prompt enrichment |
 | `dialect_detector.py` | Arabic dialect detection |
-| `division_sandbox.py` | **[LIBRARY]** Division-scoped sandbox |
+| `division_sandbox.py` | Division-scoped sandbox (used when `agent.division` is set) |
 | `exceptions.py` | Shared exception types |
 | `git_identity.py` | Bot git author identity for commits |
 | `google_llm.py` | Google/Vertex LLM paths |
@@ -153,13 +153,13 @@ kazma/
 | `language_lock.py` | Response language lock |
 | `llm_provider.py` | OpenAI-compatible LLM client, retries, reconfigure aclose |
 | `logging_config.py` | Logging setup |
-| `majlis.py` | **[LIBRARY]** Cultural orchestrator shell |
+| `majlis.py` | Majlis greeting and farewell replies |
 | `mcp_client.py` | Legacy/alternate MCP client helpers |
 | `metrics.py` | Metrics helpers |
 | `model_registry.py` / `model_registry_store.py` | Provider/model resolution + persistence |
 | `pacing.py` | Reply pacing for gateways |
 | `paths.py` | Data path resolution |
-| `permissions.py` | **[LIBRARY]** YAML permission manager |
+| `permissions.py` | YAML permission manager for local tools and division rules |
 | `personalities.py` | Personality prompts |
 | `providers.py` | Provider catalog helpers |
 | `rbac.py` | Division RBAC engine (enterprise) |
@@ -175,11 +175,11 @@ kazma/
 | `time_travel.py` | Checkpoint time-travel helpers |
 | `token_counter.py` / `tokenizer.py` | Token counting |
 | `tone_adapter.py` | Tone adaptation for platforms |
-| `tracing.py` | Langfuse/tracer integration |
+| `tracing/__init__.py` | Langfuse/tracer integration |
 | `url_utils.py` | URL helpers |
 | **agent/** | |
 | `agent/graph_builder.py` | Wires the graph; does **not** contain HITL/retry bodies |
-| `agent/graph_supervisor.py` | Supervisor node + `_call_llm_with_retry` (transient only) |
+| `agent/graph_supervisor.py` | Supervisor node + `_call_llm_with_retry` (transient errors and one compaction retry on context overflow) |
 | `agent/graph_tool_worker.py` | Commitment gate + HITL `interrupt()` + execute |
 | `agent/graph_respond.py` | Respond node; skips synthesis on `turn_failed` |
 | `agent/hitl_supersede.py` | Cancel pending HITL on new turn |
@@ -195,8 +195,6 @@ kazma/
 | **agent_skills/** | Agent Skills install/discover/parse |
 | **cron/** | `scheduler.py` SQLite cron + concurrency + shutdown |
 | **db/** | Postgres backend selection + pool + helpers |
-| **delegation/** | **[LIBRARY]** Parallel multi-agent design |
-| **docs/** | **[LIBRARY]** Doc generator |
 | **hub/** | Skill hub API/CLI/registry/validator |
 | **ide/** | IdeService, env_context, workspace_scope |
 | **mcp/** | AsyncMCPManager + UnifiedToolExecutor + classify_mcp_tool |
@@ -283,10 +281,10 @@ kazma/
 | Path | Purpose |
 |------|---------|
 | `scripts/backup_kazma.py` / `restore_kazma.py` | DR zip backup/restore |
-| `scripts/migrate_sqlite_to_postgres.py` | Full store migration |
+| `scripts/migrate_sqlite_to_postgres.py` | Copies settings, chat sessions, swarm tasks and worker metrics |
 | `scripts/smoke_production.py` | Production smoke suite |
 | `scripts/docker-entrypoint.sh` | Optional auto-migrate then uvicorn |
-| `deploy/nginx-ha.conf` | Multi-replica reverse proxy sample |
+| `deploy/nginx-ha.conf` | Reverse proxy sample for the HA compose service |
 
 ---
 
@@ -310,7 +308,7 @@ kazma/
 | Path | Module | Notes |
 |------|--------|-------|
 | Agent tools | `LocalToolRegistry` | file_*, shell_exec, python_exec, memory_*, config_*, spawn_agent(s), context_info |
-| MCP | `mcp/manager.py` | `force_danger=True`; prod HITL for non-allowlist |
+| MCP | `mcp/manager.py` | With approvals on, chat asks for every MCP tool outside `KAZMA_MCP_SAFE_ALLOWLIST`, even on trusted servers |
 | code_exec | `tools/code_exec.py` | Docker network=none preferred; import blocklist local |
 | shell_exec | tool_registry | shlex + `asyncio.to_thread(subprocess…)` (Windows SelectorEventLoop — never bare `create_subprocess_exec`); `_EXEC_CAPABLE_ARGS`; env scrub; HITL |
 | IDE | `ide/service.py` | All mutations via registry execute |
@@ -393,12 +391,12 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 | GET | `/health/details` | Secret | — | Debug details — **not public** (Wave 8 L-1; leaks model/MCP) (`health.py`) |
 | GET | `/health/deep` | Open | — | Real roundtrip canary, TTL 30s (`health.py`) |
 | GET | `/api/status` | Open | — | App status |
-| GET | `/api/telemetry` | Open | — | Light telemetry |
+| GET | `/api/telemetry/stream`, `/api/telemetry/snapshot` | Secret | — | Live telemetry and snapshot |
 | GET | `/login` | Open | — | Multi-mode login page |
 | GET/POST | `/api/auth/*` | Open (login/status/oidc) | — | Auth bootstrap (`routes_direct`) |
 | GET | `/api/auth/me` | Secret | — | Principal |
 | POST | `/api/chat/stream` | Secret | Graph HITL | SSE agent chat (`sse_chat`) |
-| WS | `/ws/chat` (if mounted) | Secret | Graph HITL | WS chat (`chat.py`) |
+| WS | `/ws/chat/{session_id}` | Secret | Pending card updates | Telemetry and cursor resume (`routes/ws_chat.py`). Send turns over SSE. |
 | POST | `/api/approve/{thread_id}` | Secret | Resume interrupt | HITL approve/deny/yolo scope |
 | GET/POST | `/api/ide/*` | Secret | Bus HITL on mutate | IDE backend (`ide_api`) |
 | GET/POST | `/api/swarm/*` | Secret | Pipeline HITL | Swarm control panel |
@@ -416,8 +414,8 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 | GET | `/api/gateway/*` | Secret | — | Gateway monitor |
 | GET | `/metrics` | Secret | — | Prometheus |
 | POST | `/api/webhooks/telegram` | Webhook secret | Agent tools | Telegram webhook |
-| GET | `/`, `/chat`, `/ide`, `/swarm`, … | Pages: shells open; data via API | — | SPA-like pages |
-| GET | `/settings`, `/dashboard` | Secret (HTML gated) | — | Admin pages |
+| GET | `/`, `/chat` | Pages: shells open; data via API | — | SPA-like pages |
+| GET | `/settings`, `/dashboard`, `/ide`, `/swarm`, `/memory`, … | Secret (HTML gated) | — | Pages for signed-in people. With Spaces on, a member's Settings show only their own account and space. |
 
 `/health/details` is in `SENSITIVE_PREFIXES`. `/health/live` and `/health/ready` stay public.
 
@@ -431,17 +429,17 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 | `python_exec` / `code_exec` | Local | **danger** | Docker jail / blocklist + HITL | `code_exec` |
 | `memory_search` / `memory_store` | Local | safe / write | Vector/FTS | `tool_registry` |
 | `config_read` / `config_save` | Local | secrets masked / blocked sensitive | ConfigStore | `tool_registry` |
-| `spawn_agent` / `spawn_agents` | Local | **danger** (swarm extended) | SubAgentManager | `tool_registry` / `sub_agent` |
+| `spawn_agent` / `spawn_agents` | Local | write (delegation) | SubAgentManager | `tool_registry` / `sub_agent` |
 | `current_datetime` / `context_info` | Local | safe | — | `tool_registry` |
-| `read_url` / `web_search` | Local tools pkg | SSRF + pin-IP | `validate_url` + `PinHostAsyncTransport` (no proxy); `assert_peer_public` | `tools/read_url`, `security/ssrf_pin.py` |
-| MCP tools (dynamic) | MCP | danger/unknown force HITL; prod non-allowlist HITL | MCP server process | `mcp/manager` |
+| `read_url` / `web_search` | Local tools pkg | SSRF + pin-IP | `validate_url` + `PinHostAsyncTransport` (direct), `EndpointAsyncTransport` for proxied `read_url`; `assert_peer_public` | `tools/read_url`, `security/ssrf_pin.py` |
+| MCP tools (dynamic) | MCP | With approvals on, chat asks for every tool outside the MCP allowlist | MCP server process | `mcp/manager` |
 | `kazma serve` | CLI | — | Auth required non-loopback | `kazma_cli/main` |
 | `kazma gateway *` | CLI | — | HTTP to UI | `gateway.py` |
 | `kazma swarm *` | CLI | dispatch may HITL | HTTP API | `swarm.py` |
 | `kazma update` / `project` / `docs` | CLI | — | local | CLI modules |
 | `/ide *` slash | Gateway cmd | danger via tools | IdeService | `commands.py` |
 | `/yolo` | Chat/SSE | bypass HITL if allowed | yolo.py | `sse_chat` / gateway |
-| `/hitl approve\|deny` | Gateway | resume | hitl.py | agent_handler |
+| `/hitl approve <id>` (the card shows the whole line), `/hitl deny` | Gateway | resume | hitl.py | agent_handler |
 
 ---
 
@@ -453,16 +451,16 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 | `KAZMA_HOST` | `127.0.0.1` (CLI/serve) | Set explicitly | Bind address |
 | `KAZMA_PORT` | 9090 CLI / 8000 Docker | No | Listen port |
 | `KAZMA_TRUST_LAN` | `0` | Keep `0` | LAN auto-cookie |
-| `KAZMA_PRODUCTION` | unset | **Yes** (`1`) | Force Docker code_exec, YOLO off, vault required, workspace root |
+| `KAZMA_PRODUCTION` | unset | **Yes** (`1`) | `python_exec` runs in a container and YOLO is off, unless you allow otherwise; a vault key and a workspace root are required |
 | `KAZMA_VAULT_KEY` | auto-dev only | **Yes** | Encrypt secrets at rest |
 | `KAZMA_ALLOW_YOLO` | unset | No (off) | Opt-in YOLO under production |
 | `KAZMA_YOLO_TTL_SECONDS` | 1h | No | YOLO expiry |
 | `KAZMA_CODE_EXEC_DOCKER` | auto | `force` | code_exec jail policy |
 | `KAZMA_CODE_EXEC_IMAGE` | python:3.12-slim | No | Jail image |
-| `KAZMA_WORKSPACE` | data/workspace | No | Default workspace pin |
-| `KAZMA_WORKSPACE_ROOT` | unset | **Yes** if prod | Confine workspace paths |
+| `KAZMA_WORKSPACE` | the projects folder | No | The first workspace of a fresh install (never one inside Kazma's install); afterwards the workspace chosen in Kazma wins |
+| `KAZMA_WORKSPACE_ROOT` | unset | In production, set this or `security.workspace_roots` | Confine workspace paths |
 | `KAZMA_WORKSPACE_HOME` | ~/kazma-workspace | No | The projects folder's default (the setting `workspace.home` wins); clones land there |
-| `KAZMA_DATABASE_URL` | unset | Multi-replica | Postgres shared state |
+| `KAZMA_DATABASE_URL` | unset | For Postgres (`DATABASE_URL` counts too) | Settings, chats, checkpoints and swarm tasks in Postgres; still one running server per data folder |
 | `KAZMA_DB_BACKEND` | auto | Optional force | `postgres` / `sqlite` |
 | `KAZMA_PG_POOL_MIN/MAX` | 1 / 10 | No | Pool sizing |
 | `KAZMA_PG_POOL_TIMEOUT` | 5 | No | Seconds to wait for a free pool connection |
@@ -472,25 +470,25 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 | `KAZMA_OPAQUE_SESSIONS` | `1` | Keep on | Opaque browser sessions |
 | `KAZMA_SESSION_TTL_SECONDS` | 14d | No | Session cookie TTL |
 | `KAZMA_TURN_TIMEOUT_SECONDS` | unset (no limit) | No | A turn's wall-clock budget on every surface; wins over `agent.turn_timeout_seconds` (`agent/turn_budget.py`) |
-| `KAZMA_MCP_SAFE_ALLOWLIST` | empty | Optional | MCP tools skip HITL (prod) |
+| `KAZMA_MCP_SAFE_ALLOWLIST` | empty | Optional | The MCP tools named here (comma-separated) run without an approval card; with Spaces on, a space other than the admin's still asks |
 | `KAZMA_MULTI_USER` | unset | SaaS | Force multi-user mode |
 | `KAZMA_OIDC_*` | unset | SaaS SSO | OIDC issuer/client/secret/redirect/role claim (id_token verified; no unverified fallback) |
-| `KAZMA_PGVECTOR` | auto on Postgres DSN | No | `0` keeps sqlite-vec; unset auto-selects pgvector for dense recall |
+| `KAZMA_PGVECTOR` | auto on Postgres DSN | No | `0` keeps sqlite-vec; unset picks pgvector for dense recall when the server has the extension (an explicit Qdrant choice stays) |
 | `KAZMA_E2B_API_KEY` / `E2B_API_KEY` | unset | Untrusted code | Firecracker `python_exec`; `KAZMA_E2B=0` kill-switch |
 | `KAZMA_TEMPORAL_HOST` | unset | Multi-hour swarm | Temporal wrap of swarm dispatch; `KAZMA_TEMPORAL=0` kill-switch |
 | `KAZMA_CODE_INDEX` | on | No | `0` disables symbol index / `codebase_search` |
 | `KAZMA_PROVIDER` / `KAZMA_MODEL` | unset | No | Boot provider/model |
 | `KAZMA_API_KEY` / `OPENAI_API_KEY` | unset | Provider | LLM keys (prefer ConfigStore/vault) |
 | `TELEGRAM_BOT_TOKEN` | unset | Telegram | Adapter |
-| `TELEGRAM_WEBHOOK_SECRET` | generated if empty | Webhook | Inbound authenticity |
+| `TELEGRAM_WEBHOOK_SECRET` | unset | Webhook | Proves that a call comes from Telegram: set it (or `connectors.telegram.webhook_secret`) and pass the same value to `setWebhook` |
 | `DISCORD_BOT_TOKEN` / `SLACK_*` | unset | Platform | Adapters |
 | `GITHUB_TOKEN` / `GITHUB_OAUTH_*` | unset | GitHub features | PAT / OAuth app |
-| `KAZMA_VECTOR_*` | path/collection/model | RAG | Vector memory |
+| `KAZMA_VECTOR_PATH` / `KAZMA_VECTOR_MODEL` | `vector_memory` in the data folder / `BAAI/bge-m3` | No | Vector directory and legacy alias for `KAZMA_EMBED_MODEL` |
 | `KAZMA_EMBED_API_KEY` | unset | Remote embed | Embeddings |
-| `KAZMA_BOT_NAME` / `EMAIL` | defaults | No | Git identity |
+| `KAZMA_BOT_NAME` / `KAZMA_BOT_EMAIL` | defaults | No | Git identity |
 | `KAZMA_DEMO_MODE` | unset | No | Demo shortcuts |
 | `KAZMA_CHAOS_ENABLED` | unset | No | Chaos routes |
-| `KAZMA_ENV` | unset | `production` for error redaction | Error detail policy |
+| `KAZMA_VERBOSE_ERRORS` | unset | Leave unset | Use `1` for extra error detail in development. |
 | `KAZMA_AUTO_MIGRATE` | `0` | No | Docker entrypoint migrate |
 | `KAZMA_SMOKE_BASE` | localhost:9090 | No | Smoke script base URL |
 | `SWARM_CHAT_ID` | unset | Optional | Swarm group chat (`swarm.group_chat_id`) |
@@ -499,7 +497,7 @@ Auth scope: **Open** = always open; **Secret** = KAZMA_SECRET / session / token 
 
 ## Section 6: Production Readiness Verification (Remediation Alignment)
 
-Cross-reference: `docs/audits/REMEDIATION_PLAN_2026-07-21.md` (all WP 0.x–4.x marked complete in code).
+Cross-reference: `docs/audits/archive/REMEDIATION_PLAN_2026-07-21.md` (all WP 0.x–4.x marked complete in code).
 
 ### Phase 0 → live targets
 
@@ -547,7 +545,7 @@ Cross-reference: `docs/audits/REMEDIATION_PLAN_2026-07-21.md` (all WP 0.x–4.x 
 |------|----------|-------|
 | Post-HITL shell/code still powerful | High residual | Intended after human approve; YOLO amplifies |
 | Untrusted MCP `trust: trusted` | Medium | Operator footgun |
-| Empty secret open mode on loopback | Low–Medium | Documented DX |
+| Empty secret open mode on loopback | Low–Medium | Without `KAZMA_SECRET` Kazma uses the secret saved in its settings, or makes and saves one |
 | Dual docs trees / unwired libraries | Low maintainability | Cleanup plan |
 | Multi-primary multi-region DB | N/A | Infra product, not app |
 
@@ -557,8 +555,8 @@ Cross-reference: `docs/audits/REMEDIATION_PLAN_2026-07-21.md` (all WP 0.x–4.x 
 # Security-critical automated sample
 & .venv\Scripts\python.exe -m pytest tests/test_auth_middleware.py tests/test_hitl_wiring.py tests/test_mcp_hitl.py tests/test_pg_store_dual_backend.py -q
 
-# Live smoke (server running)
-& .venv\Scripts\python.exe scripts\smoke_production.py --base http://127.0.0.1:9090 --secret $env:KAZMA_SECRET
+# Live smoke (server running, KAZMA_SECRET already set in the environment)
+& .venv\Scripts\python.exe scripts\smoke_production.py --base http://127.0.0.1:9090
 ```
 
 ---
@@ -574,10 +572,10 @@ Cross-reference: `docs/audits/REMEDIATION_PLAN_2026-07-21.md` (all WP 0.x–4.x 
 | WebSocket voice | `routes_voice_ws.py`, `voice.js` |
 | Document Intelligence | `documents/*`, `documents_api.py`, `documents.html`/`js`, gateway `/documents`, `document_platform` skill, TUI `DocumentsPanel`, `scripts/certify_documents.py` |
 | Guardian health | `health.py`, cron, circuit breakers, cost_breaker |
-| Cultural/Arabic | dialect, tokenizers, i18n ar, tone/pacing, majlis library |
-| Multi-agent | SwarmEngine live; `delegation/*` library-only |
+| Cultural/Arabic | dialect, tokenizers, i18n ar, tone/pacing, majlis replies |
+| Multi-agent | SwarmEngine |
 | SaaS multi-user | login multi-mode, `/api/saas`, header principal |
-| Postgres multi-replica | `db/*`, dual stores, HA compose; document jobs + catalog on `KAZMA_PG_TABLES` when that backend is in use |
+| Postgres storage with one active server per state volume | `db/*`, dual stores, HA compose; document jobs + catalog on `KAZMA_PG_TABLES` when that backend is in use |
 
 ---
 

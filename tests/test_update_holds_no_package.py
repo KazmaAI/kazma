@@ -73,6 +73,7 @@ def _update(tmp_path: Path, how: str) -> dict:
     """The update in a process of its own, its settings holding one extra nothing else tells of."""
     data = tmp_path / "data"
     data.mkdir()
+    (tmp_path / ".env").write_text("OTHER_PROGRAM=1\n", encoding="utf-8")  # an install has one: reading it loads no package
     env = {**os.environ, "KAZMA_DATA_DIR": str(data), "PYTHONIOENCODING": "utf-8"}
     env.pop("PYTHONPATH", None)
     env["PYTHONPATH"] = os.pathsep.join(str(ROOT / part) for part in ("kazma-cli", "kazma-core", "kazma-gateway", "kazma-ui"))

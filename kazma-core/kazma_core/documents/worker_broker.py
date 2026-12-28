@@ -679,6 +679,13 @@ class _Broker:
             with self._lock:
                 self._active.pop(name, None)
             state = self._inspect(run_id)
+            # Docker can note that memory ran out a moment after the exit: after
+            # a kill that isn't this broker's own, look again for two seconds.
+            deadline = time.monotonic() + 2.0
+            while (state and not state.get("OOMKilled") and 137 in (process.returncode, state.get("ExitCode"))
+                   and not any(flags.values()) and time.monotonic() < deadline):
+                time.sleep(0.1)
+                state = self._inspect(run_id, timeout=5.0) or state
             removed = self._remove(run_id)
             if not removed:
                 with self._lock:
@@ -712,9 +719,9 @@ class _Broker:
             "run_id": run_id,
         }
 
-    def _inspect(self, run_id: str) -> dict[str, Any]:
+    def _inspect(self, run_id: str, timeout: float = 30.0) -> dict[str, Any]:
         result = self._docker(
-            "inspect", "--format", "{{json .State}}", container_name(self.settings.name, run_id)
+            "inspect", "--format", "{{json .State}}", container_name(self.settings.name, run_id), timeout=timeout
         )
         if result.returncode != 0:
             return {}

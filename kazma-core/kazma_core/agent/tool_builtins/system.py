@@ -1219,9 +1219,12 @@ def register_system_tools(registry: Any) -> None:
     async def read_my_chats(chat: str = "") -> str:
         import json
 
+        from kazma_core.agent.tool_builtins import memory
         from kazma_core.safety.prompt_fence import fence_untrusted
         from kazma_core.tools.own_chats import list_chats, read_chat
 
+        if await asyncio.to_thread(memory._recall_kept_out):
+            return memory._KEPT_OUT_READ
         if not str(chat or "").strip():
             rows = await asyncio.to_thread(list_chats)
             payload = json.dumps({"ok": True, "chats": rows}, ensure_ascii=False)
