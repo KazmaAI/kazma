@@ -45,8 +45,8 @@ Configuration (all optional, env vars):
     KAZMA_GUARD_CMD             command to run       (default: serve.py)
     KAZMA_GUARD_CWD             working directory    (default: repo root)
     KAZMA_GUARD_HEALTH_URL      health endpoint      (default: the port the server
-                                binds, KAZMA_PORT from the environment or the
-                                install's .env, else :9090/health/ready)
+                                binds, KAZMA_PORT from the install's .env or
+                                the environment, else :9090/health/ready)
     KAZMA_GUARD_START_TIMEOUT   seconds to first ready       (default: 900)
     KAZMA_GUARD_INTERVAL        seconds between probes       (default: 30)
     KAZMA_GUARD_FAILURES        consecutive fails = dead     (default: 3)
@@ -128,25 +128,22 @@ def _env_files() -> list[Path]:
 
 
 def install_port(env_files: list[Path] | None = None) -> int | None:
-    """``KAZMA_PORT`` as ``serve.py`` reads it: the environment, else the
-    install's ``.env``. One key is read from the file; the file is never
+    """``KAZMA_PORT`` as ``serve.py`` reads it: the install's ``.env`` overrides
+    the inherited environment. One key is read from the file; the file is never
     loaded into the guard's environment (every server inherits it, §33)."""
     raw = (os.environ.get("KAZMA_PORT") or "").strip()
-    if not raw:
-        for path in env_files if env_files is not None else _env_files():
-            try:
-                text = path.read_text(encoding="utf-8-sig")
-            except OSError:
-                continue
-            for line in text.splitlines():
-                line = line.strip()
-                if line.startswith("export "):
-                    line = line[len("export "):].lstrip()
-                key, sep, value = line.partition("=")
-                if sep and key.strip() == "KAZMA_PORT":
-                    found = value.split(" #", 1)[0].strip().strip("'\"")
-                    if found:
-                        raw = found
+    for path in env_files if env_files is not None else _env_files():
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "KAZMA_PORT":
+                raw = value.split(" #", 1)[0].strip().strip("'\"")
     if not raw.isdigit():
         return None
     port = int(raw)

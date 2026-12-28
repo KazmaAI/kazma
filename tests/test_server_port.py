@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -67,6 +68,115 @@ def _no_port_in_the_shell(monkeypatch):
 # -- one answer -------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def real_loader(monkeypatch):
+    import dotenv.main
+
+    monkeypatch.setattr(dotenv, "load_dotenv", dotenv.main.load_dotenv)
+
+
+@pytest.fixture
+def port_cli(tmp_path, monkeypatch, real_loader):
+    from kazma_cli import main, port_setup
+    from kazma_core import paths
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(paths, "user_home", lambda: home)
+    monkeypatch.setattr(paths, "get_project_root", lambda: tmp_path)
+    monkeypatch.setattr("kazma_core.db.store_reach.database_unreached", lambda cmd: False)
+    monkeypatch.setattr(sp, "_excluded_port_ranges", lambda: [])
+    monkeypatch.setattr(sp, "_bind_refusal", lambda *args: None)
+    monkeypatch.setattr(sp, "_listening", lambda *args: False)
+    monkeypatch.setattr(port_setup, "_cloudflared_configs", lambda: [])
+    monkeypatch.setattr(port_setup, "_guard_runs", lambda root: True)
+    guard = tmp_path / "scripts/service/kazma_guard.py"
+    guard.parent.mkdir(parents=True)
+    guard.touch()
+    children = []
+
+    def reload(command, **kwargs):
+        children.append(kwargs.get("env", os.environ).get("KAZMA_PORT"))
+        return 0
+
+    monkeypatch.setattr(subprocess, "call", reload)
+    monkeypatch.setenv("KAZMA_PORT", "")
+    monkeypatch.delenv("KAZMA_PORT")
+
+    def invoke(*args, command="port"):
+        monkeypatch.setattr(sys, "argv", ["kazma", "setup", command, *args])
+        with pytest.raises(SystemExit) as result:
+            main.main()
+        return result.value.code
+
+    return invoke, children
+
+
+def test_main_changes_installed_port(port_cli, tmp_path):
+    invoke, children = port_cli
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    assert invoke("9191") == 0
+    assert env.read_text(encoding="utf-8").strip() == "KAZMA_PORT=9191"
+    assert len(children) == 1 and children[0] in (None, "9191")
+
+
+@pytest.mark.parametrize("shell", ["9090", "9595"])
+def test_main_keeps_shell_veto(port_cli, tmp_path, monkeypatch, capsys, shell):
+    invoke, children = port_cli
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+    monkeypatch.setenv("KAZMA_PORT", shell)
+    assert invoke("9191") == 2
+    assert f"KAZMA_PORT={shell} is set in this shell's environment" in capsys.readouterr().out
+    assert "9090" in env.read_text(encoding="utf-8") and not children
+
+
+@pytest.mark.parametrize("source", [".env", "home/.env", "other/.env", "named.env"])
+def test_main_names_port_file(port_cli, tmp_path, monkeypatch, capsys, source):
+    invoke, _ = port_cli
+    path = tmp_path / source
+    if source == "other/.env":
+        path.parent.mkdir()
+        monkeypatch.chdir(path.parent)
+    if source == "named.env":
+        monkeypatch.setenv("KAZMA_ENV_FILE", str(path))
+    path.write_text("KAZMA_PORT=9292\n", encoding="utf-8")
+    assert invoke() == 0
+    assert f"port 9292, from {path}" in capsys.readouterr().out
+
+
+def test_main_install_can_move_an_existing_port(port_cli, tmp_path, monkeypatch):
+    from kazma_cli import install, port_setup
+
+    invoke, _ = port_cli
+    env = tmp_path / ".env"
+    env.write_text("KAZMA_PORT=9090\n", encoding="utf-8")
+
+    def choose_only(options):
+        choice = port_setup.choose_for_install(options.port, env, installed_before=True,
+                                               interactive=False, ask=pytest.fail, say=pytest.fail)
+        assert choice.previous == 9090 and choice.port == 9191
+        return 0
+
+    monkeypatch.setattr(install, "install", choose_only)
+    assert invoke("--port", "9191", command="install") == 0
+
+
+def test_guard_matches_server_after_loading_files(guard, tmp_path, monkeypatch, real_loader):
+    from kazma_core.env_files import load_env_files
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(guard, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("KAZMA_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KAZMA_PORT", "9393")
+    (tmp_path / ".env").write_text("KAZMA_PORT=9191\n", encoding="utf-8")
+    probe = guard.install_port()
+    load_env_files()
+    assert probe == int(os.environ["KAZMA_PORT"]) == 9191
+
+
 def test_the_default_is_9090_in_both_copies(guard):
     assert sp.DEFAULT_PORT == guard.DEFAULT_PORT == 9090
     assert guard.DEFAULT_HEALTH_URL == f"http://127.0.0.1:{sp.DEFAULT_PORT}/health/ready"
@@ -83,7 +193,8 @@ def test_the_default_is_9090_in_both_copies(guard):
     ({"install": "export KAZMA_PORT='9595' # mine\n"}, None, 9595),
     ({"install": "# KAZMA_PORT=9191\n"}, None, None),
     ({"install": "KAZMA_PORT=not-a-port\n"}, None, None),
-    ({"install": "KAZMA_PORT=9191\n"}, "9696", 9696),  # the shell wins
+    ({"install": "KAZMA_PORT=9191\n"}, "9696", 9191),  # serve.py loads files with override
+    ({}, "9696", 9696),
 ])
 def test_the_server_and_the_guard_read_the_same_port(tmp_path, monkeypatch, guard, files, shell, expected):
     home, install, named = tmp_path / "home", tmp_path / "install", tmp_path / "named.env"
@@ -393,6 +504,7 @@ def test_a_reload_follows_the_port_the_guard_probes(guard, monkeypatch):
 
 
 def test_the_broker_never_takes_kazma_s_port(guard, monkeypatch):
+    monkeypatch.setattr(guard, "_env_files", lambda: [])
     monkeypatch.setenv("KAZMA_PORT", "24000")
     monkeypatch.setattr(guard, "_port_is_free", lambda port: True)
     monkeypatch.delenv("KAZMA_GUARD_BROKER_PORT", raising=False)
