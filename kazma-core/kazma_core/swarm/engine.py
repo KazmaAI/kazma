@@ -51,6 +51,7 @@ from kazma_core.swarm.task import (
     TaskType,
     WorkerCapabilities,
     WorkerResult,
+    answer_stopped_early,
     task_has_ended,
 )
 from kazma_core.swarm.dispatch_helpers import (
@@ -2121,6 +2122,9 @@ class SwarmEngine:
         # released here unless the write took over the release.
         release_unless_the_write_owns_it = False
         try:
+            if status == "success" and answer_stopped_early(task, worker_results):
+                status = "partial"
+                metadata = {**(metadata or {}), "result_status": status}
             task.status = _task_status_for(status)
             if status not in _RESULT_STATUS_TO_TASK:
                 logger.warning("[SwarmEngine] task '%s' ended with an unknown status %r: recorded failed",

@@ -271,7 +271,7 @@ def register_tasks_routes(
         if status_lower == "success":
             status_icon = "✅"
             status_text = "SUCCESS"
-        elif status_lower == "partial_success":
+        elif status_lower in ("partial_success", "partial"):
             status_icon = "⚠️"
             status_text = "PARTIAL SUCCESS"
         else:

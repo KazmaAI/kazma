@@ -573,6 +573,10 @@ async def _dispatch_swarm_from_chat(
         # or every step of several workers, never the last step as the answer.
         timed_out = getattr(result, "status", "") == "timeout" and bool(result.worker_results)
         partial = timed_out and len(result.worker_results) == 1 and bool(result.worker_results[0].output)
+        from kazma_core.swarm.task import answer_stopped_early
+
+        if getattr(result, "status", "") == "partial" and answer_stopped_early(swarm_task, result.worker_results):
+            partial = True
         if partial:
             from kazma_core.swarm.chat_delivery import partial_message
 

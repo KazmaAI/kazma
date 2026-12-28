@@ -1112,6 +1112,12 @@ def register_system_tools(registry: Any) -> None:
             from kazma_core.swarm.chat_delivery import note_result_handed
 
             note_result_handed(task_id)
+        from kazma_core.swarm.task import answer_stopped_early
+
+        if getattr(result, "status", "") == "partial" and answer_stopped_early(task, result.worker_results):
+            from kazma_core.swarm.chat_delivery import partial_message
+
+            return fence_untrusted(partial_message(task, result), source=f"swarm_worker:{worker_name}")
         if result and result.error:
             return (f"Task {task_id} failed:\n"
                     + fence_untrusted(result.error, source=f"swarm_worker:{worker_name}"))

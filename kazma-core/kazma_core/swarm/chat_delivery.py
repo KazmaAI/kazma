@@ -108,6 +108,10 @@ _PARTIAL_MESSAGES = {
         "en": "Swarm task {task} — Partial result. The task reached its time limit.",
         "ar": "مهمة السرب {task} — نتيجة جزئية. انتهت المهلة المحددة للمهمة.",
     },
+    "early": {
+        "en": "The worker stopped early to answer before time ran out.",
+        "ar": "توقّف العامل مبكرًا ليجيب قبل انتهاء الوقت.",
+    },
     "partial": {
         "en": "Swarm task {task} — Partial result.",
         "ar": "مهمة السرب {task} — نتيجة جزئية.",
@@ -153,6 +157,10 @@ def partial_message(task: Any, result: Any, *, attach: bool = False) -> str:
     metadata = getattr(result, "metadata", None) or {}
     waited = float(metadata.get("approval_wait_seconds") or 0)
     parts = [result.status]
+    from kazma_core.swarm.task import answer_stopped_early
+
+    if answer_stopped_early(task, getattr(result, "worker_results", None) or []):
+        parts.append("early")
     if waited >= 1:
         parts.append("wait")
     if metadata.get("invoked_tools") or metadata.get("execution_outcome") == "unknown":
