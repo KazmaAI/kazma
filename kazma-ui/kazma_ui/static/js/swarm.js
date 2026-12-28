@@ -2698,7 +2698,7 @@
     var workers = pipelineStages.map(function(s) { return s.worker; });
     var unfinished = [];
     workers.forEach(function(name, i) {
-      if (!name) unfinished.push(t('swarm.pipeline_choose', {n: i + 1}));
+      if (!name) unfinished.push(t('swarm.pipeline_choose', {number: i + 1}));
     });
     if (unfinished.length) {
       showError(unfinished.join(' '));

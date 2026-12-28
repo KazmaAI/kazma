@@ -10,11 +10,11 @@ logger = logging.getLogger(__name__)
 PIPELINE_WORDS = {
     "swarm.pipeline_empty": {"en": "Pipeline requires at least one worker.",
                              "ar": "تتطلب السلسلة عاملًا واحدًا على الأقل."},
-    "swarm.pipeline_choose": {"en": "Step {n} has no worker yet. Choose a worker.",
-                              "ar": "المرحلة {n} بلا عامل حتى الآن. اختر عاملًا."},
-    "swarm.pipeline_unknown": {"en": "Step {n} is assigned to unregistered worker '{name}'.",
-                               "ar": "العامل «{name}» في المرحلة {n} غير مسجّل."},
-    "swarm.pipeline_off": {"en": "Step {n}. {reason}", "ar": "المرحلة {n}. {reason}"},
+    "swarm.pipeline_choose": {"en": "Step {number} has no worker yet. Choose a worker.",
+                              "ar": "المرحلة {number} بلا عامل حتى الآن. اختر عاملًا."},
+    "swarm.pipeline_unknown": {"en": "Step {number} is assigned to unregistered worker '{name}'.",
+                               "ar": "العامل «{name}» في المرحلة {number} غير مسجّل."},
+    "swarm.pipeline_off": {"en": "Step {number}. {reason}", "ar": "المرحلة {number}. {reason}"},
 }
 
 
@@ -39,9 +39,9 @@ def pipeline_steps(
     errors = []
     for n, name in enumerate(names, 1):
         if not isinstance(name, str) or not name.strip() or name.lower() == "auto":
-            errors.append(PIPELINE_WORDS["swarm.pipeline_choose"][lang].format(n=n))
+            errors.append(PIPELINE_WORDS["swarm.pipeline_choose"][lang].format(number=n))
         elif reason := worker_refusal(name, engine=engine, lang=lang):
-            errors.append(PIPELINE_WORDS["swarm.pipeline_off"][lang].format(n=n, reason=reason))
+            errors.append(PIPELINE_WORDS["swarm.pipeline_off"][lang].format(number=n, reason=reason))
         elif engine is None or (engine.get_worker(name) is None and name not in templates):
-            errors.append(PIPELINE_WORDS["swarm.pipeline_unknown"][lang].format(n=n, name=name))
+            errors.append(PIPELINE_WORDS["swarm.pipeline_unknown"][lang].format(number=n, name=name))
     return ([], errors) if errors else (list(names), [])
