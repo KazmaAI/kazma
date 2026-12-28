@@ -29,7 +29,7 @@ import sqlite3
 import time
 from typing import Any, Protocol
 
-from kazma_core.runs.contract import ActionResult, Run, judge, with_verdict
+from kazma_core.runs.contract import ActionResult, Run, RunState, judge, with_verdict
 from kazma_core.runs.kinds import KINDS
 from kazma_core.runs.spaces import may_act, visible_here
 
@@ -156,7 +156,8 @@ async def _mark_handled(runs: list[Run]) -> list[Run]:
         logger.warning("[runs] decisions could not be read; every failure stays listed: %s", exc)
         return runs
     done = {(run_id, version) for run_id, _condition, version in decided}
-    return [dataclasses.replace(r, handled=True) if (r.run_id, r.version) in done else r for r in runs]
+    return [dataclasses.replace(r, handled=True) if r.state != RunState.WAITING_HUMAN
+            and (r.run_id, r.version) in done else r for r in runs]
 
 
 async def get_run(run_id: str, *, now: float | None = None) -> Run | None:

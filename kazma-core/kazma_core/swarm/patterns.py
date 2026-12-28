@@ -12,7 +12,7 @@ from typing import Any
 from kazma_core.agent.dispatch_effects import DispatchEffects, track_effects
 from kazma_core.swarm.aggregator import ResultAggregator
 from kazma_core.swarm.blackboard import BlackboardStore
-from kazma_core.swarm.dispatch_helpers import pattern_dispatch_context, step_timeout_result, wait_timeout
+from kazma_core.swarm.dispatch_helpers import keep_findings, pattern_dispatch_context, step_findings, step_timeout_result, wait_timeout
 from kazma_core.swarm.reliability import BoundedConcurrency
 from kazma_core.swarm.task import SwarmTask, WorkerResult
 from kazma_core.swarm.wait_clock import current_clock, step_deadline
@@ -284,7 +284,7 @@ async def _learn_from_workers(
             return
         si = get_self_improvement()
         for res in worker_results:
-            if not res.worker:
+            if not res.worker or res.status == "partial":
                 continue
 
             class _WorkerStage:
@@ -470,7 +470,7 @@ async def execute_pipeline(
             await on_step(task, step_index, "begun")
         step_effects = DispatchEffects()
         try:
-            with track_effects(step_effects):
+            with track_effects(step_effects), step_findings() as findings:
                 async with step_deadline(wait_timeout(task.timeout)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
@@ -484,8 +484,9 @@ async def execute_pipeline(
                 worker_name,
                 task.timeout,
             )
-            worker_result = step_timeout_result(task, worker_name, step_effects, label="Worker")
+            worker_result = step_timeout_result(task, worker_name, step_effects)
 
+        keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
             worker_result.task_id = task.id
         worker_results.append(worker_result)
@@ -601,7 +602,7 @@ async def resume_pipeline(
             await on_step(task, step_index, "begun")
         step_effects = DispatchEffects()
         try:
-            with track_effects(step_effects):
+            with track_effects(step_effects), step_findings() as findings:
                 async with step_deadline(wait_timeout(task.timeout)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
@@ -615,8 +616,9 @@ async def resume_pipeline(
                 worker_name,
                 task.timeout,
             )
-            worker_result = step_timeout_result(task, worker_name, step_effects, label="Worker")
+            worker_result = step_timeout_result(task, worker_name, step_effects)
 
+        keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
             worker_result.task_id = task.id
         worker_results.append(worker_result)
@@ -726,7 +728,7 @@ async def execute_conditional(
     # Step 1: Execute the router worker.
     step_effects = DispatchEffects()
     try:
-        with track_effects(step_effects):
+        with track_effects(step_effects), step_findings() as findings:
             async with step_deadline(wait_timeout(task.timeout)):
                 router_result = await dispatch_worker_by_name(
                     router_name,
@@ -742,6 +744,7 @@ async def execute_conditional(
         )
         router_result = step_timeout_result(task, router_name, step_effects, label="Router worker")
 
+    keep_findings(task, router_result, findings)
     if not router_result.task_id:
         router_result.task_id = task.id
     worker_results.append(router_result)
@@ -785,7 +788,7 @@ async def execute_conditional(
     # Step 5: Dispatch to the target worker.
     step_effects = DispatchEffects()
     try:
-        with track_effects(step_effects):
+        with track_effects(step_effects), step_findings() as findings:
             async with step_deadline(wait_timeout(task.timeout)):
                 target_result = await dispatch_worker_by_name(
                     target_worker,
@@ -798,8 +801,9 @@ async def execute_conditional(
             target_worker,
             task.timeout,
         )
-        target_result = step_timeout_result(task, target_worker, step_effects, label="Worker")
+        target_result = step_timeout_result(task, target_worker, step_effects)
 
+    keep_findings(task, target_result, findings)
     if not target_result.task_id:
         target_result.task_id = task.id
     worker_results.append(target_result)
@@ -860,8 +864,8 @@ async def execute_fan_out(
 
         step_effects = DispatchEffects()
         try:
-            async with concurrency:
-                with track_effects(step_effects):
+            with track_effects(step_effects), step_findings() as findings:
+                async with concurrency:
                     async with step_deadline(wait_timeout(task.timeout), task_clock):
                         worker_result = await dispatch_worker_by_name(
                             worker_name,
@@ -875,7 +879,7 @@ async def execute_fan_out(
                 worker_name,
                 task.timeout,
             )
-            worker_result = step_timeout_result(task, worker_name, step_effects, label="Worker")
+            worker_result = step_timeout_result(task, worker_name, step_effects)
         except Exception as exc:
             logger.exception(
                 "[SwarmPatterns] fan-out worker '%s' raised unexpectedly",
@@ -889,6 +893,7 @@ async def execute_fan_out(
                 error=str(exc)[:500],
             )
 
+        keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
             worker_result.task_id = task.id
 

@@ -10,6 +10,7 @@ Validates:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -214,7 +215,7 @@ class TestMissingApiKeyValidation:
         assert resp.status_code == 200
         body = resp.text
         assert "event: error" in body
-        assert "No API key" in body
+        assert "has no API key" in body
         assert "Settings" in body
 
     def test_empty_key_on_cloud_returns_error(self):
@@ -245,7 +246,7 @@ class TestMissingApiKeyValidation:
 
         body = resp.text
         # Should NOT contain the missing-API-key error message
-        assert "No API key" not in body
+        assert "has no API key" not in body
 
     def test_not_needed_key_on_local_does_not_block(self):
         """A 'not-needed' key on a local URL should NOT trigger the gate."""
@@ -259,7 +260,7 @@ class TestMissingApiKeyValidation:
         resp = client.post("/api/chat/stream", json={"message": "hello"})
 
         body = resp.text
-        assert "No API key" not in body
+        assert "has no API key" not in body
 
     def test_not_needed_key_on_ollama_does_not_block(self):
         """Ollama (port 11434) never needs a key and should not be blocked."""
@@ -273,10 +274,13 @@ class TestMissingApiKeyValidation:
         resp = client.post("/api/chat/stream", json={"message": "hello"})
 
         body = resp.text
-        assert "No API key" not in body
+        assert "has no API key" not in body
 
-    def test_error_directs_to_settings_models(self):
-        """The error message must mention Settings > Models."""
+    @pytest.mark.parametrize(("message", "lang"), [("hello", "en"), ("مرحبا", "ar")])
+    def test_error_directs_to_the_page_that_takes_the_key(self, message, lang):
+        """The error message names the Settings tab as the page itself does."""
+        from kazma_ui.i18n import t
+
         mock_provider = MagicMock()
         mock_provider.config.api_key = "not-needed"
         mock_provider.config.base_url = "https://api.openai.com/v1"
@@ -284,11 +288,9 @@ class TestMissingApiKeyValidation:
         app, _ = _make_app(llm_provider=mock_provider)
         client = TestClient(app)
 
-        resp = client.post("/api/chat/stream", json={"message": "hello"})
+        resp = client.post("/api/chat/stream", json={"message": message})
 
-        body = resp.text
-        assert "Settings" in body
-        assert "Models" in body
+        assert t("settings.tab_providers_connectors", lang) in json.loads(resp.text.split("data: ", 1)[1].split("\n")[0])["content"]
 
 
 # ═══════════════════════════════════════════════════════════════════

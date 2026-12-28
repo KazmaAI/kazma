@@ -100,6 +100,12 @@ def _run_view(run: Any, lang: str) -> dict[str, Any]:
     return data
 
 
+def _runs_view(runs: list[Any], lang: str) -> dict[str, Any]:
+    from kazma_core.runs.text import attention_count
+
+    return {"runs": [_run_view(r, lang) for r in runs], "attention_count": attention_count(runs)}
+
+
 def _incident_view(row: dict[str, Any], lang: str) -> dict[str, Any]:
     from kazma_core.runs.incidents import public
     from kazma_core.runs.kinds import KINDS
@@ -143,7 +149,7 @@ def create_runs_router() -> APIRouter:
         incidents = await asyncio.to_thread(get_incident_store().recent, limit=30, space=_space_shown())
         return JSONResponse({
             "ok": True,
-            "runs": [_run_view(r, lang) for r in listing.runs],
+            **_runs_view(listing.runs, lang),
             "errors": listing.errors,
             "incidents": [_incident_view(row, lang) for row in incidents],
             "supervisor": supervisor.status(),

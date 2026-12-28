@@ -507,7 +507,9 @@ def _check_job_bytes(row) -> int:
 def _mutate(change):
     """Registry-wide change under the admission revision: start, resume,
     evict, recover, purge. Only the rows it changes are written; a changed
-    existing row's revision is moved by :data:`_FENCE`."""
+    existing row's revision is moved by :data:`_FENCE`. Each such row must
+    still be as it was read: its owner writes under that revision alone, and
+    a crawl that ended meanwhile was written back as interrupted (2026-12-27)."""
     _REGISTRY_LOCK.acquire()
     try:
         store = _store()
@@ -523,23 +525,29 @@ def _mutate(change):
             before_total = sum(_job_bytes(row) for row, _rev in mine.values())
             total = 0
             items = [(_REVISION, revision + 1, _CATEGORY)]
+            read = {_REVISION: revision}
             for job_id, row in jobs.items():
                 before = mine.get(job_id)
                 if before is not None and before[0] == row:
                     total += _job_bytes(row)
                     continue
+                if before is None and job_id in all_jobs:  # another install's
+                    raise AcquisitionError(FetchErrorCode.EXISTS, 'Crawl job already exists; resume an interrupted job explicitly.')
                 total += _check_job_bytes(row)
                 items.append((_job_key(job_id), row, _CATEGORY))
                 items.append((_rev_key(job_id), (before[1] + _FENCE) if before else 1, _CATEGORY))
+                # A new row's id is unused: an evicted job's keys go first.
+                read[_rev_key(job_id)] = before[1] if before else 0
             if total > _MAX_BYTES and total > before_total:  # recovery and purges always pass
                 raise AcquisitionError(FetchErrorCode.LIMIT, f'Durable crawl registry reached its {_MAX_BYTES // 1024**2}MiB budget; no further work was dispatched.')
             gone = [job_id for job_id in mine if job_id not in jobs]
             for job_id in gone:
                 items.append((_job_key(job_id), {'evicted': True}, _CATEGORY))
                 items.append((_rev_key(job_id), mine[job_id][1] + _FENCE, _CATEGORY))
+                read[_rev_key(job_id)] = mine[job_id][1]
             refuse_vaulted(items)
             try:
-                store.batch_set(items, expected=(_REVISION, revision))
+                store.batch_set(items, expected=read)
             except ConfigRevisionConflict:
                 continue
             for job_id in gone:

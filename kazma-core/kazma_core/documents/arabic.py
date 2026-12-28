@@ -49,6 +49,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from kazma_core.arabic.direction import _LRM, _is_strong_ltr, _is_strong_rtl
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -142,14 +144,6 @@ _WS_RE = re.compile(r"\s+")
 # ── classification (bidi-class based, never a codepoint block) ────────────
 
 
-def _is_strong_rtl(char: str) -> bool:
-    return unicodedata.bidirectional(char) in ("R", "AL")
-
-
-def _is_strong_ltr(char: str) -> bool:
-    return unicodedata.bidirectional(char) == "L"
-
-
 def has_rtl(text: str) -> bool:
     """True when *text* contains any strong right-to-left character."""
     return any(_is_strong_rtl(c) for c in text or "")
@@ -224,7 +218,6 @@ def strip_bidi_controls(text: str) -> str:
     return _BIDI_CONTROL_RE.sub("", text or "")
 
 
-_LRM = "\u200e"
 _ISOLATE_RE = re.compile("[\u2066-\u2069]")
 #: Bidi classes a left-to-right run may carry between its strong characters.
 _LTR_RUN_INNER = frozenset({"L", "EN", "ES", "ET", "CS", "ON", "WS", "NSM", "BN"})

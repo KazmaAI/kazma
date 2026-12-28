@@ -39,7 +39,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from kazma_core.settings_validation import SettingRejected, validate_setting
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 from kazma_ui.same_origin import verify_same_origin
 
 logger = logging.getLogger(__name__)
@@ -348,7 +348,9 @@ def register_alert_routes(router: APIRouter, config_store: Any) -> None:
             body = await read_json(request, allow_empty=True)
         except InvalidJsonBody:
             return invalid_json_response()
-        forget = bool(isinstance(body, dict) and body.get("forget") is True)
+        if (refused := check_switches(body, "forget")) is not None:
+            return refused
+        forget = body.get("forget", False)
         result = await asyncio.to_thread(leave_observer, forget=forget)
         if not result.get("ok"):
             return _refused(str(result.get("error") or "failed"), 502)

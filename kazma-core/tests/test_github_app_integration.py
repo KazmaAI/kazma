@@ -52,6 +52,10 @@ def _scripted_run(*results):
     return _run
 
 
+# A push asks whether the branch exists, then for a push setting of the remote.
+_BRANCH_READS = (MagicMock(returncode=0, stdout="abc refs/heads/x\n"), MagicMock(returncode=1, stdout=""))
+
+
 def test_github_app_bot_email_derivation():
     """Verify GitHub App bot email is auto-derived as <bot_user_id>+<app_slug>[bot]@users.noreply.github.com.
 
@@ -120,22 +124,22 @@ async def test_git_push_pull_upstream():
          patch("kazma_gateway.routers.github_client.get_github_token", return_value="ghp_test_token"):
 
         # Subprocess call order in git_push_pull: branch → upstream check
-        # (rev-parse fails → no upstream) → remote-url → push.
+        # (rev-parse fails → no upstream) → remote-url → branch and push setting → push.
         mock_b = MagicMock(returncode=0, stdout="feature/my-branch\n")
         mock_u = MagicMock(returncode=1, stdout="")
         mock_url = MagicMock(returncode=0, stdout="https://github.com/owner/repo.git\n")
         mock_push = MagicMock(returncode=0, stdout="Everything up-to-date", stderr="")
 
-        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, mock_push)
+        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, *_BRANCH_READS, mock_push)
 
         res = await git_push_pull(action="push")
         assert "Everything up-to-date" in res
 
-        # Verify the push call included --set-upstream origin feature/my-branch
-        push_call_args = mock_run.call_args_list[3][0][0]
+        # Verify the push call included --set-upstream, origin and the branch's full name on both sides
+        push_call_args = mock_run.call_args_list[5][0][0]
         assert "--set-upstream" in push_call_args
         assert "origin" in push_call_args
-        assert "feature/my-branch" in push_call_args
+        assert "refs/heads/feature/my-branch:refs/heads/feature/my-branch" in push_call_args
 
 
 @pytest.mark.asyncio
@@ -158,13 +162,13 @@ async def test_git_push_delegates_to_push_path():
         mock_url = MagicMock(returncode=0, stdout="https://github.com/owner/repo.git\n")
         mock_push = MagicMock(returncode=0, stdout="   abc..def  main -> main\n", stderr="")
 
-        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, mock_push)
+        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, *_BRANCH_READS, mock_push)
 
         res = await git_push()  # NO action argument — must push, not pull
 
         # The executed git command must be a PUSH (action=push in the log line,
         # and the push refspec 'main -> main' in output), never a pull.
-        push_cmd = mock_run.call_args_list[3][0][0]
+        push_cmd = mock_run.call_args_list[5][0][0]
         assert "push" in push_cmd, f"expected push in git command, got: {push_cmd}"
         assert "main -> main" in res
 
@@ -230,7 +234,7 @@ async def test_git_push_pull_retries_on_auth_failure_after_re_mint():
         mock_push_fail = MagicMock(returncode=128, stdout="", stderr="fatal: Authentication failed for https://github.com/owner/repo.git/")
         mock_push_ok = MagicMock(returncode=0, stdout="To https://github.com/owner/repo.git\n   abc..def  main -> main\n", stderr="")
 
-        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, mock_push_fail, mock_push_ok)
+        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, *_BRANCH_READS, mock_push_fail, mock_push_ok)
 
         res = await git_push_pull(action="push")
 
@@ -276,7 +280,7 @@ async def test_git_push_pull_up_to_date_when_truly_in_sync():
         mock_url = MagicMock(returncode=0, stdout="https://github.com/owner/repo.git\n")
         mock_push_ok = MagicMock(returncode=0, stdout="Everything up-to-date", stderr="")
 
-        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, mock_push_ok)
+        mock_run.side_effect = _scripted_run(mock_b, mock_u, mock_url, *_BRANCH_READS, mock_push_ok)
 
         res = await git_push_pull(action="push")
         # No verification error — genuinely in sync.

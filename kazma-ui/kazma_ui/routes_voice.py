@@ -22,7 +22,7 @@ from kazma_ui.upload_limits import MAX_STT_BYTES
 logger = logging.getLogger(__name__)
 
 
-def _openai_stt_model() -> str:
+def _openai_transcriber() -> str:
     """OpenAI's transcription model, as the transcriber sends it."""
     from kazma_core.voice.stt import OPENAI_STT_MODEL
 
@@ -327,7 +327,7 @@ def voice_status() -> dict[str, Any]:
             "key_present": _key_present(stt),
             "available_providers": list_stt_providers(),
             "recommended_models": {
-                "openai": [_openai_stt_model()],
+                "openai": [_openai_transcriber()],
                 "groq": ["whisper-large-v3"],
                 "nvidia": ["nvidia/whisper-large-v3", "default"],
                 "faster-whisper": ["base", "small", "medium"],
@@ -421,7 +421,7 @@ async def list_stt_models(provider: str = "openai") -> list[dict[str, str]]:
         return [{"id": i, "label": labels.get(i, i)} for i in ids if i]
 
     if p_lower == "openai":
-        return _pack([_openai_stt_model()])
+        return _pack([_openai_transcriber()])
     if p_lower == "groq":
         models = await _discover_groq_stt_models()
         if not models:
@@ -461,15 +461,18 @@ async def _discover_groq_stt_models() -> list[str]:
     """Best-effort list of Groq Whisper models via /v1/models."""
     import os
 
+    def saved_provider_key() -> str | None:
+        from kazma_core.config_store import get_config_store
+        from kazma_core.model_registry import ModelRegistry
+
+        entry = ModelRegistry(get_config_store()).get_provider("groq")
+        return entry.get("api_key") if entry else None
+
     key = os.environ.get("GROQ_API_KEY")
     if not key:
         try:
-            from kazma_core.config_store import get_config_store
-            from kazma_core.model_registry import ModelRegistry
-
-            entry = ModelRegistry(get_config_store()).get_provider("groq")
-            if entry:
-                key = entry.get("api_key") or key
+            # The provider list and its key are settings reads (AUD-111).
+            key = await asyncio.to_thread(saved_provider_key)
         except Exception:
             pass
     if not key:

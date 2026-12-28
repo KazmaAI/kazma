@@ -26,7 +26,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
@@ -34,9 +34,10 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from kazma_core.errors import validation_error
 from kazma_core.x_api import editorial, jobs
+from kazma_core.x_api.fixed_rules import normalize_fixed_rules
 from kazma_core.x_api.ownership import x_config_key, x_tenant_id
 from kazma_core.x_api.reply_store import LiftReason, ReviewIssue
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ class SubjectBody(BaseModel):
     view: str = Field(default="")
     mood: str = Field(default="dry")
     register_hint: str = Field(default="", alias="register")
+    fixed_rules: Annotated[dict[str, Any], AfterValidator(normalize_fixed_rules)] = Field(default_factory=dict)
     hard_lines: list[str] = Field(default_factory=list)
     examples: list[str] = Field(default_factory=list)
     side: str = Field(default="")
@@ -125,6 +127,10 @@ class SubjectBody(BaseModel):
     change_reason: str = ""
     reply_style: dict[str, Any] = Field(default_factory=dict)
 
+    def for_save(self):
+        omitted = {"fixed_rules"} - self.model_fields_set
+        return self.model_dump(by_alias=True, exclude=omitted)
+
 
 class _PolicyDocumentBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -146,6 +152,7 @@ class _XAISelectionBody(BaseModel):
 
 
 class ReplyConfigBody(BaseModel):
+    fixed_rules: Annotated[dict[str, Any], AfterValidator(normalize_fixed_rules)] = Field(default_factory=dict)
     max_posts_per_day: int | None = Field(default=None, strict=True)
     max_posts_per_month: int | None = Field(default=None, strict=True)
     limits_only: StrictBool = False
@@ -437,6 +444,7 @@ def _payload() -> dict[str, Any]:
         "drafting_references": list(cfg.drafting_references),
         "editorial": editorial.presentation(xcfg.account_id),
         "jobs": jobs.presentation(xcfg.account_id),
+        "fixed_rules": cfg.fixed_rules,
         "post_length": cfg.post_length,
         "subjects": [asdict(subject) for subject in cfg.subjects],
         "reply_style": cfg.reply_style,
@@ -783,7 +791,7 @@ def _incomplete(body: ReplyConfigBody) -> bool:
 
     missing = ReplyConfigBody.model_fields.keys() - body.model_fields_set - {
         "limits_only", "post_length_only", "expected_revision", "job_review", "editorial_review",
-        "ai", "drafting_references", "reply_style", "post_length",
+        "ai", "drafting_references", "reply_style", "post_length", "fixed_rules",
     }
     if not missing:
         return False
@@ -877,7 +885,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         from kazma_core.x_api.subject_policy import normalize_cards, revise_cards
 
         subjects, _ = normalize_cards(
-            [subject.model_dump(by_alias=True) for subject in body.subjects], reject_catchall=True,
+            [subject.for_save() for subject in body.subjects], reject_catchall=True,
         )
         outside = await _library_space_refusal(subjects)
         if outside is not None:
@@ -980,6 +988,8 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
             except ValueError:
                 return JSONResponse({"ok": False, "error": "Check the verified account and sources."}, status_code=409)
             items.append(("connectors.x.drafting.editorial", approved, _CATEGORY))
+        if "fixed_rules" in body.model_fields_set:
+            items.append(("connectors.x.reply.fixed_rules", body.fixed_rules, _CATEGORY))
         if body.post_length is not None:
             items.append(("connectors.x.drafting.post_length", body.post_length, _CATEGORY))
         if style is not None:
@@ -1162,7 +1172,7 @@ async def x_reply_save_subjects(request: Request, body: _SubjectsBody) -> JSONRe
             status_code=400,
         )
     subjects, _ = normalize_cards(
-        [subject.model_dump(by_alias=True) for subject in body.subjects],
+        [subject.for_save() for subject in body.subjects],
         reject_catchall=True,
     )
     refusal = await _library_space_refusal(subjects)

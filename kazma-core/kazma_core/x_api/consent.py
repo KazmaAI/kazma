@@ -239,6 +239,23 @@ def _unsure_only(checks: list[dict[str, Any]]) -> bool:
                     or (check.get("verdict") == "unknown" and check.get("check") != "safety") for check in checks))
 
 
+def fixed_hold(text, cfg, ids, recipient, own=None):
+    from kazma_core.x_api.config import get_x_config
+    from kazma_core.x_api.fixed_rules import broken_rule
+    from kazma_core.x_api.governance import REASONS
+
+    cards = [card for card in cfg.subjects if card.id in ids]
+    for source in (cfg, *cards):
+        rules = source.fixed_rules
+        if rules == {}:
+            continue
+        if own is None:
+            own = get_x_config().verified_username
+        if hit := broken_rule(text, rules, recipient=recipient, own=own):
+            return REASONS[hit[0]] + (f" ({hit[1]})" if hit[1] else "")
+    return ""
+
+
 def dispatch_hold(record: Any, *, automatic: bool) -> str:
     """Re-evaluate the stored interaction. A dry-run approval cannot substitute for auto permission."""
     from kazma_core.x_api.config import get_x_config
@@ -247,7 +264,6 @@ def dispatch_hold(record: Any, *, automatic: bool) -> str:
     from kazma_core.x_api.qualification import qualification_hold
     from kazma_core.x_api.shadow import shadow_transport_blocked
     from kazma_core.x_api.stance import MODE_AUTO, _killed, get_reply_config
-    from kazma_core.x_api.verification import CHECK_NAMES
 
     decision = record.decision
     cfg = get_reply_config()
@@ -293,6 +309,17 @@ def dispatch_hold(record: Any, *, automatic: bool) -> str:
         if not cfg.stance_check or not safety or any(check.get("verdict") != "pass" for check in safety):
             return REASONS["verification"]
         return qualification_hold(cfg)
+    held = fixed_hold(getattr(record, "draft_text", ""), cfg, ids, getattr(record, "summoner", ""))
+    if held:
+        return held
+    return _checked_hold(cfg, checks, override, shadow)
+
+
+def _checked_hold(cfg, checks, override, shadow):
+    from kazma_core.x_api.governance import REASONS
+    from kazma_core.x_api.qualification import qualification_hold
+    from kazma_core.x_api.verification import CHECK_NAMES
+
     if not cfg.stance_check or not (_unsure_only(checks) if override else (
             {check.get("check") for check in checks} == set(CHECK_NAMES)
             and all(check.get("verdict") == "pass" for check in checks))):

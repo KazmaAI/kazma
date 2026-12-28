@@ -268,6 +268,12 @@ async def dispatch_inner(
         )
 
     worker_name = task.workers[0]
+    from kazma_core.swarm.registry import worker_refusal
+
+    if refused := worker_refusal(worker_name, task.prompt, engine):
+        engine._tracing_emitter.end_span(task_span, status="error", status_msg=refused)
+        return engine._finalize_task(task, worker_results=[], status="failed", error=refused,
+                                     duration_seconds=perf_counter() - started)
     worker = engine.get_worker(worker_name)
     if worker is None:
         # Fallback 1: try spawning from a template by name (autoscaler).

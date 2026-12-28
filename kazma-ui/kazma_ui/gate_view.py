@@ -160,6 +160,11 @@ def worker_outcome(row: Any, outcome: str | None = None) -> Any:
         from kazma_core.swarm import shared_approvals
         try:
             outcome = (shared_approvals.get(row.gate_id) or {}).get("status")
+            if outcome == "pending":
+                import json
+                from kazma_ui.hitl_gate_bridge import worker_tip
+
+                return replace(row, payload_json=json.dumps(dict(row.payload(), worker_tip=worker_tip(row))))
         except store_errors():
             logger.warning("[gate_view] worker decision unavailable")
     return replace(row, state="settled", decision=outcome) if outcome in ("approved", "denied") else row

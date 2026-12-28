@@ -18,9 +18,11 @@ from kazma_gateway.telegram_format import (
     tg_heading,
     HEADING_RULE,
 )
+from kazma_core.cost_breaker import note_person_acted
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
+from kazma_ui.json_body import switch_error
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +487,8 @@ def register_tasks_routes(
     @router.post("/api/swarm/dispatch", dependencies=[Depends(rate_limit("swarm_dispatch", 20))])
     async def swarm_dispatch(payload: dict[str, Any]) -> JSONResponse:
         """Dispatch a task to one or more workers."""
+        if message := switch_error(payload, "background"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         from kazma_core.swarm.limits import payload_problem
 
         # Bounded inputs (Swarm audit SW-S14): 0, negative, NaN and huge
@@ -503,7 +507,7 @@ def register_tasks_routes(
         context = str(payload.get("context", ""))
         task_type = _coerce_task_type(payload, worker_names)
         timeout = _coerce_timeout(payload)
-        background = bool(payload.get("background", False))
+        background = payload.get("background", False)
 
         if task_type == getattr(TaskType, "PIPELINE", None) and not worker_names:
             return JSONResponse(
@@ -577,13 +581,20 @@ def register_tasks_routes(
                 status_code=503,
             )
 
-        dispatched = [name for name in worker_names if engine.get_worker(name) is not None]
+        from kazma_core.swarm.registry import worker_refusal
+        from kazma_ui.i18n import current_language
+        off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine, lang=current_language()))}
+        notice = {"code": "workers_switched_off", "off": list(off)} if off else {}
+        dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
+        reason_off = " ".join(off.values())
         missing = [name for name in worker_names if name not in dispatched]
         # workers=["auto"] is a first-class engine route (CapabilityRouter +
         # autoscaler). It is not a registered worker name — pass it through.
         if not dispatched and any(str(n).lower() == "auto" for n in worker_names):
             dispatched = ["auto"]
             missing = [n for n in worker_names if str(n).lower() != "auto"]
+        if off and task_type == TaskType.PIPELINE:
+            dispatched = []  # Approval stops and time limits belong to numbered steps.
         if not dispatched:
             # All named workers were missing: nothing was recorded or run. It
             # answered 200 "warning", so a script, the CLI and the page each
@@ -592,8 +603,8 @@ def register_tasks_routes(
             return JSONResponse(
                 {
                     "status": "error",
-                    "code": "workers_not_registered",
-                    "message": (
+                    **(notice or {"code": "workers_not_registered"}),
+                    "message": reason_off or (
                         "None of the specified workers are registered: "
                         f"{', '.join(missing)}. Nothing was recorded or run."
                     ),
@@ -603,6 +614,7 @@ def register_tasks_routes(
                 },
                 status_code=404,
             )
+        await asyncio.to_thread(note_person_acted)
         results: list[dict[str, Any]] = []
         task_result: Any | None = None
         task_metadata = dict(payload.get("metadata", {})) if isinstance(
@@ -640,7 +652,7 @@ def register_tasks_routes(
                 try:
                     result = await swarm_manager.dispatch(name, task, context)
                 except Exception:
-                    logger.exception("[Swarm] delegated dispatch failed for worker '%s'", name)
+                    logger.exception("[Swarm] Delegated worker dispatch failed")
                     result = {
                         "worker": name,
                         "task_id": "",
@@ -654,7 +666,7 @@ def register_tasks_routes(
             return JSONResponse(
                 {
                     "status": "ok",
-                    "message": f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
                     "dispatched": dispatched,
                     "missing": missing,
                     "task": task,
@@ -693,7 +705,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -710,7 +722,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    **notice, "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -738,7 +750,7 @@ def register_tasks_routes(
         return JSONResponse(
             {
                 "status": "ok",
-                "message": f"Task dispatched to {len(dispatched)} worker(s)",
+                **notice, "message": reason_off or f"Task dispatched to {len(dispatched)} worker(s)",
                 "dispatched": dispatched,
                 "missing": missing,
                 "task": task,
@@ -968,6 +980,7 @@ def register_tasks_routes(
         # resumes, and its progress and ending reach the page on the task
         # stream. The route held the request until the whole remaining
         # pipeline finished, and a proxy cut it with the work still running.
+        await asyncio.to_thread(note_person_acted)
         result = await engine.approve_checkpoint(task_id, wait=False)
         if result is None:
             return JSONResponse(
@@ -1105,6 +1118,7 @@ def register_tasks_routes(
 
         # The space-and-asker check is the shared action's (task_refusal).
         acknowledge = request.query_params.get("acknowledge_unknown") in ("1", "true")
+        await asyncio.to_thread(note_person_acted)
         outcome = await retry_task(task_id, acknowledge_unknown=acknowledge)
         if outcome["code"] in _REFUSAL_STATUS:
             return _refusal_answer(outcome)

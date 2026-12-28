@@ -30,7 +30,7 @@ import pytest
 from kazma_core.council import engine, prompts, steps, store
 from kazma_core.llm_provider import LLMError
 
-from tests._council_world import kind_of, make_world, seats_of, settled_turns, wait_for
+from tests._council_world import kind_of, make_world, seats_of, settled_turns, stopped_at_once, wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 SUBJECT = "Should a small clinic move its booking to a cloud service?"
@@ -394,9 +394,7 @@ def _two_continues(monkeypatch, resume=None):
             await gate.wait()
 
     async def go():
-        cid = await _start(world, 2, max_rounds=3)
-        await asyncio.sleep(0)
-        await engine.stop(cid)
+        cid = await stopped_at_once(world, 2, subject=SUBJECT)
         world.before_answer = hold
         monkeypatch.setattr(store, "resume", together)
         monkeypatch.setattr(engine, "_launch", counted)
@@ -522,8 +520,7 @@ def test_a_direct_question_is_answered_by_that_seat_alone_outside_the_round(monk
         cid = await _start(world)
         state = await wait_for(cid, ("done",))
         # Asked after it finished: refused as ended. Ask a paused one instead.
-        cid2 = await _start(world)
-        await engine.stop(cid2)
+        cid2 = await stopped_at_once(world, 3, subject=SUBJECT)
         await engine.say(cid2, "What would change your mind?", to="B")
         return state, await wait_for(cid2, ("paused",))
 

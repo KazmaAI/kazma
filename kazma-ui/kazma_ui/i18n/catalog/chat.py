@@ -46,6 +46,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تعد هذه المحادثة متاحة، فلم يُنفَّذ ردك ولم يُشغَّل أي إجراء.",
         "en": "This chat is no longer available, so your answer was not carried out and nothing was run.",
     },
+    "chat.card_gone": {"en": "This approval card is gone. Refresh the chat to see what’s waiting.",
+        "ar": "لم تعد بطاقة الموافقة هذه متاحة. حدّث المحادثة لرؤية الطلبات المعلّقة."},
+    "chat.card_read_retry": {"en": "Couldn’t read this approval card. Please try again.",
+        "ar": "تعذّرت قراءة بطاقة الموافقة هذه. حاول مرة أخرى."},
     # An Approve that names no card (/api/approve's 409 ``names_no_card``):
     # it answered whatever card was live, so a retry approved the next one.
     "chat.approve_names_no_card": {
@@ -879,6 +883,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "YOLO مفعّل ✓",
         "en": "YOLO on ✓",
     },
+    "chat.worker_yolo_tip": {
+        "en": "A swarm worker is waiting. Approve this request once, or type /yolo to approve everything YOLO covers.",
+        "ar": "عامل في السرب ينتظر موافقتك. وافق على هذا الطلب مرة واحدة، أو اكتب \u2068/yolo\u2069 للموافقة على كل ما يشمله YOLO.",
+    },
+    "chat.yolo_answered.one": {"en": "1 waiting request was approved.", "ar": "تمت الموافقة على طلب واحد كان ينتظر."},
+    "chat.yolo_answered.two": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على طلبين كانا ينتظران."},
+    "chat.yolo_answered.few": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلبات كانت تنتظر."},
+    "chat.yolo_answered.many": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلبًا كان ينتظر."},
+    "chat.yolo_answered.other": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلب كان ينتظر."},
     "chat.yolo_running": {
         "ar": "YOLO مفعّل — جارٍ التشغيل…",
         "en": "YOLO on — running…",
@@ -1428,6 +1441,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "حُذفت هذه المحادثة أو نُقلت إلى مساحة أخرى، فلم تُرسل رسالتك. أرسلها في محادثة جديدة.",
         "en": "This chat was deleted or moved to another space, so your message was not sent. Send it in a new chat.",
     },
+    # Why a message was refused before it was saved.
+    "chat.message_too_large": {
+        "ar": "الرسالة طويلة جدًا (أكثر من 512,000 حرف). قسّمها إلى أجزاء.",
+        "en": "Message too large (over 512,000 characters). Split it into parts.",
+    },
+    "chat.message_empty": {"ar": "الرسالة فارغة.", "en": "Empty message"},
+    "chat.budget_used_up": {
+        "ar": "استُهلكت ميزانية هذه الجلسة. أرسل رسالتك مرة أخرى للمتابعة.",
+        "en": "The budget of this session is used up. Send your message again to go on.",
+    },
     # Spaces S2-03: a model the person may not use is refused before the
     # turn runs.
     "chat.model_not_allowed": {
@@ -1466,7 +1489,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "chat.hitl_note_print_limits": {
         "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
-        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. لا تُنشأ النسخة إذا كان في الملف نماذج أو تعليقات أو روابط غير مدعومة. احتفظ بالأصل.",
     },
     "chat.hitl_note_document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.",

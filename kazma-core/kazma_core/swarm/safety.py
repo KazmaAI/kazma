@@ -80,7 +80,9 @@ _DEFAULT_APPROVAL_TIMEOUT = 300.0  # seconds
 
 # Defensive fallback when safety.hitl cannot be imported (mirrors the ALWAYS
 # set — YOLO must never widen beyond this on an import failure).
+_GIT_CHANGES = frozenset({"git_commit", "git_push", "git_pull", "git_merge", "git_checkout"})
 _ALWAYS_HITL_FALLBACK: frozenset[str] = frozenset({
+    *_GIT_CHANGES,
     "x_post",
     "x_delete_post",
     "x_schedule_post",
@@ -131,6 +133,22 @@ def _kept_in_its_space() -> bool:
     except IdentityUnavailable:
         logger.warning("[Safety] whose request this is cannot be read: it stays in its space")
         return True
+
+
+def one_time_reason(tool: str, raw: str | None, always_ask: bool) -> str:
+    """The worker and a later YOLO switch must honor the same exceptions."""
+    if always_ask:
+        return "outside_memory"
+    try:
+        from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS
+    except Exception:  # degraded import
+        logger.warning("[Safety] the always-ask list cannot be read: the built-in list decides")
+        ALWAYS_HITL_TOOLS = _ALWAYS_HITL_FALLBACK
+    if tool in ALWAYS_HITL_TOOLS:
+        return "always_ask"
+    from kazma_core.safety.side_effects import git_write_call
+    return "git_write" if git_write_call(tool, raw) else ""  # a call it cannot read asks
+
 
 class SafetyViolationError(Exception):
     """Raised when a tool call is blocked by the safety middleware."""
@@ -278,8 +296,12 @@ class SafetyMiddleware:
         async and sync paths enforce consistently — previously the async
         path silently auto-approved via ``NullBusAdapter.request_approval``.
         """
-        if not self.enabled:
-            return True  # development mode
+        git_change = False
+        if not self.enabled or self.allow_headless_danger:
+            from kazma_core.safety.side_effects import git_write_call
+            git_change = tool_name in _GIT_CHANGES or git_write_call(tool_name, tool_args)
+            if not self.enabled:
+                return not git_change
 
         from kazma_core.safety.hitl import get_current_thread_id
         tid = get_current_thread_id()
@@ -305,7 +327,7 @@ class SafetyMiddleware:
             # Someone else's request (Spaces enforced): no card on the
             # owner's chat apps or dashboard; it is answered in its space.
             approved = await self._ask_the_bus(None, tool_name, tool_args, tid, task_id, worker_name,
-                                               timeout, card_notes=card_notes)
+                                               timeout, card_notes=card_notes, always_ask=always_ask)
             if approved:
                 self._approved_count += 1
                 logger.info("[Safety] A danger tool call was APPROVED in its space")
@@ -321,7 +343,7 @@ class SafetyMiddleware:
         # future change can't reintroduce silent auto-approve for headless
         # danger tools. (Comment corrected — it claimed True/auto-approve.)
         if isinstance(bus.adapter, NullBusAdapter):
-            if self.allow_headless_danger:
+            if self.allow_headless_danger and not git_change:
                 self._approved_count += 1
                 logger.info("[Safety] A danger tool call was APPROVED headless (allow_headless_danger=True)")
                 return True
@@ -367,7 +389,7 @@ class SafetyMiddleware:
             return False
 
         approved = await self._ask_the_bus(bus, tool_name, tool_args, tid, task_id, worker_name, timeout,
-                                           card_notes=card_notes)
+                                           card_notes=card_notes, always_ask=always_ask)
 
         if approved:
             self._approved_count += 1
@@ -406,37 +428,11 @@ class SafetyMiddleware:
         always_ask: bool = False,
     ) -> bool:
 
-        if always_ask:
-            # After outside-sourced memory: neither YOLO nor a grant skips it.
+        reason = one_time_reason(tool_name, tool_args, always_ask)
+        if reason:
+            if reason == "always_ask":
+                logger.warning("[Safety] %s is an ALWAYS_HITL tool: YOLO cannot skip its card (task=%s)", tool_name, task_id)
             return False
-        # Classification BEFORE the YOLO shortcut (audit fix — HIGH): YOLO used
-        # to short-circuit ahead of danger/ALWAYS evaluation, so
-        # ALWAYS_HITL_TOOLS (X writes, folder access) auto-ran through
-        # LocalToolRegistry. Mirrors hitl.requires_approval(), which resolves
-        # ALWAYS first: YOLO may bypass CANONICAL-danger tools only.
-        try:
-            from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS as _always_set
-        except Exception:  # pragma: no cover - degraded import
-            _always_set = _ALWAYS_HITL_FALLBACK
-
-        if tool_name in _always_set:
-            # Belt-and-braces: ALWAYS_HITL tools gate even if a narrowed
-            # require_approval_for list omits them.
-            force_danger = True
-
-        # Blast radius (2026-08-27 incident): git WRITE commands (commit/
-        # push/reset/…) always gate — YOLO must never auto-approve a repo
-        # mutation born from a misread intent. Read-only git is exempt.
-        _git_write = False
-        try:
-            if tool_name in ("exec", "shell_exec", "run_command") and tool_args:
-                from kazma_core.agent.task_ledger import is_git_write_command
-
-                _git_write = is_git_write_command(str(tool_args))
-        except Exception:
-            _git_write = False
-        if _git_write:
-            force_danger = True
 
         if not force_danger and self.is_sensitive_read(tool_name):
             logger.info("[Safety] A sensitive read was allowed")
@@ -445,7 +441,7 @@ class SafetyMiddleware:
         if not force_danger and not self.is_danger_tool(tool_name):
             return True  # safe tool
 
-        if tid and tool_name not in _always_set and not _git_write:
+        if tid:
             # The SAME standing approvals the chat graph honours, through the
             # one answer (`hitl.standing_approval`): YOLO, a task grant, a
             # tool grant -- each, for a person whose cards go to approvers,
@@ -470,14 +466,6 @@ class SafetyMiddleware:
                 note_ran_without_asking(tool_name, tid, _by)
                 return True
 
-        if tool_name in _always_set:
-            logger.warning(
-                "[Safety] %s is an ALWAYS_HITL tool — YOLO cannot bypass the "
-                "approval gate (task=%s)",
-                tool_name,
-                task_id,
-            )
-
         return False
 
     async def _ask_the_bus(
@@ -491,6 +479,7 @@ class SafetyMiddleware:
         timeout: float,
         *,
         card_notes: list[dict[str, Any]] | None = None,
+        always_ask: bool = False,
     ) -> bool:
         """Ask the operator on every configured platform; True only for an
         Approve given to THIS request (Swarm audit stage 1).
@@ -568,7 +557,7 @@ class SafetyMiddleware:
         await _aio.to_thread(
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
-            asker=_asking_account(),
+            asker=_asking_account(), one_time=always_ask or not tid,
         )
         row: dict[str, Any] = {"status": "cancelled"}
         # The card's notes, in the task's language (safety.card_notes).
@@ -646,7 +635,7 @@ class SafetyMiddleware:
                 actor = str(row.get("actor") or "") or f"{row.get('platform') or 'chat'} user"
                 try:
                     claim_gate(gate_id, "approve" if status == "approved" else "deny", actor,
-                               allow_reclaim=False)
+                               allow_reclaim=False, carried_out=True)
                 except TransitionConflict:
                     pass
                 settle_gate(gate_id)
@@ -670,6 +659,8 @@ class SafetyMiddleware:
         Returns True only when allow_headless_danger is True and no real
         bus adapter is present (test/dev escape hatch).
         """
+        if tool_name in _GIT_CHANGES:
+            return False  # Synchronous callers cannot collect a one-time approval.
         if not self.enabled:
             return True
         if not force_danger and not self.is_danger_tool(tool_name):

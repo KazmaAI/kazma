@@ -121,7 +121,9 @@ async def test_schedule_task_fails_closed_when_undeliverable(monkeypatch):
     monkeypatch.setattr(_sm_mod(), "get_current_delivery_target", lambda: "")
     monkeypatch.setattr(_sm_mod(), "operator_telegram_target", lambda: "")
     out = await answer(tst.schedule_task("2m", "Test schedule"))
-    payload = __import__("json").loads(out)
+    title, data = out.split("\n", 1)
+    assert title.startswith("Error: The job was not scheduled")
+    payload = __import__("json").loads(data)
     assert payload["ok"] is False
     assert "delivery" in payload["error"].lower()
     assert not called

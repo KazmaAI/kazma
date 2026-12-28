@@ -168,7 +168,7 @@ def test_the_cli_exits_nonzero_on_a_bad_backup(tmp_path, monkeypatch):
     """So it can be scheduled, rather than relying on someone reading it."""
     from kazma_core.backup.restore_drill import main
 
-    monkeypatch.setattr("kazma_core.backup.restore_drill._latest_pg_dump", lambda: None)
+    monkeypatch.setattr("kazma_core.backup.restore_drill._latest_pg_dump", lambda damaged: None)
 
     bad = _make_backup(tmp_path, with_env=False)
     assert main(["--backup", str(bad)]) == 1

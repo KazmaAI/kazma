@@ -99,6 +99,7 @@ VALIDATED = {
     "backups.folder.enabled": "a switch that is neither yes nor no",
     "backups.folder.keep": "a count below zero deletes every copy",
     "backups.folder.path": "a relative folder, or one inside the data folder it should outlive",
+    "backups.offsite.provider": "an unknown destination leaves every backup local",
     "backups.offsite.keep": "a count below zero deletes every copy",
     "backups.retention": "0 was read as 1, and the next backup deleted every older one",
     "backups.pg.retention": "0 was saved, and the dumps kept their three with only a line in the log",
@@ -111,6 +112,8 @@ VALIDATED = {
     "connectors.x.jobs": "a shape other than the model's",
     "connectors.x.reply.confirmed_limits": "a posting limit nobody confirmed",
     "connectors.x.reply.filtered_stream": "the stream on: it stays off",
+    "connectors.x.reply.fixed_rules": "a malformed rule could release a prohibited automatic reply",
+    "connectors.x.reply.subjects": "a damaged card could drop its reply rules",
     "connectors.x.reply.max_replies_per_thread": "a thread with no limit",
     "connectors.x.reply.owner_override": "written only by its own switch, every generic write refused",
     "connectors.x.reply.summoner_ids": "every write: identities come only from received mentions",
@@ -136,6 +139,7 @@ VALIDATED = {
     "notifications.ops.telegram_bot_chat": "a chat the alerts bot cannot send to",
     "notifications.ops.telegram_bot_token": "a token that is no bot's",
     "notifications.ops.telegram_group_chat": "a chat id Telegram cannot send to",
+    "notifications.update_watch": "an unknown mode could send unwanted update alerts",
     "notifications.watch.email_to": "an address the observer cannot mail",
     "runs.runbooks": "an unknown kind or step switches nothing on and says nothing",
     "safety.cron_fire_without_hitl": "a switch that is neither yes nor no",
@@ -256,6 +260,8 @@ def test_with_no_server_the_tui_writes_locally_through_the_same_check(monkeypatc
     assert writes == [("swarm.task_retention_days", 14, "swarm")]
     with pytest.raises(SettingRejected):
         panel._persist_setting("cron.timezone", "Mars/Olympus", "cron")
+    with pytest.raises(SettingRejected):
+        panel._persist_setting("backups.offsite.provider", "dropbox", "backups")
     assert len(writes) == 1
 
 

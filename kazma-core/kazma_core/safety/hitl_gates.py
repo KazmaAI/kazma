@@ -210,6 +210,14 @@ class GateRow:
             return True
         return False
 
+    def text_missing(self) -> bool:
+        from kazma_core.safety.card_notes import text_missing
+
+        card = self.payload()
+        return text_missing(card) or (self.args_cut and not any(
+            isinstance(card.get(key), dict) and card[key] for key in ("args", "arguments")
+        ))
+
     def payload(self) -> dict[str, Any]:
         """The card as recorded. One that lost its end (``_PAYLOAD_MAX``) reads as a card that says so, which
         every page only lets a person deny (``card_notes`` "text_missing")."""
@@ -330,7 +338,7 @@ def ensure_gate_schema() -> None:
 #: A row's arguments and payload are bounded AFTER they are masked: cut first,
 #: a JSON text no longer parses and its secret-named members are not found.
 _ARGS_MAX = 20_000
-_PAYLOAD_MAX = 400_000  # past it the web card loses every call: room for a batch of whole drafts
+_PAYLOAD_MAX = 1_600_000  # past it the web card loses every call: room for a batch of whole drafts, each kept twice
 _MESSAGE_MAX = 2_000
 #: Rows redacted per transaction when an older build's rows are converted.
 _REDACT_BATCH = 500
@@ -606,6 +614,14 @@ def register_gate(gate: GateRow, *, ttl_seconds: float | None = None) -> GateRow
     shown, digest, gate.payload_json, gate.message = _record_view(
         gate.tool, gate.args_json, gate.payload_json, gate.message,
     )
+    # Workers and other processes (safety.bus_bridge) also ask with plain text.
+    # Preserve that complete value as an argument, with the original digest.
+    if gate.mechanism != "graph" and shown and len(shown) < _ARGS_MAX:
+        try:
+            json.loads(shown)
+        except ValueError:
+            if not shown.lstrip().startswith(("{", "[", '"')):
+                shown = json.dumps({"arguments": shown}, ensure_ascii=False)[:_ARGS_MAX]
     _stamp_whose(gate)
     gate.args_json, gate.args_digest = shown, (gate.args_digest or digest)
     created = False
@@ -821,16 +837,23 @@ def _conflict(conn: sqlite3.Connection, gate_id: str, expected: str) -> Transiti
     return TransitionConflict(gate_id, expected, r["state"], r["decision"], r["actor"])
 
 
-def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool = True) -> GateRow:
+def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool = True, carried_out: bool = False) -> GateRow:
     """CAS ``pending → claimed``. Exactly one winner.
 
     Idempotent: re-claiming an already-claimed gate with the SAME decision
     returns the row (HTTP 200 semantics). A DIFFERENT decision — or any
     other state — raises :class:`TransitionConflict` (the 409 body).
+    An answer already *carried_out* is recorded whatever the card shows.
     """
     ensure_gate_schema()
     conn = _connect()
     try:
+        if decision == "approve" and not carried_out:
+            # Keep a concurrent refresh from changing the card between this read and the CAS.
+            conn.execute("BEGIN IMMEDIATE")
+            pending = _get(conn, gate_id)
+            if pending and pending.state == "pending" and pending.text_missing():
+                raise TransitionConflict(gate_id, "complete card", pending.state)
         ok = _cas(
             conn, gate_id, "pending", "claimed",
             {"decision": decision, "actor": actor, "claimed_at": time.time()},
@@ -847,6 +870,7 @@ def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool =
             raise conflict
         row = _get(conn, gate_id)
     finally:
+        conn.rollback()  # a refused card's own transaction; _cas committed the rest
         conn.close()
     assert row is not None
     _supersede_pending_twins(row)

@@ -308,7 +308,7 @@ def _tool_read_file(root: Path, args: dict[str, Any]) -> str:
     if fpath.stat().st_size > 1_048_576:
         return "Error: file exceeds 1 MB read limit"
 
-    lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
     offset = max(args.get("offset", 1), 1)
     limit = args.get("limit", 500)
     slice_ = lines[offset - 1 : offset - 1 + limit]

@@ -297,6 +297,18 @@ async def _worker_access(request: Request) -> tuple[int, str, str] | None:
         return 503, "identity_unavailable", "Approval unavailable"
 
 
+def _card_error(reason: str) -> dict[str, Any]:
+    from kazma_ui.i18n import current_language, t
+
+    key = {"missing": "chat.card_gone", "unavailable": "chat.card_read_retry",
+           "text_missing": "chat.hitl_note_text_missing"}[reason]
+    return {"ok": False, "status": "refused", "reason": reason, "error": t(key, current_language())}
+
+
+def _card_refusal(reason: str) -> _JSONResponse:
+    return _JSONResponse(_card_error(reason), status_code=503 if reason == "unavailable" else 409)
+
+
 def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | None:
     from kazma_core.swarm import shared_approvals
     from kazma_ui.gate_view import resolve_gate_views, worker_outcome
@@ -312,6 +324,8 @@ def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | N
         return _JSONResponse({"ok": False, "error": refusal}, status_code=404)
     decided = False
     if not refusal and row.state == "pending":
+        if action == "approve" and row.text_missing():
+            return _card_refusal("text_missing")
         decided = shared_approvals.decide_from_web(gate, action == "approve", actor=_actor(request))
         if decided is None:
             return _JSONResponse({"ok": False, "error": "not_recorded"}, status_code=503)
@@ -354,7 +368,8 @@ async def _decide_bridge_gate(
     try:
         rows: list[GateRow] = await pending_gates_async()
     except Exception:
-        logger.debug("[HITL] bridge gate lookup failed", exc_info=True)
+        if _body_interrupt_id(body):
+            return _card_refusal("unavailable")
         return None
 
     from kazma_core.spaces.scope import space_of_record
@@ -395,6 +410,8 @@ async def _decide_bridge_gate(
         return await _asker_left_response(thread_id, _whose, match.gate_id)
     if departed:
         return _not_yours_response(thread_id, departed, match.payload())
+    if approved and match.text_missing():
+        return _card_refusal("text_missing")
     if approved and not named:
         # No id, no approve (2026-12), as on the graph path below.
         from kazma_ui.i18n import current_language
@@ -503,10 +520,80 @@ def _live_hitl_interrupt(snapshot: Any) -> tuple[str, dict[str, Any] | None, int
     return found_id, found, count
 
 
+def worker_may_use_yolo(row: Any, person: str | None = None) -> bool:
+    from kazma_core.safety.hitl_gates import gate_registry_enabled
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, bound_asker, spaces_enforced
+    from kazma_core.swarm.single_operator import swarm_refusal
+    from kazma_core.swarm.safety import one_time_reason
+    from kazma_ui.auth import install_settings_here
+    from kazma_core.swarm import shared_approvals as bus
+    from kazma_ui.hitl_answerers import worker_refusal
+
+    who = bound_asker() or ("" if spaces_enforced() else OWNER_ACCOUNT_ID)
+    if (not gate_registry_enabled() or not who or (person and who != person)
+            or not install_settings_here() or swarm_refusal()):
+        return False
+    if row.thread_id == "swarm" or not row.tool or row.args_cut:
+        return False
+    if one_time_reason(row.tool, row.args_json, False):
+        return False
+    request = bus.get(row.gate_id)
+    if not request or request.get("tool") != row.tool or worker_refusal(row.gate_id, row.tenant_id):
+        return False
+    if spaces_enforced() and not request.get("asker"):
+        return False
+    if any(person and person != who for person in (row.asker, request.get("asker"))):
+        return False
+    return request.get("yolo_arguments") == bus.args_hash(row.tool, row.args_json)
+
+
+def _yolo_worker(row: Any, person: str | None) -> bool:
+    from kazma_core.safety.hitl import standing_approval
+    from kazma_core.safety.unasked import BY_YOLO, note_ran_without_asking
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, bound_asker
+    from kazma_core.swarm import shared_approvals as bus
+
+    if not worker_may_use_yolo(row, person) or standing_approval(row.thread_id, row.tool) != BY_YOLO:
+        return False
+    digest = bus.args_hash(row.tool, row.args_json)
+    who = bound_asker() or OWNER_ACCOUNT_ID
+    won = bus.resolve(row.gate_id, True, actor=f"YOLO ({who})", platform="web", yolo_arguments=digest)
+    if won:
+        note_ran_without_asking(row.tool, row.thread_id, BY_YOLO)
+    return won
+
+
+def answer_yolo_workers(thread_id: str, person: str | None = None) -> list[dict[str, str]]:
+    """One failed read or lost race must not undo the switch or stop other cards."""
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.safety.hitl_gates import live_gates
+
+    answered = []
+    try:
+        for row in live_gates(thread_id):
+            try:
+                if (row.thread_id == thread_id and row.mechanism == "swarm_bus"
+                        and row.state == "pending" and _yolo_worker(row, person)):
+                    answered.append({"gate_id": row.gate_id, "tool": row.tool})
+            except (*store_errors(), LookupError, RecursionError) as exc:
+                logger.warning("YOLO worker decision failed (%s)", type(exc).__name__)
+    except (*store_errors(), LookupError, RecursionError) as exc:
+        logger.warning("YOLO worker lookup failed (%s)", type(exc).__name__)
+    return answered
+
+
+def yolo_note(workers: list[dict[str, str]]) -> str:
+    """How many waiting cards YOLO approved, in the reader's language."""
+    from kazma_ui.i18n import current_language, t_plural
+
+    return t_plural("chat.yolo_answered", len(workers), current_language()) if workers else ""
+
+
 def _apply_scope_grants(
     thread_id: str, approved: bool, scope: str, actor: str,
     pending_tools: list[Any], pending_tool_name: str, requested_tool: str,
     person: str | None = None, approved_ids: Any = None,
+    answered: list[dict[str, str]] | None = None,
 ) -> str:
     """Apply longer-lived grants only after a durable claim; run off the loop.
 
@@ -532,6 +619,10 @@ def _apply_scope_grants(
         except Exception:
             logger.exception("[HITL] failed to enable YOLO scope")
             return "once"
+        if result.get("active"):
+            workers = answer_yolo_workers(thread_id, person)
+            if answered is not None:
+                answered.extend(workers)
         card_answered(thread_id, pending_tools, pending_tool_name)
     elif approved and scope == "tool":
         try:
@@ -984,9 +1075,8 @@ def register_misc_routes(self: Any) -> None:
         if named and gate_registry_enabled():
             try:
                 row = await gate_for_async(named)
-            except (sqlite3.Error, OSError):
-                logger.warning("[HITL] approval registry unavailable", exc_info=True)
-                return _JSONResponse({"ok": False, "error": "registry_unavailable"}, status_code=503)
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
+                return _card_refusal("unavailable")
             if row is not None and row.mechanism == "swarm_bus":
                 if (row.thread_id != thread_id or row.gate_id != named
                         or (body.get("gate_id") and body["gate_id"] != named)):
@@ -1357,8 +1447,11 @@ def register_misc_routes(self: Any) -> None:
                         thread_id, "", state_hint="pending"),
                     status_code=409,
                 )
-            _already = await _gate_not_pending(thread_id, _req_gate)
-            if _already:
+            _already = await _gate_not_pending(thread_id, _req_gate, live=(_live_iid, _live_payload),
+                                               approved=approved)
+            if _already in ("missing", "unavailable", "text_missing"):
+                return _card_refusal(_already)
+            if _already and _already != "different":
                 logger.info(
                     "[HITL] Refusing approve for gate=%s on thread=%s: "
                     "registry state=%s (not pending)",
@@ -1402,15 +1495,9 @@ def register_misc_routes(self: Any) -> None:
                     status_code=409,
                 )
 
-            # The card the human answered must be the interrupt the graph is
-            # paused at (TT-02, §30 B2). A gate the registry knows that is not
-            # this interrupt answers 409; an id it has never heard of reaches
-            # the live interrupt as before (legacy dashboard/TUI clients).
             from kazma_ui.hitl_gate_bridge import gate_names_interrupt, show_the_waiting_card
 
-            if _req_gate and not await gate_names_interrupt(thread_id, _req_gate, _live_iid, _live_payload):
-                logger.info("[HITL] gate=%s is not the live interrupt of thread=%s — refused",
-                            _req_gate, thread_id)
+            if _already == "different":
                 await show_the_waiting_card(thread_id, _req_gate, _live_iid, _live_payload)
                 return _JSONResponse(
                     await asyncio.to_thread(_attach_hitl_view,
@@ -1568,7 +1655,9 @@ def register_misc_routes(self: Any) -> None:
                 _req_iid = _body_interrupt_id(body)
                 # The transcript's last card may be an older question's: the
                 # decision is recorded on the one that is carried out.
-                if _stored_iid and await gate_names_interrupt(thread_id, _stored_iid, _live_iid, _live_payload):
+                if _stored_iid and (_stored_iid == _live_iid or await gate_names_interrupt(
+                    thread_id, _stored_iid, _live_iid, _live_payload
+                )):
                     _stamp_payload["interrupt_id"] = _stored_iid
                 elif _req_iid or _live_iid:
                     _stamp_payload["interrupt_id"] = _req_iid or _live_iid
@@ -1621,15 +1710,18 @@ def register_misc_routes(self: Any) -> None:
                     tool=pending_tool_name,
                     payload=_stamp_payload,
                     interrupt_id=_live_iid,
+                    named_gate=_req_gate,
                     session_id=_resume_session_id,
                     turn_id=_resume_turn,
                     require_durable=True,
                 )
+                yolo_workers: list[dict[str, str]] = []
                 scope = await asyncio.to_thread(
                     _apply_scope_grants, thread_id, approved, scope, actor,
                     pending_tools, pending_tool_name, body.get("tool") or body.get("grant_tool") or "",
                     _whose.asker if _whose is not None and _whose.asker else None,
                     body.get("approved_ids") if isinstance(body.get("approved_ids"), list) else None,
+                    yolo_workers,
                 )
                 if isinstance(resume_cmd.resume, dict) and "scope" in resume_cmd.resume:
                     resume_cmd.resume["scope"] = scope
@@ -1698,6 +1790,7 @@ def register_misc_routes(self: Any) -> None:
                             "turn_id": _resume_turn,
                             "running": True,
                             "interrupt_id": _ok_iid,
+                            **({"yolo_workers": yolo_workers, "yolo_note": yolo_note(yolo_workers)} if yolo_workers else {}),
                             "hitl_state": "approved" if approved else "denied",
                         },
                         thread_id,
@@ -1708,7 +1801,7 @@ def register_misc_routes(self: Any) -> None:
                 )
         except GateDecisionUnavailable:
             return _JSONResponse(
-                {"error": "Approval remains paused: decision storage unavailable", "code": "gate_decision_unavailable"},
+                {**_card_error("unavailable"), "code": "gate_decision_unavailable"},
                 status_code=503, headers={"Retry-After": "5"},
             )
         except GateAskerLeft as departed:
@@ -1723,6 +1816,10 @@ def register_misc_routes(self: Any) -> None:
         except GateNotYours as not_yours:
             return _not_yours_response(thread_id, not_yours.code, None)
         except TransitionConflict as conflict:
+            if conflict.actual is None:
+                return _card_refusal("missing")
+            if conflict.expected == "complete card":
+                return _card_refusal("text_missing")
             return _JSONResponse(
                 await asyncio.to_thread(_attach_hitl_view,
                     {"error": "Approval no longer pending", "reason": "not_pending", "thread_id": thread_id,
@@ -1735,6 +1832,8 @@ def register_misc_routes(self: Any) -> None:
             return _JSONResponse({"error": "Internal error"}, status_code=500)
     @self.app.get("/api/pending-approvals")
     async def list_pending_approvals(request: Request) -> _JSONResponse:
+        from kazma_ui.hitl_gate_bridge import json_card
+
         graph = _resolve_hitl_graph()
         checkpointer = _resolve_hitl_checkpointer()
         sampling: list[Any] = []
@@ -1755,6 +1854,7 @@ def register_misc_routes(self: Any) -> None:
             from kazma_ui.hitl_answerers import cards_of_this_space
 
             sampling = await asyncio.to_thread(cards_of_this_space, sampling)
+        sampling = json_card(sampling)
         if graph is None or checkpointer is None:
             return _JSONResponse(
                 {
@@ -1775,7 +1875,7 @@ def register_misc_routes(self: Any) -> None:
                 # thin execution fallback (live interrupt ⇒ pending card).
                 from kazma_ui.hitl_approval import _get_pending_approvals
 
-                candidates = list(await _get_pending_approvals(graph, checkpointer))
+                candidates = json_card(list(await _get_pending_approvals(graph, checkpointer)))
             workers = [item for item in candidates if item.get("mechanism") == "swarm_bus"]
             candidates = [item for item in candidates if item.get("mechanism") != "swarm_bus"]
             # One ownership answer for every thread route (thread_ownership):

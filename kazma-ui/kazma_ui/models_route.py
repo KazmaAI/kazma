@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -101,8 +102,7 @@ def create_models_router(config_store: Any = None) -> APIRouter:
         # Use preset base_url if a known provider and none provided
         try:
             from kazma_core.model_registry import get_model_registry
-            registry = get_model_registry()
-            preset = registry.get_provider(provider)
+            preset = await asyncio.to_thread(lambda: get_model_registry().get_provider(provider))
             if preset and not base_url:
                 base_url = preset.get("base_url", "")
         except RuntimeError:

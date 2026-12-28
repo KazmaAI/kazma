@@ -31,10 +31,7 @@ repository, build output) is left out unless you name it as the path to
 search. A folder outside any repository is walked. Either way, environments,
 caches, build output and Kazma's data folder are skipped.
 
-**Language intelligence:** the Web editor is **syntax-only** (CodeMirror
-modes). `POST /api/ide/lsp` still exists for hover/complete/definition/
-diagnostics (Python/JSON in-process; symbols reuse the code index) but is
-not bound in the CodeMirror UI. Kill-switch `KAZMA_IDE_LSP=0`. For an
+**Language intelligence:** When `GET /api/ide/lsp` reports that language services are enabled, the Web editor uses `POST /api/ide/lsp` for Ctrl-Space completion, gutter diagnostics and go to definition. Python and JSON use in-process language services, and symbol lookup uses the code index. Local word hints remain available without server completion. Kill-switch `KAZMA_IDE_LSP=0`. For an
 industrial editor loop, use `kazma acp` in Zed.
 
 ## Components
@@ -109,7 +106,7 @@ grant, so the loop is smooth rather than a hard failure.
 |--------|------|-------|
 | Read / list / search | Usually safe | Workspace-scoped |
 | Codebase search | Safe | `codebase_search` / `GET /api/ide/codebase` — symbols + ripgrep |
-| Language intelligence | Safe | `/api/ide/lsp` backend exists; Web editor is syntax-only CodeMirror |
+| Language intelligence | Safe | When enabled, `/api/ide/lsp` powers Ctrl-Space completion, gutter diagnostics and definition in the Web editor; otherwise plain CodeMirror syntax editing |
 | Write / delete | Danger tools | Graph or bus approval |
 | Apply patch | Danger (`file_apply_patch` / `file_apply_patch_set`) | Search-replace or unified diff; one HITL card for a set; same HITL as write |
 | Review / reject a patch | Danger (`file_restore`) | Asks for one approval for the whole restore; the card lists each file and what happens to it, and the approval holds only while those files stay as they were. The review lists each file changed since the checkpoint taken before the patch, a file created since included. Rejecting a hunk or a whole file restores it from that checkpoint: only a file the checkpoint holds, within the paths the tools may write, keeping its own line endings (`/api/ide/checkpoints/*`) |

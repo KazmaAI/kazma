@@ -301,8 +301,8 @@ class SupervisorState(TypedDict, total=False):
     result); the breaker stops the turn at ``REFUSAL_ALLOWANCE``."""
 
     refused_signatures: list[str]
-    """Signatures of calls refused this turn: the same call refused twice
-    stops the turn at once (``tool_loop_breaker.update_breaker``)."""
+    """Pre-execution refusals stop on repeat. Known failures carry a count
+    and allow a retry after a change, stopping at the fifth failure."""
 
     tool_signatures: list[str]
     """Recent (tool_name, canonical-args) signatures for semantic-loop

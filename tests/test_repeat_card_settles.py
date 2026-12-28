@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -26,6 +27,11 @@ import pytest
 from kazma_core.agent import effect_journal as journal
 from kazma_core.agent import task_ledger as tl
 
+from kazma_core.agent.task_check import task_check_node
+from kazma_core.agent.task_parking import _apply_effect_uncertain_answer as answer
+from kazma_core.agent.task_parking import _format_effect_uncertain_question as question
+from tests._no_models import keep_models_out
+from tests.test_long_runs_stage3c_approvals_parking import _drive_supervisor
 from tests.test_outside_actions_run_once import start_pass  # noqa: F401 - a fixture
 from tests.test_repeat_card_asks_for_the_same_work import (  # noqa: F401 - plan, swarm, the hold, cut_turn are fixtures
     _BRIEF,
@@ -596,3 +602,212 @@ async def test_settle_card_distinguishes_an_identity_outage(plan, monkeypatch):
     monkeypatch.setattr(journal, "_answer_refusal", lambda *args, **kw: "identity_unavailable")
     with pytest.raises(journal.RepeatUnread):
         journal.settle_card("t", space="", by="owner")
+
+
+class TestRestart:
+    @pytest.fixture(autouse=True)
+    def setup_plan(self, start_pass, monkeypatch, tmp_path):
+        from kazma_core.agent import task_parking
+        from kazma_ui import turn_resume
+
+        keep_models_out(monkeypatch)
+        monkeypatch.setattr(turn_resume, "_left", {})
+        monkeypatch.setattr(task_parking, "notify_origin", AsyncMock())
+        self.j = journal._EffectJournal(tmp_path / "tool_effects.db")
+        self.store, self.restart = tl.get_ledger_store(), start_pass.run
+        led = self.store.active_for("t")
+        led.steps.extend([tl.LedgerStep("Review", id="s2"), tl.LedgerStep("Publish", id="s3")])
+        led.counters.update(future_field=True, effect_answers=["obsolete"])
+        assert self.store.save(led)
+
+    @pytest.mark.parametrize("words", ["retry", "mark done", "skip", "كرر", "تم", "تجاوز"])
+    async def test_restart_remembers_plan_answer_only(self, words):
+        await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one", live=True), "a", _EMAIL)
+        led = await self.restart()
+        assert led.task_state == "waiting" and (decision := answer(led, words)) and self.store.save(led)
+        assert journal.repeat_of(_turn("two"), _call("b", "email_send"), _EMAIL) is not None
+        resumed = await self.restart()
+        assert resumed.task_state == "running" and resumed.counters["future_field"]
+        assert answer(resumed, "mark done") is None and not resumed.steps[1].evidence
+        assert resumed.steps[1].status == ("pending" if decision == "retry" else "running")
+
+    async def test_restart_asks_each_receipt_on_original_step(self, monkeypatch, caplog):
+        fence = journal.Fence("one", "process", task="plan", step="s1")
+        self.j.begin("mail", "a", "t", "email_send", fence=fence)
+        self.j.begin("push", "b", "t", "git_push", fence=fence)
+        first = (await self.restart()).waiting_on["ref"]
+        asked = await _drive_supervisor("t", "which mail was it?")
+        assert asked["messages"][-1]["role"] == "assistant", "a message that is no answer still gets a reply"
+        checked = await task_check_node({**asked, "thread_id": "t", "exit_cause": "model_done"})
+        assert all("email_send" not in m["content"] and "git_push" not in m["content"] for m in checked["messages"] if m["role"] != "system")
+        assert self.store.active_for("t").waiting_on["ref"] == first
+        with monkeypatch.context() as patch:
+            patch.setattr(tl.TaskLedgerStore, "save", lambda *a, **kw: False)
+            failed = await _drive_supervisor("t", "done")
+            assert "before the effect answer could be saved" in caplog.text and failed["messages"][-1]["role"] == "user"
+            assert self.store.active_for("t").waiting_on["ref"] == first
+        await _drive_supervisor("t", "done", "same")
+        answered = await _drive_supervisor("t", "done", "same")
+        assert answered["messages"][-1]["role"] == "user", "the next question comes before any more work"
+        led = self.store.active_for("t")
+        assert led.task_state == "waiting" and led.waiting_on["step_id"] == "s1"
+        reply = await task_check_node({**answered, "thread_id": "t"})
+        assert led.waiting_on["tool"] in reply["messages"][-1]["content"] and {first, led.waiting_on["ref"]} == {"mail", "push"}
+        led = await self.restart()
+        assert answer(led, "done") and self.store.save(led)
+        assert [s.status for s in (await self.restart()).steps] == ["done", "running", "pending"]
+
+    @pytest.mark.parametrize("text", ["", "please send that mail again", "what is the weather in Kuwait?"])
+    async def test_restart_after_card_send(self, monkeypatch, text):
+        if text:
+            self.j.begin("push", "p", "t", "git_push")
+        executor = Mock(execute=AsyncMock(side_effect=[TimeoutError(), {"content": "sent"}]))
+        await _cut(executor, _turn("one"), "a", _EMAIL)
+        _restart(monkeypatch)
+        assert not text or (await self.restart()).waiting_on["tool"] == "email_send"
+        state, call = _turn("two", said=text), _call("b", "email_send")
+        card = journal.repeat_of(state, call, _EMAIL)
+        assert journal.record_card_answer(state, call, card.receipts, "again")
+        assert await journal.execute_effect(executor, state, call, _EMAIL) == {"content": "sent"}
+        if text:
+            history = []
+            for uid, words in [("two" if text.startswith("please") else "three", text), ("four", "and tomorrow?")]:
+                turn = await _drive_supervisor("t", words, uid)
+                checked = await task_check_node({"thread_id": "t", "messages": history + turn["messages"]})
+                q = question(self.store.active_for("t"), tool_name="git_push")
+                assert checked["messages"][-1]["content"] == ("Noted." if history else "Noted.\n\n" + q)
+                history = checked["messages"]
+            await _drive_supervisor("t", "done", "five")
+            assert "push" in self.store.active_for("t").counters["effect_answers"]
+        assert (await self.restart()).task_state == "running"
+
+    @pytest.mark.parametrize("cut", [True, False, "open", "uncertain", "earlier", "skip"])
+    async def test_restart_checks_beyond_recent_receipts(self, cut):
+        if cut:
+            self.j.begin("old", "a", "t", "email_send", outside=True)
+            if cut == "uncertain":
+                self.j.finish("old", {"effect_uncertain": True})
+            if cut == "skip":
+                assert self.j.record_answer("t", "", ["old"], "call", "skip", "owner")
+        from contextlib import closing
+        with closing(self.j._connect()) as conn, conn:
+            state = "started" if cut == "open" else "completed"
+            conn.executemany("INSERT INTO tool_effects (effect_id,request_hash,thread_id,tool,state,result_json,started_at) "
+                             "VALUES (?, 'b', 't', 'write_file', ?, '{}', ?)", [(str(i), state, time.time()) for i in range(201)])
+            if cut == "earlier":
+                conn.execute("UPDATE tool_effects SET started_at = 1")
+        led = await self.restart()
+        assert led.task_state == ("waiting" if cut and cut not in ("earlier", "skip") else "running")
+        if led.task_state == "waiting":
+            assert not led.counters["effect_answers"] and len(led.waiting_on["remaining"]) == (201 if cut == "open" else 0)
+
+    @pytest.mark.parametrize("step_id", ["removed", ""])
+    def test_restart_answer_with_missing_or_legacy_step(self, step_id):
+        led = tl.TaskLedger("t", task_id="plan", task_state="waiting", steps=[tl.LedgerStep("Review", id="s2", status="running")])
+        led.waiting_on = {"kind": "effect_uncertain", "ref": "email_send", "tool": "email_send", "step_id": step_id}
+        assert answer(led, "done") == "done" and led.steps[0].status == "running" and not led.counters.get("effect_answers")
+
+    @pytest.mark.parametrize("last", ["done", "skip"])
+    async def test_repair_retry(self, last):
+        for name in ("email_send", "git_push"):
+            self.j.begin(name+"1", "a", "t", name, fence=journal.Fence("a", "b", step="s1"))
+        first = (await self.restart()).waiting_on["tool"]
+        await _drive_supervisor("t", "retry")
+        second = (await self.restart()).waiting_on["tool"]
+        reply = await _drive_supervisor("t", last)
+        assert (await self.restart()).steps[0].status == "running"
+        assert any(first in str(m) and second in str(m) and "retry" in str(m) for m in reply["messages"] if m["role"] == "user")
+
+    @pytest.mark.parametrize("last", [True, False])
+    async def test_repair_questions(self, last):
+        for i in ("a", "b"):
+            self.j.begin(i, "private", "t", "email_send", fence=journal.Fence("a", "b", step="s1"))
+        led = await self.restart()
+        led.steps = led.steps[:1] if last else led.steps
+        assert answer(led, "done") and self.store.save(led)
+        reply = await task_check_node({"thread_id": "t", "messages": [{"role": "assistant", "content": "side reply"}]})
+        assert reply["next_node"] == "respond"
+        led = await self.restart()
+        assert led is not None and led.task_state == "waiting" and answer(led, "done")
+
+    @pytest.mark.parametrize("goal,word", [("Send", "Another"), ("أرسل", "آخر")])
+    async def test_repair_label(self, goal, word):
+        for i in ("a", "b"):
+            self.j.begin(i, "private", "t", "email_send", fence=journal.Fence("a", "b", step="s2"))
+        led = await self.restart()
+        assert led.waiting_on["step_id"] == "s2"
+        led.goal = goal
+        first = question(led, tool_name="email_send")
+        assert answer(led, "done") and led.waiting_on["step_id"] == "s2"
+        second = question(led, tool_name="email_send")
+        assert second != first and word in second and "private" not in second
+        assert journal._when(led.waiting_on["another_at"]) in second and led.steps[0].status == "running"
+
+    @pytest.mark.parametrize("ref,step,word,status", [("file_write", "", "done", "running"), ("file_write", "s1", "done", "done"), ("a", "s1", "skip", "blocked")])
+    async def test_repair_legacy_receipt(self, ref, step, word, status):
+        self.j.begin("a", "hash", "t", "file_write", fence=journal.Fence("a", "b", step=step))
+        led = await self.restart()
+        led.waiting_on = {"kind": "effect_uncertain", "ref": ref, "tool": "file_write"}
+        assert answer(led, word) and self.store.save(led)
+        assert (await self.restart()).task_state == "running" and led.steps[0].status == status
+
+    @pytest.mark.parametrize("choice", ["done", "skip", "retry"])
+    async def test_repair_local(self, choice):
+        await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one", live=True), "a", {"path": "x"}, "file_write")
+        led = self.store.active_for("t")
+        led.steps[0].status, led.steps[0].evidence, led.steps[1].status = "done", {"call_id": "proof"}, "running"
+        assert self.store.save(led)
+        led = await self.restart()
+        assert led.waiting_on["step_id"] == "s1" and answer(led, choice)
+        assert led.steps[0].status == ("running" if choice == "retry" else "done")
+        assert choice == "retry" or led.steps[0].evidence == {"call_id": "proof"}
+        assert led.steps[1].status == "running"
+
+    def test_repair_unreadable_plan(self, monkeypatch):
+        monkeypatch.setattr(self.store, "_connect", Mock(side_effect=OSError("locked")))
+        assert journal._fence_of(_turn("one", live=True), "file_write", {}, outside=False).step == ""
+        with pytest.raises(OSError):
+            journal._fence_of(_turn("one", live=True), "email_send", {}, outside=True)
+
+    @pytest.mark.parametrize("case", ["notify", "locked", "busy"])
+    async def test_refresh_wait(self, monkeypatch, case, caplog):
+        from kazma_core.agent import task_liveness, task_parking
+        for ref in ("a", "b"):
+            self.j.begin(ref, ref, "t", "email_send", outside=True)
+        first = (await self.restart()).waiting_on["ref"]
+        assert self.j.record_answer("t", "", [first], "call", "skip", "owner")
+        if case == "locked":
+            monkeypatch.setattr(type(self.j), "inspect", Mock(side_effect=OSError("locked")))
+        if case == "busy":
+            monkeypatch.setattr(task_liveness, "unless_driven", lambda tid, act: act(lambda: False))
+        led = await self.restart()
+        assert (led.waiting_on["ref"] != first) == (case == "notify")
+        assert task_parking.notify_origin.await_count == (2 if case == "notify" else 1)
+        assert case != "locked" or "cannot read receipts" in caplog.text
+
+    @pytest.mark.parametrize("queued", [False, True])
+    async def test_repair_card(self, queued):
+        self.j.begin("old", "a", "t", "email_send", outside=True)
+        if queued:
+            self.j.begin("later", "b", "t", "git_push")
+        led = await self.restart()
+        assert self.j.record_answer("t", "", ["old"], "call", "skip", "owner")
+        if queued:
+            assert answer(led, "done") and led.task_state == "running" and self.store.save(led)
+        else:
+            await _drive_supervisor("t", "continue")
+            assert self.store.active_for("t").task_state == "running"
+        assert (await self.restart()).task_state == "running"
+
+    async def test_repair_unreadable(self, monkeypatch, caplog):
+        from kazma_ui import turn_resume as tr
+
+        assert self.store.save(tl.TaskLedger(thread_id="other", task_id="other", task_state="running"))
+        def read(tid, since):
+            if tid == "other":
+                raise tr.NotReadableError("tool_effects")
+            return []
+        monkeypatch.setattr(tr, "_open_effects", read)
+        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": ["x"]}, next=("supervisor",))))
+        assert await tr._resume_runtime_tasks(graph, already_seen=set()) == 1
+        assert self.store.active_for("other").task_state == "running" and "other" in caplog.text

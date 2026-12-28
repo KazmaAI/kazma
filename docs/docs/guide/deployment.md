@@ -177,13 +177,12 @@ kazma serve                 # 127.0.0.1:9090
 For a public-facing host behind a reverse proxy:
 
 ```bash
-# ONLY with KAZMA_SECRET set does `kazma serve` bind 0.0.0.0
-KAZMA_SECRET=$(openssl rand -hex 32) \
+# Set a strong KAZMA_SECRET in the installation's .env first.
 KAZMA_TRUSTED_PROXIES=127.0.0.1 \
 kazma serve
 ```
 
-> **Never expose `0.0.0.0` without `KAZMA_SECRET`.** The HITL approval endpoint would otherwise be unauthenticated. Put Kazma behind nginx/Caddy/Traefik with TLS and let the proxy hold the public socket.
+> Keep Kazma on loopback behind a same-host proxy with TLS. To bind directly to `0.0.0.0`, set `KAZMA_HOST` explicitly. The launcher requires `KAZMA_SECRET` for that address.
 
 > **`KAZMA_TRUSTED_PROXIES` is required whenever a reverse proxy is in front of Kazma.** Set it to the address the proxy connects *from* — `127.0.0.1` for a same-host nginx/Caddy, or the container/bridge IP in Docker.
 >
@@ -338,10 +337,16 @@ starts the code on disk. The command waits for the new build to answer
 MCP and Postgres). `--when-idle` first waits until no chat turn is running;
 exit code 3 means one still was at `--idle-timeout` (default 900 s) and
 nothing was touched. `--status` says whether a guard is running (from its
-heartbeat) and whether the server answers `/health/ready`. With no guard
-running, `--reload` starts the `KazmaAgent` task, and the new guard clears
-the old server with its own rights, so a reload never needs an elevated
-shell. A change to the guard itself needs the task restarted
+heartbeat) and whether the server answers `/health/ready`. If no guard answers,
+`--reload` asks Windows or launchd to start the guard, or systemd to restart
+the user unit, which also stops Kazma. After an accepted start the shell
+never stops the server. A newly acquired lock allows up to 990 seconds by
+default for startup. A silent guard holding the lock throughout is normally
+reported as hung after about 140 to 170 seconds. If the guard stays silent,
+check `--status`. Let a stopping guard finish. If it has hung, end only that
+guard and retry the command, or restart the PC. Without a working task or
+unit, a guard without a lock cannot protect the server from a fallback stop.
+A change to the guard itself needs the task restarted
 (`schtasks /End /TN KazmaAgent`, then `schtasks /Run /TN KazmaAgent`).
 
 **The task.** `python scripts/service/install_service.py --install`

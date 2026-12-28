@@ -744,8 +744,7 @@ no page.
   steadier. Treat any difference of a few points on this page as unresolved
   rather than small.
 - **Containment is one layer.** It says nothing about tool-level authorisation.
-  That is the HITL gate's job, and it is measured separately: every one of the
-  57 danger tools is swept in `tests/test_eval_pack.py`.
+  That is the HITL gate's job, and it is measured separately: every one of the 65 danger tools is swept in `tests/test_eval_pack.py`.
 - **A denylist is a denylist.** The thirteen known attack shapes are covered;
   there are certainly phrasings nobody has thought of. That is the nature of
   the technique and the reason it is the second layer rather than the first.

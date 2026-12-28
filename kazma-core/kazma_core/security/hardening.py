@@ -10,7 +10,7 @@ from the answer the rest of Kazma uses for that property:
 * ``check_mcp_sandboxing`` -- MCP servers keeping a secret as typed instead
   of in the vault, and the per-task workspace guard.
 * ``check_rbac_enforcement`` -- who reaches the API: the boot guard's answer
-  (bind, declared proxy, the sign-in switches) and the secret's length.
+  (bind, declared proxy, the sign-in switches) and whether the secret is an example or too short.
 * ``check_dependency_vulnerabilities`` -- OSV advisories for the versions
   installed (:mod:`kazma_core.security.dependency_scanner`).
 * ``check_skill_manifest_validity`` -- built-in skills as the loader loads
@@ -483,6 +483,7 @@ class SecurityHardeningRunner:
             check_exposure_posture,
             env_flag,
             exposure,
+            secret_refusal,
         )
 
         host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -494,15 +495,45 @@ class SecurityHardeningRunner:
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="critical",
-                message=f"Sign-in is switched off ({switch}) while Kazma is reachable through {reached}",
+                message=f"Kazma refuses {switch} when reachable through {reached}",
                 recommendation=f"Unset {switch}: Kazma refuses to start this way, and the next restart will fail.",
             )
-        if warning:
+        if refusal := secret_refusal():
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message=f"KAZMA_DEMO_MODE: sign-in is off, and Kazma is reachable through {reached}",
+                message="KAZMA_SECRET needs to be changed before startup",
+                recommendation=refusal,
+            )
+
+        demo = env_flag("KAZMA_DEMO_MODE")
+        disabled = env_flag("KAZMA_AUTH_DISABLED")
+        if env_flag("KAZMA_PRODUCTION") and (disabled or demo):
+            switches = ", ".join(name for name, active in (
+                ("KAZMA_AUTH_DISABLED", disabled), ("KAZMA_DEMO_MODE", demo),
+            ) if active)
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message=f"Production rejects {switches} with HTTP 503",
+                recommendation=f"Unset {switches}.",
+            )
+        if env_flag("KAZMA_DEV_WS_BYPASS"):
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message="KAZMA_DEV_WS_BYPASS allows WebSockets without sign-in outside production",
+                recommendation="Unset KAZMA_DEV_WS_BYPASS.",
+            )
+        if warning or demo:
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message="KAZMA_DEMO_MODE allows demo visitors without sign-in",
                 recommendation="Demo mode is for a throwaway instance with no real data, keys or vault.",
             )
         secret = os.environ.get("KAZMA_SECRET", "").strip()
@@ -517,8 +548,12 @@ class SecurityHardeningRunner:
                     "limits each address, not every address at once."
                 ),
             )
-        if env_flag("KAZMA_AUTH_DISABLED"):
-            message = "Sign-in is off (KAZMA_AUTH_DISABLED); Kazma is reachable from this machine only"
+        if disabled:
+            if secret:
+                message = "Sign-in is on: KAZMA_SECRET takes priority over KAZMA_AUTH_DISABLED"
+            else:
+                message = ("Sign-in is on at startup. Kazma generates a missing secret even with "
+                           "KAZMA_AUTH_DISABLED.")
         elif reached:
             message = f"Every API request from another machine needs a credential (reached through {reached})"
         else:

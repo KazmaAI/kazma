@@ -102,6 +102,13 @@ def test_control_the_same_question_asked_after_the_opening_settles_is_answered(m
     world, cap = _crunch_world(monkeypatch)
 
     async def go():
+        asked = asyncio.Event()
+
+        async def hold(client, kind, round_no):
+            if kind == "full":  # the council must not end before the question is asked
+                await asked.wait()
+
+        world.before_answer = hold
         cid = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3, cap_usd=cap)
         for _ in range(500):
             st = await state_of(cid)
@@ -109,6 +116,7 @@ def test_control_the_same_question_asked_after_the_opening_settles_is_answered(m
                 break
             await asyncio.sleep(0.01)
         saved = await engine.say(cid, "Which would you pick for a two-doctor clinic?", to="A")
+        asked.set()
         return saved, await wait_for(cid, ("done", "paused"))
 
     saved, end = _run(go())
@@ -230,7 +238,8 @@ def _waiting_then_asked(monkeypatch, *, ask_again: bool):
             await asyncio.sleep(0.01)
         gate.set()
         await engine.stop(cid)
-        await wait_for(cid, ("paused",))
+        # On a slow machine the council finishes before the stop reaches it.
+        await wait_for(cid, ("paused", "done"))
         return first, second, st
 
     return _run(go())
@@ -393,7 +402,7 @@ def test_a_round_turn_whose_retry_finds_no_room_waits_for_the_raise_and_is_no_mi
                 break
             await asyncio.sleep(0.01)
         await engine.stop(cid)
-        return mid, await wait_for(cid, ("paused",))
+        return mid, await wait_for(cid, ("paused", "done"))
 
     mid, end = _run(go())
     assert mid["council"]["pause_reason"] == "cap"

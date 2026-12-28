@@ -340,6 +340,7 @@ async def test_send_file_without_a_bound_chat_uses_the_fallback(
     only in the web branch) and a DEBUG line hid it: every send_file from a
     reminder or the CLI answered "no chat channel configured"."""
     from kazma_core.agent.tool_builtins import filesystem
+    from kazma_core.agent.tool_refusal import RefusedBeforeEffect
     from kazma_core.agent.tool_registry import LocalToolRegistry
     from kazma_core.ide.workspace_scope import workspace_path_scope
 
@@ -361,9 +362,10 @@ async def test_send_file_without_a_bound_chat_uses_the_fallback(
     monkeypatch.setattr(sm, "send_file_message", fake_send)
     async with workspace_path_scope(tmp_path):
         ok = await send_file("notes.txt")
-        refused = await send_file("notes.txt")
+        with pytest.raises(RefusedBeforeEffect) as refused:
+            await send_file("notes.txt")
     assert ok.startswith("File sent: notes.txt"), ok
-    assert refused.startswith("Error: notes.txt was not sent"), refused
+    assert refused.value.content().startswith("Error: notes.txt was not sent")
     assert sent == ["telegram:77", "telegram:77"]
 
 

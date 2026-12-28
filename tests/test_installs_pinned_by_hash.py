@@ -155,6 +155,22 @@ def test_the_new_forms_are_pinned(pinned):
     assert args is not None and not unpinned(args)
 
 
+def _asks_for_more(images: list[tuple[str, str]]) -> dict[str, str]:
+    """The images that let pip look for what their export of uv.lock leaves out. The
+    document worker's files are no export: ``uv pip compile`` wrote them whole."""
+    return {where: " ".join(words) for where, script in images if not where.startswith("deploy/document-worker/")
+            for words in _commands(script)
+            if (args := _pip_args(words)) and "--require-hashes" in args and "--no-deps" not in args}
+
+
+def test_an_image_installs_its_export_of_the_lock_and_asks_for_no_more():
+    """The lock leaves orjson out and Chroma asks for it: the main image could not be built from 22 December 2026."""
+    images = _docker_scripts()
+    assert _asks_for_more(images) == {}
+    before = [(where, script.replace(" --no-deps --require-hashes", " --require-hashes")) for where, script in images]
+    assert set(_asks_for_more(before)) == {"Dockerfile", "Dockerfile.demo", "deploy/prepush/Dockerfile"}
+
+
 def _go_installs(script: str) -> list[list[str]]:
     installs = []
     for words in _commands(script):

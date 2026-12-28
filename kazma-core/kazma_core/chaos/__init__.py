@@ -134,17 +134,20 @@ class FailureInjector:
     async def remove_injection(self, injection_id: str) -> bool:
         """Remove a failure injection by ID."""
         async with self._lock:
-            injection = self._injections.pop(injection_id, None)
-            if injection:
-                self._target_injections[injection.target] = [
-                    i for i in self._target_injections[injection.target]
-                    if i != injection_id
-                ]
-                self._stats.pop(injection_id, None)
-                logger.info(f"[Chaos] Removed injection {injection_id}")
-                return True
-            return False
-    
+            return self._remove_locked(injection_id)
+
+    def _remove_locked(self, injection_id: str) -> bool:
+        injection = self._injections.pop(injection_id, None)
+        if injection:
+            self._target_injections[injection.target] = [
+                i for i in self._target_injections[injection.target]
+                if i != injection_id
+            ]
+            self._stats.pop(injection_id, None)
+            logger.info(f"[Chaos] Removed injection {injection_id}")
+            return True
+        return False
+
     async def get_injection(self, injection_id: str) -> FailureInjection | None:
         """Get injection by ID."""
         return self._injections.get(injection_id)
@@ -180,7 +183,7 @@ class FailureInjector:
                 if inj.is_expired()
             ]
             for inj_id in expired_ids:
-                await self.remove_injection(inj_id)
+                self._remove_locked(inj_id)
             return len(expired_ids)
     
     async def should_inject(self, target: InjectionTarget) -> FailureInjection | None:

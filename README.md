@@ -150,7 +150,7 @@ kazma-tui                                              # the terminal UI
 | Documents | `http://127.0.0.1:9090/documents` |
 
 To reach Kazma from WhatsApp, Telegram, Discord or Slack, add the bot's token
-in **Settings → Adapters & Routes** (WhatsApp uses your own Meta app and
+in **Settings → Providers & Connectors → Platform Connectors** (WhatsApp uses your own Meta app and
 number); its **Test** button says what works and what is missing. See
 [Gateways and platforms](https://kazma.ai/docs/gateways-and-platforms/).
 
