@@ -185,13 +185,13 @@ def render(hours, since, labels, completed, people, app, approvals, note, pauses
             or len(memory) > 2 or (pct and pct not in ("100 %", "100.0 %"))):
         result.append(" · ".join(filter(None, [total, w("good") if memory else "", w("web") + " " + pct if pct else ""])))
         return Digest("\n".join(result))
-    block(w("day", n=int(hours)), activity)
+    block(w("day") if hours == 24 else w("window", n=hours), activity)
     block(w("memory"), memory)
     if pct:
         block(w("web"), [pct, *breaks])
     block(w("planned"), plan)
     if unasked:
         block(w("unasked"), d._unasked_lines(unasked, *d._operator_zone(), d._others_chats(unasked), labels))
-    block(w("recovered"), [f"{term(k)} · {v}" for k, v in recovered.items()])
+    block(w("recoveries"), [f"{term(k)} · {v}" for k, v in recovered.items()])
     block(w("notice"), notices)
     return Digest("\n".join(result))

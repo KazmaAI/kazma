@@ -891,6 +891,10 @@ def build_digest(hours: float = DIGEST_INTERVAL_HOURS, *, chat: bool = False) ->
 
         return render(hours, since, labels, completed, per_person, app, approvals, approvals_note,
                       pauses, reloads, recovered, problems, alerts, unasked)
+    return _finish_diagnostic(lines, problems, alerts, recovered)
+
+
+def _finish_diagnostic(lines: list[str], problems: dict, alerts: dict, recovered: dict) -> str:
     packages = _package_lines() + _memory_incident_lines()
     if problems or packages:
         lines.append("")
