@@ -375,7 +375,7 @@ agent:
 
 The model is chosen in the setup guide (`/setup`) or Settings → Providers, not
 here. Kazma's port is `KAZMA_PORT` in `.env` (9090 unless you chose another at
-install). `kazma setup port N` updates the install’s `.env`. If the shell or another active `.env` sets a conflicting port, resolve that conflict first.
+install). `kazma setup port N` updates the install’s `.env`. If the command reports a conflict, remove `KAZMA_PORT` from the shell or file it names and try again.
 
 The complete key-by-key reference is in [Configuration](configuration).
 
@@ -491,7 +491,7 @@ connectors:
     enabled: true
 ```
 
-Restart the server. The Telegram adapter polls via long-polling (or a webhook at `/api/webhooks/telegram` if configured). Use an account allowed by the bot. With Spaces enforced, link your Telegram account first. Then try `/help`, `/status` and `/model`.
+Restart the server. The Telegram adapter asks Telegram to remove any existing webhook, then starts long polling. The separate `/api/webhooks/telegram` endpoint checks the configured webhook secret before accepting updates. Use an account allowed by the bot. With Spaces enforced, link your Telegram account first. Then try `/help`, `/status` and `/model`.
 
 > **Platform isolation:** The gateway keeps the platform fields `chat_id`, `user_id` and `message_id` in its session store. `_build_target_id()` builds the delivery address passed to the graph in `_gateway.delivery_target`. See [Gateways & Platforms](gateways-and-platforms).
 

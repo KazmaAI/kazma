@@ -362,9 +362,10 @@ citations. In the `container` profile there is no Docling tier.
   with each library's latest unindex in `withdrawn_sequence`): a restore of
   either store from an older copy is decided by it.
 - **When the Knowledge Library is connected, starting the workers schedules a background index check**
-  (`DocumentIngestionService.reconcile_index`). Each version the store records
-  as indexed but no library holds is re-published from its own manifest. Each
-  one is decided inside the document's hold from what both stores hold then
+  (`DocumentIngestionService.reconcile_index`). For a missing publication, the
+  check looks at the library’s unindex history before deciding whether to
+  republish the version from its manifest. It reads both stores while
+  holding the document’s lock
   (`ingestion._index_repair`), so a concurrent unindex, delete or publication
   of any process is never undone. A missing library, a superseded version or
   a missing manifest is reported, not invented. This is what brings the
