@@ -1,5 +1,5 @@
-## Each question of a chat keeps its own time (2026-12-28)
+## Repeated questions in chat apps (2026-12-28)
 
-**Chat apps** · In the web page's copy of a chat app's chat, each question keeps the time it came and each answer stays with its own question, also when the same words are sent several times.
+**Chat apps** · On the web page, a question that you send several times in a chat app keeps its own time and its own answer each time.
 
-The older questions and answers stay on the page when Kazma shortens its working copy of a long chat and it is certain where that copy begins. What you take back stays away. A question sent again after a failed turn is a message of its own.
+Equal words, such as "yes" or "go on", shared one time before, and an answer could move to another question. Older questions that carry no id are still matched by their words. After Kazma shortens her working copy of a chat, the page keeps the earlier turns when she can tell where the copy begins.

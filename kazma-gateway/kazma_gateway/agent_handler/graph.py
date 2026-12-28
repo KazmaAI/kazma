@@ -9,7 +9,6 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
@@ -300,7 +299,7 @@ def _convert_messages_to_dicts(langgraph_messages) -> list[dict[str, Any]]:
             continue
         if role not in ("user", "assistant"):
             continue
-        if _is_internal_prompt_inject(text):
+        if _is_internal_prompt_inject(text) and not (role == "user" and uid_of(m)):
             continue
         dicts.append(carry(m, {"role": role, "content": text}))
     return dicts
@@ -326,7 +325,7 @@ def _is_question(m: Any) -> bool:
     from kazma_core.agent.plan_fence import is_graph_nudge
     from kazma_core.agent.steer import opens_turn
 
-    return opens_turn(m) and not is_graph_nudge(str(m.get("content") or ""))
+    return opens_turn(m) and (bool(uid_of(m)) or not is_graph_nudge(str(m.get("content") or "")))
 
 
 def _turns_of(rows: list) -> list[list[dict[str, Any]]]:
@@ -337,28 +336,6 @@ def _turns_of(rows: list) -> list[list[dict[str, Any]]]:
             turns += [[]] if _is_question(m) else []
             turns[-1].append(m)
     return turns
-
-
-def _same_turns(stored: list[list[dict[str, Any]]], copy: list[list[dict[str, Any]]]) -> dict[int, int]:
-    """Which turn of *stored* a turn of *copy* is: the one of its question's id or, where one of the two has none, of
-    its words, in their order and the last ones where *copy* holds fewer. An answered turn is not one without rows."""
-    old, new = ([(uid_of(rows[0]), str(rows[0].get("content") or "")) for rows in turns[1:]] for turns in (stored, copy))
-    by_uid = {uid: at for at, (uid, _words) in enumerate(old, 1) if uid}
-    same = {at: by_uid[uid] for at, (uid, _words) in enumerate(new, 1) if uid in by_uid}
-    after = list(accumulate((same.get(at, 0) for at in range(len(copy))), max))
-    by_words: dict[str, list[int]] = {}
-    for at, (_uid, words) in enumerate(old, 1):
-        by_words.setdefault(words, []).append(at)
-    before = len(stored)
-    for at, (uid, words) in reversed(list(enumerate(new, 1))):
-        places = by_words.get(words, []) if at not in same else []
-        while places and places[-1] >= before:
-            places.pop()
-        if places and places[-1] > after[at] and not (uid and old[places[-1] - 1][0]) and (
-                len(copy[at]) > 1 or len(stored[places[-1]]) == 1):
-            same[at] = places.pop()
-        before = same.get(at, before)
-    return same
 
 
 def _merge_turn(stored: list[dict[str, Any]], copy: list[dict[str, Any]], now: str) -> list[dict[str, Any]]:
@@ -394,31 +371,139 @@ def _merge_turn(stored: list[dict[str, Any]], copy: list[dict[str, Any]], now: s
     return [row for _at, row in sorted(rows, key=lambda one: one[0])]
 
 
+def _merge_history(existing: list, converted: list) -> list:
+    """Checkpoint text for new rows; parts/turn_id from the web row survive.
+
+    A wholesale replace with converted dicts used to strip CoT from a
+    finished Telegram turn the moment it landed in the sidebar.
+    """
+    existing = [m for m in (existing or []) if isinstance(m, dict)]
+    converted = [m for m in (converted or []) if isinstance(m, dict)]
+    from datetime import UTC, datetime
+
+    by_uid = {m["turn_uid"]: m for m in existing if m.get("turn_uid") and m.get("role") == "user"}
+    by_turn: dict[str, dict[str, Any]] = {}
+    by_key: dict[tuple[Any, str], dict[str, Any]] = {}
+    for m in existing:
+        tid = str(m.get("turn_id") or "")
+        if tid:
+            by_turn[tid] = m
+        by_key[(m.get("role"), str(m.get("content") or ""))] = m
+
+    named = {m["turn_uid"] for m in converted if m.get("turn_uid")}
+    out: list[dict[str, Any]] = []
+    used_turns: set[str] = set()
+    used_keys: set[tuple[Any, str]] = set()
+    for m in converted:
+        row = dict(m)
+        tid = str(row.get("turn_id") or "")
+        prev = by_turn.get(tid) if tid else None
+        same_words = by_key.get((row.get("role"), str(row.get("content") or "")))
+        if row.get("role") == "user" and row.get("turn_uid"):
+            # Repeated words can be a different turn, even in the same sync.
+            # A question is stored before its turn is named: that row is its own.
+            unnamed = same_words if same_words is not None and not same_words.get("turn_uid") else None
+            prev = by_uid.get(row["turn_uid"], unnamed)
+        elif prev is None and (same_words is None or same_words.get("turn_uid") not in named):
+            prev = same_words  # never the row of a turn that has its own here
+        if prev is not None:
+            for key in _WEB_EXTRAS:
+                if not row.get(key) and prev.get(key) not in (None, "", []):
+                    row[key] = prev[key]
+            prev_tid = str(prev.get("turn_id") or "")
+            if prev_tid:
+                used_turns.add(prev_tid)
+        if row.get("role") == "user" and not row.get("ts") and prev is None:
+            row["ts"] = datetime.now(UTC).isoformat()
+        used_keys.add((row.get("role"), str(row.get("content") or "")))
+        if tid:
+            used_turns.add(tid)
+        out.append(row)
+
+    for m in existing:
+        if m.get("role") != "assistant":
+            continue
+        tid = str(m.get("turn_id") or "")
+        key = (m.get("role"), str(m.get("content") or ""))
+        if tid and tid in used_turns:
+            continue
+        if key in used_keys:
+            continue
+        if m.get("open") or m.get("pending") or m.get("parts") or m.get("activity"):
+            out.append(m)
+            if tid:
+                used_turns.add(tid)
+    return out
+
+
+def _partial_turn(stored: list, rest: list) -> int:
+    """A reply id wins. Otherwise the fragment must point to just one turn."""
+    ids = {m["turn_id"] for m in rest if m.get("turn_id")}
+    places = {}
+    for i, turn in enumerate(stored):
+        for m in turn[1:] if i else turn:
+            key = m.get("turn_id") if ids else (m.get("role"), str(m.get("content")))
+            if places.setdefault(key, i) != i:
+                places[key] = 0
+    if ids:
+        hits = {places[k] for k in ids if k in places}
+        return hits.pop() if len(hits) == 1 else 0
+    return next((i for m in rest if (i := places.get((m.get("role"), str(m.get("content")))))), 0)
+
+
+def _legacy_rows(stored, copy, named, first, start, posted):
+    stop = next((named[uid_of(t[0])] for t in copy[1:] if uid_of(t[0]) in named), len(stored) - bool(posted))
+    surviving = {str(t[0].get("content")) for t in copy[1:] if not uid_of(t[0])}
+    old = [m for i, t in enumerate(stored) if start <= i and (i < stop or (
+               first and i > first and str(t[0].get("content")) in surviving))
+           and (not i or not uid_of(t[0])) for m in t]
+    history = [m for i, t in enumerate(copy) if not i or not uid_of(t[0]) for m in t]
+    known = {str(m.get("content")) for m in old if m.get("role") == "user"}
+    legacy = _merge_history(old, history) if history else []
+    for m in legacy[:len(history)]:
+        if _is_question(m) and str(m.get("content")) not in known:
+            m.pop("ts", None)
+    return legacy, len(history)
+
+
 def _merge_transcript(existing: list, converted: list, *, said_at: float | None = None) -> list:
-    """The stored chat after a sync: the working copy's rows, each with what its own stored row holds beside the text
-    (its time, steps, reply id), matched only within a turn that both hold. What stood before the copy's first turn
-    stays as it is when that one is certain; any other turn the copy does not hold goes, with its answers. *said_at*:
-    when the newest question came."""
-    stored, copy, now = _turns_of(existing), _turns_of(converted), datetime.now(UTC).isoformat()
-    same = _same_turns(stored, copy)
-    first = same.get(1, 0)
-    if first > 1 and not (uid_of(copy[1][0]) and uid_of(stored[first][0])):  # words asked twice: which one?
-        first *= [turn[0].get("content") for turn in stored[1:]].count(stored[first][0].get("content")) == 1
-    older = stored[:first]
-    # Rows before the copy's first question: the rest of a turn whose question was cut off, or the chat's beginning.
-    rest = len(stored) > 1 and copy[0] and copy[0][0].get("role") == "user"
-    if rest and not same:  # of the newest turn
-        older = [*stored[:-1], _merge_turn(stored[-1], [stored[-1][0], *copy[0]], now)]
-    elif first < 2 and copy[0] and not rest:
-        older = [_merge_turn(stored[0] if first or len(stored) == 1 else [], copy[0], now)]
+    """Keep proven history, then follow the checkpoint, isolating named turns from legacy matching."""
+    stored, copy = _turns_of(existing), _turns_of(converted)
+    named = {uid_of(t[0]): i for i, t in enumerate(stored) if i and uid_of(t[0])}
+    now = datetime.now(UTC).isoformat()
+    first = named.get(uid_of(copy[1][0]), 0) if len(copy) > 1 else 0
+    start = _partial_turn(stored, copy[0]) if copy[0] else first
+    if start and copy[0] and any(named.get(uid_of(t[0]), start + 1) <= start for t in copy[1:]):
+        start = 0
+    out = [dict(m) for turn in stored[:start] for m in turn]
+    if start and copy[0]:
+        turn = stored[start]
+        out.extend(_merge_turn(turn, [turn[0], *copy[0]], now))
+        copy[0] = []
+        start += 1
+    # The page may already hold the just-submitted question, before it was named.
+    last = stored[-1]
+    fresh = copy[-1][0] if len(copy) > 1 else {}
+    posted = (len(stored) > 1 and len(last) == 1 and not uid_of(last[0]) and uid_of(fresh)
+              and uid_of(fresh) not in named and last[0].get("content") == fresh.get("content"))
+    legacy, size = _legacy_rows(stored, copy, named, first, start, posted)
+    pos = 0
+    for i, turn in enumerate(copy):
+        if i and (uid := uid_of(turn[0])):
+            rows = _merge_turn(stored[named[uid]] if uid in named else [], turn, now)
+            if posted and turn is copy[-1]:
+                rows[0].update({k: last[0][k] for k in ("ts", "author") if k in last[0]})
+            out.extend(rows)
+        elif turn:
+            pos += len(turn)
+            out.extend(legacy[pos - len(turn):None if pos == size else pos])
     later = now if said_at is None else datetime.fromtimestamp(said_at, UTC).isoformat()
-    turns: list[list[dict[str, Any]]] = []
-    for at in range(len(copy) - 1, 0, -1):
-        turns.append(_merge_turn(stored[same[at]] if at in same else [], copy[at], now))
-        if at not in same:  # a question with no row of its own came before the next one that has a time
-            turns[-1][0].setdefault("ts", later)
-        later = turns[-1][0].get("ts") or later
-    return [m for turn in [*older, *reversed(turns)] for m in turn]
+    for m in reversed(out):
+        if _is_question(m):
+            if not m.get("ts"):
+                m["ts"] = later
+            later = m["ts"]
+    return out
 
 
 def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[str, Any], messages: list,

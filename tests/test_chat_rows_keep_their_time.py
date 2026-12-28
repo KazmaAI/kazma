@@ -1,5 +1,4 @@
-"""In the web page's copy of a chat app's chat each question keeps its time, and each answer its question.
-All is real but the model."""
+"""Chat-app transcript times and answer ownership with a stand-in model."""
 
 from __future__ import annotations
 
@@ -160,13 +159,13 @@ NAMED = [HELLO, q(1, turn_uid="u1"), a(1), q(2, turn_uid="u2"), a(2), q(3, turn_
 
 
 @pytest.mark.parametrize("fewer", [0, 1, 2])
-@pytest.mark.parametrize(("stored", "certain"), [(ONCE, True), (OLD, False), (NAMED, True)], ids=["once", "old", "named"])
-def test_equal_rows_are_matched_in_their_order(stored, certain, fewer):
-    """What stood before the copy's first turn stays where it is certain which one that is."""
-    copy = stored[1 + 2 * fewer:]
-    for new in ([], [q(9)], [q(9, turn_uid="u4")]):
-        assert merged(stored, *copy, *new) == [*(stored if certain or not fewer else copy), *new]
-        assert merged(stored, *stored, *new) == [*stored, *new]
+@pytest.mark.parametrize("stored", [ONCE, OLD, NAMED], ids=["once", "old", "named"])
+def test_equal_rows_follow_ids_or_main(stored, fewer):
+    last = {(m["role"], m["content"]): m for m in stored}
+    for copy in (stored[1 + 2 * fewer:], stored):
+        for new in ([], [q(9)], [q(9, turn_uid="u4")]):
+            expected = [last.get((m["role"], m["content"]), m) if not m.get("turn_uid") else m for m in [*copy, *new]]
+            assert merged(stored, *copy, *new) == ([*stored, *new] if stored is NAMED else expected)
 
 
 ONE, TWO, BARE = q(1, "one", turn_uid="u1"), q(2, "two", turn_uid="u2"), {"role": "assistant", "content": "Noted."}
@@ -181,7 +180,7 @@ STEPS, SAID = a(1, parts=["p"]), q(2, "/steer By train")
     ([ONE, a(1, "Looking.", parts=["p"]), a(1)], [ONE, a(1)], [ONE, a(1)]),  # one row for a reply
     ([ONE, {**STEPS, "open": True}, a(2)], [ONE, a(2)], [ONE, a(2), {**STEPS, "open": True}]),  # it still runs
     ([ONE, TWO, STEPS, q(3), a(3)], [ONE, q(3), a(3)], [ONE, q(3), a(3)]),  # never without its question
-    ([STEPS, TWO, a(2)], [BARE, ONE, a(1), TWO, a(2)], [BARE, {**ONE, "ts": TWO["ts"]}, BARE, TWO, a(2)]),
+    ([STEPS, TWO, a(2)], [BARE, ONE, a(1), TWO, a(2)], [STEPS, {**ONE, "ts": TWO["ts"]}, BARE, TWO, a(2)]),
     ([q(1), a(1), TWO, a(2), q(3), a(3)], [q(1), a(1), TWO, a(2)], [q(1), a(1), TWO, a(2)]),  # before the later one
     ([q(1), a(1), TWO, a(2)], [TWO, a(2), q(9), a(9)], [q(1), a(1), TWO, a(2), q(9), BARE]),  # after the earlier one
     ([HELLO], [HELLO, q(9)], [HELLO, q(9)]),
@@ -190,9 +189,9 @@ STEPS, SAID = a(1, parts=["p"]), q(2, "/steer By train")
     ([HELLO, ONE, a(1), TWO, SAID], [SAID, a(2)], [HELLO, ONE, a(1), TWO, SAID, BARE]),
     ([HELLO, ONE, a(1), TWO, SAID, a(2)], [SAID, a(2), q(9)], [HELLO, ONE, a(1), TWO, SAID, a(2), q(9)]),
     ([HELLO, ONE, SAID, a(1), TWO], [SAID, a(1), TWO, a(2)], [HELLO, ONE, SAID, a(1), TWO, BARE]),
-    ([q(1), SAID, a(1), q(3), a(3)], [SAID, a(1), q(3), a(3)], [q(3), a(3)]),  # which one, is not certain
+    ([q(1), SAID, a(1), q(3), a(3)], [SAID, a(1), q(3), a(3)], [q(1), SAID, a(1), q(3), a(3)]),  # unique steer
     ([{"role": "user", "content": "old"}, a(1)], [{"role": "user", "content": "old"}, a(1), q(9)],
-     [{"role": "user", "content": "old"}, a(1), q(9)]),  # a time that is not known is not made up
+     [q(9, "old"), a(1), q(9)]),  # use the next known time
 ])
 def test_a_row_is_matched_and_kept_in_its_own_turn_alone(stored, copy, rows):
     assert merged(stored, *copy) == rows
@@ -204,3 +203,42 @@ def test_a_question_with_no_row_of_its_own_came_before_the_next_one():
     rows = merged([TWO, STEPS], ONE, a(1), TWO, nudge, a(2), q(9, "new"))
     assert [m["content"] for m in merged([], SAID, a(2))] == [SAID["content"], BARE["content"]]  # nothing is stored yet
     assert rows[3].pop("ts") and rows == [{**ONE, "ts": TWO["ts"]}, BARE, TWO, bare(nudge), STEPS, q(9, "new")]
+
+
+@pytest.mark.parametrize("words", [EN, AR])
+@pytest.mark.parametrize("flag", ["parts", "open", "pending", "activity"])
+@pytest.mark.parametrize("uid", ["", "first"])
+def test_page_only_answer(words, flag, uid):
+    first = q(1, words, **({"turn_uid": uid} if uid else {}))
+    reply = a(1, **{flag: True})
+    assert merged([first, reply, TWO], first, TWO) == [first, reply, TWO]
+
+
+@pytest.mark.parametrize("words", [EN, AR])
+def test_restore_without_evidence(words):
+    prompt = q(1, "[KAZMA_PLAN_EXECUTE_CONTINUE] " + words)
+    rows = merged([ONE, a(1), q(2, words, turn_uid="later")], prompt, a(2, words), q(9, turn_uid="new"))
+    assert [m["content"] for m in rows] == [prompt["content"], words, "yes"]
+
+
+@pytest.mark.parametrize("words", [EN, AR])
+def test_prompt_as_question(words):
+    asked = q(9, "[KAZMA_PLAN_EXECUTE_CONTINUE] " + words, turn_uid="real")
+    assert merged([ONE, STEPS], ONE, asked) == [ONE, STEPS, asked]
+    assert merged([ONE, STEPS, asked], asked) == [ONE, STEPS, asked]
+
+
+@pytest.mark.parametrize("words", [EN, AR])
+def test_new_identity(words):
+    new = q(9, words, turn_uid="new")
+    old = q(1, words, author="A")
+    assert merged([ONE, STEPS], new, BARE) == [new, BARE]
+    assert merged([old, STEPS], new, BARE) == [new, BARE]
+    assert merged([old], new) == [{**new, "ts": old["ts"], "author": "A"}]
+
+
+def test_cut_reply_needs_evidence():
+    held = [ONE, a(1), TWO, a(2)]
+    assert merged(held, BARE) == [BARE]
+    assert _merge_transcript(held, [a(1)]) == held[:2]
+    assert _merge_transcript(held, [a(2)]) == held
