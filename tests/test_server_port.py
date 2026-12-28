@@ -351,8 +351,9 @@ def test_the_server_and_the_guard_read_the_same_port(tmp_path, monkeypatch, guar
     ("", ""), ("KAZMA_PROJECT_ROOT", "root"), ("KAZMA_USER_HOME", "own"), ("KAZMA_ENV_FILE", "my.env"),
     ("KAZMA_ENV_FILE", ".env")])
 def test_the_guard_lists_the_files_the_server_loads(tmp_path, monkeypatch, guard, variable, value):
-    from kazma_core import env_files
+    from kazma_core import env_files, paths
 
+    monkeypatch.setattr(paths, "_project_root", None)  # a server starts without a remembered root
     folder = tmp_path / "code" / "start"
     folder.mkdir(parents=True)
     for name in ("KAZMA_PROJECT_ROOT", "KAZMA_USER_HOME", "KAZMA_ENV_FILE"):
