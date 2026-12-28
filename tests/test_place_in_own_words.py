@@ -20,6 +20,8 @@ from tests.test_memory_provenance import _call, _current, mem  # noqa: F401
     ("I live in Doha\nYesterday I visited Rome.", "Doha", True),
     ("I live in Dubai\nMy sister lives in Rome.", "Dubai", True),
     ("Remember: I live in Doha.", "Doha", True),
+    ("Remember this: I live in Doha.", "Doha", True),
+    ("تذكر هذا: أنا أسكن في الدوحة.", "الدوحة", True),
     ("Please remember: I live in Doha.", "Doha", True),
     ("سجل عندك: أنا أسكن في الدوحة.", "الدوحة", True),
     ("أرسلت أختي رسالة: أنا أسكن في روما.", "روما", False),

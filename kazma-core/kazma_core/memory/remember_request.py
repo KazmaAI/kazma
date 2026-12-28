@@ -103,7 +103,7 @@ def is_remember_request(text: str | None) -> bool:
 
 def asks_to_remember(text: str | None, *, heading: bool = False) -> bool:
     """Whether *text*, as it stands, asks Kazma to remember something.
-    With *heading*, require the request itself followed only by a colon.
+    With *heading*, allow only the request, optionally “this” or “هذا”, and a colon.
     ``own_words`` asks it of the words before a quote ("remember this:
     "..."": the quote is then the user's own statement); everything else
     asks :func:`is_remember_request`."""
@@ -123,7 +123,7 @@ def _asks(text: str, phrases: re.Pattern[str], openers: frozenset[str], asking: 
     there (the module's rule)."""
     for found in phrases.finditer(text):
         starts = [m.end() for m in _CLAUSE_START.finditer(text, 0, found.start())]
-        if heading and (starts or text[found.end():].strip() != ":"):
+        if heading and (starts or text[found.end():].strip() not in {":", "this:", "هذا:"}):
             continue
         lead = text[starts[-1] if starts else 0:found.start()].split()
         asked = _opens(lead, openers, asking)
