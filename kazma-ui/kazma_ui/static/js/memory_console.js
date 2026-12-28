@@ -656,7 +656,7 @@
                 loadBackups();
               } else if (res.detail && res.detail.code === 'forgets_pending') {
                 const message = _mt('memory.page.restore_refused',
-                  'Memory is unchanged. Requests to forget that still wait ({count}) stopped the restore. Try again. If it stops again, Kazma\'s log names them.',
+                  'Memory is unchanged. Requests to forget that still wait ({count}) stopped the restore. Try again. If it stops again, check Kazma\'s log for the failed request.',
                   { count: res.detail.forgets_pending });
                 window.kazmaAlert({ title: _mt('memory.console.error', 'Error'), message, variant: 'btn-danger' });
               } else {
