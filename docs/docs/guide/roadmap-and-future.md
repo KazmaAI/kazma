@@ -16,7 +16,7 @@ Items are marked:
 
 - ✅ **Implemented & wired** — works in the default runtime, verified in code.
 - 🟡 **Implemented but not fully wired** — code exists but isn't connected in the default path.
-- 🔴 **Planned / Roadmap** — not in the codebase, or declared as a goal in `ROADMAP.md`.
+- 🔴 **Planned / Roadmap** — not in the codebase, or declared as a goal in `docs/plans/`.
 
 ---
 
@@ -26,16 +26,16 @@ Items are marked:
 |---|---|---|
 | LangGraph supervisor ReAct loop | ✅ | `graph_builder.py`. |
 | Tool calling with OpenAI-compatible providers | ✅ | `httpx`, no SDK. |
-| NVIDIA NIM tool-fallback | ✅ | `llm_provider.py:285-300`. |
+| NVIDIA NIM tool-fallback | ✅ | `LLMProvider._chat_inner` in `llm_provider.py`. |
 | Strict tool JSON Schema | ✅ | `additionalProperties: false` always; `KAZMA_STRICT_TOOLS=1` for OpenAI `function.strict`. |
 | Structured outputs (`response_format`) | ✅ | Opt-in on `LLMProvider.chat` / `chat_stream`; not forced on supervisor turns. |
 | Pre/Post tool hooks | ✅ | `agent/tool_hooks.py`. Deny/rewrite/observe. Cannot skip HITL. `KAZMA_TOOL_HOOKS=0`. |
 | First-class plan mode | ✅ | `/plan on` · `/plan go`. Structural read-only, then execute. `KAZMA_PLAN_MODE=0`. |
-| Streaming (SSE) | ✅ | `chat_stream()` + `invoke_llm_chat()`; SSE/WS consume synthetic `on_chat_model_stream`. |
+| Streaming (SSE) | ✅ | `chat_stream()` + `invoke_llm_chat()`; SSE consumes synthetic `on_chat_model_stream`. |
 | Context compaction (LLM summarise) | ✅ | `compaction.py`. |
 | Compaction with memory retrieval + checkpoint | 🟡 | Memory adapter wired on main paths; checkpoint_manager still optional. |
 | Rate-limit (429) handling | ✅ | Exponential backoff + Retry-After in `llm_provider.py` and native Anthropic `/messages`. Exhausted 429 is `transient=True` + `kind=rate_limit_exhausted` (no same-provider re-retry). |
-| Cost breaker auto-wired | ✅ | `CostCircuitBreaker` instantiated per-agent (`agent_runner.py`) and driven on the live loop — `record_user_interaction()` on each inbound message, `should_halt()` gate, and `record_cost()` after each LLM call (`graph_builder.py`). Exposed on the dashboard via `.status()`. |
+| Cost breaker auto-wired | ✅ | `CostCircuitBreaker` instantiated per-agent (`agent_runner.py`) and driven on the live loop — `record_user_interaction()` on each inbound message, `should_halt()` gate, and `record_cost()` after each LLM call, except in a task that is within its own `max_cost_usd` (`graph_supervisor.py`). Exposed on the dashboard via `.status()`. |
 
 ---
 
@@ -51,12 +51,12 @@ Items are marked:
 | Compaction memory inject | ✅ | V2 recall feeds a compaction. Its summary is not stored in memory (2026-09-27): every turn already is a memory, and the weekly summaries hold the gist. |
 | Swarm memory bridge | ✅ | Worker results + SoulEvolution written to V2. |
 | Bi-temporal belief graph | ✅ | Functional/set/state predicates; `valid_until`/`invalidated_at`. |
-| Local Ego-Graph PPR | ✅ | 2-hop, N≤200, α=0.15 recall boost. |
+| Local Ego-Graph PPR | ✅ | 3-hop, N≤200, α=0.15 recall boost. |
 | Durable consolidation queue | ✅ | `memory_ops.db` task queue + 6h macro_sleep + 6h backup/export + 24h reconsolidation. |
 | Procedural action DAGs | ✅ | Laplace-smoothed skill confidence C(d)=(S+1)/(N+2). |
-| Backup + export | ✅ | Native `sqlite3.backup()` + JSONL/GraphML every 6 h; restic snapshots, local and offsite. |
+| Backup + export | ✅ | Native `sqlite3.backup()` + JSONL/GraphML every 6 h; restic snapshots, local and offsite, once you set them up. |
 | Arabic tokenizer (FTS5) | ✅ | V2 episode FTS5 + symmetric normalization. |
-| Multi-install memory | 🟡 | Memories and facts are mirrored to Postgres and kept whole by an anti-entropy sync; recall reads what other installs wrote. Vectors and the graph stay local to each install. |
+| Multi-install memory | 🟡 | Memories and facts are mirrored to Postgres and kept whole by an anti-entropy sync; recall reads what other installs wrote. Vectors and the graph stay local to each install unless you use pgvector, Qdrant or Neo4j. |
 | Evidence-ranked recall | ✅ | A memory is shown only when its meaning and words clear per-kind thresholds set on a benchmark (`memory/benchmark.py`); nothing is injected when nothing matches. |
 | Weekly topic summaries | ✅ | One summary per topic per week, written by the model, recalled after the history. |
 | About me | ✅ | Settings → Memory: text the user writes, read at the start of every reply. |
@@ -77,7 +77,7 @@ Items are marked:
 | Pipeline HITL checkpoints with auto-reject timeout | ✅ | `checkpoint_manager.py`. |
 | Handoff cycle detection (depth 5, visits 2) | ✅ | `handoff_guards.py`. |
 | Worker autoscaling | ✅ | `dispatch_inner` spawns a worker from `swarm_templates.json` when none matches; idle workers are reaped after 5 minutes. |
-| Prometheus metrics | ✅ | Optional `prometheus-client` extra; `/metrics` endpoint in `kazma_ui/metrics.py`. |
+| Prometheus metrics | ✅ | Optional `observability` extra (`prometheus-client`); `/metrics` endpoint in `kazma_ui/metrics.py`. |
 
 ---
 
@@ -89,13 +89,13 @@ Items are marked:
 | Swarm bus HITL gate (fail-closed) | ✅ | `swarm/safety.py`. |
 | Pipeline checkpoint HITL | ✅ | `checkpoint_manager.py`. |
 | Skill HMAC signing + verification | ✅ | `hub/cli.py` + `hub/loader.py`. |
-| Delegation Ed25519 + AES-GCM | 🔴 | Not in the code. Skills are HMAC-verified at load; there is no signed delegation between agents. |
-| MCP SSE bearer auth | ✅ | `mcp/manager.py:461-466`. |
+| Delegation Ed25519 + AES-GCM | 🔴 | Not in the code. Signed skills are HMAC-verified at load; there is no signed delegation between agents. |
+| MCP SSE bearer auth | ✅ | `_connect_sse` in `mcp/manager.py`. |
 | MCP stdio auth | ✅ | `auth.type: env` / `arg` injection supported on stdio servers. |
 | Vault-backed ConfigStore secrets | ✅ | Sensitive keys → AES vault when `KAZMA_VAULT_KEY` set (2026-07 audit remediations). |
 | `/undo` / `/edit` checkpoint mutation | ✅ | Live graph path via `aget_state` / `aupdate_state`. |
 | Remote secret login page | ✅ | `/login` + `POST /api/auth/login`. |
-| Cryptographic "trust tiers" | 🔴 | The Hub records certification with its `certified` flag. MCP server trust is governed by the installation’s production policy, the active space and the tool’s credential requirements. |
+| Cryptographic "trust tiers" | 🔴 | The Hub records certification with its `certified` flag. Marking an MCP server `trusted` changes nothing in the chat while approvals are on ([Skills, MCP & Tools](skills-mcp-and-tools)). |
 
 ---
 
@@ -112,7 +112,7 @@ Items are marked:
 | EN/AR i18n + RTL | ✅ | Catalog-merged dict, IBM Plex Sans / IBM Plex Sans Arabic, shared 14px root. |
 | X Studio (`/x`) | ✅ | Composer + X-only planner (Post now, Schedule, reschedule, threads, delete). Chat `x_post` stays always-HITL. Official API only. |
 | Majlis protocol | 🟡 | A greeting and farewell fast path on the chat platforms; ordinary conversation does not enter its phase machine (`majlis.py`). |
-| Voice on Discord/Slack/Web | ✅ | STT + TTS wired into all platforms via `voice_helpers.py` (was Telegram-only). |
+| Voice on Discord/Slack/Web | ✅ | STT + TTS wired into all platforms via `voice_helpers.py` (Web: `routes_voice.py`; was Telegram-only). |
 | Media / attachments (photo/doc/video) | ✅ | `Attachment` contract on `IncomingMessage`/`OutboundMessage`; inbound+outbound on all platforms + Web `/api/chat/upload`. |
 | `/undo`, `/edit` slash commands | ✅ | Handled by the graph (`_handle_undo`/`_handle_edit` mutate checkpoint state). |
 | Time-travel replay & fork | ✅ | `SnapshotRecorder` wired into all graph-build sites; `/replay` restore + `/fork` branch + Web UI `/replay` timeline panel + live SSE snapshot events + `/api/replay/*`. |
@@ -130,7 +130,7 @@ Items are marked:
 | MCP (stdio + SSE + Streamable HTTP) | ✅ | `mcp/manager.py` — Streamable HTTP (MCP 2025-03-26 spec) with `Mcp-Session-Id` resumption. Resources/prompts/sampling/roots client surfaces (2026-08-25); sampling is HITL fail-closed. Kazma is also an MCP server: `kazma mcp` (stdio) offers its tools to other agents, danger tools behind the same approval gate. |
 | Skill Hub (registry, signing, certification) | ✅ | `hub/`. |
 | Langfuse tracing | ✅ | `KazmaTracer`; `logging.langfuse.enabled: auto` when keys exist. `KAZMA_LANGFUSE=0`. |
-| OpenTelemetry | ✅ opt-in | GenAI spans for every LLM call and tool execution once `opentelemetry-sdk` is installed and an OTLP endpoint is set ([ops guide](../ops/opentelemetry)). |
+| OpenTelemetry | ✅ opt-in | GenAI spans for model calls that are not streamed and for every run of one of Kazma's own tools, once `opentelemetry-sdk` and `opentelemetry-exporter-otlp` are installed and an OTLP endpoint is set ([ops guide](../ops/opentelemetry)). |
 | Cloudflare Pages / edge | 🔴 | Not applicable — stateful Python service. |
 | PostgreSQL (main agent) | ✅ | First-class backend for ConfigStore/sessions/swarm/checkpoints; HITL pending-approvals enumerate Postgres threads (`hitl_approval.py`). |
 
@@ -159,7 +159,7 @@ Other open items:
 
 1. **429 backoff** — done 2026-08-25 (generic + Anthropic; see leftover GOAL).
 2. **OpenTelemetry** — resolved: GenAI spans ship, opt-in ([ops guide](../ops/opentelemetry)).
-3. **Vectors** — memory's meaning search is exact and local (sqlite-vec, or NumPy), measured at about 1 ms per 1,000 memories. pgvector is used when the Postgres server has the extension (picked automatically) and Qdrant is a Settings choice; neither is needed. The Knowledge Library's vectors live in Chroma and are rebuilt from its chunks.
+3. **Vectors** — memory's meaning search is local (sqlite-vec, or NumPy) and exact up to 20,000 memories of one kind in a space, measured at about 1 ms per 1,000 memories. pgvector is used when the Postgres server has the extension (picked automatically) and Qdrant is a Settings choice; neither is needed. The Knowledge Library's vectors live in Chroma and are rebuilt from its chunks.
 4. **IDE chrome** — **CodeMirror 5 `fromTextArea` + `file_apply_patch` / `file_apply_patch_set`** (Hands 0.11). Monaco was tried and reverted (hang / empty tabs). **Codebase index** (ripgrep + symbols) shipped 2026-08-25. `/api/ide/lsp` powers completion, diagnostics and definition in the Web editor when language services are enabled. **`kazma ask` + ACP stdio** (live tokens, TTY HITL, `session/request_permission`, structured diffs, `session/cancel`).
 5. **E2B + Temporal** — **opt-in adapters** (industry stack part 8). Untrusted `python_exec` via Firecracker; durable swarm steps via Temporal. Planner and HITL stay Kazma.
 

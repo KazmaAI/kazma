@@ -7,7 +7,7 @@ description: Primary HTTP/SSE/WebSocket routes exposed by kazma-ui and gateway c
 
 > This page is published at [kazma.ai/docs/api-routes/](https://kazma.ai/docs/api-routes/) ([Arabic](https://kazma.ai/ar/docs/api-routes/)).
 
-> Primary surfaces of the FastAPI app (`kazma_ui`). Auth is **default-deny** for `/api/*` unless listed open. HITL danger applies to tool execution, not every HTTP route.
+> Primary surfaces of the FastAPI app (`kazma_ui`). Auth is **default-deny** for `/api/*` unless listed open. HITL danger applies to tool execution, not every HTTP route. In the tables, **Session** means any signed-in caller (a platform user with the viewer role can only read), and **Admin** means the owner or a user with the admin role.
 
 ## Always open (health)
 
@@ -21,10 +21,10 @@ description: Primary HTTP/SSE/WebSocket routes exposed by kazma-ui and gateway c
 
 | Method | Path | Auth scope | Description |
 |--------|------|------------|-------------|
-| GET/POST | `/login` | Public page | Multi-mode login (user / secret / OIDC) |
+| GET | `/login` | Public page | Multi-mode login (user / secret / OIDC) |
 | GET | `/api/build` | Session | The build the server runs (`commit`, `started_at`): the page's "Kazma was updated" notice reads it. `/health/live` carries the same for local probes; an access gate in front of a public address may answer that one itself |
-| POST | `/api/auth/*` | Varies | Login, logout, session (see `auth.py`, `saas_api.py`) |
-| GET | `/api/saas/*` | Admin / operator | Tenants, platform users (RBAC) |
+| GET/POST | `/api/auth/*` | Varies | POST `/api/auth/login` and `/api/auth/logout`. GET status, current user and OIDC routes (`routes_direct/auth.py`) |
+| GET/POST/PATCH/DELETE | `/api/saas/*` | Admin | Tenants, platform users (RBAC). With Spaces on, changing users returns `409 use_people_page`: use Settings → People. |
 
 ## Chat & sessions
 
@@ -32,7 +32,8 @@ description: Primary HTTP/SSE/WebSocket routes exposed by kazma-ui and gateway c
 |--------|------|------|------|-------------|
 | POST | `/api/chat/stream` | Session/secret | Graph interrupt on danger tools | SSE chat stream |
 | POST | `/api/approve/{thread_id}` | Session | Resumes graph HITL | Approve danger tool |
-| * | Session CRUD under `/api/sessions*` | Session | — | Thread list / history (`session_manager`) |
+| * | Session CRUD under `/api/chat/sessions*` | Session | — | Thread list / history (`session_manager`) |
+| * | `/api/sessions*` | Admin | — | List, delete or clear checkpointed threads |
 
 ## IDE
 
@@ -45,7 +46,7 @@ description: Primary HTTP/SSE/WebSocket routes exposed by kazma-ui and gateway c
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| * | `/api/swarm/*` | Session (GET) / Admin (everything else) | Workers, dispatch, tasks, metrics. One table, `kazma_ui/swarm_panel/route_roles.py`; refused with `409 swarm_single_operator` on an install with platform users |
+| * | `/api/swarm/*` | Session (GET) / Admin (everything else) | Workers, dispatch, tasks, metrics. One table, `kazma_ui/swarm_panel/route_roles.py`; refused with `409 swarm_single_operator` on an install with platform users, unless Spaces is on: each space then sees its own tasks, and only the admin reads the breakers, the worker metrics and the output target |
 | POST | `/api/swarm/workers/{name}/circuit-breaker/reset` | Admin | Close a worker's breaker now (the worker card's **Reset**, shown while the breaker is open or half-open) |
 | GET | `/api/swarm/approvals/{id}` | Session | One swarm-bus approval request, for the Swarm page's approval panel (the link on every chat approval card): the tool, its state, the whole call the gate record keeps, the hash the card shows, and who decided. A chat approval's gate is not found here |
 | POST | `/api/swarm/approvals/{id}/decide` | Admin | `{"decision": "approve" \| "deny"}`: answers the request from the web, the same shared decision as the chat buttons (`platform: web`). `409 not_pending` once it was answered or ended |
@@ -60,33 +61,33 @@ description: Primary HTTP/SSE/WebSocket routes exposed by kazma-ui and gateway c
 | GET | `/api/research/sessions/{id}` | Session | Session status / log / report path |
 | GET | `/api/research/sessions/{id}/stream` | Session | SSE progress (`snapshot` / `progress` / `done`) |
 | GET | `/api/research/eval` | Session | Structural rubric for `?path=research/reports/…` or `?session_id=` |
-| POST | `/api/memory/v2/eval/golden` | Session | Run the quick recall check's cases (pass rate) |
+| POST | `/api/memory/v2/eval/golden` | Admin | Run the quick recall check's cases (pass rate) |
 | GET | `/research` | Session | Research panel page (start form + live progress) |
 
 ## Memory / RAG
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/system/status` | Session | Memory health board + embedder/layer probes (`build_memory_health`) |
-| GET | `/api/memory/graph` | Session | Property graph JSON (`nodes`/`edges`); optional `?q=` filter |
-| GET | `/api/memory/graph/stats` | Session | Node/edge counts + backend path |
+| GET | `/api/system/status` | Admin | Memory health board + embedder/layer probes (`build_memory_health`) |
+| GET | `/api/memory/graph` | Session | 410 Gone. Use `GET /api/memory/v2/graph` for the belief graph. |
+| GET | `/api/memory/graph/stats` | Session | 410 Gone. Use `GET /api/memory/v2/health` for belief counts. |
 | GET | `/api/memory/graph/search` | Session | Search of memory (`?q=&limit=`), backed by V2 recall; `degraded` names what kept it from being whole (null when it was) |
-| POST | `/api/memory/graph/clear` | Session | Bi-temporal invalidate of **active V2 beliefs for one tenant** (`?tenant=` defaults to `default`; no all-tenants mode). Tombstones the PG mirror, deletes Neo4j edges, writes a `graph_clear` audit row. UI confirms. |
-| * | `/api/system/memory/*` | Session | Backup / restore / maintenance of memory stores |
+| POST | `/api/memory/graph/clear` | Admin; an operator only for the tenant their sign-in is bound to | Bi-temporal invalidate of **active V2 beliefs for one tenant**; needs `?confirm=true` (400 without it). It clears the tenant the request runs in; an admin can name another with `?tenant=` while Spaces is off. No all-tenants mode. In a shared space, one fact you may not change refuses the whole clear (403). Tombstones the PG mirror, deletes Neo4j edges, writes a `graph_clear` audit row. |
+| * | `/api/system/memory/*` | Admin | Backup / restore / maintenance of memory stores |
 
 ### V2 cognitive engine (`/api/memory/v2/*`)
 
-Active when `memory.v2.use_new_stack` is true. All routes return shaped JSON
+Active when `memory.enabled` and `memory.v2.use_new_stack` are both true, as they are by default; the routes answer either way. All routes return shaped JSON
 on error (never a bare 500); non-numeric params yield a FastAPI 422.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/memory/v2/health` | Session | V2 health snapshot — active/superseded/archived belief counts, episode/entity/procedural stats, queue depth. Drives the dashboard KPI grid (`pollV2Health`, 5s cadence). |
+| GET | `/api/memory/v2/health` | Session | V2 health snapshot — active/superseded/archived belief counts, episode/entity/procedural stats, queue depth (left out for a caller who may not see the install's own state). Drives the Memory page's KPI grid (`pollV2Health`, every 5 s while the page is visible). |
 | GET | `/api/memory/v2/beliefs` | Session | Active beliefs list. `?q=` FTS filter, `?limit=` (default 50, clamped 1–200). |
 | GET | `/api/memory/v2/beliefs/{id}` | Session | Belief detail + supersede chain. |
 | POST | `/api/memory/v2/beliefs/{id}/invalidate` | Session | Soft-invalidate one belief (+ best-effort Neo4j edge delete). |
 | POST | `/api/memory/v2/beliefs/invalidate-batch` | Session | Soft-invalidate many (`{ "ids": [...] }`). |
-| PATCH | `/api/memory/v2/beliefs/{id}` | Session | Operator edit of active triple: optional `subject`, `predicate`, `object`, `predicate_type`. Sets `extraction_method=user_explicit`; clears embedding if object changes. |
+| PATCH | `/api/memory/v2/beliefs/{id}` | Session | Operator edit of active triple: optional `subject`, `predicate`, `object`, `predicate_type`. Sets `extraction_method=user_explicit` (`member_stated` for another member's entry in a shared space) and clears embedding if object changes. |
 | GET | `/api/memory/v2/graph` | Session | Belief graph `{nodes, links, stats, groups}` for the canvas. Bi-temporal + filter params: `?at=<unix_ts>` (point-in-time scrub; superseded beliefs marked `superseded=true`), `?type=` (`functional`/`set`/`state` predicate_type), `?entity_type=` (person/tool/concept/…), `?limit=` (default 200), `?source=neo4j` (optional probe). `stats.total_links` vs `stats.links` is the slicing delta shown on the truncation banner. **Invariants:** unique node ids; no virtual fact node when object text equals an entity id; no dangling links; hub node `id=user` with display `name` from `entities.user` (self person shells collapsed onto hub); payload-object subjects carry a hub `related_to` anchor. |
 | GET | `/api/memory/v2/entities` | Session | Entity list for `/memory` ops. Flags: `empty`, `isolated`, `protected`, **`core`** (always protected, never unprotectable), **`is_self`**, **`graph_id`** (self shells → `"user"`). Query: `?q=`, `?empty_only=`, `?isolated_only=`, `?limit=`. |
 | POST | `/api/memory/v2/entities/{id}/protect` | Session | `{ "protected": true\|false }`: a protected entity cannot be deleted or merged away (the Memory page's **Protect** / **Unprotect**). Core entities refuse `false`. |
@@ -98,27 +99,27 @@ on error (never a bare 500); non-numeric params yield a FastAPI 422.
 | GET/POST | `/api/memory/v2/hygiene/*` | Session | Preview + run empty purge / near-dup invalidate / archive. |
 | GET/POST | `/api/memory/v2/tidy*` | Session | The tidy-up review: `GET /tidy` (the run, proposals by kind, numbers now and after), `POST /tidy/runs` (start; `max_cost_usd`), `POST /tidy/runs/{id}/cancel`, `POST /tidy/decide` (`ids`, `accept`), `POST /tidy/apply` (`ids`, `irreversible_ok` for joins and forgets). The bound space only; a shared space's owner only. |
 | GET/POST | `/api/memory/v2/entity-merges*` | Session | Quarantine merge list + approve/reject. |
-| GET/POST/DELETE | `/api/memory/v2/graph/groups*` | Session | View-only groupings (list/create/delete/move/tier). Never mutates beliefs. Create refuses a node that already has a parent (the answer names the move route); **Group under** on a grouped node moves it, and **Tier…** sets a grouped node's tier. Canvas poll uses `groups` on `GET /graph`; Ungroup is `DELETE …/groups/{id}`. |
+| GET/POST/DELETE | `/api/memory/v2/graph/groups*` | Session | View-only groupings (list/create/delete/move/tier). Never mutates beliefs. Create refuses a node that already has a parent (the answer names the move route); **Place under…** on a grouped node moves it, and **Level…** sets a grouped node's tier. Canvas poll uses `groups` on `GET /graph`; **Unplace** is `DELETE …/groups/{id}`. |
 | GET | `/api/memory/v2/graph/export` | Session | On-demand JSON or GraphML (`?format=json\|graphml`). |
 | POST | `/api/memory/v2/probe` | Session | Recall dry-run (explain chips). |
 | POST | `/api/memory/v2/federated-search` | Session | Memory + KB labeled search. |
-| POST | `/api/memory/v2/eval/golden` | Session | The quick recall check. |
+| POST | `/api/memory/v2/eval/golden` | Admin | The quick recall check. |
 
-Page: `GET /memory` (HTML admin). Guide: [Memory & RAG](../guide/memory-and-rag) · [Memory best path](../guide/memory-best-path).
+HTML page: `GET /memory` (session). Guide: [Memory & RAG](../guide/memory-and-rag) · [Memory best path](../guide/memory-best-path).
 
 ## Settings & config
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| * | `/api/settings*`, config export | Admin/operator | ConfigStore-backed settings UI |
+| * | `/api/settings*`, config export | Admin | ConfigStore-backed settings UI. With Spaces on, every member can also change their own password and see their own sessions. |
 | PUT | `/api/settings/single`, `/api/settings` | Admin | Save one setting, or several in one transaction. Both apply the same value checks (`settings_validation`): a time zone the scheduler cannot resolve, a retention the sweep cannot read, a server-status event Kazma does not send answer 400 and nothing is written. |
-| GET | `/api/settings/system/backup` | Admin | The settings backup (YAML): every stored setting, keys as vault references, no credential and none of Kazma's own state. [Configuration](../guide/configuration#settings-backup). |
+| GET | `/api/settings/system/backup` | Admin | The settings backup (YAML): every stored setting, keys as vault references, no credential and none of Kazma's own state. With Spaces on, the settings of other people's spaces are left out. [Configuration](../guide/configuration#settings-backup). |
 | GET | `/api/settings/export?format=yaml\|json` | Admin | The same backup as YAML or JSON. |
 | POST | `/api/settings/system/restore?dry_run=&sections=&expect=` | Admin | Body: a backup (YAML or JSON, at most 10 MB). `dry_run=true` returns the plan (`changed`, `keys_restored`, `keys_to_reenter`, `refused`, `kept`, `digest`) and writes nothing. Without it the plan is written; with `expect` (the preview's `digest`) a plan that changed since is refused with 409 and the plan as it is now. 400 for a file that is not a backup, 413 over 10 MB, 503 while settings are held in memory (database away). `sections=agent,providers` restores only those. |
 | GET / POST | `/api/settings/system/restore/undo` | Admin | GET: what undoing the last restore would put back (`available`). POST (`expect=` the GET's `digest`): put it back; a setting changed again since and a key the restore brought back stay. 409 when there is nothing to undo. |
-| GET/PUT | `/api/settings/agent/nonstop` | Session / Admin | Non-Stop & Self-Healing watchdog/failover/ledger settings |
-| * | Workspace routes `/api/workspaces*` | Session | WorkspaceStore CRUD |
-| GET/PUT | `/api/workspace/extra-roots` | Session | Folders outside the workspace the agent may use without asking (Workspace page). PUT replaces the list; a new root must be a full path to an existing folder, not a whole drive and not one holding Kazma's own files (400 says why). A failed read is a 500, never an empty list. |
+| GET/PUT | `/api/settings/agent/nonstop` | Admin | Non-Stop & Self-Healing watchdog/failover/ledger settings |
+| * | Workspace routes `/api/workspaces*` | Session | WorkspaceStore CRUD. Creating, switching or deleting a workspace requires admin. |
+| GET/PUT | `/api/workspace/extra-roots` | Session for GET, admin for PUT | Folders outside the workspace the agent may use without asking (Workspace page). PUT replaces the list; a new root must be a full path to an existing folder, not a whole drive and not one holding Kazma's own files (400 says why). A failed read is a 500, never an empty list. |
 | GET | `/api/notifications/turn-complete` | Session | The "notify when a task finishes" switch, the one reader the Web Push sender uses too |
 
 ## Documents / Document Intelligence
@@ -126,17 +127,19 @@ Page: `GET /memory` (HTML admin). Guide: [Memory & RAG](../guide/memory-and-rag)
 Mounted from `documents_api.py` at `/api/documents/*`. Thin transport over the
 shared `DocumentIngestionService` (no parallel parser path). Tenant, actor and
 workspace come from the request, never from the body: the tenant from the
-tenant middleware, the actor from the signed-in principal's name (`operator`
-for the shared secret sent as a header, `local` for a request without a
-credential), the workspace from the active workspace row. Clients never supply trusted server paths.
+tenant middleware, the actor from who is signed in (below), the workspace from
+the active workspace row. Clients never supply trusted server paths.
 
 A document belongs to the actor that ingested it; every read, job read and
 action checks the document's ACL. A document or job the caller cannot read
 answers exactly like one that does not exist (404). On a single-operator
 install these routes, the chat commands and the agent's tools all act as the
 install's operator (`documents.principal`, since 2026-10-13), so each sees the
-documents the others ingested; with platform users (multi-user mode) these
-routes act as each user, and chat and the agent refuse.
+documents the others ingested. With platform users (multi-user mode) these
+routes act as each user by name (`operator` for the shared secret sent as a
+header, `local` without a name), and chat and the agent refuse. With
+[Spaces](../guide/spaces) on, all three act as the person who asks, in the
+space they are in, and the members of a space share its documents.
 
 Guide: [Document Intelligence](../guide/document-intelligence) ·
 Ops: [Document processing](../ops/document-processing) ·
@@ -173,7 +176,7 @@ Security: [Document security](../security/document-security).
 | DELETE | `/api/documents/{document_id}` | Session | The same tombstone as `POST …/delete` (one implementation); the reason goes in `?reason=` |
 
 **Answers shared by these routes.** The routes with a JSON body (import,
-generate, merge, convert, split, fill-form, redact, index, unindex, search, and
+generate, merge, convert, move, split, fill-form, redact, index, unindex, search, and
 the optional body of `POST /{id}/delete`) read at most 2 MiB: a declared length
 past it is refused before a byte is read and an undeclared one is cut off (413
 `request_too_large`); malformed JSON, a body that is not an object or nesting
@@ -199,11 +202,12 @@ upload, import and retry carry a `code`; the 429, 503 and 507 ones also a
 | 429 | `tenant_queue_full`, `tenant_active_full`, `rate_limited` | The tenant's queued/active caps or its files/bytes-per-minute window |
 | 409 | `idempotency_conflict`, `intake_in_progress`, `intake_taken_over` | The key was used for another request or by another actor; the same key is still being received; the upload took so long its lease lapsed and another process rolled it back (nothing was saved: send it again) |
 
-When a secret is configured, upload, import, generate, merge, convert, split,
-fill-form, redact, index and search also count against the per-principal HTTP
-rate limit bucket `documents` (429 with `Retry-After`): 10 requests a minute,
-search allowed up to 30 in the same window; a saved
-`api.rate_limit.documents_per_minute` replaces both.
+When a secret is configured, upload, import, generate, merge, convert, move,
+split, fill-form, redact, index and search also count against the per-principal
+HTTP rate limit bucket `documents` (429 with `Retry-After`): 10 requests a
+minute, search allowed up to 30 in the same window; a saved
+`api.rate_limit.documents_per_minute` replaces both. With Spaces on, the limit
+is per person, and the people of one space together get twice as much.
 
 ### Operations (`/api/documents/ops/*`)
 
@@ -222,6 +226,8 @@ HTML page: `GET /documents` (session). The TUI Documents tab reads
 running server.
 
 ## Email (`email_api.py`)
+
+In this table **Session** means an admin's sign-in. With [Spaces](../guide/spaces) on, every member manages the mail and calendar accounts of their own space; the presets and the two OAuth client rows stay the admin's.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -250,17 +256,17 @@ running server.
 
 Agent mail ops use tools (`email_list`, …), not these HTTP routes. Guide: [Email integration](../guide/email-integration).
 
-Every sign-in above, and GitHub's below, is one attempt: it lives ten minutes, belongs to the browser that started it (a cookie only that browser holds), and is used once. A callback that cannot finish one sends the browser back with `reason=` `other_browser`, `unknown` (used before, or never started), `expired` or `other_provider`, which the page says in its language.
+Every browser sign-in above (not the device code), and GitHub's below, is one attempt: it lives ten minutes, belongs to the browser that started it (a cookie only that browser holds), and is used once. A callback that cannot finish one sends the browser back with `reason=` `other_browser`, `unknown` (used before, or never started), `expired` or `other_provider`, which the page says in its language.
 
 ## GitHub sign-in
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/github/oauth/status` | Session | Whether the OAuth app is configured and connected, whether any token is usable, and `source` (`oauth`, `pat`, `app`, `environment`, or empty). The token itself is not in the answer |
-| POST | `/api/github/oauth/start` | Session (same origin) | Start a GitHub sign-in: answers `{ok, authorize_url}` for the page to open in the same tab and sets the binding cookie. Body `{"return_to": "/workspace"}`: the page to come back to (a path on this server). 503 `not_configured` (with `setup_url`) without an OAuth app; 409 `sign_in_from_callback_origin` when the page is on another origin than the callback |
+| POST | `/api/github/oauth/start` | Admin, or any member with Spaces on (same origin) | Start a GitHub sign-in: answers `{ok, authorize_url}` for the page to open in the same tab and sets the binding cookie. Body `{"return_to": "/workspace"}`: the page to come back to (a path on this server). 503 `not_configured` (with `setup_url`) without an OAuth app; 409 `sign_in_from_callback_origin` when the page is on another origin than the callback |
 | GET | `/api/github/oauth/callback` | Open (OAuth) | Takes the attempt, exchanges the code and sends the browser back to `return_to` with `github_oauth=ok`, or `github_oauth=error&github_oauth_reason=<code>` (the refusals above, `denied`, `no_code`, `exchange_failed`) |
 | GET | `/api/github/oauth/setup` | Session | How to create the GitHub OAuth app, for an install that has none |
-| POST | `/api/github/oauth/revoke` | Session | Disconnect: clears the OAuth token, the saved token and the GitHub App's saved credentials. Answers `remaining_source` (`environment`, `app`, or empty) and `has_token` true when one of those is still used |
+| POST | `/api/github/oauth/revoke` | Admin, or any member with Spaces on | Disconnect: clears the OAuth token, the saved token and the GitHub App's saved credentials. Answers `remaining_source` (`environment`, `app`, or empty) and `has_token` true when one of those is still used |
 
 ## X publisher
 
@@ -273,11 +279,11 @@ Every sign-in above, and GitHub's below, is one attempt: it lives ten minutes, b
 | GET | `/api/x/audit` | Session | Recent `x_audit.db` rows (`?action=&limit=`). |
 | POST | `/api/x/post` | Session + CSRF | Immediate post (`publish_x_post`). Operator click is the approval. Optional `reply_to_id`, `proposal_id` (stored text wins). |
 | POST | `/api/x/delete` | Session + CSRF | Delete a live tweet (`delete_x_post`). Operator click is the approval. |
-| POST | `/api/x/credentials` | Session + CSRF | Save four OAuth 1.0a keys (vaulted) + handle + caps. |
+| POST | `/api/x/credentials` | Admin, or any member with Spaces on, + CSRF | Save four OAuth 1.0a keys (vaulted) + handle + caps. |
 | POST | `/api/x/test` | Session + CSRF | `GET /2/users/me` with stored keys. |
-| POST | `/api/x/disconnect` | Session + CSRF | Delete keys, disable posting. |
+| POST | `/api/x/disconnect` | Admin, or any member with Spaces on, + CSRF | Delete keys, disable posting. |
 | GET | `/api/x/reply` | Session | Auto-reply config + live poller status. |
-| POST | `/api/x/reply` | Session + CSRF | Save auto-reply settings; starts/stops the mentions poller. |
+| PUT | `/api/x/reply` | Admin + CSRF | Save auto-reply settings; starts/stops the mentions poller. |
 | POST | `/api/x/reply/preview` | Session + CSRF | Dry-run a draft. Nothing published or recorded. |
 | GET | `/api/x/reply/conversations` | Session | Summon log (parent + mention + draft/reason). |
 | POST | `/api/x/reply/poll` | Session + CSRF | Fetch mentions from X now (ignores stuck cursor). |
@@ -293,7 +299,7 @@ Chat tweets still go through `x_post` (always HITL + `proposal_id`). Guide: [X p
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/scheduled` | Session | Mixed clock page (cron jobs **and** X posts). |
-| GET | `/api/scheduled/tasks` | Session | Every cron job (upcoming and finished, each with its status class and the `actions` the server allows) and the X publication store's operations. Prompts are display summaries; the address is a `destination` label. |
+| GET | `/api/scheduled/tasks` | Session | Every cron job (with Spaces on, those of the space you are in), upcoming and finished, each with its status class and the `actions` the server allows, and the X publication store's operations. `unavailable` names a source that could not be read. Prompts are display summaries; the address is a `destination` label. |
 | GET | `/api/scheduled/cron/{job_id}` | Session | One job with its full prompt and `version`, for the edit dialog. |
 | POST | `/api/scheduled/cron` | Session + CSRF | Book a job: `timing`, `prompt`, optional `kind` (`reminder`/`task`) and `capabilities` (`read`/`read_write`). Caps, length limits and the `scheduled` rate bucket apply. |
 | PUT | `/api/scheduled/cron/{job_id}` | Session + CSRF | Edit `timing` and/or `prompt` with the `expected_version` the form read: 200 `rescheduled`, 202 `edit_pending` (during a fire), 409 `conflict` / `not_editable`. |
@@ -301,7 +307,7 @@ Chat tweets still go through `x_post` (always HITL + `proposal_id`). Guide: [X p
 | POST | `/api/scheduled/cron/{job_id}/restore` | Session + CSRF | **Run again**: book a finished job anew at `timing`. |
 | POST | `/api/scheduled/x` | Session + CSRF | Book an X post (`book_x_post`). Optional `reply_to_id`, `proposal_id`. Answers the stored time and state. |
 
-X posts on this page are rescheduled and cancelled through `POST /api/x/queue/{operation_id}/reschedule` and `.../cancel` (with the revision the page read), the routes X Studio uses. Every mutating route checks the same origin (`kazma_ui/same_origin.py`). On an install with platform users every route answers **409** `scheduled_single_operator`. Behaviour: [Scheduled reminders and tasks](../guide/native-skills#scheduled-reminders-and-tasks).
+X posts on this page are rescheduled and cancelled through `POST /api/x/queue/{operation_id}/reschedule` and `.../cancel` (with the revision the page read), the routes X Studio uses. Every mutating route checks the same origin (`kazma_ui/same_origin.py`). On an install with platform users every route answers **409** `scheduled_single_operator`, unless Spaces is on: each person then works with the jobs of the space they are in, once the admin has switched **Scheduled** on for them (Settings → People). Behaviour: [Scheduled reminders and tasks](../guide/native-skills#scheduled-reminders-and-tasks).
 
 X Studio's **All clocks** link is this page. The Studio planner itself is X-only.
 
@@ -309,8 +315,8 @@ X Studio's **All clocks** link is this page. The Studio planner itself is X-only
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| Webhooks | Telegram/Discord/Slack callbacks | Adapter secrets | Inbound messages + HITL buttons |
-| * | `/api/gateway/*` | Session | Gateway status/control from CLI |
+| Webhooks | Telegram and WhatsApp callbacks | Adapter secrets | Inbound messages + HITL buttons. Telegram can be polled instead; Discord and Slack keep a connection open from Kazma and need no webhook. |
+| * | `/api/gateway/*` | Session for status, admin for changes | Gateway status/control from CLI |
 
 ## Other
 
@@ -326,10 +332,10 @@ Exact route lists evolve with routers mounted in `app.py`. For extension points 
 
 | Mode | When |
 |------|------|
-| Shared secret cookie / header | Single-operator |
-| Opaque web session | Multi-user default |
+| Shared secret header (`X-Kazma-Secret`) | Your own programs |
+| Opaque web session | The browser, after signing in |
 | Platform RBAC (viewer/operator/admin) | SaaS APIs |
 | OIDC PKCE | SSO login |
-| API token / JWT | Programmatic (where enabled) |
+| API token | Programs; make one in **Settings → Account**. A JWT only names the tenant, it signs nobody in |
 
 See [Multi-user SaaS](../products/multi-user-saas) and [Environment variables](environment-variables).

@@ -52,6 +52,7 @@ from kazma_core.swarm.task import (
     TaskType,
     WorkerCapabilities,
     WorkerResult,
+    answer_stopped_early,
     task_has_ended,
 )
 from kazma_core.swarm.dispatch_helpers import (
@@ -321,6 +322,7 @@ class SwarmEngine:
         self._task_store = task_store
         self._metrics_collector = metrics_collector or MetricsCollector(task_store=task_store)
         self._tracing_emitter = tracing_emitter or TracingEmitter()
+        self._autoscaler_lock = threading.Lock()
         self._autoscaler = None  # lazily initialized
         self._phonebook = WorkerPhonebook()
         self._checkpoint_mgr = CheckpointManager(
@@ -351,6 +353,10 @@ class SwarmEngine:
 
     def get_autoscaler(self):
         """Return the AutoScaler, lazily initializing it."""
+        with self._autoscaler_lock:
+            return self._load_autoscaler()
+
+    def _load_autoscaler(self):
         if self._autoscaler is None:
             try:
                 from kazma_core.swarm.autoscaler import AutoScaler
@@ -1972,7 +1978,7 @@ class SwarmEngine:
             source_result = WorkerResult(
                 worker=source_worker.name,
                 task_id=target_result.task_id,
-                status="error",
+                status="partial" if target_result.status == "partial" else "error",
                 output="",
                 error=target_result.error,
                 tokens_used=handoff_req.tokens_used,
@@ -1985,6 +1991,8 @@ class SwarmEngine:
         # The source's outcome, with its admission (SW-E11), and the shared
         # copy -- settings I/O -- in a thread (SW-E07).
         def _record_source(ok: bool = outcome_ok) -> None:
+            if target_result.status == "partial":
+                return breaker.release_probe()
             if ok:
                 breaker.record_success(admission)
             else:
@@ -2126,6 +2134,8 @@ class SwarmEngine:
         # released here unless the write took over the release.
         release_unless_the_write_owns_it = False
         try:
+            if status == "success" and answer_stopped_early(task, worker_results):
+                status = "partial"
             task.status = _task_status_for(status)
             if status not in _RESULT_STATUS_TO_TASK:
                 logger.warning("[SwarmEngine] task '%s' ended with an unknown status %r: recorded failed",

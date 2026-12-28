@@ -24,6 +24,7 @@ changes nothing.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -35,6 +36,8 @@ from typing import Any
 
 from kazma_core import host_programs
 from kazma_core.postgres_service import Platform, Step
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["CLAMD_SERVICE", "DEPENDENCIES", "PACKAGES", "TESSDATA", "ClamdState", "DepState", "DockerReadiness",
            "RefreshState", "check_all", "check_one", "clamd_state", "docker_readiness", "fetch_tessdata",
@@ -1016,20 +1019,37 @@ def fetch_tessdata(lang: str, folder: Path, *, opener: Callable[..., Any] | None
     url, size, digest = TESSDATA[lang]
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{lang}.traineddata"
-    partial = target.with_suffix(".traineddata.partial")
+    import time
+    import uuid
+
+    for old in (target.with_name(target.name + ".partial"), *folder.glob(target.name + ".*.partial")):
+        try:
+            if old.stat().st_mtime < time.time() - 3600:
+                old.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning("Could not remove stale model download: %s", exc)
+    partial = folder / f"{target.name}.{uuid.uuid4().hex}.partial"
     hasher = hashlib.sha256()
     got = 0
-    with opener(url, timeout=120) as response, open(partial, "wb") as out:  # noqa: S310 -- a pinned https URL
-        while chunk := response.read(1 << 16):
-            got += len(chunk)
-            if got > size:
-                break
-            hasher.update(chunk)
-            out.write(chunk)
-    if got != size or hasher.hexdigest() != digest:
+    from kazma_core.http_tls import SetupDownload
+
+    try:
+        with SetupDownload() as download, opener(url, timeout=120) as response, open(partial, "wb") as out:  # noqa: S310 -- a pinned https URL
+            while chunk := response.read(1 << 16):
+                got += len(chunk)
+                if got > size:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+            else:
+                download.check_length(response, got)
+        if got != size or hasher.hexdigest() != digest:
+            raise ValueError(f"{lang}.traineddata did not match its pinned size and SHA-256; nothing was kept")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ValueError(f"{lang}.traineddata did not match its pinned size and SHA-256; nothing was kept")
-    os.replace(partial, target)
     return target
 
 

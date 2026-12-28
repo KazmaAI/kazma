@@ -671,6 +671,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الاحتفاظ بالنسخ",
         "en": "Keep backups",
     },
+    "settings.set_by_environment": {
+        "en": "The environment variable \u2068{name}\u2069 is set, so this can’t be changed here.",
+        "ar": "متغيّر البيئة \u2068{name}\u2069 محدَّد، لذلك لا يمكن تغيير هذه القيمة من هنا.",
+    },
     "settings.backup_retention_hint": {
         "ar": "عدد النسخ المحلية المطلوب الاحتفاظ بها. بعد كل تشغيل تُحذف النسخ الأقدم من هذا العدد نهائياً. للنسخ السحابية عددها الخاص أدناه.",
         "en": "How many local backups to keep. After every run, backups older than this are permanently deleted. Cloud copies have their own number, below.",
@@ -1523,6 +1527,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.update_image": {
         "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069. The link says what’s new.\nTo update, get the new release’s source, rebuild the image and recreate the container.",
         "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
+    "settings.pg_release": {
+        "en": "PostgreSQL \u2068{latest}\u2069 is available. The server runs \u2068{current}\u2069.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من PostgreSQL، ويعمل الخادم بالإصدار \u2068{current}\u2069."},
+    "settings.pg_ended": {
+        "en": "Support for PostgreSQL \u2068{major}\u2069 has ended. Plan the move to a newer major version.",
+        "ar": "انتهى دعم الإصدار \u2068{major}\u2069 من PostgreSQL. خطّط للانتقال إلى إصدار رئيسي أحدث."},
+    "settings.pg_service": {
+        "en": "Update the PostgreSQL that kazma setup postgres installed with the same package manager: winget on Windows, Homebrew on a Mac, apt or dnf on Linux.",
+        "ar": "حدّث PostgreSQL الذي ثبّته الأمر kazma setup postgres بمدير الحزم نفسه: winget في ويندوز، أو Homebrew في ماك، أو apt أو dnf في لينكس."},
+    "settings.pg_compose": {
+        "en": "The database runs in a container. Give it the newer version of the same image (in the Compose file, if it was started with one) and create the container again with the same data volume.",
+        "ar": "تعمل قاعدة البيانات في حاوية. حدّد لها الإصدار الأحدث من الصورة نفسها (في ملف Compose إن شُغّلت به) ثم أنشئ الحاوية من جديد مع وحدة تخزين البيانات نفسها."},
+    "settings.pg_external": {
+        "en": "Ask whoever runs the PostgreSQL server to update it.",
+        "ar": "اطلب من مسؤول خادم PostgreSQL تحديثه."},
+    "settings.pg_checked": {"en": "Last PostgreSQL check", "ar": "آخر تحقق من PostgreSQL"},
     "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
     "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {
@@ -5677,6 +5697,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "السحابة",
         "en": "Cloud",
     },
+    "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
+    "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.webdav_address": {"ar": "عنوان WebDAV مفقود أو غير صالح", "en": "WebDAV address missing or not usable"},
+    "settings.bk.ftp_address": {"ar": "عنوان خادم FTP مفقود أو غير صالح", "en": "FTP host missing or not usable"},
+    "settings.bk.invalid_port": {"ar": "رقم منفذ FTP غير صالح", "en": "Invalid FTP port"},
+    "settings.bk.s3_incomplete": {"ar": "تحقّق من اسم حاوية S3 وعنوان الخدمة والمفاتيح", "en": "S3 bucket, endpoint or key not usable"},
     "settings.bk.not_synced": {
         "ar": "لم تُنسخ إلى السحابة",
         "en": "Not synced to cloud",
@@ -6608,11 +6634,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.xt.trusted_limits": {
         "en": "These people have no reply limits and use none of the places for others. Account post limits and safety checks still apply. Names are matched to X account IDs.",
-        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات X.",
+        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات إكس.",
     },
     "settings.xt.trusted_changed": {
         "en": "These names no longer match their X account IDs. They have no special access.",
-        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على X. لا تتمتع بأي امتياز.",
+        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على إكس، فلا يشملها الاستثناء.",
     },
     "settings.xt.trusted_hint": {
         "ar": "مفصولة بفواصل. الفراغ يعني لا أحد — خطأ في الإعداد يجب ألا يفتح الحساب للجميع.",

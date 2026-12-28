@@ -7,7 +7,13 @@ One slice of the translation catalog, extracted from the former
 
 from __future__ import annotations
 
+from kazma_core.swarm.pipeline_steps import PIPELINE_WORDS
+
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    **PIPELINE_WORDS,
+    "swarm.pipeline_no_workers": {"en": "No workers yet. Add one in the Worker Registry.",
+                                  "ar": "لا يوجد عمال بعد. أضف عاملًا في سجل العمال."},
+    "swarm.choose_worker": {"en": "Choose a worker", "ar": "اختر عاملًا"},
     "swarm.accumulated_cost": {
         "ar": "التكلفة المتراكمة",
         "en": "Accumulated Cost",
@@ -151,6 +157,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "swarm.approval.done_approved": {
         "ar": "تمت الموافقة: تعمل الأداة.",
         "en": "Approved: the tool runs.",
+    },
+    "swarm.approval.tool_denied": {
+        "en": "The request was declined. {tool} was not run. Do not ask again for the same action.",
+        "ar": "رُفض الطلب. لم يُشغَّل {tool}. لا تطلبي الموافقة على الإجراء نفسه مرة أخرى.",
+    },
+    "swarm.approval.tool_timeout": {
+        "en": "Nobody answered in time. {tool} was not run.",
+        "ar": "لم يجب أحد في الوقت المحدد. لم يُشغَّل {tool}.",
+    },
+    "swarm.approval.tool_unavailable": {
+        "en": "Approval was unavailable. {tool} was not run.",
+        "ar": "تعذّر الحصول على الموافقة. لم يُشغَّل {tool}.",
     },
     "swarm.approval.done_denied": {
         "ar": "رُفض الطلب: لا تعمل الأداة.",

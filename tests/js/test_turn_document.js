@@ -443,12 +443,18 @@ assert("...and advances the revision", newer.rev === 9);
 // protected one. An IDENTICAL hydrate is still deduped, but by eventKey —
 // that is the content dedupe, a separate rule from the revision rule, and
 // conflating them is how a refresh mid-pause loses its own paint.
-var sameRev = TD.applyEvent(revDoc, hydrateEv(7, {
+var openDoc = TD.applyEvent(TD.empty("t-rev"), hydrateEv(7, {
+  content: "the newer answer", parts: [{ type: "text", text: "the newer answer" }],
+  open: true,
+}));
+var correction = hydrateEv(7, {
   content: "the newer answer, corrected",
   parts: [{ type: "text", text: "the newer answer, corrected" }],
   open: true, pending: true,
-}));
-assert("an equal revision is not refused", sameRev !== revDoc
+});
+assert("an open correction cannot reopen a finished turn", TD.applyEvent(revDoc, correction) === revDoc);
+var sameRev = TD.applyEvent(openDoc, correction);
+assert("an equal revision is not refused", sameRev !== openDoc
   && sameRev.status === "paused"
   && TD.textOf(sameRev.parts) === "the newer answer, corrected");
 var identical = TD.applyEvent(revDoc, hydrateEv(7, {

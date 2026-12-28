@@ -1106,6 +1106,7 @@ def register_system_tools(registry: Any) -> None:
         # A worker's text is what it read and wrote -- web pages, files, other
         # tools: the model reads it as data, never as instructions (Swarm
         # audit SW-S10: it came back unfenced). Our own scaffolding stays out.
+        from kazma_core.errors import tool_error_reason
         from kazma_core.safety.prompt_fence import fence_untrusted
 
         worker_name = (task.workers[0] if task.workers else "swarm")
@@ -1113,12 +1114,27 @@ def register_system_tools(registry: Any) -> None:
         if result is not None:
             # The chat's turn has the result: it is not sent to the chat
             # again (``swarm.chat_delivery``).
-            from kazma_core.swarm.chat_delivery import note_result_handed
+            from kazma_core.swarm.chat_delivery import note_result_handed, stopped_findings
+            from kazma_core.swarm.task import answer_stopped_early
 
+            findings = stopped_findings(result, getattr(task, "prompt", ""))
+            if findings:
+                reason = tool_error_reason(result.error or "")
+                if reason:
+                    findings = f"{reason}\n\n{findings}"
+                prefix = "failed:" if reason else "completed."
+                early = answer_stopped_early(task, result.worker_results)
+                answer = (
+                    f"Task {task_id} {prefix}\nPartial result ({result.status})."
+                    + " The worker stopped early to answer before time ran out." * early + "\n"
+                    + fence_untrusted(findings, source=f"swarm_worker:{worker_name}")
+                )
+                note_result_handed(task_id)
+                return answer
             note_result_handed(task_id)
         if result and result.error:
             return (f"Task {task_id} failed:\n"
-                    + fence_untrusted(result.error, source=f"swarm_worker:{worker_name}"))
+                    + fence_untrusted(tool_error_reason(result.error), source=f"swarm_worker:{worker_name}"))
         if result:
             output = (
                 result.aggregated_output
@@ -1203,9 +1219,12 @@ def register_system_tools(registry: Any) -> None:
     async def read_my_chats(chat: str = "") -> str:
         import json
 
+        from kazma_core.agent.tool_builtins import memory
         from kazma_core.safety.prompt_fence import fence_untrusted
         from kazma_core.tools.own_chats import list_chats, read_chat
 
+        if await asyncio.to_thread(memory._recall_kept_out):
+            return memory._KEPT_OUT_READ
         if not str(chat or "").strip():
             rows = await asyncio.to_thread(list_chats)
             payload = json.dumps({"ok": True, "chats": rows}, ensure_ascii=False)

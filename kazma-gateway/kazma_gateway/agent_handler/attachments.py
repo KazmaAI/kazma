@@ -277,6 +277,9 @@ def _try_parse_attachment(path: str, *, max_chars: int = 2000) -> str:
         document = service.text_layer_sync(p, approved_path=p)
         scanned = service.pages_needing_ocr(document)
         total = len(document.pages)
+        if scanned and not service.config.ocr_enabled:
+            excerpt = service.read_ir(document, max_chars=max_chars, fence=False).as_tool_output()
+            return f"{excerpt}\n\n[{service.scan_note(total, scanned)}]"
         if scanned and len(scanned) == total:
             return _scanned_note(total, scanned)
         excerpt = service.read_ir(document, max_chars=max_chars, fence=False).as_tool_output()

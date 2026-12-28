@@ -621,6 +621,7 @@ function ideApp() {
         this._captureToTab();
         this.tabs.push({
           path: filePath,
+          mark: data.mark,
           name: filePath.split('/').pop(),
           lang: lang,
           content: data.content || '',
@@ -722,9 +723,14 @@ function ideApp() {
         : window.prompt(this._tx('ide.dlg.new_file_message', 'Path (relative to workspace root)'), 'new_file.py');
       if (!name || !name.trim()) return;
       name = name.trim();
+      if (this.tabs.some(function (tab) { return tab.path === name; })) {
+        this.switchTab(name);
+        return;
+      }
       this._captureToTab();
       this.tabs.push({
         path: name,
+        mark: "gone",
         name: name.split('/').pop(),
         lang: this._langFromName(name),
         content: '',
@@ -799,22 +805,34 @@ function ideApp() {
     },
 
     // ── Save (HITL-gated via file_write) ──
-    async save() {
-      if (!this.currentFile) return;
+    async save(queuedTab) {
+      var tab = queuedTab || this._activeTab();
+      if (!tab || !tab.mark) return;
+      if (tab.saving) { tab.saveAgain = true; return; }
+      var saved = tab === this._activeTab() ? this.getContent() : tab.content;
+      var over = tab.asked && tab.asked.text === saved ? tab.asked.mark : tab.mark;
+      tab.saving = true;
       this.busy = true;
       try {
         var data = await this._post('/api/ide/write', {
-          path: this.currentFile,
-          content: this.getContent(),
+          path: tab.path, content: saved, over: over,
         });
-        if (data.ok) {
-          var saved = this.getContent();
-          this.originalContent = saved;
-          this.dirty = false;
-          // Sync the active tab.
-          var tab = this._activeTab();
-          if (tab) { tab.original = saved; tab.content = saved; tab.dirty = false; }
-          this.toast(this._tx('ide.toast_saved', 'Saved {path}', { path: this.currentFile }), true);
+        tab.asked = null;
+        if (data.changed) {
+          tab.asked = { text: saved, mark: data.changed };
+          var warning = this._tx('ide.save_changed', '', { path: tab.path });
+          this.showResult(this._tx('ide.res_save_failed', 'Save failed'), warning);
+          this.toast(warning, false);
+        } else if (data.ok) {
+          tab.mark = data.mark;
+          tab.original = saved;
+          if (tab === this._activeTab()) {
+            tab.content = this.getContent();
+            this.originalContent = saved;
+            this.dirty = tab.content !== saved;
+          }
+          tab.dirty = tab.content !== saved;
+          this.toast(this._tx('ide.toast_saved', 'Saved {path}', { path: tab.path }), true);
           this.showResult(this._tx('ide.res_save', 'Save'), data.output || this._tx('ide.ok', 'OK'));
         } else {
           this.showResult(this._tx('ide.res_save_failed', 'Save failed'), data.error || data.output || this._tx('ide.unknown_error', 'Unknown error'));
@@ -823,17 +841,26 @@ function ideApp() {
       } catch (err) {
         this.toast(this._tx('ide.res_save_failed', 'Save failed'), false);
       } finally {
+        tab.saving = false;
         this.busy = false;
+        if (tab.saveAgain) {
+          tab.saveAgain = false;
+          var latest = tab === this._activeTab() ? this.getContent() : tab.content;
+          if (latest !== saved && this.tabs.includes(tab)) await this.save(tab);
+        }
       }
     },
 
     reviewHunkHtml(file) {
       var esc = function (s) {
-        return String(s || ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return window.KazmaBidi.markHidden(s || ' ')[0].replace(/&/g, '&amp;').replace(/</g, '&lt;');
       };
       var diff = String((file && file.diff) || '');
       if (diff) {
-        return diff.split('\n').slice(0, 120).map(function (ln) {
+        const rows = diff.split('\n');
+        return (file.preview ? rows.slice(0, file.preview) : rows).map(function (ln, i) {
+          // A CR before the EOF marker belongs to the unterminated line.
+          if (rows[i + 1] !== '\\ No newline at end of file') ln = ln.replace(/\r$/, '');
           var cls = 'hitl-diff-ctx';
           if (ln.charAt(0) === '+' && ln.charAt(1) !== '+') cls = 'hitl-diff-add';
           else if (ln.charAt(0) === '-' && ln.charAt(1) !== '-') cls = 'hitl-diff-del';
@@ -842,13 +869,37 @@ function ideApp() {
         }).join('');
       }
       var lines = [];
-      String((file && file.before) || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String((file && file.before) || '').split(/\r?\n/).forEach(function (ln) {
         lines.push('<div class="hitl-diff-del"' + window.KazmaBidi.rowDir(ln) + '>- ' + esc(ln) + '</div>');
       });
-      String((file && file.after) || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String((file && file.after) || '').split(/\r?\n/).forEach(function (ln) {
         lines.push('<div class="hitl-diff-add"' + window.KazmaBidi.rowDir(ln) + '>+ ' + esc(ln) + '</div>');
       });
       return lines.join('');
+    },
+
+    reviewPreview(hunk) {
+      const preview = 120;
+      const extra = hunk.diff.split('\n').length - preview;
+      return {
+        ...hunk, preview, expanded: false,
+        more: extra > 0 ? window.kazmaCount('ide.review_more', extra) : '',
+        html: this.reviewHunkHtml({ diff: hunk.diff, preview }),
+      };
+    },
+
+    toggleReview(hunk) {
+      hunk.expanded = !hunk.expanded;
+      hunk.html = this.reviewHunkHtml({ diff: hunk.diff, preview: hunk.expanded ? 0 : hunk.preview });
+    },
+
+    reviewEnding(text) {
+      if (!text) return '';
+      const styles = [];
+      if (/(^|[^\r])\n/.test(text)) styles.push('LF');
+      if (text.includes('\r\n')) styles.push('CRLF');
+      if (/\r(?!\n)/.test(text)) styles.push('CR');
+      return styles.join(' + ');
     },
 
     async openLatestReview() {
@@ -869,14 +920,19 @@ function ideApp() {
         }
         var self = this;
         changed.forEach(function (f) {
-          f.hunks = (f.hunks || []).map(function (h) {
-            return {
-              index: h.index,
-              header: h.header,
-              diff: h.diff,
-              html: self.reviewHunkHtml({ diff: h.diff }),
-            };
-          });
+          f.hunks = (f.hunks || []).map(h => self.reviewPreview(h));
+          f.omission = f.omitted_hunks ? self._tx('ide.review_omitted', '', {
+            changes: f.omitted_hunks, lines: f.omitted_lines,
+          }) : '';
+          const before = self.reviewEnding(f.before);
+          const after = self.reviewEnding(f.after);
+          f.endings = before && after && before !== after
+            ? self._tx('ide.review_endings', '', { before, after }) : '';
+          if (before === after && before.includes('+') &&
+              f.before.match(/\r\n?|\n/g).join(',') !== f.after.match(/\r\n?|\n/g).join(',')) {
+            f.endings = self._tx('ide.review_mixed', '', { before });
+          }
+          f.displayPath = window.KazmaBidi.markHidden(f.path)[0];
         });
         this.review = { id: data.id, files: changed, notShown: notShown };
         this.reviewOpen = true;
@@ -887,20 +943,24 @@ function ideApp() {
       this.reviewOpen = false;
     },
 
-    async rejectHunk(path, hunkIndex) {
+    async rejectHunk(path, hunkIndex, reviewDigest) {
       if (!this.review.id || !path) return;
       this.busy = true;
       try {
         var data = await this._post(
           '/api/ide/checkpoints/' + encodeURIComponent(this.review.id) + '/restore-hunk',
-          { path: path, hunk_index: hunkIndex }
+          { path: path, hunk_index: hunkIndex, review_digest: reviewDigest }
         );
         if (data.ok) {
           this.toast(this._tx('ide.toast_hunk_restored', 'Hunk restored'), true);
           await this.openLatestReview();
           if (this.currentFile) this.openFile(this.currentFile);
+        } else if (data.stale) {
+          this.toast(this._tx('ide.review_stale', ''), false);
+          await this.openLatestReview();
         } else {
           this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);
+          await this.openLatestReview();  // The file may have changed while the card waited.
         }
       } catch (err) {
         this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);
@@ -1290,7 +1350,9 @@ function ideApp() {
       if (writtenPath === this.currentFile && !this.dirty) {
         try {
           var data = await this._get('/api/ide/read?path=' + encodeURIComponent(writtenPath));
-          if (data.ok) {
+          if (data.ok && affectedTab === this._activeTab() && !this.dirty && !affectedTab.saving) {
+            affectedTab.mark = data.mark;
+            affectedTab.asked = null;
             this.setContent(data.content || '');
             affectedTab.content = data.content || '';
             affectedTab.original = data.content || '';
@@ -1302,8 +1364,7 @@ function ideApp() {
         // Active tab but user has unsaved edits — don't clobber.
         this.toast(this._tx('ide.toast_changed_on_disk', '{path} changed on disk — save or discard to refresh', { path: writtenPath }), false);
       } else {
-        // Background tab was edited — mark it stale so the user knows.
-        affectedTab.original = '__STALE__';
+        // Background tab was edited: say so. Its old mark makes Save ask.
         this.toast(this._tx('ide.toast_modified', '{path} was modified — switch to it and reload', { path: writtenPath }), true);
       }
     },
@@ -1312,7 +1373,8 @@ function ideApp() {
     _extractPathFromResult(resultText) {
       if (!resultText) return null;
       var text = typeof resultText === 'string' ? resultText : String(resultText);
-      // The file_write tool returns "Wrote <path>" or similar.
+      var written = text.match(/^Wrote \d+ lines, \d+ bytes to (.+)$/i);
+      if (written) return written[1];
       // The file_delete tool returns "Deleted: <path>".
       var match = text.match(/(?:Wrote|Written|Deleted?|Saved)[:\s]+([^\s,\n]+)/i);
       return match ? match[1].replace(/['"]/g, '') : null;

@@ -177,7 +177,7 @@ def _write_generated(env: Path) -> None:
 def _write_rollback(env: Path) -> None:
     from kazma_core.migration.importer import _VaultUndo
 
-    _VaultUndo(env, f"OTHER=1\nKAZMA_VAULT_KEY={KEY}\n", None, None, env.parent / "vault.db").restore()
+    _VaultUndo(env, f"OTHER=1\nKAZMA_VAULT_KEY={KEY}\n".encode(), None, None, env.parent / "vault.db").restore()
 
 
 WRITERS = {"migrate import": _write_vault_pairing, "setup": _write_setup,
@@ -365,3 +365,67 @@ def test_git_ignores_a_bundle_in_the_checkout():
     ignored = subprocess.run(["git", "check-ignore", "-q", "kazma-bundle-20261115-120000.zip"],
                              cwd=REPO, capture_output=True, check=False)
     assert ignored.returncode == 0
+
+
+def test_env_bytes(tmp_path):
+    from kazma_core.env_files import set_env_values
+
+    path = tmp_path / "settings.txt"
+    keep = "# تعليق\r\nOTHER=قيمة\r\n".encode("cp1256")
+    mark = b"\xef\xbb\xbf"
+    path.write_bytes(mark + b"EDIT=old\r\n" + keep)
+    set_env_values(path, {"EDIT": "one", "NEW": "two"})
+    assert path.read_bytes() == mark + b"EDIT=one\r\n" + keep + b"NEW=two\r\n"
+    fresh = tmp_path / "fresh.txt"
+    set_env_values(fresh, {"NEW": "two"})
+    assert fresh.read_bytes() == b"NEW=two\n"
+
+
+def test_an_env_file_with_an_old_comment_keeps_its_keys(tmp_path, monkeypatch):
+    import dotenv
+    from kazma_cli.setup import _env_file_value
+    from kazma_core.container_services import ensure_secret
+    from kazma_core.env_files import load_env_files, set_env_values
+
+    path = tmp_path / ".env"
+    path.write_bytes("# تعليق\r\nOTHER_VALUE='two\r\nlines'\r\n".encode("cp1256") + b"# a\0b\r\n")
+    monkeypatch.setattr("kazma_core.env_files.env_file_ladder", lambda **kw: [path])
+    monkeypatch.setattr(dotenv, "load_dotenv", dotenv.main.load_dotenv)
+    for name in ("OTHER_VALUE", "NEW_VALUE"):
+        monkeypatch.setenv(name, "")
+    set_env_values(path, {"NEW_VALUE": "kept"})
+    assert load_env_files() == [str(path)]
+    assert (os.environ["OTHER_VALUE"], os.environ["NEW_VALUE"]) == ("two\nlines", "kept")
+    assert _env_file_value(path, "NEW_VALUE") == "kept"
+    monkeypatch.delenv("NEW_VALUE")
+    assert not ensure_secret(path, "NEW_VALUE")
+
+
+def test_a_rolled_back_import_puts_the_env_file_back_byte_for_byte(tmp_path, monkeypatch):
+    from kazma_core.migration.importer import _sync_vault_after_swap
+
+    monkeypatch.setenv("KAZMA_VAULT_KEY", "before")
+    path = tmp_path / ".env"
+    original = "# تعليق\r\nKAZMA_VAULT_KEY=before\r\n".encode("cp1256")
+    path.write_bytes(original)
+    undo = _sync_vault_after_swap(KEY, path, tmp_path, bundle_has_vault_db=True)
+    assert KEY.encode() in path.read_bytes()
+    undo.restore()
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_env_bytes_utf16(tmp_path, encoding, caplog, monkeypatch):
+    from kazma_core.env_files import load_env_files, set_env_values
+
+    path = tmp_path / "settings.txt"
+    original = "EDIT=old\r\n".encode(encoding)
+    path.write_bytes(original)
+    with pytest.raises(OSError, match="UTF-16") as error:
+        set_env_values(path, {"EDIT": "planted-value"})
+    assert "Save this settings file" in str(error.value) and "ملف الإعدادات" in str(error.value)
+    monkeypatch.setattr("kazma_core.env_files.env_file_ladder", lambda **kw: [path])
+    with pytest.raises(ValueError, match="Save this settings file"):
+        load_env_files()
+    assert "planted-value" not in str(error.value) + caplog.text
+    assert path.read_bytes() == original

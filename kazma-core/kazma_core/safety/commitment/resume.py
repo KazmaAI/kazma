@@ -174,6 +174,10 @@ def build_resume_command(
     # gets no fingerprint, and the graph asks again.
     from kazma_core.safety.card_notes import forget_fingerprints
 
+    # Only the pending interrupt knows which bytes preceded the approval.
+    rv.pop("file_marks", None)
+    if approved and isinstance(payload.get("file_marks"), dict):
+        rv["file_marks"] = payload["file_marks"]
     rv.pop("forget_fp", None)
     got = shown_forget if isinstance(shown_forget, dict) else {}
     carried = {call: fp for call, fp in forget_fingerprints(payload).items() if str(got.get(call) or "") == fp}

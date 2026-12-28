@@ -446,13 +446,29 @@ class IdeService:
         if "\ufffd" in content and (problem := await asyncio.to_thread(save_problem, target)):
             key = "ide." + problem
             return {"ok": False, "error": _said(key, path=target.name), "error_key": key, "path": rel_path}
-        from kazma_core.tools.file_write import still_wanted
+        from kazma_core.tools.file_write import editor_receipt, still_wanted
 
-        token = still_wanted.set((lambda: self._read_file_sync(rel_path).get("mark") == over) if over else None)
+        receipt: dict[str, str] = {}
+
+        def unchanged() -> bool:
+            found = self._read_file_sync(rel_path)
+            current = found.get("mark")
+            if not current and found.get("error"):
+                receipt["error"] = found["error"]
+            if current and current != over:
+                receipt["changed"] = current
+            return current == over
+
+        if over and not await asyncio.to_thread(unchanged):
+            return {"ok": False, "path": rel_path, "error": _said("ide.save_changed", path=rel_path), **receipt}
+        capture = editor_receipt.set(receipt if over else None)
+        token = still_wanted.set(unchanged if over else None)
         try:
             res = await self._call_tool("file_write", {"path": str(target), "content": content})
         finally:
             still_wanted.reset(token)
+            editor_receipt.reset(capture)
+        res.update(receipt)
         res["path"] = rel_path
         return res
 
@@ -503,6 +519,7 @@ class IdeService:
 
     async def restore_file_checkpoint(
         self, checkpoint_id: str, path: str = "", hunk_index: int = -1,
+        review_digest: str | None = None,
     ) -> dict[str, Any]:
         """Put a checkpoint's files back: all of them, one (*path*), or one
         change of it (*hunk_index*).
@@ -513,9 +530,13 @@ class IdeService:
         already as the checkpoint holds it. Raises ValueError (the checkpoint
         store's own words) for a checkpoint, file or change that is not there.
         """
+        from kazma_core.ide.file_checkpoints import StaleRestore
         from kazma_core.tools.file_restore import planned_changes
 
-        changes = await asyncio.to_thread(planned_changes, checkpoint_id, path, hunk_index)
+        try:
+            changes = await asyncio.to_thread(planned_changes, checkpoint_id, path, hunk_index, review_digest)
+        except StaleRestore:
+            return {"ok": False, "stale": True, "effect_uncertain": False, "error": _said("ide.review_stale")}
         answer = {"checkpoint_id": checkpoint_id, "changes": changes}
         if not changes:
             return {"ok": True, "effect_uncertain": False, **answer}

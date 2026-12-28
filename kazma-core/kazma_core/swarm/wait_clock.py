@@ -19,6 +19,7 @@ class WaitClock:
 
     owner: asyncio.Task
     timers: list[asyncio.Timeout] = field(default_factory=list)
+    answer_reserves: dict[asyncio.Timeout, float] = field(default_factory=dict)
     total: float = 0.0
     started: float | None = None
     parent: WaitClock | None = None
@@ -32,6 +33,18 @@ class WaitClock:
 
 
 _active: ContextVar[WaitClock | None] = ContextVar("swarm_active_deadline", default=None)
+
+
+def time_to_answer() -> bool:
+    """Compare active deadlines after any approval pauses with their original reserve."""
+    clock = current_clock()
+    if clock is None:
+        return False
+    now = clock.owner.get_loop().time()
+    return any(
+        (end := timer.when()) is not None and end - now <= reserve
+        for timer, reserve in clock.answer_reserves.items()
+    )
 
 
 def current_clock() -> WaitClock | None:
@@ -50,10 +63,14 @@ def bind_deadline(timer: asyncio.Timeout) -> Iterator[WaitClock]:
     token = _active.set(clock)
     clock.timers.append(timer)
     try:
+        if (end := timer.when()) is not None:
+            # Leave at least four fifths of even a short budget for work.
+            clock.answer_reserves[timer] = min(30.0, (end - clock.owner.get_loop().time()) / 5)
         if clock.started is not None:
             _pause_timer(clock, timer, clock.owner.get_loop().time())
         yield clock
     finally:
+        clock.answer_reserves.pop(timer, None)
         clock.timers.pop()
         _active.reset(token)
 

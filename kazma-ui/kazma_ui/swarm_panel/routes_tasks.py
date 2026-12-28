@@ -18,9 +18,11 @@ from kazma_gateway.telegram_format import (
     tg_heading,
     HEADING_RULE,
 )
+from kazma_core.cost_breaker import note_person_acted
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
+from kazma_ui.json_body import switch_error
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +273,7 @@ def register_tasks_routes(
         if status_lower == "success":
             status_icon = "✅"
             status_text = "SUCCESS"
-        elif status_lower == "partial_success":
+        elif status_lower in ("partial_success", "partial"):
             status_icon = "⚠️"
             status_text = "PARTIAL SUCCESS"
         else:
@@ -485,6 +487,8 @@ def register_tasks_routes(
     @router.post("/api/swarm/dispatch", dependencies=[Depends(rate_limit("swarm_dispatch", 20))])
     async def swarm_dispatch(payload: dict[str, Any]) -> JSONResponse:
         """Dispatch a task to one or more workers."""
+        if message := switch_error(payload, "background"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         from kazma_core.swarm.limits import payload_problem
 
         # Bounded inputs (Swarm audit SW-S14): 0, negative, NaN and huge
@@ -503,16 +507,8 @@ def register_tasks_routes(
         context = str(payload.get("context", ""))
         task_type = _coerce_task_type(payload, worker_names)
         timeout = _coerce_timeout(payload)
-        background = bool(payload.get("background", False))
+        background = payload.get("background", False)
 
-        if task_type == getattr(TaskType, "PIPELINE", None) and not worker_names:
-            return JSONResponse(
-                {
-                    "status": "error",
-                    "message": "Pipeline requires at least one worker.",
-                },
-                status_code=400,
-            )
         if task_type == getattr(TaskType, "CONSULT", None) and not worker_names:
             return JSONResponse(
                 {
@@ -537,7 +533,7 @@ def register_tasks_routes(
                 },
                 status_code=400,
             )
-        if not worker_names:
+        if not worker_names and task_type != getattr(TaskType, "PIPELINE", None):
             return JSONResponse(
                 {"status": "error", "message": "No workers specified"},
                 status_code=400,
@@ -549,7 +545,7 @@ def register_tasks_routes(
             )
 
         engine = _current_engine()
-        if engine is not None:
+        if engine is not None and task_type != TaskType.PIPELINE:
             all_names = list(getattr(engine, "worker_names", None) or [])
             want_all = any(str(n).lower() in ("all", "*") for n in worker_names)
             if want_all or (
@@ -579,18 +575,26 @@ def register_tasks_routes(
 
         from kazma_core.swarm.registry import worker_refusal
         from kazma_ui.i18n import current_language
-        off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine, lang=current_language()))}
-        notice = {"code": "workers_switched_off", "off": list(off)} if off else {}
-        dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
-        reason_off = " ".join(off.values())
-        missing = [name for name in worker_names if name not in dispatched]
-        # workers=["auto"] is a first-class engine route (CapabilityRouter +
-        # autoscaler). It is not a registered worker name — pass it through.
-        if not dispatched and any(str(n).lower() == "auto" for n in worker_names):
-            dispatched = ["auto"]
-            missing = [n for n in worker_names if str(n).lower() != "auto"]
-        if off and task_type == TaskType.PIPELINE:
-            dispatched = []  # Approval stops and time limits belong to numbered steps.
+        if task_type == TaskType.PIPELINE:
+            from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+            dispatched, errors = pipeline_steps(engine, worker_names or [], lang=current_language())
+            if errors and not worker_names:
+                return JSONResponse({"status": "error", "message": errors[0]}, status_code=400)
+            notice = {"code": "pipeline_invalid"} if errors else {}
+            reason_off = " ".join(errors)
+            missing = []
+        else:
+            off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine, lang=current_language()))}
+            notice = {"code": "workers_switched_off", "off": list(off)} if off else {}
+            dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
+            reason_off = " ".join(off.values())
+            missing = [name for name in worker_names if name not in dispatched]
+            # workers=["auto"] is a first-class engine route (CapabilityRouter +
+            # autoscaler). It is not a registered worker name — pass it through.
+            if not dispatched and any(str(n).lower() == "auto" for n in worker_names):
+                dispatched = ["auto"]
+                missing = [n for n in worker_names if str(n).lower() != "auto"]
         if not dispatched:
             # All named workers were missing: nothing was recorded or run. It
             # answered 200 "warning", so a script, the CLI and the page each
@@ -610,6 +614,7 @@ def register_tasks_routes(
                 },
                 status_code=404,
             )
+        await asyncio.to_thread(note_person_acted)
         results: list[dict[str, Any]] = []
         task_result: Any | None = None
         task_metadata = dict(payload.get("metadata", {})) if isinstance(
@@ -975,6 +980,7 @@ def register_tasks_routes(
         # resumes, and its progress and ending reach the page on the task
         # stream. The route held the request until the whole remaining
         # pipeline finished, and a proxy cut it with the work still running.
+        await asyncio.to_thread(note_person_acted)
         result = await engine.approve_checkpoint(task_id, wait=False)
         if result is None:
             return JSONResponse(
@@ -1112,6 +1118,7 @@ def register_tasks_routes(
 
         # The space-and-asker check is the shared action's (task_refusal).
         acknowledge = request.query_params.get("acknowledge_unknown") in ("1", "true")
+        await asyncio.to_thread(note_person_acted)
         outcome = await retry_task(task_id, acknowledge_unknown=acknowledge)
         if outcome["code"] in _REFUSAL_STATUS:
             return _refusal_answer(outcome)
@@ -1124,7 +1131,7 @@ def register_tasks_routes(
                 status_code=409,
             )
         if not outcome["ok"]:
-            status = {"engine_unavailable": 503, "dispatch_unavailable": 503, "not_found": 404}.get(
+            status = {"engine_unavailable": 503, "dispatch_unavailable": 503, "pipeline_invalid": 400, "not_found": 404}.get(
                 outcome["code"], 500)
             return JSONResponse({"status": "error", "message": outcome["message"]}, status_code=status)
         return JSONResponse(

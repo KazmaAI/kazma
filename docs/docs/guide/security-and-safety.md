@@ -29,13 +29,13 @@ flowchart TB
     subgraph "Path A: Graph interrupt (single-agent chat)"
         A1[graph_tool_worker.tool_worker_node] -->|danger + hitl_config| A2[interrupt]
         A2 --> REG[hitl_gates.db CAS]
-        REG -->|resume Command| A3[execute with _hitl_approved]
+        REG -->|resume Command| A3[execute with call authority]
     end
     subgraph "Path B: Swarm bus (/swarm + IDE execute)"
         B1[LocalToolRegistry.execute] --> B2[SafetyMiddleware.check]
         B2 -->|register_gate| REG
         B2 --> B3[bus.request_approval]
-        B3 -->|FanOut tri-state| B4[claim + settle]
+        B3 -->|First authorized answer| B4[claim + settle]
     end
     subgraph "Path C: Pipeline checkpoints"
         C1[pipeline HITL step] --> C2[CheckpointManager]
@@ -47,7 +47,7 @@ flowchart TB
 | Path | Where it lives | Approval surface |
 |---|---|---|
 | **A** | `agent/graph_tool_worker.py` (wired from `graph_builder.py`) | `POST /api/approve/{thread_id}` (`routes_direct/misc.py`) or gateway `/hitl approve\|deny` |
-| **B** | `swarm/safety.py` + `tool_registry.py` | Bus adapter buttons (Telegram / Discord / Slack) |
+| **B** | `swarm/safety.py` + `tool_registry.py` | Bus adapter buttons (Telegram / Discord / Slack), or the Swarm page's approval panel |
 | **C** | `swarm/checkpoint_manager.py` | `POST /api/swarm/tasks/{id}/approve` |
 
 Gateway `/hitl` decisions require a gateway administrator who owns the target
@@ -55,6 +55,9 @@ thread. Ownership is stored durably in the session directory, independently
 of the five-minute delivery cache, so authorized approvals survive cache
 expiry and restarts. Missing or mismatched identity is refused before reading
 the graph. An approval command cannot create its own thread ownership.
+With Spaces on, the person the card waits for decides instead, from their
+linked account, and the administrator is the chat account linked to this
+install's admin. With Spaces off,
 `KAZMA_GATEWAY_ADMINS`, when set, is authoritative; otherwise the platform's
 configured user allowlist grants admin status. An empty allowlist makes the
 chat app private (since 2026-11-11): only the owner's own account Kazma
@@ -84,7 +87,7 @@ The gate is active only when `hitl_config` is passed to `build_supervisor_graph(
 |---|---|---|
 | `KazmaAgent._ensure_graph()` | ✅ | Run path; checkpointer so `interrupt()` can resume |
 | `app.py` startup recompile into `_graph_holder` | ✅ | **SSE SoT** — checkpointer + HITL. Omitting it = dormant Web gate |
-| `KazmaAgent.get_streaming_graph()` | ⚠️ `auto_deny` | Cached **without** a checkpointer (sync). Voice/boot-window consumers cannot resume `interrupt()`, so danger tools **deny** instead of minting an unresumable pause |
+| `KazmaAgent.get_streaming_graph()` | ⚠️ `auto_deny` | Cached **without** a checkpointer (sync), for the boot window: its consumers cannot resume `interrupt()`, so danger tools **deny** instead of minting an unresumable pause. Live voice uses the shared graph above |
 
 There is **no** `create_supervisor_graph()` factory. Do not pin `app.py` line numbers.
 
@@ -100,12 +103,12 @@ There is **no** `create_supervisor_graph()` factory. Do not pin `app.py` line nu
 
 0. A call the host will refuse anyway gets no card: a `shell_exec` the host-shell policy refuses, or an empty command or shell metacharacter; a browser tool or `computer_use` this host cannot launch (`safety/call_preflight.call_refusal`). The model gets an ordinary error and the turn goes on.
 1. Commitment `authorize_effect` runs **first** (may rewrite args or raise a semantic card).
-2. Each tool is tested with `requires_approval(name, hitl_config)` (`safety/hitl.py`). Unclassified tools are **gated** (`TOOL_TIERS`; default-deny F-04).
+2. Each tool is tested with `approval_need_reason(name, hitl_config)` (`safety/hitl.py`). Unclassified tools are **gated** (`TOOL_TIERS`; default-deny F-04).
 3. Danger tools call LangGraph **`interrupt()`** — the graph suspends. A registry row is registered (`pending`).
-4. On approval, `_hitl_approved` is injected so `execute()` does not re-prompt the bus. The registry **claims** then **settles**.
-5. On denial, a `ToolResult` with `is_error=True` is returned. An approval nobody answers within `approval_timeout_seconds` expires: the tool is not run, the model is told the card is closed and nobody decided, and the turn ends with an answer saying so.
+4. On approval, the call runs with an authority bound to this tool and these arguments, so `execute()` does not re-prompt the bus. The registry **claims** then **settles**.
+5. On denial, a `ToolResult` with `is_error=True` is returned. An approval nobody answers within `approval_timeout_seconds` expires (`0`, or `auto_deny_on_timeout` off, means it waits): the tool is not run, the model is told the card is closed and nobody decided, and the turn ends with an answer saying so. An active task waits longer (`agent.task_runtime.approval_wait_hours`).
 
-If `hitl_config` is falsy, **all** tools skip this gate. That is why every resumable build site must pass it.
+If `hitl_config` is falsy, every tool skips this gate except the calls that always ask, which are refused. That is why every resumable build site must pass it.
 
 **A fetch after outside text asks, narrowly.** `read_url`, `crawl_site` and
 `web_search` need no approval. Once a turn has read outside text (a web page,
@@ -150,7 +153,7 @@ crafted request, a typed `/hitl approve_task` -- is refused before anything is
 recorded, and nothing is granted: `/api/approve`, the chat apps' press and
 `kazma ask` ask one decision, `hitl_grants.one_time_only` with the live card.
 
-Web paints from `_serverGates` / TurnDocument (`chat.js`). `close_turn` keeps the turn **open** while a pending row exists. Absence of a row is an unregistered pending gate (backfill), never an inferred Approved stamp.
+Web paints from `_serverGateViews` / TurnDocument (`chat.js`). `close_turn` keeps the turn **open** while the graph is paused for approval. If the graph is neither paused nor running, it marks leftover pending rows `orphaned`. Absence of a row is an unregistered pending gate (backfill), never an inferred Approved stamp.
 
 The registry keeps no credential. A row holds the call's arguments as an
 approval card shows them (secret-named arguments, a tool's own secret
@@ -174,7 +177,7 @@ Behind a reverse proxy, **peer address is not a credential**. Set `KAZMA_TRUSTED
 
 ### 2.2 Resume
 
-`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then `graph.ainvoke(Command(resume=…), config)`. Ownership mismatch → **403**. The WebSocket takes no approvals (it refuses `approve_tool`).
+`POST /api/approve/{thread_id}` (`kazma_ui/routes_direct/misc.py` `approve_tool`) — not `app.py`. Claims the registry row, then starts `_drive_graph_to_journal` with the resume command. Ownership mismatch → **403**. The WebSocket takes no approvals (it refuses `approve_tool`).
 
 Paused turns persist in the **checkpointer**. At exclusive-owner startup,
 registry `boot_sweep()` holds interrupted claimed/resuming rows as execution
@@ -191,9 +194,9 @@ for inspection; they do not authorize automatic retries.
 
 `LocalToolRegistry.execute()`:
 
-1. Pops `_hitl_approved`.
+1. Discards any `_hitl_approved` argument and claims the approval authority bound to the tool and its approved arguments.
 2. If not already approved, `get_safety()`.
-3. `is_danger_tool(name)` **must** call `requires_approval()` (H-9 — tier floor, not a name list that can un-gate by omission).
+3. `is_danger_tool(name)` **must** call `approval_floor_reason()` (H-9 — tier floor, not a name list that can un-gate by omission).
 4. `await safety.check(...)`. Denied → `is_error=True`.
 5. **Fail-closed:** any exception in the safety check → blocked.
 
@@ -203,9 +206,9 @@ for inspection; they do not authorize automatic retries.
 
 | Method | Behavior |
 |---|---|
-| `check()` (async) | Danger tools: NullBus + `allow_headless_danger=False` → reject; else `bus.request_approval` |
+| `check()` (async) | Danger tools: `bus.request_approval`. With no chat app wired (`NullBusAdapter`) and `allow_headless_danger=False`: asked on the dashboard while one is watching (`KAZMA_BUS_BRIDGE`, on by default), else reject. A request that is not the owner's is asked only in its own space |
 | `check_sync()` | **Fail-closed.** Sync path cannot wait on a bus; blocks unless headless escape |
-| `is_danger_tool` | Classification via `requires_approval` / `TOOL_TIERS` / `ALWAYS_HITL_TOOLS` |
+| `is_danger_tool` | Classification via `approval_floor_reason()` / `TOOL_TIERS` / `ALWAYS_HITL_TOOLS` |
 
 `allow_headless_danger=False` is the default. Tests/dev set it true. Do not in production.
 
@@ -215,15 +218,15 @@ Danger list: `_EXTENDED_DANGER = list(CANONICAL_DANGER_TOOLS)` — **not** a sec
 
 `TelegramBusAdapter` / `DiscordBusAdapter` / `SlackBusAdapter`. Process-local singleton `get_message_bus()`.
 
-**App wiring (`app.py`):** collect every configured platform. **One** → that adapter. **Two or more** → `FanOutBusAdapter`. **None** → `NullBusAdapter` (fail-closed danger).
+**Bus wiring.** `kazma_gateway/chat_adapters.py` collects enabled senders with a token (Discord and Slack also need a swarm channel). **One** → that adapter. **Two or more** → `FanOutBusAdapter`. **None** → `NullBusAdapter` (a danger call is asked on the dashboard or refused).
 
-FanOut `request_approval` is **tri-state** (Wave 6 H-12): `True` settles; `False` is a vote until `expected_voters` or the deadline. A Discord Deny must not kill a Telegram Approve. This is **not** web `claim_gate` (first claim 200 / second 409).
+The first valid approval or denial on any app or the Swarm page settles the shared request: one shared row, decided once, and a denial is final. It ends as approved, denied, timed out or canceled. With Spaces on, the person who asked decides, or the approvers the admin set for them. This is **not** web `claim_gate` (first claim 200 / second 409).
 
-Pytest skips real adapters (`_skip_real_adapters`).
+Under pytest `app.py` wires no real adapter.
 
 ### 3.4 Callbacks
 
-Each adapter `handle_callback()` resolves the platform button onto the shared approval. Telegram `swarm_approve_<task_id>` / `swarm_reject_<task_id>`; Discord components; Slack interactive.
+Platform button handlers call `decide_from_button()` with the shared approval ID. Telegram `swarm_approve_<approval_id>` / `swarm_reject_<approval_id>`; Discord components; Slack interactive.
 
 ---
 
@@ -255,7 +258,7 @@ with a payload carrying a **question** and a list of **options** (each with a
 
 | Interrupt kind | When it fires | Payload `kind` |
 |---|---|---|
-| Danger-tool approval | A tool is on the danger list (Gates A/B/C) | `hitl_approval` |
+| Danger-tool approval | A tool is on the danger list (Gates A/B/C) | `security` (with `type: hitl_approval`) |
 | **Semantic clarify** | Intent is ambiguous (e.g. relative time + nearby event) | `semantic_clarify` |
 | **Semantic confirm** | A critical act needs explicit OK | `semantic_confirm` |
 
@@ -281,21 +284,23 @@ Canonical + YAML + Settings must stay one **set**. Swarm `_EXTENDED_DANGER` is a
 
 Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_DANGER_TOOLS`): includes `file_write`, `file_apply_patch`, `file_delete`, `file_restore`, `shell_exec`, `code_exec`, `python_exec`, `computer_use`, git/GitHub mutators, vault, installers, email send/delete, `request_path_access`, `x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`. Parity-tested.
 
-**Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`, `request_path_access`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Studio (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
+**Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`git_commit`, `git_push`, `git_pull`, `git_merge`, `git_checkout`, the X writes `x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post` and `x_api_act`, the GitHub actions `github_follow` and `github_unfollow`, `request_path_access`, `vault_retrieve`, `vault_store`, `vault_delete`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Studio (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
 
-**Git-write always-gate (2026-08):** `git commit`, `push`, `merge`,
-`rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm` and friends
-require an approval card on **every** execution path — **YOLO cannot
-auto-approve repo mutations** (a misread intent must cost a dialog, never a
-commit; 2026-08-27 incident). Read-only git (`status`/`log`/`diff`) is
-exempt. YOLO windows also default to **1 hour** (was 4) —
+**Git changes ask every time.** Commit, push, pull, merge and checkout each
+require a one-time approval, even under YOLO or a task or tool grant. The same
+rule covers shell commands that change a repository, aliases, unknown Git
+commands and options that write a file or run a program. With approvals off, the chat refuses Git changes and the swarm still asks.
+Known reads such as
+`git status`, `git log` and `git diff` follow the usual tool rules.
+
+YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
 ended: until 2026-09-28 such a flag was honoured for good, and one chat of
 the live install had skipped approvals under it since July.
 
-Code fallback if unset: `DEFAULT_DANGER_TOOLS = ["file_write", "file_delete", "shell_exec", "vault_retrieve", "vault_delete"]` (`safety/hitl.py:41`). The vault tools protect secret retrieval/deletion.
+Code fallback if unset: `DEFAULT_DANGER_TOOLS = list(CANONICAL_DANGER_TOOLS)` (`safety/hitl.py`). The vault tools protect secret retrieval/deletion.
 
 > **Narrowing guard:** the canonical danger tools are always part of the
 > effective list — the floor has been on by default since audit 2026-09-16
@@ -311,13 +316,15 @@ Plus `_SENSITIVE_READS = ["sqlite_query", "file_search"]` — allowed but **logg
 
 ### 5.3 MCP — `classify_mcp_tool()`
 
-`mcp/manager.py:71-88` — dynamic name-pattern matching (MCP tools are runtime-discovered):
+`classify_mcp_tool()` in `mcp/manager.py` — dynamic name-pattern matching (MCP tools are runtime-discovered):
 
-- **danger** if any of: `write, delete, remove, exec, run, shell, bash, command, kill, terminate, install, deploy, upload, download, fetch, request, post, put, patch`.
-- **safe** if any of: `read, list, search, get, info, status, check, describe, query, count, exists, help`.
+- **danger** if any of these is in the name: `write, delete, remove, exec, run, shell, bash, command, kill, terminate, install, deploy, upload, download, fetch, request, post, put, patch` (and others such as `create`, `update`, `secret`, `token`), or a whole word for a change, such as `save`.
+- **safe** if none of those, and one of these is a whole word in it: `read, list, search, get, info, status, check, describe, query, count, exists, help` (and others such as `find`, `show`).
 - **unknown** otherwise.
 
 > **Unknown defaults to danger.** `UnifiedToolExecutor.execute()` requires approval for **both** `danger` and `unknown`. Never weaken this. Local tools: `requires_approval()` ends on `TOOL_TIERS` — an unclassified registered tool is gated (F-04). Add a tier (`read` / `write` / `danger`) when you register a tool.
+
+The label alone lets nothing through: in a chat every MCP tool asks, `safe` ones too, unless you listed it in `KAZMA_MCP_SAFE_ALLOWLIST` or already allowed it in this chat (**Allow tool**, **Approve for task** or YOLO). With Spaces on, the list counts only in the admin's own space.
 
 ---
 
@@ -327,8 +334,8 @@ Plus `_SENSITIVE_READS = ["sqlite_query", "file_search"]` — allowed but **logg
 
 Verified in [Skills, MCP & Tools → Cryptographic signing](skills-mcp-and-tools#cryptographic-signing). Summary:
 
-- `kazma hub sign` writes `checksum` (SHA-256) + `signature` (HMAC-SHA256 over checksum, keyed by `KAZMA_SECRET`) into `skill_manifest.yaml`.
-- `SkillLoader._load_module_from_file` verifies both with `hmac.compare_digest` (constant-time) and refuses to load tampered/unsigned-by-required skills.
+- `kazma hub sign <path>` writes `checksum` (SHA-256) + `signature` (HMAC-SHA256 over checksum, keyed by `--secret` if you give one, else by Kazma's own secret: `KAZMA_SECRET`, or the one it made and saved for itself) into `skill_manifest.yaml`.
+- `SkillLoader._load_module_from_file` verifies both in constant time and refuses a skill whose file or signature does not match. A skill with no checksum loads with a warning.
 
 ### 6.2 No signed delegation between agents
 
@@ -355,9 +362,8 @@ the code.
 | `SafetyMiddleware.check_sync` | Blocks danger tools when no real bus + `allow_headless_danger=False`. |
 | `ToolRegistry.execute` | Any safety-check exception → "blocked — SafetyMiddleware unavailable". |
 | `classify_mcp_tool` | `unknown` → requires approval. |
-| `SkillLoader` | Tampered/missing signature → `SkillLoadError`, no load. |
+| `SkillLoader` | Tampered file or wrong signature → `SkillLoadError`, no load. |
 | Hub write API | No `KAZMA_SECRET` → all writes rejected. |
-| Delegation receive | Missing/invalid signature → reject. |
 | HITL approval endpoint | Cross-user approval → 403. |
 | Kazma's own install | Every tool that writes, deletes, moves or runs refuses the install's code (what its repository tracks at the top level, `.git`, `.venv`, run caches, each package's folder), before acting and before any card; a program that walks up (git, uv, pytest, ruff, npm) is judged by what it reaches. Reading stays open; the owner's files in the install folder, the data dir and `.kazma` are not code. **Settings → Safety → Let Kazma change its own install** (off by default, admin only) lets a change through only for a call approved on its own card in a chat; YOLO, a grant, approvals off, or the IDE, the swarm board and `kazma mcp` never do. |
 
@@ -379,12 +385,12 @@ Each check measures the property it names, using the same answer the rest of Kaz
 |---|---|---|
 | `check_no_hardcoded_secrets` | The install's product files, as its git repository lists them. Tests, docs, generated folders and `.env` are left out. The values are judged by `security/secret_scan.py`: issuer formats (private key blocks, AWS, GitHub, Slack, Google, Stripe, OpenAI, Anthropic, Telegram, JWT), random-looking values assigned to credential names, and URL passwords. Placeholders, templates, vault pointers and environment-variable names are not counted. Findings name the file and line, never the value. | critical |
 | `check_mcp_sandboxing` | MCP servers that keep a secret as typed rather than as a vault pointer (`mcp_servers_store.servers_with_plaintext_secrets`), and the per-task workspace guard (`KAZMA_MCP_SCOPE_GUARD`). | high |
-| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` shorter than 20 characters. | high |
-| `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical |
+| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` that matches an example or is shorter than 20 characters. | critical for exposed switches, high for examples, medium for short secrets |
+| `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical for open advisories, high for unmet minimums, medium for an OSV failure alone |
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
-| `check_encrypted_communications` | Whether traffic from other machines arrives over TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. | high |
+| `check_encrypted_communications` | Whether traffic from other machines arrives over TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. | high for a non-loopback bind, medium behind a proxy only |
 | `check_audit_logging` | The approval registry (`hitl_gates.db`): it is on (`KAZMA_GATE_REGISTRY`) and readable. The message gives the number of decisions it holds. | high |
-| `check_permission_escalation` | Calls in product code that run a shell or evaluate code: `subprocess` with `shell=` true or decided at run time, `os.system`, `os.popen`, `subprocess.getoutput`, `create_subprocess_shell`, `eval`, `exec`. Import aliases are resolved. Each call is checked against `_REVIEWED_SITES`, which records why the site is safe. Today it has one entry: operator tool hooks. | critical |
+| `check_permission_escalation` | Calls in product code that run a shell or evaluate code: `subprocess` with `shell=` true or decided at run time, `os.system`, `os.popen`, `subprocess.getoutput`, `create_subprocess_shell`, `eval`, `exec`. Import aliases are resolved. Each call is checked against `_REVIEWED_SITES`, which records why the site is safe. Today it has no entry. | critical |
 | `check_searxng_secret` | Kazma's SearXNG container (`docker inspect`): its `SEARXNG_SECRET`, else the `secret_key` of the settings file it mounts, must not be the placeholder the shipped files carry. `kazma setup install --with private_search` writes a generated one and starts the container again. The value is compared, never shown. | medium |
 
 A check that cannot run is reported as failed, with its reason; the other checks still run. Until 2026-10-02, four checks passed on a keyword found anywhere, and four failed on findings that were not true (a package cache inside the install, requirement minimums sent to OSV, the wrong manifest file name). `fix_issues`, which wrote a `.env` into the install and was never called, was removed.
@@ -406,13 +412,13 @@ An advisory that no release fixes yet, and that no review covers, is said as suc
 - `--privileged`, a host network, `sudo`, `chmod 777` or set-ID bits;
 - OSV advisories for the installed versions of the skill's `requirements.txt`. A requirement that is not installed is named.
 
-An OSV failure answers `{"status": "error"}`, never an empty list.
+An OSV failure answers `"status": "error"` with a message, never a clean result.
 
-Neither scan is scheduled. What does run on a schedule is GitHub's: Dependabot's weekly `uv` lockfile update PRs (`.github/dependabot.yml`; until 2026-10-02 it watched the `pip` ecosystem, which never touched `uv.lock`), and bandit's HIGH gate on every CI run. CI's `uv export --locked` and the release's SBOM step fail when `uv.lock` no longer matches `pyproject.toml`.
+Kazma asks OSV about its installed packages once a day (`security/advisory_watch.py`); the skill scan runs only when asked. What also runs on a schedule is GitHub's: Dependabot's weekly `uv` lockfile update PRs (`.github/dependabot.yml`; until 2026-10-02 it watched the `pip` ecosystem, which never touched `uv.lock`), and bandit's HIGH gate on every CI run. CI's `uv export --locked` and the release's SBOM step fail when `uv.lock` no longer matches `pyproject.toml`.
 
 ### 8.3 Disclosure workflow (`security/disclosure.py`)
 
-SQLite `kazma-data/disclosure.db` enforces the transition chain `submitted → acknowledged → investigating → confirmed → patched → closed`. `publish_advisory()` mints an internal **`KAZMA-ADV-YYYY-…`** id (not a MITRE CVE) plus a markdown template, only from `patched`/`closed` states. `encrypt_report()` HMAC-SHA256-signs the JSON payload with `KAZMA_DISCLOSURE_KEY`.
+SQLite `kazma-data/disclosure.db` enforces the usual sequence `submitted → acknowledged → investigating → confirmed → patched → closed`; a report can also be closed from any earlier state. `publish_advisory()` mints an internal **`KAZMA-ADV-YYYY-…`** id (not a MITRE CVE) plus a markdown template, only from `patched`/`closed` states. `encrypt_report()` HMAC-SHA256-signs the JSON payload with `KAZMA_DISCLOSURE_KEY`, or, without it, with a key Kazma makes and saves.
 
 The reporting channels (GitHub's private form first, `admin@kazma.ai` as the backup), the response targets and the no-bounty statement are in root `SECURITY.md` and on [Vulnerability reporting](../security/vulnerability-reporting). The RFC 9116 contact file is `.well-known/security.txt`; there is no PGP key.
 
@@ -425,12 +431,12 @@ The reporting channels (GitHub's private form first, `admin@kazma.ai` as the bac
 1. **Always set `KAZMA_SECRET`** for non-localhost deployments. Generate with `openssl rand -hex 32`.
 2. **Run stdio MCP servers in a sandbox.** The stdio transport has no auth; a server gets the allowlisted basics plus its own `env` (audit H-4), never Kazma's secrets, and runs with the Kazma process's rights.
 3. **Prefer SSE MCP with bearer auth** for any remote MCP server.
-4. **Sign all skills** (`kazma hub sign`) and keep `KAZMA_SECRET` consistent across load — signature verification fails otherwise.
+4. **Sign all skills** (`kazma hub sign <path>`) and keep `KAZMA_SECRET` consistent across load — signature verification fails otherwise.
 5. **Keep all three HITL execution paths + the registry active.** Do not pass `hitl_config=None` on a resumable production graph. Do not mint a second web gate from `execute()`.
 6. **Do not set `allow_headless_danger=True` in production.** It's the test/dev escape hatch.
 7. **Run as the non-root `kazma` user** in Docker (the Dockerfile already does this).
 8. **Bind `127.0.0.1`** unless you have a reverse proxy + `KAZMA_SECRET` in place.
-9. **Set each chat app's allowlist** — since 2026-11-11 a Telegram/Discord/Slack bot with an empty allowlist is private: it answers only the owner's own account Kazma already knows (a private Telegram chat Kazma pages you in, or a `platform:id` entry of `KAZMA_GATEWAY_ADMINS`) and tells a refused sender in a direct message, once a day, that it is private. `KAZMA_GATEWAY_OPEN_TO_EVERYONE=1` brings back the old answer-anyone posture and is warned at every boot; leave it off. Before 2026-11-11 the adapters answered anyone unless `KAZMA_GATEWAY_STRICT_ALLOWLIST=1` was set.
+9. **With Spaces on, manage chat access through linked accounts. Otherwise, set each chat app's allowlist** — since 2026-11-11 a Telegram/Discord/Slack/WhatsApp bot with an empty allowlist is private: it answers only the owner's own account Kazma already knows (a private Telegram chat Kazma pages you in, or a `platform:id` entry of `KAZMA_GATEWAY_ADMINS`) and tells a refused sender in a direct message, at most once a day, that it is private. `KAZMA_GATEWAY_OPEN_TO_EVERYONE=1` brings back the old answer-anyone posture unless `KAZMA_GATEWAY_STRICT_ALLOWLIST=1` and is warned at every boot; leave it off. Before 2026-11-11 the adapters answered anyone unless `KAZMA_GATEWAY_STRICT_ALLOWLIST=1` was set.
 10. **Leave `KAZMA_HITL_CANONICAL_FLOOR` unset** — the floor is on by default, and `0` would let the danger-tool approval list be narrowed below the canonical set.
 11. **Set `KAZMA_TRUSTED_PROXIES`** when behind nginx/Caddy/Docker. Peer `127.0.0.1` is not a credential.
 12. **A scraping proxy is asked for the address Kazma checked, never for a page's name.** Direct fetches pin the socket to that address (`PinHostAsyncTransport`); through a proxy the tunnel goes to it (`web_acquire/endpoint_transport.py`), so a name that resolves differently inside the proxy's network is never used. The proxy must allow tunnels (`CONNECT`) to ports 443 and 80. Web search is the one thing asked by name: its services are fixed (Bing, Wikipedia) or the SearXNG address you set, never an address from a page.
@@ -514,8 +520,8 @@ to discover it.
   — open weaknesses, dated. Including one that affects **this** page's
   defaults: an MCP server's own tool name still classifies `read_env` as
   safe, and that label is not an approval. The call runs when you approve
-  it, or when that name is on `KAZMA_MCP_SAFE_ALLOWLIST`. Production mode
-  does not close it.
+  it (a standing approval you gave counts), or when that name is on
+  `KAZMA_MCP_SAFE_ALLOWLIST`. Production mode does not close it.
 
 The fence reduces attack success. It does not eliminate it, and no honest number
 here will ever be 0%.
@@ -527,8 +533,8 @@ here will ever be 0%.
 - **Class name:** swarm safety is `SafetyMiddleware`, not `SafetyGate`/`SafetyChecker`.
 - **Approve endpoint:** `routes_direct/misc.py` `approve_tool`, not `app.py`.
 - **Do not pin line numbers.** `tool_worker_node` is `graph_tool_worker.py`; SSE SoT is the app.py recompile, not `get_streaming_graph()` (that path is checkpointer-less `auto_deny`).
-- **FanOut, not Telegram-only.** Multiple platforms → `FanOutBusAdapter` tri-state.
+- **FanOut, not Telegram-only.** Multiple platforms → `FanOutBusAdapter`; the first valid approval or denial settles the shared request.
 - **`_EXTENDED_DANGER` is CANONICAL**, not a longer private list. MCP `classify_mcp_tool` remains pattern-based (unknown → danger).
-- **"Trust tiers" do not exist** as a product feature — the hub's boolean `certified` flag, and an MCP server's `trust: trusted`, which skips the approval card for its tools (refused in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`).
+- **"Trust tiers" do not exist** as a product feature — only the hub's boolean `certified` flag and an MCP server's `trust` setting. `trust: trusted` changes nothing in the chat while approvals are on; it counts in the executor's second check, for ordinary reads, and in production only with `KAZMA_MCP_TRUSTED_IN_PROD=1` ([Skills, MCP & Tools](skills-mcp-and-tools)).
 - **MCP stdio has no auth.** Sandbox accordingly.
 - Binding audit: [`AUDIT_DEEP_2026-09-01_EXEC.md`](https://github.com/KazmaAI/kazma/blob/main/docs/audits/AUDIT_DEEP_2026-09-01_EXEC.md).

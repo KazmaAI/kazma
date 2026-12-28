@@ -314,6 +314,27 @@ def _pdf_has_active_content(path: Path) -> bool:
         raise
 
 
+def ocr_signature(prefix: bytes) -> str | None:
+    """Only the first 12 bytes are needed. Never open a parser in the parent."""
+    if prefix.startswith(_PDF):
+        return "application/pdf"
+    if prefix.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if prefix.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if prefix.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    if prefix.startswith(b"BM"):
+        return "image/bmp"
+    if (
+        len(prefix) >= 12
+        and prefix.startswith(b"RIFF")
+        and prefix[8:12] == b"WEBP"
+    ):
+        return "image/webp"
+    return None
+
+
 def sniff_document(path: Path, config: DocumentConfig) -> SniffResult:
     """Detect a supported format and enforce extension/content compatibility."""
 
@@ -335,7 +356,8 @@ def sniff_document(path: Path, config: DocumentConfig) -> SniffResult:
     except OSError as exc:
         raise DocumentFormatError("Document could not be read") from exc
 
-    if prefix.startswith(_PDF):
+    signature = ocr_signature(prefix)
+    if signature == "application/pdf":
         markers = _stream_contains(path, (b"PK\x03\x04", b"/Encrypt"))
         if b"PK\x03\x04" in markers:
             raise DocumentSecurityError("PDF/ZIP polyglot documents are not supported")
@@ -364,24 +386,8 @@ def sniff_document(path: Path, config: DocumentConfig) -> SniffResult:
     elif prefix.lstrip().startswith(b"{\\rtf"):
         mime = "application/rtf"
         container = None
-    elif prefix.startswith(b"\x89PNG\r\n\x1a\n"):
-        mime = "image/png"
-        container = None
-    elif prefix.startswith(b"\xff\xd8\xff"):
-        mime = "image/jpeg"
-        container = None
-    elif prefix.startswith((b"II*\x00", b"MM\x00*")):
-        mime = "image/tiff"
-        container = None
-    elif prefix.startswith(b"BM"):
-        mime = "image/bmp"
-        container = None
-    elif (
-        len(prefix) >= 12
-        and prefix.startswith(b"RIFF")
-        and prefix[8:12] == b"WEBP"
-    ):
-        mime = "image/webp"
+    elif signature is not None:
+        mime = signature
         container = None
     else:
         text = _strict_text(prefix)

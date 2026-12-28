@@ -752,7 +752,7 @@ def render(m: dict) -> str:
         "change (new package, large refactor, test additions).",
         "",
         "The website reads `metrics.json`, which the Sync Metrics workflow writes beside a copy "
-        "of this file every day (docs/docs/ops/website-metrics.md).",
+        "of this file every week (docs/docs/ops/website-metrics.md).",
         "",
     ]
     return "\n".join(lines)

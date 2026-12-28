@@ -284,7 +284,7 @@ async def _learn_from_workers(
             return
         si = get_self_improvement()
         for res in worker_results:
-            if not res.worker:
+            if not res.worker or res.status == "partial":
                 continue
 
             class _WorkerStage:

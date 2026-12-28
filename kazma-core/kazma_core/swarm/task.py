@@ -208,6 +208,7 @@ class WorkerResult(_JsonSerializable):
     duration_seconds: float = 0.0
     handoffs: list[HandoffRecord] = field(default_factory=list)
     retry_safe: bool = True
+    stopped_early: bool = False
 
     def __post_init__(self) -> None:
         self.handoffs = [HandoffRecord.from_dict(record) for record in self.handoffs]
@@ -227,6 +228,7 @@ class WorkerResult(_JsonSerializable):
             cost=float(data.get("cost", 0.0)),
             duration_seconds=float(data.get("duration_seconds", 0.0)),
             handoffs=[HandoffRecord.from_dict(record) for record in data.get("handoffs", [])],
+            stopped_early=data.get("stopped_early") is True,
             retry_safe=data.get("retry_safe") is not False,
         )
 
@@ -234,6 +236,15 @@ class WorkerResult(_JsonSerializable):
     def from_json(cls, payload: str) -> WorkerResult:
         """Create a worker result from JSON."""
         return cls.from_dict(json.loads(payload))
+
+
+def answer_stopped_early(task: SwarmTask, results: list[WorkerResult]) -> bool:
+    """A conditional router only chooses the route. First-valid uses one answer."""
+    if getattr(task, "type", None) == TaskType.CONDITIONAL:
+        results = results[1:]
+    if getattr(task, "type", None) == TaskType.FAN_OUT and task.aggregation == "first_valid":
+        results = [wr for wr in results if wr.status == "success"][:1]
+    return any(getattr(wr, "stopped_early", False) and wr.status == "success" for wr in results)
 
 
 @dataclass

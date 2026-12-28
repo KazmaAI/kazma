@@ -299,7 +299,7 @@ internet, and its admin page if the router answers there. It never reaches
 this computer, your local network or a cloud machine's metadata, and it
 names hosts through Docker's resolver. Before each such run Kazma checks
 that the rules holding it there are in effect, and refuses the run when they
-are not; Docker does not start on the engine without them.
+are not.
 
 In a shared space with a project folder, a person you give Development to
 gets git, GitHub and the project's files, and nothing of the project's runs
@@ -318,8 +318,9 @@ Private means in your personal space. Once Spaces is on, a chat you started,
 a document of yours or a file of your space can move from your own space into a shared space you
 are in, and back out:
 
-- **A chat:** the chat list's menu offers "Share with…" in your own space and
-  "Take out to my space" in a shared one. Moving a chat moves the
+- **A chat:** in your own space the chat list's menu offers "Share with" and
+  the space's name, one line for each shared space you are in; in a shared
+  one it offers "Take out to my space". Moving a chat moves the
   conversation. What Kazma remembered from it stays where it was said, and
   from now on it remembers what you say in the new space. Taking a chat out
   of a shared space makes that space forget it: its memories, notes,
@@ -408,12 +409,13 @@ device; it is recorded, and they are told the next time they sign in.
 
 Your friends use your model keys, so each person but you has a daily
 limit, counted from midnight: a number of tokens, which every model call
-made for their requests counts -- chat, research, the swarm, X Studio --
+made for their requests counts -- chat, research, the swarm, X Agent --
 and an amount in dollars, which the calls of known price count (0 for
 none). A model whose price Kazma does not know is still covered by the
 tokens. The memory work Kazma does after a turn (learning facts and
-lessons from it) is not counted yet. When a person reaches their limit, their requests stop until
-midnight and they are told; a request that had already started finishes.
+lessons from it) counts too. When a person reaches their limit, their requests stop until
+midnight and they are told (except a chat on
+[a key of their own](#a-persons-own-model-key)); a request that had already started finishes.
 Your own use is covered by the install's limit (Settings → System).
 
 Settings → People sets the limit for people and, for any person, a limit
@@ -434,7 +436,9 @@ Kazma knows. Raise or lower it for everyone, or for one person.
 
 A person may use a key of their own for a provider your install has,
 instead of yours: Settings → My account → Use my own key, on their own
-page (you have none: your keys are the install's, under Providers). Kazma
+page (you have none: your keys are the install's, under Providers). The
+page lists the providers this works for: those that take an API key and have
+a model the person may use, never a model on your own computer or network. Kazma
 first sends one short message through the key; a key the provider refuses
 is not kept. The key is kept sealed in their personal space, with that
 space's own key. Nobody else's work reads it, you included, and no page
@@ -444,14 +448,16 @@ Every model call made for them to that provider then goes with their key
 alone, from any of their spaces. If the provider refuses it, the call
 fails and says so; Kazma never falls back to your key. What they spend
 with their own key is theirs: it does not count against their daily limit,
-nor against the install's. A person who has already reached their daily
-limit is still stopped, even when their next request would run on their
-own key. Use the install's key, beside it, forgets their key.
+nor against the install's. A person past their daily limit can still chat
+with a model they hold a key of their own for: every model call of that
+answer then goes with their own keys, never yours. Their other work (research,
+the swarm, X Agent) stays refused until midnight. Use the install's key, beside
+it, forgets their key.
 
 ## Features per person
 
 What each person may use is a switch per feature, on Settings → People:
-X Studio, email and calendar, documents, knowledge, research, the swarm,
+X Agent, email and calendar, documents, knowledge, research, the swarm, Council,
 scheduled tasks, code, the web, the browser, images and voice, chat apps,
 and Development. A new person starts with chat and its memory, documents,
 knowledge, the web, research, and images and voice; the rest is off until
@@ -513,10 +519,16 @@ Once someone is linked:
 - **What they send runs as them**, in their own space. An account nobody
   linked is refused.
 - **A direct chat** starts in the person's own space.
-  [`/space`](../reference/slash-commands.md#space) moves it to another space
-  they are in.
+  Send Kazma a direct message to start right away. Send
+  [`/space`](../reference/slash-commands.md#space) there to list your spaces,
+  then add a name or number to switch.
 - **A group** works in the one shared space a member binds it to. Members of
   that space are answered there, and nobody else is.
+  To set it up, a member sends `/space Name` in the group, replacing
+  `Name` with the shared space's name. Everyone can read that message.
+  On Discord, choose `/kazma` and enter `space Name` in the **command**
+  field. On Slack, here and in a direct message, type a blank before the
+  slash: Slack keeps a message that starts with a slash for its own commands.
 - **An approval card** is answered by the person it waits for. Anyone else's
   press changes nothing.
 - **Reminders and scheduled answers** go to the person's own linked chat. A
@@ -530,7 +542,8 @@ Every change made in a space -- a message sent, a document moved, a
 setting saved, an approval answered -- is recorded under the name of the
 person who made it: when, who, which action and whether it was done.
 What was sent is never kept there. The members of a space see its record on
-the Activity page; nobody else does, you included. It is kept for 90 days.
+the Activity page; nobody else does, you included. It is kept for 90 days,
+at most the last 20,000 entries of a space.
 
 A feature that is off is gone for that person: no menu entry, its pages
 say it is off, its routes and live voice refuse, its chat commands refuse,
@@ -584,19 +597,22 @@ holds. Its owner can:
   halfway is taken back. The space stays where it was until you delete it.
   A personal space does not move; export it to keep a copy.
 - **Delete a shared space.** Everything in it is erased for good. A
-  personal space is erased when its person is deleted: the admin erases it
-  from People, without seeing what it holds.
+  personal space stays after its person is deleted. The admin can then choose
+  **Erase** on People, without seeing what it holds.
 
 Exporting and deleting a space work the same when Kazma's data is in
-Postgres. Moving one does not yet: there, sending a space to another Kazma
-and bringing one in are refused rather than done halfway.
+Postgres. Moving one does not yet: there, and also when only memory's copy is
+in Postgres, sending a space to another Kazma and bringing one in are refused
+rather than done halfway.
 
 ## Backups
 
 A backup is of the whole install. It carries every space, and the record
-of who is in which, so a restore puts every chat back in its space.
+of who is in which, so a restore puts every chat back in its space (on
+Postgres once you have loaded the database dump too:
+[Disaster recovery](../ops/disaster-recovery.md)).
 
-- The admin's Settings file (Settings, System, Download backup) holds the install's settings
+- The admin's Settings file (Settings, System, Download settings backup) holds the install's settings
   and the admin's own space's, never another space's, and restoring an
   older file never writes into another space.
 - Once a second person is added, the only copy of the backup that leaves
@@ -728,7 +744,7 @@ a chat turn that stores and recalls, a reminder, a swarm task, a library
 page and a document. Each cycle is a real restart. After every cycle it
 reads every store and every person's pages and checks that nothing of one
 space shows in another, that a row never loses its space, and that nothing
-written is missing. The model is a stub. Nothing is fetched. It never
+written in the last three cycles is missing. The model is a stub. Nothing is fetched. It never
 calls a real provider or the real embedder.
 
 The long runs of December 4, 2026, on SQLite and on Postgres, restarted it

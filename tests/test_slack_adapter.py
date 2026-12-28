@@ -7,6 +7,9 @@ Covers:
     - Team/channel whitelist (applied in listen())
 """
 
+from __future__ import annotations
+
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -123,10 +126,119 @@ class TestSlackAdapter:
         msg = adapter._parse_event(event)
         assert msg is None
 
+    @pytest.mark.parametrize("kind", ["message", "app_mention"])
+    @pytest.mark.parametrize("known", ["KAZMA", ""])
+    def test_words_after_the_mention(self, kind, known):
+        adapter = SlackAdapter("xoxb-test", "xapp-test")
+        adapter._bot_user_id = known
+        event = {"type": kind, "channel": "C1", "user": "U1", "ts": "1.0"}
+        for text, rest in [("<@KAZMA>, /space Garden", "/space Garden"), ("<@KAZMA|kazma> /help", "/help"),
+                           ("<@KAZMA>: /help", "/help"), ("<@KAZMA>، /space حديقة", "/space حديقة"),
+                           ("<@KAZMA>/help", "/help"), ("<@KAZMA>\u00a0hi", "hi"), ("<@KAZMA>", "<@KAZMA>"),
+                           ("<@KAZMA> :wave: hi", ":wave: hi")]:
+            read = rest if known or kind == "app_mention" else text
+            assert adapter._parse_event({**event, "text": text}).text == read
+        if known:
+            assert adapter._parse_event({**event, "text": "<@KAZMA2> hi"}).text == "<@KAZMA2> hi"
+            picture = {**event, "text": "<@KAZMA>", "files": [{"mimetype": "image/png"}]}
+            assert adapter._parse_event({**picture, "text": None}).text == "[image]"
+            assert adapter._parse_event(picture).text == "[image]"
+
+    @pytest.mark.parametrize("kind", ["message", "app_mention"])
+    def test_space_mention(self, kind):
+        from kazma_core.spaces.chat_apps import is_space_command
+
+        adapter = SlackAdapter("xoxb-test", "xapp-test")
+        adapter._bot_user_id = "KAZMA"
+        event = {"type": kind, "channel": "C1", "user": "U1", "ts": "1.0"}
+        msg = adapter._parse_event({**event, "text": "<@KAZMA> /space Test shared"})
+        assert msg.text == "/space Test shared" and is_space_command(msg.text)
+        other = "<@SOMEONE> /space Test"
+        assert adapter._parse_event({**event, "text": other}).text == other
+
+    @pytest.mark.asyncio
+    async def test_mention_identity_at_startup(self):
+        adapter = SlackAdapter("xoxb-test", "xapp-test", allowed_users=["U1"])
+        client = AsyncMock()
+        client.post.return_value = MagicMock()
+        client.post.return_value.json.return_value = {"ok": True, "user_id": "KAZMA"}
+        queue = asyncio.Queue()
+        event = {"user": "U1", "channel": "C1", "text": "<@KAZMA> /space Test shared"}
+
+        async def receive():
+            await adapter._learn_own_id()
+            for ts, first, second in [("1.0", "message", "app_mention"), ("2.0", "app_mention", "message")]:
+                msg = adapter._accept_event({**event, "ts": ts, "type": first})
+                assert msg.text == "/space Test shared"
+                assert adapter._accept_event({**event, "ts": ts, "type": second}) is None
+            await adapter._handle_message("C1", {**event, "ts": "3.0"})
+            assert queue.get_nowait().text == "/space Test shared"
+            await adapter._handle_message("C1", {**event, "ts": "4.0", "text": "<@KAZMA>"})
+            assert queue.get_nowait().text == "<@KAZMA>"
+
+        with patch("kazma_gateway.adapters.slack.httpx.AsyncClient", return_value=client), \
+                patch.object(adapter, "_listen_socket_mode", receive):
+            await adapter.listen(queue, asyncio.Event())
+        client.post.assert_awaited_once()
+        assert client.post.await_args.args[0].endswith("/auth.test")
+        assert list(client.post.await_args.kwargs["headers"]) == ["Authorization"]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_identity_is_said_once(self, caplog):
+        adapter = SlackAdapter("xoxb-test", "xapp-test")
+        adapter._http = AsyncMock()
+        adapter._http.post.return_value = MagicMock(json=lambda: {"ok": False, "error": "invalid_auth"})
+        for _ in range(3):
+            await adapter._learn_own_id()
+        assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+            "[Slack] auth.test refused (invalid_auth): a command after a mention may not be read"]
+
+    def test_unknown_identity_keeps_the_mention_event(self):
+        """Without our own id, app_mention still names Kazma first; message doesn't say who is meant."""
+        adapter = SlackAdapter("xoxb-test", "xapp-test")
+        event = {"channel": "C1", "user": "U1", "ts": "1.0", "text": "<@KAZMA> /space Test"}
+        assert adapter._parse_event({**event, "type": "app_mention"}).text == "/space Test"
+        assert adapter._parse_event({**event, "type": "message"}).text == event["text"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("polling", [False, True])
+    async def test_identity_is_asked_again_after_an_outage(self, polling, monkeypatch):
+        import httpx
+
+        monkeypatch.setattr("kazma_gateway.adapters.slack._SOCKET_RECONNECT_DELAY", 0)
+        adapter = SlackAdapter("xoxb-test", "xapp-test")
+        adapter._shutdown, asked, rounds = asyncio.Event(), [], []
+
+        async def post(url, **_):
+            answer = MagicMock()
+            if url.endswith("/auth.test"):
+                asked.append(url)
+                if len(asked) == 1:
+                    raise httpx.ConnectError("away")
+                answer.json.return_value = {"ok": True, "user_id": "KAZMA"}
+            else:
+                answer.json.return_value = {"ok": False}
+                await next_round()
+            return answer
+
+        async def next_round(*_):
+            rounds.append(adapter._bot_user_id)
+            if len(rounds) == 3:
+                adapter._shutdown.set()
+
+        adapter._http = MagicMock(post=post)
+        if polling:
+            monkeypatch.setattr(adapter, "_refresh_channels", AsyncMock())
+            monkeypatch.setattr(adapter, "_poll_channels", next_round)
+            monkeypatch.setattr(adapter, "jitter_sleep", AsyncMock(return_value=False))
+        await (adapter._listen_polling() if polling else adapter._listen_socket_mode())
+        assert rounds == ["", "KAZMA", "KAZMA"] and len(asked) == 2
+
     def test_parse_app_mention(self):
         """Test parsing an app_mention event."""
         adapter = SlackAdapter("xoxb-test", "xapp-test")
 
+        adapter._bot_user_id = "U0000BOT"
         event = {
             "type": "app_mention",
             "channel": "C0123456789",

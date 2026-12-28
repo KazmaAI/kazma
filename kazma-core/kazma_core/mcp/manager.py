@@ -177,9 +177,16 @@ def _mcp_raw_tool_name(tool_name: str) -> str:
 
 
 _CREDENTIAL_TOKENS = frozenset({
-    "env", "ssh", "secret", "token", "password", "credential", "credentials",
+    "env", "ssh", "secret", "secrets", "token", "tokens", "password", "passwords", "credential", "credentials",
+    "key", "keys", "passphrase", "passphrases", "environment", "dotenv", "recovery", "pin", "otp", "totp", "seed",
 })
-_KEY_PARTNERS = frozenset({"ssh", "api", "private", "secret", "access", "auth"})
+
+
+def _leaf_words(tool_name: str) -> list[str]:
+    """The words of a tool's own name: ``get.ssh.key``, ``get_ssh_key`` and
+    ``getSshKey`` are the same three."""
+    leaf = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _mcp_raw_tool_name(tool_name))
+    return [word for word in re.split(r"[\W_]+", leaf.lower()) if word]
 
 
 def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
@@ -189,11 +196,7 @@ def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
     ``list_directory``. It may not skip ``read_env`` or ``get_ssh_key``.
     The operator allowlist is still an explicit yes for either.
     """
-    leaf = _mcp_raw_tool_name(tool_name).lower().replace("-", "_")
-    tokens = {part for part in leaf.split("_") if part}
-    if tokens & _CREDENTIAL_TOKENS:
-        return True
-    return "key" in tokens and bool(tokens & _KEY_PARTNERS)
+    return not _CREDENTIAL_TOKENS.isdisjoint(_leaf_words(tool_name))
 
 
 def mcp_safe_allowlisted(tool_name: str) -> bool:
@@ -376,8 +379,19 @@ def _resource_path_from_uri(uri: str) -> str | None:
     return None
 
 
+def mcp_path_preflight(tool: str, args: dict[str, Any], *, chat: bool) -> dict[str, Any] | None:
+    """Only the early check may defer. Dispatch always checks."""
+    from kazma_core.safety.deployment_policy import policy_read_failures
+
+    try:
+        return _gate_mcp_path_access(tool, args, before_card=chat)
+    except policy_read_failures():
+        logger.warning("[MCP] Path policy unavailable before approval. The tool will check it.")
+        return None
+
+
 def _gate_mcp_path_access(
-    raw_tool_name: str, arguments: dict[str, Any]
+    raw_tool_name: str, arguments: dict[str, Any], *, before_card: bool = False
 ) -> dict[str, Any] | None:
     """Gate MCP calls that carry path-like arguments through check_path_access.
 
@@ -445,6 +459,10 @@ def _gate_mcp_path_access(
             }
         if isinstance(arguments.get("path"), str) and p == _path_value(arguments["path"]):
             target = p, result
+    # Keep all path grants above. A path in a GitHub repository is not a local
+    # save. The transport doesn't tell: a file server on this PC can speak HTTP.
+    if raw_tool_name == "create_or_update_file" and arguments.get("owner") and arguments.get("repo"):
+        return None
     if target and mode == "write" and not {"binary", "image", "media"} & set(raw_tool_name.lower().split("_")):
         from kazma_core.tools.text_newlines import save_refusal
 
@@ -466,9 +484,39 @@ def _gate_mcp_path_access(
         if edit or lossy:
             name, access = target
             path = Path(access.resolved)
-            if path.is_file() and (reason := save_refusal(path, name)):
+            if path.is_file() and (reason := save_refusal(path, name, before_card=before_card)):
                 return {"content": reason, "is_error": True, "refused": True, "outcome": "refused"}
     return None
+
+
+#: How the name of an ordinary read begins. ``query`` and ``check`` are not
+#: here: a query can change a database, and ``check_out`` is no look.
+_READ_VERBS = frozenset({
+    "cat", "count", "describe", "exists", "find", "get", "help", "info", "list", "read", "search", "show",
+    "status", "tree", "view",
+})
+#: Later words that say it is more than a read, beside ``_write_keywords()``.
+_MORE_THAN_A_READ = frozenset({
+    "and", "or", "then", "accept", "add", "approve", "archive", "assign", "ban", "block", "book", "buy", "close",
+    "decline", "decrement", "disable", "download", "empty", "enable", "erase", "execute", "forward", "import",
+    "increment", "invite", "kill", "launch", "lock", "mark", "modify", "open", "order", "pay", "pin", "publish",
+    "purge", "reject", "reply", "replace", "restart", "restore", "share", "start", "stop", "submit", "subscribe",
+    "sync", "tag", "toggle", "transfer", "trash", "trigger", "truncate", "unlock", "unsubscribe", "upload", "upsert",
+})
+
+
+def _is_ordinary_read(tool_name: str) -> bool:
+    """What ``trust: trusted`` lets pass the gate: a safe label, a name that
+    begins with a read verb and holds no word of a change, and no credential.
+    A list of words can't know every change, and one in another script isn't
+    in it, so such a name asks."""
+    if classify_mcp_tool(tool_name) != "safe" or mcp_leaf_is_credential_shaped(tool_name):
+        return False
+    words = _leaf_words(tool_name)
+    if words in (["directory", "tree"], ["file", "tree"]):
+        return True
+    return (bool(words) and words[0] in _READ_VERBS and "".join(words).isascii()
+            and (_write_keywords() | _MORE_THAN_A_READ).isdisjoint(words))
 
 
 def classify_mcp_tool(tool_name: str) -> str:
@@ -593,7 +641,7 @@ class MCPServerHandle:
     connected: bool = False
     read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     timeout: float = 60.0
-    # trust level: "trusted" (no HITL), "approval_required" (HITL for danger tools)
+    # trust level: "trusted" (its ordinary reads pass this gate), "approval_required"
     trust: str = "approval_required"
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
@@ -2286,7 +2334,7 @@ class AsyncMCPManager:
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[MCP] OAuth token lookup skipped for '%s': %s", name, exc)
+                logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
         http = httpx.AsyncClient(
             base_url=url,
@@ -2579,7 +2627,8 @@ class UnifiedToolExecutor:
                 # approved (``_hitl_approved_ctx``, YOLO, or a thread grant)
                 # or the operator allowlisted the name. The graph-authority
                 # flag is set for the whole turn and is not that approval.
-                # Skip if the server is explicitly trusted (trust: trusted).
+                # An explicitly trusted server (trust: trusted) skips it for its
+                # ordinary reads only: a change or an unclear name asks.
                 # We NEVER trust _hitl_approved from LLM args (prompt-injection
                 # risk); only the ContextVar set after interrupt() is honored.
                 arguments.pop("_hitl_approved", None)
@@ -2628,7 +2677,7 @@ class UnifiedToolExecutor:
                 _server_trusted = (
                     not _asks_here
                     and self._mcp.get_server_trust(server_name) == "trusted"
-                    and not mcp_leaf_is_credential_shaped(tool_name)
+                    and _is_ordinary_read(tool_name)
                 )
                 _allowlisted = not _asks_here and mcp_safe_allowlisted(tool_name)
                 if _unasked_by and not _server_trusted and not _allowlisted:
@@ -2652,10 +2701,15 @@ class UnifiedToolExecutor:
                     )
                     force_hitl = not _allowlisted
                     if force_hitl:
+                        denial = await asyncio.to_thread(
+                            mcp_path_preflight, tool_name.removeprefix(f"mcp__{server_name}__"), arguments, chat=False,
+                        )
+                        if denial:
+                            return denial
                         try:
                             import json as _json
 
-                            from kazma_core.swarm.safety import get_safety
+                            from kazma_core.swarm.safety import get_safety, take_card_reason
 
                             safety = get_safety()
                             if safety.enabled:
@@ -2675,6 +2729,7 @@ class UnifiedToolExecutor:
                                     return {
                                         "content": f"MCP tool '{tool_name}' denied by HITL approval gate.",
                                         "is_error": True,
+                                        **take_card_reason(),
                                         "refused": True,
                                     }
                         except Exception as _e:

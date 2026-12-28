@@ -18,7 +18,9 @@ import struct
 import threading
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from kazma_core.documents import worker_broker as broker_module
@@ -794,6 +796,65 @@ def test_broker_cli_defaults_are_the_policy_defaults() -> None:
     )
     assert args.max_input_mb * 1024 * 1024 == limits.max_input_bytes
     assert args.listen == "tcp:127.0.0.1:8765" and not args.qualification
+
+
+@pytest.mark.parametrize(("case", "exit_code", "expected"), [
+    ("late", 137, "memory_limit"),
+    ("only Docker names the kill", 1, "memory_limit"),
+    ("a slow first look", 137, "memory_limit"),
+    ("Docker away for a moment", 137, "memory_limit"),
+    ("a part was sent", 137, "memory_limit"),
+    ("never", 137, "completed"),
+    ("ordinary", 0, "completed"),
+    ("failure", 1, "completed"),
+    ("time limit", 137, "timeout"),
+    ("no Docker", 137, "error"),
+])
+def test_out_of_memory_is_said_when_docker_notes_it_late(monkeypatch, tmp_path, case, exit_code, expected):
+    """Docker's first word can miss the reason. It is asked again after a kill
+    from outside, for two seconds on the test's own clock."""
+    broker = _Broker(_settings(limits=BrokerLimits(concurrency=1)))
+    broker.image_id = IMAGE_ID
+    elapsed = [0.0]
+    calls: list[str] = []
+
+    def docker(command, *_args, timeout=30.0, **_kwargs):
+        calls.append(command)
+        assert len(calls) < 60, "the looks have an end"
+        if command != "inspect":
+            return SimpleNamespace(returncode=0, stdout="")
+        look = calls.count("inspect")
+        took = 5.0 if case == "a slow first look" and look == 1 else 0.01
+        elapsed[0] += min(took, timeout)
+        if took > timeout or case == "no Docker" or (case == "Docker away for a moment" and look == 2):
+            return SimpleNamespace(returncode=1, stdout="")
+        told = 137 if case == "only Docker names the kill" else exit_code
+        killed = expected == "memory_limit" and look == 3
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"ExitCode": told, "OOMKilled": killed}))
+
+    process = Mock(stdin=io.BytesIO(), stderr=io.BytesIO(), returncode=exit_code,
+                   stdout=io.BytesIO(b"half" if case == "a part was sent" else b""))
+    monkeypatch.setattr(broker_module, "time", SimpleNamespace(
+        monotonic=lambda: elapsed[0], sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)))
+    monkeypatch.setattr(broker_module.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(broker, "_docker", docker)
+    if case == "time limit":
+        monkeypatch.setattr(broker_module.threading, "Timer",
+                            lambda _delay, stop, args: Mock(start=lambda: stop(*args)))
+    status, _result = broker.run_local("parser", {})
+    assert status["status"] == expected
+    assert status["oom_killed"] is (expected == "memory_limit")
+    assert calls[-2:] == ["rm", "ps"] and status["cleanup"] == "verified"
+    assert broker._slots.acquire(blocking=False), "the place is free again"
+    if expected == "memory_limit":
+        assert calls.count("inspect") == 3
+        with pytest.raises(DocumentSandboxError) as caught:
+            worker_container._interpret("parser", status, 0, tmp_path, tmp_path / "out", 1024)
+        assert caught.value.code == "parser_oom" and caught.value.retryable
+    elif case == "never":
+        assert 2.0 <= elapsed[0] <= 2.2
+    else:
+        assert calls.count("inspect") == 1, "no second look"
 
 
 def test_a_worker_that_dies_without_a_stream_is_no_result(stub_broker, tmp_path: Path) -> None:

@@ -31,7 +31,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,7 +48,7 @@ from kazma_core.migration.bundle import (
     sweep_working_folders,
 )
 from kazma_core.migration.exporter import _DATA_DIR_DBS as _EXPORTED_DATA_DIR_DBS
-from kazma_core.migration.path_rewrite import build_path_map, rewrite_paths_in_sqlite
+from kazma_core.migration.path_rewrite import PathMap, build_path_map, rewrite_paths_in_sqlite
 from kazma_core.migration.vault_pairing import VaultKeyStatus, _set_env_key, check_vault_key, sync_vault_key
 
 logger = logging.getLogger(__name__)
@@ -536,7 +536,7 @@ def _import_bundle(
             swap_tmp.unlink(missing_ok=True)
             continue
         swapped.append(arc_name)
-    report.files_restored = swapped
+    report.files_restored = list(swapped)  # its own list: the roll-back deletes what stands in the other
     if install_failures:
         _log(
             f"  {len(install_failures)} DB(s) failed to install — rolling back "
@@ -592,7 +592,8 @@ def _import_bundle(
             live_settings = _paths.settings_db()
             _merge_workspaces_into_settings(live_settings, str(staged_workspaces))
         except Exception as exc:
-            report.warn(f"workspaces merge failed: {exc}")
+            report.error(f"the list of workspaces could not be restored: {exc}")
+            return report
 
     # 7c. The Knowledge Library travels as its own store, knowledge.db, and
     # was installed with the other databases in step 6 -- staged, verified and
@@ -889,7 +890,7 @@ def _back_up_live_dbs(
 class _VaultUndo:
     """What the vault-key sync changed, and how to put it back."""
 
-    def __init__(self, env_path: Path, env_before: str | None,
+    def __init__(self, env_path: Path, env_before: bytes | None,
                  environ_before: str | None, moved_vault: Path | None,
                  vault_path: Path) -> None:
         self.env_path = env_path
@@ -931,7 +932,7 @@ def _sync_vault_after_swap(bundle_key: str, env_path: Path, data_dir: Path, *,
     aside here. Without one, the target's vault.db -- encrypted with a key
     that is about to be replaced -- is moved aside as before.
     """
-    env_before = env_path.read_text(encoding="utf-8") if env_path.exists() else None
+    env_before = env_path.read_bytes() if env_path.exists() else None
     environ_before = os.environ.get("KAZMA_VAULT_KEY")
     moved = sync_vault_key(
         bundle_vault_key=bundle_key,
@@ -1008,15 +1009,22 @@ def _rollback_sqlite_swap(
 # ── Path-rewrite orchestration ────────────────────────────────────────────
 
 
+def _moved_folders(bundle: KazmaBundle, target_root: str, target_data_dir: str) -> PathMap:
+    """Where the folders the bundle names lie on this computer."""
+    return build_path_map(bundle.manifest.source_workspace_root, target_root,
+                          source_data_dir=bundle.manifest.source_data_dir, target_data_dir=target_data_dir)
+
+
 def _plan_path_rewrite(
     bundle: KazmaBundle, report: ImportReport, _log: Callable[[str], None]
 ) -> None:
     """Dry-run: report what path translation WOULD do, write nothing."""
-    src_root = bundle.manifest.source_workspace_root
-    if not src_root or src_root == report.target_workspace_root:
-        _log("  no path translation needed (same root or none detected)")
+    path_map = _moved_folders(bundle, report.target_workspace_root, report.target_data_dir)
+    if path_map.is_empty():
+        _log("  no recorded folder moves")
         return
-    _log(f"  would rewrite {src_root} -> {report.target_workspace_root}")
+    for source, target in path_map.moves():
+        _log(f"  would rewrite {source} -> {target}")
     for db_name, cols in _PATH_REWRITE_TARGETS:
         if bundle.has_file(f"data/{db_name}"):
             col_list = ", ".join(f"{t}.{c}" for t, c in cols)
@@ -1031,20 +1039,13 @@ def _apply_path_rewrite(
     _log: Callable[[str], None],
 ) -> None:
     """Rewrite embedded paths in the staged data DBs (invariant B)."""
-    src_root = bundle.manifest.source_workspace_root
-    src_data_dir = bundle.manifest.source_data_dir
-    if not src_root:
-        _log("  no source workspace root recorded — skipping path rewrite")
-        return
-    if src_root == target_root and (not src_data_dir or src_data_dir == str(staging.parent)):
-        _log("  source root == target root — skipping path rewrite")
-        return
-
-    path_map = build_path_map(src_root, target_root, source_data_dir=src_data_dir, target_data_dir=str(staging.parent))
+    path_map = _moved_folders(bundle, target_root, str(staging.parent))
     if path_map.is_empty():
+        _log("  no recorded folder moves")
         return
 
-    _log(f"  rewriting paths: {src_root} -> {target_root}")
+    for source, target in path_map.moves():
+        _log(f"  rewriting paths: {source} -> {target}")
     staged_data = staging / "data"
     for db_name, cols in _PATH_REWRITE_TARGETS:
         db_file = staged_data / db_name
@@ -1057,11 +1058,23 @@ def _apply_path_rewrite(
                 _log(f"      {db_name}: {done}/{total} rows")
 
         try:
-            changed = rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog)
+            changed = (_move_workspace_roots(db_file, path_map) if db_name == "workspaces.db"
+                       else rewrite_paths_in_sqlite(str(db_file), cols, path_map, progress=_prog))
             if changed:
                 report.rows_rewritten[db_name] = changed
         except Exception as exc:
             report.warn(f"path rewrite failed for {db_name}: {exc}")
+
+
+def _move_workspace_roots(workspaces_db: Path, path_map: PathMap) -> int:
+    """A workspace's folder is a whole path: it gets the new computer's separators, or it is no folder there."""
+    import sqlite3
+
+    with closing(sqlite3.connect(workspaces_db)) as conn, conn:
+        moved = [(now, row_id) for row_id, path in conn.execute("SELECT id, root_path FROM workspaces").fetchall()
+                 if (now := path_map.move(path)) != path]
+        conn.executemany("UPDATE workspaces SET root_path = ? WHERE id = ?", moved)
+        return len(moved)
 
 
 #: What the import says, and writes, when a bundle's document list is a
@@ -1309,40 +1322,34 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
     WorkspaceStore reads the ``workspaces`` table from settings.db (per
     stores/workspaces.py), but the exporter emits it as a standalone file for
     path-rewrite clarity. This merges the (already path-translated) rows back
-    into the live settings.db, REPLACING any existing workspaces rows.
+    into the live settings.db, REPLACING any existing workspaces rows. A row
+    keeps its space; a bundle from before the spaces travelled gives every
+    row to the owner's.
 
     Returns the number of rows merged. Idempotent: safe to re-run.
     """
     import sqlite3
 
+    from kazma_core.stores.workspaces import ensure_table
+
     conn = sqlite3.connect(settings_db)
     try:
-        # Ensure the workspaces table exists in settings.db (WorkspaceStore
-        # creates it on init, but the restored bundle's settings.db may be
-        # from before that init ran).
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS workspaces (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL,
-                created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0,
-                repo_url TEXT, owner TEXT, repo TEXT, default_branch TEXT, is_github INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);
-            """
-        )
+        # The restored settings.db may be from before WorkspaceStore made the table, or older.
+        ensure_table(conn)
         # ATTACH the bundle's workspaces.db and copy rows (delete-then-insert
         # so re-runs are idempotent).
         conn.execute("ATTACH DATABASE ? AS src", (workspaces_db,))
         try:
-            conn.execute("DELETE FROM workspaces")
-            cur = conn.execute(
-                "INSERT INTO workspaces "
-                "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github) "
-                "SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github "
-                "FROM src.workspaces"
-            )
-            conn.commit()
-            return cur.rowcount
+            held = {row[1] for row in conn.execute("PRAGMA src.table_info(workspaces)")}
+            space = "space_id" if "space_id" in held else "'default'"
+            with conn:  # rolled back before DETACH, whose own error would hide the first
+                conn.execute("DELETE FROM workspaces")
+                return conn.execute(
+                    "INSERT INTO workspaces "
+                    "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,space_id) "
+                    f"SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,{space} "
+                    "FROM src.workspaces"
+                ).rowcount
         finally:
             conn.execute("DETACH DATABASE src")
     finally:

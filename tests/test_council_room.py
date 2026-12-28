@@ -238,7 +238,8 @@ def _waiting_then_asked(monkeypatch, *, ask_again: bool):
             await asyncio.sleep(0.01)
         gate.set()
         await engine.stop(cid)
-        await wait_for(cid, ("paused",))
+        # On a slow machine the council finishes before the stop reaches it.
+        await wait_for(cid, ("paused", "done"))
         return first, second, st
 
     return _run(go())
@@ -401,7 +402,7 @@ def test_a_round_turn_whose_retry_finds_no_room_waits_for_the_raise_and_is_no_mi
                 break
             await asyncio.sleep(0.01)
         await engine.stop(cid)
-        return mid, await wait_for(cid, ("paused",))
+        return mid, await wait_for(cid, ("paused", "done"))
 
     mid, end = _run(go())
     assert mid["council"]["pause_reason"] == "cap"

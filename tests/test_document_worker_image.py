@@ -13,6 +13,8 @@ suite and ``test_document_broker_guard_docker.py``.
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import os
 import re
@@ -34,17 +36,100 @@ from kazma_core.documents.worker_broker import BrokerSettings, _Broker
 REPO = Path(__file__).resolve().parents[1]
 TOKEN = "t" * 40
 IMAGE_ID = "sha256:" + "a" * 64
+OCR_INPUTS = ("deploy/document-worker/ocr-models.txt", "scripts/ocr_models.py")
+RECIPE = "kazma-core/kazma_core/documents/worker_image.py"
 
 
 # ── the tag is the build's inputs ───────────────────────────────────────
 
 
 def _copy_build_inputs(dest: Path) -> Path:
-    for path in worker_image._build_inputs(REPO):
+    for path in [*worker_image._build_inputs(REPO), *(REPO / name for name in OCR_INPUTS)]:
         target = dest / path.relative_to(REPO)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
     return dest
+
+
+def _ocr_sha(root):
+    digest = hashlib.sha256()
+    for name in OCR_INPUTS:
+        digest.update(worker_image._normalized((root / name).read_bytes()))
+    return digest.hexdigest()
+
+
+def _changed_ocr_inputs(root):
+    # A combined digest cannot tell which input changed. Use history only for the diagnostic.
+    try:
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=10).strip()
+
+        base = git("log", "-1", "--format=%H", "-G^_OCR_SHA256 =", "--", RECIPE) or "HEAD"
+        changed = git("diff", "--name-only", base, "--", *OCR_INPUTS)
+    except (OSError, subprocess.SubprocessError):
+        changed = ""
+    return ", ".join(changed.splitlines()) or " or ".join(OCR_INPUTS)
+
+
+def _check_ocr_inputs(root):
+    actual = _ocr_sha(root)
+    assert worker_image._OCR_SHA256 == actual, (
+        f'{_changed_ocr_inputs(root)} changed. In {RECIPE} set _OCR_SHA256 = "{actual}"'
+    )
+
+
+def test_ocr_inputs_match_the_recipe():
+    _check_ocr_inputs(REPO)
+
+
+@pytest.mark.parametrize("relative", OCR_INPUTS)
+def test_ocr_input_changes_the_tag(tmp_path, monkeypatch, relative):
+    from tests.test_guard_document_broker import guard
+
+    root = tmp_path
+    fixed = (worker_image._DOCKERFILE, worker_image._DOCKERIGNORE, worker_image._REQUIREMENTS)
+    for name in (*OCR_INPUTS, RECIPE, *fixed):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / name, root / name)
+    monkeypatch.setattr(guard, "REPO_ROOT", root)
+    monkeypatch.setattr(guard, "_WORKER_IMAGE_MODULE", None)
+    monkeypatch.setitem(sys.modules, "kazma_guard_worker_image", None)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.delenv("KAZMA_GUARD_BROKER_IMAGE", raising=False)
+    monkeypatch.delenv("KAZMA_GUARD_BROKER_SCRIPT", raising=False)
+    broker = guard.DocumentBroker.__new__(guard.DocumentBroker)
+    before = broker._planned()[0]
+    loaded = guard._worker_image()
+    target = root / relative
+    data = worker_image._normalized(target.read_bytes())
+    target.write_bytes(data.replace(b"\n", b"\r\n"))
+    old = _ocr_sha(root)
+    assert old == _ocr_sha(REPO)
+    target.write_bytes(b"!" + data[1:])
+    new = _ocr_sha(root)
+    assert new != old
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "check_output", lambda argv, **kw: relative if argv[1] == "diff" else "HEAD")
+        with pytest.raises(AssertionError) as failure:
+            _check_ocr_inputs(root)
+        assert f'{relative} changed. In {RECIPE} set _OCR_SHA256 = "{new}"' in str(failure.value)
+    # A guard that loaded the original recipe reads only the package and fixed inputs.
+    assert broker._planned()[0] == before
+    recipe = root / RECIPE
+    recipe.write_bytes(recipe.read_bytes().replace(old.encode(), new.encode()))
+    requested = broker._planned()[0]
+    assert guard._worker_image() is loaded
+    assert requested != before
+    guard._WORKER_IMAGE_MODULE = None
+    fresh = guard._worker_image()
+    assert fresh._OCR_SHA256 == new
+    assert requested == fresh.expected_tag(root)
+
+
+def test_wheel_without_build_files_is_refused(tmp_path):
+    (tmp_path / "kazma-core/kazma_core").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="not a Kazma checkout.*Dockerfile"):
+        worker_image.expected_tag(tmp_path)
 
 
 def test_the_same_code_gets_the_same_tag_whatever_its_line_endings(tmp_path):
@@ -139,6 +224,35 @@ def _ignore_patterns() -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
 
 
+def test_every_checkout_copy_is_in_the_tag():
+    dockerfile = (REPO / "deploy/document-worker/Dockerfile").read_text(encoding="utf-8")
+    covered = set(worker_image._build_inputs(REPO))
+    covered.add(REPO / worker_image._PACKAGE)  # Only this directory is walked recursively.
+
+    def missing(text, patterns):
+        sources = {p[1:] for p in patterns if p.startswith("!")}
+        for line in text.splitlines():
+            words = line.split()
+            if not words or words[0].upper() != "COPY":
+                continue
+            if any(word.startswith("--from=") for word in words):
+                continue
+            sources.update(word for word in words[1:-1] if not word.startswith("--"))
+        return {source for source in sources if REPO / source not in covered and source not in OCR_INPUTS}
+
+    patterns = _ignore_patterns()
+    assert not missing(dockerfile, patterns)
+    assert missing(dockerfile, [*patterns, "!new-input"]) == {"new-input"}
+    extra = "\nCOPY scripts/ extra.txt /tmp/"
+    assert missing(dockerfile + extra, patterns) == {"scripts/", "extra.txt"}
+    # The OCR inputs reach the deploy through the recipe inside the package.
+    assert REPO / RECIPE in covered
+    deploy = (REPO / "scripts/deploy_live.py").read_text(encoding="utf-8")
+    line = next(line for line in deploy.splitlines() if line.startswith("DOCUMENT_PATHS = "))
+    watched = ast.literal_eval(line.partition("=")[2].strip())
+    assert not [p for p in covered if not f"{p.relative_to(REPO).as_posix()}/".startswith(watched)]
+
+
 def test_the_tag_covers_exactly_what_the_build_sends(tmp_path):
     """The fingerprint walks what the .dockerignore lets into the build
     context, no more and no less (the Dockerfile and the .dockerignore are
@@ -151,6 +265,7 @@ def test_the_tag_covers_exactly_what_the_build_sends(tmp_path):
     (root / "tests").mkdir()
     (root / "tests" / "t.py").write_text("x", encoding="utf-8")
     walked = {p.relative_to(root).as_posix() for p in worker_image._build_inputs(root)}
+    walked.update(OCR_INPUTS)
     walked -= {"deploy/document-worker/Dockerfile", "deploy/document-worker/Dockerfile.dockerignore"}
     assert _build_context(root, _ignore_patterns()) == walked
     # Negative control: a .dockerignore that also dropped the fonts would
@@ -452,7 +567,7 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     def run(docker, *args, timeout=60.0):
         if args[:2] == ("image", "rm"):
-            ref = args[2]
+            (ref,) = args[2:]  # never --force: Docker itself keeps one in use
             if ref.endswith("0003"):  # a document job's container still uses it
                 return SimpleNamespace(returncode=1, stdout="", stderr="conflict: image is being used by running container")
             removed.append(ref)
@@ -465,7 +580,8 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
-    monkeypatch.setattr(module, "_guard_broker", lambda: {"image": "kazma-document-worker:src-0000000000000004"})
+    module.guard = {"heartbeat": time.time(), "document_broker": {"state": "running", "image": images[4], "image_requested": images[5]}}
+    monkeypatch.setattr(module, "read_shared_text", lambda path: json.dumps(module.guard))
     monkeypatch.setattr(module.subprocess, "call", call)
     return module, tag, images, removed
 
@@ -493,7 +609,7 @@ def test_cache_respects_build_deadline(monkeypatch, capsys, elapsed, expected):
     module, _, images, _ = _image_script(monkeypatch, built_now=True)
     images.clear()
     ticks = iter([0, elapsed])
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(ticks)))
     monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
     calls = []
 
@@ -550,20 +666,19 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
     assert "build cache" not in (out + err).lower()  # a path may hold the word
 
 
-@pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
-def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now):
+@pytest.mark.parametrize("built_now,argv,code", [(False, ["build"], 0), (True, ["build"], 0), (True, ["prune"], 1)],
+                         ids=["a new build", "already built", "prune"])
+def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now, argv, code):
     """Every build used to stay: one per deploy, 34 on the live engine
-    (2026-11-14). A build now removes the others, keeping this code's, what
-    the guard's broker serves, the newest other one (a revert finds its
-    image) and one a job's container still uses -- said, never a failed
-    build."""
+    (2026-11-14). A build now removes every other one, keeping this code's,
+    what the guard's broker serves or asks for, and
+    one a job's container still uses -- said, never a failed build."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=built_now)
-    assert module.main(["build"]) == 0
-    assert removed == ["kazma-document-worker:src-0000000000000002",
-                       "kazma-document-worker:src-0000000000000005"]
-    assert images == [tag, "kazma-document-worker:src-0000000000000001",
-                      "kazma-document-worker:src-0000000000000003",
-                      "kazma-document-worker:src-0000000000000004"]
+    assert module.main(argv) == code
+    assert removed == ["kazma-document-worker:src-0000000000000001",
+                       "kazma-document-worker:src-0000000000000002"]
+    assert images == [tag, "kazma-document-worker:src-0000000000000003",
+                      "kazma-document-worker:src-0000000000000004", "kazma-document-worker:src-0000000000000005"]
     assert "kept kazma-document-worker:src-0000000000000003: conflict" in capsys.readouterr().out
 
 
@@ -575,11 +690,29 @@ def test_control_a_build_without_the_prune_keeps_every_build(monkeypatch):
     assert removed == [] and images == before
 
 
-def test_prune_alone_says_a_kept_build_failed(monkeypatch):
-    """``prune`` run by hand still exits 1 when a removal was refused."""
-    module, _tag, _images, removed = _image_script(monkeypatch, built_now=True)
-    assert module.main(["prune", "--keep", "0"]) == 1
+@pytest.mark.parametrize("command", ["build", "prune"])
+@pytest.mark.parametrize("guard,broker,kept", [
+    (None, {}, "13"), ({}, {"image": None}, "135"), ({}, {"state": "idle"}, "1345"),
+    ({"heartbeat": 1.0}, {}, "1345"), ({}, {"image": "kazma-document-worker:src-0000000000000009"}, "135"),
+], ids=["no guard", "nothing served yet", "broker stopped", "guard gone", "served image is gone"])
+def test_without_a_served_image_the_newest_older_build_stays(monkeypatch, command, guard, broker, kept):
+    """A second checkout on the same engine can't know what the live install
+    serves, and a stopped guard may start with an older build again."""
+    module, tag, images, removed = _image_script(monkeypatch, built_now=True)
+    module.guard = {} if guard is None else {**module.guard, **guard, "document_broker": {**module.guard["document_broker"], **broker}}
+    module.main([command])
+    assert (images[0], "".join(ref[-1] for ref in images[1:])) == (tag, kept)
+    module.main(["prune", "--keep", "0"])
     assert "kazma-document-worker:src-0000000000000001" in removed
+
+
+def test_a_list_that_docker_refuses_is_said(monkeypatch, capsys):
+    module, *_ = _image_script(monkeypatch, built_now=True)
+    monkeypatch.undo()
+    monkeypatch.setattr(module, "_run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="engine is off"))
+    monkeypatch.setattr(module, "_prune_cache", lambda *a: 0)
+    assert module._prune_older(None, "x") == 1
+    assert "Could not list older builds: engine is off" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])

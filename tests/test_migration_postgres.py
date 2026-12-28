@@ -33,8 +33,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "data_dir", lambda **kw: data)
     monkeypatch.setattr(exporter, "_DATA_DBS", ())
     monkeypatch.setattr(exporter, "_installation_problem", lambda *_: None)
-    monkeypatch.setattr(exporter, "_export_workspaces", lambda *_: None)
-    monkeypatch.setattr(exporter, "_detect_active_workspace_root", lambda: "")
+    monkeypatch.setattr(exporter, "_export_workspaces", lambda *_: "")
     monkeypatch.setattr(exporter, "_export_document_store", lambda *_: None)
     store = Mock()
     store.export_yaml.return_value = "{}"

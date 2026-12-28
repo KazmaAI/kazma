@@ -48,7 +48,7 @@ an install in an hour.
 
 **Cause:** Some providers (notably NVIDIA NIM) reject tool definitions.
 
-**What Kazma does:** `llm_provider.py:285-300` detects `status_code == 404 and "function" in detail` (and 400/422 with tool/function language) and **retries once without tools**. The caller still gets a text response.
+**What Kazma does:** `llm_provider.py` detects `status_code == 404 and "function" in detail` (and 400/422 with tool/function language) and **retries once without tools**. The caller still gets a text response. When the provider names a limit on the number of tools, it first retries with that many.
 
 **Workaround if it persists:** Disable tools for that provider, or route through an OpenAI-compatible proxy that translates tool definitions. **Do not remove the fallback branch** — it's a documented invariant.
 
@@ -84,11 +84,11 @@ an install in an hour.
 
 **Cause:** Changing the model without switching the provider.
 
-**Fix:** Always use `set_active_model()` (it auto-switches the provider via `find_provider_for_model()`) or `set_active_provider()` — never set one without the other. `get_client()` auto-corrects (`model_registry.py:275-303`) but only persists the provider change when `model is None`.
+**Fix:** Always use `set_active_model()` (it auto-switches the provider via `find_provider_for_model()`) or `set_active_provider()` — never set one without the other. `get_client()` auto-corrects (`model_registry.py`) but only persists the provider change when `model is None`.
 
 **Verify:**
 ```bash
-kazma status          # shows active provider/model
+kazma doctor          # shows provider/model resolution
 ```
 
 ### 1.3 Anthropic native path
@@ -99,7 +99,7 @@ kazma status          # shows active provider/model
 
 ### 1.4 Rate-limit (429) handling
 
-Kazma **does** retry 429 with exponential backoff + `Retry-After` in `LLMProvider.chat()` and native Anthropic `/messages`. Exhausted 429 is `LLMError(transient=True, kind=rate_limit_exhausted)` — the supervisor retry loop honors `transient`. If you still burn the budget:
+Kazma **does** retry 429 with exponential backoff + `Retry-After` in `LLMProvider.chat()` and native Anthropic `/messages`. Exhausted 429 is `LLMError(transient=True, kind=rate_limit_exhausted)`: the supervisor does not retry that model again, and tries a backup model when `agent.nonstop.failover` is on. If you still burn the budget:
 - Lower concurrency (`BoundedConcurrency`, default 5), or
 - Put a rate-limiting proxy in front of the provider.
 
@@ -113,7 +113,7 @@ Kazma **does** retry 429 with exponential backoff + `Retry-After` in `LLMProvide
 
 **Symptom:** `RuntimeError: ModelRegistry not initialized. Call initialize_model_registry() first.` when importing or calling `get_model_registry()`.
 
-**Cause:** `initialize_model_registry(config_store)` must run once before any consumer uses the registry. The singleton (`model_registry.py`) is created lazily.
+**Cause:** `get_model_registry()` makes the registry itself, from `get_config_store()`, and this error means that it failed. The error it was raised from says why.
 
 **Fix:**
 ```python
@@ -142,14 +142,14 @@ Do not call `reset_model_registry()` mid-run unless you immediately re-initializ
 
 **Symptom:** `ModelRegistry.discover_models(provider_name)` returns `[]`, or `GET /api/swarm/models` is empty despite a configured provider.
 
-**Cause:** the provider has no `base_url`, no `api_key` (when auth is required), is not enabled, doesn't expose a `/models`-compatible endpoint, or a prior discovery failure is cached in `_discovered_models`.
+**Cause:** the provider has no `base_url`, no `api_key` (when auth is required), is not enabled, or doesn't expose a `/models`-compatible endpoint. A failed discovery keeps the list of the last one that worked.
 
 **Fix:**
 ```python
 from kazma_core.model_registry import get_model_registry
 registry = get_model_registry()
-print(registry.get_provider("openai"))   # check base_url / api_key / enabled
-print(registry.list_providers())
+p = registry.get_provider("openai") or {}
+print(p.get("base_url"), p.get("enabled"), bool(p.get("api_key")))   # address, switched on, has a key
 import asyncio
 print(asyncio.run(registry.discover_models("openai")))  # explicit rediscovery
 ```
@@ -181,10 +181,10 @@ Verify persistence via `get_config_store().get("registry.active_provider")` / `.
 **Cause:** a different ConfigStore instance/db_path was used to save; the mutation bypassed the registry (so the cached client wasn't invalidated); or a stale client is still in use.
 
 **Fix:**
-1. All code paths must share the singleton — `get_config_store()` (`kazma-data/settings.db`). Never construct a second `ConfigStore()` for the same DB (SQLite lock contention).
+1. All code paths must share the singleton — `get_config_store()` (`kazma-data/settings.db` on SQLite, or PostgreSQL). Never construct a second `ConfigStore()` for the same DB (SQLite lock contention).
 2. Confirm stored values: `get_config_store().get_all()` vs `cs.export_yaml()`.
 3. Mutate **through the registry** (`set_active_provider` / `set_active_model`), not via a bare `cs.set()` on unrelated keys — the registry owns the active profile and client-cache invalidation.
-4. To revert a key to its YAML default: `get_config_store().delete("registry.active_model")`. To force a full reset: delete `kazma-data/settings.db` (loses **all** runtime settings) and restart.
+4. To revert a key to its YAML default: `get_config_store().delete("registry.active_model")`. To force a full reset: delete `kazma-data/settings.db` (loses **all** runtime settings) and restart; on PostgreSQL the settings are in the database, not in this file. `KAZMA_MODEL` and `KAZMA_PROVIDER`, when set, override the saved choice at every start.
 
 ### 1.10 "Model fallback: &lt;provider&gt; has no usable API key"
 
@@ -206,26 +206,28 @@ While a fallback lasts, the chat message repeats at most twice a day (a failover
 
 **V2 memory works in two ways:**
 
-1. **LLM tools** — the model can call `memory_search` / `memory_store` at any time. Both route through V2: `recall()` for reads, `mutate_belief()` for writes.
-2. **Compaction injection** — when the conversation hits 80% of the context window, the `CompactionEngine` automatically retrieves the top-5 relevant memories via V2 `recall.search()` and injects them into the fresh system message as `## Relevant Memories`.
+1. **Recall at the start of a turn** — Kazma looks up memories relevant to your message and gives them to the model with its first call (`memory.per_turn_retrieval`, on by default).
+2. **LLM tools** — the model can call `memory_search` / `memory_store` at any time. Both route through V2: `recall()` for reads, `mutate_belief()` for writes.
+
+A chat you keep out of memory does neither. When a long chat is trimmed, the summary of the dropped turns comes from the chat itself, not from memory.
 
 **If memories still aren't surfacing:**
 - V2 recall needs the shared embedder (`get_embedder()`). Verify `pip install -e ".[rag]"` (sentence-transformers + sqlite-vec). Without it, recall degrades to FTS5-only keyword match. On Postgres, also `CREATE EXTENSION vector` or dense search stays on sqlite-vec / empty (`KAZMA_PGVECTOR=0` forces local).
 - Check `/api/memory/v2/health` — if `beliefs.active` is 0, no beliefs have been extracted yet (post-turn extraction runs on a background thread + queue; give it a few turns).
-- Check the dashboard V2 board (`/api/memory/v2/graph`) — confirms the belief graph has content.
+- Check the graph on the Memory page (`/api/memory/v2/graph`) — confirms the belief graph has content.
 - Instruct the model (via `system_prompt`) to proactively call `memory_store` for important facts.
 
 ### 2.2 V2 recall returns empty / embedder issues
 
 **Cause:** the `[rag]` extra is not installed, or the embedder failed to load.
 
-**What happens:** V2 `recall()` catches all failures and returns an empty `RecallResult` — `memory_search` says the search was incomplete (keyword matches only), never `"No relevant memories found."`, compaction gets `[]`. The system never crashes; it just has no semantic recall (FTS5 keyword match may still surface hits).
+**What happens:** Kazma goes on without recall by meaning: `memory_search` says the search was incomplete (keyword matches only), never `"No relevant memories found."`, and FTS5 keyword matches may still surface hits.
 
 **Fix:** `pip install -e ".[rag]"`. The embedder (local `BAAI/bge-m3` by default) loads on first use; check the boot log for `[Memory] V2 embedder ready`. If remote embeddings are configured (`memory.embedding.provider: openai-compatible`), verify the API key + `base_url`.
 
 ### 2.3 Embedding dimension mismatch (cosmetic)
 
-`kazma.yaml` may declare `storage.vector_dim: 1024`, but the default model (`BAAI/bge-m3`) is **1024-d**. This value is informational; V2's `vector_engine.py` reads the actual dimension from the embedder at runtime. Don't rely on the config value for dimension logic.
+`kazma.yaml` declares `storage.vector_dim: 384`, but the default model (`BAAI/bge-m3`) is **1024-d**. This value is informational; V2's `vector_engine.py` compares vectors by their real length. Don't rely on the config value for dimension logic.
 
 ### 2.4 Previously-documented V1 bugs (historical)
 
@@ -240,12 +242,12 @@ These were fixed in the July 2026 memory overhaul and are now moot (the V1 code 
 
 ### 3.1 Danger tools execute without approval
 
-**Check 1 — is the graph gate active?** All production build sites pass `hitl_config` (see [Security & Safety §2.2](security-and-safety)). If you wrote a custom build via `create_supervisor_graph()` without `hitl_config`, the gate is **dormant**.
+**Check 1 — is the graph gate active?** All production build sites pass `hitl_config` (see [Security & Safety §2.2](security-and-safety)). If you wrote a custom build via `build_supervisor_graph()` without `hitl_config`, the gate is **dormant**.
 
-**Check 2 — is the tool on the right list?** There are **three** lists:
-- Graph path: `kazma.yaml safety.hitl.require_approval_for`.
-- Swarm bus: `_EXTENDED_DANGER` (`swarm/safety.py:23`).
-- MCP: pattern-based `classify_mcp_tool`. Adding to one does **not** add to the others.
+**Check 2 — is the tool on the right list?** Chat and swarm share one list, `CANONICAL_DANGER_TOOLS` (`safety/hitl.py`); a tool with no tier asks too.
+- Graph path: `kazma.yaml safety.hitl.require_approval_for` can add tools; a list saved in Settings replaces the YAML one. Neither takes a canonical tool away.
+- Swarm bus: the same list (`swarm/safety.py`), plus what the Settings list adds.
+- MCP: in a chat every MCP tool asks. See §8.4.
 
 **Check 3 — is `allow_headless_danger=True` set?** That disables fail-closed in headless/test mode. Ensure it's `False` in production.
 
@@ -253,11 +255,11 @@ These were fixed in the July 2026 memory overhaul and are now moot (the V1 code 
 
 **Cause:** the resume endpoint is `POST /api/approve/\{thread_id\}` in `routes_direct/misc.py` (not `app.py`). It requires `KAZMA_SECRET` if set, and enforces ownership (403 on cross-user).
 
-**Fix:** ensure the approving caller has the matching identity fields and the correct secret.
+**Fix:** Sign in as the person who can answer the card, or use the documented secret header for single-operator automation.
 
 ### 3.3 Pipeline tasks stay "paused" after restart
 
-**Cause:** `restore_paused_tasks()` re-arms auto-reject timeouts on startup (`checkpoint_manager.py:222-230`). If the approval never arrives within `checkpoint_timeout`, the task is auto-rejected.
+**Cause:** `restore_paused_tasks()` re-arms auto-reject timeouts on startup (`checkpoint_manager.py`). If the approval never arrives within `checkpoint_timeout`, the task is auto-rejected. A task dispatched without `checkpoint_timeout` waits until you answer.
 
 **Fix:** approve before the timeout, or raise `checkpoint_timeout` in task metadata.
 
@@ -267,9 +269,9 @@ These were fixed in the July 2026 memory overhaul and are now moot (the V1 code 
 
 ### 4.1 "database is locked"
 
-All Kazma stores use `PRAGMA busy_timeout=5000` + WAL. If you still see lock errors:
+Kazma's SQLite stores use `PRAGMA busy_timeout=5000` + WAL (some memory jobs wait 15 s). If you still see lock errors:
 
-- **One writer at a time.** WAL allows concurrent readers but a single writer. Long write transactions block others for up to 5 s.
+- **One writer at a time.** WAL allows concurrent readers but a single writer. Long write transactions block others for up to 5 s, and then the other write fails with this error.
 - **Use `batch_set()` for multi-key writes** (atomic, single transaction) rather than looping `set()`.
 - **Always use `get_config_store()`** — constructing `ConfigStore()` directly bypasses the singleton and can open a second connection.
 - **Don't share a connection across processes.** Kazma is single-process; if you fork workers, each gets its own connection and they'll contend on the same DB file.
@@ -278,7 +280,8 @@ All Kazma stores use `PRAGMA busy_timeout=5000` + WAL. If you still see lock err
 
 If SQLite or PostgreSQL initialization fails, `get_config_store()` raises an
 availability error and production boot stops before workers or automation
-start. The former writable memory fallback has been removed. Check startup
+start. When PostgreSQL is still away after a minute, Kazma can start read-only from a saved
+copy of its settings (`KAZMA_READ_ONLY_START=0` turns that off). The former writable memory fallback has been removed. Check startup
 logs and restore the configured storage; follow [Settings save failed](#settings-save-failed)
 before retrying any write.
 
@@ -309,15 +312,15 @@ The repo root contains many `.pytest_tmp_*` directories (artifacts from test run
 
 ### 6.1 Vector volume path mismatch
 
-`docker-compose.yml` mounts `kazma_vectors:/root/.kazma/vector_memory`, but the container runs as user `kazma` (home `/home/kazma`). Set `KAZMA_VECTOR_PATH=/app/kazma-data/vector_memory` (aligned with the data volume) to avoid writes to an unmounted path.
+`docker-compose.yml` mounts `kazma_vectors:/home/kazma/.kazma/vector_memory` and sets `KAZMA_VECTOR_PATH` to that same path, matching the `kazma` user's home. If you change the volume or the user, keep `KAZMA_VECTOR_PATH` aligned with a mounted path so writes do not land outside it.
 
 ### 6.2 OOM with RAG extras
 
-ChromaDB + sentence-transformers can exceed 512 Mi. Give the main agent's container at least 1 Gi with RAG (no Kubernetes manifest ships with Kazma).
+ChromaDB + sentence-transformers can exceed 512 Mi. Give the main agent's container at least 1 Gi with RAG. Kazma ships a Kubernetes preparation template in `deploy/kubernetes/runtime.yaml`. Its main container requests 2 GiB of memory and has an 8 GiB limit.
 
 ### 6.3 Health check path
 
-Use `/api/gateway/status` (as `docker-compose.yml` does) or `/health/live` — **not** `/api/v1/health`, which belonged to the Hub API (removed).
+Use `/health/ready` (as `docker-compose.yml` does) or `/health/live` — **not** `/api/v1/health`, which belonged to the Hub API (removed).
 
 ---
 
@@ -349,38 +352,35 @@ form the text uses, or add the variants.
 
 ### 8.1 Version drift
 
-Three independent version strings:
-- `pyproject.toml`: `0.3.0`
-- `kazma.yaml agent.version`: `0.2.0`
-- CLI `--help` text: `v0.2.0`
-
-They are **not** synced. Don't rely on any single one for "the Kazma version."
+`pyproject.toml` decides the version. `agent.version` in `kazma.yaml` carries the same number, but Kazma does not show that one. `kazma --version` adds the short Git SHA when it knows it.
 
 ### 8.2 `models.router` does not import LiteLLM
 
-`models.router: kazma` is a **label**. Kazma never `import litellm`. To use a LiteLLM **proxy** for OpenAI-compatible providers, set `KAZMA_LITELLM_URL` (or `llm.gateway.url`). Native Anthropic/Azure/Bedrock/Gemini and local Ollama/LM Studio stay direct. `KAZMA_LITELLM=0` disables it. You can also point one provider's `base_url` at `http://host:4000/v1`.
+`models.router: kazma` is a **label**. Kazma never `import litellm`. To use a LiteLLM **proxy** for OpenAI-compatible providers, set `KAZMA_LITELLM_URL` (or `llm.gateway.url`). Native Anthropic/Azure/Bedrock/Gemini stay direct, and local Ollama/LM Studio too unless `KAZMA_LITELLM_LOCAL=1`. A proxy on another machine also needs its key (`LITELLM_MASTER_KEY`); without it the calls go straight to the provider. `KAZMA_LITELLM=0` disables it. You can also point one provider's `base_url` at `http://host:4000/v1`.
 
 ### 8.3 Checking DeepSeek and Anthropic keys {#83-envexample-lists-unused-env-vars}
 
 Check the saved key in Settings first. If it is blank, check `DEEPSEEK_API_KEY` for DeepSeek or `ANTHROPIC_API_KEY` for Anthropic.
 
-### 8.4 `mcp.servers[].trust: trusted` skips approvals
+### 8.4 `mcp.servers[].trust: trusted` and approvals
 
-`trust: trusted` on an MCP server skips the approval card for that server's tools, except tools named like credentials; in production (`KAZMA_PRODUCTION=1`) it is ignored unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. Keep the default, `approval_required`, unless you trust every tool the server exposes. "Trust tiers" beyond this are not a code feature. (This page called the setting a no-op until 2026-09-30.)
+In a chat, Kazma shows an approval card for every MCP tool, whatever the server's `trust`, unless you listed the tool in `KAZMA_MCP_SAFE_ALLOWLIST` or already allowed it in this chat. The mark counts in a second check behind the chat: there a `trusted` server's ordinary reads run without a card, while changes, unclear names and reads of keys still ask. In production `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`; with Spaces on, neither the mark nor the allowlist counts outside the owner's personal space. Keep the default, `approval_required`, unless you trust every tool the server exposes. "Trust tiers" beyond this are not a code feature. (This page called the setting a no-op until 2026-09-30.)
 
-### 8.5 `/undo` and `/edit` are stubs
+### 8.5 `/undo` and `/edit`
 
-Both slash commands exist in the help system but are explicitly "not yet implemented" (`slash_commands.py:257, 267`). Don't advertise them to users.
+`/undo` removes the last assistant reply. `/edit <text>` replaces it or adds a reply if the conversation has messages but no assistant reply. If a decision or its execution is pending, both commands ask you to try again later.
+
+When a reply is removed or replaced, Kazma also tries to forget what it remembered from that turn. The command reports whether that succeeded, is pending or needs attention on the Memory page.
 
 ### 8.6 `UnifiedModelRegistry` is just `ModelRegistry`
 
-The alias (`model_registry.py:950`) exists for backward compatibility. They are the same class.
+The alias (`model_registry.py`) exists for backward compatibility. They are the same class.
 
 ---
 
 ## 9. Diagnostics checklist
 
-When something is wrong, run through these:
+When something is wrong, run through these. The addresses assume the default port 9090, and these routes need a signed-in request (§15.3).
 
 ```bash
 # 1. Is the server up? Versions sane?
@@ -420,14 +420,18 @@ for name in ("kazma_core", "kazma_gateway", "kazma_ui"):
 
 ### 9.1 Where the data lives
 
+On a PostgreSQL install the first four are tables in that database, not these files.
+
 - Settings ConfigStore → `kazma-data/settings.db`
 - Swarm TaskStore → `kazma-data/swarm_tasks.db`
 - Gateway sessions → `kazma-data/sessions.db`
-- LangGraph checkpoints → `kazma-data/checkpoints.db`
+- LangGraph checkpoints → `kazma-data/checkpoints.db` (with Spaces on, `checkpoints_<space>.db` for each other space)
 - Document store → `kazma-data/document-store/` (`documents.db` with the catalog, jobs, intake reservations and audit, plus the content-addressed files); on a Postgres install the jobs and, by default, the catalog are Postgres tables and only the files stay here. Readiness: `GET /api/documents/ops/readiness`
 - Console tracing → `KazmaTracer` (`backend="console"`) writes to stdout via `kazma_core/tracing/`
 
 ### 9.2 Inspect the TaskStore directly
+
+For a SQLite TaskStore, from the folder containing `kazma-data`:
 
 ```bash
 sqlite3 kazma-data/swarm_tasks.db \
@@ -449,15 +453,12 @@ On a system without an NVIDIA GPU or driver, this errors and `kazma_core/telemet
 ```python
 from kazma_core.model_registry import reset_model_registry
 from kazma_core.swarm.engine import set_swarm_engine
-from kazma_core.tracing import get_trace_store
 import kazma_core.tracing as _tracing
 
 reset_model_registry()
 set_swarm_engine(None)
-ts = get_trace_store()
-ts._traces.clear(); ts._total_cost = 0.0; ts._total_tokens = 0
-# or fully replace the global TraceStore:
-_tracing._trace_store = TraceStore()
+# Replace the global TraceStore, including its totals:
+_tracing._trace_store = _tracing.TraceStore()
 ```
 
 ---
@@ -474,7 +475,7 @@ _tracing._trace_store = TraceStore()
 1. Confirm the handler is registered: `gateway_manager.on_message(create_graph_handler(agent))`.
 2. Check adapter logs for `getMe` validation — `adapters/telegram.py` calls `getMe` on startup and sets `_running = False` on a bad token.
 3. `deleteWebhook` is called automatically in `TelegramAdapter.listen()` — verify it ran.
-4. If `allowed_users` is non-empty, only those Telegram user IDs are processed (`TelegramAdapter.set_allowed_users([...])`). If it is empty, the bot is private: only the owner's own account Kazma knows is answered, and a stranger writing to the bot privately is told so, with their id, once a day ([Who a chat app answers](./gateways-and-platforms.md#who-it-answers)).
+4. With Spaces on, the sender's chat-app account must be linked to an enabled Kazma account. With Spaces off: if `allowed_users` is non-empty, only those Telegram user IDs are processed (`TelegramAdapter.set_allowed_users([...])`). If it is empty, the bot is private: only the owner's own account Kazma knows is answered, and a stranger writing to the bot privately is told so, with their id, once a day ([Who a chat app answers](./gateways-and-platforms.md#who-it-answers)).
 5. Inspect `gateway.stats` for `handler_registered` and `queue_depth`.
 
 ### 10.2 Telegram 401 / 403 / 409 / 400 errors
@@ -527,15 +528,15 @@ To trace into the graph/swarm, add it to the graph state or `SwarmTask.metadata`
 
 ### 11.1 Provider shows "down"/"degraded" / Test Connection fails
 
-**Symptom:** a provider card in **Settings → Providers & Connectors** shows `down`/`degraded`, or **Test Connection** returns `Cannot connect to &lt;base_url&gt;` / `Cannot connect to &lt;base_url&gt; (connection failed)` / `HTTP 401`.
+**Symptom:** a provider card in **Settings → Providers & Connectors** shows **Unreachable** or **Chat failing**, or **Test Connection** returns `Cannot connect to &lt;base_url&gt;` / `Cannot connect to &lt;base_url&gt; (connection failed)` / `HTTP 401`.
 
 **Cause:** Base URL wrong/unreachable; API key missing/expired/invalid; provider disabled; or the provider's `/models` endpoint isn't OpenAI-compatible. `Cannot connect to &lt;base_url&gt; (connection failed)` (previously the unhelpful `HTTP None:`) means every candidate endpoint threw — typically a wrong host/port, or **the server runs in WSL but the local provider (Ollama/LM Studio) runs on the Windows host**: inside WSL, `127.0.0.1` is the WSL VM, not Windows. Point the provider's Base URL at the host running the daemon (the WSL gateway IP — `ip route show default`).
 
-**Fix:** Edit the provider, verify the **Base URL**, paste the current key, click **Test Connection** (backend hits `/models` and reports latency or the exact HTTP error). The **Save** button is disabled until the test passes. On `401`, regenerate the key from the provider dashboard. For local servers (Ollama, LM Studio), ensure the server is running and the URL has the `/v1` suffix (e.g., `http://127.0.0.1:11434/v1`).
+**Fix:** Edit the provider, verify the **Base URL**, paste the current key, click **Test Connection** (it sends the model one short message and says what failed). **Save** opens once the test answered; a failed test offers **Save anyway**. On `401`, regenerate the key from the provider dashboard. For local servers (Ollama, LM Studio), ensure the server is running and the URL has the `/v1` suffix (e.g., `http://127.0.0.1:11434/v1`).
 
 ### 11.2 Platform connector test fails (Telegram / Discord / Slack)
 
-**Cause:** token not saved; token revoked; Slack needs a **Bot Token** (`xoxb-...`) for the polling Web API adapter (no Socket Mode); Discord expects `Authorization: Bot &lt;TOKEN&gt;`.
+**Cause:** token not saved; token revoked; Slack needs a **Bot Token** (`xoxb-...`) and uses Socket Mode with an app-level token (`SLACK_APP_TOKEN`), otherwise polling; Discord expects `Authorization: Bot &lt;TOKEN&gt;`.
 
 **Fix:** the platform's **Test** saves the card, then checks each step from the token to the last message that reached Kazma, and says which one failed ([what each Test checks](./gateways-and-platforms.md#connector-test)). A token you save is used straight away: the running adapter is rebuilt with it within a second, with no Refresh or restart ([how](./gateways-and-platforms.md#saved-settings-apply)). If the Test says the connection is down with `invalid_auth`, the platform refused the token you saved: generate a new one and save it.
 
@@ -543,18 +544,18 @@ To trace into the graph/swarm, add it to the graph state or `SwarmTask.metadata`
 
 **Symptom:** you edit a provider, leave the API key field as `****XXXX`, save, and the provider stops authenticating.
 
-**Cause:** the backend preserves the existing secret **only** when it recognizes the value as a masked placeholder (`***` or containing `****`). An unexpected format can be saved as the real key.
+**Cause:** the backend preserves the existing secret **only** when it recognizes the value as a masked placeholder (`***` or containing `****`). An unexpected format can be saved as the real key. This holds only for the same address: when you change the address, enter the key again.
 
 **Fix:** leave the masked value unchanged to keep the existing secret, **or** clear the field and paste the full new secret. If you suspect the placeholder was saved, clear + repaste + Test + Save. Verify:
 ```python
 from kazma_core.model_registry import get_model_registry
-provider = get_model_registry().get_provider("openai")
-print(provider.get("api_key", "")[:4])   # should NOT be "****"
+provider = get_model_registry().get_provider("openai") or {}
+print("***" in (provider.get("api_key") or ""))   # should be False
 ```
 
 ### 11.4 Test-before-save behavior
 
-Save is disabled for any provider/connector until **Test Connection** succeeds (new entries and edits). For existing entries, opening the modal pre-fills the masked secret and marks the entry tested, so you can save without re-testing if the secret is unchanged.
+Save is disabled for any provider/connector until **Test Connection** succeeds (new entries and edits). For existing entries, opening the modal pre-fills the masked secret and marks the entry tested, so you can save without re-testing if the secret is unchanged. A failed provider test offers **Save anyway**, and a speech provider needs no chat test. The chat apps' cards differ: their **Test** saves the card first (§11.2).
 
 ---
 
@@ -568,7 +569,7 @@ Save is disabled for any provider/connector until **Test Connection** succeeds (
 
 ### 12.2 Search returns nothing / flaky results
 
-**Cause:** DuckDuckGo rate limits; Bing HTML fallback is fragile.
+**Cause:** without SearXNG, Kazma is left with Tavily (when allowed), the fragile Bing HTML page and Wikipedia; DuckDuckGo is not asked.
 
 **Fix:** Run SearXNG and set `KAZMA_SEARXNG_URL`. Page acquisition has a separate local-only policy; hosted services require explicit mode and provider allowlist permission. See [Web research](web-research).
 
@@ -607,7 +608,7 @@ charges remain unavailable. Ordinary status polling does not query providers.
 
 ### 13.1 Dashboard freezes / metrics stop updating
 
-**Cause:** a synchronous call in the 2 s refresh path is blocking the Textual event loop. `MetricsDashboard._do_refresh()` (`kazma-tui/kazma_tui/dashboard.py`) calls `TraceStore.recent()`, `MetricsCollector.get_all_metrics()`, and `SwarmEngine._workers` synchronously — any block freezes the UI. An exception every refresh leaves metrics stuck at their last good value.
+**Cause:** a source the 2 s refresh reads is slow or fails. `MetricsDashboard._do_refresh()` (`kazma-tui/kazma_tui/dashboard.py`) asks `/api/swarm/status`, `TraceStore.recent()` and `MetricsCollector.get_all_metrics()` and waits for each, so one slow source holds up every card.
 
 **Fix:** check logs for `Dashboard refresh failed`; ensure `psutil` is installed and `kazma-core` importable. To isolate a blocking custom source, inject it from the constructor (`MetricsDashboard(hardware_monitor=..., trace_store=..., ...)`).
 
@@ -623,7 +624,7 @@ Verify the sources import, then generate some trace activity (RPM is `N/A` when 
 
 ### 13.3 VRAM card shows N/A / 0.0
 
-**Cause:** `kazma_core/telemetry.py` shells out to `nvidia-smi`. If it's not in `PATH`, the driver is missing, the subprocess times out, or the GPU is non-NVIDIA, it falls back to zeros (debug-level log).
+**Cause:** `kazma_core/telemetry.py` shells out to `nvidia-smi`. If it's not in `PATH`, the driver is missing, the subprocess times out, or the GPU is non-NVIDIA, it falls back to zeros (the log says why: INFO when the command is missing or fails, DEBUG for anything else).
 
 **Fix:**
 ```bash
@@ -633,12 +634,12 @@ If that fails, the TUI can't show VRAM — install the NVIDIA driver / add `nvid
 
 ### 13.4 TUI crashes on startup (import error / Python &lt; 3.11)
 
-**Cause:** `textual` not installed; Python older than 3.11; `ModelRegistry` not initialized before the TUI header composes (`header.py` calls `get_model_registry()`); or a `kazma-core` import failing.
+**Cause:** `textual` not installed; Python older than 3.11.5 (or 3.15 and newer); or a `kazma-core` import failing. A missing model registry does not crash it: the header then shows that the model is unknown.
 
 **Fix:**
 ```bash
 uv pip install -e ".[tui]"
-python --version        # must be ≥ 3.11
+python --version        # must be ≥ 3.11.5 and < 3.15
 ```
 ```python
 from kazma_core.config_store import get_config_store
@@ -654,17 +655,17 @@ main()
 
 ### 13.1 `kazma.yaml` disagrees with the running config
 
-**Cause:** ConfigStore (`config_store.py`) overrides `kazma.yaml` at runtime. The SQLite DB (`kazma-data/settings.db`) is the source of truth for any key written via the UI/CLI/code; env vars override both.
+**Cause:** ConfigStore (`config_store.py`) overrides `kazma.yaml` at runtime. The settings database (`kazma-data/settings.db`, or PostgreSQL) is the source of truth for any key written via the UI/CLI/code. Where a setting also has an environment variable, that one usually wins over both; `agent.tool_timeout_seconds` is an exception ([Environment variables](../reference/environment-variables.md)).
 
 **Fix:**
 ```python
 from kazma_core.config_store import get_config_store
 cs = get_config_store()
 print(cs.get("llm.model"), cs.get("registry.active_model"))   # active values
-print(cs.export_yaml())                                         # YAML base
+print(cs.export_yaml())                                         # kazma.yaml with your saved settings over it
 cs.delete("registry.active_model")                              # revert one key to YAML default
 ```
-For a full reset: `rm kazma-data/settings.db` (loses **all** runtime settings) and restart.
+For a full reset: `rm kazma-data/settings.db` (loses **all** runtime settings) and restart. On PostgreSQL the settings are in the database, not in this file.
 
 ### 13.2 `kazma` command not found / entry point missing
 
@@ -733,7 +734,7 @@ Raise the per-task timeout for genuinely long work: `\{"workers": ["worker-1"], 
    ```
 3. Open the browser console for `swarm.js` errors; confirm the SSE stream responds:
    ```bash
-   curl -N http://localhost:9090/api/swarm/tasks/&lt;task_id&gt;/stream
+   curl -N http://localhost:9090/api/swarm/tasks/<task_id>/stream
    ```
 
 ### 14.4 Results Dashboard empty / task-detail modal blank
@@ -742,13 +743,13 @@ Raise the per-task timeout for genuinely long work: `\{"workers": ["worker-1"], 
 
 **Fix:**
 ```bash
-curl http://localhost:9090/api/swarm/tasks/&lt;task_id&gt;
+curl http://localhost:9090/api/swarm/tasks/<task_id>
 ```
 The response should carry `task_id`, `status`, `worker_results`, `aggregated_output`, `synthesized_output`, `duration_seconds`, `total_cost`, `total_tokens` at the top level. If a new field is missing, promote it from the nested `result` dict in `_flatten_swarm_task()`. Confirm the `task-detail-modal` element exists in `templates/swarm.html` and that `swarm.js` `renderTaskDetailHTML()` reads `task.worker_results` / `task.individual_opinions` / `task.synthesized_output`.
 
 ### 14.5 Task history lost on restart
 
-**Cause:** `SwarmEngine` was created without a shared `TaskStore`, so tasks live only in-memory and are lost on restart. The default `TaskStore` writes to `kazma-data/swarm_tasks.db`.
+**Cause:** `SwarmEngine` was created without a shared `TaskStore`, so tasks live only in-memory and are lost on restart. On SQLite the default `TaskStore` writes to `kazma-data/swarm_tasks.db`.
 
 **Fix:**
 ```python
@@ -782,14 +783,15 @@ payload = {
     "workers": ["worker-1", "worker-2"],
     "task": "...",
     "type": "pipeline",
-    "metadata": {"hitl_checkpoints": [1]},   # pause before step 1
+    "metadata": {"hitl_checkpoints": [1]},   # pause after step 1
 }
 ```
 ```bash
-curl -X POST http://localhost:9090/api/swarm/tasks/&lt;task_id&gt;/approve
-curl -X POST http://localhost:9090/api/swarm/tasks/&lt;task_id&gt;/reject
+curl -X POST http://localhost:9090/api/swarm/tasks/<task_id>/approve
+# Or, to reject instead:
+curl -X POST http://localhost:9090/api/swarm/tasks/<task_id>/reject
 ```
-Ensure `restore_paused_tasks()` runs on startup (else paused tasks auto-reject on their `checkpoint_timeout` — see [§3.3](#33-pipeline-tasks-stay-paused-after-restart)).
+Ensure `restore_paused_tasks()` runs on startup (the server does this, `kazma_ui/app.py`): without it a task paused before a restart can be neither approved nor auto-rejected — see [§3.3](#33-pipeline-tasks-stay-paused-after-restart).
 
 ---
 
@@ -829,11 +831,11 @@ curl http://127.0.0.1:9091/health
 # expect JSON with "status":"ok"
 ```
 
-### 15.1 Server won't start on public bind without secret
+### 15.1 Server stops at the sign-in secret check
 
-**Cause:** CLI/serve refuse non-loopback bind when `KAZMA_SECRET` is missing, or refuse the known-bad historical default secret.
+**Cause:** Every launcher stops if `KAZMA_SECRET` contains an example value. The launch commands also require a secret for a non-loopback address.
 
-**Fix:**
+**Fix:** Set at least 32 random characters in the installation's `.env` and update any environment override. For local startup, you can instead remove the line and unset the variable so Kazma generates a secret.
 
 ```bash
 # First set a strong KAZMA_SECRET in the installation's .env file.
@@ -918,7 +920,7 @@ and the [operator runbook](https://github.com/KazmaAI/kazma/blob/main/docs/DURAB
 | Result list unavailable or live stream disconnected | Persistent page warning and saved session/job status | Restore the connection and reload status; do not infer empty results or success from a failed read. |
 | External notification requested, failed or uncertain | Notification receipt and configured ops routes | Only platform acceptance is delivered. Inspect the route; uncertain sends are not automatically replayed. |
 | Credit balance unknown/stale or provider failure | Cached status, actual response code and last balance observation | An explicit permitted refresh obtains a newer supported balance; local request allowances are not billed credits. |
-| New background session refused for history capacity | Combined session history, including older chat-search rows; 256 rows/128MiB | Review/export and deliberately delete settled history to free capacity. Archiving alone does not free it; no automatic deletion occurs. |
+| New background session refused for history capacity | Research history is full: 256 sessions or 128 MiB. Chat searches have their own allowance and do not count | Review/export and deliberately delete settled history to free capacity. Archiving alone does not free it; no automatic deletion occurs. |
 | Research/crawl monitoring unavailable | The alert's own text names the cause and how long; server logs and settings storage | The alert is sent only after the monitor has not run for 5 minutes (a database or Docker restart passes before then), and a "monitoring is back" message follows when it runs again. The bell shows a missed check at once. Restore storage or the monitor fault. |
 
 See [Web research](web-research#progress-and-result-alerts) for local-first
@@ -928,10 +930,10 @@ scope, explicit recovery and browser platform limits.
 
 This file consolidates audits plus the former operator guide (`archive/docs-loose/TROUBLESHOOTING.md` — folded into §1.6–1.9 and §9–14). Gotchas:
 
-1. **Memory is opt-in (§2.1)** — don't assume recall.
-2. **Three HITL lists (§3.2)** — adding a danger tool in one place isn't enough.
+1. **Memory is on by default (§2.1)** — recall by meaning needs the `rag` extra or a remote embedder; without one only keywords match.
+2. **Danger tools (§3.1)** — chat and swarm share one list, `CANONICAL_DANGER_TOOLS`; MCP tools are decided separately (§8.4).
 3. **`KAZMA_SECRET` gates approval auth (§3.2)** — set it always.
 4. **Default port 9090** (§15.1) — old samples may say 8000.
-5. **No 429 handling (§1.4)** — proxy or throttle externally.
+5. **429 handling (§1.4)** — Kazma waits and retries (`Retry-After` when given) and can try a backup model. An exhausted balance needs you.
 6. **Two HITL mechanisms (§3.2 vs §14.6)** — `/api/approve/{thread_id}` vs swarm task approve.
 7. **Always `get_config_store()`** (§4.1, §1.9) — never construct `ConfigStore()` for the shared DB.

@@ -184,6 +184,11 @@ def vault_delete(*names: str) -> None:
     _raw_delete(tuple(_vault_name(name) for name in names))
 
 
+def ms_tenant_fixed() -> bool:
+    """Whether the environment sets the Microsoft organization: the page's field is closed then."""
+    return bool(_env("EMAIL_MS_TENANT_ID"))
+
+
 def account_env(variable: str, default: str = "") -> str:
     """A mailbox's or calendar's environment value for the bound space.
 
@@ -192,6 +197,8 @@ def account_env(variable: str, default: str = "") -> str:
     reads its own copy in the vault (``env_secret_name``): the process
     environment -- ``.env`` and what the owner's connects set -- is never
     its."""
+    if variable == "EMAIL_MS_TENANT_ID":
+        return _env(variable) or vault_retrieve("email.microsoft.tenant_id") or default
     if variable in _INSTALL_VARIABLES:
         return _env(variable, default)
     from kazma_core.spaces.connected_accounts import env_secret_name
@@ -402,6 +409,7 @@ def status_summary() -> dict[str, Any]:
         "accounts": aliases,
         "ms_client_id_set": bool(ms_cid),
         "ms_tenant_id": account_env("EMAIL_MS_TENANT_ID", "common") or "common",
+        "ms_tenant_fixed": ms_tenant_fixed(),
         "presets": {
             "gmail": {"imap": "imap.gmail.com", "pop": "pop.gmail.com", "smtp": "smtp.gmail.com"},
             "microsoft": {

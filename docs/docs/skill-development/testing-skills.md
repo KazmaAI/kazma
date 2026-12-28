@@ -11,7 +11,7 @@ Prefer **pytest** against your tool functions and hub validation against the pac
 ## Native tools skill
 
 ```text
-my_skill/
+my_skill/                 # in kazma-skills/kazma_skills/native/
   skill_manifest.yaml
   tools.py
   tests/
@@ -21,7 +21,7 @@ my_skill/
 ```python
 # tests/test_tools.py
 import pytest
-from tools import example_echo  # or import path under kazma_skills.native…
+from kazma_skills.native.my_skill.tools import example_echo
 
 @pytest.mark.asyncio
 async def test_example_echo():
@@ -29,21 +29,27 @@ async def test_example_echo():
     assert "Hello" in out
 ```
 
+Run it from the repository root:
+
+```bash
+python scripts/wt_pytest.py kazma-skills/kazma_skills/native/my_skill/tests/test_tools.py -v
+```
+
 ## Hub package validation
 
 ```bash
-kazma hub validate ./my_skill
-kazma hub check-certification ./my_skill
+kazma hub validate ./kazma-skills/kazma_skills/native/my_skill
+kazma hub check-certification ./kazma-skills/kazma_skills/native/my_skill
 ```
 
-Manifest unit test:
+Add this manifest unit test to the same test file:
 
 ```python
 import yaml
 from pathlib import Path
 
 def test_manifest_loads():
-    data = yaml.safe_load(Path("skill_manifest.yaml").read_text(encoding="utf-8"))
+    data = yaml.safe_load((Path(__file__).resolve().parents[1] / "skill_manifest.yaml").read_text(encoding="utf-8"))
     assert data.get("name")
     assert "tools" in data or data.get("entry_point")
 ```

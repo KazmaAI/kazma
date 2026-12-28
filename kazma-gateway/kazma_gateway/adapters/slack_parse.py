@@ -6,7 +6,7 @@ from typing import Any
 
 from kazma_gateway.gateway import Attachment, IncomingMessage
 
-__all__ = ["is_new_message", "parse_message_event"]
+__all__ = ["is_new_message", "parse_message_event", "without_bot_mention"]
 
 #: Message subtypes that are a new message to read. A file shared with or
 #: without words is ``file_share``; any other subtype (an edit, a deletion,
@@ -21,7 +21,18 @@ def is_new_message(event: dict[str, Any]) -> bool:
     return (event.get("subtype") or "") in _NEW_MESSAGE_SUBTYPES
 
 
-def parse_message_event(event: dict[str, Any] | None) -> IncomingMessage | None:
+def without_bot_mention(text: str, bot_user_id: str, *, addressed: bool = False) -> str:
+    """*text* without our own leading mention and the comma or colon after it.
+
+    *addressed*: Slack says the message names us (``app_mention``), so its
+    leading mention is ours also while our id is unknown."""
+    head, closed, rest = (text or "").lstrip().partition(">")
+    named = head.partition("|")[0]
+    ours = named == f"<@{bot_user_id}" if bot_user_id else addressed and named.startswith("<@")
+    return rest.lstrip(",:;،؛").lstrip() if closed and ours else text
+
+
+def parse_message_event(event: dict[str, Any] | None, *, bot_user_id: str = "") -> IncomingMessage | None:
     """Parse a raw Slack event dict into an IncomingMessage.
 
     Returns None for events that should be skipped (bot messages,
@@ -54,11 +65,7 @@ def parse_message_event(event: dict[str, Any] | None) -> IncomingMessage | None:
     if not text and not raw_files:
         return None
 
-    # Strip leading @bot mention on app_mention events
-    if event_type == "app_mention" and text:
-        parts = text.split(maxsplit=1)
-        if parts and parts[0].startswith("<@"):
-            text = parts[1] if len(parts) > 1 else ""
+    text = without_bot_mention(text, bot_user_id, addressed=event_type == "app_mention") or ("" if raw_files else text)
 
     ts = event.get("ts", "")
     team_id = event.get("team", "")

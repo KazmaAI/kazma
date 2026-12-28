@@ -17,7 +17,6 @@ faulthandler.enable()
 # Can override the app factory via environment variable
 app_factory = "kazma_ui.app:create_app"
 
-_KNOWN_BAD_SECRET = "kazma-local-dev-secret"
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
@@ -56,20 +55,18 @@ def _bootstrap_bind_and_secret() -> str:
     # load_dotenv() (audit 2026-09-22).
     from kazma_core.env_files import load_env_files
 
+    from kazma_core.security.boot_guard import secret_refusal
+
     load_env_files()
+    if refusal := secret_refusal():
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
+
     from kazma_ui.database_reach import stop_without_the_database
 
     stop_without_the_database("serve")
     host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
     existing = (os.environ.get("KAZMA_SECRET") or "").strip()
-
-    if existing == _KNOWN_BAD_SECRET:
-        print(
-            "\n  [SECURITY] KAZMA_SECRET is the old hardcoded default — "
-            "refusing to start. Unset it or set a strong random secret.\n",
-            file=sys.stderr,
-        )
-        sys.exit(1)
 
     if not existing:
         if not _is_loopback(host):

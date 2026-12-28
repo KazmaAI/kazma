@@ -236,8 +236,7 @@ def export_bundle(
     #    so path-rewrite has one clean target.
     _log("Exporting workspaces…")
     try:
-        _export_workspaces(staging / "data" / _WORKSPACES_BUNDLE_NAME)
-        manifest.source_workspace_root = _detect_active_workspace_root()
+        manifest.source_workspace_root = _export_workspaces(staging / "data" / _WORKSPACES_BUNDLE_NAME)
     except Exception as exc:
         failures.append("workspaces could not be exported")
         logger.warning("[migrate:export] workspaces export failed: %s", exc)
@@ -493,7 +492,9 @@ def _copy_file(src: Path, dest: Path, rel: str, failures: list[str], skip: Path)
         return
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
+        from kazma_core.backup.data_files import copy_asset
+
+        copy_asset(src, dest)
     except OSError as exc:
         if src.exists():
             failures.append(f"{rel} ({exc.strerror or exc})")
@@ -534,15 +535,17 @@ def _count_tables(db_path: Path) -> dict[str, int]:
     return counts
 
 
-def _export_workspaces(dest: Path) -> None:
-    """Write a SQLite file containing only the ``workspaces`` table.
+def _export_workspaces(dest: Path) -> str:
+    """Write a SQLite file containing only the ``workspaces`` table, each row with its
+    space. Returns the folder in use, with Spaces on the owner's ("" for none).
 
     Reads via WorkspaceStore (backend-agnostic) so it works under Postgres too.
     """
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, OWNER_SPACE_ID, bind_scope
     from kazma_core.stores.workspaces import WorkspaceStore
 
     store = WorkspaceStore()
-    workspaces = store.list_workspaces()
+    workspaces = store.rows_of_every_space()
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
@@ -553,36 +556,29 @@ def _export_workspaces(dest: Path) -> None:
             CREATE TABLE workspaces (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL,
                 created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0,
-                repo_url TEXT, owner TEXT, repo TEXT, default_branch TEXT, is_github INTEGER
+                repo_url TEXT, owner TEXT, repo TEXT, default_branch TEXT, is_github INTEGER,
+                space_id TEXT NOT NULL DEFAULT 'default'
             )
             """
         )
         for w in workspaces:
             conn.execute(
                 "INSERT INTO workspaces "
-                "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,space_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     w["id"], w["name"], w["root_path"], w["created_at"],
                     1 if w.get("is_active") else 0,
                     w.get("repo_url"), w.get("owner"), w.get("repo"),
                     w.get("default_branch"), 1 if w.get("is_github") else (None if w.get("is_github") is None else 0),
+                    w["space_id"],
                 ),
             )
         conn.commit()
     finally:
         conn.close()
-
-
-def _detect_active_workspace_root() -> str:
-    """The active workspace's root_path (empty if none)."""
-    try:
-        from kazma_core.stores.workspaces import get_workspace_store
-
-        active = get_workspace_store().get_active_workspace()
-        return (active or {}).get("root_path", "") or ""
-    except Exception:
-        return ""
+    with bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID):
+        return (store.get_active_workspace() or {}).get("root_path") or ""
 
 
 def _export_document_store(

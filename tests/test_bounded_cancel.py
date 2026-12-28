@@ -128,28 +128,30 @@ async def test_wait_then_cancel_lets_a_task_finish_then_bounds_the_cancel():
     await stuck
 
 
+@pytest.mark.parametrize("limit", [lambda: None, lambda: asyncio.timeout(None)], ids=["plain", "pausable"])
 @in_moved_time
-async def test_wait_for_bounded_returns_raises_and_times_out_within_its_bound():
+async def test_wait_for_bounded_returns_raises_and_times_out_within_its_bound(limit):
     async def value() -> int:
         return 7
 
     async def fails() -> None:
         raise KeyError("k")
 
-    assert await wait_for_bounded(value(), 1.0, what="value") == 7
+    assert await wait_for_bounded(value(), 1.0, what="value", deadline=limit()) == 7
     with pytest.raises(KeyError):
-        await wait_for_bounded(fails(), 1.0, what="fails")
+        await wait_for_bounded(fails(), 1.0, what="fails", deadline=limit())
 
     release = asyncio.Event()
     start = now()
     with pytest.raises(TimeoutError):
-        await wait_for_bounded(_swallow_cancels(release), 0.2, what="stuck", cancel_timeout=0.5)
+        await wait_for_bounded(_swallow_cancels(release), 0.2, what="stuck", cancel_timeout=0.5, deadline=limit())
     assert now() - start == pytest.approx(0.7)
     release.set()
 
 
+@pytest.mark.parametrize("limit", [lambda: None, lambda: asyncio.timeout(None)], ids=["plain", "pausable"])
 @pytest.mark.asyncio
-async def test_wait_for_bounded_cancels_its_awaitable_when_the_caller_is_cancelled():
+async def test_wait_for_bounded_cancels_its_awaitable_when_the_caller_is_cancelled(limit):
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -161,7 +163,7 @@ async def test_wait_for_bounded_cancels_its_awaitable_when_the_caller_is_cancell
             cancelled.set()
             raise
 
-    outer = asyncio.create_task(wait_for_bounded(inner(), 30, what="inner"))
+    outer = asyncio.create_task(wait_for_bounded(inner(), 30, what="inner", deadline=limit()))
     await started.wait()
     outer.cancel()
     with pytest.raises(asyncio.CancelledError):

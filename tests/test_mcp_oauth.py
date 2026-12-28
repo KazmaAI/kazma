@@ -119,6 +119,11 @@ class _FakeConfigStore:
     def set(self, key: str, value) -> None:
         self._data[key] = value
 
+    def atomic_update(self, key, updater):
+        value = updater(self.get(key))
+        self.set(key, value)
+        return value
+
     def delete(self, key: str) -> bool:
         return self._data.pop(key, None) is not None
 

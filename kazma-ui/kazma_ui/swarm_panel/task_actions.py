@@ -163,6 +163,17 @@ async def retry_task(task_id: str, *, acknowledge_unknown: bool = False) -> dict
                 "tools": exc.tools}
     if new_task is None:
         return {"ok": False, "code": "not_found", "message": f"Task '{task_id}' not found"}
+    from kazma_core.swarm.task import TaskType
+
+    if getattr(new_task, "type", None) == TaskType.PIPELINE:
+        from kazma_core.swarm.pipeline_steps import pipeline_steps
+        from kazma_ui.i18n import current_language
+
+        workers, errors = await asyncio.to_thread(
+            pipeline_steps, engine, new_task.workers, lang=current_language(), on_demand=True)
+        if errors:
+            return {"ok": False, "code": "pipeline_invalid", "message": " ".join(errors)}
+        new_task.workers = workers
     await _dispatch(engine, new_task)
     return {"ok": True, "code": "retried", "message": f"Retrying task '{task_id}' as '{new_task.id}'",
             "old_task_id": task_id, "new_task_id": new_task.id}

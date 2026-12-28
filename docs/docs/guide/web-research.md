@@ -197,7 +197,7 @@ The supervisor chooses tools; you do not need to name them unless you want contr
 
 | Tool | Role |
 |------|------|
-| `web_search` | Search (SearXNG → DuckDuckGo → Bing HTML → Wikipedia). Prefer `KAZMA_SEARXNG_URL`. |
+| `web_search` | Search (SearXNG → Tavily when allowed → Bing HTML → Wikipedia). Prefer `KAZMA_SEARXNG_URL`. |
 | `read_url` | One URL, **paged window** (`offset`, `max_chars`). Header shows total length + next offset. |
 | `read_url_to_file` | Full extract saved **inside the workspace** (default folder `KAZMA_RESEARCH_DIR`, usually `research/`). |
 | `crawl_page` | Native alias of `read_url` (advanced-web-crawler skill). |
@@ -287,13 +287,15 @@ recovery with their original scope; see the durable pipeline recovery section.
 
 ## Stronger search (SearXNG)
 
-`web_search` tries **SearXNG first**, then DuckDuckGo → Bing → Wikipedia.
-A backend that answers with nothing goes on to the next, and so does one whose
-results are mostly about something else: fewer than half of them hold a word of
-the query in their title, snippet or address. A search engine that blocks
-automated queries often answers that way rather than with nothing. Wikipedia is
-a full-text search of English Wikipedia articles, the last fallback when the
-other engines are rate-limited.
+`web_search` first asks SearXNG, which runs on your machine and sends the
+query to Google CSE, DuckDuckGo, Bing and Yahoo. SearXNG reads changes to
+`deploy/searxng/settings.yml` when its container restarts.
+
+Of SearXNG's results, Kazma puts those that hold a query word in the title,
+snippet or address first. If SearXNG answers with no results, or fewer than
+half of the shown results hold such a word, Kazma moves to the next service.
+The next services are Tavily when it is configured and allowed, then Bing's own
+page, and last a full-text search of English Wikipedia.
 
 | Setup | Command / env |
 |-------|----------------|
@@ -319,6 +321,13 @@ Page acquisition defaults to **local-only**: HTTP + local extraction, then local
 Chromium where needed. Public websites still require network access. Search engines,
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
+
+A page that answers HTTP 403 is asked once, then Kazma tries its own browser once.
+If that is refused too, or can't run, Kazma remembers the address for 30 minutes,
+for this space and until a restart. Two different refused pages close the whole site
+for that time; a page that opens before that ends the count. A refusal counts only for
+the name that got it: KazmaBot in saves and research, a browser's name in the chat. A
+hosted reader that you allow is still asked. Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
@@ -453,7 +462,7 @@ are required in addition to the settings below.
 - **Resilience applied transparently** across research + KB scrape paths:
   | Path | How proxy applies |
   |------|-------------------|
-  | `read_url` / `web_acquire.fetch_text` (httpx tier) | `get_scraping_client` + 429/403 retry |
+  | `read_url` / `web_acquire.fetch_text` (httpx tier) | `get_scraping_client` + 429 and transient 5xx retries |
   | **Playwright** recovery (`read_url` + KB ingest) | CDP HTTP broker → `get_scraping_client`; native Chromium traffic goes to a local deny proxy |
   | `crawl_site` link spider | `get_scraping_client` |
   | Deep research pipeline acquires | Same fetch ladder as above |
@@ -465,9 +474,9 @@ are required in addition to the settings below.
   | DuckDuckGo (`ddgs`) | Skipped visibly because its opaque origin fanout cannot enforce the shared origin policy |
   | Jina / Firecrawl **API** calls | **Direct** (third-party fetches the target; keep API keys off residential) |
   | LLM APIs | **Never** (`http_pool`) |
-  - **IP rotation** — a blocked IP retries from a new residential IP.
+  - **IP rotation** — a transient retry may use a different exit address. The plain request isn't repeated after HTTP 403.
   - **UA rotation** — curated pool in `proxy/client.py::USER_AGENT_POOL`.
-  - **429/403 retry with backoff** (1.5 s, 3 s) on the `read_url` httpx path.
+  - **429 and transient 5xx retries with backoff** (three pauses with jitter) on the `read_url` httpx path.
 - **Scraping-scoped only.** The proxy never touches LLM API calls.
 - **The proxy gets a page's address, not its name.** Kazma checks that a site's address is
   public and asks the proxy for a tunnel to exactly that address, with the site's

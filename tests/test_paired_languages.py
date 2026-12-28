@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from kazma_core.language_lock import detect_user_language
+from kazma_core.x_api.fixed_rules import broken_rule
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 2, 18, 0, tzinfo=timezone.utc)
@@ -1116,6 +1117,11 @@ def _help_lists_the_topics(rest: str) -> bool:
     return rest.strip().lower() in TOPIC_WORDS
 
 
+def _swarm_cost(case):
+    from kazma_core.swarm.worker import _Spending
+    return case[1] in _Spending.message(case[0], 5)
+
+
 def _swarm_timeout(case: tuple[str, str]) -> bool:
     from kazma_core.swarm.chat_delivery import _delivery_message
     from kazma_core.swarm.task import SwarmTask, TaskResult
@@ -1134,7 +1140,19 @@ def _worker_off(case: tuple[str, str]) -> bool:
     return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
 
 
+def _pipeline_steps(case: tuple[str, str, str]) -> bool:
+    from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+    lang, choose, missing = case
+    workers, errors = pipeline_steps(None, ["auto", "ghost"], lang=lang)
+    return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
+
+
 PAIRS: list[Pair] = [
+    Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
+         ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
+         ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
+    Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
@@ -1717,6 +1735,8 @@ PAIRS: list[Pair] = [
          "defend this", "دافع عن هذا", _summon_side, "support"),
     *[Pair(f"x_{group}_{name}", (M + "x_api/" + home,), en, ar, run, answer)
       for group, (run, home, rows) in _X_WORDS.items() for name, en, ar, answer in rows],
+    Pair("x_fixed_words", (M + "x_api/fixed_rules.py",), "Secret", "وبالسر",
+         lambda text: broken_rule(text, {"words": ["secret", "سر"]}, recipient="sam")[0], "words"),
     Pair("x_thread_sentences", (M + "x_api/thread_split.py",),
          ("Where is the harbor and when does it open today? Who keeps the key of the gate at night?", "latin"),
          ("أين يقع الميناء ومتى يفتح أبوابه اليوم؟ من يحتفظ بمفتاح البوابة في الليل حتى الصباح؟", "arabic"),
@@ -2383,12 +2403,16 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "env_files.py": "One encoding error in both languages together (test_env_bytes_utf16).",
     "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",
+    "kazma-core/kazma_core/arabic/direction.py":
+        "only an Arabic text runs from right to left, so only there a Latin name needs a mark before its sign; "
+        "the one Arabic word is the conjunction written against that name; tests/test_catalog_direction.py",
     "kazma-core/kazma_core/agent/task_preset.py":
         "the /long status lines, one English string and one Arabic string; "
         "language_lock.in_their_language picks by what the person wrote; nothing is decided "
@@ -2397,6 +2421,9 @@ DECLARED: dict[str, str] = {
         "the /long and /yolo replies, fixed strings in both languages; "
         "language_lock.in_their_language picks by what the person wrote; nothing is decided "
         "by Arabic text; tests/test_capacity_commands.py",
+    "kazma-gateway/kazma_gateway/adapters/slack_parse.py":
+        "the comma, colon or semicolon after the bot's own mention, Latin and Arabic in one strip: "
+        "the same rule for both languages; tests/test_slack_adapter.py",
     "kazma-gateway/kazma_gateway/adapters/whatsapp.py":
         "two short notes (a file it could not download, an approval only the owner may answer) "
         "written in both languages; WhatsAppAdapter._say passes the pair to "
@@ -2448,6 +2475,7 @@ DECLARED: dict[str, str] = {
     M + "documents/fidelity.py": "the fidelity corpus's EN/AR/bilingual cases (tests/test_document_fidelity.py)",
     M + "documents/hostile_corpus.py": "a hostile Arabic file name in the hostile corpus",
     M + "documents/ocr/neural.py": "Arabic OCR reading rules; tests/test_document_ocr_reading_rules.py",
+    M + "documents/service.py": "Bilingual OCR messages tested by tests/test_document_ocr_memory.py::test_chat",
     M + "documents/operations.py": "Arabic script ranges in fuzzy content checks",
     M + "documents/parsers/pdf_rtl.py": "right-to-left PDF reading; tests/test_document_pdf_rtl.py and "
                                          "tests/test_document_pdf_number_stays_beside_its_words.py (FA-230)",

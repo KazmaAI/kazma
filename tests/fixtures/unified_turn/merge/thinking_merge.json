@@ -1,5 +1,5 @@
 {
-  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The longer record of the same text wins; a different text is the later record.",
+  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The longer record of the same text wins; a different text is the later record. either_order: two records [text, total] of one thought, whichever comes first; total is its real length before any cut.",
   "cases": [
     {"name": "a later checkpoint of the same stretch grows it", "old": "The user asks", "new": "The user asks when.", "expect": "The user asks when."},
     {"name": "an older, shorter record never cuts it", "old": "The user asks when.", "new": "The user asks", "expect": "The user asks when."},
@@ -7,5 +7,15 @@
     {"name": "an empty record keeps what was there", "old": "The user asks when.", "new": "", "expect": "The user asks when."},
     {"name": "nothing before takes the new", "old": "", "new": "The user asks when.", "expect": "The user asks when."},
     {"name": "a different text is the later record", "old": "First idea.", "new": "Second idea.", "expect": "Second idea."}
+  ],
+  "either_order": [
+    {"name": "a thought that grew past the limit keeps its ending", "keep": ["\n\n[…]\n\nrstuvwxyz012345", 36], "drop": ["abcdefghijklmnop", 16]},
+    {"name": "also over a row from before the totals", "keep": ["\n\n[…]\n\nrstuvwxyz012345", 36], "drop": ["abcdefghijklmnop", null]},
+    {"name": "the whole text stays over its cut copy", "keep": ["أفكر الآن في الموعد.", 20], "drop": ["\n\n[…]\n\nالموعد.", 20]},
+    {"name": "a cut row from before the totals stays over a shorter end of it", "keep": ["\n\n[…]\n\nfghijklmnop", null], "drop": ["\n\n[…]\n\nmnop", 30]},
+    {"name": "a thought that got no room is not emptied", "keep": ["abcdefghij", 10], "drop": ["", 12]},
+    {"name": "a mark alone is no text", "keep": ["abcdefghij", 10], "drop": ["\n\n[…]\n\n", 12]},
+    {"name": "an emoji is one character", "keep": ["\n\n[…]\n\nabcde", null], "drop": ["😀😀😀😀", null]},
+    {"name": "no character is trimmed", "keep": ["\ufeffabcdefghij", null], "drop": ["abcde", null]}
   ]
 }

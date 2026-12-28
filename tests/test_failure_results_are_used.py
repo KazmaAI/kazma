@@ -591,6 +591,9 @@ DECLARED: dict[tuple[str, str, str], str] = {
      "cron.store.SQLiteCronStore.mark_alert_sent"):
         "False means the row was already marked (a mark is idempotent); a store failure "
         "raises sqlite3.Error to _drain_alerts",
+    # ── the migration's files ──
+    ("kazma-core/kazma_core/migration/exporter.py", "_copy_file", "backup.data_files.copy_asset"):
+        "False means a database's log, which the database's own copy holds; a failure raises OSError",
     # ── ops alerts ──
     ("kazma-core/kazma_core/observability/ops_alerts.py", "deliver_acknowledged",
      "observability.ops_alerts._deliver"):

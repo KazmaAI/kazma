@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from kazma_core.errors import validation_error
+from kazma_ui.json_body import check_switches
 
 # New POST operations receive receipts by default. Only declared reads bypass
 # them, so adding an endpoint cannot silently create another mutation path.
@@ -57,6 +58,12 @@ class IdeEffectRoute(APIRoute):
                 # Opaque/multipart requests still need a receipt; the original
                 # handler keeps responsibility for parsing and validating them.
                 payload = {"body_sha256": hashlib.sha256(raw).hexdigest()}
+            if path in ("/api/ide/apply_patch", "/api/ide/apply_patch_set") and isinstance(payload, dict):
+                patches = [payload] if path.endswith("/apply_patch") else payload.get("patches")
+                if isinstance(patches, list):
+                    for patch in patches:
+                        if (refused := check_switches(patch, "replace_all")) is not None:
+                            return refused
             if path == "/api/ide/git" and isinstance(payload, dict):
                 from kazma_core.ide.service import _is_readonly_git
 

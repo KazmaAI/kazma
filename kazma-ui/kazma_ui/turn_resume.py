@@ -170,18 +170,16 @@ def _created_epoch(value: Any) -> float:
         return 0.0
 
 
-def _open_effects(thread_id: str, since: float) -> list[str]:
-    """The tools of this turn whose receipt has no result (effect unknown)."""
+def _open_effects(thread_id: str, since: float) -> list[dict[str, Any]]:
+    """Unknown outcomes since this turn started, excluding settled cards."""
     from kazma_core.agent.effect_journal import _EffectJournal
     from kazma_core.paths import data_dir
 
-    unknown = []
-    for row in _EffectJournal(data_dir() / "tool_effects.db").inspect(thread_id):
-        if float(row.get("started_at") or 0) < since - 1:
-            continue
-        if row.get("state") != "completed" or row.get("result_uncertain"):
-            unknown.append(str(row.get("tool") or "a tool"))
-    return unknown
+    return _EffectJournal(data_dir() / "tool_effects.db").inspect(thread_id, open_since=since - 1)
+
+
+def _unknown_tools(rows: list[dict[str, Any]]) -> list[str]:
+    return [str(row.get("tool") or "a tool") for row in rows]
 
 
 async def _driven_now(thread_id: str) -> bool:
@@ -307,7 +305,7 @@ async def _find_cut_turns(checkpointer: Any, graph: Any, now: float | None = Non
             archived_chat = await asyncio.to_thread(_chat_archived, thread_id)
             routing = values.get("_gateway") or {}
             platform = str(routing.get("platform") or "web").lower()
-            unknown = await asyncio.to_thread(_open_effects, thread_id, _created_epoch(values.get("created_at")))
+            unknown = _unknown_tools(await asyncio.to_thread(_open_effects, thread_id, _created_epoch(values.get("created_at"))))
             if not still():
                 logger.info("[turn_resume] thread=%s: a turn started while the start pass read it; it is left",
                             thread_id[:12])
@@ -431,7 +429,7 @@ async def _stop_task_of_one_who_left(thread_id: str, whose: Any, led: Any) -> No
     unknown: list[str] = []
     if since:
         try:
-            unknown = await asyncio.to_thread(_open_effects, thread_id, since)
+            unknown = _unknown_tools(await asyncio.to_thread(_open_effects, thread_id, since))
         except (sqlite3.Error, OSError):
             logger.warning("[turn_resume] the receipts of thread=%s cannot be read", thread_id[:12], exc_info=True)
     logger.warning("[turn_resume] the task of thread=%s was stopped at start: its asker may no longer act in "
@@ -630,12 +628,18 @@ async def _continue_running_task(
         # Read and written as the asker, in its own thread too (the context
         # follows to_thread; said here, where the write is).
         with as_the_asker(asker):
-            found = _open_effects(tid, since)
+            answered = set(led.counters.get("effect_answers", []))
+            opened = _open_effects(tid, since)
+            rows = [r for r in opened if r["effect_id"] not in answered]
+            found = _unknown_tools(rows)
             if not still():
                 return None                  # its own turn's receipts, perhaps
             if not found or identity_unread:
                 return found, None, ""
-            held, asked = _park_task_effect_uncertain(tid, found[0], tool_name=found[0], unless=still)
+            held, asked = _park_task_effect_uncertain(
+                tid, rows[0]["effect_id"], tool_name=found[0], step_id=rows[0].get("step") or "",
+                remaining=rows[1:], open_ids={r["effect_id"] for r in opened}, unless=still,
+            )
             if held is None and not still():
                 return None
             return found, held, asked
@@ -757,6 +761,31 @@ async def _resume_runtime_tasks(
                 handled.add(tid)
             await _stop_task_of_one_who_left(tid, whose, led)
             continue
+        if not refusal and led.waiting_on.get("kind") == "effect_uncertain":
+            from kazma_core.agent.task_liveness import unless_driven
+            from kazma_core.agent.task_parking import _format_effect_uncertain_question, notify_origin
+
+            if handled is not None:
+                handled.add(tid)
+            with as_the_asker(whose):
+                def refresh_wait(still: Any) -> bool:
+                    from kazma_core.agent.task_parking import _advance_effect
+
+                    if not _advance_effect(led):
+                        return False
+                    if store.save(led, unless=still):
+                        return True
+                    logger.warning("[turn_resume] changed plan could not refresh its question")
+                    return False
+
+                try:
+                    if not await asyncio.to_thread(unless_driven, tid, refresh_wait):
+                        continue
+                except _READ_ERRORS:
+                    logger.warning("[turn_resume] cannot read receipts for %s", tid[:12])
+                    continue
+                if led.waiting_on:
+                    await notify_origin(led, _format_effect_uncertain_question(led, tool_name=led.waiting_on["tool"]))
         if led.task_state != "running":
             # The legacy scan must not bypass a person's decision. A task that
             # waits for their information holds none: a cut turn of its chat is
@@ -787,9 +816,12 @@ async def _resume_runtime_tasks(
         if not _runnable(snapshot, values, led.task_id):
             continue
 
-        continued += await _continue_running_task(
-            graph, store, led, tid, whose, refusal, identity_unread, values, snapshot, drive, deferred,
-        )
+        try:
+            continued += await _continue_running_task(
+                graph, store, led, tid, whose, refusal, identity_unread, values, snapshot, drive, deferred,
+            )
+        except (NotReadableError, OSError, sqlite3.Error):
+            logger.warning("[turn_resume] cannot read receipts for %s", tid[:12])
     return continued
 
 

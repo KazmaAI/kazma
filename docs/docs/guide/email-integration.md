@@ -19,15 +19,15 @@ Restart the server and ask:
 - *Analyze the lottery / phishing email*
 - *Draft a reply to boss@corp.com* (HITL approve for send/draft mutators)
 
-Without credentials, every response is prefixed with **`[sandbox mode]`**. Data lives in `kazma-data/sandbox_emails.db`.
+Without credentials, every answer about a mail starts with **`[sandbox mode]`**. Data lives in `sandbox_emails.db` in the data folder (`kazma-data/` by default).
 
 ## Tools
 
 | Tool | Purpose | HITL |
 |------|---------|------|
-| `email_accounts` | Every connected mailbox, its name, address and calendar | No |
+| `email_accounts` | Every connected mailbox, its name, address and calendar (the generic IMAP/POP one is not listed) | No |
 | `email_list` | List/search folder | No |
-| `email_get` | Full message body | No |
+| `email_get` | Full message body (the first 32,000 characters; up to 100,000 on request) | No |
 | `email_send` | send / reply / forward / draft | **Yes** |
 | `email_delete` | trash or permanent | **Yes** |
 | `email_categorize` | read/star/labels/move | **Yes** |
@@ -42,7 +42,7 @@ Common args: `provider` (`auto`\|`sandbox`\|`gmail`\|`microsoft`\|`imap`\|`pop`)
 ## Provider resolution (`auto`)
 
 1. Explicit `provider` / `account` on the tool call  
-2. `EMAIL_DEFAULT_PROVIDER`  
+2. `EMAIL_DEFAULT_PROVIDER` (the mail tools do not use it today: with no provider named they ask for `auto`, which is step 3)  
 3. First configured real account (Gmail → Microsoft → generic IMAP/POP → the other accounts)  
 4. **Sandbox**
 
@@ -65,7 +65,7 @@ Each of **Gmail** and **Microsoft** has a mode switcher: **OAuth | IMAP | POP**.
 | **Gmail / Workspace** | **OAuth** (recommended, Gmail API) · **IMAP** (`imap.gmail.com` + app password) · **POP** (`pop.gmail.com` + app password) |
 | **Microsoft 365** | **OAuth** (recommended, Graph) · **IMAP** (`outlook.office365.com`) · **POP** (`outlook.office365.com:995`) |
 
-Status shows **Active provider (auto)** and the auth mode badge (OAUTH / IMAP / POP). Disconnect clears vault/env for that provider.
+Status shows **Active provider (auto)** and the auth mode badge (OAUTH / IMAP / POP). Disconnect clears that provider's sign-in from the vault and from the running Kazma; the OAuth client ID and secret stay. A password or token you wrote into `.env` yourself stays there and works again after a restart, so delete that line too.
 
 | Protocol | Hosts (preset) | Notes |
 |----------|----------------|-------|
@@ -74,22 +74,24 @@ Status shows **Active provider (auto)** and the auth mode badge (OAUTH / IMAP / 
 | MS IMAP | `outlook.office365.com:993`, `smtp.office365.com:587` | Basic auth often disabled → use OAuth |
 | MS POP | `outlook.office365.com:995`, `smtp.office365.com:587` | Same auth caveat; limited features |
 
-API:
+API. Both POSTs need your sign-in, a JSON body and the header `X-Requested-With: XMLHttpRequest`:
 
 ```http
 POST /api/email/protocol/connect
-{"provider":"gmail"|"microsoft"|"generic","protocol":"imap"|"pop","address":"...","password":"..."}
+{"provider":"gmail","protocol":"imap","address":"you@example.com","password":"app-password"}
 
 POST /api/email/protocol/disconnect
-{"provider":"gmail"|"microsoft"|"generic"}
+{"provider":"gmail"}
 
 GET /api/email/presets
 ```
 
+`provider` is `gmail`, `microsoft` or `generic`; `protocol` is `imap` or `pop`. For `generic`, add `imap_host` or `pop_host`.
+
 ### Gmail OAuth setup (Workspace-friendly)
 
 1. [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → enable **Gmail API** and **Google Calendar API**.  
-2. OAuth consent screen → add scopes `gmail.modify`, `gmail.send`, `calendar`, `userinfo.email`.  
+2. OAuth consent screen → add scopes `gmail.modify`, `gmail.send`, `calendar`, `userinfo.email` and `openid`, and `drive.file` for backups to Google Drive (Kazma asks for all of them).  
 3. Credentials → **OAuth client ID** → type **Web application**.  
 4. Authorized redirect URI (must match your host; Calendar uses the same callback):
 
@@ -103,7 +105,8 @@ https://your.domain/api/email/oauth/gmail/callback
 The calendar card has one row per calendar, each with its own state, its own
 **Connect** and its own **Disconnect**:
 
-- **Connect Outlook Calendar** signs in to Microsoft for the calendar only;
+- **Connect Outlook Calendar** signs in to Microsoft for the calendar only
+  (Microsoft's page asks for the same permissions as for mail);
   Microsoft mail is left as it is. It uses the Azure application (client) ID
   saved on the Microsoft card and the same redirect URI. When Microsoft
   refuses the redirect (an app registered for the device code only), the
@@ -196,7 +199,7 @@ thing verification buys you.
 
 #### Error: `Request had insufficient authentication scopes` / `insufficientPermissions`
 
-OAuth “succeeded” but the token only has profile/email (or no Gmail scopes). Gmail API then returns **403**.
+The Google sign-in went through, but without Gmail access (only profile/email). Gmail API then returns **403**, and Kazma refuses the sign-in and keeps nothing of it.
 
 **Fix (required — current token will never work until reconnected):**
 
@@ -221,7 +224,7 @@ If consent only asked for email address, scopes were never added on the Cloud pr
 http://127.0.0.1:9090/api/email/oauth/microsoft/callback
 ```
 
-2. Delegated permissions: `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`, `offline_access`.  
+2. Delegated permissions: `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.ReadWrite`, `offline_access`, `openid`, `profile`.
 3. Settings → Email → Client ID (+ secret if confidential client) → **Connect with Microsoft**.  
 
 Device code remains available under “Alternative: device code”.
@@ -233,7 +236,7 @@ EMAIL_MS_TENANT_ID=common
 EMAIL_MS_REDIRECT_URI=http://127.0.0.1:9090/api/email/oauth/microsoft/callback  # optional override
 ```
 
-Set `KAZMA_PUBLIC_URL=https://your.domain` behind a reverse proxy so redirect URIs resolve correctly.
+Set `KAZMA_PUBLIC_URL=https://your.domain` behind a reverse proxy so redirect URIs resolve correctly. An `EMAIL_GMAIL_REDIRECT_URI` or `EMAIL_MS_REDIRECT_URI` you set wins over it, so leave those out.
 
 ## More than one account
 
@@ -280,6 +283,10 @@ EMAIL_ACCOUNTS=personal,work
 EMAIL_ACCOUNT_PERSONAL_TYPE=gmail
 EMAIL_ACCOUNT_PERSONAL_ADDRESS=me@gmail.com
 EMAIL_ACCOUNT_PERSONAL_PASSWORD=app-password
+
+EMAIL_ACCOUNT_WORK_TYPE=gmail
+EMAIL_ACCOUNT_WORK_ADDRESS=work@example.com
+EMAIL_ACCOUNT_WORK_PASSWORD=work-app-password
 ```
 
 Status:
@@ -302,6 +309,8 @@ GET /api/email/accounts
 - Sandbox never sends real mail.  
 - Graph OAuth is the recommended M365 path; IMAP/POP basic auth only works when the tenant still allows it.  
 - POP is inbox-oriented (no folders/labels/drafts, and no Trash: a mail can only be deleted for good); prefer IMAP or OAuth when possible.
+- POP mail is preview-only when the server omits its unique ID (UIDL), repeats it or gives an invalid one.
+- If a preview is unreadable, Kazma marks that row and tries up to three more sign-ins to read the remaining previews.
 
 ## Related
 

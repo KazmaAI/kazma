@@ -189,7 +189,7 @@ def get_replaced_provider() -> tuple[str, str] | None:
 
 
 def _get_provider_api_key_from_db(provider_name: str) -> str | None:
-    """Fallback helper to fetch API key from unified providers database."""
+    """The provider's saved key. Reads the settings: call it off the loop."""
     try:
         from kazma_core.config_store import get_config_store
         from kazma_core.model_registry import ModelRegistry
@@ -509,7 +509,10 @@ def _openai_tts_provider() -> TTSProvider:
                 hint="Choose another speech provider on Settings -> Voice (Edge TTS needs no key)",
                 is_config=True,
             )
-        key = header_key(api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai"))
+        key = header_key(
+            api_key or os.environ.get("OPENAI_API_KEY")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
+        )
         if not key:
             raise TTSError(
                 "OpenAI API key not configured",
@@ -561,7 +564,7 @@ def _nvidia_tts_provider() -> TTSProvider:
             api_key
             or os.environ.get("NVIDIA_API_KEY")
             or os.environ.get("NGC_API_KEY")
-            or _get_provider_api_key_from_db("nvidia")
+            or await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
         )
         if not key:
             raise TTSError(

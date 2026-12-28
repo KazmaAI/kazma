@@ -12,22 +12,24 @@ count, commits, contributors. (Its pages and claims follow
 [Website sync](website-sync.md); the numbers arrive by themselves.) They reach
 the site one way:
 
-1. **Daily** (04:23 UTC), or by hand (Actions → **Sync Metrics** → **Run
+1. **Weekly** (Sunday, 04:23 UTC), or by hand (Actions → **Sync Metrics** → **Run
    workflow**), `.github/workflows/sync-metrics.yml` installs the project the
    way CI's Tests job does and runs
    `scripts/generate_metrics.py --out-dir … --require-collected`. That writes
    `METRICS.md` (for people) and `metrics.json` (for the site's build) for the
-   head of `main`.
+   head of `main`. In a run by hand, leave `main` selected: it measures the
+   branch you pick.
 2. `scripts/sync_site_metrics.py` copies both into `src/data/` of the website
    repository (`KazmaAI/KazmaAI`, private) on the branch
    `chore/auto-refresh-metrics`, and makes ONE **open** pull request carry that
    commit. It reads the pull request back and fails the run if none does.
-3. Someone merges that pull request, and Cloudflare Pages deploys the site.
-   Nothing merges automatically.
+3. The website's own CI merges that pull request, and Cloudflare Pages deploys
+   the site. It merges only when every check is green and nothing but the two
+   files changes. To hold the numbers back, turn the pull request into a draft.
 
 The workflow only reads this repository (`contents: read`): `main` is
 protected ([Branch protection](branch-protection.md)) and gets no bot commits.
-A separate job checks the repository snapshot on main against the same daily
+A separate job checks the repository snapshot on main against the same weekly
 measurement. Pending changelog entries, a stale collection fingerprint or
 inconsistent README figures are only noted there until the last refresh is 7 days
 old. After that they fail the job. Website publication still proceeds after a
@@ -114,7 +116,7 @@ was green while the site got nothing:
 
 `tests/test_site_metrics_sync.py` runs the script against a fake GitHub that
 answers like the real one (merged pull requests included), and holds the
-workflow to: daily and by hand only, read-only, the same install as CI's Tests
+workflow to: weekly and by hand only, read-only, the same install as CI's Tests
 job, `--require-collected`, no `gh pr view`.
 
 ## `metrics.json`, schema_version 1
@@ -133,8 +135,8 @@ bold.
 | `python` | `files`, `lines`, `code_lines`, `blank_lines`, `comment_lines` over every tracked `.py` file. `code_lines` excludes blank and comment lines. |
 | `areas` | `source` (the product packages), `tests`, `examples`, `archive`, `scripts`, `root`: each with `files`, `lines`, `code_lines`. |
 | `packages` | A list, one entry per product package: `name`, `files`, `lines`, `code_lines`. The package count is its length. |
-| `tests.collected` | Tests pytest collects in CI's environment, parametrized cases included. The number to show as "tests". Never null in a synced file. |
-| `tests.static_functions` | `def test_*` plus `async def test_*` in the source. Under-reports; README states this one. |
+| `tests.collected` | Tests pytest collects in CI's environment, parametrized cases included, the browser tests in `tests/e2e` left out. The number to show as "tests". Never null in a synced file. |
+| `tests.static_functions` | `def test_*` plus `async def test_*` in the source. Under-reports: a parametrized test counts once. README states `tests.collected`. |
 | `tests` (others) | `files`, `def_functions`, `async_def_functions`, `classes`, `lines`: static counts of the test code. |
 | `source_structure` | `functions`, `async_functions`, `classes` defined in the product packages. |
 | `assets` | `javascript_files`, `javascript_lines`, `html_files`, `yaml_files`, `markdown_files`, `tsx_files`, `css_files`, `json_files`, `svg_files`. |
@@ -145,8 +147,8 @@ bold.
 ### Contributors when GitHub cannot be reached
 
 The contributor count comes from GitHub's contributors list. When GitHub does
-not answer, the generator counts the authors in `git log` instead, merging the
-addresses one person commits under. The public addresses (GitHub no-reply
+not answer, the generator counts the authors in `git log` instead, without
+bots, merging the addresses one person commits under. The public addresses (GitHub no-reply
 addresses, the project's domain) are listed in the generator itself. A
 personal address is never written in the repository: give it on your own
 machine, in `KAZMA_METRICS_AUTHOR_ALIASES`, as comma-separated

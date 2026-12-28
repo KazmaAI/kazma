@@ -95,6 +95,12 @@ def _bell(source: str, row: Any) -> Problem | None:
     data = row.to_dict() if hasattr(row, "to_dict") else row
     if not isinstance(data, dict):
         return None
+    # Activation and informational notices belong only in the bell.
+    if data.get("status") in {"ACTIVE", "OK"} or data.get("severity") == "SUCCESS":
+        return None
+    # Cancellation is also INFO, but a stopped run still belongs here.
+    if source == "acquisition" and data.get("status") == "resumed":
+        return None
     callback = str(data.get("callback_id") or "")
     severity = "critical" if str(data.get("severity") or "").upper() in ("ERROR", "CRITICAL") else "warn"
     return Problem(
@@ -118,7 +124,21 @@ def _incidents(language: str) -> list[Problem]:
 def _acquisition(language: str) -> list[Problem]:
     from kazma_core.web_acquire.monitor import recent_alerts
 
-    return [p for p in (_bell("acquisition", r) for r in recent_alerts(language)) if p]
+    # A restart need not emit a resumed notice. Compare with the monitor's
+    # current observation, keeping only the newest failure of each session.
+    seen = set()
+    problems = []
+    for row in reversed(recent_alerts(language)):
+        link = row.get("callback_id", "")
+        if link.startswith("link:/research?session="):
+            if link in seen:
+                continue
+            seen.add(link)
+            if row.get("status") != "stalled" and row.get("job_status") not in (None, row.get("status")):
+                continue
+        if problem := _bell("acquisition", row):
+            problems.append(problem)
+    return problems[::-1]
 
 
 def _requirements(language: str) -> list[Problem]:

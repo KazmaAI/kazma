@@ -37,7 +37,7 @@ code to one another).
   approval_timeout   thread_id, interrupt_id, tool, turn_id, message
   capacity           action, reply, long_active, yolo_active, plan_active
                      (/long, /plan, /yolo)
-  error              content (the request or the turn failed), code
+  error              content (the request or the turn failed), notice, code
                      ("chat_deleted": the chat was deleted or moved),
                      taken=false only for a refusal before saving or starting a turn.
                      Absence says nothing about acceptance.
@@ -45,6 +45,7 @@ code to one another).
                      interrupted, empty, model, turn_id, session_tokens, session_cost,
                      gate_views (tokens_per_second: null when no call reported
                      output tokens);
+                     notice (a failure follows partial words), or
                      stopped_for_shutdown, notice (Kazma is restarting: the
                      turn did not end, content is empty)
   turn_complete      the same data, right after done
@@ -75,7 +76,7 @@ from kazma_ui import reply_sink as _reply_sink
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.session_manager import ChatDeleted
 from kazma_ui.thread_ownership import refused_chat, resolve_caller_thread
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -689,6 +690,8 @@ def create_sse_chat_router(
         except InvalidJsonBody:
             return invalid_json_response()
 
+        if (refused := check_switches(body, "live_yolo", "read_only")) is not None:
+            return refused
         user_message = (body.get("message") or "").strip()
         _attach_raw = body.get("last_event_id", body.get("last_seq"))
         # Application-level prompt cap: uvicorn/ws frame limits bound the

@@ -17,6 +17,23 @@ from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from kazma_core.errors import validation_error
+
+
+def switch_error(body: Any, *fields: str) -> str | None:
+    """Validate the whole group before work starts. Only omission uses a default."""
+    if not isinstance(body, dict):
+        return validation_error(ValueError("A JSON object is required"))
+    for field in fields:
+        if field in body and not isinstance(body[field], bool):
+            return validation_error(ValueError(f"{field} must be a JSON boolean"))
+    return None
+
+
+def check_switches(body: Any, *fields: str) -> JSONResponse | None:
+    if message := switch_error(body, *fields):
+        return JSONResponse({"ok": False, "error": message}, status_code=400)
+    return None
 
 
 class InvalidJsonBody(ValueError):

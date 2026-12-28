@@ -104,6 +104,7 @@ MADE: dict[str, str] = {
 #: Which door its statements go through is the report's to say, at run time;
 #: the callers known to go through none today are :data:`KNOWN_OPEN`.
 CHECKOUTS: dict[str, tuple[str, ...]] = {
+    "kazma-core/kazma_core/update_watch.py": ("_postgres",),
     "kazma-core/kazma_core/checkpoint_retention.py": (
         "_prune_postgres_checkpoints",
     ),
