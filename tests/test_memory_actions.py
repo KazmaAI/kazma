@@ -248,3 +248,90 @@ def test_a_streamed_read_is_passed_on_unjudged():
     app.add_middleware(MemoryActionRecorder)
     r = TestClient(app).get("/api/memory/v2/stream-probe")
     assert r.status_code == 200 and r.text == '{"ok": false, "error": "not_found", "rows": []}'
+
+
+@pytest.mark.parametrize("next_step", ["edit", "remove", "forget", "remove_forget", "batch", "mark", "direct", "newer", "chain", "list", "moved", "borrowed"])
+def test_shown_fact(mem, next_step):
+    from kazma_core.memory.forget import forget_fact
+    from kazma_ui import memory_api
+    mem.mp.setattr("kazma_core.memory.graph_backend.delete_belief_edge", lambda **_: False)
+    mem.db.execute("INSERT INTO entities (id,tenant_id,type,name) VALUES ('tea','default','concept','Tea')")
+    mem.db.executemany(
+        """INSERT INTO beliefs (id, tenant_id, subject, predicate, predicate_type, object, confidence,
+           structural_importance, source_trust_weight, extraction_method, valid_from, ingested_at, embedding)
+           VALUES (?, 'default', 'user', 'likes', 'set', ?, 1, 3, 1, 'user_explicit', 1, 1, X'AB')""",
+        [("b1", "saffron"), ("b2", "salt")] + ([("b3", "rice")] if next_step == "chain" else []),
+    )
+    mem.db.commit()
+    c, base = _client(), "/api/memory/v2/"
+    url = base + "beliefs/b1"
+    shown = c.get(url).json()["belief"]
+    assert memory_api._UNDO_TTL_SECONDS == 60
+    token = c.patch(url, json={"object": "cinnamon"}).json()["undo_token"]
+    if next_step == "borrowed":
+        from kazma_core.memory.hygiene import invalidate_belief
+        assert not invalidate_belief("gone", conn=mem.db, version="x")["ok"]
+        assert not mem.db.in_transaction
+        return
+    if next_step == "moved":
+        assert c.patch(url, json={"predicate": "lives_in", "predicate_type": "functional"}).json()["ok"]
+        undo = c.post(base + "beliefs/invalidate-batch", json={"ids": ["b1"]}).json()["undo_token"]
+        assert c.patch(base + "beliefs/b2", json={"predicate": "lives_in", "predicate_type": "functional"}).json()["ok"]
+        assert c.post(base + "undo/" + undo).json()["result"] == {"restored": 0, "skipped": 1}
+        return
+    if next_step in ("newer", "chain", "list"):
+        assert c.post(url + "/invalidate").json()["ok"]
+        if next_step == "list":
+            mem.db.execute("""UPDATE beliefs SET metadata_json='{"closed_by":{"belief_id":"b2"}}' WHERE id='b1'""")
+        else:
+            mem.db.execute("UPDATE beliefs SET supersedes_id='b1' WHERE id='b2'")
+        if next_step == "chain":
+            mem.db.execute("UPDATE beliefs SET valid_until=2 WHERE id='b2'")
+            mem.db.execute("UPDATE beliefs SET supersedes_id='b2' WHERE id='b3'")
+        mem.db.commit()
+        r = c.post(url + "/invalidate", params={"version": shown["version"]}).json()
+        assert not r["ok"] and r["code"] == "fact_changed" and r["current_id"] == ("b3" if next_step == "chain" else "b2")
+        return
+    if next_step == "mark":
+        r = c.post(url + "/invalidate", params={"version": shown.get("version", "old")}).json()
+        assert not r["ok"] and r["code"] == "fact_changed"
+        versions = {b["id"]: b["version"] for b in c.get(base + "beliefs").json()["beliefs"]}
+        assert versions["b1"] != shown["version"]
+        versions["b1"] = shown["version"]
+        batch = base + "beliefs/invalidate-batch"
+        assert c.post(batch, json={"ids": ["b1"], "versions": versions}).json()["code"] == "fact_changed"
+        removed = c.post(batch, json={"ids": list(versions), "versions": versions}).json()
+        assert removed["invalidated"] == 1
+        assert c.get(url).json()["belief"]["valid_until"] is None
+        return
+    if next_step == "edit":
+        assert c.patch(url, json={"object": "mint"}).json()["ok"]
+    if next_step == "remove":
+        assert c.post(url + "/invalidate").json()["ok"]
+    if next_step in ("batch", "remove_forget"):
+        token = c.post(base + "beliefs/invalidate-batch", json={"ids": ["b1", "b2"]}).json()["undo_token"]
+        assert c.post(url + "/invalidate").json()["already"]
+    if "forget" in next_step:
+        assert forget_fact("b1", tenant_id="default")["ok"]
+    elif next_step == "batch":
+        mem.db.execute("UPDATE beliefs SET object='mint' WHERE id='b1'")
+        mem.db.commit()
+    r = c.post(base + "undo/" + token).json()
+    value, end, vector = mem.db.execute("SELECT object, valid_until, embedding FROM beliefs WHERE id='b1'").fetchone()
+    count = mem.db.execute("SELECT belief_count FROM entities WHERE id='user'").fetchone()[0]
+    if next_step == "direct":
+        assert r["ok"] and (value, vector, count) == ("saffron", b"\xab", 2)
+        return
+    if "forget" in next_step:
+        export = c.get(base + "export")
+        assert export.is_success and "saffron" not in export.text
+        assert "cinnamon" not in export.text and not value
+    if next_step in ("batch", "remove_forget"):
+        assert r["result"] == {"restored": 1, "skipped": 1} and end is not None
+        assert count == 1
+        assert mem.db.execute("SELECT valid_until FROM beliefs WHERE id='b2'").fetchone()[0] is None
+    elif next_step == "edit":
+        assert value == "mint"
+    elif next_step == "remove":
+        assert end is not None and value == "cinnamon"
+    assert not r["ok"] and r["code"] == "undo_changed"
