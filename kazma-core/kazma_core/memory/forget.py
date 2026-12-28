@@ -228,12 +228,12 @@ def _open() -> sqlite3.Connection:
     return conn
 
 
-def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any]) -> list[Any]:
+def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any], *, required: bool = False) -> list[Any]:
     """Read the ledger; a database from before it existed has no entries."""
     try:
         return conn.execute(sql, tuple(params)).fetchall()
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
+        if not required and "no such table" in str(exc):
             return []
         raise
 
@@ -247,6 +247,8 @@ def refuses_write(
     user_text: str | None,
     keys: Iterable[str] | None = None,
     asked: int | None = None,
+    question_hashes: tuple[str, ...] = (),
+    require_ledger: bool = False,
     turn_uid: str = "",
 ) -> bool:
     """True when the ledger keeps this turn out of memory: the user forgot it,
@@ -290,6 +292,7 @@ def refuses_write(
         f"SELECT turn_number, question_sha, turn_uid FROM memory_forgotten WHERE tenant_id IN (?, ?) "
         f"AND (session_key IN ({marks}) OR (? != '' AND turn_uid = ?))",
         (*ledger_reach(tenant_id), *names, turn_uid, turn_uid),
+        required=require_ledger,
     )
     if any(int(r[0]) == 0 and not r[1] for r in rows):
         return True
@@ -297,7 +300,7 @@ def refuses_write(
         return any(str(r[2] or "") == str(turn_uid) for r in rows)
     if int(turn_number or 0) <= 0:
         return False
-    shas = question_shas(user_text)
+    shas = question_hashes or question_shas(user_text)
     held = {int(r[0]) for r in rows if r[1] and r[1] in shas}
     if not held:
         return False
@@ -361,15 +364,15 @@ def forgotten_in_chat(tenant_id: str, keys: Iterable[str]) -> tuple[bool, set[tu
 
 
 def turn_kept_out(session_key: str, turn: int, question: str | None, *, tenant_id: str,
-                  turn_uid: str = "") -> bool:
+                  turn_uid: str = "", question_hashes: tuple[str, ...] = ()) -> bool:
     """True when the ledger keeps this turn out of memory -- the turn, or its
     whole chat -- on a connection of its own (:func:`refuses_write` for the
     readers outside the memory writers: the self-improvement hand-off).
     Raises when the ledger cannot be read: the caller learns nothing."""
     conn = _open()
     try:
-        return refuses_write(conn, tenant_id=tenant_id, session_id=session_key,
-                             turn_number=int(turn or 0), user_text=question, turn_uid=turn_uid)
+        return refuses_write(conn, tenant_id=tenant_id, session_id=session_key, question_hashes=question_hashes,
+                             turn_number=int(turn or 0), user_text=question, turn_uid=turn_uid, require_ledger=True)
     finally:
         conn.close()
 
@@ -982,6 +985,9 @@ def _replay_turn(conn: sqlite3.Connection, entry: Any) -> None:
     changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_TAKEN_BEFORE.get(),
                         spared_shas=_SPARED.get(), uid=_OF_TURN.get())
     conn.commit()
+    from kazma_core.skills.self_improvement import forget_lessons_from
+
+    forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid)
     _after_facts(conn, owner=owner, changed=[*facts, *days, *reopened], keys=keys, turn=turn)
 
 
@@ -2323,6 +2329,10 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(owner, k, int(turn), sha, "", time.time(), str(turn_uid or "")) for k in keys],
             )
+        from kazma_core.skills.self_improvement import forget_lessons_from
+
+        forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=turn_uid)
+        with conn:
             forget_journal.mark_applied(conn, seq)
     finally:
         conn.close()
@@ -2662,6 +2672,9 @@ def _scrub_ops_ids(fact_ids: list[str], queue_ids: list[str], *, space: str | No
                 # before removing the evidence, including on an interrupted replay.
                 session = str(payload.get("session_id") or "")
                 turn = int(payload.get("turn") or 0)
+                # Pending lessons use the operations store too. Release its
+                # write lock before the forget visits the confirmation queue.
+                ops.commit()
                 if not keep_turn_out(
                         session, turn, str(payload.get("user_text") or ""),
                         tenant_id=space_of_record(payload.get("tenant_id")), turn_uid=turn_uid_of(payload)):

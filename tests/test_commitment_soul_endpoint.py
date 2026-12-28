@@ -65,3 +65,48 @@ def test_confirm_not_found(client):
     r = client.post("/api/commitment/soul/cmt_nonexistent/confirm")
     assert r.status_code == 404
     assert r.json()["code"] == "not_found"
+
+
+@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word"])
+def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
+    from kazma_core.memory import forget
+    from kazma_core.safety.commitment.store import list_pending_soul
+    from kazma_core.skills import self_improvement as si
+
+    monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(tmp_path / "memory_state.db"))
+    old = "Include the date in reports."
+    agent = "reports-" + remove
+    if remove in ("replace", "prior", "word"):
+        first = mint_soul_commitment(old, agent_id=agent, source={"chat": "earlier", "turn": 1})
+        assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
+    lesson = "Use headings. " * 42 + "End clearly."
+    assert len(lesson) == 600 and si._lesson_fits(lesson)
+    source = {"chat": "brief", "turn": 3, "turn_uid": "brief-3"}
+    if remove == "legacy":
+        source.pop("turn_uid")
+    assert not apply_agent_mutation(agent, lesson, source=source, replaces=old, question="private-question")
+    pending, = list_pending_soul()
+    assert "private-question" not in str(pending.slots)
+    if remove == "legacy":
+        assert forget.keep_turn_out("brief", 9, "private-question", tenant_id="default")
+        assert list_pending_soul()
+    elif remove == "keep":
+        assert forget.keep_turn_out("brief", 3, "question", tenant_id="default", turn_uid="brief-3")
+    elif remove in ("turn", "chat"):
+        si.forget_lessons_from(["brief"], 3 if remove == "turn" else None, turn_uid="brief-3")
+        assert not list_pending_soul()
+    elif remove == "prior":
+        si.forget_lessons_from(["earlier"])
+    elif remove == "word":
+        si.forget_lessons([key for key, value in si.lesson_items() if value == old])
+    if remove in ("turn", "chat", "prior", "word"):
+        from kazma_core.safety.commitment.store import get_commitment
+        ended = get_commitment(pending.commitment_id)
+        assert ended.status == "aborted" and not ended.slots and not ended.goal_text
+    response = client.post(f"/api/commitment/soul/{pending.commitment_id}/confirm")
+    if remove in ("turn", "chat", "keep", "legacy", "prior", "word"):
+        assert response.status_code == 409 and response.json()["code"] == "turn_forgotten"
+        assert not si._held_lessons(agent, None)
+    else:
+        assert response.is_success and si._held_lessons(agent, None) == [lesson]
+        assert si.forget_lessons_from(["brief"], 3, turn_uid="brief-3") == 1

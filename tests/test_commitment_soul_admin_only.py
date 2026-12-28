@@ -91,6 +91,7 @@ def test_the_settings_page_words_each_code_in_both_languages() -> None:
     for code, key in (
         ("not_found", "settings.soul_not_found"),
         ("not_confirmed", "settings.soul_not_confirmed"),
+        ("turn_forgotten", "settings.soul_turn_forgotten"),
         ("not_applied", "settings.soul_not_applied"),
         ("apply_failed", "settings.soul_apply_failed"),
     ):

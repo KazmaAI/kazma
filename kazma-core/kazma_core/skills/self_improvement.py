@@ -17,6 +17,7 @@ import copy
 import hashlib
 import logging
 import re
+import sqlite3
 import threading
 from collections import Counter, OrderedDict
 from collections.abc import Callable
@@ -476,7 +477,7 @@ Output ONLY the delta text (or NOTHING), no preamble."""
                 commitment_id = await asyncio.to_thread(
                     mint_soul_commitment, delta, worker_name=worker_name,
                 )
-            if not commitment_id or not _soul_commitment_confirmed(commitment_id):
+            if not commitment_id or not await asyncio.to_thread(_soul_commitment_confirmed, commitment_id):
                 logger.info(
                     "[SelfImprovement] worker '%s' soul delta held — commitment %s not confirmed",
                     worker_name, commitment_id,
@@ -946,6 +947,13 @@ def forget_lessons(ids: Any, tenant_id: str | None = None) -> int:
     with _agent_evo_lock:
         _migrate_legacy_evolution_if_present()
         for space in _soul_spaces(tenant_id):
+            from kazma_core.safety.commitment.store import list_pending_soul, update_status
+
+            for pending in list_pending_soul(space):
+                agent = pending.slots.get("agent_id")
+                if any(_lesson_id(space, agent, "soul", pending.slots.get(k) or "") in wanted for k in ("delta", "replaces")):
+                    if not update_status(pending.commitment_id, "aborted", expected="needs_confirm", result={"code": "turn_forgotten"}):
+                        logger.warning("[SelfImprovement] pending lesson unavailable at forget")
             # A read first, so a Soul with nothing to forget is not written.
             if not strip(space, copy.deepcopy(_load_agent_evolution(space))):
                 continue
@@ -960,6 +968,66 @@ def forget_lessons(ids: Any, tenant_id: str | None = None) -> int:
     if removed:
         logger.info("[SelfImprovement] forgot %d lesson(s) holding the text the user forgot", removed)
     return removed
+
+
+def _sources(item: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for s in (item.get("source"), *(item.get("also_from") or ())) if isinstance(s, dict)]
+
+
+def _source_key(src: dict[str, Any]) -> tuple[str, str, str]:
+    """One turn, by its id where it has one."""
+    uid = str(src.get("turn_uid") or "")
+    return str(src.get("chat") or ""), uid, "" if uid else str(src.get("turn") or 0)
+
+
+def _source_groups(item: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """Each independent teaching needs every contributor to its rewrite."""
+    sources = _sources(item)
+    if "groups" not in item:
+        return [sources]
+    return [[sources[i] for i in group] for group in item["groups"]]
+
+
+def _pack_sources(item: dict[str, Any], groups: list[list[dict[str, Any]]]) -> None:
+    """Store each source once. Group indices distinguish repeats from rewrites."""
+    sources: list[dict[str, Any]] = []
+    indices = []
+    by_turn: dict[tuple[str, str, str], int] = {}
+    for group in groups:
+        positions = []
+        for src in group:
+            index = by_turn.setdefault(_source_key(src), len(sources))
+            if index == len(sources):
+                sources.append(src)
+            positions.append(index)
+        indices.append(positions)
+    item.update(source=sources[0], also_from=sources[1:], groups=indices)
+
+
+def _lesson_history(history: list[dict[str, Any]], standing: list[str]) -> list[dict[str, Any]]:
+    """Reserve space for standing lessons, then keep the newest other entries."""
+    for _ in range(len(history) - 40):
+        stale = next((h for h in history if h.get("delta") not in standing), None)
+        if stale is not None:
+            history.remove(stale)
+            continue
+        # At most twelve distinct lessons. Fold the oldest repeated teaching
+        # into its next copy. Source-free worker entries need no provenance.
+        counts = Counter(h["delta"] for h in history)
+        for i, older in enumerate(history):
+            if counts[older["delta"]] < 2:
+                continue
+            if not _sources(older):
+                if any(h["delta"] == older["delta"] and not _sources(h) for h in history[i + 1:]):
+                    history.pop(i)
+                    break
+                continue
+            target = next((h for h in history[i + 1:] if h["delta"] == older["delta"] and _sources(h)), None)
+            if target:
+                _pack_sources(target, _source_groups(target) + _source_groups(older))
+                history.pop(i)
+                break
+    return history
 
 
 def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str | None = None,
@@ -979,8 +1047,7 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
     A lesson that names its turn's id (2026-12) is taken by that id
     alone (*turn_uid*); the number named every turn the chat's lists
     numbered alike, and is read only for a lesson from before ids.
-    The Soul keeps the 12 newest lessons and its history the 40 newest
-    entries, so every lesson in the Soul still has its source there.
+    History reserves room for the sources of all twelve standing lessons.
     """
     keys = {str(k) for k in (chat_keys or ()) if k}
     if not keys:
@@ -1011,7 +1078,13 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
         """(changed, lessons that left the Soul)."""
         changed, gone_lessons = False, 0
         for entry in (data.get("agents") or {}).values():
-            hist = list(entry.get("history") or [])
+            hist = [h for h in entry.get("history") or [] if isinstance(h, dict)]
+            for h in hist:
+                if h.get("groups") and came_from_it(h):
+                    groups = [g for g in _source_groups(h) if not any(map(from_source, g))]
+                    if groups:
+                        _pack_sources(h, groups)
+                        changed = True
             gone = [h for h in hist if came_from_it(h)]
             if not gone:
                 continue
@@ -1041,15 +1114,22 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
     with _agent_evo_lock:
         _migrate_legacy_evolution_if_present()
         for space in _soul_spaces(tenant_id):
-            # A read first, so a Soul with nothing from that chat is not written.
-            if not take_back(copy.deepcopy(_load_agent_evolution(space)))[0]:
-                continue
+            from kazma_core.safety.commitment.store import list_pending_soul, update_status
+
+            for pending in list_pending_soul(space):
+                if came_from_it(pending.slots):
+                    ended = update_status(pending.commitment_id, "aborted", expected="needs_confirm",
+                                          result={"code": "turn_forgotten"})
+                    if ended is None:
+                        logger.warning("[SelfImprovement] pending lesson unavailable at forget")
             counted = [0]
 
             def change(data: dict[str, Any]) -> bool:
                 changed, counted[0] = take_back(data)
                 return changed
 
+            # Never a read before it: the step waits for a lesson another process is just
+            # writing, and then sees it.
             _update_soul(space, change)
             removed += counted[0]
     if removed:
@@ -1172,7 +1252,8 @@ def confirm_soul_delta(commitment_id: str) -> bool:
 
 def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
                          worker_name: str | None = None, thread_id: str | None = None,
-                         space: str | None = None) -> str | None:
+                         space: str | None = None, source: dict[str, Any] | None = None,
+                         replaces: str | None = None, question: str | None = None, prior: list | None = None) -> str | None:
     """Mint a needs_confirm commitment for a soul delta (Phase 7).
 
     Returns the commitment_id, or None if minting is off/failed. Called at the
@@ -1184,27 +1265,58 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
     if not _soul_requires_confirm():
         return None
     try:
+        from kazma_core.memory.forget import question_shas
         from kazma_core.safety.commitment.store import Commitment, create_commitment
 
         c = Commitment(
             thread_id=thread_id or "", act="soul_delta",
             goal_text=(delta or "")[:200], tool_name="self_improvement",
             args_digest="", tenant_id=soul_space(space),
-            slots={"delta": (delta or "")[:500],
+            slots={"delta": delta, "source": source, "replaces": replaces,
+                   "question_hashes": question_shas(question) if question else (),
+                   "turn_space": space,
                    "agent_id": agent_id, "worker_name": worker_name},
         )
         c.status = "needs_confirm"
         c.policy_decision = "confirm"
-        return create_commitment(c)
+        with _agent_evo_lock:
+            if source and source.get("chat") and _kept_out(source, space or c.tenant_id, question):
+                return None
+            if replaces and agent_id:
+                entry = _load_agent_evolution(c.tenant_id).get("agents", {}).get(agent_id) or {}
+                if prior is None and replaces in _lessons(str(entry.get("soul") or ""))[1]:
+                    prior = _contributors(entry, replaces)
+                if not _contributors_kept(entry, replaces, prior, space or c.tenant_id):
+                    return None
+                c.slots["also_from"] = prior
+            return create_commitment(c)
     except Exception:
         logger.debug("[SelfImprovement] mint_soul_commitment failed", exc_info=True)
         return None
 
 
+def _kept_out(source: dict[str, Any], tenant: str, question: str | None,
+              hashes: tuple[str, ...] = (), refusal: list[str] | None = None) -> bool:
+    """Whether the turn of *source* may not teach: it is forgotten, its chat is kept out of
+    memory, or the record of that can't be read. *refusal* learns which of the two it was."""
+    from kazma_core.memory.forget import turn_kept_out
+
+    try:
+        excluded = turn_kept_out(source["chat"], int(source.get("turn") or 0), question, tenant_id=tenant,
+                                 turn_uid=source.get("turn_uid") or "", question_hashes=hashes)
+        if excluded and refusal is not None:
+            refusal.append("turn_forgotten")
+        return excluded
+    except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+        logger.warning("[SelfImprovement] cannot read the forget ledger, skipping lesson")
+        return True
+
+
 def apply_agent_mutation(
     agent_id: str, delta: str, *, commitment_id: str | None = None,
     source: dict[str, Any] | None = None, space: str | None = None,
-    replaces: str | None = None,
+    replaces: str | None = None, question: str | None = None,
+    prior: list | None = None, turn_space: str | None = None, question_hashes: tuple[str, ...] = (), refusal: list[str] | None = None,
 ) -> bool:
     """Cap and persist a Soul delta for the main (or named) agent, in the
     Soul of *space* (:func:`soul_space`: the one Soul of an install that does
@@ -1220,6 +1332,7 @@ def apply_agent_mutation(
         return False
     from kazma_core.spaces.scope import NoSpaceBound
 
+    tenant = turn_space or space
     try:
         space = soul_space(space)
     except NoSpaceBound:
@@ -1246,7 +1359,8 @@ def apply_agent_mutation(
     # (no loophole via a legacy caller).
     if _soul_requires_confirm():
         if not commitment_id:
-            commitment_id = mint_soul_commitment(delta, agent_id=agent_id, space=space)
+            commitment_id = mint_soul_commitment(delta, agent_id=agent_id, space=tenant, source=source,
+                                                 replaces=replaces, question=question, prior=prior)
         if not commitment_id or not _soul_commitment_confirmed(commitment_id):
             logger.info(
                 "[SelfImprovement] agent '%s' soul delta held — commitment %s not confirmed",
@@ -1262,6 +1376,8 @@ def apply_agent_mutation(
     sizes = [0, 0]
 
     def teach(data: dict[str, Any]) -> bool:
+        if source and source.get("chat") and _kept_out(source, tenant or space, question, question_hashes, refusal):
+            return False
         agents = data["agents"]
         entry = agents.get(agent_id) or {"soul": "", "history": []}
         old = str(entry.get("soul") or "")
@@ -1273,15 +1389,24 @@ def apply_agent_mutation(
         # Cap treats prior soul as base + existing blocks
         new_soul = _cap_evolution_prompt(old or "You are Kazma, the main supervisor agent.", delta,
                                          replaces=replaces)
-        entry["soul"] = new_soul
-        hist = list(entry.get("history") or [])
+        hist = [h for h in entry.get("history") or [] if isinstance(h, dict)]
+        if not _contributors_kept(entry, replaces, prior, tenant or space, refusal):
+            return False
         also_from: list[dict[str, Any]] = []
+        seen = {_source_key(source)} if source else set()
         for h in hist:
             if not isinstance(h, dict) or str(h.get("delta") or "") not in merged:
                 continue
-            for src in (h.get("source"), *(h.get("also_from") or ())):
-                if isinstance(src, dict) and src not in also_from:
+            for src in _sources(h):
+                if _source_key(src) not in seen:
+                    seen.add(_source_key(src))
                     also_from.append(dict(src))
+        if source and new in _lessons(old)[1] and any(
+            h.get("delta") == new and any(_source_key(src) == _source_key(source) for src in _sources(h)) for h in hist
+        ):
+            sizes[:] = [len(old), len(old)]
+            return False
+        entry["soul"] = new_soul
         hist.append(
             {
                 "ts": _time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1290,7 +1415,7 @@ def apply_agent_mutation(
                 **({"also_from": also_from} if also_from else {}),
             }
         )
-        entry["history"] = hist[-40:]
+        entry["history"] = _lesson_history(hist, _lessons(new_soul)[1])
         agents[agent_id] = entry
         sizes[:] = [len(old), len(new_soul)]
         return True
@@ -1298,6 +1423,8 @@ def apply_agent_mutation(
     with _agent_evo_lock:
         _migrate_legacy_evolution_if_present()
         _update_soul(space, teach)
+    if not sizes[1]:
+        return False
     logger.info(
         "[SelfImprovement] Agent '%s' Soul updated (%d → %d chars)",
         agent_id,
@@ -1386,7 +1513,22 @@ def _read_refiner_reply(reply: str, lessons: list[str]) -> dict[str, Any]:
             "reason": "merged into a lesson held" if replaces else "a new lesson"}
 
 
-def _held_lessons(agent_id: str, space: str | None) -> list[str]:
+def _contributors(entry, lesson):
+    return [s for h in entry.get("history") or [] if isinstance(h, dict) and h.get("delta") == lesson for s in _sources(h)]
+
+
+def _contributors_kept(entry, lesson, prior, tenant, refusal=None):
+    if prior is None:
+        return True
+    current = {_source_key(s) for s in _contributors(entry, lesson)}
+    if lesson not in _lessons(str(entry.get("soul") or ""))[1] or any(_source_key(s) not in current for s in prior):
+        if refusal is not None:
+            refusal.append("turn_forgotten")
+        return False
+    return not any(s.get("chat") and _kept_out(s, tenant, None, refusal=refusal) for s in prior)
+
+
+def _held_lessons(agent_id: str, space: str | None, snapshot: dict | None = None) -> list[str]:
     """The lessons the Soul of *space* holds for *agent_id*, oldest first."""
     from kazma_core.spaces.scope import NoSpaceBound
 
@@ -1397,7 +1539,10 @@ def _held_lessons(agent_id: str, space: str | None) -> list[str]:
     with _agent_evo_lock:
         data = _load_agent_evolution(space)
     entry = (data.get("agents") or {}).get(agent_id) or {}
-    return _lessons(str(entry.get("soul") or ""))[1]
+    held = _lessons(str(entry.get("soul") or ""))[1]
+    if snapshot is not None:
+        snapshot.update({text: _contributors(entry, text) for text in held})
+    return held
 
 
 async def analyze_and_apply_chat_turn(
@@ -1435,7 +1580,8 @@ async def analyze_and_apply_chat_turn(
     if not si._enabled:
         return {"action": "skip", "reason": "skill disabled"}
 
-    lessons = await asyncio.to_thread(_held_lessons, agent_id, space)
+    snapshot: dict = {}
+    lessons = await asyncio.to_thread(_held_lessons, agent_id, space, snapshot)
     try:
         provider = await asyncio.to_thread(_llm_for_delta)  # the registry's settings
         if provider is None:
@@ -1453,13 +1599,9 @@ async def analyze_and_apply_chat_turn(
     if analysis.get("action") != "mutate":
         return analysis
     delta = analysis.get("delta") or ""
-    # Phase 7: mint a needs_confirm commitment so the delta is held until
-    # confirmed via the HITL bus (when soul_requires_confirm is on). No-op
-    # (returns None) when the flag is off → apply_agent_mutation ignores it.
-    # Both write the settings store (a database on Postgres): off the loop.
-    cid = await asyncio.to_thread(mint_soul_commitment, delta, agent_id=agent_id, space=space)
-    ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, commitment_id=cid,
-                                 source=source, space=space, replaces=analysis.get("replaces"))
+    replaced = analysis.get("replaces") or next((text for text in lessons if text != delta and _same_lesson(text, delta)), None)
+    ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, source=source, space=space,
+                                 replaces=replaced, question=user_message, prior=snapshot.get(replaced))
     analysis["applied"] = ok
     analysis["agent_id"] = agent_id
     return analysis
@@ -1579,9 +1721,8 @@ async def _learn_from_turn(
     question: str, answer: str, *, session: str, turn: int, tenant_id: str, asker: str | None = None,
     signal: Any = None, previous: str = "", turn_uid: str = "",
 ) -> dict[str, Any]:
-    from kazma_core.memory.forget import turn_kept_out
-
-    if await asyncio.to_thread(turn_kept_out, session, turn, question, tenant_id=tenant_id, turn_uid=turn_uid):
+    source = {"chat": session, "turn": turn, **({"turn_uid": turn_uid} if turn_uid else {})}
+    if await asyncio.to_thread(_kept_out, source, tenant_id, question):
         logger.info("[SelfImprovement] no lesson from %s turn %d: kept out of memory", session[:12], turn)
         return {"action": "skip", "reason": "kept out of memory"}
     # The lesson is the turn's space's (Spaces S1-10), named here: this is a
@@ -1599,7 +1740,7 @@ async def _learn_from_turn(
             user_message=question, success=True, output_snippet=answer[:600],
             # The turn's id: a forget of the turn takes the lesson,
             # and a forget of another turn of the same number does not.
-            source={"chat": session, "turn": turn, **({"turn_uid": turn_uid} if turn_uid else {})},
+            source=source,
             space=tenant_id,
             signal=signal, previous_answer=previous,
         )
