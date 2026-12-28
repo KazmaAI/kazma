@@ -166,10 +166,8 @@ def test_no_plain_open(tmp_path, monkeypatch, filename):
     root.mkdir()
     monkeypatch.setattr(paths, "data_dir", lambda **kw: root)
     monkeypatch.setattr(paths, "user_home", lambda: root)
-    db = root / filename
-    alias = root / "alias"
-    seen = []
-    original = builtins.open
+    db, alias = root / filename, root / "alias"
+    seen, original = [], builtins.open
 
     def watch(file, *args, **kwargs):
         if isinstance(file, (str, Path)) and Path(file).parent == root:
@@ -190,8 +188,7 @@ def test_no_plain_open(tmp_path, monkeypatch, filename):
         exporter._copy_carried(root, tmp_path / "export", "data", failures, tmp_path, [])
         assert not failures
         assert universal._robust_copytree(root, tmp_path / "backup") >= 1
-        assert not seen
-        assert mark == 123
+        assert not seen and mark == 123
         for folder in ("export", "backup"):
             assert {p.name for p in (tmp_path / folder).iterdir()} == {filename}
             with closing(sqlite3.connect(tmp_path / folder / db.name)) as copy:
@@ -231,8 +228,7 @@ def test_locks(tmp_path, reader, alias):
 
 def test_probe(tmp_path, monkeypatch):
     path = tmp_path / "file"
-    assert not _has_sqlite_header(tmp_path)
-    assert not _has_sqlite_header(path)
+    assert not _has_sqlite_header(tmp_path) and not _has_sqlite_header(path)
     for content in (b"", b"SQLite format 3\x00", b"text" * 50):
         path.write_bytes(content)
         assert not _has_sqlite_header(path)
@@ -240,10 +236,11 @@ def test_probe(tmp_path, monkeypatch):
     whole = tmp_path / "whole"
     with closing(sqlite3.connect(whole)) as conn:
         conn.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (zeroblob(20000));")
-    path.write_bytes(whole.read_bytes()[:9000])  # half a copy: still a store, and copied as it is
-    assert _has_sqlite_header(path)
-    assert copy_asset(path, tmp_path / "kept")
-    assert (tmp_path / "kept").read_bytes() == path.read_bytes()
+    # A damaged first page or half a copy: still a store, and copied as it is.
+    for left in (whole.read_bytes()[:16] + b"rows" * 50, whole.read_bytes()[:9000]):
+        path.write_bytes(left)
+        assert _has_sqlite_header(path) and copy_asset(path, tmp_path / "kept")
+        assert (tmp_path / "kept").read_bytes() == left
 
     for error in (sqlite3.OperationalError("cannot open"), OSError("gone")):
         with monkeypatch.context() as patch:

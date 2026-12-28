@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -38,7 +38,11 @@ def is_database(path: Path, *, damaged: bool = False) -> bool:
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             return conn.execute("PRAGMA schema_version").fetchone() is not None
     except sqlite3.DatabaseError as exc:
-        return damaged and getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CORRUPT
+        code = damaged and getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code == sqlite3.SQLITE_NOTADB:  # SQLite can't hold it open: a plain read drops no lock
+            with suppress(OSError), path.open("rb") as fh:
+                return fh.read(16) == b"SQLite format 3\x00"
+        return code == sqlite3.SQLITE_CORRUPT
     except (OSError, sqlite3.Error):
         return False
 
