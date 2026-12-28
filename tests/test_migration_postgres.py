@@ -86,7 +86,7 @@ def test_incomplete_export(machine, monkeypatch, capfd, case, reason):
     if case == "failed":
         ref = re.search(r"pg_dump failed.*ref: ([a-f0-9]{8})", output)
         assert ref and all(word in log for word in (ref[1], "client too old", "****"))
-        assert log.count("settings offline") == 3 and "Document database unavailable" in output
+        assert log.count("settings offline") == 3 and "Document database unavailable" in output.split("[REFUSED]")[1]
 
 
 def _good_dump(dsn, dest):
@@ -191,7 +191,7 @@ def test_address(password, fallback, monkeypatch):
         monkeypatch.setitem(sys.modules, "psycopg.conninfo", None)
     assert pg_bridge._parse_dsn(f"postgresql://u:{password}@host/db").password == unquote(password)
     with pytest.raises(pg_bridge.PgBridgeError, match="address") as error:
-        pg_bridge._parse_dsn("postgresql://u:private@host:bad/db")
+        pg_bridge._parse_dsn("postgresql://u:private%zz@host:bad/db")
     assert "private" not in str(error.value)
     assert pg_bridge._parse_dsn("postgresql://u:p@one,two/db").host == "one,two"
 
@@ -199,7 +199,7 @@ def test_address(password, fallback, monkeypatch):
 def test_settings_file_not_read(tmp_path, monkeypatch):
     (tmp_path / "kazma-data").mkdir()
     (tmp_path / "kazma-data/vault.db").touch()
-    for text, refused in (("DATABASE_URL=another-program", False), ("KAZMA_SECRET=x", True)):
+    for text, refused in (("KAZMA_URL=another-program", False), ("KAZMA_SECRET=x", True)):
         (tmp_path / ".env").write_text(text)
         assert ("was not read" in str(exporter._installation_problem(tmp_path / "kazma-data", "sqlite"))) == refused
     monkeypatch.setenv("KAZMA_ENV_FILE", str(tmp_path / ".env"))

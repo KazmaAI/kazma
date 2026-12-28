@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import unquote, urlparse
 
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.docker_cli import carry_env
 from kazma_core.language_lock import operator_message
 
@@ -118,7 +119,7 @@ def _parse_dsn(dsn: str) -> _DsnParts:
             raise ValueError
         return _DsnParts(info.get("host") or "localhost", port,
                          info.get("user") or "kazma", info.get("password") or "", info.get("dbname") or "kazma")
-    except Exception:  # the driver's own error class can't be named without the driver
+    except store_errors():
         raise PgBridgeError("Cannot read the Postgres database address") from None
 
 
@@ -404,8 +405,6 @@ def restore_database(
         proc.returncode,
         warning_count,
     )
-    from kazma_core.db.pg_helpers import store_errors
-
     try:
         _close_kazma_functions(dsn, progress)
     except store_errors() as exc:

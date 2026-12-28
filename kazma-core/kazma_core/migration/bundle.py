@@ -271,8 +271,7 @@ class KazmaBundle:
                 report.table_counts = dict(self.manifest.table_counts)
                 note = report.table_counts.get("_postgres_dump", {})
                 if self.manifest.source_backend == "postgres" or note:
-                    problem = _postgres_problem(zf, arc_files, note if isinstance(note, dict) else {})
-                    if problem:
+                    if problem := _postgres_problem(zf, arc_files, note if isinstance(note, dict) else {}):
                         report.table_counts["_postgres_dump"] = {"error": problem}
                 manifest_files = set(self.manifest.file_hashes)
                 for required in _META_FILES:

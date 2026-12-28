@@ -86,7 +86,7 @@ def _installation_problem(data_dir: Path, backend: str) -> str | None:
     if any((data_dir / name).is_file() for name in STORES):
         env = data_dir.parent / ".env"
         if (env.is_file() and env.resolve() not in [read.resolve() for read in env_file_ladder()]
-                and "KAZMA_" in env.read_text(encoding="utf-8", errors="replace")):  # not another program's
+                and any(f"KAZMA_{key}" in env.read_text("utf-8", "replace") for key in ("SECRET", "VAULT_KEY", "DATABASE_URL"))):
             return f"The settings file {env} was not read: it names the database and holds the vault's key."
         return None
     return (f"{data_dir} holds no Kazma installation: none of Kazma's stores is there "
