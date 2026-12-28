@@ -4,14 +4,18 @@ All is real but the models and the embedder."""
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 from langgraph.checkpoint.memory import MemorySaver
 
+from kazma_core import config_loader
 from kazma_core.config_store import ConfigStore, get_config_store
 from kazma_core.memory import config, consolidator, dual_write, task_queue, turn_reconcile
 from kazma_core.memory.worker_bootstrap import register_v2_handlers
@@ -115,6 +119,20 @@ def test_work_from_before_waits_and_is_done_when_memory_is_on(chat):
     assert chat.left() == [] and chat.facts.call_count == 2
 
 
+def test_a_deep_pass_in_the_queue_waits_too(chat):
+    chat.say(EN)
+    chat.switch(False)
+    began = time.time()
+    chat.work()
+    assert chat.left() == [("micro_consolidation", "pending", 0)] and not chat.facts.called
+    (again,) = chat.ops.execute("SELECT next_attempt_at FROM memory_task_queue WHERE status = 'pending'").fetchone()
+    assert began + 900 <= again <= time.time() + 900
+    chat.switch(True)
+    assert task_queue._MemoryWorker()._claim_batch(50, "memory") == []  # not before then
+    chat.work()
+    assert chat.left() == [] and chat.facts.call_count == 1
+
+
 @pytest.mark.parametrize("last_step", ["mirror_episode", "_v2_extract_sync"])
 def test_a_pass_stops_when_memory_goes_off_within_it(chat, monkeypatch, last_step):
     """After its first memory, or after the facts of its first one."""
@@ -147,14 +165,86 @@ def test_switches_that_cannot_be_read_are_as_last_read(chat, last):
     assert chat.work() == [EN]  # nothing is lost by it
 
 
+def test_an_older_reading_never_replaces_a_newer_one(chat):
+    read, begun, goes_on = ConfigStore.snapshot, threading.Event(), threading.Event()
+
+    def slow(store, prefix):
+        rows = read(store, prefix)
+        if not begun.is_set():
+            begun.set()
+            goes_on.wait(30)
+        return rows
+
+    with patched() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(ConfigStore, "snapshot", slow)
+        pool.submit(config.memory_rule)
+        assert begun.wait(30)
+        chat.switch(False)
+        newer = pool.submit(config.memory_rule)
+        wait([newer], timeout=0.5)
+        goes_on.set()
+        assert newer.result() is False
+    with patched() as patch:
+        patch.setattr(ConfigStore, "snapshot", Mock(side_effect=OSError))
+        assert config.memory_rule() is False
+
+
+def test_a_reading_that_takes_too_long_is_not_waited_for(chat):
+    assert config.memory_rule() is True
+    with patched() as patch, config._rule_lock:
+        patch.setattr(config, "_RULE_WAIT_S", 0.01)
+        patch.setattr(ConfigStore, "snapshot", Mock(side_effect=AssertionError))
+        assert config.memory_rule() is True
+
+
+@pytest.fixture()
+def install(tmp_path, monkeypatch):
+    """The folder of ``kazma.yaml``."""
+    (folder := tmp_path / "install").mkdir()
+    monkeypatch.setattr(config_loader, "_install_config_path", lambda: folder / "kazma.yaml")
+    return folder
+
+
 @pytest.mark.parametrize("key", SWITCHES)
 @pytest.mark.parametrize(("in_file", "row", "on"), [
     (False, None, False), ("off", None, False), (None, None, False), (True, None, True),
     (False, True, True), (True, False, False), (False, "yes", True), (True, "no", False)])
-def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, monkeypatch, key, in_file, row, on):
+def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, install, monkeypatch, key, in_file, row, on):
     store, name = get_config_store(), key.removeprefix("memory.")
     monkeypatch.setattr(store, "_load_yaml", lambda: {"memory": {name: not on}})  # as it was read before
-    monkeypatch.setattr(config, "_read_yaml_memory", lambda: {name: in_file})
+    (install / "kazma.yaml").write_text(yaml.safe_dump({"memory": {name: in_file}}), encoding="utf-8")
     if row is not None:
         store.set(key, row, "memory")
     assert config.memory_rule() is on
+
+
+@pytest.mark.parametrize("last", [None, True, False], ids=["never read", "on", "off"])
+@pytest.mark.parametrize("file", ["kazma.yaml", "kazma.local.yaml"])
+@pytest.mark.parametrize("damage", [b"memory: [", b"\xff\xfe\x00", b"memory off", None],
+                         ids=["not whole", "no text", "no settings", "held by another program"])
+def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, file, last, damage):
+    if last is not None:
+        (install / file).write_text(f"memory: {{enabled: {last}}}", encoding="utf-8")
+        assert config.memory_rule() is last
+    (install / file).write_bytes(damage or b"memory: {auto_store: true}")
+    with patched() as patch:
+        if damage is None:
+            patch.setattr(config_loader, "open", Mock(side_effect=PermissionError), raising=False)
+        assert config.memory_enabled()  # what else reads the file reads it as before
+        assert [config.memory_rule(), config.memory_rule()] == [last, last]
+        chat.switch(False)  # said in Settings: the file is not asked
+        assert config.memory_rule() is False
+        for key in SWITCHES:
+            chat.switch(True, key)
+        assert config.memory_rule() is True
+    get_config_store().delete("memory.enabled")
+    (install / file).write_text("memory: {enabled: false, auto_store: true}" if damage else "", encoding="utf-8")
+    assert config.memory_rule() is (damage is None)
+
+
+@pytest.mark.parametrize("said", [None, "", "agent: {}", "memory:"], ids=["no file", "empty", "other settings", "no switch"])
+def test_a_file_that_says_nothing_of_memory_leaves_it_on(chat, install, monkeypatch, said):
+    monkeypatch.setattr(config, "_last_rule", False)
+    if said is not None:
+        (install / "kazma.yaml").write_text(said, encoding="utf-8")
+    assert config.memory_rule() is True

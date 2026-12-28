@@ -363,14 +363,14 @@ def _defer_turn_memory(
     said_by: str | None = None,
     outside: list[str] | None = None,
     turn_uid: str = "",
-) -> bool:
-    """Hand one turn to the durable queue (``post_turn_memory``). False: the queue refused it."""
+) -> None:
+    """Hand one turn to the durable queue (``post_turn_memory``)."""
     from kazma_core.memory.limits import episode_text
     from kazma_core.memory.task_queue import enqueue_task
 
     user_text, assistant_text = extract_turn_texts(messages)
     if not user_text:
-        return True
+        return
     task_id = enqueue_task(
         "post_turn_memory",
         {
@@ -399,7 +399,6 @@ def _defer_turn_memory(
             "extracted (turn reconcile restores the episode)", why, turn, session_id,
         )
         _metric_fail("enqueue")
-    return bool(task_id)
 
 
 def run_deferred_turn_memory(payload: dict[str, Any]) -> bool:

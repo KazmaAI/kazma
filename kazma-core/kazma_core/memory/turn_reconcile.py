@@ -265,14 +265,13 @@ def _in_memory(conn: sqlite3.Connection, tenant: str, keys: list[str],
 
 def _reconcile_session(
     conn: sqlite3.Connection, row: dict[str, Any], settled_before: float, copied: dict[str, float],
-    *, held_by_space: dict[str, set[str]] | None = None, leaving: bool = False,
+    *, held_by_space: dict[str, set[str]] | None = None,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
     young). *copied*: the threads copied here from another space, and when.
-    With memory off none is written: they are read again on a later pass, or
-    wait in the memory queue when no pass will find the chat (*leaving*)."""
+    With memory off none is written, and the rest counts as young: a later
+    pass reads the session again."""
     from kazma_core.memory.config import memory_rule
-    from kazma_core.memory.consolidator import _defer_turn_memory
     from kazma_core.memory.dual_write import mirror_episode
 
     thread = row["thread_id"] or row["session_id"]
@@ -321,18 +320,11 @@ def _reconcile_session(
         at = when if when is not None else fallback
         if at is None:
             at = settled_before - 1.0  # a legacy row with no time at all: settled
-        on = memory_rule()
-        if at >= settled_before and (on or not leaving):
+        if at >= settled_before:
             young += 1  # the live pipeline's to write; checked again next pass
             continue
-        if not on and not leaving:
+        if not memory_rule():
             return written, young + 1
-        if not on:
-            if not _defer_turn_memory([{"role": "user", "content": question}, {"role": "assistant", "content": answer}],
-                                      session_id=thread, turn=index, tenant_id=row["tenant_id"], at=at, said_by=author,
-                                      outside=outside, turn_uid=uid, why="memory is off and the chat moves"):
-                raise RuntimeError("a turn of a chat that moves could not wait for memory")
-            continue
         if mirror_episode(
             session_id=thread,
             turn_number=index,
@@ -396,15 +388,18 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     its space (Spaces S2-12), whose missed turns no later pass would find. A
     turn younger than :data:`_LEAVING_SETTLE_S` is the live pipeline's, which
     holds its own copy of the words. Their facts follow on the next pass.
-    With memory off the missing turns wait in the memory queue.
+    With memory off nothing is read or written: its missing turns stay out.
     Returns the turns written; raises when a store cannot be read."""
+    from kazma_core.memory.config import memory_rule
     from kazma_core.spaces.threads import copied_threads
 
+    if not memory_rule():
+        return 0
     conn = _open_primary()
     if conn is None:
         return 0
     try:
-        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads(), leaving=True)
+        written, _young = _reconcile_session(conn, row, time.time() - _LEAVING_SETTLE_S, copied_threads())
         return written
     finally:
         conn.close()

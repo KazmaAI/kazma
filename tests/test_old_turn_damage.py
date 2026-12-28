@@ -518,6 +518,10 @@ def test_relearning_is_off_unless_the_owner_turns_it_on(mem, monkeypatch, lang):
     real = memory_config.read_memory_cfg
     monkeypatch.setattr(memory_config, "read_memory_cfg",
                         lambda: {**real(), "v2": {**(real().get("v2") or {}), "relearn_emptied_facts": True}})
+    with monkeypatch.context() as off:  # while memory is off nothing is decided
+        off.setattr(memory_config, "memory_rule", lambda: False)
+        assert _pass()["facts_turns"] == 0 == len(_queued(mem))
+        assert "facts_emptied_by_number" not in _meta(mem, turns["second"])
     report = _pass()
     assert report["relearn_queued"] == 1
     assert _queued(mem) == [turns["second"]]

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from typing import Any
 
 __all__ = [
@@ -421,22 +422,34 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
 
 
 _last_rule: bool | None = None  # what memory_rule read last in this process
+_rule_lock = threading.Lock()  # one reading at a time: an older one never replaces a newer one's answer
+_RULE_WAIT_S = 5.0  # for another reading, then the last answer counts
 
 
 def memory_rule() -> bool | None:
     """Whether memory may store what a chat says by itself, now: ``memory.enabled`` and ``memory.auto_store``, the
-    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. While the store can't be read:
-    what this process read last, None before the first. None stores nothing. Blocking."""
+    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. While one that decides can't be
+    read: what this process read last, None before the first. None stores nothing. Blocking, never on the event loop."""
     global _last_rule
+    from yaml import YAMLError
+
+    from kazma_core.config_loader import install_yaml_section
     from kazma_core.config_store import get_config_store
     from kazma_core.db.pg_helpers import store_errors
 
+    if not _rule_lock.acquire(timeout=_RULE_WAIT_S):
+        logger.warning("[memory.config] the memory switches are still being read; last known: %s", _last_rule)
+        return _last_rule
     try:
-        rows, base = get_config_store().snapshot("memory"), {**DEFAULT_MEMORY_CFG, **_read_yaml_memory()}
-        said = {key: rows.stored(f"memory.{key}") for key in ("enabled", "auto_store")}
-        _last_rule = all(_to_bool(base[key] if value is None else value) for key, value in said.items())
-    except store_errors():
+        rows, switches = get_config_store().snapshot("memory"), ("enabled", "auto_store")
+        said = {key: value for key in switches if (value := rows.stored(f"memory.{key}")) is not None}
+        if len(said) < len(switches) and all(map(_to_bool, said.values())):  # else the file decides nothing
+            said = {**DEFAULT_MEMORY_CFG, **install_yaml_section("memory", strict=True), **said}
+        _last_rule = all(_to_bool(said[key]) for key in switches if key in said)
+    except (*store_errors(), YAMLError):
         logger.warning("[memory.config] the memory switches can't be read; last known: %s", _last_rule, exc_info=True)
+    finally:
+        _rule_lock.release()
     return _last_rule
 
 

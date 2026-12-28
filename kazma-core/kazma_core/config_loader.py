@@ -68,10 +68,12 @@ def resolve_config_paths(
     return shipped, local
 
 
-def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
+def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = False) -> dict[str, Any]:
     """Load shipped defaults + optional local overrides (no ConfigStore).
 
     Missing files are treated as empty. Logs when a local override is used.
+    A file that can't be read, or holds no settings, counts as empty; with
+    *strict* it raises.
     """
     shipped_path, local_path = resolve_config_paths(config_path)
     base: dict[str, Any] = {}
@@ -81,7 +83,11 @@ def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
                 loaded = yaml.safe_load(f) or {}
             if isinstance(loaded, dict):
                 base = loaded
+            elif strict:
+                raise ValueError(f"{shipped_path} holds no settings")
         except Exception as exc:
+            if strict:
+                raise
             logger.warning("Failed to read %s: %s", shipped_path, exc)
     else:
         logger.debug("Shipped config not found: %s", shipped_path)
@@ -96,7 +102,11 @@ def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
                     "[config] Applied local overrides from %s",
                     local_path.resolve(),
                 )
+            elif strict and not isinstance(overlay, dict):
+                raise ValueError(f"{local_path} holds no settings")
         except Exception as exc:
+            if strict:
+                raise
             logger.warning("Failed to read %s: %s", local_path, exc)
 
     return base
@@ -105,8 +115,8 @@ def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
 # ── The install's YAML, parsed once per file version ─────────────────────
 
 _PARSED_LOCK = threading.Lock()
-#: shipped path -> ((shipped stamp, local stamp), merged YAML)
-_PARSED: dict[str, tuple[tuple[Any, Any], dict[str, Any]]] = {}
+#: (shipped path, strict) -> ((shipped stamp, local stamp), merged YAML)
+_PARSED: dict[tuple[str, bool], tuple[tuple[Any, Any], dict[str, Any]]] = {}
 
 
 def _install_config_path() -> Path:
@@ -128,7 +138,7 @@ def _stamp(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
-def install_yaml_section(*keys: str) -> dict[str, Any]:
+def install_yaml_section(*keys: str, strict: bool = False) -> dict[str, Any]:
     """A block of the install's merged YAML, e.g. ``("memory", "embedding")``.
 
     Shipped ``kazma.yaml`` plus ``kazma.local.yaml``, parsed once per file
@@ -136,18 +146,19 @@ def install_yaml_section(*keys: str) -> dict[str, Any]:
     an edit is read on the next call, and a call without one costs two stats.
     Memory recall used to parse the file from the working directory several
     times per question (Stage 2, S4). Returns a copy the caller may change;
-    ``{}`` when the file or the block is missing.
+    ``{}`` when the file or the block is missing. *strict*: see
+    :func:`load_merged_yaml`; what raised is not kept, the next call reads it.
     """
     shipped, local = resolve_config_paths(_install_config_path())
     stamp = (_stamp(shipped), _stamp(local))
     with _PARSED_LOCK:
-        hit = _PARSED.get(str(shipped))
+        hit = _PARSED.get((str(shipped), strict))
     if hit is not None and hit[0] == stamp:
         merged = hit[1]
     else:
-        merged = load_merged_yaml(shipped)
+        merged = load_merged_yaml(shipped, strict=strict)
         with _PARSED_LOCK:
-            _PARSED[str(shipped)] = (stamp, merged)
+            _PARSED[(str(shipped), strict)] = (stamp, merged)
     node: Any = merged
     for key in keys:
         node = node.get(key) if isinstance(node, dict) else None

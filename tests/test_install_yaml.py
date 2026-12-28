@@ -49,9 +49,9 @@ def install(tmp_path, monkeypatch):
     parses: list[Path] = []
     real = config_loader.load_merged_yaml
 
-    def counting(path=None):
+    def counting(path=None, **how):
         parses.append(Path(path))
-        return real(path)
+        return real(path, **how)
 
     monkeypatch.setattr(config_loader, "load_merged_yaml", counting)
     return root, parses

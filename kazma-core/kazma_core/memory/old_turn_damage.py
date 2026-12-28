@@ -741,11 +741,13 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Ow
 
 
 def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str, Any]) -> None:
+    """Count the emptied facts and queue what may be learned again. While memory is off: neither, a later pass does."""
     from kazma_core.memory.belief_extractor import is_filler_turn
+    from kazma_core.memory.config import memory_rule
     from kazma_core.memory.task_queue import enqueue_task
 
     found = _emptied_facts(conn, records)
-    if not found:
+    if not found or not memory_rule():
         return
     relearn = _relearn_on()
     queued = 0

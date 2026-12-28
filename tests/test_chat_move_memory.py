@@ -40,7 +40,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from kazma_core import paths
 from kazma_core.memory import forget, forget_journal
 from kazma_core.spaces import scope, threads
 
@@ -407,46 +406,29 @@ def test_a_turn_missed_minutes_ago_is_not_left_for_a_pass_that_never_comes(chat,
     assert chat.remembers(OWN) == kept and chat.held(TEAM) == 0
 
 
-@pytest.mark.parametrize("age", [86_400.0, 5.0])
+@pytest.mark.parametrize("kept_out", [False, True], ids=["ordinary", "kept out of memory"])
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_a_turn_missed_waits_where_it_was_said_while_memory_is_off(chat, lang, age) -> None:
+def test_a_chat_that_moves_while_memory_is_off_leaves_nothing_in_memory(chat, monkeypatch, lang, kept_out) -> None:
     import time
+    from unittest.mock import Mock
 
     from kazma_core.config_store import get_config_store
-    from kazma_core.memory.task_queue import _MemoryWorker
-    from kazma_core.memory.worker_bootstrap import register_v2_handlers
+    from kazma_core.memory import turn_reconcile
 
-    def works() -> list[str]:
-        for task in (worker := _MemoryWorker())._claim_batch(50, "memory"):
-            asyncio.run(worker._process("memory", task))
-        return chat.remembers(OWN)
-
-    register_v2_handlers()
-    text, word = SAYINGS[lang][1]
     chat.begin(OWN)
-    chat.row(OWN, text, at=time.time() - age)
+    for (text, _word), age in zip(SAYINGS[lang], (86_400.0, 5.0), strict=True):
+        chat.row(OWN, text, at=time.time() - age)
+    if kept_out:
+        forget.set_chat_remembered(chat.session, False, tenant_id=OWN, keys=[chat.session, chat.thread])
     get_config_store().set("memory.enabled", False, "memory")
-    chat.move(OWN, TEAM)
-    assert works() == [] and chat.held(TEAM) == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(turn_reconcile, "_open_primary", opened := Mock(wraps=turn_reconcile._open_primary))
+        chat.move(OWN, TEAM)
     get_config_store().set("memory.enabled", True, "memory")
-    with sqlite3.connect(paths.memory_ops_db()) as ops:
-        ops.execute("UPDATE memory_task_queue SET next_attempt_at = NULL")
-    chat.reconcile()
-    assert works() == [text] and any(word in fact for fact in chat.facts(OWN))
-    assert chat.held(TEAM) == 0
-
-
-def test_a_move_is_not_past_a_turn_that_could_not_wait(chat, monkeypatch) -> None:
-    from kazma_core.config_store import get_config_store
-    from kazma_core.memory import task_queue, turn_reconcile
-    from kazma_core.memory.chat_history import sessions_changed_since
-
-    chat.begin(OWN)
-    chat.row(OWN, "I live in Lisbon.", at=T0)
-    get_config_store().set("memory.enabled", False, "memory")
-    monkeypatch.setattr(task_queue, "enqueue_task", lambda *_a, **_k: None)
-    with pytest.raises(RuntimeError):
-        turn_reconcile.reconcile_chat(sessions_changed_since()[0])
+    assert chat.reconcile()["turns_written"] == 0
+    assert chat.held(OWN) == chat.held(TEAM) == 0
+    assert chat.team.ops.execute("SELECT COUNT(*) FROM memory_task_queue").fetchone()[0] == 0
+    assert not opened.called  # nor is memory read for it
 
 
 def test_control_a_share_that_does_not_reconcile_loses_it(chat, monkeypatch) -> None:
