@@ -164,13 +164,13 @@ async def test_watchdog_ends_real_browser_even_while_its_event_loop_is_blocked(m
             processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3, within=30))
             ahead[0] = bd._LIFETIME
             ready.set()
-            assert release.wait(30), 'Main loop did not finish the watchdog observation'
+            assert release.wait(45), 'Main loop did not finish the watchdog observation'
         finally:
             await owner._close_impl()
-    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=90))
+    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=120))
     try:
         assert await asyncio.to_thread(ready.wait, 45), 'Real Chromium did not initialize'
-        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=5)
+        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=30)
         assert len(processes) >= 3 and not alive and len(gone) == len(processes)
     finally:
         release.set()

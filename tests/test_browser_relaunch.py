@@ -11,11 +11,12 @@ ended, Chromium disconnected, or a limit is near -- and a page under which
 the browser died is rendered once more in the relaunched browser.
 
 The unit cases run everywhere; the crawls run real Chromium (skipped where
-it is not installed), with the browser's lifetime shrunk to seconds.
+it is not installed), with the clock of the browser's lifetime moved on.
 """
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -206,6 +207,19 @@ async def _rendered_crawl(tmp_path, monkeypatch, pages, *, before_render=None):
         store.close()
 
 
+def _time_passes(monkeypatch):
+    """Page 4 finds 100 seconds of the browser's half hour left; page 7 comes
+    half an hour later. The driver's clock moves, so a slow machine changes nothing."""
+    ahead = [0.0]
+    monkeypatch.setattr(bd, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
+
+    async def before_render(rendered, _owner):
+        if rendered in (4, 7):
+            ahead[0] += bd._LIFETIME - 100
+
+    return before_render
+
+
 def _old_rule(monkeypatch):
     """Before 2026-11-13: a started browser was used until the job ended,
     and a page under which it died was not tried again."""
@@ -217,8 +231,8 @@ def _old_rule(monkeypatch):
 async def test_a_crawl_longer_than_the_browsers_lifetime_stores_every_page(
         chromium, broker_transport, journal, tmp_path, monkeypatch):  # noqa: F811
     broker_transport(_served)
-    monkeypatch.setattr(bd, "_LIFETIME", 6)
-    projection, stored, urls, owners = await _rendered_crawl(tmp_path, monkeypatch, 10)
+    projection, stored, urls, owners = await _rendered_crawl(
+        tmp_path, monkeypatch, 10, before_render=_time_passes(monkeypatch))
     assert stored == sorted(urls), projection["pages"]
     assert projection["acquisition"]["status"] == "completed"
     assert owners[0].relaunches >= 1  # the crawl outlived at least one browser
@@ -229,9 +243,9 @@ async def test_without_the_relaunch_the_same_crawl_loses_its_pages(
         chromium, broker_transport, journal, tmp_path, monkeypatch):  # noqa: F811
     """Negative control: the old rule, the same crawl."""
     broker_transport(_served)
-    monkeypatch.setattr(bd, "_LIFETIME", 6)
     _old_rule(monkeypatch)
-    projection, stored, urls, _owners = await _rendered_crawl(tmp_path, monkeypatch, 10)
+    projection, stored, urls, _owners = await _rendered_crawl(
+        tmp_path, monkeypatch, 10, before_render=_time_passes(monkeypatch))
     assert len(stored) < len(urls)
     assert projection["acquisition"]["status"] == "partial"
 
