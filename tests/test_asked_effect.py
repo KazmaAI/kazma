@@ -190,7 +190,116 @@ class TestAsked:
         assert await self.turn(self.weather, "two") == self.reply
         assert "git_push" in await self.turn(self.done, "three")
 
-    @pytest.mark.parametrize("case", ["weather", "asker", "repeat", "stop", "race", "miss"])
+    @pytest.mark.parametrize("case", ["early", "driving", "restart", "unrelated", "settled", "legacy"])
+    async def test_command_during_wait(self, ar, case):
+        from kazma_core.agent.task_liveness import driving
+
+        await self.open_calls(["email_send"])
+        if case == "legacy":
+            led = self.current()
+            led.waiting_on = dict(kind="effect_uncertain", tool="email_send", ref="email_send")
+            assert self.store.save(led)
+        self.j.begin("cmd", "hash", "t", "shell_exec", fence=journal.Fence("a", "b", step="s2"))
+        if case == "driving":
+            with driving("t"):
+                assert not (await self.restart()).waiting_on["remaining"]
+        if case == "restart":
+            await self.restart()
+        if case == "unrelated":
+            assert await self.turn(self.weather, "other") == self.reply
+            assert [r["ref"] for r in self.current().waiting_on["remaining"]] == ["cmd"]
+            self.model.chat.reset_mock()
+        if case == "settled":
+            assert self.j.record_answer("t", "", ["0"], "call", "skip", "owner")
+        said = await self.turn(self.done, "mail")
+        assert "shell_exec" in said and ("2 من 2" if ar else "2 of 2") in said
+        now = self.current()
+        assert now.waiting_on["asked"] == now.waiting_on["ref"] == "cmd"
+        assert now.waiting_on["step_id"] == "s2" and not now.waiting_on["remaining"]
+        assert now.steps[1].status == "pending"
+        if case != "settled":
+            assert now.steps[0].evidence["call_id"] == "0"
+            self.model.chat.assert_not_awaited()
+        assert not (await self.restart()).waiting_on["remaining"]
+        await self.turn(self.done, "command")
+        assert self.current().steps[1].evidence["call_id"] == "cmd"
+        self.executor.execute.assert_not_awaited()
+
+    async def test_command_order(self, ar, monkeypatch):
+        await self.open_calls(["email_send", "git_push"])
+        assert "git_push" in await self.turn(self.done, "mail")
+        with patch.object(journal, "time", Mock(wraps=time)) as clock:
+            for ref, tid, offset in (("old", "t", -60), ("other", "u", 0), ("a", "t", 0),
+                                     ("b", "t", 1), ("answered", "t", 2)):
+                clock.time.return_value = time.time() + offset
+                self.j.begin(ref, ref, tid, "shell_exec")
+        assert self.j.record_answer("t", "", ["answered"], "call", "skip", "owner")
+        inspect = type(self.j).inspect
+
+        def repeated(db, *args, **kwargs):
+            rows = inspect(db, *args, **kwargs)
+            return rows + rows if "open_since" in kwargs else rows
+
+        monkeypatch.setattr(type(self.j), "inspect", repeated)
+        assert await self.turn(self.weather, "other") == self.reply
+        assert [r["ref"] for r in self.current().waiting_on["remaining"]] == ["b", "a"]
+        for _ in range(2):
+            wait = (await self.restart()).waiting_on
+            assert wait["ref"] == "1" and wait["total"] == 4
+            assert [r["ref"] for r in wait["remaining"]] == ["b", "a"]
+        assert ("3 من 4" if ar else "3 of 4") in await self.turn(self.done, "push")
+        assert self.current().waiting_on["asked"] == "b"
+        assert ("4 من 4" if ar else "4 of 4") in await self.turn(self.done, "first")
+        assert self.current().waiting_on["asked"] == "a"
+        assert self.current().counters["effect_answers"] == ["0", "1", "b"]
+        self.executor.execute.assert_not_awaited()
+
+    @pytest.mark.parametrize("case", ["save", "read", "change", "approval"])
+    async def test_command_refresh_interrupted(self, ar, case, monkeypatch):
+        await self.open_calls(["email_send"])
+        initial = self.current().waiting_on
+        if case != "approval":
+            self.j.begin("cmd", "hash", "t", "shell_exec")
+        inspect = type(self.j).inspect
+
+        def read(db, *args, **kwargs):
+            if "open_since" in kwargs:
+                if case == "read":
+                    raise OSError("busy")
+                if case in ("change", "approval"):
+                    assert parking.park_task_for_approval("t", "gate")[0]
+            return inspect(db, *args, **kwargs)
+
+        monkeypatch.setattr(type(self.j), "inspect", read)
+        if case == "save":
+            monkeypatch.setattr(type(self.store), "save", lambda *a, **kw: False)
+        said = await self.turn(self.done, "mail")
+        current = self.current()
+        assert "shell_exec" not in said and not current.counters["effect_answers"]
+        assert current.steps[0].status == "running"
+        if case in ("change", "approval"):
+            assert current.waiting_on["ref"] == "gate" and current.waiting_on["effect"] == initial
+        else:
+            assert current.waiting_on == initial
+        self.executor.execute.assert_not_awaited()
+
+    async def test_command_asker(self, ar):
+        from kazma_core.spaces.scope import as_if_enforced, bind_scope
+
+        await self.open_calls(["email_send"])
+        led = self.current()
+        led.asker = "salma"
+        assert self.store.save(led)
+        for space, person in (("default", "salma"), ("default", "omar"), ("home", "salma")):
+            ref = space + person
+            self.j.begin(ref, ref, "t", "shell_exec", space=space, fence=journal.Fence("a", "b", person=person))
+        for who in ("omar", "salma"):
+            with bind_scope("default", who), as_if_enforced():
+                await self.restart()
+            refs = [r["ref"] for r in self.current().waiting_on["remaining"]]
+            assert refs == (["defaultsalma"] if who == "salma" else [])
+
+    @pytest.mark.parametrize("case", ["weather", "asker", "repeat", "stop", "race", "miss", "approval"])
     async def test_wait(self, ar, case, monkeypatch):
         from kazma_ui import hitl_answerers
 
@@ -202,6 +311,13 @@ class TestAsked:
             assert "email_send" in await self.turn(self.done, "two")
             assert self.current().steps[0].status == "running"
         assert self.current().waiting_on["asked"] == "0"
+        if case == "approval":
+            assert parking.park_task_for_approval("t", "gate")[0]
+            approval = self.current().waiting_on
+            monkeypatch.setattr(self.store, "list_runtime_tasks", lambda **kw: [stale])
+            self.j.begin("cmd", "h", "t", "shell_exec")
+            assert (await self.restart()).waiting_on == approval
+            assert parking.notify_origin.await_count == 1
         if case == "race":
             assert "git_push" in await self.turn(self.done, "mail")
             monkeypatch.setattr(self.store, "list_runtime_tasks", lambda **kw: [stale])
@@ -217,8 +333,9 @@ class TestAsked:
         if case == "stop":
             from kazma_ui.i18n import t
 
-            def stop(db, row):
+            def stop(db, row, *, unless):
                 assert db.set_stopped("t", "stop", stop_gen=row.stop_gen)
+                assert not unless()
                 return False
 
             monkeypatch.setattr(type(self.store), "save", stop)

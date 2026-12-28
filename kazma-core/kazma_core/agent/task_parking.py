@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from copy import deepcopy
 from typing import Any, Awaitable, Callable
 
 from kazma_core import language_lock
@@ -362,7 +363,7 @@ def resume_parked_task(thread_id: str, *, approval: bool = True) -> bool:
     return True
 
 
-def queued_effect(row: dict[str, Any], position: int) -> dict[str, Any]:
+def _queued_effect(row: dict[str, Any], position: int) -> dict[str, Any]:
     return {"ref": row["effect_id"], "tool": row["tool"], "step_id": row.get("step") or "",
             "another_at": row["started_at"], "position": position}
 
@@ -405,7 +406,7 @@ def _park_task_effect_uncertain(
         "total": 1 + len(remaining or ()),
         "tool": str(tool_name or ""),
         "step_id": step_id,
-        "remaining": [queued_effect(r, index) for index, r in enumerate(remaining or (), 2)],
+        "remaining": [_queued_effect(r, index) for index, r in enumerate(remaining or (), 2)],
     }
     led.touch()
     if not store.save(led, unless=unless):
@@ -434,6 +435,72 @@ def mark_effect_asked(ledger: TaskLedger, *, unless: Any = None) -> bool:
 
 def effect_asked(wait: dict[str, Any]) -> bool:
     return wait.get("asked", wait.get("ref")) == wait.get("ref")
+
+
+def _open_task_effects(ledger: TaskLedger) -> list[dict[str, Any]]:
+    """The task's open receipts, in journal order, read as its asker."""
+    from kazma_core.agent.effect_journal import Fence, _EffectJournal
+    from kazma_core.paths import tool_effects_db
+    from kazma_core.spaces.scope import require_scope, spaces_enforced
+
+    journal = _EffectJournal(tool_effects_db(create=False))
+    scope = require_scope() if spaces_enforced() else None
+    rows = journal.inspect(ledger.thread_id, open_since=float(ledger.task_created_at or 0) - 1,
+                           space=scope.space_id if scope else None)
+    if not scope or not rows:
+        return rows
+    people = journal.named(ledger.thread_id, scope.space_id, [r["effect_id"] for r in rows])
+    fence = Fence("", "", person=scope.asker, mine_only=True)
+    return [r for r in rows if r["effect_id"] in people and not fence.theirs(people[r["effect_id"]])]
+
+
+def refresh_effect_wait(ledger: TaskLedger, *, unless: Callable[[], bool] | None = None) -> bool | None:
+    """Before asking or reading a reply, include calls interrupted during this wait.
+
+    True when saved, False when unchanged, None when the caller must drop
+    this copy. Runs in the turn's or the startup pass's worker thread.
+    """
+    from kazma_core.agent.task_ledger import another_persons_task
+
+    if another_persons_task(ledger):
+        return None
+    wait = ledger.waiting_on
+    previous = deepcopy(wait)
+    rows = _open_task_effects(ledger)
+    if "remaining" not in wait and wait.get("ref") == wait.get("tool"):
+        # A question stored by tool name alone needs one clear match.
+        matches = [r for r in rows if r["tool"] == wait["ref"]]
+        if len(matches) != 1:
+            return False
+        wait.update(ref=matches[0]["effect_id"], step_id=matches[0].get("step") or "")
+    queue = wait.setdefault("remaining", [])
+    _number_effects(wait, queue)
+    known = {wait["ref"], *ledger.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
+    for row in rows:
+        if row["effect_id"] not in known:
+            known.add(row["effect_id"])
+            wait["total"] += 1
+            queue.append(_queued_effect(row, wait["total"]))
+    if not _advance_effect(ledger) and wait == previous:
+        return False
+    if save_effect_wait(ledger, previous, unless=unless):
+        return True
+    logger.warning("[tasks] changed plan could not refresh its question")
+    return None
+
+
+def save_effect_wait(ledger: TaskLedger, previous: dict[str, Any], *, unless: Callable[[], bool] | None = None) -> bool:
+    """Write a refreshed question or its answer only while the same wait stands."""
+    store = get_ledger_store()
+
+    def still_waiting() -> bool:
+        # Checked inside save's transaction. The same plan can now be waiting on a card.
+        active = store.active_for(ledger.thread_id)
+        return bool(active and active.task_id == ledger.task_id and active.asker == ledger.asker
+                    and active.task_state == "waiting" and active.waiting_on == previous
+                    and (unless is None or unless()))
+
+    return store.save(ledger, unless=still_waiting)
 
 
 def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
@@ -465,10 +532,7 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
     tool_name = str(ledger.waiting_on.get("tool") or "")
     legacy = effect_ref == tool_name and "remaining" not in ledger.waiting_on
     if legacy or not target_step_id:
-        from kazma_core.agent.effect_journal import _EffectJournal
-        from kazma_core.paths import tool_effects_db
-        rows = _EffectJournal(tool_effects_db(create=False)).inspect(
-            ledger.thread_id, open_since=float(ledger.task_created_at or 0) - 1)
+        rows = _open_task_effects(ledger)
         matches = [r for r in rows if (r["tool"] == tool_name if legacy else r["effect_id"] == effect_ref)]
         match = matches[0] if len(matches) == 1 else {}
         effect_ref = match.get("effect_id", "" if legacy else effect_ref)
@@ -498,7 +562,7 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
     return decision
 
 
-def number_effects(wait: dict[str, Any], remaining: list[dict[str, Any]]) -> None:
+def _number_effects(wait: dict[str, Any], remaining: list[dict[str, Any]]) -> None:
     if "total" not in wait:
         # Older queues have no positions. Number before removing settled cards.
         front = 2 if wait.get("another_at") else 1
@@ -513,7 +577,7 @@ def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
 
     wait = ledger.waiting_on
     remaining = wait.get("remaining", [])
-    number_effects(wait, remaining)
+    _number_effects(wait, remaining)
     if remaining or not decision:
         rows = _EffectJournal(tool_effects_db(create=False)).inspect(ledger.thread_id, settled_only=True)
         settled = {r["effect_id"] for r in rows}

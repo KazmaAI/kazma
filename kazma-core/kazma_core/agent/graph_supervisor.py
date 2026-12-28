@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from copy import deepcopy
 from typing import Any
 
 from kazma_core.agent.answer_quality import (
@@ -1871,20 +1872,24 @@ async def supervisor_node(
                     # The person's message may answer the unknown-outcome question
                     # (retry / mark done / skip, EN and AR); anything else leaves the
                     # wait and is steering. It was never read (the 3a-3f review).
-                    from kazma_core.agent.task_parking import _advance_effect, _apply_effect_uncertain_answer, effect_asked
+                    from kazma_core.agent.task_parking import (
+                        _apply_effect_uncertain_answer,
+                        effect_asked,
+                        refresh_effect_wait,
+                        save_effect_wait,
+                    )
 
                     wait, uid = led.waiting_on, state.get("turn_uid")
                     answered = uid and wait.get("answered_turn") == uid
-                    moved = _advance_effect(led)
-                    if moved and not _get_ledger_store().save(led):
-                        logger.warning("[Supervisor] plan changed before the card decision could be saved")
+                    if refresh_effect_wait(led) is None:
                         return _get_ledger_store().active_for(_steer_tid), []
                     if answered and led.waiting_on:
                         return led, None
+                    before_answer = deepcopy(wait)
                     if led.waiting_on and effect_asked(wait) and _apply_effect_uncertain_answer(led, last_user_content):
                         if led.waiting_on:
                             led.waiting_on["answered_turn"] = uid
-                        if not _get_ledger_store().save(led):
+                        if not save_effect_wait(led, before_answer):
                             logger.warning("[Supervisor] plan changed before the effect answer could be saved")
                             from kazma_core.agent.task_check import _said, _word
                             from kazma_core.agent.task_parking import _format_effect_uncertain_question
