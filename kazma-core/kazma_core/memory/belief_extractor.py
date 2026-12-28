@@ -1539,15 +1539,27 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
     if not outside:
         return True
     words = own_words(user_text).strip()
+    # A label introducing someone's words may itself be a whole sentence.
+    # Keep the speaker's explicit "Remember:" heading.
+    lead = re.search(r"(?<!\d):", words)
+    if lead and not asks_to_remember(words[:lead.end()]):
+        words = words[:lead.start()]
     opening = words.split(maxsplit=2)
     if len(opening) == 3 and opening[1] in {"أني", "اني", "أنني", "انني"} and asks_to_remember(opening[0]):
         words = "أنا " + opening[2]
-    # The quick pass needs a capital to find the end of a place name. A
-    # sentence ending at the proposed place supplies that boundary itself.
-    said_now = _said_now(words)
-    for match in re.finditer(r"\b[Ii] live (?:in|at)\s+([a-zA-Z]+(?: [a-zA-Z]+){0,2})(?=[.!?\n]|$)", words):
-        if said_now(match.start()) and _same_value_text(match[1], value):
-            return True
+    # Read a complete place, including abbreviations such as St. Louis.
+    # Use the quick pass's clause endings, plus a semicolon or contrast.
+    stated = _said_now(words)
+    for match in re.finditer(r"\b[Ii] live (?:in|at)\s+", words):
+        if not stated(match.start()):
+            continue
+        tail = " ".join(words[match.end():].split())
+        for end in re.finditer(r"[;؛]|\s+but\b|" + _value_end_en(), tail):
+            place = tail[:end.start()].strip()
+            if end[0] == "." and re.search(r"\b(?:[A-Z]|[Ss]t|[Mm]t|[Ff]t|[Ss]te)$", place):
+                continue
+            return _same_value_text(place, value)
+        return False
     return any(f["predicate"] == "lives_in" and not _kazmas_reading(f) and _same_value_text(f["object"], value)
                for f in extract_beliefs_heuristic(words))
 
