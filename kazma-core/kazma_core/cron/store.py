@@ -40,6 +40,7 @@ coroutine can never land inside someone else's group.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Collection
@@ -168,6 +169,8 @@ class ScheduledJob:
     #: Spaces is enforced the job fires as this account, in its space.
     #: ``created_by`` stays the actor's label for the trail.
     creator: str = ""
+    # A finish time alone misses a forget during the run. Old results lack this bound.
+    last_result_due: str = ""
     # Only on the scheduler's in-memory copy. Never persist queue admission
     # across a restart or carry it into the next poll.
     queued_at: datetime | None = field(default=None, compare=False, repr=False)
@@ -271,6 +274,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source", "TEXT NOT NULL DEFAULT ''"),
     ("outside_text", "TEXT NOT NULL DEFAULT ''"),
     ("creator", "TEXT NOT NULL DEFAULT ''"),
+    ("last_result_due", "TEXT NOT NULL DEFAULT ''"),
 )
 
 _EXTRA_SCHEMA = (
@@ -530,6 +534,7 @@ class SQLiteCronStore:
             series_start=str(val("series_start", "")), created_by=str(val("created_by", "")),
             updated_by=str(val("updated_by", "")), source=str(val("source", "")),
             outside_text=str(val("outside_text", "")), creator=str(val("creator", "")),
+            last_result_due=str(val("last_result_due", "")),
         )
 
     async def _jobs(self, sql: str, args: tuple[Any, ...] = ()) -> list[ScheduledJob]:
@@ -642,7 +647,7 @@ class SQLiteCronStore:
                  job.pending_edit, job.pending_cancel, job.finished_at, job.last_outcome,
                  job.last_fire_at, job.delivery_state, job.delivery_error, job.catchup_seconds,
                  job.series_start, job.created_by, job.updated_by, job.source, job.outside_text,
-                 job.creator),
+                 job.creator, job.last_result_due),
             )
             await self._event(db, job.job_id, "created", actor=job.created_by, source=job.source,
                               detail={"timing": job.timing, "kind": job.kind, "capabilities": job.capabilities})
@@ -910,11 +915,11 @@ class SQLiteCronStore:
                 "UPDATE cron_jobs SET status = ?, next_run = ?, timing = ?, prompt = ?, series_start = ?, "
                 "outside_text = ?, "
                 "pending_edit = '', pending_cancel = 0, fire_owner = '', lease_until = 0, fire_due = '', "
-                "last_result = ?, last_outcome = ?, last_fire_at = ?, failure_count = ?, finished_at = ?, "
+                "last_result = ?, last_result_due = ?, last_outcome = ?, last_fire_at = ?, failure_count = ?, finished_at = ?, "
                 "delivery_state = ?, delivery_error = '' WHERE job_id = ?",
                 (status, norm_iso(nxt) if nxt is not None else row["next_run"], timing, prompt, series_start,
                  outside_text,
-                 result.result_text or "", result.outcome, now_iso, failures, finished,
+                 result.result_text or "", due, result.outcome, now_iso, failures, finished,
                  "pending" if delivery_id is not None else ("" if result.success else row["delivery_state"]),
                  job_id))
             event_id = await self._event(db, job_id, "fire_finished", source="scheduler", detail={
@@ -1190,14 +1195,16 @@ class SQLiteCronStore:
         if job.last_outcome in {"delivering", "delivered"} and job.last_result:
             from kazma_core.agent.plan_fence import prose_for_user
 
-            return prose_for_user(job.last_result).strip()
+            return await _checked_answer(job.tenant_id, prose_for_user(job.last_result).strip(), job.last_result_due)
         if not job.last_outcome:
             return ""
         rows = await self._conn().execute_fetchall(
-            "SELECT body FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "
+            "SELECT body, due_at FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "
             "AND purpose = 'result' AND state NOT IN ('cancelled', 'dropped') ORDER BY id DESC LIMIT 1",
             (job.job_id, job.tenant_id))
-        return str(rows[0]["body"]) if rows else ""
+        if not rows:
+            return ""
+        return await _checked_answer(job.tenant_id, str(rows[0]["body"]), rows[0]["due_at"])
 
     async def deliveries_for(self, job_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """A job's deliveries, newest first (the retry history)."""
@@ -1297,6 +1304,22 @@ class SQLiteCronStore:
         if self._db:
             await self._db.close()
             self._db = None
+
+
+async def _checked_answer(tenant_id: str, answer: str, due_at: str) -> str:
+    """Use the start of the occurrence, including forgets during generation."""
+    from kazma_core.memory import forget_journal
+
+    due = _parse(due_at)
+    if not answer or not tenant_id or due is None:
+        return ""
+    try:
+        invalid = await asyncio.to_thread(
+            forget_journal.copy_invalidated_since, tenant_id, since=due.timestamp())
+    except Exception as exc:
+        logger.warning("[cron] omitting previous answer: forget journal unavailable (%s)", type(exc).__name__)
+        return ""
+    return "" if invalid else answer
 
 
 def _parse(value: Any) -> datetime | None:
