@@ -285,8 +285,7 @@ async def _remember_finished_turn(snap: Any, thread_id: str) -> None:
     (``consolidator.remember_turn``; AGENTS §15G). Every transport closes its
     turns here, so every conversation is remembered: until 2026-09-26 only
     the gateway handler did it, and no web chat turn reached memory from
-    2026-08-08. With memory off nothing is handed over. A memory problem never
-    stops the reply from being saved."""
+    2026-08-08. A memory problem never stops the reply from being saved."""
     try:
         from kazma_core.memory.config import memory_rule
         from kazma_core.memory.consolidator import remember_turn

@@ -72,18 +72,17 @@ def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = Fa
     """Load shipped defaults + optional local overrides (no ConfigStore).
 
     Missing files are treated as empty. Logs when a local override is used.
-    A file that can't be read, or holds no settings, counts as empty; with
-    *strict* it raises.
+    *strict*: a file that can't be read, or holds anything but settings, raises.
     """
     shipped_path, local_path = resolve_config_paths(config_path)
     base: dict[str, Any] = {}
     if shipped_path.is_file():
         try:
             with open(shipped_path, encoding="utf-8") as f:
-                loaded = yaml.safe_load(f) or {}
+                loaded = yaml.safe_load(f)
             if isinstance(loaded, dict):
                 base = loaded
-            elif strict:
+            elif strict and loaded is not None:
                 raise ValueError(f"{shipped_path} holds no settings")
         except Exception as exc:
             if strict:
@@ -95,14 +94,14 @@ def load_merged_yaml(config_path: str | Path | None = None, *, strict: bool = Fa
     if local_path.is_file():
         try:
             with open(local_path, encoding="utf-8") as f:
-                overlay = yaml.safe_load(f) or {}
+                overlay = yaml.safe_load(f)
             if isinstance(overlay, dict) and overlay:
                 base = deep_merge(base, overlay)
                 logger.info(
                     "[config] Applied local overrides from %s",
                     local_path.resolve(),
                 )
-            elif strict and not isinstance(overlay, dict):
+            elif strict and overlay is not None and not isinstance(overlay, dict):
                 raise ValueError(f"{local_path} holds no settings")
         except Exception as exc:
             if strict:
@@ -130,24 +129,24 @@ def _install_config_path() -> Path:
     return get_project_root() / SHIPPED_CONFIG_NAME
 
 
-def _stamp(path: Path) -> tuple[int, int] | None:
+def _stamp(path: Path) -> tuple[int, ...] | None:
     try:
         st = path.stat()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino, st.st_ctime_ns)
 
 
 def install_yaml_section(*keys: str, strict: bool = False) -> dict[str, Any]:
     """A block of the install's merged YAML, e.g. ``("memory", "embedding")``.
 
     Shipped ``kazma.yaml`` plus ``kazma.local.yaml``, parsed once per file
-    version: the parse is keyed by both files' modification time and size, so
+    version: the parse is keyed by both files' identity, times and size, so
     an edit is read on the next call, and a call without one costs two stats.
     Memory recall used to parse the file from the working directory several
     times per question (Stage 2, S4). Returns a copy the caller may change;
-    ``{}`` when the file or the block is missing. *strict*: see
-    :func:`load_merged_yaml`; what raised is not kept, the next call reads it.
+    ``{}`` when the file or the block is missing. *strict*: as in
+    :func:`load_merged_yaml`; a file that changes in two readings raises too.
     """
     shipped, local = resolve_config_paths(_install_config_path())
     stamp = (_stamp(shipped), _stamp(local))
@@ -157,9 +156,15 @@ def install_yaml_section(*keys: str, strict: bool = False) -> dict[str, Any]:
         merged = hit[1]
     else:
         merged = load_merged_yaml(shipped, strict=strict)
+        if strict and (now := (_stamp(shipped), _stamp(local))) != stamp:
+            stamp, merged = now, load_merged_yaml(shipped, strict=True)
+            if (_stamp(shipped), _stamp(local)) != stamp:
+                raise OSError(f"{shipped} changes while it is read")
         with _PARSED_LOCK:
             _PARSED[(str(shipped), strict)] = (stamp, merged)
     node: Any = merged
     for key in keys:
         node = node.get(key) if isinstance(node, dict) else None
+    if strict and node is not None and not isinstance(node, dict):
+        raise ValueError(f"{'.'.join(keys)} of {shipped} holds no settings")
     return copy.deepcopy(node) if isinstance(node, dict) else {}

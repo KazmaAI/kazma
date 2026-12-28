@@ -70,6 +70,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
+from kazma_core.memory import config as memory_config
 from kazma_core.memory.chat_history import STORE_ERRORS, epoch_of
 from kazma_core.spaces.row_work import install_statements
 
@@ -268,10 +269,7 @@ def _reconcile_session(
     *, held_by_space: dict[str, set[str]] | None = None,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
-    young). *copied*: the threads copied here from another space, and when.
-    With memory off none is written, and the rest counts as young: a later
-    pass reads the session again."""
-    from kazma_core.memory.config import memory_rule
+    young). *copied*: the threads copied here from another space, and when."""
     from kazma_core.memory.dual_write import mirror_episode
 
     thread = row["thread_id"] or row["session_id"]
@@ -323,8 +321,8 @@ def _reconcile_session(
         if at >= settled_before:
             young += 1  # the live pipeline's to write; checked again next pass
             continue
-        if not memory_rule():
-            return written, young + 1
+        if not memory_config.memory_rule():
+            return written, young + 1  # a later pass reads the session again
         if mirror_episode(
             session_id=thread,
             turn_number=index,
@@ -389,11 +387,13 @@ def reconcile_chat(row: dict[str, Any]) -> int:
     turn younger than :data:`_LEAVING_SETTLE_S` is the live pipeline's, which
     holds its own copy of the words. Their facts follow on the next pass.
     With memory off nothing is read or written: its missing turns stay out.
-    Returns the turns written; raises when a store cannot be read."""
-    from kazma_core.memory.config import memory_rule
+    Returns the turns written; raises when a store, or whether memory is on,
+    cannot be read."""
     from kazma_core.spaces.threads import copied_threads
 
-    if not memory_rule():
+    if (rule := memory_config.memory_rule(or_last=False)) is None:
+        raise RuntimeError("whether memory is on can't be read: the chat's missed turns wait")
+    if not rule:
         return 0
     conn = _open_primary()
     if conn is None:
@@ -435,7 +435,6 @@ def _extract_facts(
     raises to the maintenance runner and counts nothing.
     """
     from kazma_core.memory.belief_extractor import is_filler_turn
-    from kazma_core.memory.config import memory_rule
     from kazma_core.memory.consolidator import _v2_extract_sync
     from kazma_core.memory.forget import turn_uid_of
     from kazma_core.memory.task_queue import enqueue_task
@@ -454,7 +453,7 @@ def _extract_facts(
     from kazma_core.memory.outside_source import episode_sources
 
     for rowid, episode_id, session, turn, user, answer, tenant, at, said_by, meta in rows:
-        if time.monotonic() >= deadline or not memory_rule():
+        if time.monotonic() >= deadline or not memory_config.memory_rule():
             return report
         messages = [{"role": "user", "content": user or ""}]
         if answer:
@@ -580,11 +579,10 @@ def _write_state(conn: sqlite3.Connection | None, state: dict[str, Any]) -> None
 def run_turn_reconcile_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
     """One reconcile pass (15-minute cadence). The cursors are kept in the
     memory database (:func:`read_state`); the report under :data:`STATE_KEY`.
-    Returns the report (``{}`` without a database). With memory off it does nothing."""
+    Returns the report (``{}`` without a database)."""
     from kazma_core.config_store import get_config_store
-    from kazma_core.memory.config import memory_rule
 
-    if not memory_rule():
+    if not memory_config.memory_rule():
         return {"done": False}
     conn = _open_primary()
     if conn is None:

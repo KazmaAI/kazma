@@ -16,6 +16,8 @@ import math
 import threading
 from typing import Any
 
+from yaml import YAMLError
+
 __all__ = [
     "DEFAULT_MEMORY_CFG",
     "RELEARN_EMPTIED_FACTS_KEY",
@@ -423,23 +425,21 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
 
 _last_rule: bool | None = None  # what memory_rule read last in this process
 _rule_lock = threading.Lock()  # one reading at a time: an older one never replaces a newer one's answer
-_RULE_WAIT_S = 5.0  # for another reading, then the last answer counts
+_RULE_WAIT_S = 5.0  # for another caller's reading to end; a reading itself takes as long as the store and the files do
 
 
-def memory_rule() -> bool | None:
+def memory_rule(*, or_last: bool = True) -> bool | None:
     """Whether memory may store what a chat says by itself, now: ``memory.enabled`` and ``memory.auto_store``, the
-    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. While one that decides can't be
-    read: what this process read last, None before the first. None stores nothing. Blocking, never on the event loop."""
+    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. One that decides can't be read:
+    this process's last answer, None before the first or without *or_last* (stores nothing). Never on the event loop."""
     global _last_rule
-    from yaml import YAMLError
-
     from kazma_core.config_loader import install_yaml_section
     from kazma_core.config_store import get_config_store
     from kazma_core.db.pg_helpers import store_errors
 
     if not _rule_lock.acquire(timeout=_RULE_WAIT_S):
         logger.warning("[memory.config] the memory switches are still being read; last known: %s", _last_rule)
-        return _last_rule
+        return _last_rule if or_last else None
     try:
         rows, switches = get_config_store().snapshot("memory"), ("enabled", "auto_store")
         said = {key: value for key in switches if (value := rows.stored(f"memory.{key}")) is not None}
@@ -448,6 +448,7 @@ def memory_rule() -> bool | None:
         _last_rule = all(_to_bool(said[key]) for key in switches if key in said)
     except (*store_errors(), YAMLError):
         logger.warning("[memory.config] the memory switches can't be read; last known: %s", _last_rule, exc_info=True)
+        return _last_rule if or_last else None
     finally:
         _rule_lock.release()
     return _last_rule

@@ -4,20 +4,21 @@ All is real but the models and the embedder."""
 from __future__ import annotations
 
 import asyncio
+import itertools
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-import yaml
 from langgraph.checkpoint.memory import MemorySaver
 
 from kazma_core import config_loader
 from kazma_core.config_store import ConfigStore, get_config_store
-from kazma_core.memory import config, consolidator, dual_write, task_queue, turn_reconcile
+from kazma_core.memory import config, consolidator, task_queue, turn_reconcile
 from kazma_core.memory.worker_bootstrap import register_v2_handlers
 from kazma_gateway.agent_handler.graph import create_graph_handler
 from kazma_gateway.agent_handler.store import _InMemoryStore
@@ -101,75 +102,63 @@ def test_nothing_is_stored_while_a_switch_is_off(chat, key):
 
 
 @pytest.mark.parametrize("ends_on", [True, False])
-def test_the_switch_as_the_turn_ends_decides(chat, ends_on):
+def test_the_switch_as_the_turn_ends_decides(chat, monkeypatch, ends_on):
+    asked, rule = [], config.memory_rule
+    monkeypatch.setattr(config, "memory_rule", lambda **how: (asked.append(threading.get_ident()), rule(**how))[1])
     chat.switch(not ends_on)
     chat.say(AR, lambda: chat.switch(ends_on))
     assert chat.held() == [AR] * ends_on
+    assert asked and threading.get_ident() not in asked  # never on the thread of the event loop
 
 
 def test_work_from_before_waits_and_is_done_when_memory_is_on(chat):
+    """A deep pass and a turn in the queue, and a turn that memory missed."""
+    chat.say(PLAN)
     chat.missed(EN)
     chat.queued(AR)
     chat.switch(False)
-    assert [chat.work() for _ in range(8)][-1] == []  # more than a task's attempts
-    assert turn_reconcile.run_turn_reconcile_pass() == {"done": False}  # no chat is read for nothing
-    assert chat.left() == [("post_turn_memory", "pending", 0)] and not chat.facts.called
-    chat.switch(True)
-    assert [chat.work() for _ in range(3)][-1] == sorted([EN, AR])
-    assert chat.left() == [] and chat.facts.call_count == 2
-
-
-def test_a_deep_pass_in_the_queue_waits_too(chat):
-    chat.say(EN)
-    chat.switch(False)
     began = time.time()
-    chat.work()
-    assert chat.left() == [("micro_consolidation", "pending", 0)] and not chat.facts.called
-    (again,) = chat.ops.execute("SELECT next_attempt_at FROM memory_task_queue WHERE status = 'pending'").fetchone()
-    assert began + 900 <= again <= time.time() + 900
+    assert [chat.work() for _ in range(8)][-1] == [PLAN]  # more than a task's attempts
+    assert turn_reconcile.run_turn_reconcile_pass() == {"done": False}  # no chat is read for nothing
+    assert chat.left() == [(task, "pending", 0) for task in ("micro_consolidation", "post_turn_memory")]
+    for (again,) in chat.ops.execute("SELECT next_attempt_at FROM memory_task_queue WHERE status = 'pending'"):
+        assert began + 900 <= again <= time.time() + 900
     chat.switch(True)
-    assert task_queue._MemoryWorker()._claim_batch(50, "memory") == []  # not before then
-    chat.work()
-    assert chat.left() == [] and chat.facts.call_count == 1
+    assert task_queue._MemoryWorker()._claim_batch(50, "memory") == [] and not chat.facts.called  # not before then
+    assert [chat.work() for _ in range(3)][-1] == sorted([PLAN, EN, AR])
+    assert chat.left() == [] and chat.facts.call_count == 3
 
 
-@pytest.mark.parametrize("last_step", ["mirror_episode", "_v2_extract_sync"])
-def test_a_pass_stops_when_memory_goes_off_within_it(chat, monkeypatch, last_step):
-    """After its first memory, or after the facts of its first one."""
+@pytest.mark.parametrize(("asked", "stored", "read"), [(2, 1, 0), (4, 2, 1)], ids=["first memory", "facts of the first"])
+def test_a_pass_stops_after_the_step_in_which_memory_goes_off(chat, asked, stored, read):
     chat.missed(EN)
     chat.missed(AR, chat="8")
-    owner = dual_write if last_step == "mirror_episode" else consolidator
-    step, facts_of = getattr(owner, last_step), Mock(wraps=consolidator._v2_extract_sync)
     with patched() as patch:
-        patch.setattr(consolidator, "_v2_extract_sync", facts_of)
-        patch.setattr(owner, last_step, lambda *a, **k: (step(*a, **k), facts_of(*a, **k) if owner is consolidator else 0,
-                                                         chat.switch(False))[0])
-        chat.work()
-    assert (len(chat.held()), facts_of.call_count) == ((1, 0) if owner is dual_write else (2, 1))
-    chat.switch(True)
+        patch.setattr(config, "memory_rule", lambda times=itertools.count(): next(times) < asked)
+        patch.setattr(consolidator, "_v2_extract_sync", facts := Mock(wraps=consolidator._v2_extract_sync))
+        turn_reconcile.run_turn_reconcile_pass()
+    assert (len(chat.held()), facts.call_count) == (stored, read)
     assert [chat.work() for _ in range(3)][-1] == sorted([EN, AR]) and chat.facts.call_count == 2
 
 
 @pytest.mark.parametrize("last", [None, True, False], ids=["never read", "on", "off"])
-def test_switches_that_cannot_be_read_are_as_last_read(chat, last):
-    if last is not None:
-        chat.switch(last)
-        assert config.memory_rule() is last
-    with patched() as patch:
+@pytest.mark.parametrize("why", [nullcontext(), config._rule_lock], ids=["no store", "another reading hangs"])
+def test_switches_that_cannot_be_read_are_as_last_read(chat, why, last):
+    with patched() as patch, why:
+        patch.setattr(config, "_last_rule", last)
+        patch.setattr(config, "_RULE_WAIT_S", 0.01)
         patch.setattr(ConfigStore, "snapshot", Mock(side_effect=OSError))
         chat.say(EN)
-        assert chat.held() == [EN] * bool(last) and config.memory_rule() is last
-        if not last:
-            assert chat.work() == []
-    chat.switch(True)
+        assert chat.work() == [EN] * bool(last)
+        assert (config.memory_rule(), config.memory_rule(or_last=False)) == (last, None)
     assert chat.work() == [EN]  # nothing is lost by it
 
 
 def test_an_older_reading_never_replaces_a_newer_one(chat):
     read, begun, goes_on = ConfigStore.snapshot, threading.Event(), threading.Event()
 
-    def slow(store, prefix):
-        rows = read(store, prefix)
+    def slow(*asked):
+        rows = read(*asked)
         if not begun.is_set():
             begun.set()
             goes_on.wait(30)
@@ -180,39 +169,30 @@ def test_an_older_reading_never_replaces_a_newer_one(chat):
         pool.submit(config.memory_rule)
         assert begun.wait(30)
         chat.switch(False)
-        newer = pool.submit(config.memory_rule)
-        wait([newer], timeout=0.5)
+        wait([newer := pool.submit(config.memory_rule)], timeout=0.5)
         goes_on.set()
         assert newer.result() is False
-    with patched() as patch:
-        patch.setattr(ConfigStore, "snapshot", Mock(side_effect=OSError))
-        assert config.memory_rule() is False
-
-
-def test_a_reading_that_takes_too_long_is_not_waited_for(chat):
-    assert config.memory_rule() is True
-    with patched() as patch, config._rule_lock:
-        patch.setattr(config, "_RULE_WAIT_S", 0.01)
-        patch.setattr(ConfigStore, "snapshot", Mock(side_effect=AssertionError))
-        assert config.memory_rule() is True
+    assert config._last_rule is False
 
 
 @pytest.fixture()
 def install(tmp_path, monkeypatch):
-    """The folder of ``kazma.yaml``."""
     (folder := tmp_path / "install").mkdir()
     monkeypatch.setattr(config_loader, "_install_config_path", lambda: folder / "kazma.yaml")
     return folder
 
 
 @pytest.mark.parametrize("key", SWITCHES)
-@pytest.mark.parametrize(("in_file", "row", "on"), [
-    (False, None, False), ("off", None, False), (None, None, False), (True, None, True),
-    (False, True, True), (True, False, False), (False, "yes", True), (True, "no", False)])
-def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, install, monkeypatch, key, in_file, row, on):
+@pytest.mark.parametrize(("file", "row", "on"), [
+    (None, None, True), ("", None, True), ("# KEY: off", None, True), ("agent: {}", None, True), ("memory:", None, True),
+    ("memory: {KEY: off}", None, False), ("memory: {KEY: 'off'}", None, False), ("memory: {KEY: }", None, False),
+    ("memory: {KEY: on}", None, True), ("memory: {KEY: off}", True, True), ("memory: {KEY: on}", False, False),
+    ("memory: {KEY: off}", "yes", True), ("memory: {KEY: on}", "no", False)])
+def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, install, monkeypatch, key, file, row, on):
     store, name = get_config_store(), key.removeprefix("memory.")
     monkeypatch.setattr(store, "_load_yaml", lambda: {"memory": {name: not on}})  # as it was read before
-    (install / "kazma.yaml").write_text(yaml.safe_dump({"memory": {name: in_file}}), encoding="utf-8")
+    if file is not None:
+        (install / "kazma.yaml").write_text(file.replace("KEY", name), encoding="utf-8")
     if row is not None:
         store.set(key, row, "memory")
     assert config.memory_rule() is on
@@ -220,12 +200,9 @@ def test_the_rule_is_the_stores_row_over_the_file_as_it_is_now(chat, install, mo
 
 @pytest.mark.parametrize("last", [None, True, False], ids=["never read", "on", "off"])
 @pytest.mark.parametrize("file", ["kazma.yaml", "kazma.local.yaml"])
-@pytest.mark.parametrize("damage", [b"memory: [", b"\xff\xfe\x00", b"memory off", None],
-                         ids=["not whole", "no text", "no settings", "held by another program"])
-def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, file, last, damage):
-    if last is not None:
-        (install / file).write_text(f"memory: {{enabled: {last}}}", encoding="utf-8")
-        assert config.memory_rule() is last
+@pytest.mark.parametrize("damage", [b"memory: [", b"\xff\xfe\x00", b"memory off", b"false", b"[]", b"0", b"memory: off", None])
+def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, monkeypatch, file, last, damage):
+    monkeypatch.setattr(config, "_last_rule", last)
     (install / file).write_bytes(damage or b"memory: {auto_store: true}")
     with patched() as patch:
         if damage is None:
@@ -237,14 +214,23 @@ def test_a_file_that_cannot_be_read_leaves_the_last_answer(chat, install, file, 
         for key in SWITCHES:
             chat.switch(True, key)
         assert config.memory_rule() is True
-    get_config_store().delete("memory.enabled")
-    (install / file).write_text("memory: {enabled: false, auto_store: true}" if damage else "", encoding="utf-8")
-    assert config.memory_rule() is (damage is None)
 
 
-@pytest.mark.parametrize("said", [None, "", "agent: {}", "memory:"], ids=["no file", "empty", "other settings", "no switch"])
-def test_a_file_that_says_nothing_of_memory_leaves_it_on(chat, install, monkeypatch, said):
-    monkeypatch.setattr(config, "_last_rule", False)
-    if said is not None:
-        (install / "kazma.yaml").write_text(said, encoding="utf-8")
+@pytest.mark.parametrize(("files", "rules"), [
+    (("on ", "off"), [False, False]), (("on ", "on ", "off"), [False, False]), (("on ", "on ", "off", "off"), [True, False])],
+    ids=["before a reading", "during it", "during the second one too"])
+def test_a_file_replaced_by_one_of_the_same_size_and_time_is_read_again(chat, install, monkeypatch, files, rules):
+    """Once within a reading; then it can't be read: the last answer counts, until the next reading."""
+    read, left = config_loader.load_merged_yaml, iter(files)
+
+    def replace(*_a) -> None:
+        for said in itertools.islice(left, 1):
+            (install / "new").write_text(f"memory: {{enabled: {said}}}", encoding="utf-8")
+            os.utime(install / "new", (0, 0))
+            os.replace(install / "new", install / "kazma.yaml")
+
+    replace()
     assert config.memory_rule() is True
+    replace()
+    monkeypatch.setattr(config_loader, "load_merged_yaml", lambda *a, **k: (read(*a, **k), replace())[0])
+    assert [config.memory_rule(), config.memory_rule()] == rules
