@@ -129,8 +129,11 @@ def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = ""
     from kazma_core.agent.effect_journal import _when
     def asked(lang: str) -> str:
         label = tool_name or effect_id or t("task.unknown_outcome.a_step", lang)
-        at = getattr(ledger, "waiting_on", {}).get("another_at")
-        prefix = t("task.another_effect", lang, when=_when(at)) if at else ""
+        wait = getattr(ledger, "waiting_on", {})
+        at = wait.get("another_at")
+        position = wait.get("position", 2)
+        total = wait.get("total", position + len(wait.get("remaining", [])))
+        prefix = t("task.another_effect", lang, when=_when(at), total=total, position=position) if at else ""
         return prefix + t("task.effect_uncertain", lang, label=label, check=check_line(tool_name, lang))
 
     return language_lock.in_their_language(ledger.goal or "", asked("en"), asked("ar"))
@@ -203,6 +206,9 @@ def park_task_for_approval(thread_id: str, gate_id: str) -> tuple[bool, TaskLedg
         "ref": ref,
         "notified": True if already else False,
     }
+    effect = prior if prior.get("kind") == "effect_uncertain" else prior.get("effect")
+    if effect:
+        waiting["effect"] = effect
     parked_at = _finite_stamp(prior.get("parked_at")) if same else None
     if parked_at is not None:
         waiting["parked_at"] = parked_at
@@ -344,11 +350,11 @@ def resume_parked_task(thread_id: str, *, approval: bool = True) -> bool:
     if led is None or not led.task_id:
         return False
     if led.task_state == "waiting" and approval and led.waiting_on.get("kind") == "approval":
-        led.task_state = "running"
-        led.waiting_on = {}
+        led.waiting_on = led.waiting_on.get("effect", {})
+        led.task_state = "waiting" if led.waiting_on else "running"
     elif led.task_state != "running":
         return False
-    led.spend["running_since"] = time.time()
+    led.spend["running_since"] = 0.0 if led.waiting_on else time.time()
     led.touch()
     if not store.save(led):
         logger.warning("[tasks] task changed before its clock could be resumed")
@@ -388,11 +394,16 @@ def _park_task_effect_uncertain(
     led.waiting_on = {
         "kind": "effect_uncertain",
         "ref": str(effect_id or ""),
+        # The watchdog returns the question directly. Restart supplies open_ids
+        # and records delivery only after the origin accepts its notice.
+        "asked": str(effect_id or "") if open_ids is None else None,
+        "total": 1 + len(remaining or ()),
         "tool": str(tool_name or ""),
         "step_id": step_id,
         "remaining": [
-            {"ref": r["effect_id"], "tool": r["tool"], "step_id": r.get("step") or "", "another_at": r["started_at"]}
-            for r in remaining or ()
+            {"ref": r["effect_id"], "tool": r["tool"], "step_id": r.get("step") or "",
+             "another_at": r["started_at"], "position": index}
+            for index, r in enumerate(remaining or (), 2)
         ],
     }
     led.touch()
@@ -404,6 +415,24 @@ def _park_task_effect_uncertain(
 
     notify_plan(led.thread_id)
     return led, _format_effect_uncertain_question(led, tool_name=tool_name, effect_id=effect_id)
+
+
+def mark_effect_asked(ledger: TaskLedger, *, unless: Any = None) -> bool:
+    store = get_ledger_store()
+    current = store.active_for(ledger.thread_id)
+    if current is None or current.task_id != ledger.task_id or current.waiting_on != ledger.waiting_on:
+        logger.warning("[tasks] plan changed before its question could be recorded")
+        return False
+    current.waiting_on["asked"] = current.waiting_on["ref"]
+    current.touch()
+    if store.save(current, unless=unless):
+        return True
+    logger.warning("[tasks] could not save which interrupted action was asked about")
+    return False
+
+
+def effect_asked(wait: dict[str, Any]) -> bool:
+    return wait.get("asked", wait.get("ref")) == wait.get("ref")
 
 
 def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
@@ -474,13 +503,24 @@ def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
 
     wait = ledger.waiting_on
     remaining = wait.get("remaining", [])
+    if remaining and "total" not in wait:
+        # Older queues have no positions. Number before removing settled cards.
+        front = 2 if wait.get("another_at") else 1
+        wait["total"] = front + len(remaining)
+        for index, item in enumerate(remaining, front + 1):
+            item["position"] = index
     if remaining or not decision:
         rows = _EffectJournal(tool_effects_db(create=False)).inspect(ledger.thread_id, settled_only=True)
         settled = {r["effect_id"] for r in rows}
-        if not decision and wait.get("ref") not in settled:
-            return False
         remaining = [r for r in remaining if r["ref"] not in settled]
+        if not decision and wait.get("ref") not in settled:
+            if len(remaining) == len(wait.get("remaining", [])):
+                return False
+            wait["remaining"] = remaining
+            ledger.touch()
+            return True
     if remaining:
+        wait.setdefault("asked", wait["ref"])
         wait.update(remaining[0], remaining=remaining[1:])
         ledger.touch()
         return True
