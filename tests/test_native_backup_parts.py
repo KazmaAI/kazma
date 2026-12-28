@@ -156,7 +156,8 @@ def test_only_a_backup_row_can_take_backup_progress(mem, outage):
 @pytest.mark.parametrize("outage", [False, True])
 def test_stale_progress(mem, expired, outage):
     mem.mp.setattr(tq, "_report_dead_letters", Mock())
-    assert tq.enqueue_task("native_backup", {}, max_attempts=1)
+    payload = {"pending_parts": ["memory", "documents"], "documents_incomplete": True}
+    assert tq.enqueue_task("native_backup", payload, max_attempts=1)
     worker = tq._MemoryWorker()
     task, = worker._claim_batch()
     if expired:
@@ -168,6 +169,9 @@ def test_stale_progress(mem, expired, outage):
     task["retry_payload"] = {"pending_parts": ["memory"]}
     worker._ack(task, success=False, error="failed", outage=outage)
     assert _rows(mem) == before
+    if expired:
+        assert tq.retry_failed_task(task["id"])
+        assert json.loads(_rows(mem)[0]["payload_json"]) == {"pending_parts": ["memory", "documents"]}
 
 
 @pytest.mark.parametrize("memory_fails", [True, False])
