@@ -25,12 +25,16 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from kazma_core.server_port import DEFAULT_PORT, configured_port, first_free_port, port_problem
+from kazma_core import paths
+from kazma_core.server_port import DEFAULT_PORT, _key_in, configured_port, first_free_port, port_problem, port_source
 
 _KEY = "KAZMA_PORT"
+# Scoped to one CLI invocation. The loader overwrites even a matching shell value.
+setup_ports: ContextVar[tuple[int | None, list[Path]] | None] = ContextVar("setup_ports", default=None)
 
 
 class PortRefused(ValueError):
@@ -55,18 +59,26 @@ class PortChoice:
         return self.previous is not None and self.port != self.previous
 
 
-def _shell_port() -> int | None:
-    raw = (os.environ.get(_KEY) or "").strip()
-    return int(raw) if raw.isdigit() and 1 <= int(raw) <= 65535 else None
+def _source(env_path: Path) -> tuple[int | None, Path | None]:
+    context = setup_ports.get()
+    files = list(context[1]) if context else []
+    if env_path not in files:
+        # From a subfolder the loader omitted the install. Only home ranks below it.
+        after_home = files and files[0] == paths.user_home() / ".env"
+        files.insert(1 if after_home else 0, env_path)
+    return port_source(files)
 
 
-def _current_port(env_path: Path, *, installed_before: bool) -> int | None:
-    """The port this install uses now: ``KAZMA_PORT`` (shell, else *env_path*),
-    else 9090 for an install made before (the server's default), else None."""
-    port = configured_port([env_path])
-    if port is None and installed_before:
-        return DEFAULT_PORT
-    return port
+def _conflict(requested: int, current: int | None, env_path: Path, source: Path | None) -> str | None:
+    context = setup_ports.get()
+    shell = context[0] if context else configured_port([])
+    if shell is not None and shell != requested:
+        return f"KAZMA_PORT={shell} is set in this shell's environment. Remove it there first, then run this again."
+    if requested != current and source and source.resolve() != env_path.resolve():
+        if source == paths.user_home() / ".env":
+            return None
+        return f"KAZMA_PORT is set in {source}. Remove it there first, then run this again."
+    return None
 
 
 def choose_for_install(requested: int | None, env_path: Path, *, installed_before: bool, interactive: bool,
@@ -74,15 +86,16 @@ def choose_for_install(requested: int | None, env_path: Path, *, installed_befor
                        problem: Callable[..., str | None] = port_problem) -> PortChoice:
     """The port for this install run; raises :class:`PortRefused` for a
     ``--port`` that cannot be Kazma's."""
-    previous = _current_port(env_path, installed_before=installed_before)
+    previous, source = _source(env_path)
+    if previous is None and installed_before:
+        previous = DEFAULT_PORT
     if requested is not None:
         why = problem(requested, current=previous)
         if why:
             raise PortRefused(why)
-        shell = _shell_port()
-        if shell is not None and shell != requested:
-            raise PortRefused(f"KAZMA_PORT={shell} is set in this shell's environment, and the server would take "
-                              f"it over the .env: remove it there first (or choose {shell})")
+        conflict = _conflict(requested, previous, env_path, source)
+        if conflict:
+            raise PortRefused(conflict)
         return PortChoice(int(requested), previous)
     if previous is not None:
         return PortChoice(previous, previous)  # chosen before: never asked again
@@ -111,6 +124,8 @@ def keep(port: int, env_path: Path) -> None:
 
     env_path.parent.mkdir(parents=True, exist_ok=True)
     _set_env_value(env_path, _KEY, str(port))
+    if setup_ports.get() is not None:
+        os.environ[_KEY] = str(port)  # children, including the reload, inherit the new port
 
 
 # -- what else names the old address ----------------------------------------------------------
@@ -187,10 +202,14 @@ def run(options: argparse.Namespace, *, env_path: Path | None = None, root: Path
 
     env_path = env_path or _env_path()
     root = root or get_project_root()
-    now = _current_port(env_path, installed_before=True)
+    configured, source = _source(env_path)
+    now = configured or DEFAULT_PORT
     if options.port is None:
-        where = "this shell's environment" if _shell_port() is not None else (
-            str(env_path) if configured_port([env_path]) is not None else "the default")
+        if source and configured is None and _key_in(source):
+            say(f"KAZMA_PORT in {source} is not a port, so Kazma can't start with it. "
+                f"Set one: kazma setup port {DEFAULT_PORT}")
+            return 2
+        where = str(source) if source else ("this shell's environment" if configured else "the default")
         say(f"Kazma's page: http://127.0.0.1:{now} (port {now}, from {where})")
         return 0
     why = problem(options.port, current=now)
@@ -200,13 +219,12 @@ def run(options: argparse.Namespace, *, env_path: Path | None = None, root: Path
     if options.check:
         say(f"Port {options.port} can be Kazma's.")
         return 0
-    shell = _shell_port()
-    if shell is not None and shell != options.port:
-        say(f"KAZMA_PORT={shell} is set in this shell's environment and the server takes it over the .env. "
-            "Remove it there first, then run this again.")
+    conflict = _conflict(options.port, configured, env_path, source)
+    if conflict:
+        say(conflict)
         return 2
     if options.port == now:
-        if configured_port([env_path]) is None:
+        if configured is None:
             keep(options.port, env_path)  # the default, now written down
         say(f"Kazma already uses port {now}.")
         return 0

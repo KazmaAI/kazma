@@ -15,7 +15,7 @@ description: Kazma Development — code-audited reference (unified docs, v0.9+)
 ```
 kazma/
 ├── kazma-core/          # Agent runner, LLM provider, swarm, ConfigStore, safety, V2 memory, skills, MCP
-├── kazma-gateway/       # Telegram/Discord/Slack adapters, agent_handler, slash commands
+├── kazma-gateway/       # Telegram/Discord/Slack/WhatsApp adapters, agent_handler, slash commands
 ├── kazma-ui/            # FastAPI app, SSE chat, swarm panel, settings, i18n, static assets
 ├── kazma-tui/           # Textual TUI dashboard
 ├── kazma-skills/        # Native skills + manifests
@@ -42,8 +42,8 @@ kazma/
 ### 2.1 Install (editable, all extras)
 
 ```bash
-git clone <repo> kazma && cd kazma
-python -m venv .venv
+git clone https://github.com/KazmaAI/kazma.git kazma && cd kazma
+python -m venv .venv   # Python 3.11.5 to 3.14
 ```
 
 Activate the venv for your platform:
@@ -94,14 +94,14 @@ installed Kazma, update with `python -m kazma_cli update` instead: a bare
 
 ## 3. Code style & conventions
 
-From AGENTS.md:
+The rules of AGENTS.md, and what is usual in this code:
 
 - **Python:** type hints, docstrings, logging.
 - `logger = logging.getLogger(__name__)` pattern.
 - `from __future__ import annotations` for type hints.
 - One concern per file; keep modules focused.
-- **Compile-check Python before committing:** `python -c "import py_compile; py_compile.compile(r'&lt;file>', doraise=True); print('OK')"`
-- **Syntax-check JS before committing:** `node --check "&lt;file>"`
+- **Compile-check Python before committing** (FILE is the path of your file): `python -c "import py_compile; py_compile.compile(r'FILE', doraise=True); print('OK')"`
+- **Syntax-check JS before committing:** `node --check "FILE"`
 - **PowerShell:** never `&&`/`||`; use `;` and `$LASTEXITCODE`.
 
 ---
@@ -110,16 +110,22 @@ From AGENTS.md:
 
 ```bash
 # Python compile check (fast smoke)
-.venv/Scripts/python.exe -c "import py_compile; py_compile.compile(r'kazma-core/kazma_core/llm_provider.py', doraise=True); print('OK')"
+python -c "import py_compile; py_compile.compile(r'kazma-core/kazma_core/llm_provider.py', doraise=True); print('OK')"
 
 # JS syntax check
 node --check "kazma-ui/kazma_ui/static/js/chat.js"
 
+# After each edit, run the relevant test, for example
+python scripts/wt_pytest.py tests/test_system_install_allowlist.py
+# Install the commit hooks once per clone.
+python -m pre_commit install
 # Stage new files first. Preview what the check and the pull request's CI will run.
 python scripts/prepush.py --list
 # Before a push, two minutes at most: Ruff, the changelog entry and the tests
 # near the change. It names what it left to CI.
 python scripts/prepush.py
+# For kazma-ui or tests/e2e changes, also run
+python scripts/prepush.py --only browser --near
 # Reproduce the PR unit plan on Docker Desktop when needed.
 python scripts/prepush.py --only linux
 
@@ -133,7 +139,6 @@ python scripts/fast_test.py
 # Only some of it: FILE names one test file or one pytest id a line, mixed
 # (tests/test_a.py, tests/test_b.py::test_c, tests/test_b.py::TestD::test_e).
 python scripts/fast_test.py --files-from FILE
-python -m pytest tests/test_system_install_allowlist.py -v   # one file
 
 # Lint
 python -m ruff check kazma-core/kazma_core/
@@ -163,7 +168,7 @@ kazma docs serve
 Regenerate the tools catalog after adding tools:
 
 ```bash
-python scripts/generate_tools_catalog.py
+python scripts/generate_tools_catalog.py   # from the repository root
 ```
 
 Plan & archive policy: `docs/plans/done/DOCS_CONSOLIDATION_PLAN.md` (completed; retired trees live under `docs/audits/archive/`).
@@ -172,15 +177,17 @@ Plan & archive policy: `docs/plans/done/DOCS_CONSOLIDATION_PLAN.md` (completed; 
 
 ## 6. Server lifecycle (development)
 
-Restart the dev server (PowerShell, from AGENTS):
+Restart a dev server in the terminal it runs in (PowerShell), and only the one
+of your checkout: the Kazma you use every day is started and stopped by its
+guard. A checkout keeps its own data in `kazma-data`; if `KAZMA_DATA_DIR` or a
+database address (`KAZMA_DATABASE_URL`) is set, also in `~/.kazma/.env`, the dev
+server works on that data instead.
 
 ```powershell
-Get-Process -Name python -ErrorAction SilentlyContinue |
-  Where-Object { (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.Id)).CommandLine -like '*uvicorn*kazma*' } |
-  ForEach-Object { Stop-Process -Id $_.Id -Force }
-
-cd 'G:\GitHubRepos\kazma'
+# Press Ctrl+C where the dev server runs and wait until it has stopped.
+# Then, in your checkout:
 & '.venv\Scripts\python.exe' -m uvicorn kazma_ui.app:create_app --factory --host 127.0.0.1 --port 9090 --ws-ping-interval 20 --ws-ping-timeout 20
+# When a Kazma already runs on this PC, it holds port 9090: take another one, such as 9191.
 ```
 
 ---
@@ -199,5 +206,5 @@ See `CONTRIBUTING.md` (root) for the full guide. Quick rules:
 
 ## Documentation Audit Notes
 
-- The repo root has **many `.pytest_tmp_*` directories** from prior test runs — git-ignored clutter, safe to clean.
+- The repo root can have `.pytest_tmp_*` directories from prior test runs — git-ignored clutter, safe to clean once no test runs.
 - `run.sh` is a minimal end-to-end reproduction (installs, runs the full suite, exercises a live agent, writes `EVAL.md`) — useful for CI-like validation.
