@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from kazma_core.errors import safe_error
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +197,8 @@ def create_saas_router() -> APIRouter:
             body = await read_json(request, allow_empty=True)
         except InvalidJsonBody:
             return invalid_json_response()
+        if (refused := check_switches(body, "enabled")) is not None:
+            return refused
         # The user store round trip and the password hash stay off the loop.
         from kazma_core.security.web_sessions import SESSION_COOKIE
 
@@ -254,9 +256,9 @@ def create_saas_router() -> APIRouter:
                     u["role"] = role
                 if "enabled" in body:
                     state["disabled"] = (
-                        not bool(body["enabled"]) and u.get("enabled", True) is not False
+                        not body["enabled"] and u.get("enabled", True) is not False
                     )
-                    u["enabled"] = bool(body["enabled"])
+                    u["enabled"] = body["enabled"]
                 if new_hash:
                     u["password_hash"] = new_hash
                     state["password_reset"] = True

@@ -207,6 +207,28 @@ def keep_proofs(
 
 
 _LEADING_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+#: One run of a name's characters, with a known ending if it has one.
+_NAME_RUN = re.compile(r"[\w\-/\\]++(\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b)?")
+
+
+def _file_names(text: str) -> list[str]:
+    """The file names in *text*, with their folders.
+
+    Each run is read once. Looking for a name from each of its letters took
+    0.4 s at 12,000 characters, in the turn's own loop.
+    """
+    names, at = [], 0
+    while run := _NAME_RUN.search(text, at):
+        at = run.end()
+        # A name opens at a letter. Right after another name ("a.pdf-b.txt")
+        # its separator belongs to it.
+        after_a_name = run.start() and re.match(r"\w", text[run.start() - 1])
+        name = run[0] if after_a_name else run[0].lstrip("-/\\")
+        if run[1] and name != run[1]:
+            names.append(name)
+        elif run[1]:
+            at = run.start(1)  # "-.txt.pdf": no name before the first ending
+    return names
 
 
 def _planned_this_turn(messages: list[dict[str, Any]]) -> bool:
@@ -349,10 +371,10 @@ def _verify_pending_claims(
                 _tname = str(_tr.get("name") or "").lower()
                 if any(tok in _tname for tok in ("write", "create", "save", "patch", "export", "render", "document")):
                     _blob = str(_tr.get("content") or "")
-                    for _m in re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", _blob):
+                    for _m in _file_names(_blob):
                         created_artifacts.add(_m.lower())
                         created_artifacts.add(_m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower())
-            mentioned = re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", out_text)
+            mentioned = _file_names(out_text)
             has_created_artifact = any(
                 m.lower() in created_artifacts or m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower() in created_artifacts
                 for m in mentioned

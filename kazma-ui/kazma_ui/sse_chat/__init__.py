@@ -75,7 +75,7 @@ from kazma_ui import reply_sink as _reply_sink
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.session_manager import ChatDeleted
 from kazma_ui.thread_ownership import refused_chat, resolve_caller_thread
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -689,6 +689,8 @@ def create_sse_chat_router(
         except InvalidJsonBody:
             return invalid_json_response()
 
+        if (refused := check_switches(body, "live_yolo", "read_only")) is not None:
+            return refused
         user_message = (body.get("message") or "").strip()
         _attach_raw = body.get("last_event_id", body.get("last_seq"))
         # Application-level prompt cap: uvicorn/ws frame limits bound the
