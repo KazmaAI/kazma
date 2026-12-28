@@ -71,9 +71,11 @@ async def test_next_list():
     text = await read(script(json.dumps(data), next_data=True))
     assert "__NEXT_DATA__" in text and text.count("Flat ") == 60 and "Flat 59" in text and "Flat 60" not in text
     assert "0 KWD" in text and "Total: 200" in text and "Newest" not in text
-    text = await read('<meta property="og:title" content="Homes"><meta property="og:price:amount" content="1">'
-                      + script(json.dumps(data), next_data=True))
-    assert text.count("Flat ") == 59
+    meta = '<meta property="og:title" content="Homes"><meta property="og:price:amount" content="1">'
+    tail = script(json.dumps(data), next_data=True)
+    assert (await read(meta + tail)).count("Flat ") == 59
+    full = script(json.dumps(items[:60]))
+    assert await read(full + meta + tail) == await read(full)
 
 
 @pytest.mark.parametrize("bad", [

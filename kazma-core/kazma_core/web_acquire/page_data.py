@@ -44,8 +44,7 @@ class _Tags(HTMLParser):
     def __init__(self):
         super().__init__()
         self.blocks = {"JSON-LD": [], "__NEXT_DATA__": []}
-        self.meta = {}
-        self.source = ""
+        self.meta, self.source = {}, ""
 
     def handle_starttag(self, tag, attrs):
         if tag not in ("script", "meta"):
@@ -169,11 +168,11 @@ def extract_page_data(html):
         tags.close()
     except (ValueError, AssertionError):
         pass  # Keep complete blocks preceding malformed markup.
-    meta = _line(tags.meta)
+    limit, meta = 60, _line(tags.meta)
     remaining, lines, seen = 2 * 1024**2, [], set()
     for source in ("JSON-LD", "meta tags", "__NEXT_DATA__"):
         if source == "meta tags":
-            if meta and meta not in seen:
+            if meta and len(seen) < limit and meta not in seen:
                 seen.add(meta)
                 lines.extend(["From the page's own data (meta tags)", meta])
             continue
@@ -184,7 +183,7 @@ def extract_page_data(html):
                 continue
             remaining -= size
             for total, line in _rows(_decode(raw), source == "__NEXT_DATA__"):
-                if len(seen) == 60:
+                if len(seen) >= limit:
                     return "\n".join(lines)[:16_000]
                 if line in seen:
                     continue
