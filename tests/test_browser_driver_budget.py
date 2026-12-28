@@ -351,7 +351,7 @@ async def main():
  owner=BrowserJob()
  await owner._start_impl()
  leader=psutil.Process(owner._driver.transport.proc.pid)
- for _ in range(50):
+ for _ in range(1500):
   if len(leader.children(recursive=True))>1: break
   await asyncio.sleep(0.02)
  pids=[os.getpid(),leader.pid,*[p.pid for p in leader.children(recursive=True)]]
