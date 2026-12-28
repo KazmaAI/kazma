@@ -133,6 +133,50 @@ async def test_tool_results_stay_with_the_latest_question(chat):
     chat.executor.execute.assert_not_awaited()
 
 
+@pytest.mark.parametrize("prompt", ["continue", "check", "steer", "steer!"])
+@pytest.mark.parametrize("older", [False, True])
+async def test_added_prompt_keeps_the_whole_exchange(chat, monkeypatch, prompt, older):
+    from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
+    from kazma_core.agent.steer import hard_steer_note, soft_steer_note
+    from kazma_core.agent.task_check import TASK_CHECK_CONTINUE
+    from kazma_gateway.agent_handler.graph import _rebuild_turn_messages
+
+    added = {"continue": AUTO_CONTINUE_PROMPT, "check": TASK_CHECK_CONTINUE,
+             "steer": soft_steer_note("Check again"), "steer!": hard_steer_note("Check again")}
+    ask, answer = ("What time?", "At six.") if chat.lang == "en" else ("في أي ساعة؟", "في السادسة.")
+    latest = [{"role": "user", "content": ask}, LONG[2], LONG[3], LONG[4],
+              {"role": "user", "content": added[prompt]}, {"role": "assistant", "content": answer}]
+    history = [LONG[1], LONG[4], *latest] if older else latest
+    await chat.seed(history)
+    save = AsyncMock(wraps=chat.graph.aupdate_state)
+    monkeypatch.setattr(chat.graph, "aupdate_state", save)
+    assert await chat.compact() == (DONE if older else SMALL)[chat.lang]
+    assert save.await_count == int(older)
+    saved = (await chat.graph.aget_state(CONFIG)).values["messages"]
+    assert saved[-len(latest):] == latest
+    rebuilt = await _rebuild_turn_messages(chat.graph, CONFIG, [], "Next")
+    assert rebuilt[-len(latest) - 1:-1] == latest
+    chat.model.chat.assert_not_awaited()
+    chat.executor.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("authored", [False, True])
+async def test_an_identical_prompt_can_be_a_named_question(chat, monkeypatch, authored):
+    from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
+    from kazma_core.agent.turn_identity import stamp
+
+    question = {"role": "user", "content": AUTO_CONTINUE_PROMPT}
+    history = [LONG[1], LONG[4], stamp(question, "a" * 32), LATEST[1]] if authored else [
+        LONG[2], LONG[3], LONG[4], question, LATEST[1]]
+    await chat.seed(history)
+    save = AsyncMock(wraps=chat.graph.aupdate_state)
+    monkeypatch.setattr(chat.graph, "aupdate_state", save)
+    assert await chat.compact() == (DONE if authored else SMALL)[chat.lang]
+    assert save.await_count == int(authored)
+    saved = (await chat.graph.aget_state(CONFIG)).values["messages"]
+    assert saved[-2:] == history[-2:] if authored else saved == history
+
+
 @pytest.mark.parametrize("fault", ["empty", "small", "active", "paused", "read", "declined", "summary", "disabled", "unfenced",
                                    "write", "refused", "ignored", "cancel"])
 async def test_no_false_success(chat, fault, caplog, monkeypatch):

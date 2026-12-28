@@ -682,6 +682,24 @@ async def _persist_hitl_pause(
         )
 
 
+def _latest_question_index(messages: list[dict[str, Any]]) -> int:
+    """Include the question before running_turn's suffix, or -1 if none."""
+    from kazma_core.agent.plan_fence import running_turn
+    from kazma_core.agent.steer import is_steer_row
+
+    # Steers belong to the current turn. A named question is still a person's
+    # question even when its wording matches a graph continuation prompt.
+    rows = []
+    for message in messages:
+        if is_steer_row(message):
+            rows.append({})
+        elif uid_of(message):
+            rows.append({**message, "content": ""})
+        else:
+            rows.append(message)
+    return len(rows) - len(running_turn(rows)) - 1
+
+
 async def _compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str) -> str:
     """Shorten completed history without running the previous turn a second time."""
     from kazma_core.agent.semantic_compact import inject_summary_of_dropped
@@ -696,9 +714,11 @@ async def _compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str
         if thread_busy(thread_id) or getattr(state, "next", ()) or getattr(state, "interrupts", ()):
             return "chat.compact_busy"
         messages = list(state.values.get("messages") or []) if state else []
-        last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), 0)
+        last = _latest_question_index(messages)
+        if last <= 0:
+            return "chat.compact_small"
         earlier = [m for m in messages[:last] if m.get("role") in ("user", "assistant", "tool")]
-        if not earlier:
+        if not any(_is_question(m) for m in earlier):
             return "chat.compact_small"
 
         # Ask only for the dropped turns' local summary. Keep system notes and
