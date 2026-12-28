@@ -99,7 +99,7 @@ evidence; keep the production installation separate.
 2. Select a CSI storage class with replicated storage and confirmed
   `ReadWriteOncePod` support. Read the provider's node-loss fencing procedure.
 3. Copy `deploy/kubernetes/runtime.yaml` into an operator-managed deployment
-  configuration. Replace the image placeholder with a qualified digest and the
+  configuration. Replace both image references with a qualified digest and the
   storage-class placeholder with the chosen class. Keep `replicas: 1`.
 4. Populate the referenced `kazma-runtime-secrets` secret through the approved
   secret manager: `database-url`, `auth-secret`, `vault-key`, `trusted-proxies`.

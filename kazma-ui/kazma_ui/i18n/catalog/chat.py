@@ -1556,6 +1556,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "{reason} ({tools})",
         "en": "{reason} ({tools})",
     },
+    "chat.hitl_note_file_write_changed": {
+        "ar": "تغيّر الملف أثناء انتظار الموافقة، فلم يُكتب شيء. اقرأ الملف مرة أخرى.",
+        "en": "The file changed while approval was pending, so nothing was written. Read the file again.",
+    },
     "chat.hitl_note_git_programs": {
         "ar": "هذا المستودع يحدد برامج يشغّلها git لهذا الأمر: {items}",
         "en": "This repository sets programs git runs for this command: {items}",

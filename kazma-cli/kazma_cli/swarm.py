@@ -326,7 +326,7 @@ async def cmd_pipeline(base_url: str, positionals: list[str], flags: dict[str, s
     prompt = positionals[0]
     return await _do_dispatch(
         base_url,
-        workers=_split_workers(workers_raw),
+        workers=[name.strip() for name in workers_raw.rstrip().removesuffix(",").split(",")],
         prompt=prompt,
         context=flags.get("--context", ""),
         task_type="pipeline",

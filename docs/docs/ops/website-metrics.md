@@ -17,7 +17,8 @@ the site one way:
    way CI's Tests job does and runs
    `scripts/generate_metrics.py --out-dir … --require-collected`. That writes
    `METRICS.md` (for people) and `metrics.json` (for the site's build) for the
-   head of `main`.
+   head of `main`. In a run by hand, leave `main` selected: it measures the
+   branch you pick.
 2. `scripts/sync_site_metrics.py` copies both into `src/data/` of the website
    repository (`KazmaAI/KazmaAI`, private) on the branch
    `chore/auto-refresh-metrics`, and makes ONE **open** pull request carry that
@@ -134,8 +135,8 @@ bold.
 | `python` | `files`, `lines`, `code_lines`, `blank_lines`, `comment_lines` over every tracked `.py` file. `code_lines` excludes blank and comment lines. |
 | `areas` | `source` (the product packages), `tests`, `examples`, `archive`, `scripts`, `root`: each with `files`, `lines`, `code_lines`. |
 | `packages` | A list, one entry per product package: `name`, `files`, `lines`, `code_lines`. The package count is its length. |
-| `tests.collected` | Tests pytest collects in CI's environment, parametrized cases included. The number to show as "tests". Never null in a synced file. |
-| `tests.static_functions` | `def test_*` plus `async def test_*` in the source. Under-reports; README states this one. |
+| `tests.collected` | Tests pytest collects in CI's environment, parametrized cases included, the browser tests in `tests/e2e` left out. The number to show as "tests". Never null in a synced file. |
+| `tests.static_functions` | `def test_*` plus `async def test_*` in the source. Under-reports: a parametrized test counts once. README states `tests.collected`. |
 | `tests` (others) | `files`, `def_functions`, `async_def_functions`, `classes`, `lines`: static counts of the test code. |
 | `source_structure` | `functions`, `async_functions`, `classes` defined in the product packages. |
 | `assets` | `javascript_files`, `javascript_lines`, `html_files`, `yaml_files`, `markdown_files`, `tsx_files`, `css_files`, `json_files`, `svg_files`. |
@@ -146,8 +147,8 @@ bold.
 ### Contributors when GitHub cannot be reached
 
 The contributor count comes from GitHub's contributors list. When GitHub does
-not answer, the generator counts the authors in `git log` instead, merging the
-addresses one person commits under. The public addresses (GitHub no-reply
+not answer, the generator counts the authors in `git log` instead, without
+bots, merging the addresses one person commits under. The public addresses (GitHub no-reply
 addresses, the project's domain) are listed in the generator itself. A
 personal address is never written in the repository: give it on your own
 machine, in `KAZMA_METRICS_AUTHOR_ALIASES`, as comma-separated
