@@ -63,6 +63,10 @@ __all__ = ["NOTE_TEXT", "REASON_CODES", "card_fields", "card_language", "forget_
 
 #: code -> {"en": ..., "ar": ...}. ``{host}`` / ``{items}`` are filled from the note.
 NOTE_TEXT: dict[str, dict[str, str]] = {
+    "file_write_changed": {
+        "en": "The file changed while approval was pending, so nothing was written. Read the file again.",
+        "ar": "تغيّر الملف أثناء انتظار الموافقة، فلم يُكتب شيء. اقرأ الملف مرة أخرى.",
+    },
     "no_task_approval": {
         "en": "Task approval covers local work only. This action needs a separate decision.",
         "ar": "تقتصر موافقة المهمة على العمل المحلي. يحتاج هذا الإجراء إلى موافقة منفصلة.",

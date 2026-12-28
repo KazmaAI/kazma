@@ -172,10 +172,11 @@ above, in both languages:
    repository's docs are checked by `tests/test_docs_anchors.py`.
 2. Record what you synced, both languages done:
    `python kazma/scripts/website_sync_plan.py --site KazmaAI --mark-synced <page> [...]`
-   (a site path such as `ops/migration`, or a source path such as
+   (a site path such as `migration`, or a source path such as
    `docs/FEATURES.md` once its claims are checked), or `--mark-synced-all`
-   after a full pass. The script refuses a page missing a language, an
-   English page built differently from its source and an Arabic page built
+   after a full pass. The script refuses a page missing a language
+   (`--mark-synced-all` passes over it and records the others), an English
+   page built differently from its source and an Arabic page built
    differently from its English one, and records nothing if any page is
    refused. A record is a claim that the page holds its source; it cannot be
    made for a page that visibly does not.

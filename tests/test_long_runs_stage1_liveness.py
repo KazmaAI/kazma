@@ -601,9 +601,10 @@ async def test_timed_hung_tool_stops_ticking_after_deadline_plus_grace_and_times
         seen_timeouts: list[float] = []
         orig_wait = bc.wait_for_bounded
 
-        async def _fast_bounded(aw: Any, timeout: float, *, what: str, cancel_timeout: float = 5.0) -> Any:
+        async def _fast_bounded(aw: Any, timeout: float, *, what: str, cancel_timeout: float = 5.0,
+                                deadline: asyncio.Timeout | None = None) -> Any:
             seen_timeouts.append(timeout)
-            return await orig_wait(aw, 0.03, what=what, cancel_timeout=1.0)
+            return await orig_wait(aw, 0.03, what=what, cancel_timeout=1.0, deadline=deadline)
 
         monkeypatch.setattr(bc, "wait_for_bounded", _fast_bounded)
 

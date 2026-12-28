@@ -7,7 +7,7 @@ Kazma; the other commands did the same from any shell without the variable.
 
 ``health_url`` is the one answer: ``KAZMA_GUARD_HEALTH_URL``; for a command,
 the URL the running guard recorded; else ``KAZMA_PORT`` as the server reads
-it (the environment, else the install's .env); else 9090.
+it (the install's .env, else the environment); else 9090.
 """
 
 from __future__ import annotations
@@ -52,7 +52,8 @@ def test_the_port_is_read_as_the_server_reads_it(guard, clean, tmp_path):
     assert guard.install_port(_env(tmp_path, "# KAZMA_PORT=9090\n")) is None
     assert guard.install_port(_env(tmp_path, "KAZMA_PORT=not-a-port\n")) is None
     clean.setenv("KAZMA_PORT", "9393")
-    assert guard.install_port(_env(tmp_path, "KAZMA_PORT=9191\n")) == 9393, "the environment wins, as in serve.py"
+    assert guard.install_port(_env(tmp_path, "KAZMA_PORT=9191\n")) == 9191
+    assert guard.install_port([]) == 9393
 
 
 def test_one_answer_in_its_order(guard, clean, tmp_path):

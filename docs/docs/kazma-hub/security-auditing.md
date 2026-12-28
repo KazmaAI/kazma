@@ -15,13 +15,13 @@ When you run `kazma hub validate ./my-skill`, the wired validator path checks (a
 - Manifest shape / required fields  
 - Entry point presence (when declared)  
 - Security lint signals (dangerous patterns, secrets-like strings)  
-- Score threshold for “pass” vs review  
+- Pass or fail: a skill passes when no error is found; the score is counted separately  
 
 ### Patterns typically flagged
 
-- `eval` / `exec` / unrestricted shell  
+- `eval` / `exec` / `__import__` / `os.system`
 - Hardcoded secrets  
-- Over-broad permissions  
+- Unknown names in the permissions list
 
 Offline libraries also exist under `kazma_core/security/` (linter, dependency scanner, certification helpers). **Not all of those are auto-run on every install** — they are available for operators and future wiring. See `docs/audits/UNWIRED_INVENTORY.md`.
 
@@ -31,7 +31,7 @@ Offline libraries also exist under `kazma_core/security/` (linter, dependency sc
 kazma hub validate ./my-skill
 kazma hub validate ./my-skill --json
 kazma hub check-certification ./my-skill
-kazma hub sign ./my-skill    # integrity — not the same as a security audit
+kazma hub sign ./my-skill    # integrity — not the same as a security audit (needs a class entry point)
 ```
 
 :::note
@@ -42,11 +42,11 @@ There is **no** `kazma hub validate --security-audit` flag. Use `validate` and `
 
 | Score | Guidance |
 |-------|----------|
-| High (≈90+) | Good candidate for sharing |
+| High (≈90+) | Good candidate for sharing, once validation passes |
 | Mid | Review manually before install |
 | Low | Do not install in production |
 
-Exact thresholds are enforced in code (`SkillValidator` / certification check). Re-run after changes.
+`check-certification` asks for a score of 80 for the basic badge and 90 for the standard one. Re-run after changes.
 
 ## Runtime safety (more important than hub score)
 

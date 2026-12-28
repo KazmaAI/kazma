@@ -13,6 +13,8 @@ suite and ``test_document_broker_guard_docker.py``.
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import os
 import re
@@ -34,17 +36,100 @@ from kazma_core.documents.worker_broker import BrokerSettings, _Broker
 REPO = Path(__file__).resolve().parents[1]
 TOKEN = "t" * 40
 IMAGE_ID = "sha256:" + "a" * 64
+OCR_INPUTS = ("deploy/document-worker/ocr-models.txt", "scripts/ocr_models.py")
+RECIPE = "kazma-core/kazma_core/documents/worker_image.py"
 
 
 # ── the tag is the build's inputs ───────────────────────────────────────
 
 
 def _copy_build_inputs(dest: Path) -> Path:
-    for path in worker_image._build_inputs(REPO):
+    for path in [*worker_image._build_inputs(REPO), *(REPO / name for name in OCR_INPUTS)]:
         target = dest / path.relative_to(REPO)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
     return dest
+
+
+def _ocr_sha(root):
+    digest = hashlib.sha256()
+    for name in OCR_INPUTS:
+        digest.update(worker_image._normalized((root / name).read_bytes()))
+    return digest.hexdigest()
+
+
+def _changed_ocr_inputs(root):
+    # A combined digest cannot tell which input changed. Use history only for the diagnostic.
+    try:
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=10).strip()
+
+        base = git("log", "-1", "--format=%H", "-G^_OCR_SHA256 =", "--", RECIPE) or "HEAD"
+        changed = git("diff", "--name-only", base, "--", *OCR_INPUTS)
+    except (OSError, subprocess.SubprocessError):
+        changed = ""
+    return ", ".join(changed.splitlines()) or " or ".join(OCR_INPUTS)
+
+
+def _check_ocr_inputs(root):
+    actual = _ocr_sha(root)
+    assert worker_image._OCR_SHA256 == actual, (
+        f'{_changed_ocr_inputs(root)} changed. In {RECIPE} set _OCR_SHA256 = "{actual}"'
+    )
+
+
+def test_ocr_inputs_match_the_recipe():
+    _check_ocr_inputs(REPO)
+
+
+@pytest.mark.parametrize("relative", OCR_INPUTS)
+def test_ocr_input_changes_the_tag(tmp_path, monkeypatch, relative):
+    from tests.test_guard_document_broker import guard
+
+    root = tmp_path
+    fixed = (worker_image._DOCKERFILE, worker_image._DOCKERIGNORE, worker_image._REQUIREMENTS)
+    for name in (*OCR_INPUTS, RECIPE, *fixed):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / name, root / name)
+    monkeypatch.setattr(guard, "REPO_ROOT", root)
+    monkeypatch.setattr(guard, "_WORKER_IMAGE_MODULE", None)
+    monkeypatch.setitem(sys.modules, "kazma_guard_worker_image", None)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.delenv("KAZMA_GUARD_BROKER_IMAGE", raising=False)
+    monkeypatch.delenv("KAZMA_GUARD_BROKER_SCRIPT", raising=False)
+    broker = guard.DocumentBroker.__new__(guard.DocumentBroker)
+    before = broker._planned()[0]
+    loaded = guard._worker_image()
+    target = root / relative
+    data = worker_image._normalized(target.read_bytes())
+    target.write_bytes(data.replace(b"\n", b"\r\n"))
+    old = _ocr_sha(root)
+    assert old == _ocr_sha(REPO)
+    target.write_bytes(b"!" + data[1:])
+    new = _ocr_sha(root)
+    assert new != old
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "check_output", lambda argv, **kw: relative if argv[1] == "diff" else "HEAD")
+        with pytest.raises(AssertionError) as failure:
+            _check_ocr_inputs(root)
+        assert f'{relative} changed. In {RECIPE} set _OCR_SHA256 = "{new}"' in str(failure.value)
+    # A guard that loaded the original recipe reads only the package and fixed inputs.
+    assert broker._planned()[0] == before
+    recipe = root / RECIPE
+    recipe.write_bytes(recipe.read_bytes().replace(old.encode(), new.encode()))
+    requested = broker._planned()[0]
+    assert guard._worker_image() is loaded
+    assert requested != before
+    guard._WORKER_IMAGE_MODULE = None
+    fresh = guard._worker_image()
+    assert fresh._OCR_SHA256 == new
+    assert requested == fresh.expected_tag(root)
+
+
+def test_wheel_without_build_files_is_refused(tmp_path):
+    (tmp_path / "kazma-core/kazma_core").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="not a Kazma checkout.*Dockerfile"):
+        worker_image.expected_tag(tmp_path)
 
 
 def test_the_same_code_gets_the_same_tag_whatever_its_line_endings(tmp_path):
@@ -139,6 +224,35 @@ def _ignore_patterns() -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
 
 
+def test_every_checkout_copy_is_in_the_tag():
+    dockerfile = (REPO / "deploy/document-worker/Dockerfile").read_text(encoding="utf-8")
+    covered = set(worker_image._build_inputs(REPO))
+    covered.add(REPO / worker_image._PACKAGE)  # Only this directory is walked recursively.
+
+    def missing(text, patterns):
+        sources = {p[1:] for p in patterns if p.startswith("!")}
+        for line in text.splitlines():
+            words = line.split()
+            if not words or words[0].upper() != "COPY":
+                continue
+            if any(word.startswith("--from=") for word in words):
+                continue
+            sources.update(word for word in words[1:-1] if not word.startswith("--"))
+        return {source for source in sources if REPO / source not in covered and source not in OCR_INPUTS}
+
+    patterns = _ignore_patterns()
+    assert not missing(dockerfile, patterns)
+    assert missing(dockerfile, [*patterns, "!new-input"]) == {"new-input"}
+    extra = "\nCOPY scripts/ extra.txt /tmp/"
+    assert missing(dockerfile + extra, patterns) == {"scripts/", "extra.txt"}
+    # The OCR inputs reach the deploy through the recipe inside the package.
+    assert REPO / RECIPE in covered
+    deploy = (REPO / "scripts/deploy_live.py").read_text(encoding="utf-8")
+    line = next(line for line in deploy.splitlines() if line.startswith("DOCUMENT_PATHS = "))
+    watched = ast.literal_eval(line.partition("=")[2].strip())
+    assert not [p for p in covered if not f"{p.relative_to(REPO).as_posix()}/".startswith(watched)]
+
+
 def test_the_tag_covers_exactly_what_the_build_sends(tmp_path):
     """The fingerprint walks what the .dockerignore lets into the build
     context, no more and no less (the Dockerfile and the .dockerignore are
@@ -151,6 +265,7 @@ def test_the_tag_covers_exactly_what_the_build_sends(tmp_path):
     (root / "tests").mkdir()
     (root / "tests" / "t.py").write_text("x", encoding="utf-8")
     walked = {p.relative_to(root).as_posix() for p in worker_image._build_inputs(root)}
+    walked.update(OCR_INPUTS)
     walked -= {"deploy/document-worker/Dockerfile", "deploy/document-worker/Dockerfile.dockerignore"}
     assert _build_context(root, _ignore_patterns()) == walked
     # Negative control: a .dockerignore that also dropped the fonts would

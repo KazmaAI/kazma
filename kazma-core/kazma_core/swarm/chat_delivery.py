@@ -37,6 +37,7 @@ from typing import Any
 
 from kazma_core import language_lock
 from kazma_core.errors import tool_error_reason
+from kazma_core.swarm.task import answer_stopped_early
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,10 @@ def stopped_findings(result: Any, prompt: str = "Read") -> str:
         return ""
     reason = (getattr(result, "error", "") or "").strip()
     workers = getattr(result, "worker_results", ()) or ()
+    combined = getattr(result, "aggregated_output", None) or getattr(result, "synthesized_output", None)
+    whole = len(workers) == 1 or (workers and combined)  # else each worker's own answer is listed below
+    if result.status == "partial" and whole and all(r.status == "success" for r in workers):
+        return _output_of(result)  # all of it is done, only answered early
 
     def body(text: str, error: str = "") -> str:
         for why in (reason, error):
@@ -170,6 +175,10 @@ _PARTIAL_MESSAGES = {
     "timeout": {
         "en": "Swarm task {task} — Partial result. The task reached its time limit.",
         "ar": "مهمة السرب {task} — نتيجة جزئية. انتهت المهلة المحددة للمهمة.",
+    },
+    "early": {
+        "en": "The worker stopped early to answer before time ran out.",
+        "ar": "توقّف العامل مبكرًا ليجيب قبل انتهاء الوقت.",
     },
     "partial": {
         "en": "Swarm task {task} — Partial result.",
@@ -229,6 +238,8 @@ def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = 
     metadata = getattr(result, "metadata", None) or {}
     waited = float(metadata.get("approval_wait_seconds") or 0)
     parts = [result.status if result.status in _PARTIAL_MESSAGES else "partial"]
+    if answer_stopped_early(task, getattr(result, "worker_results", None) or []):
+        parts.append("early")
     if waited >= 1:
         parts.append("wait")
     if metadata.get("invoked_tools") or metadata.get("execution_outcome") == "unknown":
