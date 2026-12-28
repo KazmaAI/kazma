@@ -41,18 +41,18 @@ requires the normal X approval.
 |--------|------------|
 | X Developer account + Project + App | Nothing until keys exist |
 | App **User authentication = Read and write** | Refuses 403 with that hint |
-| Generate the **four** OAuth 1.0a values | Stores them in the vault via **X Agent → Settings** |
+| Generate the **four** OAuth 1.0a values | Stores them in the vault, once that is set up, via **X Agent → Settings** |
 | Label the account [Automated](https://help.x.com/en/using-x/automated-account-labels) | Reminds you; cannot set the label via API |
 | Approve outbound tweets | Chat tools always ask. Web confirmation applies when you can approve your own actions. With delegated approvers, use the chat approval card. |
 
-Do **not** paste keys in chat. `vault_store` would put them in history. X Agent → Settings writes `connectors.x.*` through ConfigStore, which vault-encrypts `api_key` / `*_secret` / `access_token`.
+Do **not** paste keys in chat. `vault_store` would put them in history. Enter them in X Agent → Settings: once the vault is set up (Kazma does that at its first start), it keeps `api_key` / `*_secret` / `access_token` encrypted.
 
 ## Two surfaces
 
 | Surface | Path | What it is |
 |---------|------|------------|
 | **X Agent** | `/x` | First-class composer + X-only planner. Post now, schedule, reschedule, thread hops, delete a live tweet, load a saved draft. |
-| **Scheduled** | `/scheduled` | Mixed clock: cron jobs **and** X posts. X Agent's **All clocks** button opens this page on purpose. |
+| **Scheduled** | `/scheduled` | Mixed clock: cron jobs **and** X posts. X Agent's **All scheduled tasks** button opens this page on purpose. |
 | **Chat tools** | Telegram / Discord / Slack / Web chat | `x_post` / `x_schedule_post` / `x_delete_post` / `x_cancel_scheduled_post` — always HITL, even under YOLO. |
 
 X Agent → Settings holds credentials, caps, independent X model bindings and reply
@@ -86,7 +86,7 @@ after setup, automation stays held until the job is reviewed again.
 والتقييم سارية. تغيير المهمة يُبطل التقييم السابق. عند تغيير الحساب بعد
 الإعداد تتوقّف الأتمتة حتى تراجع المهمة مجددًا.
 
-Optional env (overrides ConfigStore when set): `X_API_KEY`, `X_API_KEY_SECRET`, `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET`. Kill-switches: **`KAZMA_X_POST=0`** (all posting), **`KAZMA_X_SCHEDULE=0`** (scheduling only).
+Optional env (overrides ConfigStore when set; with Spaces on, only in the owner's space): `X_API_KEY`, `X_API_KEY_SECRET`, `X_ACCESS_TOKEN`, `X_ACCESS_TOKEN_SECRET`. Kill-switches: **`KAZMA_X_POST=0`** (all posting), **`KAZMA_X_SCHEDULE=0`** (scheduling only).
 
 Under **Voice**, combine language, length and formality in one request.
 Try “Please reply in Kuwaiti Arabic and keep it short” or “English,
@@ -108,7 +108,7 @@ totals. Reservations and uncertain sends consume capacity. Select **Account
 and keys** separately to connect the account.
 
 في **وكيل إكس** اختر الاستوديو لكتابة المنشور وتحديد طوله، والتقويم للحجوزات،
-والإحصاءات لصحة التشغيل، والنشاط لإيصالات النشر. من **كل الإعدادات** اختر الحدود
+والمؤشرات لصحة التشغيل، والنشاط لإيصالات النشر. من **كل الإعدادات** اختر الحدود
 لتعديل عدد الردود والمنشورات. تُحسب الحجوزات والنتائج غير المؤكدة ضمن الحدود.
 اربط الحساب من الحساب والمفاتيح.
 
@@ -129,7 +129,7 @@ each visible mention received in the window. Earlier retries, standalone
 previews and X fees are outside this figure. Unpriced calls are counted
 separately. With no known prices the dollar amount is unavailable.
 
-In **Agent → Testing**, open a recorded held-out candidate in a release
+In **Agent → Test your agent**, open a recorded held-out candidate in a release
 collection. Optionally rate factual support, language and tone together.
 Give facts a separate “No factual claims” rating where appropriate. Complete
 the human attestation. Imports and edits reset the ratings. Inspect the
@@ -138,10 +138,10 @@ qualified report. Grades are optional and coverage is shown. A failed grade
 on a predicted automatic reply blocks qualification. No rating is inferred
 from post counts, operator approvals or model judgments.
 
-في **الوكيل ← الاختبارات** افتح مسودة مسجّلة من حالات الاختبار المستقلة
+في **الوكيل ← اختبر وكيلك** افتح مسودة مسجّلة من حالات الاختبار المستقلة
 وقيّم التوثيق واللغة والأسلوب معًا إن رغبت. اختر «لا توجد ادعاءات واقعية»
 عند انطباقها ثم أكّد المراجعة البشرية. يلغي التعديل والاستيراد الدرجات
-السابقة. راجع النتائج حسب اللغة في المجموعة أو في الإحصاءات للتقييم الساري.
+السابقة. راجع النتائج حسب اللغة في المجموعة أو في المؤشرات للتقييم الساري.
 إخفاق ردّ مرشّح للإرسال الآلي في أي معيار يمنع التأهيل.
 
 **Insights → Read counts from X** is optional. Confirm to request up to
@@ -151,7 +151,7 @@ whose author matches the verified account are displayed. A dash means the
 count was unavailable. Coverage and measurement time accompany every result.
 These public counts do not prove access to private analytics or answer quality.
 
-في **الإحصاءات ← قراءة الأرقام من إكس** أكّد الطلب لجلب أرقام آخر عشرة
+في **المؤشرات ← قراءة الأرقام من إكس** أكّد الطلب لجلب أرقام آخر عشرة
 منشورات وردود من هذه المساحة بقراءة واحدة. تُستبعد المنشورات المحذوفة
 والمستوردة وإعادات النشر. تظهر فقط النتائج الفريدة المطابقة للحساب
 الموثّق مع وقت القياس ونطاقه. تعني الشرطة أن الرقم غير متاح.
@@ -210,7 +210,7 @@ Other spaces keep their briefings on Today.
 - **Posted** rows: open on X, **Reply** (loads the id into the composer), **Delete** (`POST /api/x/delete` — confirm first). Chat `x_delete_post` is still always-HITL.
 - **Drafts** from `GET /api/x/drafts` (artifact store `list_proposals`). The agent reads the same drafts with the `list_proposals` tool (read-tier, no approval), which also shows which drafts went out and how. `save_proposal` gives each X draft's length as X counts it, and marks one that is too long.
 - **Audit** from `GET /api/x/audit` (`x_audit.db`).
-- **All clocks** → `/scheduled` (cron + X together). The Studio queue stays X-only so a reminder job does not sit next to a tweet.
+- **All scheduled tasks** → `/scheduled` (cron + X together). The Studio queue stays X-only so a reminder job does not sit next to a tweet.
 
 The composer supports immediate quotes. You can schedule text posts and
 replies with verified attachments that will still be valid at the scheduled
@@ -275,7 +275,7 @@ end on or after the start and within one year. For example:
 | correction | Spaces is off until you turn it on | Correction: Spaces is opt-in. An install shares nothing between people until its owner switches Spaces on. | 2026-12-17 → 2027-06-30 |
 | preference | How to write Kazma's name in Arabic | Write the name as كاظمه and treat it as feminine: كاظمه تقترح، وأنت تقرّر. | 2026-12-17 → 2027-12-16 |
 
-في **وكيل إكس ← الإعدادات ← ملاحظات معتمدة** أضف حقيقة عامة أو ملاحظة إصدار
+في **وكيل إكس ← الإعدادات ← المواضيع ← ملاحظات معتمدة** أضف حقيقة عامة أو ملاحظة إصدار
 أو تصحيحًا أو تفضيلًا أسلوبيًا. حدّد التاريخ الأصلي وآخر يوم للصلاحية
 بالتوقيت العالمي. راجع القائمة بالكامل للحساب الموثّق عند الحفظ. الحذف
 يسحب الاعتماد. اختر حتى ست ملاحظات مع النصوص والملفات ضمن الحد المشترك.
@@ -322,7 +322,7 @@ These are Kazma caps **on top of** X's own quota. They fail closed.
 
 | Guard | Default | Why |
 |-------|---------|-----|
-| Always-HITL (`ALWAYS_HITL_TOOLS`) | `x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act` | Chat/agent tools: human sees the exact text, or the whole call. YOLO / grants / HITL-off cannot skip. Web Studio does not call these tools — the operator click *is* the approval. |
+| Always-HITL (`ALWAYS_HITL_TOOLS`) | `x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act` | Chat/agent tools: human sees the exact text, or the whole call. YOLO / grants / HITL-off cannot skip. Web Studio does not call these tools — the operator click *is* the approval. (With Spaces on, a person whose approvals go to someone else can't post there: they ask in chat, and that person answers the card.) |
 | Drafted, shown, then posted | `x_post`, `x_schedule_post`, `book_x_post` | A draft the agent saves (`save_proposal`) is never published in the same turn: the agent shows it and stops, and you ask to post it in a later message. Then the card says what it does — "Publish to X — public, can't be undone", the post shown whole, a **Post now** button (the other X cards say "Schedule post", "Delete post" or "Cancel scheduled post") — on the web and in Telegram, Discord and Slack. It offers no "Allow tool", YOLO or "Approve for task": those answers are refused and approve nothing. (2026-10-16: "check the metrics" ended in a post approved as part of the reading.) |
 | Official API only | `POST /2/tweets` | Automation must use the API, not the website. |
 | Every other write asks | `x_api_act`: like, follow, block, a DM, a list... | One card per call, "Act on X with your account — others may see it", the operation and its values shown; **Run on X** approves that call only. No swarm worker may call it. |
@@ -339,7 +339,7 @@ A plan of posts and reposts is booked ahead. Each booking is approved once, on i
 
 خطة المنشورات وإعادات النشر تُحجز مسبقًا. كل حجز يُوافق عليه مرة واحدة في بطاقته، ثم يُنشر دون حضور ما دام الخادم يعمل. الصورة تُرفع عند الحجز (`file_path` و`alt_text` في `x_schedule_post`، أو `x_upload_media` أولًا)، لا عند موعد النشر. إعادة النشر التي تُنفَّذ دون حضور هي `x_schedule_repost`، بنفس الحدود، ونتيجة غير معروفة لا تُعاد محاولتها. إعادة النشر عبر `x_api_act` تطلب الموافقة في كل مرة. وضع الرد التلقائي على الإشارات لا يتغير.
 
-A post carries photos, a GIF or a video when `x_upload_media` uploaded them first and `x_post` / `x_schedule_post` name their `media_ids` (up to four). Polls and quote posts stay off: `POST /2/tweets` is reached only through `x_post`, which sends text, a reply target and media. A post's public counts are read only on request, by `x_status` with `metrics=true`. X's [create-post reference](https://docs.x.com/x-api/posts/create-post) currently restricts quote posts to Enterprise; the [pricing guide](https://docs.x.com/x-api/getting-started/pricing) describes usage credits. Check the Developer Console for your own access and budget before enabling a richer-content increment. Any such increment must retain the same approval and durable publication contracts.
+A post carries photos, a GIF or a video when `x_upload_media` uploaded them first and `x_post` / `x_schedule_post` name their `media_ids` (up to four). Polls stay off: `x_post`, a scheduled post and X Agent send text, a reply target, media, or a post to quote (`quote_tweet_id`). A post's public counts are read only on request: by `x_status` with `metrics=true`, or in X Agent with **Insights → Read counts from X**. X's [create-post reference](https://docs.x.com/x-api/posts/create-post) currently restricts quote posts to Enterprise; the [pricing guide](https://docs.x.com/x-api/getting-started/pricing) describes usage credits. Check the Developer Console for your own access and budget before enabling a richer-content increment. Any such increment must retain the same approval and durable publication contracts.
 
 ## Tools
 
@@ -403,27 +403,27 @@ the Bearer token.
 **Sign in with X:** in the X developer console, turn on OAuth 2.0 for the app
 (User authentication settings, type Web App), register the callback address
 X Agent → Settings shows (`<your Kazma address>/api/x/oauth2/callback`), and copy the
-OAuth 2.0 client ID (and its secret, for a confidential client) into Settings
-→ X. **Sign in with X** opens X's consent page in the same tab and comes back
+OAuth 2.0 client ID (and its secret, for a confidential client) into X Agent
+→ Settings → The whole X API. Press **Save client**. **Sign in with X** opens X's consent page in the same tab and comes back
 to Settings. Kazma asks for X's long-standing permissions (posts, users,
 follows, likes, lists, blocks, mutes, bookmarks, media, direct messages,
 Spaces, and `offline.access` so the sign-in renews itself); **Ask for every
 permission X lists** adds the newer ones, which X can refuse for an app it has
-not approved for them. The access token lasts two hours and is renewed before
-it runs out. The tokens are kept in the vault, never shown, and never restored
-from a settings backup; **Sign out of X** forgets them.
+not approved for them. The access token lasts two hours, and Kazma renews it by
+itself the next time it needs it. The tokens are kept in the vault, once that is
+set up, never shown, and never restored from a settings backup; **Sign out of X** forgets them.
 
 Every operation costs what X charges for it under your X API plan; the X read
 budget (X Agent → Settings) bounds Kazma's reads.
 
 ## Scheduled posts
 
-X has **no native scheduled-post API** — the `/2/broadcasts/scheduled` endpoint schedules live *video* streams (it needs an RTMP `source_id`), and `POST /2/tweets` has no scheduling field. So Kazma owns the clock: a scheduled post is stored in `kazma-data/x_scheduled.db` and the scheduler fires `POST /2/tweets` directly at the appointed time (the same client-side pattern X's own docs describe).
+X has **no native scheduled-post API** — the `/2/broadcasts/scheduled` endpoint schedules live *video* streams (it needs an RTMP `source_id`), and `POST /2/tweets` has no scheduling field. So Kazma owns the clock: a scheduled post is stored in `kazma-data/x_publications.db` (with a copy in `kazma-data/x_scheduled.db`) and the scheduler fires `POST /2/tweets` directly at the appointed time (the same client-side pattern X's own docs describe).
 
 - **Approve once at booking.** `x_schedule_post` is always-HITL; you approve the exact draft + time when you book it. The fire is deterministic (no LLM re-reading the post).
 - **Caps + dedupe are reserved at booking.** Pending scheduled posts count toward the daily/monthly caps and the 30-day duplicate rule, so the schedule cannot be used to exceed them.
-- **Double-post guard.** A failed fire is never auto-retried on an ambiguous error (we can't know whether it reached X). A 429 is deferred by the Retry-After window (bounded). A provably unsent post (the request never left, `not_sent`) is tried again a minute later, three tries in all, inside the five-minute window; anything else is marked failed and you're notified. One row that fails does not stop the rows due after it: it is held, with a notice.
-- **Rebooking.** Booking the same draft again after it was cancelled, failed or expired is a new booking at the new time. While it is still booked at another time the answer is a conflict, never "scheduled". Finished bookings are kept 90 days, then pruned.
+- **Double-post guard.** A failed fire is never auto-retried on an ambiguous error (we can't know whether it reached X). A 429 is deferred by the Retry-After window (bounded: at most a day at a time, eight tries in all). A provably unsent post (the request never left, `not_sent`) is tried again a minute later, three tries in all, inside the five-minute window. Anything else X refused is marked failed. A post that may or may not have reached X is marked unknown and never sent again by itself: look on X before you book it again. You're notified of both. One row that fails does not stop the rows due after it: it is held, with a notice.
+- **Rebooking.** Booking the same draft again after it was cancelled, failed or expired is a new booking at the new time. While it is still booked at another time the answer is a conflict, never "scheduled". A booking that was cancelled, failed or expired is kept 90 days, then pruned (while scheduling is on). A published post stays, because the caps and the duplicate rule read it.
 - **Kill-switch.** `KAZMA_X_SCHEDULE=0` disables scheduling (and `KAZMA_X_POST=0` disables posting entirely).
 
 **Timing limitation:** a scheduled post fires only while the Kazma server is
@@ -432,7 +432,7 @@ later work is held for review and rescheduling. There is no unlimited catch-up.
 The server owns the UTC clock and dispatch is best effort. Local daylight-saving
 gaps are refused; ambiguous local times need an explicit UTC offset.
 
-Manage the X content calendar in **X Agent** (`/x`). Open **All clocks** (or `/scheduled`) when you also need cron jobs. Chat tools stay in sync with both stores.
+Manage the X content calendar in **X Agent** (`/x`). Open **All scheduled tasks** (or `/scheduled`) when you also need cron jobs. Chat tools stay in sync with both stores.
 
 ### Plan a campaign
 
@@ -574,11 +574,13 @@ outcomes. It cannot measure reach, engagement or factual accuracy.
 
 Every X API call is recorded in an append-only audit trail —
 `kazma-data/x_audit.db` (SQLite WAL): local date-and-time with timezone,
-action (`post` / `reply` / `delete` / `verify_credentials`), endpoint, HTTP
-status, tweet id, the **full request payload and full response body**
-(success, HTTP error, and network failure alike), and duration. The hook
-lives at `XClient._request` — the single choke point covering the native
-skill, `/api/x/*`, and scheduled tweets. Recording is best-effort and never
+action (`post` / `reply` / `delete` / `verify_credentials` and the others),
+endpoint, HTTP status, tweet id, the request and X's answer (success, HTTP
+error, and network failure alike), and duration. A very long answer is cut, a
+refusal to its first 2,000 characters. Left out: the bytes of an uploaded file,
+its alt text, and the posts a stream sent (its row says how many). The hook
+lives at `XClient._request`, which covers the native skill, `/api/x/*`, and
+scheduled tweets; a stream writes its own row. Recording is best-effort and never
 blocks the call. Inspect with any SQLite browser or
 `query_x_audit(action="post", limit=50)`; nothing is auto-pruned
 (`purge_x_audit(older_than_days=…)` exists if you ever want retention).
@@ -587,7 +589,7 @@ blocks the call. Inspect with any SQLite browser or
 
 - Your X Developer Console is the source of truth for account access, usage credits and spend; Kazma's local caps do not establish an X allowance.
 - An Automated label is **your** action in X settings; Kazma cannot flip it.
-- If keys leak, regenerate them in the dashboard, then X Agent → Settings → Disconnect and save the new four. (Until 2026-11-17 Disconnect wrote empty values, which the settings store refuses over a stored secret, so the four keys stayed; it deletes them now.)
+- If keys leak, regenerate them in the dashboard, then X Agent → Settings → Disconnect and save the new four. If you also set them as environment variables (`X_API_KEY` and the three others), replace them there too: those win. (Until 2026-11-17 Disconnect wrote empty values, which the settings store refuses over a stored secret, so the four keys stayed; it deletes them now.)
 - Some operations need an X plan above the basic one (the firehose streams, full-archive search); X answers those with its own refusal, which Kazma shows as it is.
 
 ## Replying to other people's posts
