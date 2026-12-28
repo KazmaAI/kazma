@@ -1197,6 +1197,14 @@ class SQLiteCronStore:
 
             return await _checked_answer(job.tenant_id, prose_for_user(job.last_result).strip(), job.last_result_due)
         if not job.last_outcome:
+            # Establish the journal before the first answer, never while
+            # checking a retained one. A missing journal cannot clear a copy.
+            from kazma_core.memory import forget_journal
+
+            try:
+                await asyncio.to_thread(forget_journal.state)
+            except Exception as exc:
+                logger.warning("[cron] could not prepare forget journal (%s)", type(exc).__name__)
             return ""
         rows = await self._conn().execute_fetchall(
             "SELECT body, due_at FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "

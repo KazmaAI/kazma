@@ -87,7 +87,10 @@ def memory(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("place,prompt", [("Lisbon", "My home city"), ("لشبونة", "مدينة سكني")])
 @pytest.mark.parametrize("missed", [False, True])
-async def test_forgotten_fact_does_not_return_in_next_report(tmp_path, capture, memory, place, prompt, missed):
+@pytest.mark.parametrize("journal", ["present", "absent", "empty"])
+async def test_forgotten_fact_does_not_return_in_next_report(
+    tmp_path, capture, memory, monkeypatch, place, prompt, missed, journal,
+):
     from kazma_core.memory.belief_mutation import mutate_belief
     from kazma_core.memory.forget import forget_fact
 
@@ -112,10 +115,17 @@ async def test_forgotten_fact_does_not_return_in_next_report(tmp_path, capture, 
             await store._db.execute("UPDATE cron_jobs SET last_result = 'Skipped', last_outcome = 'missed' "
                                     "WHERE job_id = ?", (key,))
         assert forget_fact(fact["belief_id"], tenant_id=job.tenant_id)["ok"]
+        if journal != "present":
+            path = tmp_path / "replacement.db"
+            if journal == "empty":
+                path.touch()
+            monkeypatch.setattr("kazma_core.paths.memory_forget_journal_db", lambda: path)
         await store._db.execute("UPDATE cron_jobs SET next_run = ? WHERE job_id = ?", (_ago(seconds=2), key))
         await _fire(scheduler, store, key)
         assert len(notes) == 2
         assert place not in notes[-1]
+        if journal == "absent":
+            assert not path.exists()
     finally:
         await store.close()
 
@@ -125,7 +135,7 @@ async def test_forgotten_fact_does_not_return_in_next_report(tmp_path, capture, 
 async def test_unreadable_journal_withholds_the_copy(tmp_path, capture, memory, monkeypatch, missed):
     from dataclasses import replace
 
-    from kazma_core.memory import forget_journal
+    from kazma_core.db import sqlite_session
 
     store = await _store(tmp_path)
     try:
@@ -136,10 +146,10 @@ async def test_unreadable_journal_withholds_the_copy(tmp_path, capture, memory, 
             job = replace(job, last_outcome="missed", last_result="Skipped")
         assert await store.prior_task_answer(job) == "last answer"
 
-        def unavailable():
+        def unavailable(path):
             raise OSError("journal unavailable")
 
-        monkeypatch.setattr(forget_journal, "_connect", unavailable)
+        monkeypatch.setattr(sqlite_session, "connect_read_only", unavailable)
         assert not await store.prior_task_answer(job)
     finally:
         await store.close()

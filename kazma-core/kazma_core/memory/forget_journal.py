@@ -775,9 +775,11 @@ def copy_invalidated_since(tenant_id: str, *, since: float) -> bool:
     The journal records identifiers, not the original words. An answer without
     source IDs must be withheld as a whole. Propagate read failures to the caller.
     """
+    from kazma_core.db.sqlite_session import connect_read_only
     from kazma_core.memory.tenant_view import ledger_reach
+    from kazma_core.paths import memory_forget_journal_db
 
-    conn = _connect()
+    conn = connect_read_only(memory_forget_journal_db())
     try:
         return conn.execute(
             "SELECT 1 FROM forget_journal WHERE tenant_id IN (?, ?) AND at >= ? "
