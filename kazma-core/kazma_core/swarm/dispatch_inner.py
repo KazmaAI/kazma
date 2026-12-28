@@ -49,6 +49,7 @@ async def dispatch_inner(
     # diagnostics, never in task.workers.
     automatic = len(task.workers) == 1 and str(task.workers[0]).lower() == "auto"
     if automatic:
+        task.workers = ["auto"]
         try:
             routed = await engine._routing_engine.route(
                 task,

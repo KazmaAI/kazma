@@ -8,18 +8,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 PIPELINE_WORDS = {
-    "swarm.pipeline_empty": {
-        "en": "Pipeline requires at least one worker.",
-        "ar": "تتطلب السلسلة عاملًا واحدًا على الأقل.",
-    },
-    "swarm.pipeline_choose": {
-        "en": "Step {n} has no worker yet. Choose a worker.",
-        "ar": "المرحلة {n} بلا عامل حتى الآن. اختر عاملًا.",
-    },
-    "swarm.pipeline_unknown": {
-        "en": "Step {n} is assigned to unregistered worker '{name}'.",
-        "ar": "العامل «{name}» في المرحلة {n} غير مسجّل.",
-    },
+    "swarm.pipeline_empty": {"en": "Pipeline requires at least one worker.",
+                             "ar": "تتطلب السلسلة عاملًا واحدًا على الأقل."},
+    "swarm.pipeline_choose": {"en": "Step {n} has no worker yet. Choose a worker.",
+                              "ar": "المرحلة {n} بلا عامل حتى الآن. اختر عاملًا."},
+    "swarm.pipeline_unknown": {"en": "Step {n} is assigned to unregistered worker '{name}'.",
+                               "ar": "العامل «{name}» في المرحلة {n} غير مسجّل."},
     "swarm.pipeline_off": {"en": "Step {n}. {reason}", "ar": "المرحلة {n}. {reason}"},
 }
 
@@ -40,8 +34,7 @@ def pipeline_steps(
         return [], [PIPELINE_WORDS["swarm.pipeline_empty"][lang]]
     templates = set()
     if on_demand and any(engine.get_worker(name) is None for name in names):
-        scaler = engine.get_autoscaler()
-        if scaler is not None:
+        if (scaler := engine.get_autoscaler()) is not None:
             templates = {template.name for template in scaler.list_templates()}
     errors = []
     for n, name in enumerate(names, 1):

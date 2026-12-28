@@ -265,8 +265,6 @@ async def _try_swarm_command(
                 )
 
             split_idx = _find_worker_prompt_split(task_body)
-            if sub == "pipeline" and task_body.partition(" ")[0].endswith(","):
-                split_idx = len(task_body.partition(" ")[0])
             if split_idx is None:
                 await _send_swarm_reply(msg, store, manager, thread_id,
                     f"⚠️ Usage: /swarm {sub} <worker1,worker2,...> <prompt>")

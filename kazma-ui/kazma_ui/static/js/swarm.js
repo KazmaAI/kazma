@@ -472,6 +472,12 @@
       .then(function(data) {
         if (!data) return;
         workers = data.workers || [];
+        var names = list => JSON.stringify(list.filter(w => w.enabled !== false).map(w => w.name));
+        if (window.KAZMA_WORKERS && names(workers) !== names(window.KAZMA_WORKERS)) {
+          window.KAZMA_WORKERS = workers;
+          renderPipelineStages();
+          updatePipelineDiagram();
+        }
         updateSwarmControls(data);
         updateMetrics(data);
         updateBreakerBadges(workers);
@@ -2213,11 +2219,7 @@
 
   function loadPipelineExample() {
     function useFallback() {
-      pipelineStages = [
-        { id: 1, worker: "", hitl: false, timeout: 300 },
-        { id: 2, worker: "", hitl: true, timeout: 300 },
-        { id: 3, worker: "", hitl: false, timeout: 300 }
-      ];
+      pipelineStages = [1, 2, 3].map(id => ({id, worker: '', hitl: id === 2, timeout: 300}));
       renderPipelineStages();
       updatePipelineDiagram();
     }
@@ -2321,18 +2323,18 @@
     var container = $('pipeline-steps-container');
     if (!container) return;
     container.innerHTML = '';
-    var choices = (window.KAZMA_WORKERS || []).filter(function(w) {
-      return w.enabled !== false && w.name && w.name.toLowerCase() !== 'auto';
-    });
+    var choices = (window.KAZMA_WORKERS || []).filter(w => w.enabled !== false && w.name && w.name.toLowerCase() !== 'auto');
+    if (!pipelineInterval) $('btn-pipeline-run').disabled = !choices.length;
     if (!choices.length) {
       ++pipelineValidation;
-      $('btn-pipeline-run').disabled = true;
+      pipelineStages.forEach(s => { s.worker = ''; });
       var panel = $('pipeline-validation-status');
       panel.style.display = 'block';
       panel.textContent = t('swarm.pipeline_no_workers');
       return;
     }
 
+    $('pipeline-validation-status').style.display = 'none';
     if (pipelineStages.length === 0) {
       validateCurrentPipeline();
       container.innerHTML = '<div style="text-align:center;padding:24px;color:var(--text-muted);font-size:0.8rem;">' + esc(t('swarm.no_steps_added')) + '</div>';
@@ -2893,7 +2895,7 @@
   function resetPipelineRunBtn() {
     var btn = $('btn-pipeline-run');
     if (btn) {
-      btn.disabled = false;
+      btn.disabled = !(window.KAZMA_WORKERS || []).some(w => w.enabled !== false);
       btn.innerHTML = icon('rocket') + ' ' + esc(t('swarm.run_pipeline_btn'));
     }
   }
