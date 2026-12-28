@@ -86,6 +86,20 @@ require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integra
     assert.strictEqual(rules.xFixedText(row, 'allowed_sites'), '');
     assert(rules.xSectionDirty(row === all ? 'limits' : 'subjects'));
   }
+  for (const explicit of [false, true]) {
+    const saved = {no_prices:true};
+    all.subjects = [{id:'harbor', fixed_rules:saved}];
+    rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+    const subjects = [{id:'harbor', ...(explicit ? {fixed_rules:{}} : {})}, {id:'other'}];
+    global.fetch = async () => ({ok:true, json:async () => ({ok:true, subjects})});
+    const file = {text:async () => JSON.stringify({subjects})};
+    await rules.xReplyImportPolicy({target:{files:[file]}});
+    assert.deepStrictEqual(all.subjects[0].fixed_rules, explicit ? {} : saved);
+    assert.deepStrictEqual(all.subjects[1].fixed_rules || {}, {});
+    const staged = rules.xFixedChanges(all.subjects).subjects;
+    assert.strictEqual(Object.hasOwn(staged[0], 'fixed_rules'), explicit);
+    assert(!Object.hasOwn(staged[1], 'fixed_rules'));
+  }
   const page = Object.assign({ xReply: { subjects: [], trigger: 'first', reply_style: { slang: 'none' },
     ai: { selection: 'global' } }, xReplySummonersText: '', xReplyOpen: null },
     global.KazmaSettingsMixins.integrations());

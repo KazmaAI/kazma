@@ -312,7 +312,7 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
     problems = _validate_subjects(subjects)
     if problems:
         return JSONResponse({"ok": False, "error": "Fix these first.", "problems": problems}, status_code=400)
-    cards, _ = normalize_cards([subject.model_dump(by_alias=True) for subject in subjects])
+    cards, _ = normalize_cards([subject.for_save() for subject in subjects])
     return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
 
 

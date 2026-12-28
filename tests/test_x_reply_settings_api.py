@@ -77,6 +77,7 @@ async def test_policy_import_only_stages_valid_cards_without_granting_auto():
     data = json.loads(response.body)
     assert data["staged"] and data["mode"] == "draft"
     assert data["subjects"][0]["allow_auto"] is False
+    assert "fixed_rules" not in data["subjects"][0]
     assert get_config_store().get("connectors.x.reply.subjects") == before
 
 

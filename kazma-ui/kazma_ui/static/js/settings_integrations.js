@@ -2245,7 +2245,11 @@
                     this.xReplyProblems = response.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     throw new Error(this.xReplyProblems[0] || 'Invalid policy file.');
                 }
-                this.xReply.subjects = data.subjects;
+                // Older policy files omit rules. Keep each matching subject's current choices.
+                const prior = new Map(this.xReply.subjects.map(card => [card.id, card.fixed_rules]));
+                this.xReply.subjects = data.subjects.map(card => ({
+                    ...card, fixed_rules: card.fixed_rules ?? prior.get(card.id) ?? {},
+                }));
                 this.xReply.mode = 'draft';
                 this.xReplyPolicyStaged = true;
                 this.xReplyOpen = null;
