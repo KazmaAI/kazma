@@ -30,9 +30,9 @@ def _jobs(text: str | None = None) -> dict:
 
 
 def _go_on(jobs: dict) -> list[str]:
-    """The jobs and steps that pass although they failed: none does."""
+    """The jobs and steps that pass although they failed: only a suite that coverage measures may."""
     return [f"{name} goes on after a failure" for name, job in jobs.items()
-            if any("continue-on-error" in part for part in (job, *job["steps"]))]
+            if any("continue-on-error" in part and "coverage run" not in str(part.get("run")) for part in (job, *job["steps"]))]
 
 
 def _quiet(step: dict) -> bool:
@@ -82,7 +82,7 @@ def _image_problems(job: dict) -> list[str]:
         found.append("the image is pushed, or started with something of ours")
     if "--max-time 10 --retry 200 --retry-delay 5 --retry-max-time 585 " not in whole or not job.get("timeout-minutes"):
         found.append("the wait has no limit")
-    return found + [f"{step['name']} can fail quietly" for step in job["steps"] if _quiet(step)]
+    return found + [f"{step.get('name') or step['uses']} can fail quietly" for step in job["steps"] if _quiet(step)]
 
 
 def test_every_group_has_a_step_that_can_fail():
@@ -92,7 +92,10 @@ def test_every_group_has_a_step_that_can_fail():
 
 def test_a_coverage_night_that_is_cut_off_is_seen():
     text = COVERAGE.read_text(encoding="utf-8")
-    assert _unreported(_jobs(text)) == []
+    assert _go_on(_jobs(text)) + _unreported(_jobs(text)) == []
+    for step in ("      - uses: ./.github/actions/coverage-setup\n", "      - uses: ./.github/actions/coverage-upload\n",
+                 "      - name: Keep the one issue"):
+        assert _go_on(_jobs(text.replace(step, "      - continue-on-error: true\n" + step.replace("- ", "  ")))) != [], step
     upload = yaml.safe_load((ROOT / ".github/actions/coverage-upload/action.yml").read_text(encoding="utf-8"))["runs"]["steps"][-1]
     assert upload["with"]["fail_ci_if_error"] is True, "a lost upload would read as success"
     for old, new in ((", container, durable]", ", container]"), ("if: always() && github", "if: github"),
@@ -124,6 +127,7 @@ def test_a_coverage_night_that_is_cut_off_is_seen():
     ("      - name: Keep the one issue", "      - if: false\n        name: Keep the one issue"),
     ("      - name: Keep the one issue", "      - continue-on-error: true\n        name: Keep the one issue"),
     ("      - name: Build the image", "      - continue-on-error: true\n        name: Build the image"),
+    ("      - uses: ./.github/actions/docker-hub-mirror", "      - continue-on-error: true\n        uses: ./.github/actions/docker-hub-mirror"),
     ("  report:\n", "  report:\n    continue-on-error: true\n"),
 ])
 def test_control_a_group_left_out_or_quiet_is_found(old, new):
