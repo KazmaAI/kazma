@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kazma_core.agent.command_catalog import command_name
 from kazma_core.english_count import count_noun
 from kazma_gateway.gateway import IncomingMessage, OutboundMessage
 
@@ -22,9 +23,10 @@ def _parse(text: str) -> tuple[str, str] | None:
     if not raw:
         return None
     parts = raw.split(None, 1)
-    cmd = parts[0].lower().lstrip("/")
-    if "@" in cmd:
-        cmd = cmd.split("@", 1)[0]
+    token, at, bot = parts[0].partition("@")
+    if at and not (bot.isascii() and bot.replace("_", "").isalnum()):
+        return None
+    cmd = command_name(token)
     rest = parts[1].strip() if len(parts) > 1 else ""
     if cmd in {"sessions", "seasons"}:
         return ("list", rest)
@@ -36,7 +38,7 @@ def _parse(text: str) -> tuple[str, str] | None:
         if rest.lower() in {"all", "archived"}:
             return ("list_all", "")
         low = rest.split(None, 1)
-        if low[0].lower() in {"new", "start"}:
+        if cmd != "switch" and low[0].lower() in {"new", "start"}:
             return ("new", low[1].strip() if len(low) > 1 else "")
         if low[0].lower() in {"here", "current", "this"}:
             return ("here", "")
