@@ -149,7 +149,7 @@ def test_snapshot_into_fills_an_open_connection_and_leaves_the_source_alone(tmp_
 
 def test_snapshot_into_refuses_a_missing_source_instead_of_copying_an_empty_one(tmp_path):
     import pytest
-    from kazma_core.db.sqlite_snapshot import snapshot_into
+    from kazma_core.db.sqlite_snapshot import snapshot_copy, snapshot_into
 
     missing = tmp_path / "gone.db"
     dest = sqlite3.connect(":memory:")
@@ -158,6 +158,8 @@ def test_snapshot_into_refuses_a_missing_source_instead_of_copying_an_empty_one(
             snapshot_into(missing, dest)  # mode=ro never creates the file
     finally:
         dest.close()
+    with pytest.raises(sqlite3.OperationalError):
+        snapshot_copy(missing, tmp_path / "copy.db")
     assert not missing.exists()
     # Negative control: a writable open of the same missing path makes an empty
     # database, the silent "success" the read-only default prevents.
