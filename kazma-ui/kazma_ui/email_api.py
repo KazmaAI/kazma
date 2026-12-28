@@ -463,7 +463,7 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
     if not cid:
         return JSONResponse({"ok": False, "error": "client_id required"}, status_code=400)
     try:
-        from kazma_skills.native.email_manager.credentials import vault_store
+        from kazma_skills.native.email_manager.credentials import account_env, ms_tenant_fixed, vault_store
 
         secret = body.client_secret.strip()
         vault_store("email.microsoft.client_id", cid, category="email")
@@ -471,12 +471,13 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
             vault_store("email.microsoft.client_secret", secret, category="email")
             set_account_env("EMAIL_MS_CLIENT_SECRET", secret)
         set_account_env("EMAIL_MS_CLIENT_ID", cid)
-        set_account_env("EMAIL_MS_TENANT_ID", tenant)
+        if not ms_tenant_fixed():  # the closed field sends the operator's value
+            vault_store("email.microsoft.tenant_id", tenant, category="email")
         return JSONResponse(
             {
                 "ok": True,
                 "client_id_set": True,
-                "tenant_id": tenant,
+                "tenant_id": account_env("EMAIL_MS_TENANT_ID", "common"),  # an operator's value wins
                 "message": "Microsoft app saved. Use Connect with Microsoft (browser) or device code.",
             }
         )

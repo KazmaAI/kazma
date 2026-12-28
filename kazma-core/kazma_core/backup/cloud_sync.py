@@ -481,7 +481,7 @@ class GoogleDriveSync:
             data = resp.json()
             new_token = data["access_token"]
             # Persist for next time
-            _write_vault("email.gmail.access_token", new_token, category="email")
+            await asyncio.to_thread(_write_vault, "email.gmail.access_token", new_token, category="email")
             os.environ["EMAIL_GMAIL_ACCESS_TOKEN"] = new_token
             return new_token
 
@@ -740,7 +740,11 @@ class OneDriveSync:
         client_secret = await asyncio.to_thread(_read_vault, "email.microsoft.client_secret") or os.environ.get(
             "EMAIL_MS_CLIENT_SECRET", ""
         )
-        tenant = os.environ.get("EMAIL_MS_TENANT_ID") or "common"
+        tenant = (
+            (os.environ.get("EMAIL_MS_TENANT_ID") or "").strip()
+            or await asyncio.to_thread(_read_vault, "email.microsoft.tenant_id")
+            or "common"
+        )
 
         payload = {
             "client_id": client_id,
@@ -761,8 +765,8 @@ class OneDriveSync:
             data = resp.json()
             new_token = data["access_token"]
             new_refresh = data.get("refresh_token", refresh_token)
-            _write_vault("email.microsoft.access_token", new_token, category="email")
-            _write_vault("email.microsoft.refresh_token", new_refresh, category="email")
+            await asyncio.to_thread(_write_vault, "email.microsoft.access_token", new_token, category="email")
+            await asyncio.to_thread(_write_vault, "email.microsoft.refresh_token", new_refresh, category="email")
             os.environ["EMAIL_MS_ACCESS_TOKEN"] = new_token
             if new_refresh != refresh_token:
                 os.environ["EMAIL_MS_REFRESH_TOKEN"] = new_refresh

@@ -2601,6 +2601,7 @@
                 if (r.ok) {
                     const d = await r.json();
                     this.backupRetention = Number(d.retention) || 7;
+                    this.backupRetentionOverridden = !!d.overridden;
                 }
             } catch (e) { /* fail silently */ }
         },
@@ -2618,7 +2619,10 @@
                     body: JSON.stringify({ retention: n }),
                 });
                 const data = await resp.json();
-                if (!resp.ok || data.status === 'error' || data.ok === false) {
+                if (data.overridden) {
+                    this.backupRetention = data.retention;
+                    this.backupRetentionOverridden = true;
+                } else if (!resp.ok || data.status === 'error' || data.ok === false) {
                     showToast(data.error || _t('settings.save_failed', 'Save failed'), 'error');
                 } else {
                     showToast(window.kazmaCount('settings.retention_saved', n), 'success');

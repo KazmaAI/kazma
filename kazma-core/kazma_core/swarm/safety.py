@@ -80,7 +80,9 @@ _DEFAULT_APPROVAL_TIMEOUT = 300.0  # seconds
 
 # Defensive fallback when safety.hitl cannot be imported (mirrors the ALWAYS
 # set — YOLO must never widen beyond this on an import failure).
+_GIT_CHANGES = frozenset({"git_commit", "git_push", "git_pull", "git_merge", "git_checkout"})
 _ALWAYS_HITL_FALLBACK: frozenset[str] = frozenset({
+    *_GIT_CHANGES,
     "x_post",
     "x_delete_post",
     "x_schedule_post",
@@ -144,14 +146,8 @@ def one_time_reason(tool: str, raw: str | None, always_ask: bool) -> str:
         ALWAYS_HITL_TOOLS = _ALWAYS_HITL_FALLBACK
     if tool in ALWAYS_HITL_TOOLS:
         return "always_ask"
-    if tool in ("exec", "shell_exec", "run_command") and raw:
-        try:
-            from kazma_core.agent.task_ledger import is_git_write_command
-            return "git_write" if is_git_write_command(str(raw)) else ""
-        except Exception:
-            logger.warning("[Safety] a command could not be checked for a git write")
-            return "unreadable"
-    return ""
+    from kazma_core.safety.side_effects import git_write_call
+    return "git_write" if git_write_call(tool, raw) else ""  # a call it cannot read asks
 
 
 class SafetyViolationError(Exception):
@@ -300,8 +296,12 @@ class SafetyMiddleware:
         async and sync paths enforce consistently — previously the async
         path silently auto-approved via ``NullBusAdapter.request_approval``.
         """
-        if not self.enabled:
-            return True  # development mode
+        git_change = False
+        if not self.enabled or self.allow_headless_danger:
+            from kazma_core.safety.side_effects import git_write_call
+            git_change = tool_name in _GIT_CHANGES or git_write_call(tool_name, tool_args)
+            if not self.enabled:
+                return not git_change
 
         from kazma_core.safety.hitl import get_current_thread_id
         tid = get_current_thread_id()
@@ -343,7 +343,7 @@ class SafetyMiddleware:
         # future change can't reintroduce silent auto-approve for headless
         # danger tools. (Comment corrected — it claimed True/auto-approve.)
         if isinstance(bus.adapter, NullBusAdapter):
-            if self.allow_headless_danger:
+            if self.allow_headless_danger and not git_change:
                 self._approved_count += 1
                 logger.info("[Safety] A danger tool call was APPROVED headless (allow_headless_danger=True)")
                 return True
@@ -429,7 +429,7 @@ class SafetyMiddleware:
     ) -> bool:
 
         reason = one_time_reason(tool_name, tool_args, always_ask)
-        if reason and reason != "unreadable":  # Preserve the live worker fallback.
+        if reason:
             if reason == "always_ask":
                 logger.warning("[Safety] %s is an ALWAYS_HITL tool: YOLO cannot skip its card (task=%s)", tool_name, task_id)
             return False
@@ -635,7 +635,7 @@ class SafetyMiddleware:
                 actor = str(row.get("actor") or "") or f"{row.get('platform') or 'chat'} user"
                 try:
                     claim_gate(gate_id, "approve" if status == "approved" else "deny", actor,
-                               allow_reclaim=False)
+                               allow_reclaim=False, carried_out=True)
                 except TransitionConflict:
                     pass
                 settle_gate(gate_id)
@@ -659,6 +659,8 @@ class SafetyMiddleware:
         Returns True only when allow_headless_danger is True and no real
         bus adapter is present (test/dev escape hatch).
         """
+        if tool_name in _GIT_CHANGES:
+            return False  # Synchronous callers cannot collect a one-time approval.
         if not self.enabled:
             return True
         if not force_danger and not self.is_danger_tool(tool_name):

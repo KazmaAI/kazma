@@ -953,12 +953,13 @@ class SettingsRouterBuilder:
         @router.get("/api/settings/backup/retention")
         def api_get_backup_retention() -> dict[str, Any]:
             """Effective universal-backup retention (env override wins)."""
-            from kazma_core.backup.universal import _read_retention
+            from kazma_core.backup.universal import retention_setting
 
-            return {"retention": _read_retention()}
+            value, overridden = retention_setting()
+            return {"retention": value, "overridden": True} if overridden else {"retention": value}
 
         @router.put("/api/settings/backup/retention")
-        def api_set_backup_retention(req: dict[str, Any]) -> dict[str, str]:
+        def api_set_backup_retention(req: dict[str, Any]) -> dict[str, Any]:
             """Persist backups.retention (number of local backups to keep)."""
             from kazma_core.config_store import get_config_store as _gcs
 
@@ -966,6 +967,12 @@ class SettingsRouterBuilder:
                 value, _category = validate_setting("backups.retention", req.get("retention"))
             except SettingRejected as exc:
                 return {"status": "error", "error": refusal_message(exc)}
+            current = api_get_backup_retention()
+            if current.get("overridden"):
+                from kazma_ui.i18n import current_language, t
+
+                why = t("settings.set_by_environment", current_language(), name="KAZMA_BACKUP_RETENTION")
+                return {"status": "error", "error": why, **current}
             _gcs().set("backups.retention", value, category="backups")
             return {"status": "ok"}
 

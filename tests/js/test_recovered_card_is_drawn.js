@@ -98,4 +98,6 @@ test("refused answers use the page translation", () => {
   const notices = [], window = { kazmaT: key => key, showToast: text => notices.push(text) };
   for (const status of [403, 409, 500, 503]) vm.runInNewContext(slice("if (res.status >= 400 && !(acceptedView", "if (res.status === 409) {"), { window, acceptedView: null, res: {status, body: {error: "not_recorded"}} });
   assert.deepEqual(notices, Array(4).fill("chat.approval_failed"));
+  vm.runInNewContext(slice("if (res.status >= 400 && !(acceptedView", "if (res.status === 409) {"), { window, acceptedView: null, res: {status: 409, body: {reason: "missing", error: "why"}} });
+  assert.equal(notices[4], "why");
 });

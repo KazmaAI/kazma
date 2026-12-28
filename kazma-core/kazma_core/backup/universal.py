@@ -1258,24 +1258,46 @@ def _prune(retention: int) -> int:
     return deleted
 
 
-def _read_retention() -> int:
-    """Live-read the backup retention (env override → ``backups.retention``).
+_retention_warned = False
+_retention_lock = threading.Lock()
 
-    ``KAZMA_BACKUP_RETENTION`` wins, then the
-    ConfigStore key, then the default of 7. Clamped to >= 1, never raises.
-    """
+
+def _warn_retention(env: str, why: str, kept: int) -> None:
+    global _retention_warned
+    with _retention_lock:
+        if not _retention_warned:
+            logger.warning("%s %s, using %d backup(s)",
+                           "KAZMA_BACKUP_RETENTION" if env else "backups.retention", why, kept)
+            _retention_warned = True
+
+
+def retention_setting(unreadable: int = _DEFAULT_RETENTION) -> tuple[int, bool]:
+    """Effective number of local copies and whether the environment sets it;
+    *unreadable* when the settings can't be read now."""
+    env = (os.environ.get("KAZMA_BACKUP_RETENTION") or "").strip()
     try:
-        env = (os.environ.get("KAZMA_BACKUP_RETENTION") or "").strip()
         if env:
-            return max(1, int(env))
-        from kazma_core.config_store import get_config_store
+            value = int(env)
+        else:
+            from kazma_core.config_store import get_config_store
 
-        val = get_config_store().get("backups.retention")
-        if val is not None:
-            return max(1, int(val))
+            stored = get_config_store().get("backups.retention")
+            value = _DEFAULT_RETENTION if stored is None else int(stored)
+    except (TypeError, ValueError):
+        _warn_retention(env, "is not a whole number", _DEFAULT_RETENTION)
+        return _DEFAULT_RETENTION, bool(env)
     except Exception:
-        logger.debug("[universal-backup] retention read failed", exc_info=True)
-    return _DEFAULT_RETENTION
+        logger.warning("[universal-backup] retention read failed", exc_info=True)
+        return unreadable, bool(env)
+    if value < 1:
+        _warn_retention(env, "is below the minimum", 1)
+        value = 1
+    return value, bool(env)
+
+
+def _read_retention() -> int:
+    # Settings that can't be read now delete no backup: the next run does.
+    return retention_setting(unreadable=3650)[0]
 
 
 # Offsite failure is a slow-moving condition, not an incident: it stays

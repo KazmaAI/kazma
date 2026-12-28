@@ -671,6 +671,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الاحتفاظ بالنسخ",
         "en": "Keep backups",
     },
+    "settings.set_by_environment": {
+        "en": "The environment variable \u2068{name}\u2069 is set, so this can’t be changed here.",
+        "ar": "متغيّر البيئة \u2068{name}\u2069 محدَّد، لذلك لا يمكن تغيير هذه القيمة من هنا.",
+    },
     "settings.backup_retention_hint": {
         "ar": "عدد النسخ المحلية المطلوب الاحتفاظ بها. بعد كل تشغيل تُحذف النسخ الأقدم من هذا العدد نهائياً. للنسخ السحابية عددها الخاص أدناه.",
         "en": "How many local backups to keep. After every run, backups older than this are permanently deleted. Cloud copies have their own number, below.",

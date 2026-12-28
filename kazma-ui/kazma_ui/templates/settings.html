@@ -4634,7 +4634,8 @@
                         </div>
                         <div class="form-group" style="margin-bottom:12px;">
                             <label for="f-email-ms-tenant-id">{{ t('settings.email_ms_tenant') }}</label>
-                            <input id="f-email-ms-tenant-id" type="text" class="form-input" x-model="emailMs.tenant_id" translate="no" placeholder="common">
+                            <input id="f-email-ms-tenant-id" type="text" class="form-input" x-model="emailMs.tenant_id" :disabled="!!emailStatus.ms_tenant_fixed" translate="no" placeholder="common">
+                            <p class="form-help" x-show="emailStatus.ms_tenant_fixed" x-cloak>{{ t('settings.set_by_environment', name='EMAIL_MS_TENANT_ID') }}</p>
                             <p class="form-help" style="margin-top:4px;">{{ t('settings.email_ms_redirect_help') }}</p>
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
@@ -5114,9 +5115,10 @@
             <p class="text-muted" style="margin-bottom:1rem">{{ t('settings.backup_desc') }}</p>
             <div style="display:flex;gap:10px;align-items:center;margin-bottom:1rem">
                 <label for="f-backup-retention" style="font-size:0.85rem">{{ t('settings.backup_retention') }}</label>
-                <input id="f-backup-retention" type="number" class="form-input" x-model.number="backupRetention" min="1" max="3650" step="1" style="max-width:110px">
-                <button class="btn btn-secondary btn-sm" @click="saveBackupRetention()">{{ t('settings.save') }}</button>
+                <input id="f-backup-retention" type="number" class="form-input" x-model.number="backupRetention" :disabled="backupRetentionOverridden" min="1" max="3650" step="1" style="max-width:110px">
+                <button class="btn btn-secondary btn-sm" @click="saveBackupRetention()" :disabled="backupRetentionOverridden">{{ t('settings.save') }}</button>
             </div>
+            <div class="form-hint" x-show="backupRetentionOverridden" x-cloak>{{ t('settings.set_by_environment', name='KAZMA_BACKUP_RETENTION') }}</div>
             <div class="form-hint" style="margin:-0.5rem 0 1rem 0">{{ t('settings.backup_retention_hint') }}</div>
             <div style="display:flex;gap:10px;align-items:center;margin-bottom:1rem">
                 <label for="offsite-keep" style="font-size:0.85rem">{{ t('settings.offsite_keep') }}</label>
