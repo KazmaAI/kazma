@@ -78,7 +78,7 @@ Ask in **chat** (e.g. “Research X and cite sources”), or send **`/research d
 
 ### Why is a long page truncated?
 
-`read_url` returns a **window** (default 16k, env `KAZMA_READ_URL_MAX_CHARS`) and supports `offset` / `max_chars` paging. For the full page, use `read_url_to_file` then `digest_research_file` or `read_research_chunk`. Graph results for research tools allow a higher truncate cap (`KAZMA_TOOL_RESULT_RESEARCH_MAX_CHARS`).
+`read_url` returns a **window** (default 16k, env `KAZMA_READ_URL_MAX_CHARS`) and supports `offset` / `max_chars` paging. A long page is read to its end window by window. For a saved copy, use `read_url_to_file`, then `digest_research_file` or `read_research_chunk`. Graph results for research tools allow a higher truncate cap (`KAZMA_TOOL_RESULT_RESEARCH_MAX_CHARS`).
 
 ### How do I process PDFs / Office docs securely?
 

@@ -792,8 +792,8 @@ def register_system_tools(registry: Any) -> None:
             err_output = result.stderr.decode("utf-8", errors="replace")
             if err_output:
                 output += f"\n[stderr]\n{err_output}"
-            if result.returncode != 0:
-                output += f"\n[exit code: {result.returncode}]"
+            end = f"\n[exit code: {result.returncode}]" if result.returncode else ""
+            shown = output[:10_000 - len(end)] + end
             # A page Kazma saved from the web holds the page's text, whichever
             # tool reads it back: fenced here as file_read fences it, so the
             # turn has read outside text (safety.outside_text_fetch).
@@ -802,8 +802,8 @@ def register_system_tools(registry: Any) -> None:
             ):
                 from kazma_core.safety.prompt_fence import fence_untrusted
 
-                return fence_untrusted(output[:10_000], source="shell_exec:saved_web_extract")
-            return output[:10_000]  # cap output
+                return fence_untrusted(shown, source="shell_exec:saved_web_extract")
+            return shown
         except RefusedBeforeEffect:
             raise
         except FileNotFoundError:

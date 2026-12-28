@@ -506,8 +506,7 @@ def _slice_window(
     if off >= total and total > 0:
         return (
             f"[offset {off} past end of content — total {total} chars]\n"
-            f"Use offset=0 or a smaller offset. "
-            f"Or call read_url_to_file to save the full page."
+            "Use offset=0 or a smaller offset."
         )
 
     chunk = full[off : off + window]
@@ -1117,7 +1116,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 if not _is_textual_content_type(_ct):
                     return _failed(FetchErrorCode.UNSUPPORTED_CONTENT, f"Error: URL returned non-text content ({_ct or 'unknown'}) — "
                         "not extractable as a page. If this is a document you need, "
-                        "save it with read_url_to_file or add a document-ingest path.")
+                        "ask for the file as an upload.")
 
             html = html_raw
             if _trunc:
@@ -1276,7 +1275,7 @@ async def read_url(
 
     A PDF is read as its text layer, page by page (``--- Page N ---``), up to
     20 MB; a scanned PDF (no text on any page) is refused, as OCR is not run.
-    For full-page research, use ``read_url_to_file`` then chunk tools.
+    For long pages, follow the next offset. Use ``read_url_to_file`` for a requested file.
     """
     if not url or not str(url).strip():
         return "Error: No URL provided."

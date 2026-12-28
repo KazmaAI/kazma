@@ -42,20 +42,20 @@ logger = logging.getLogger(__name__)
 
 def _history_failed(name: str, result: dict[str, Any]) -> bool:
     """Read the command status before truncation, without changing breaker inputs."""
+    if "first_failed" in result:
+        return bool(result["first_failed"])
     if result.get("is_error"):
         return True
     if name not in ("shell_exec", "python_exec"):
         return False
     from kazma_core.safety.prompt_fence import observation_text
 
-    text = observation_text(result.get("content", "")).rstrip("\r\n")
+    text = observation_text(result.get("content", ""))
     if name == "shell_exec":
-        line = text.rpartition("\n")[2]
-    else:
-        line, _, rest = text.partition("\n")
-        if line.startswith("[sandbox: "):
-            line = rest.partition("\n")[0]
-    return re.fullmatch(r"\[exit code: -?[1-9][0-9]*\]", line.rstrip("\r"), re.I | re.ASCII) is not None
+        if text == "\n[exit code: 1]":  # grep found no matches
+            return False
+        return re.search(r"\n\[exit code: -?[1-9][0-9]*\]\Z", text, re.I) is not None
+    return re.match(r"(?:\[sandbox: [^\n]*\]\n)?\[exit code: -?[1-9]", text, re.I) is not None
 
 
 @dataclass
@@ -921,6 +921,7 @@ class InProcessWorker(SwarmWorker):
                             # Loop intercept is policy/control, not tool death
                             result = {
                                 "content": result_content,
+                                "first_failed": first_failed,
                                 "is_error": True,
                                 "outcome": "policy",
                             }

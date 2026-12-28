@@ -12,6 +12,7 @@ R4 routing:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ __all__ = [
     "should_nudge_more_sources",
     "deep_research_route_hint",
     "should_prefer_pipeline",
+    "turn_sources",
     "extract_topic_hint",
     "has_extractable_topic",
     "research_on_here",
@@ -287,6 +289,26 @@ def _last_user_text(messages: list[dict[str, Any]]) -> str:
     from kazma_core.agent.plan_fence import latest_person_text
 
     return latest_person_text(messages)
+
+
+def turn_sources(turn: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[str]:
+    """The tools of this turn's calls. A page counts once, however many windows of it were read; a failed read is
+    no source."""
+    failed = {result.get("tool_call_id") for result in results if result.get("is_error")}
+    sources: dict[tuple[str, str], str] = {}
+    for call in (call for message in turn for call in message.get("tool_calls") or []):
+        function = call.get("function") or {}
+        name, page = str(function.get("name") or ""), call.get("id")
+        if name in _ACQUIRE_TOOLS:
+            if page in failed:
+                continue
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+                page = args.get("url") or args.get("start_url") or args.get("path") or page
+            except (AttributeError, TypeError, ValueError):
+                pass  # it counts as a call of its own
+        sources[name, str(page)] = name
+    return list(sources.values())
 
 
 def should_nudge_more_sources(
