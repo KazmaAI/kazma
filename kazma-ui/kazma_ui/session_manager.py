@@ -217,27 +217,9 @@ class ChatSession:
         A slash command is an instruction to Kazma, not what the chat is
         about: pressing Long in a new chat named it "/long on". Until
         something is asked the chat has no title ("")."""
-        from kazma_core.agent.command_catalog import command_name
+        from kazma_core.memory.chat_history import auto_title
 
-        for msg in self.messages:
-            if msg.get("role") != "user":
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                content = " ".join(
-                    b.get("text", "") for b in content
-                    if isinstance(b, dict) and b.get("type") == "text"
-                )
-            text = str(content or "").strip().replace("\n", " ")
-            # Skip Soul / inject fences that were ever stored as role=user
-            if "<kazma:data" in text and "untrusted" in text:
-                continue
-            if "[SelfImprovement]" in text and "BEGIN OBSERVATION" in text:
-                continue
-            if not text or command_name(text):
-                continue
-            return text[:60] + ("\u2026" if len(text) > 60 else "")
-        return ""
+        return auto_title(self.messages)
 
     def trim_messages(self, max_messages: int = MAX_MESSAGES_PER_SESSION) -> None:
         """Cap the message history to prevent unbounded memory growth."""

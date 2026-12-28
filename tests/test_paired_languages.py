@@ -61,6 +61,17 @@ class Pair:
 # ── the paths ─────────────────────────────────────────────────────────────
 
 
+def _fork_name(case: tuple[str, str]) -> bool:
+    from kazma_core.memory.transcript_recall import _FORK, _readable_title
+    from kazma_ui.i18n import t
+
+    lang, question = case
+    title = t("replay.fork_title", lang, title=question, turn=42)
+    rows = [{"role": "user", "content": question}]
+    return bool(_FORK.fullmatch(title) and _readable_title(title, rows, True) == title
+                and not _readable_title(title, [], True))
+
+
 def _memory_model_answer(text: str) -> str:
     """The memory model setup keeps for a typed answer (no store, no machine read)."""
     from kazma_cli.memory_model_setup import choose_for_install
@@ -1141,6 +1152,8 @@ def _worker_off(case: tuple[str, str]) -> bool:
 
 
 PAIRS: list[Pair] = [
+    Pair("fork_name", (M + "memory/transcript_recall.py",),
+         ("en", "orchard"), ("ar", "بستان"), _fork_name, True),
     Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),

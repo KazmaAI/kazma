@@ -374,12 +374,13 @@ def turn_kept_out(session_key: str, turn: int, question: str | None, *, tenant_i
         conn.close()
 
 
-def forgotten_uids_in_chat(tenant_id: str, keys: Iterable[str]) -> set[str]:
-    """:func:`forgotten_turn_uids` on a connection of its own (the past-chats
-    search)."""
+def forgotten_uids_in_chat(tenant_id: str, keys: Iterable[str]) -> tuple[set[str], bool]:
+    """Space-wide ids and whether even a legacy entry can restrict a fork name."""
     conn = _open()
     try:
-        return forgotten_turn_uids(conn, tenant_id=tenant_id, keys=keys)
+        ids = forgotten_turn_uids(conn, tenant_id=tenant_id, keys=keys)
+        return ids, bool(ids or _ledger_rows(
+            conn, "SELECT 1 FROM memory_forgotten WHERE tenant_id IN (?, ?) LIMIT 1", ledger_reach(tenant_id)))
     finally:
         conn.close()
 
