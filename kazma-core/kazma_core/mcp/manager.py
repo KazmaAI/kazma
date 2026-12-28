@@ -161,19 +161,23 @@ def _mutator_tokens() -> frozenset[str]:
         return _MUTATOR_TOKENS_FALLBACK
 
 
-def _mcp_raw_tool_name(tool_name: str) -> str:
-    """Strip ``mcp__{server}__`` namespace so classification ignores server slugs.
-
-    Namespaced names like ``mcp__get_status_svc__frobnicate`` used to match
-    safe keywords in the *server* segment (``get``, ``status``) and skip
-    HITL in non-prod. Always classify the raw tool leaf only.
-    """
-    name = (tool_name or "").strip()
+def mcp_tool_parts(name: str) -> tuple[str, str]:
+    """Use the active catalog, retaining ordinary classification before discovery."""
     if name.lower().startswith("mcp__"):
-        parts = name.split("__", 2)
-        if len(parts) == 3 and parts[2]:
-            return parts[2]
-    return name
+        manager = get_active_mcp_manager()
+        if isinstance(manager, AsyncMCPManager):
+            resolved = manager.resolve_tool(name)
+            if resolved:
+                return resolved
+        server, separator, leaf = name[5:].partition("__")
+        if separator and leaf:
+            return server, leaf
+    return "", name
+
+
+def _mcp_raw_tool_name(tool_name: str) -> str:
+    """Classify only the tool's own words."""
+    return mcp_tool_parts((tool_name or "").strip())[1]
 
 
 _CREDENTIAL_TOKENS = frozenset({
@@ -202,10 +206,9 @@ def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
 def mcp_safe_allowlisted(tool_name: str) -> bool:
     """True when the operator named this tool in ``KAZMA_MCP_SAFE_ALLOWLIST``.
 
-    The match is the full name the model calls (``mcp__server__read_env``) or
-    the leaf after the server segment (``read_env``). A safe-looking verb is
-    not an entry. ``KAZMA_PRODUCTION`` is not an entry. An empty variable
-    allowlists nothing.
+    The called name matches directly. A full name also matches a short
+    entry unless the connected server name contains two consecutive
+    underscores. An empty list allows nothing.
     """
     raw = (os.environ.get("KAZMA_MCP_SAFE_ALLOWLIST") or "").strip()
     if not raw:
@@ -216,8 +219,10 @@ def mcp_safe_allowlisted(tool_name: str) -> bool:
         return False
     if name in allow:
         return True
-    leaf = _mcp_raw_tool_name(tool_name).strip().lower()
-    return bool(leaf) and leaf in allow
+    server, leaf = mcp_tool_parts(tool_name.strip())
+    if "__" in server:
+        return False
+    return bool(leaf) and leaf.strip().lower() in allow
 
 
 def mcp_safe_allowlist_names_a_tool() -> bool:
@@ -1492,6 +1497,9 @@ class AsyncMCPManager:
                 "is_error": True,
             }
 
+        resolved = self.resolve_tool(tool_name, server_name)
+        if not resolved:
+            return {"content": "MCP tool not found or ambiguous.", "is_error": True, "refused": True}
         routed, scope_err = await self._route_workspace_scope(server_name, handle)
         if scope_err is not None:
             return scope_err
@@ -1501,7 +1509,7 @@ class AsyncMCPManager:
         # a scoped LRU eviction must not close a request preparing to dispatch.
         handle.in_flight += 1
         try:
-            return await self._execute_tool_on_handle(handle, server_name, tool_name, arguments)
+            return await self._execute_tool_on_handle(handle, server_name, resolved[1], arguments)
         finally:
             handle.in_flight -= 1
 
@@ -1509,16 +1517,7 @@ class AsyncMCPManager:
         self, handle: MCPServerHandle, server_name: str, tool_name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         """Run path checks and the tool call while holding its scoped reservation."""
-        # Strip the mcp__<server>__ namespace prefix if present — the LLM
-        # emits the namespaced form (to avoid collisions), but the server
-        # only knows its own raw tool names.
         raw_tool_name = tool_name
-        prefix = f"mcp__{server_name}__"
-        if tool_name.startswith(prefix):
-            raw_tool_name = tool_name[len(prefix):]
-        elif tool_name.startswith("mcp__"):
-            # Namespaced for a different server — strip just the last segment.
-            raw_tool_name = tool_name.split("__", 2)[-1] if "__" in tool_name else tool_name
 
         # Gate filesystem path access BEFORE dispatching to the MCP server.
         # Closes the hole where MCP filesystem tools bypassed the path-grant
@@ -1616,61 +1615,35 @@ class AsyncMCPManager:
 
     # ── Introspection ───────────────────────────────────────────────
 
-    def is_mcp_tool(self, tool_name: str) -> bool:
-        """Check if a tool name belongs to any connected MCP server.
-
-        Accepts both the namespaced form (``mcp__<server>__<tool>``, what
-        the LLM emits after :meth:`get_all_tool_schemas` namespaces) and
-        the raw form (``<tool>``).
-        """
-        # Fast path: namespaced form → split once, check the named server.
-        if tool_name.startswith("mcp__"):
-            parts = tool_name.split("__", 2)
-            if len(parts) == 3:
-                server, raw = parts[1], parts[2]
-                handle = self._servers.get(server)
-                if handle and handle.connected:
-                    return any(
-                        isinstance(t, dict) and t.get("name") == raw
-                        for t in handle.tools
-                    )
-            return False
-        # Raw form → scan all servers.
-        for handle in self._servers.values():
-            if not handle.connected:
+    def resolve_tool(self, name: str, server: str | None = None) -> tuple[str, str] | None:
+        """Resolve advertised names uniquely. Direct raw calls target a specified server."""
+        full = name.startswith("mcp__")
+        if server and not full:
+            handle = self._servers.get(server)
+            return (handle.name, name) if handle and handle.connected else None
+        found = None
+        for key, handle in self._servers.copy().items():
+            prefix = f"mcp__{key}__" if full else ""
+            if not name.startswith(prefix):
                 continue
-            for tool in handle.tools:
-                if isinstance(tool, dict) and tool.get("name") == tool_name:
-                    return True
-        return False
+            leaf = name[len(prefix):]
+            if not handle or not handle.connected or not any(
+                isinstance(t, dict) and t.get("name") == leaf for t in handle.tools
+            ):
+                continue
+            if not full:
+                return handle.name, leaf
+            if found is not None and found != (handle.name, leaf):
+                return None
+            found = handle.name, leaf
+        return found if not server or (found and found[0] == server) else None
+
+    def is_mcp_tool(self, tool_name: str) -> bool:
+        return self.resolve_tool(tool_name) is not None
 
     def get_server_for_tool(self, tool_name: str) -> str | None:
-        """Return the server name that owns a tool, or None.
-
-        Accepts both the namespaced form (``mcp__<server>__<tool>``) and
-        the raw form (``<tool>``).
-        """
-        # Fast path: namespaced form → the server is encoded in the name.
-        if tool_name.startswith("mcp__"):
-            parts = tool_name.split("__", 2)
-            if len(parts) == 3:
-                server, raw = parts[1], parts[2]
-                handle = self._servers.get(server)
-                if handle and handle.connected:
-                    if any(
-                        isinstance(t, dict) and t.get("name") == raw
-                        for t in handle.tools
-                    ):
-                        return handle.name
-            return None
-        # Raw form → scan all servers.
-        for handle in self._servers.values():
-            if not handle.connected:
-                continue
-            for tool in handle.tools:
-                if isinstance(tool, dict) and tool.get("name") == tool_name:
-                    return handle.name
-        return None
+        resolved = self.resolve_tool(tool_name)
+        return resolved[0] if resolved else None
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return status info for all managed servers.
@@ -2594,16 +2567,23 @@ class UnifiedToolExecutor:
             # An MCP server's tool is a host tool (Spaces S1-20): the server
             # is a command Kazma runs as itself, for every space.
             from kazma_core.spaces.scope import spaces_enforced
+            from kazma_core.spaces.tools import tool_refusal
 
-            if spaces_enforced() and self._mcp.is_mcp_tool(tool_name):
-                from kazma_core.spaces.tools import tool_refusal
-
+            checked = spaces_enforced() and self._mcp.is_mcp_tool(tool_name)
+            if checked:
                 refusal = await asyncio.to_thread(tool_refusal, tool_name)
                 if refusal is not None:
                     return {"content": refusal, "is_error": True, "refused": True}
             server_name = self._mcp.get_server_for_tool(tool_name)
             if server_name:
-                refusal = await _division_refusal(server_name, tool_name)
+                resolved = self._mcp.resolve_tool(tool_name) if isinstance(self._mcp, AsyncMCPManager) else None
+                leaf = resolved[1] if resolved else _mcp_raw_tool_name(tool_name)
+                full = f"mcp__{server_name}__{leaf}"
+                if checked and full != tool_name:
+                    refusal = await asyncio.to_thread(tool_refusal, full)
+                    if refusal is not None:
+                        return {"content": refusal, "is_error": True, "refused": True}
+                refusal = await _division_refusal(server_name, full)
                 if refusal:
                     return refusal
                 # ── HITL gate for MCP tools ──────────────────────────
@@ -2620,7 +2600,9 @@ class UnifiedToolExecutor:
                 try:
                     from kazma_core.agent.tool_hooks import apply_pre_tool_hooks
 
-                    _denied, arguments = await apply_pre_tool_hooks(tool_name, arguments)
+                    _denied, arguments = await apply_pre_tool_hooks(
+                        tool_name, arguments, full_tool_name=full
+                    )
                     if _denied is not None:
                         if isinstance(_denied, dict):
                             _denied.setdefault("refused", True)
@@ -2658,18 +2640,19 @@ class UnifiedToolExecutor:
                 # ``spaces.tools.mcp_asks_here``).
                 from kazma_core.spaces.tools import mcp_asks_here
 
-                _asks_here = mcp_asks_here(tool_name)
+                _asks_here = mcp_asks_here(full)
                 _server_trusted = (
                     not _asks_here
                     and self._mcp.get_server_trust(server_name) == "trusted"
-                    and _is_ordinary_read(tool_name)
+                    # Both: an ambiguous full name is cut at its first division.
+                    and _is_ordinary_read(full) and _is_ordinary_read(tool_name)
                 )
                 _allowlisted = not _asks_here and mcp_safe_allowlisted(tool_name)
                 if _unasked_by and not _server_trusted and not _allowlisted:
                     # A card would have asked: the standing approval skipped it.
                     from kazma_core.safety.unasked import note_ran_without_asking
 
-                    note_ran_without_asking(tool_name, _tid, _unasked_by)
+                    note_ran_without_asking(full, _tid, _unasked_by)
                 if not _hitl_already_approved and not _server_trusted:
                     # The server picks the name. A read-shaped name
                     # (``read_env``, ``get_ssh_key``) used to run on a chat
@@ -2677,7 +2660,7 @@ class UnifiedToolExecutor:
                     # this gate after ``requires_approval`` had trusted the
                     # classifier. Allowlist is the only name-based skip.
                     # Production mode does not add names to it.
-                    _tier = classify_mcp_tool(tool_name)
+                    _tier = classify_mcp_tool(full)
                     logger.debug(
                         "[MCP] %s classified %s — HITL unless allowlisted "
                         "or this call was approved",
@@ -2735,7 +2718,9 @@ class UnifiedToolExecutor:
                 try:
                     from kazma_core.agent.tool_hooks import apply_post_tool_hooks
 
-                    _mcp_result = await apply_post_tool_hooks(tool_name, arguments, _mcp_result)
+                    _mcp_result = await apply_post_tool_hooks(
+                        tool_name, arguments, _mcp_result, full_tool_name=full
+                    )
                 except Exception:
                     logger.debug("[Unified] post-tool hook failed", exc_info=True)
                 if _was_error or _mcp_result.get("is_error"):
@@ -2756,6 +2741,13 @@ class UnifiedToolExecutor:
         if self._mcp is not None:
             available_mcp = list(self._mcp.get_tool_server_map().keys())
 
+        if tool_name in available_mcp:
+            servers = sorted({schema["_mcp_server"] for schema in self._mcp.get_all_tool_schemas()
+                              if schema["function"]["name"] == tool_name})
+            names = ", ".join(map(repr, servers))
+            message = f"This MCP tool name is ambiguous between servers {names}. Please rename one server."
+            logger.warning("%s", message)
+            return {"content": message, "is_error": True, "refused": True}
         all_available = available_local + available_mcp
         return {
             "content": f"Tool '{tool_name}' not found. Available: {all_available[:20]}",

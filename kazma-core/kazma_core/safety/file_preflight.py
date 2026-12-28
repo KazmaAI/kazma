@@ -98,10 +98,10 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
             None if path.is_file() else "Conversion source file not found."
         )
     if name.startswith("mcp__"):
-        from kazma_core.mcp.manager import _gate_mcp_path_access, _path_arguments
+        from kazma_core.mcp.manager import _gate_mcp_path_access, _mcp_raw_tool_name, _path_arguments
         from kazma_core.workspace.binding import resolve_tool_path
 
-        tool = name.split("__", 2)[-1]
+        tool = _mcp_raw_tool_name(name)
         denied = _gate_mcp_path_access(tool, args)
         if denied:
             return str(denied["content"])
