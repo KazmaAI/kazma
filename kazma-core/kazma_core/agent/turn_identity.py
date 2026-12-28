@@ -77,7 +77,10 @@ def stamp(message: dict[str, Any], uid: str) -> dict[str, Any]:
 
 
 def carry(source: Any, target: dict[str, Any]) -> dict[str, Any]:
-    """*target*, a copy made of *source*, keeps *source*'s turn id."""
+    """*target*, a copy made of *source*, keeps *source*'s turn id, and its
+    time (``ts``) where it has one (a steer's, ``steer.steer_message``)."""
+    if isinstance(source, dict) and source.get("ts"):
+        target.setdefault("ts", source["ts"])
     return stamp(target, uid_of(source))
 
 
@@ -95,10 +98,10 @@ def running_uid(messages: Iterable[Any]) -> str:
 
 
 def without_uids(messages: Iterable[Any]) -> list[Any]:
-    """*messages* as a model is sent them: no turn id. A message that holds
-    none is passed as it is."""
+    """*messages* as a model is sent them: no turn id and no time (``ts``).
+    A message that holds neither is passed as it is."""
     return [
-        {k: v for k, v in m.items() if k != KEY} if isinstance(m, dict) and KEY in m else m
+        {k: v for k, v in m.items() if k not in (KEY, "ts")} if isinstance(m, dict) and (KEY in m or "ts" in m) else m
         for m in messages
     ]
 

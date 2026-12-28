@@ -1834,7 +1834,7 @@ async def build_turn_messages(
             else:
                 out = [*to_prepend, *out]
 
-    from kazma_core.agent.turn_identity import stamp
+    from kazma_core.agent.turn_identity import stamp, uid_of
 
     # Avoid double-appending the same user text if last message is identical
     if out:
@@ -1843,6 +1843,7 @@ async def build_turn_messages(
             isinstance(last, dict)
             and last.get("role") == "user"
             and (last.get("content") or "").strip() == (user_text or "").strip()
+            and (not turn_uid or uid_of(last) in ("", turn_uid))  # another id: an earlier turn's question, sent again
         ):
             # The same message sent again: the turn now opening is the one
             # its stored row names.

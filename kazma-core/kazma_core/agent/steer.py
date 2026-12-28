@@ -47,7 +47,18 @@ logger = logging.getLogger(__name__)
 # and supervisor nodes), so plain dicts suffice — same model as the
 # scratchpad buffer in turn_input.py.
 
-# Soft steer: FIFO list of {"text": str, "ts": str}. Drained (popped) each
+class Said(str):
+    """A person's words, and when they were said (``ts``, an ISO time; now, unless given)."""
+
+    ts: str
+
+    def __new__(cls, text: str, ts: str = "") -> Said:
+        self = super().__new__(cls, text)
+        self.ts = ts or datetime.now(UTC).isoformat()
+        return self
+
+
+# Soft steer: FIFO list of {"text": Said, "ts": str}. Drained (popped) each
 # supervisor iteration; the note is appended to messages for that LLM call.
 _soft_steer_buffers: dict[str, list[dict[str, str]]] = {}
 
@@ -77,7 +88,8 @@ def push_soft_steer(thread_id: str, text: str) -> None:
 
     file_task.revoke(tid)
     buf = _soft_steer_buffers.setdefault(tid, [])
-    buf.append({"text": val[:8000], "ts": _now_iso()})
+    said = Said(val[:8000])
+    buf.append({"text": said, "ts": said.ts})
     logger.info("[steer] soft queued thread=%s queue_len=%d", tid[:12], len(buf))
 
 
@@ -85,6 +97,12 @@ def drain_soft_steers(thread_id: str) -> list[dict[str, str]]:
     """Pop all queued soft steers for *thread_id* (FIFO)."""
     tid = thread_id or "_default"
     return list(_soft_steer_buffers.pop(tid, []) or [])
+
+
+def unread_steers(thread_id: str) -> list[dict[str, Any]]:
+    """The queued soft steers of *thread_id*, as chat rows of the turn that will read them."""
+    return [{**steer_message(soft_steer_note(s["text"]), s["text"]), "steer": True}
+            for s in list(_soft_steer_buffers.get(thread_id or "_default", ()))]
 
 
 # ── Hard steer ─────────────────────────────────────────────────────────
@@ -100,7 +118,7 @@ def push_hard_steer(thread_id: str, text: str) -> _HardSteer | None:
 
     file_task.revoke(tid)
     dq = _hard_steer_pending.setdefault(tid, deque())
-    item = _HardSteer(val[:8000])
+    item = _HardSteer(Said(val[:8000]))
     dq.append(item)
     logger.info("[steer] hard queued thread=%s pending=%d", tid[:12], len(dq))
     return item
@@ -227,6 +245,13 @@ def hard_steer_note(text: str) -> str:
     )
 
 
+def steer_message(note: str, words: str) -> dict[str, Any]:
+    """The user message of a steer: its *note*, and as ``ts`` when its *words* were said, if they know (:class:`Said`).
+    The time stays Kazma's (``turn_identity.without_uids``)."""
+    ts = getattr(words, "ts", "")
+    return {"role": "user", "content": note, **({"ts": ts} if ts else {})}
+
+
 #: What separates a steer note's framing from the user's words.
 _PARAGRAPH = chr(10) * 2
 #: How a steer note begins (:func:`soft_steer_note`, :func:`hard_steer_note`).
@@ -308,6 +333,13 @@ def opens_turn(message: object) -> bool:
     this (``tests/test_steer_rows_join_their_turn.py``)."""
     role, _text, _marked = row_role_and_text(message)
     return role == "user" and not is_steer_row(message)
+
+
+def is_question(message: object) -> bool:
+    """Whether a chat row is a person's question: it opens a turn, and is no prompt of Kazma's own."""
+    from kazma_core.agent.plan_fence import is_graph_nudge
+
+    return opens_turn(message) and not is_graph_nudge(row_role_and_text(message)[1])
 
 
 def _abort_marker(ts: str | None = None) -> str:

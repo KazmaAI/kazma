@@ -8,9 +8,11 @@ import sqlite3
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
+from kazma_core.agent.turn_identity import new_turn_uid
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
 from kazma_gateway.slash_commands import (
@@ -312,46 +314,69 @@ _WEB_EXTRAS = (
     "pending",
     "model",
     "ts",
+    "closed_at",
     "tokens",
     "cost",
 )
 
 
-def _merge_transcript(existing: list, converted: list) -> list:
+def _own_rows(existing: list[dict[str, Any]], converted: list[dict[str, Any]], *, opening: bool) -> dict[int, int]:
+    """The place in *existing* of each converted row's own row. A question's is the one of its turn id, else of its
+    words (it may be stored before its turn is named); any other row's, the one of its words under that question.
+    Equal rows are matched in their order: the last ones, where the converted copy holds fewer. *opening*: the last
+    question was just asked and has no row yet."""
+    from kazma_core.agent.steer import is_question
+
+    def turns(rows: list[dict[str, Any]]) -> list[int | None]:  # the question each row stands under, or is
+        turn = None
+        return [turn := at if is_question(m) else turn for at, m in enumerate(rows)]
+
+    def said(m: dict[str, Any]) -> tuple[Any, str]:
+        return m.get("role"), str(m.get("content") or "")
+
+    def match(new: list[tuple[Any, int]], old: list[tuple[Any, int]]) -> dict[int, int]:
+        held: dict[Any, list[int]] = {}
+        wanted: dict[Any, list[int]] = {}
+        for rows, places in ((old, held), (new, wanted)):
+            for key, at in rows:
+                places.setdefault(key, []).append(at)
+        return {at: to for key, equal in wanted.items()
+                for at, to in zip(equal, held.get(key, [])[-len(equal):], strict=False)}
+
+    new_turns, old_turns = turns(converted), turns(existing)
+    asked = [at for at, turn in enumerate(new_turns) if turn == at]
+    named = {m["turn_uid"]: at for at, m in enumerate(existing) if m.get("turn_uid") and old_turns[at] == at}
+    own = {at: named[uid] for at in asked if (uid := converted[at].get("turn_uid")) in named}
+    taken = set(own.values())
+    of_words = match([(said(converted[at]), at) for at in asked[: -1 if opening else None] if at not in own],
+                     [(said(m), to) for to, m in enumerate(existing) if old_turns[to] == to and to not in taken])
+    own |= {at: to for at, to in of_words.items() if not (converted[at].get("turn_uid") and existing[to].get("turn_uid"))}
+    found = set(own.values())
+    return own | match(
+        [((own.get(turn), said(m)), at) for at, (turn, m) in enumerate(zip(new_turns, converted, strict=True)) if turn != at],
+        [((turn if turn in found else None, said(m)), to) for to, (turn, m) in enumerate(zip(old_turns, existing, strict=True))
+         if turn != to])
+
+
+def _merge_transcript(existing: list, converted: list, *, opening: bool = False) -> list:
     """Checkpoint text for new rows; parts/turn_id from the web row survive.
 
     A wholesale replace with converted dicts used to strip CoT from a
     finished Telegram turn the moment it landed in the sidebar.
     """
+    from kazma_core.agent.steer import is_question
+
     existing = [m for m in (existing or []) if isinstance(m, dict)]
     converted = [m for m in (converted or []) if isinstance(m, dict)]
-    from datetime import UTC, datetime
-
-    by_uid = {m["turn_uid"]: m for m in existing if m.get("turn_uid") and m.get("role") == "user"}
-    by_turn: dict[str, dict[str, Any]] = {}
-    by_key: dict[tuple[Any, str], dict[str, Any]] = {}
-    for m in existing:
-        tid = str(m.get("turn_id") or "")
-        if tid:
-            by_turn[tid] = m
-        by_key[(m.get("role"), str(m.get("content") or ""))] = m
-
-    named = {m["turn_uid"] for m in converted if m.get("turn_uid")}
+    own = _own_rows(existing, converted, opening=opening)
     out: list[dict[str, Any]] = []
+    stood = [own.get(at, -1) for at in range(len(converted))]  # where each row of *out* was stored
     used_turns: set[str] = set()
     used_keys: set[tuple[Any, str]] = set()
-    for m in converted:
+    for at, m in enumerate(converted):
         row = dict(m)
         tid = str(row.get("turn_id") or "")
-        prev = by_turn.get(tid) if tid else None
-        same_words = by_key.get((row.get("role"), str(row.get("content") or "")))
-        if row.get("role") == "user" and row.get("turn_uid"):
-            # Repeated words can be a different turn, even in the same sync.
-            # A question is stored before its turn is named: that row is its own.
-            unnamed = same_words if same_words is not None and not same_words.get("turn_uid") else None
-            prev = by_uid.get(row["turn_uid"], unnamed)
-        elif prev is None and (same_words is None or same_words.get("turn_uid") not in named):
-            prev = same_words  # never the row of a turn that has its own here
+        prev = existing[own[at]] if at in own else None
         if prev is not None:
             for key in _WEB_EXTRAS:
                 if not row.get(key) and prev.get(key) not in (None, "", []):
@@ -359,14 +384,12 @@ def _merge_transcript(existing: list, converted: list) -> list:
             prev_tid = str(prev.get("turn_id") or "")
             if prev_tid:
                 used_turns.add(prev_tid)
-        if row.get("role") == "user" and not row.get("ts") and prev is None:
-            row["ts"] = datetime.now(UTC).isoformat()
         used_keys.add((row.get("role"), str(row.get("content") or "")))
         if tid:
             used_turns.add(tid)
         out.append(row)
 
-    for m in existing:
+    for place, m in enumerate(existing):
         if m.get("role") != "assistant":
             continue
         tid = str(m.get("turn_id") or "")
@@ -376,14 +399,19 @@ def _merge_transcript(existing: list, converted: list) -> list:
         if key in used_keys:
             continue
         if m.get("open") or m.get("pending") or m.get("parts") or m.get("activity"):
-            out.append(m)
+            # Back where it stood; one that still runs, at the end of its turn.
+            at = max((at + 1 for at, was in enumerate(stood) if -1 < was < place), default=0)
+            if m.get("open") or m.get("pending"):
+                at = next((later for later in range(at, len(out)) if is_question(out[later])), len(out))
+            out.insert(at, m)
+            stood.insert(at, place)
             if tid:
                 used_turns.add(tid)
     return out
 
 
 def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[str, Any], messages: list,
-                                  *, author: str = "", at_pause: bool = False) -> None:
+                                  *, author: str = "", at_pause: bool = False, said_at: float | None = None) -> None:
     """Synchronize platform session to Web UI for seamless season takeover.
 
     The web session_id **is** the gateway thread_id (``gw-telegram-…``), so
@@ -395,9 +423,11 @@ def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[
     by then); every user row keeps its author
     (``reply_sink.carry_authors``), so whose turn it is reads the same as on the
     web (S3-06 follow-up: a group's member could steer or stop another
-    member's turn).
+    member's turn). *said_at*: the newest question was just asked, and came then;
+    the steers its turn will read stand under it.
     """
     try:
+        from kazma_core.agent.steer import is_question, unread_steers
         from kazma_core.sessions.directory import canonical_web_session
         from kazma_ui.reply_sink import carry_authors
         from kazma_ui.session_manager import get_session_manager
@@ -411,7 +441,11 @@ def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[
         # always ride over from the web row so a finished platform turn does
         # not land in the sidebar as text-only.
         if converted:
-            session.messages = carry_authors(existing, _merge_transcript(existing, converted), author, at_pause=at_pause)
+            merged = _merge_transcript(existing, converted, opening=said_at is not None)
+            question = next((m for m in reversed(merged) if is_question(m)), {})  # an older one without a time has none
+            question.setdefault("ts", datetime.fromtimestamp(said_at or time.time(), UTC).isoformat())
+            session.messages = carry_authors(existing, merged, author, at_pause=at_pause)
+            session.messages += [] if said_at is None else unread_steers(thread_id)
 
         username = metadata.get("username") or metadata.get("display_name") or "user"
         plat = (platform or "chat").capitalize()
@@ -568,6 +602,7 @@ async def _rebuild_turn_messages(
     config: dict[str, Any],
     turn_messages: list[Any],
     fallback_text: str,
+    turn_uid: str = "",
 ) -> list[dict[str, Any]]:
     """This turn's messages on the chat's history (the checkpoint).
 
@@ -609,6 +644,7 @@ async def _rebuild_turn_messages(
         user_text=user_text,
         system_messages=turn_system or None,
         fallback_history=None,
+        turn_uid=turn_uid,
     )
     if isinstance(content, list) and rebuilt and rebuilt[-1].get("role") == "user":
         rebuilt[-1] = {**rebuilt[-1], "content": content}
@@ -2254,7 +2290,7 @@ def create_graph_handler(
             # shared helper matches the Web SSE path.
             try:
                 rebuilt = await _rebuild_turn_messages(
-                    graph, config, list(state.get("messages") or []), msg.text or ""
+                    graph, config, list(state.get("messages") or []), msg.text or "", new_turn_uid()
                 )
                 if rebuilt:
                     state = {**state, "messages": rebuilt}
@@ -2335,6 +2371,7 @@ def create_graph_handler(
                 msg.context_metadata,
                 list(state.get("messages") or []),
                 author=bound_asker() or "",
+                said_at=msg.timestamp,
             )
 
             # ── Invoke graph ───────────────────────────────────────

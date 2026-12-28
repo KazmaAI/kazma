@@ -514,7 +514,7 @@ class TaskLedger:
             "child_runs": json.dumps(self.child_runs or [], ensure_ascii=False),
             "stop_gen": int(self.stop_gen or 0),
             "constraints": json.dumps(self.constraints or _default_constraints(), ensure_ascii=False),
-            "steer_inbox": json.dumps(self.steer_inbox or [], ensure_ascii=False),
+            "steer_inbox": _inbox_text(self.steer_inbox or []),
             "task_created_at": float(self.task_created_at or 0.0),
             "outside": json.dumps(sorted(set(self.outside or [])), ensure_ascii=False),
         }
@@ -584,7 +584,7 @@ class TaskLedger:
             child_runs=[x for x in _loads_list(row.get("child_runs", "[]")) if isinstance(x, dict)],
             stop_gen=int(row.get("stop_gen", 0) or 0),
             constraints=constraints,
-            steer_inbox=[str(x) for x in _loads_list(row.get("steer_inbox", "[]"))],
+            steer_inbox=_inbox(row.get("steer_inbox", "[]")),
             task_created_at=float(row.get("task_created_at", 0) or 0),
             outside=[str(x) for x in _loads_list(row.get("outside", "[]")) if str(x)],
             _read_stop_gen=int(row.get("stop_gen", 0) or 0),
@@ -746,12 +746,21 @@ _TAKE_ENDED_INBOX = (
 
 
 def _inbox(text: Any) -> list[str]:
-    """A stored ``steer_inbox`` column as its list of messages."""
+    """A stored ``steer_inbox`` column as its list of messages, each with the
+    time it was said (``steer.Said``) where the column has it."""
+    from kazma_core.agent.steer import Said
+
     try:
         out = json.loads(text) if text else []
     except (json.JSONDecodeError, TypeError, ValueError):
         return []
-    return [str(x) for x in out] if isinstance(out, list) else []
+    return [Said(str(x.get("text") or ""), str(x["ts"])) if isinstance(x, dict) and x.get("ts") else str(x)
+            for x in out] if isinstance(out, list) else []
+
+
+def _inbox_text(messages: list[str]) -> str:
+    """*messages* as the ``steer_inbox`` column holds them (:func:`_inbox` reads them back)."""
+    return json.dumps([{"text": m, "ts": m.ts} if getattr(m, "ts", "") else m for m in messages], ensure_ascii=False)
 
 
 # ── Store ─────────────────────────────────────────────────────────────
@@ -843,8 +852,8 @@ class TaskLedgerStore:
                 if stored is not None:
                     row["stop_gen"] = max(int(row["stop_gen"]), int(stored[0] or 0))
                     if str(stored[3] or "") == str(ledger.task_id or ""):
-                        row["steer_inbox"] = json.dumps(_inbox(stored[4]), ensure_ascii=False)
                         ledger.steer_inbox = _inbox(stored[4])
+                        row["steer_inbox"] = _inbox_text(ledger.steer_inbox)
                 conn.execute(
                     "INSERT OR REPLACE INTO task_ledgers "
                     "(thread_id, tenant_id, status, goal, next_action, steps, "
@@ -1010,8 +1019,10 @@ class TaskLedgerStore:
         forgotten) and nothing was written. The check and the write are one
         transaction: a steer that raced the task's end was written into a
         finished task, or set it running again (2026-12)."""
+        from kazma_core.agent.steer import Said
+
         tid = str(thread_id or "").strip()
-        msg = str(text or "").strip()[:2000]
+        msg = Said(str(text or "").strip()[:2000])
         if not tid or not task_id or not msg or thread_refusal(tid):
             return False
         with self._lock:
@@ -1028,7 +1039,7 @@ class TaskLedgerStore:
                     return False
                 conn.execute(
                     "UPDATE task_ledgers SET steer_inbox = ?, updated_at = ? WHERE thread_id = ?",
-                    (json.dumps([*_inbox(stored[0]), msg], ensure_ascii=False), time.time(), tid),
+                    (_inbox_text([*_inbox(stored[0]), msg]), time.time(), tid),
                 )
                 conn.commit()
                 return True

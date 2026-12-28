@@ -2161,15 +2161,18 @@ def create_sse_chat_router(
                                 _extras[key] = extra
                         from kazma_core.agent.turn_identity import carry as _carry_turn
 
+                        _times = {m.get("turn_uid"): m.get("ts") for m in messages if isinstance(m, dict)}
                         ui = []
                         for m in prior:
                             if not _ui_ok(m):
                                 continue
-                            # A question keeps its turn's id.
+                            # A question keeps its turn's id, and its time.
                             item: dict[str, Any] = _carry_turn(m, {
                                 "role": m.get("role"),
                                 "content": str(m.get("content") or "").strip(),
                             })
+                            if item.get("turn_uid") and _times.get(item["turn_uid"]):
+                                item["ts"] = _times[item["turn_uid"]]
                             extra = _extras.get(item["content"])
                             if extra:
                                 item.update(extra)

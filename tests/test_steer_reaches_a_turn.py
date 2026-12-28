@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -82,11 +83,16 @@ def test_a_steer_between_a_read_and_a_write_is_kept(tmp_path, monkeypatch):
     try:
         store = _task(tl, "t-kept")
         copy = store.active_for("t-kept")
+        began = datetime.now(UTC).isoformat()
         assert _steer("t-kept", _TEXTS["en"]) is True
         copy.counters["no_progress"] = 1
         assert store.save(copy) is True
+        saved = datetime.now(UTC).isoformat()
         assert store.active_for("t-kept").steer_inbox == [_TEXTS["en"]]
-        assert store.take_steers("t-kept", "task-t-kept") == [_TEXTS["en"]]
+        assert _steer("t-kept", _TEXTS["ar"]) is True
+        taken = store.take_steers("t-kept", "task-t-kept")
+        assert taken == [_TEXTS["en"], _TEXTS["ar"]]
+        assert began <= taken[0].ts <= saved <= taken[1].ts, "each with the time it was said"
         assert store.active_for("t-kept").steer_inbox == []
     finally:
         tl.reset_ledger_store()
@@ -157,7 +163,8 @@ async def test_steers_that_came_before_the_task_finishes_reach_the_turn(tmp_path
             ],
         })
         assert out["next_node"] == NodeName.SUPERVISOR, out
-        assert {"role": "user", "content": soft_steer_note(_TEXTS[lang])} in out["messages"]
+        note = next(m for m in out["messages"] if m["content"] == soft_steer_note(_TEXTS[lang]))
+        assert note["role"] == "user" and note["ts"], "with the time it was said"
         led = store.active_for("t-finish")
         assert led.task_state == "running" and led.steer_inbox == []
     finally:
