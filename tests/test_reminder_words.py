@@ -83,6 +83,16 @@ def test_calendar_and_duration(text, hours):
         assert result.fire_at == NOW + timedelta(hours=hours)
 
 
+@pytest.mark.parametrize("prefix", ["ب", "بـ"])
+@pytest.mark.parametrize("words,digits", [("ثلاث ساعات", "3 ساعات"), ("خمس وأربعين دقيقة", "45 دقيقة")])
+def test_before_event_with_attached_count(prefix, words, digits):
+    request = "ذكرني قبل إعادة تعيين copilot الشهرية " + prefix
+    expected = resolve_remind(request + digits, request_at=NOW, memory_beliefs=_memory(NOW))
+    actual = resolve_remind(request + words, request_at=NOW, memory_beliefs=_memory(NOW))
+    assert expected.decision == actual.decision == "allow"
+    assert actual.fire_at == expected.fire_at
+
+
 def test_fractional_minutes():
     for text in ("in a minute and a half", "بعد دقيقة ونص"):
         assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(seconds=90)
