@@ -25,6 +25,7 @@ AR = """
 ثلاث ايام=3 ايام|أَرْبَع سَاعَات=4 ساعات|خمسة أسابيع=5 أسابيع|ست دقائق=6 دقائق|سبعة أشهر=7 أشهر
 ثمان ساعات=8 ساعات|تسعة أيام=9 أيام|عشر دقائق=10 دقائق|أحد عشر يوم=11 يوم|اثنتا عشرة ساعة=12 ساعة
 خمسة عشر يوم=15 يوم|خمسطعشر دقيقة=15 دقيقة|عشرين دقيقة=20 دقيقة|خمس وأربعين دقيقة=45 دقيقة|واحد و عشرون يوم=21 يوم
+إحدى وعشرين دقيقة=21 دقيقة|إحدى وثلاثين ساعة=31 ساعة|أحد وعشرون يوم=21 يوم
 تسعين دقيقة=90 دقيقة|نص ساعة=30 دقيقة|نصف ساعة=30 دقيقة|ربع ساعة=15 دقيقة|ساعة ونص=90 دقيقة
 يوم ونصف=36 ساعة|أسبوع ونص=252 ساعة|ثلاثين دقيقة=30 دقيقة
 """
@@ -47,6 +48,16 @@ def test_words_match_digits(template, cases):
             timing = (expected.fire_at or expected.candidate_fire_at).isoformat()
             assert validate_timing_against_memory(timing, beliefs, user_text=words, request_at=NOW) == (
                 validate_timing_against_memory(timing, beliefs, user_text=digits, request_at=NOW))
+
+
+@pytest.mark.parametrize("beliefs", [[], _memory(NOW)])
+def test_articles_are_not_deadlines(beliefs):
+    for item in ("buy a day pass", "book a day trip", "watch an hour long movie"):
+        result = resolve_remind(f"remind me next week to {item}", request_at=NOW, memory_beliefs=beliefs)
+        assert result.fire_at == NOW + timedelta(weeks=1)
+    assert resolve_remind("remind me to call once a week", request_at=NOW, memory_beliefs=beliefs).decision == "clarify"
+    for text, hours in (("an hour and a half", 1.5), ("a day before", 24), ("after an hour", 1)):
+        assert resolve_remind(text, request_at=NOW).time_expressions[0].lead == timedelta(hours=hours)
 
 
 def test_fractional_minutes():
