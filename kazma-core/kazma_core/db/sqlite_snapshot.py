@@ -26,6 +26,10 @@ from urllib.parse import quote
 __all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
 
 
+def _source_uri(src: str | Path) -> str:
+    return "file:" + quote(os.fsencode(os.path.abspath(src)), safe=":\\") if os.name == "nt" else Path(src).resolve().as_uri()
+
+
 def is_database(path: Path, *, damaged: bool = False) -> bool:
     """A plain close can drop SQLite's POSIX locks even through a hard link.
     Let SQLite identify the file without creating sidecars or reading live data.
@@ -34,7 +38,7 @@ def is_database(path: Path, *, damaged: bool = False) -> bool:
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_size < 100:
             return False
-        uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+        uri = _source_uri(path) + "?mode=ro&immutable=1"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             return conn.execute("PRAGMA schema_version").fetchone() is not None
     except sqlite3.DatabaseError as exc:
@@ -58,7 +62,7 @@ def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.
     address without ``//`` takes a network share and a ``\\\\?\\`` path too."""
     if Path(src).is_symlink() and not Path(src).exists():
         raise FileNotFoundError(errno.ENOENT, "the link leads nowhere", str(src))
-    uri = "file:" + quote(os.path.abspath(src), safe=":\\") if os.name == "nt" else Path(src).resolve().as_uri()
+    uri = _source_uri(src)
     return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
 
 

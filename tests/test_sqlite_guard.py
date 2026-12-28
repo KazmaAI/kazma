@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,12 +49,17 @@ def test_a_linked_database_is_copied_with_its_log(tmp_path, monkeypatch, name):
 
 def test_raw_copy_is_another_programs_and_names_its_failure(tmp_path, monkeypatch):
     ran = []
-    monkeypatch.setattr(data_files, "os", SimpleNamespace(name="posix"))
-    monkeypatch.setattr(subprocess, "run", lambda args, **kw: ran.append(args[0]) or _fails(FileNotFoundError("no cp"))())
+
+    def cut(args, **kw):
+        ran.append(args[0])
+        Path(args[-1]).touch()  # a cut part
+        raise FileNotFoundError("no cp")
+
+    monkeypatch.setattr(data_files, "os", SimpleNamespace(name="posix", path=os.path))
+    monkeypatch.setattr(subprocess, "run", cut)
     for there, kind in ((True, OSError), (False, FileNotFoundError)):  # the callers skip a file that is gone, unsaid
         (tmp_path / "db").touch() if there else (tmp_path / "db").unlink()
         with pytest.raises(OSError, match="recovery copy") as said:
-            (tmp_path / "out").touch()  # a cut part
             data_files._raw(tmp_path / "db-journal", tmp_path / "out", tmp_path / "db")
         assert type(said.value) is kind and not (tmp_path / "out").exists()
     assert ran == ["/bin/cp"] * 2
@@ -88,6 +93,9 @@ def test_busy(tmp_path):
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 snap.snapshot_copy(db, out, timeout_s=1)
             assert not out.exists()
+            with closing(sqlite3.connect(":memory:")) as dest:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    snap.snapshot_into(db, dest, timeout_s=0.1)
         finally:
             release.cancel()
             release.join()
@@ -113,9 +121,13 @@ c.commit()
 c.executescript("PRAGMA cache_size=2; BEGIN; UPDATE t SET x=zeroblob(10000);")
 os._exit(0)"""
         subprocess.run([sys.executable, "-I", "-c", code, db], check=True, timeout=15, env=tool_child_env())
+        journal = folder / "custom-journal"
+        before = (db.read_bytes(), journal.read_bytes())
+        assert not copy_asset(journal, out / journal.name)
         failures = []
         exporter._copy_carried(folder, out, "data", failures, tmp_path, [])
         assert not failures
+        assert (db.read_bytes(), journal.read_bytes()) == before
         with closing(sqlite3.connect(dest)) as restored:
             assert restored.execute("SELECT count(*), sum(x) FROM t").fetchone() == (500, 124251)
     elif case == "idle":
@@ -243,3 +255,158 @@ def test_probe(tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(sqlite3, "connect", _fails(error))
             assert not _has_sqlite_header(path)
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-shm", "-wal"])
+def test_recovery_copy(tmp_path, monkeypatch, suffix):
+    from tests.test_file_moves import _junction
+
+    disk, link = tmp_path / "disk", tmp_path / "link"
+    disk.mkdir()
+    _junction(link, disk)
+    src = link / ("missing-wal" if suffix == "-wal" else "empty")
+    src.touch()
+    if suffix != "-wal":
+        Path(str(src) + suffix).touch()
+    seen = []
+    monkeypatch.setattr(data_files, "_raw", lambda path, dest: seen.append(path))
+    assert copy_asset(src, tmp_path / "out")
+    assert seen == [src if os.name == "nt" else src.resolve()]
+
+
+def test_failed_plain_copy(tmp_path, monkeypatch):
+    src, dest = tmp_path / "broken", tmp_path / "out"
+    src.write_bytes(b"broken" * 100)
+
+    def full(source, target):
+        target.write_bytes(b"cut")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(data_files.shutil, "copy2", full)
+    with pytest.raises(OSError, match="disk full"):
+        copy_asset(src, dest)
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "app-wal", "data", "مخزن"])
+def test_a_failed_copy_removes_nothing_that_was_there(tmp_path, name):
+    """`backups.extra_paths` with a full path makes the target the person's own file."""
+    src = tmp_path / name
+    if name == "data":
+        with closing(sqlite3.connect(src)) as db:
+            db.execute("CREATE TABLE t(x)")
+    else:
+        src.write_bytes(b"mine")
+    before = src.read_bytes()
+    with suppress(OSError, sqlite3.Error):
+        copy_asset(src, src)
+    assert src.read_bytes() == before
+    with pytest.raises(OSError):
+        data_files._raw(tmp_path / "gone", src)
+    with pytest.raises(OSError):
+        copy_asset(tmp_path / "gone", src)
+    assert src.read_bytes() == before
+
+
+def test_a_whole_copy_stays_when_its_date_is_refused(tmp_path, monkeypatch):
+    src, dest = tmp_path / "notes", tmp_path / "out"
+    src.write_bytes(b"whole")
+
+    def dateless(source, target):
+        target.write_bytes(source.read_bytes())
+        raise PermissionError("chmod")
+
+    monkeypatch.setattr(data_files.shutil, "copy2", dateless)
+    with pytest.raises(PermissionError, match="chmod"):
+        copy_asset(src, dest)
+    assert dest.read_bytes() == b"whole"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows allows half a character in a name")
+def test_a_name_with_half_a_character_is_copied(tmp_path):
+    src = tmp_path / "cut \ud83d"
+    src.write_bytes(b"text" * 100)
+    assert copy_asset(src, tmp_path / "out") and (tmp_path / "out").read_bytes() == b"text" * 100
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX copies follow the link first")
+def test_a_side_file_is_known_by_the_links_own_name(tmp_path):
+    from tests.test_file_moves import _junction
+
+    db, other = tmp_path / "custom", tmp_path / "disk"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE t(x)")
+    other.mkdir()
+    (other / "note").write_bytes(b"n")
+    _junction(tmp_path / "custom-wal", other / "note")
+    assert not copy_asset(tmp_path / "custom-wal", tmp_path / "out")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended path syntax")
+def test_extended_probe(tmp_path):
+    path = Path("\\\\?\\" + str(tmp_path / "مخزن # %41"))
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE t(x)")
+    assert snap.is_database(path)
+    snap.snapshot_copy(path, tmp_path / "out")
+
+
+def test_guard(tmp_path, monkeypatch):
+    from tests import _sqlite_guard
+
+    root = tmp_path / "session"
+    root.mkdir()
+    guard = _sqlite_guard.SQLiteGuard(root)
+    names = ("live.db", "live.db-wal", "live.db-shm", "test.sqlite3")
+    for name in names:
+        (root / name).touch()
+    monkeypatch.setattr(_sqlite_guard, "session", guard)
+    with closing(sqlite3.connect(root / "other.db")) as conn:
+        conn.execute("SELECT 1")
+    (tmp_path / "own.db").write_bytes(b"")
+    guard.check()
+    for name in names:
+        (root / name).read_bytes()
+        with pytest.raises(pytest.fail.Exception, match=name + ".*connect_read_only"):
+            guard.check()
+        guard.check()
+
+
+def test_snapshot_removes_failed_journal(tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    journal = tmp_path / "out-journal"
+
+    class Source:
+        def backup(self, target, **kwargs):
+            journal.touch()
+            raise sqlite3.OperationalError("full")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(snap, "_open_source", lambda *args: Source())
+    with pytest.raises(sqlite3.OperationalError, match="full"):
+        snap.snapshot_copy(tmp_path / "db", dest)
+    assert not dest.exists() and not journal.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SQLite keeps recovery files beside the link target")
+def test_link_target_recovery(tmp_path, monkeypatch):
+    db, link = tmp_path / "db", tmp_path / "alias"
+    link.symlink_to(db)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x)")
+        calls = []
+        monkeypatch.setattr(snap, "snapshot_copy", lambda src, dest, read_only: calls.append((src, read_only)) or dest.touch())
+        assert copy_asset(link, tmp_path / "out")
+        assert calls == [(db.resolve(), True)]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows UNC and extended names")
+def test_windows_addresses():
+    from urllib.parse import unquote
+
+    for name in (r"\\server\share\a # %41", "\\\\?\\C:\\" + "abc\\" * 140 + "db"):
+        uri = snap._source_uri(name)
+        assert uri.startswith("file:\\") and "?" not in uri and "#" not in uri
+        assert unquote(uri[5:]) == name

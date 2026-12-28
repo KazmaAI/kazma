@@ -18,7 +18,8 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -29,18 +30,35 @@ __all__ = ["leads_out", "linked_files_at_top", "links_below", "named"]
 NAMED = 1000
 
 
+@contextmanager
+def _no_half(src: Path, dest: Path) -> Iterator[None]:
+    """A copy that breaks off leaves no half behind. What stood at *dest* before stays (a backup path
+    can name the person's own file), and so does a whole copy whose date or rights were refused."""
+    new = not os.path.lexists(dest)
+    try:
+        yield
+    except (subprocess.SubprocessError, OSError):
+        whole = False
+        with suppress(OSError):
+            whole = dest.stat().st_size == src.stat().st_size
+        with suppress(OSError):
+            if new and not whole:
+                dest.unlink(missing_ok=True)
+        raise
+
+
 def _raw(src: Path, dest: Path, main: Path | None = None) -> None:
     """Copy one file of the database *main* byte for byte, whole or not at all."""
     from kazma_core.security.child_env import tool_child_env
 
     try:
-        if os.name == "nt":
-            shutil.copy2(src, dest)
-        else:
-            subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
-                           env=tool_child_env(), capture_output=True)
+        with _no_half(src, dest):
+            if os.name == "nt":
+                shutil.copy2(src, dest)
+            else:
+                subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
+                               env=tool_child_env(), capture_output=True)
     except (subprocess.SubprocessError, OSError) as exc:
-        dest.unlink(missing_ok=True)
         said = (getattr(exc, "stderr", None) or str(exc).encode()).decode(errors="replace").strip()
         # Callers skip a database that is gone. A missing /bin/cp or journal must not read as one.
         gone = not (main or src).exists()
@@ -57,7 +75,9 @@ def copy_asset(src: Path, dest: Path) -> bool:
         base = src.name.rsplit("-", 1)[0]
         if base and is_database(src.with_name(base), damaged=True):
             return False
-    elif is_database(src, damaged=True):
+    # SQLite on Windows keeps the log beside the link. POSIX uses the target.
+    src = src if os.name == "nt" else src.resolve()
+    if is_database(src, damaged=True):
         sides = [(Path(str(src) + suffix), Path(str(dest) + suffix)) for suffix in ("-journal", "-wal")]
         if any(os.path.islink(p) for p, _ in sides):
             raise OSError("Cannot snapshot a database with a linked recovery file")
@@ -76,10 +96,11 @@ def copy_asset(src: Path, dest: Path) -> bool:
                 for part in sorted(stage.iterdir(), key=lambda p: p.name == dest.name):  # the database last
                     os.replace(part, dest.with_name(part.name))
         return True
-    if src.name.lower().endswith(_DB_SIDECARS) or Path(str(src) + "-shm").exists():
+    if src.name.lower().endswith(_DB_SIDECARS) or any(Path(f"{src}{end}").exists() for end in ("-shm", "-journal")):
         _raw(src, dest)
     else:
-        shutil.copy2(src, dest)
+        with _no_half(src, dest):
+            shutil.copy2(src, dest)
     return True
 
 
