@@ -1981,7 +1981,14 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
-            await _durable.commit(content_acc, force=True)
+            # Preserve the run's own boundaries. It may start before the
+            # checked answer, or after its first part on approval resume.
+            leg = _narration_acc.strip()
+            same_tail = (_durable.holds_text and content_acc and leg.endswith(content_acc)) or (
+                _is_resume and leg and content_acc.endswith(leg)
+            )
+            presented = _narration_acc if same_tail else content_acc
+            await _durable.commit(presented, force=True)
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
                 # them; a stretch-0 copy of the whole accumulator duplicates
@@ -2067,7 +2074,7 @@ async def _stream_langgraph_events(
                     "steps": list(_pp["steps"]),
                     "waiting": bool(_pp["waiting"]),
                 })
-                await _durable.commit(content_acc)
+                await _durable.commit(presented)
                 yield await emit_j("task_plan", {
                     "steps": _pp["steps"],
                     "waiting": _pp["waiting"],

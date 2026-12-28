@@ -960,7 +960,13 @@ def _merge_ordered(
         if str(out[index].get("text") or "").strip()
     ]
     prefix = "\n\n".join(earlier)
-    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix) else bare
+    use = bare
+    offset = 0
+    for bit in earlier:
+        if len(prefix) - offset <= len(bare) and bare.startswith(prefix[offset:]):
+            use = bare[len(prefix) - offset:].strip()
+            break
+        offset += len(bit) + 2
     if not use:
         return out
     current = str(out[last].get("text") or "").strip()

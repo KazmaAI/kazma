@@ -757,9 +757,7 @@
       var bit = String(out[stretches[i]].text || '').trim();
       if (bit) earlier.push(bit);
     }
-    var prefix = earlier.join('\n\n');
-    var use = bare;
-    if (prefix && bare.indexOf(prefix) === 0) use = bare.slice(prefix.length).trim();
+    var use = afterEarlier(earlier, bare);
     if (!use) return out;
     var cur = String(out[last].text || '').trim();
     // A tool already sits after this narration. The checkpoint's answer is
@@ -1314,6 +1312,18 @@
   }
 
   /** The turn's end: the last stretch is the answer. Earlier stretches stay. */
+  // Twin of _merge_ordered. A turn may have narration before the answer.
+  function afterEarlier(earlier, text) {
+    var prefix = earlier.join('\n\n');
+    var offset = 0;
+    for (var i = 0; i < earlier.length; i++) {
+      var size = prefix.length - offset;
+      if (size <= text.length && text.indexOf(prefix.slice(offset)) === 0) return text.slice(size).trim();
+      offset += earlier[i].length + 2;
+    }
+    return text;
+  }
+
   function settleAnswer(next, finalText) {
     finalText = String(finalText || '').trim();
     if (!finalText) return;
@@ -1354,9 +1364,7 @@
       var bit = String(parts[stretches[i]].text || '').trim();
       if (bit) earlier.push(bit);
     }
-    var prefix = earlier.join('\n\n');
-    var use = finalText;
-    if (prefix && finalText.indexOf(prefix) === 0) use = finalText.slice(prefix.length).trim();
+    var use = afterEarlier(earlier, finalText);
     if (!use) return;
     // Trimmed, as the final text is: a live stretch after a tool starts with
     // a blank line, and read with it the final copy of the same answer

@@ -223,6 +223,9 @@ class SupervisorState(TypedDict, total=False):
     ledger_stop_gen: int
     """Why the graph is heading to TASK_CHECK / RESPOND (Spec section 4.1)."""
 
+    checked_answer: str
+    """Finished answer whose hidden check called a tool, until RESPOND."""
+
     no_plan_bounce: int
     """Count of no-plan bounces issued by TASK_CHECK in this turn."""
 

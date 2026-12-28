@@ -11,6 +11,7 @@ import pytest
 from kazma_core.llm_provider import LLMError
 from langgraph.checkpoint.memory import MemorySaver
 
+from tests.test_a_reply_has_one_writer import chat_of as chat_of
 from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp, _NoopControls, _setup_env
 
 EN = "1. Name the nearest planet.\n2. Give its distance."
@@ -39,9 +40,18 @@ class Model:
 
     async def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        if self.second == "prior":
+            assert len(self.calls) <= 4
+            step = len(self.calls)
+            if step in (1, 3):
+                return _FakeResp(content="Looking." if step == 1 else "", tool_calls=[
+                    SimpleNamespace(id=str(step), name="web_search", arguments={})])
+            return _FakeResp(content=self.first if step == 2 else "58 km.")
         if isinstance(self.second, tuple):
             ordinary, final = self.second
             step = len(self.calls) + ordinary
+            if step == 4 and final in ("", "Let me check that."):
+                return _FakeResp(content="58 km.")
             assert step <= 3
             if step == 2:
                 return _FakeResp(content="Let me check." if ordinary else "", tool_calls=[
@@ -69,7 +79,7 @@ class Model:
     async def chat_stream(self, messages, **kwargs):
         reply = await self.chat(messages, **kwargs)
         ordinary = isinstance(self.second, tuple) and self.second[0]
-        if len(self.calls) == 2 and not ordinary:
+        if len(self.calls) == (3 if self.second == "prior" else 2) and not ordinary:
             yield SimpleNamespace(thinking="private-check")
             if self.second == "cut":
                 yield SimpleNamespace(content="partial")
@@ -110,6 +120,7 @@ async def test_terminal_answer(runtime, prompt, second, addition, monkeypatch):
     assert ("تم" if prompt == AR else "DONE") in model.calls[1][-1]["content"]
 
 delivery = pytest.mark.parametrize("prompt,second", [
+    (EN, "tool"), (AR, "tool"), (EN, "prior"), (AR, "prior"),
     (EN, (False, "58 million km.")), (AR, (False, "٥٨ مليون كم.")),
     (EN, (False, "DONE")), (AR, (False, "تم")), (EN, (False, "Done ✅")), (AR, (False, "")),
     (EN, (False, "Mercury. 58 million km.")), (AR, (False, "عطارد. ٥٨ مليون كم.")),
@@ -134,9 +145,14 @@ def delivery_model(prompt, second, monkeypatch):
     return model
 
 def expected_reply(model, second):
+    if second in ("tool", "prior"):
+        assert len(model.calls) == (4 if second == "prior" else 3)
+        return model.first + ("\n\n58 km." if second == "prior" else "\n\n58 km\n\nSaved.")
     if isinstance(second, tuple):
         ordinary, final = second
-        assert len(model.calls) == 3 - ordinary and "ok:web_search" in str(model.calls[-1])
+        assert len(model.calls) == 3 - ordinary + (not final) and "ok:web_search" in str(model.calls[-1])
+        if not final:
+            return model.first + "\n\n58 km."
         if ordinary or final.startswith(model.first):
             return final
         return model.first if final in ("", "DONE", "تم", "Done ✅") else model.first + "\n\n" + final
@@ -169,7 +185,11 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
             assert "private-check" not in body + str(rows)
             tokens = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
                              for frame in body.split("\n\n") if "event: token\n" in frame)
-            if isinstance(second, tuple):
+            if second in ("tool", "prior"):
+                texts = [p["text"].strip() for p in rows[-1]["parts"] if p["type"] == "text"]
+                assert "\n\n".join(texts) == ("Looking.\n\n" if second == "prior" else "") + expected
+                assert tokens.count(model.first) == 1
+            elif isinstance(second, tuple):
                 parts = [p["text"] for p in rows[-1]["parts"] if p["type"] == "text"]
                 shown = " ".join(t.strip() for t in parts)
                 assert shown == ("Let me check. " if second[0] else "") + expected.replace("\n\n", " ")
@@ -228,7 +248,7 @@ async def test_missing_part_may_use_a_tool(runtime, monkeypatch, prompt):
     model = Model(prompt, "tool")
     result = await _build_real_graph(model).ainvoke(question(prompt), config(14))
     told = [(m["role"], m["content"]) for m in result["messages"] if m["role"] in ("assistant", "tool")]
-    assert [text for role, text in told if role == "assistant"] == ["58 km", model.first + "\n\nSaved."]
+    assert [text for role, text in told if role == "assistant"] == ["", model.first + "\n\n58 km\n\nSaved."]
     assert "ok:web_search" in str(told) and "\n\n58 km" in said
 
 @pytest.mark.parametrize("prompt", [EN, AR])
@@ -309,3 +329,92 @@ async def test_picture_budget(runtime, monkeypatch):
         "messages": [{"role": "user", "content": [{"type": "text", "text": AR}]}],
         "thread_id": "check", "task_check_nudge": True, "no_plan_bounce": 1})
     assert result["messages"][-1]["role"] == "assistant"
+
+
+@pytest.mark.parametrize("last", ["Let me check that.", "error", "cut", "cost", "tokens", "limit", "overflow"])
+async def test_after_checked_tool(runtime, monkeypatch, last):
+    from kazma_core.agent import turn_token_budget
+    from kazma_core.agent.turn import extract_assistant_text
+
+    model = Model(EN, (False, last), complete=False)
+    if last == "overflow":
+        monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=2, min_wait=0, max_wait=0))
+    original = model.chat
+    async def chat(messages, **kwargs):
+        if len(model.calls) == 2 and last == "limit":
+            model.calls.append(messages)
+            return _FakeResp(content="The step limit was reached.")
+        if len(model.calls) == 2 and last in ("error", "cut", "overflow"):
+            model.calls.append(messages)
+            if last == "overflow":
+                raise LLMError("long", transient=False, kind="context_overflow")
+            raise ConnectionError() if last == "cut" else ValueError("failed")
+        if len(model.calls) == 3 and last == "overflow":
+            return _FakeResp(content="58 km.")
+        return await original(messages, **kwargs)
+    model.chat = chat
+    monkeypatch.setattr("kazma_core.agent.semantic_compact.semantic_compact_messages",
+                        AsyncMock(side_effect=lambda messages, **_: messages[-2:]))
+    monkeypatch.setattr(_NoopControls, "should_halt", lambda self: last == "cost" and len(model.calls) >= 2)
+    monkeypatch.setattr(turn_token_budget, "effective_limit", lambda *_: 160 if last == "tokens" else None)
+    state = question(EN)
+    if last == "limit":
+        state["max_iterations"] = 2
+    result = await _build_real_graph(model).ainvoke(state, config(15))
+    text = extract_assistant_text(result)
+    assert text.startswith("Mercury.\n\n") and text.count("Mercury.") == 1
+    if last in ("Let me check that.", "overflow"):
+        assert text.endswith("58 km.")
+    else:
+        assert text.split("\n\n", 1)[1] not in ("", last)
+
+
+@pytest.mark.parametrize("first,last", [
+    ("Mercury.", "Complete:\nMercury.\n58 km."),
+    ('{"name":"Mercury"}', '{"name":"Mercury","km":58}'),
+    ("|Planet|\n|---|\n|Mercury|", "|Planet|km|\n|---|---|\n|Mercury|58|"),
+])
+async def test_checked_replacement(runtime, first, last):
+    model = Model(EN, (False, last), complete=False)
+    model.first = first
+    result = await _build_real_graph(model).ainvoke(question(EN), config(14))
+    assert result["messages"][-1]["content"] == last
+
+
+@pytest.mark.parametrize("change", ["plan", "steer"])
+async def test_checked_answer_yields_to_new_work(runtime, monkeypatch, change):
+    from kazma_core.agent import steer, task_ledger
+    model = Model(EN, (False, "Updated."), complete=False)
+    if change == "plan":
+        active = task_ledger.TaskLedger(thread_id="check", task_id="live", task_state="running")
+        monkeypatch.setattr(task_ledger.TaskLedgerStore, "active_for",
+                            lambda *_: active if len(model.calls) == 2 else None)
+    else:
+        monkeypatch.setattr(steer, "drain_soft_steers", lambda _: [{"text": "Change it."}] if len(model.calls) == 2 else [])
+    result = await _build_real_graph(model).ainvoke(question(EN), config(14))
+    assert result["messages"][-1]["content"] == "Updated."
+
+
+@pytest.mark.parametrize("first,more", [("Mercury.", "Distance."), ("عطارد.", "المسافة.")])
+async def test_checked_resume_parts(chat_of, first, more):
+    from tests.test_a_reply_has_one_writer import _asks, _says
+
+    async def play(model, say, messages, ran):
+        assert ran <= 1
+        await say(more if ran else first)
+        return _says(first + "\n\n" + more) if ran else _asks(first, "gated")
+
+    chat, tasks = chat_of(play)
+    tasks.append(chat.ask())
+    tasks.append(await chat.approve())
+    await asyncio.gather(*tasks)
+    assert chat.texts() == [first, more]
+
+
+async def test_unrelated_tables_stay_separate(runtime):
+    first = "|Planet|\n|---|\n|Mercury|"
+    last = "|Planet|km|\n|---|---|\n|Venus|108|"
+    model = Model(EN, (False, last), complete=False)
+    model.first = first
+    result = await _build_real_graph(model).ainvoke(question(EN), config(14))
+    assert result["messages"][-1]["content"] == first + "\n\n" + last

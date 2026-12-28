@@ -27,7 +27,6 @@ from kazma_core.agent.graph_helpers import (
 from kazma_core.agent.plan_fence import (
     AUTO_CONTINUE_PROMPT,
     normalize_plan_fence,
-    running_turn,
     tools_ran_this_turn,
 )
 from kazma_core.agent.plan_fence import (
@@ -413,6 +412,7 @@ async def supervisor_node(
             "consecutive_refusals": 0,
             "refused_signatures": [],
             "tool_argument_rechecks": 0,
+            "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
             # delegated task keeps what its delegating turn carried, a
             # mission's next wave its own; an approval resume keeps it
@@ -1814,6 +1814,7 @@ async def supervisor_node(
                 logger.debug("[Supervisor] deep research route hint skipped", exc_info=True)
 
     # ── Steer: hard pause + soft drain, right before the LLM call ────
+    before_steer = len(messages)
     # HARD steer: if one is pending, fire a LangGraph interrupt so the
     # running turn pauses cleanly. The /api/chat/steer (mode=hard) / gateway
     # /steer! poller detects the pause and resumes via
@@ -1930,21 +1931,12 @@ async def supervisor_node(
         tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
-    # A check that called tools leaves the finished answer immediately
-    # before their chain in the checkpoint. Never cross a steer or take
-    # the narration on a tool call for that answer.
-    checked = None
-    if state.get("no_plan_bounce") and not checking_answer and _active_task_ledger is None:
-        saw_result = False
-        for msg in reversed(running_turn(messages)):
-            if msg.get("role") == "tool":
-                saw_result = True
-            elif msg.get("role") == "system" or msg.get("tool_calls"):
-                continue
-            else:
-                if saw_result and msg.get("role") == "assistant" and isinstance(msg.get("content"), str):
-                    checked = msg
-                break
+    checked = state.get("checked_answer") if iteration else ""
+    if checked and (_active_task_ledger is not None or any(
+        m.get("role") == "user" for m in messages[before_steer:]
+    )):
+        checked = ""
+        breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
@@ -2070,7 +2062,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1 and not checking_answer and checked is None),
+                        emit_deltas=(attempt == 1 and not checking_answer and not checked),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2114,8 +2106,7 @@ async def supervisor_node(
                             _llm_messages = await semantic_compact_messages(
                                 _llm_messages, llm=turn_llm
                             )
-                            if not checking_answer and checked is None:
-                                messages = list(_llm_messages)
+                            messages = messages if checking_answer else list(_llm_messages)
                         except Exception:
                             logger.warning(
                                 "[Supervisor] overflow compact failed",
@@ -2440,27 +2431,14 @@ async def supervisor_node(
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
                                 last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
-        # A missing part that needs a tool goes on as an ordinary step.
+        first = tail["content"]
         if response.content:
-            emit_token_delta("\n\n" + response.content, thread_id=state.get("thread_id"))
-
-    if checked is not None:
-        first = checked["content"].strip()
-        extra = answer_addition(response.content or "", first)
-        suffix = "\n\n" + extra if extra else ""
-        if response.tool_calls:
-            response.content = extra
-        else:
-            # Move the answer to the terminal message. The web stream
-            # already has its first part, and history needs only one copy.
-            messages = [m for m in messages if m is not checked]
-            if extra.startswith(first) and extra[len(first):][:1].isspace():
-                response.content = extra
-                suffix = extra.removeprefix(first)
-            else:
-                response.content = first + suffix
-        if suffix:
+            suffix = "\n\n" + response.content
             emit_token_delta(suffix, thread_id=state.get("thread_id"))
+            first += suffix
+            messages = [{**m, "content": first} if m is tail else m for m in messages]
+            response.content = ""
+        breaker_reset["checked_answer"] = first
 
     # ── Task Ledger persistence: plan steps + declared next action ────
     # Deterministic extraction — no extra LLM call. The reply's plan fence
@@ -2606,6 +2584,7 @@ async def supervisor_node(
                 nudge_response = await invoke_llm_chat(
                     turn_llm,
                     messages=with_source_grounding(pruned_nudge_msgs),
+                    emit_deltas=not checked,
                     tools=[],
                     model=routed_model,
                     **(await chat_reasoning_kwargs(turn_llm)),
