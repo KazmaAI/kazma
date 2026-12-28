@@ -393,9 +393,9 @@
 
   /** Mirrors turn_document.py:_thought_rank; characters, not UTF-16 units. */
   function thoughtRank(part, other) {
-    var words = function(p) { return String(p.text || '').split('\n\n[\u2026]\n\n').join(''); };
-    var text = String(part.text || ''), mine = words(part), size = Array.from(mine).length;
-    var holds = text.startsWith(String(other.text || '')) || (!part.total && mine !== text && mine.endsWith(words(other)));
+    var shown = function(p) { return String(p.text || '').split('\n\n[\u2026]\n\n').join(''); };
+    var text = String(part.text || ''), mine = shown(part), size = Array.from(mine).length;
+    var holds = text.startsWith(String(other.text || '')) || (!part.total && mine !== text && mine.endsWith(shown(other)));
     return [mine ? 1 : 0, holds ? 1 : 0, Number(part.total) || size, size];
   }
 
