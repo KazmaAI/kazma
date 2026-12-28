@@ -833,13 +833,8 @@ def register_system_routes(self: Any) -> None:
     def _restore_memory_backup(req: dict):
         """V2 restore — file-swap memory_state.db from a chosen backup.
 
-        Body: ``{"backup_name": "memory_state_<ts>.db"}``. Quiesces the V2
-        worker first (best-effort), then ``memory.backup.restore_memory_backup``:
-        the backup over the live primary DB in one step, the forgets made
-        since applied again and the turns since rebuilt from the chat store,
-        at once (they waited for the next 15-minute pass). Bi-temporal ops
-        DB is NOT restored (it is rebuildable from the primary). Returns the
-        new counts.
+        Body: ``{"backup_name": "memory_state_<ts>.db"}``. Apply forgets
+        privately, restore in one step, then catch up from the chat store.
         """
         backup_name = str(req.get("backup_name", "")).strip()
         if not backup_name:
@@ -855,7 +850,7 @@ def register_system_routes(self: Any) -> None:
         import sqlite3
         from pathlib import Path
 
-        from kazma_core.memory.backup import NotAMemoryBackup, memory_backup_path
+        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, memory_backup_path
         from kazma_core.paths import backups_dir, primary_memory_db
 
         # Only a backup of the memory database, never the operations
@@ -878,18 +873,16 @@ def register_system_routes(self: Any) -> None:
             if not src.exists() or not src.is_file():
                 from fastapi import HTTPException
                 raise HTTPException(status_code=404, detail=f"backup {backup_name!r} not found")
-            # Quiesce: nudge the durable worker to pause so no write races the swap.
-            try:
-                from kazma_core.memory.task_queue import get_worker
-
-                get_worker()._wake.clear()
-            except Exception:
-                pass
             dest = Path(primary_memory_db())
             from kazma_core.memory.backup import restore_memory_backup
 
             try:
                 caught_up = restore_memory_backup(src)
+            except ForgetsPending as exc:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=409, detail={
+                    "code": "forgets_pending", "forgets_pending": exc.pending,
+                }) from None
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None

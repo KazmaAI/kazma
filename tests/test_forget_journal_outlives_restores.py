@@ -114,14 +114,19 @@ def test_a_memory_restore_applies_every_forget_made_since_in_one_pass(mem):
     assert forget_journal.health()["pending"] == 0
 
 
-def test_negative_control_two_hundred_a_pass_left_the_turns_whole(mem, monkeypatch):
+def test_negative_control_two_hundred_a_pass_refuse_the_restore(mem, monkeypatch):
     from kazma_core.memory.backup import restore_memory_backup
 
     ids, before = _many_entries_then_the_forgets(mem)
     real = forget_journal.apply_pending
     monkeypatch.setattr(forget_journal, "apply_pending", lambda conn=None, **_k: real(conn, limit=200))
-    restore_memory_backup(before, reconcile_budget_s=5.0)
-    assert _tiers(mem.dir / "memory_state.db", ids) == WHOLE
+    from kazma_core.memory.backup import ForgetsPending
+
+    with pytest.raises(ForgetsPending) as refused:
+        restore_memory_backup(before, reconcile_budget_s=5.0)
+    assert refused.value.pending == 52
+    assert _tiers(before, ids) == WHOLE
+    assert _tiers(mem.dir / "memory_state.db", ids) == dict.fromkeys(ids, "forgotten")
 
 
 # ── the journal keeps the later forgets: the keeper itself ───────────────
@@ -404,3 +409,164 @@ def test_negative_control_the_old_restore_and_import_are_caught():
     assert old_restore != mods["restore.py"] and old_import != mods["importer.py"]
     assert _placers_without_the_keeper(old_restore) == ["restore_files"]
     assert _placers_without_the_keeper(old_import) == ["_import_bundle"]
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_queued_forget_in_private_copy(mem, monkeypatch, refuse):
+    from kazma_core.db import sqlite_snapshot
+    from kazma_core.memory import backup, topic_summaries
+    from kazma_core.memory.consolidator import _defer_turn_memory
+
+    live = mem.dir / "memory_state.db"
+    src = _copy(live, mem.dir / "before.db")
+    _defer_turn_memory([{"role": "user", "content": "Remember marigold"}], session_id="queued",
+                       tenant_id="default", turn=1, why="test")
+    with monkeypatch.context() as patch:
+        patch.setattr(forget, "_apply_mentions", lambda *a, **kw: pytest.fail("interrupted"))
+        with pytest.raises(pytest.fail.Exception, match="interrupted"):
+            forget.forget_mentions("marigold", tenant_id="default")
+    check = "SELECT COUNT(*) FROM memory_forgotten WHERE session_key='queued'"
+    before = list(mem.db.iterdump())
+    if refuse:
+        forget_journal.append("summary", tenant_id="default", summary_id="waiting")
+        with monkeypatch.context() as patch:
+            patch.setattr(topic_summaries, "forget_summary", lambda *a, **kw: {"ok": False, "error": "busy"})
+            with pytest.raises(backup.ForgetsPending):
+                backup.restore_memory_backup(src)
+        assert list(mem.db.iterdump()) == before
+
+    copy = sqlite_snapshot.snapshot_copy
+    seen = []
+    def observe(source, target):
+        if target == live:
+            seen.append(mem.db.execute(check).fetchone()[0])
+        copy(source, target)
+        if target == live:
+            seen.append(mem.db.execute(check).fetchone()[0])
+
+    monkeypatch.setattr(sqlite_snapshot, "snapshot_copy", observe)
+    assert backup.restore_memory_backup(src)["forgets_pending"] == 0
+    assert seen == [0, 1]
+
+
+def test_private_restore(mem, monkeypatch):
+    from kazma_core.memory import backup
+    from kazma_core.memory.recall import recall
+    from kazma_core.security.file_access import readable_by_others
+
+    ids = _turns(mem)
+    live = mem.dir / "memory_state.db"
+    src = _copy(live, mem.dir / "before.db")
+    for sentence in (EN, AR):
+        found = recall(sentence, conn=mem.db, tenant_id="default", local_only=True)
+        assert any(sentence in hit.content for hit in found.episodes)
+    _forget_both(ids)
+    before = list(mem.db.iterdump())
+    replay = forget.replay_turn
+    observations = []
+
+    def watch(conn, entry):
+        for sentence in (EN, AR):
+            found = recall(sentence, conn=mem.db, tenant_id="default", local_only=True)
+            assert not found.failed and not found.episodes
+        assert not readable_by_others(stage / live.name)
+        observations.append(mem.db.execute(
+            "SELECT user_text FROM episodes WHERE user_text IN (?, ?) AND tier != 'forgotten'", (EN, AR)
+        ).fetchall())
+        if len(observations) == 1:
+            raise RuntimeError("try again")
+        replay(conn, entry)
+
+    monkeypatch.setattr(forget, "replay_turn", watch)
+    stage = live.with_name(".memory_state.db.restore")
+    stage.mkdir()
+    (stage / live.name).write_bytes(b"interrupted")
+    with pytest.raises(RuntimeError) as refused:
+        backup.restore_memory_backup(src)
+    assert isinstance(refused.value, backup.ForgetsPending)
+    assert refused.value.pending == 1
+    assert list(mem.db.iterdump()) == before
+    assert not stage.exists()
+    stage.mkdir()
+    (stage / live.name).write_bytes(b"interrupted")
+    from kazma_core.memory.worker_bootstrap import _converge_forgets
+
+    with backup._restore_lock:
+        _converge_forgets()
+        assert stage.exists(), "a running restore keeps its copy"
+    _converge_forgets()
+    assert not stage.exists()
+    assert backup.restore_memory_backup(src)["forgets_pending"] == 0
+    assert len(observations) == 4 and not any(observations)
+    assert not stage.exists()
+    assert _tiers(live, ids) == dict.fromkeys(ids, "forgotten")
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_late_forget(mem, monkeypatch, held):
+    """A forget of the last moment counts, also while another program holds the private copy open."""
+    from kazma_core.memory import backup
+    from kazma_core.memory.worker_bootstrap import _converge_forgets
+
+    ids = _turns(mem)
+    stage = mem.dir / ".memory_state.db.restore"
+    remove = backup._remove_private_copy
+
+    def removal(live):
+        if held and stage.exists():
+            raise PermissionError("in use")
+        remove(live)
+
+    monkeypatch.setattr(backup, "_remove_private_copy", removal)
+    src = _copy(mem.dir / "memory_state.db", mem.dir / "before.db")
+    original = forget.converge
+    calls = []
+
+    def between(conn=None):
+        result = original(conn)
+        calls.append(conn is None)
+        if conn is not None:
+            _forget_both(ids)
+        return result
+
+    monkeypatch.setattr(forget, "converge", between)
+    out = backup.restore_memory_backup(src)
+    assert calls == [False, True]
+    assert out["forgets_applied"] == 2 and out["forgets_pending"] == 0
+    assert _tiers(mem.dir / "memory_state.db", ids) == dict.fromkeys(ids, "forgotten")
+    assert stage.exists() == held
+    held = False
+    monkeypatch.setattr(forget, "converge", original)
+    _converge_forgets()
+    assert not stage.exists()
+
+
+@pytest.mark.parametrize("stop", ["room", "link"])
+def test_a_restore_that_cannot_prepare_changes_nothing(mem, monkeypatch, stop):
+    from kazma_core import data_folder
+    from kazma_core.memory import backup
+    from kazma_core.memory.worker_bootstrap import _converge_forgets
+    from tests.test_file_moves import _junction
+
+    _turns(mem)
+    src = _copy(mem.dir / "memory_state.db", mem.dir / "before.db")
+    stage, elsewhere = mem.dir / ".memory_state.db.restore", mem.dir / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "kept.txt").write_text("kept", encoding="utf-8")
+    if stop == "room":
+        monkeypatch.setattr(data_folder, "_free_bytes", lambda folder: 2 * src.stat().st_size - 1)
+    else:
+        _junction(stage, elsewhere)
+    before = list(mem.db.iterdump())
+    with pytest.raises(OSError):
+        backup.restore_memory_backup(src)
+    _converge_forgets()
+    assert list(mem.db.iterdump()) == before
+    assert stage.exists() == (stop == "link")
+    assert (elsewhere / "kept.txt").read_text(encoding="utf-8") == "kept"
+
+
+def test_the_private_copy_is_declared_and_in_no_backup():
+    from kazma_core.store_registry import DATA_DIR_ENTRIES
+
+    assert not DATA_DIR_ENTRIES[".memory_state.db.restore"].backed_up

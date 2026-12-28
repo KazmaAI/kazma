@@ -508,6 +508,9 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
         "for the next restore to take out", "machine",
         reason="it names this machine's restore target; anywhere else it undoes nothing (the database "
                "it names is not there)", backed_up=False),
+    ".memory_state.db.restore": DataDirEntry(
+        "the private copy a memory restore prepares; gone when it ends, or at the next start", "machine",
+        reason="a backup's memory before the later forgets are applied to it", backed_up=False),
     "vector_memory": DataDirEntry(
         "the Knowledge Library's vectors", "rebuilt",
         reason="the knowledge vector repair sweep re-embeds every chunk"),
@@ -1025,6 +1028,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     ".document-store.restore-lock": _install("the document restore's lock: an empty file"),
     ".document-store.restore-journal.json": _install(
         "what an unfinished document restore made: table names, file paths and the run's id"),
+    ".memory_state.db.restore": _MEMORY_COPY,
     "vector_memory": SpaceRule(
         "derived", why="the Knowledge Library's vectors, split as the libraries are",
         today="apart"),

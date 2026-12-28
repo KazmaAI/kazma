@@ -1311,8 +1311,10 @@ def _converge_forgets() -> None:
     # older copy), the ledger over rows a race let through, summaries still
     # active from a forgotten turn, remote deletes that failed. FIRST of the
     # memory sweeps: turn reconcile and the mirror sync must see the ledger.
+    from kazma_core.memory.backup import clear_unfinished_restore
     from kazma_core.memory.forget import converge
 
+    clear_unfinished_restore()  # first: a pass that raises leaves no copy behind
     converge()
 
 

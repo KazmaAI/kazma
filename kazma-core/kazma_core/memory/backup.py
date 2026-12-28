@@ -15,6 +15,7 @@ backed up on each call.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -235,6 +236,94 @@ def _is_memory_backup(path: Path) -> bool:
     return _MEMORY_TABLES <= names
 
 
+class ForgetsPending(RuntimeError):
+    """A private copy still holds what a forget has to take out: nothing was restored."""
+
+    def __init__(self, pending: int) -> None:
+        self.pending = pending
+        super().__init__(f"Memory restore refused with {pending} forgets pending")
+
+
+#: One restore at a time: they share the private copy's folder.
+_restore_lock = threading.Lock()
+
+
+def _private_folder(live: Path) -> Path:
+    """Where a restore prepares its copy (``store_registry.DATA_DIR_ENTRIES``)."""
+    return live.with_name(f".{live.name}.restore")
+
+
+def _remove_private_copy(live: Path) -> None:
+    from kazma_core.security.low_integrity_folders import is_reparse_point
+
+    import shutil
+
+    folder = _private_folder(live)
+    if is_reparse_point(folder):
+        raise OSError("The memory restore's folder is a link")
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def _drop_private_copy(live: Path) -> None:
+    """Remove the copy when that works now. Another program may hold it open; memory
+    doesn't depend on it, and the next pass tries again (:func:`clear_unfinished_restore`)."""
+    try:
+        _remove_private_copy(live)
+    except OSError as exc:
+        logger.warning("[memory] the restore's private copy stays until the next pass: %s", type(exc).__name__)
+
+
+def clear_unfinished_restore() -> None:
+    """Remove the private copy of a restore that was cut off; a running one keeps its own."""
+    from kazma_core.paths import primary_memory_db
+
+    if _restore_lock.acquire(blocking=False):
+        try:
+            _drop_private_copy(Path(primary_memory_db()))
+        finally:
+            _restore_lock.release()
+
+
+def _prepare_and_copy(src: Path, live: Path) -> int:
+    """Bring *src* up to date in a private copy, forgets first, then put it over *live*
+    in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
+    The copy has a folder of its own, so that SQLite's side files are private too."""
+    import sqlite3
+    from contextlib import closing
+
+    from kazma_core.config_store import apply_sqlite_pragmas
+    from kazma_core.data_folder import _free_bytes
+    from kazma_core.db.sqlite_snapshot import snapshot_copy
+    from kazma_core.memory import forget
+    from kazma_core.security.file_access import create_private, restrict_to_owner
+
+    folder = _private_folder(live)
+    stage = folder / live.name
+    with _restore_lock:
+        _remove_private_copy(live)
+        free = _free_bytes(live.parent)
+        # Room for the copy and for what SQLite writes beside the live file.
+        if free is not None and free < 2 * src.stat().st_size:
+            raise OSError("Insufficient space for a private memory copy")
+        folder.mkdir(mode=0o700)
+        try:
+            if not restrict_to_owner(folder) or not create_private(stage):
+                raise PermissionError("Cannot make a private memory copy")
+            snapshot_copy(src, stage)
+            _bring_schema_up_to_date(stage)
+            with closing(sqlite3.connect(str(stage), timeout=30)) as conn:
+                conn.row_factory = sqlite3.Row
+                apply_sqlite_pragmas(conn)
+                journal = forget.converge(conn)["journal"]
+                if journal["pending"]:
+                    raise ForgetsPending(journal["pending"])
+            snapshot_copy(stage, live)
+            return journal["applied"]
+        finally:
+            _drop_private_copy(live)
+
+
 def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> dict[str, Any]:
     """Restore the memory database from one of these backups, and catch up.
 
@@ -243,12 +332,12 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
     operations database's backups beside it, and restoring one replaced
     every memory with the task queue (2026-11-18).
 
-    The copy is one step over the live file (``db/sqlite_snapshot``). Then
-    what a start would do, at once rather than at the next 15-minute pass:
+    Every forget made since the backup is applied to a private copy first
+    (:func:`_prepare_and_copy`); only then the copy goes over the live file, in
+    one step (``db/sqlite_snapshot``). Then what a start would do, at once
+    rather than at the next 15-minute pass:
 
-    * the forget journal is applied (``forget.converge``): the forgets made
-      since the backup are applied again -- until then the restored copy
-      answered with what the user had taken back;
+    * the forget journal once more, for a forget made in the meantime;
     * turn reconcile reads the chat store from the restored copy's own
       cursor (``turn_reconcile.read_state``) and writes the turns since the
       backup back as memories. What is lost is only what never was a chat
@@ -260,7 +349,6 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
 
     Measured by ``tests/test_memory_restore_drill.py`` (RPO and RTO).
     """
-    from kazma_core.db.sqlite_snapshot import snapshot_copy
     from kazma_core.memory import forget
     from kazma_core.memory.turn_reconcile import run_turn_reconcile_pass
     from kazma_core.paths import primary_memory_db
@@ -270,15 +358,15 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
     if not _is_memory_backup(Path(src)):
         raise NotAMemoryBackup(f"{Path(src).name} is not a backup of the memory database")
     started = time.monotonic()
-    snapshot_copy(Path(src), Path(primary_memory_db()))
-    _bring_schema_up_to_date(Path(primary_memory_db()))
+    applied = _prepare_and_copy(Path(src), Path(primary_memory_db()))
     # The Neo4j copy holds the facts written since the backup: the next graph
     # sync pass compares every fact (the queue knows nothing of them).
     mark_full_due("memory restored")
-    forgets = forget.converge()
+    journal = forget.converge()["journal"]
     reconcile = run_turn_reconcile_pass(time_budget_s=reconcile_budget_s)
     return {
-        "forgets_applied": int((forgets.get("journal") or {}).get("applied") or 0),
+        "forgets_applied": applied + journal["applied"],
+        "forgets_pending": journal["pending"],
         "turns_rebuilt": int(reconcile.get("turns_written") or 0),
         "more": not reconcile.get("done", True),
         "seconds": round(time.monotonic() - started, 3),

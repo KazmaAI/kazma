@@ -155,3 +155,42 @@ def test_optimise_says_which_database_failed(mem, monkeypatch):
 def test_optimise_succeeds_when_both_do(mem):
     body = _client().post("/api/system/memory/maintenance").json()
     assert body["status"] == "success" and body["failed"] == []
+
+
+def test_restore_pending_words_and_counts(mem, monkeypatch):
+    from kazma_core.memory import forget_journal, graph_sync, topic_summaries
+    from kazma_ui.i18n.catalog.memory_page import TRANSLATIONS
+
+    state, _ = _backups(mem)
+    client = _client()
+
+    def restore():
+        return client.post("/api/system/memory/restore", json={"backup_name": state.name})
+
+    def request_forget(name):
+        forget_journal.append("summary", tenant_id="default", summary_id=name)
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    request_forget("first")
+    with monkeypatch.context() as patch:
+        patch.setattr(topic_summaries, "forget_summary", unavailable)
+        response = restore()
+        assert response.status_code == 409
+        assert response.json()["detail"] == {"code": "forgets_pending", "forgets_pending": 1}
+
+    def late(why):
+        request_forget("late")
+        monkeypatch.setattr(topic_summaries, "forget_summary", unavailable)
+
+    monkeypatch.setattr(graph_sync, "mark_full_due", late)
+    result = restore().json()
+    assert result["status"] == "success" and result["forgets_pending"] == 1
+    js = (Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui/static/js/memory_console.js").read_text("utf-8")
+    for key, words in (("restore_refused", ("Try again", "المحاولة")), ("restore_pending", ("restored", "استُعيدت"))):
+        name = "memory.page." + key
+        assert name in js
+        for lang, word in zip(("en", "ar"), words):
+            sentence = TRANSLATIONS[name][lang].format(count=7)
+            assert "7" in sentence and word in sentence

@@ -474,7 +474,8 @@ def test_the_memory_restore_reads_every_spaces_chats_as_the_install(monkeypatch:
     monkeypatch.setattr("kazma_core.db.sqlite_snapshot.snapshot_copy", lambda src, dest: None)
     monkeypatch.setattr(backup, "_bring_schema_up_to_date", lambda path: None)
     monkeypatch.setattr("kazma_core.memory.graph_sync.mark_full_due", lambda why: None)
-    monkeypatch.setattr(forget, "converge", lambda: {})
+    (tmp_path / "backup.db").touch()
+    monkeypatch.setattr(forget, "converge", lambda conn=None: {"journal": {"pending": 0, "applied": 0}})
     monkeypatch.setattr("kazma_core.paths.primary_memory_db", lambda: str(tmp_path / "memory.db"))
     seen = _first_read_records(monkeypatch, "kazma_core.memory.turn_reconcile._open_primary")
     with bind_scope("family", "layla"):
