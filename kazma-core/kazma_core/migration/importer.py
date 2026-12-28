@@ -227,7 +227,7 @@ def _guard_restored_x(swapped: list[str], report: ImportReport, *, settings_whol
             from kazma_core.x_api.restore import pause_restored_publishing
 
             swapped.extend(name for name in _X_QUEUES if name not in swapped)
-            pause_restored_publishing()
+            pause_restored_publishing(fresh=True)  # the installed files can differ on every retry
             report.warn("X publishing is paused after restore. Verify the connected account and resume in X Studio; old queues remain held.")
             report._rollback.callback(report.warnings.remove, report.warnings[-1])
         except Exception as exc:

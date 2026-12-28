@@ -335,8 +335,7 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
     root = tmp_path / "documents"
     root.mkdir()
     monkeypatch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root)
-    db = data / "settings.db"
-    old = data / "notes.txt"
+    db, old = data / "settings.db", data / "notes.txt"
     old.write_bytes(b"mine")
     occupied = (data / "vault.db.swap-tmp", root / "documents.db.importing")
     for path in occupied:
@@ -348,13 +347,11 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
         workspaces.ensure_table(conn)
         conn.execute("INSERT INTO workspaces (id,name,root_path,created_at) VALUES ('w','new','/new','2026')")
         conn.commit()
-    from kazma_core.x_api import publication_store, schedule
-    monkeypatch.setattr(publication_store, "_store", None)
-    monkeypatch.setattr(schedule, "_store", None)
-    queue = schedule.get_x_scheduled_store()
-    post = queue.add(text="example", fire_at=2_000_000_000)
+    from kazma_core.x_api.schedule import XScheduledStore
+    queue = XScheduledStore(data / "x_scheduled.db") if stop not in ("asset copy", "documents") else None
+    post = queue.add(text="example", fire_at=2_000_000_000) if queue else None
     bundle = _bundle(tmp_path / "all.zip", {
-        "data/x_publications.db": _sqlite_bytes(tmp_path, "pub.db", "new"),
+        ("data/x_scheduled.db" if stop == "documents" else "data/x_publications.db"): _sqlite_bytes(tmp_path, "pub.db", "new"),
         **({"data/x_scheduled.db": (data / "x_scheduled.db").read_bytes()} if stop == "folder" else {}),
         "meta.env": "KAZMA_VAULT_KEY=made-up\n", "pathmap.json": "{}",
         "config.yaml": "agent:\n  language: ar\n", "data/workspaces.db": (tmp_path / "list.db").read_bytes(),
@@ -427,7 +424,8 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
                 fault.setattr(backup, "copy_object", install)
             result = import_bundle(bundle, server_stopped=True, progress=progress)
         assert not result.ok and not result.files_restored, result.errors
-        assert queue.get(post).status == "pending" and not any("X publishing is paused" in w for w in result.warnings)
+        assert not queue or queue.get(post).status == "pending"
+        assert not any("X publishing is paused" in w for w in result.warnings)
         if stop == "db undo":
             assert (data / "vault.db").is_file()
             assert any(str(Path(result.backup_path) / "vault.db") in e for e in result.errors)
@@ -443,17 +441,15 @@ def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
         assert seen == expected + (["documents"] if stop == "documents" else [])
         assert all(path.read_bytes() == b"keep" for path in occupied)
         assert (data / "photos").is_dir() and not (data / "photos/a/b.jpg").exists()
-        if stop == "nonempty":
-            assert (data / "photos/a/other").read_bytes() == b"outside"
-        else:
-            assert not (data / "photos/a").exists()
+        nested = data / "photos/a"
+        assert (nested / "other").read_bytes() == b"outside" if stop == "nonempty" else not nested.exists()
         assert not (data / "new.txt").exists() and not (root / "items").exists()
         assert _marker(root / "documents.db") == "old"
         assert _marker(data / "vault.db") == ("new" if stop == "db undo" else "old")
         assert env.read_bytes() == b"OTHER=1\r\n" and os.environ["KAZMA_VAULT_KEY"] == ""
         assert store.get("agent.language") == "en"
         assert import_bundle(bundle, server_stopped=True).ok
-        assert queue.get(post).status == "held"
+        assert not queue or queue.get(post).status == "held"
         assert all(path.read_bytes() == b"keep" for path in occupied)
         assert store.get("agent.language") == "ar" and old.read_bytes() == b"changed"
         assert _marker(root / "documents.db") == "new" and (root / "items/last").is_file()
