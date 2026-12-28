@@ -23,8 +23,7 @@ async def test_worker_windows(monkeypatch):
         "Acquisition: local HTTP\n" + fence_untrusted(_slice_window(page, offset=i, max_chars=16000), source=f"web:{url}")
         for i in (0, 16000, 32000)
     ]
-    search = "".join(f"Result {i} " + "s" * 700 for i in range(10))
-    search = fence_untrusted(search, source="web_search:books")
+    search = fence_untrusted("".join(f"Result {i} " + "s" * 700 for i in range(10)), source="web_search:books")
     assert len(search) <= 8000
     outputs = [*windows, search, *([windows[0]] * 12), page[:16000]]
     calls = [ToolCall(id=str(i), name="read_url", arguments={"url": url, "offset": str(i * 16000)}) for i in range(3)]
@@ -114,19 +113,20 @@ def test_heads_alone_can_fill_history():
 
 
 @pytest.mark.parametrize("ids", ["own", "equal"])
-def test_the_worker_keeps_what_it_did_and_the_list_of_what_it_read(ids):
-    """The oldest reads leave first; the place says which call goes with an answer, for providers repeat ids."""
-    history, messages = ToolHistory(), []
-    for turn in range(130):
-        calls = [{"id": f"{turn}-{i}" if ids == "own" else "call_0", "n": (turn, i)} for i in range(3)]
+def test_a_line_stays_of_what_the_worker_did_and_read(ids):
+    """Providers repeat ids and tools their words, so only its place says which call goes with an answer."""
+    history, messages, at = ToolHistory(), [], {}
+    for turn in range(520):
+        calls = [{"id": f"{turn}-{i}" if ids == "own" else "call_0"} for i in range(3)]
         messages.append(owner := {"role": "assistant", "tool_calls": list(calls)})
-        for call, name in zip(calls, ["send_message", "read_url", "activate_skill"], strict=True):
-            messages.append({"role": "tool", "n": call["n"], "tool_call_id": call["id"], "content": "تم. " * 200})
+        for i, (call, name) in enumerate(zip(calls, ["send_message", "read_url", "activate_skill"], strict=True)):
+            messages.append(reply := {"role": "tool", "tool_call_id": call["id"], "content": "تم. " * (200 if turn % 9 else 1)})
+            at |= {id(part): (turn, i, part) for part in (call, reply)}
             history.add(messages, owner, f"{name}:{turn}")
-        seen = [call["n"] for m in messages for call in m.get("tool_calls", ())]
-        assert seen == [m["n"] for m in messages if m["role"] == "tool"] and all(m.get("tool_calls", 1) for m in messages)
-        assert sum(len(m.get("content", "")) for m in messages) < 60000 and (turn > 40 or len(seen) == 3 * turn + 3)
-    assert {(turn, 0) for turn in range(60, 130)} <= set(seen) and len(seen) < 390
+        seen = [at[id(call)][:2] for m in messages for call in m.get("tool_calls", ())]
+        assert seen == [at[id(m)][:2] for m in messages if m["role"] == "tool"] and all(m.get("tool_calls", 1) for m in messages)
+        assert sum(len(m.get("content", "")) for m in messages) < 60000 and (turn > 380 or len(seen) == 3 * turn + 3)
+    assert {(turn, 0) for turn in range(520)} <= set(seen) and len(seen) < 1560
 
 
 def test_other_paging_units():
@@ -134,8 +134,7 @@ def test_other_paging_units():
     text = fence_untrusted("x" * 16000, source="document")
     window = text + "\n[Document continuation: next_offset=16200, total_chars=40000]"
     assert trim.process("document_read", window, paged=True, offset=200).output == window
-    chunk = "[chunk 0/5 chars 0:4000 of 24000 next: chunk_index=1]\n\n"
-    chunk += fence_untrusted("a" * 4000, source="research_chunk")
+    chunk = "[chunk 0/5 chars 0:4000 of 24000 next: chunk_index=1]\n\n" + fence_untrusted("a" * 4000, source="research_chunk")
     assert trim.process("read_research_chunk", chunk).output == chunk
     rows = "| heading |\n|---|\n" + ("|" + "x" * 995 + "|\n") * 20
     emails = fence_untrusted(rows, source="email_list:INBOX") + "\n\nUse email_get."
@@ -144,8 +143,7 @@ def test_other_paging_units():
     posts = json.dumps({"recent_posts": ["x" * 1000] * 20, "next_offset": 25})
     cut = trim.process("x_status", posts, paged=True, offset=5).output
     assert "offset=20" in cut and "next_offset" not in cut
-    long_chunk = "[chunk 1/2 chars 20000:40000 of 60000 next: chunk_index=2]\n\n"
-    long_chunk += fence_untrusted("a" * 20000, source="research_chunk")
+    long_chunk = "[chunk 1/2 chars 20000:40000 of 60000 next: chunk_index=2]\n\n" + fence_untrusted("a" * 20000, source="research_chunk")
     cut = trim.process("read_research_chunk", long_chunk).output
     assert whole_fences(cut, source="research_chunk") and "chunk_index=72" in cut and "chunk_index=2" not in cut
 

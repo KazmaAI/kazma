@@ -920,7 +920,7 @@ class InProcessWorker(SwarmWorker):
                     offset = str(args.get("start_line") or args.get("offset") or 0).strip()
                     _truncated = truncator.process(
                         tc.name, result.get("content", ""), paged=tc.name in paged, tools=offered,
-                        offset=int(offset) if offset.isdecimal() else 0,
+                        offset=int(offset) if offset.isdecimal() and len(offset) < 19 else 0,
                     )
                     messages.append({
                         "role": "tool",

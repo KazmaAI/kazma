@@ -36,6 +36,7 @@ _CHUNK = re.compile(r"\[chunk \d+/\d+ chars (\d{1,16}):\d+ of \d+[^\n]{0,80}\]\n
 _PAGE = 16_000
 _HISTORY = 60_000
 _READ = "[already read; repeat the call to see it again]"
+_DONE = "[answer left out; do not make this call again]"
 # Not reads by name or tier, but asked again they give the same and change nothing outside.
 _READERS = {"ocr_document", "digest_research_file", "summarize_research_file", "activate_skill",
             "plan_research_queries", "browser_screenshot"}
@@ -174,15 +175,16 @@ class ToolHistory:
                 if read and all(k != old_key for _, _, k in self.full):
                     self.reread.add(old_key)
 
-        # Even heads can fill the budget on a 400-round run. The worker keeps a line for what it
-        # has read; then the oldest call and reply go together, reads before what it did itself.
+        # Even heads can fill the budget on a 400-round run. A line stays of each, so the worker knows
+        # what it read and did. Only then calls leave with their replies. Reads go first both times.
         while self.size >= _HISTORY and self.heads:
             at = min(range(len(self.heads)), key=lambda i: (
-                not self.heads[i][2], len(self.heads[i][0]["content"]) <= len(_READ)))
+                len(self.heads[i][0]["content"]) <= len(_READ), not self.heads[i][2]))
             old, owner, read = self.heads[at]
             self.size -= len(old["content"])
-            if read and len(old["content"]) > len(_READ):
-                old["content"], self.size = _READ, self.size + len(_READ)
+            if len(old["content"]) > len(_READ):
+                old["content"] = _READ if read else _DONE
+                self.size += len(old["content"])
                 continue
             del self.heads[at]
             # By place: providers repeat ids, and tools their words.
