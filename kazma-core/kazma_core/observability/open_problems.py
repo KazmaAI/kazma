@@ -99,14 +99,15 @@ def _bell(source: str, row: Any) -> Problem | None:
     if data.get("status") in {"ACTIVE", "OK"} or data.get("severity") == "SUCCESS":
         return None
     # Cancellation is also INFO, but a stopped run still belongs here.
-    if source == "acquisition" and data.get("status") == "resumed":
+    if source == "acquisition" and data.get("status") in {"resumed", "done", "completed"}:
         return None
     callback = str(data.get("callback_id") or "")
     severity = "critical" if str(data.get("severity") or "").upper() in ("ERROR", "CRITICAL") else "warn"
     return Problem(
         _pid(source, data.get("id") or data.get("subsystem"), data.get("title")), source,
         str(data.get("title") or data.get("subsystem") or ""), str(data.get("reason") or ""),
-        data.get("timestamp"), callback[5:] if callback.startswith("link:") else "", severity)
+        data.get("timestamp"), callback[5:] if callback.startswith("link:") else "", severity,
+        reason=str(data.get("status") or "") if source == "acquisition" else "")
 
 
 def _alerts(language: str) -> list[Problem]:

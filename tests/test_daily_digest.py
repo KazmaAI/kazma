@@ -682,7 +682,8 @@ def due(monkeypatch):
 
     calls = {"built": 0, "stamped": 0}
 
-    def build(_hours):
+    def build(_hours, *, chat):
+        assert chat
         calls["built"] += 1
         return "digest"
 

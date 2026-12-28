@@ -712,26 +712,29 @@ def _outside_watch_line() -> str | None:
         return "Outside watch: could not be read"
 
 
-def _open_problems_line(labels: dict[str, str] | None = None) -> str | None:
-    """The Dashboard's open problems (resilience plan G2), the same list:
-    how many, the first few by name. None when nothing is open.
-
-    Once Spaces is enforced the list is the owner's space's (the digest is
-    the owner's; the bell answers for the space bound, S1-21), and other
-    people's open problems are counted per person, never named (S1-24)."""
+def _open_data(lang: str, **options) -> dict:
     from kazma_core.observability.open_problems import open_problems
     from kazma_core.spaces import scope as space_scope
 
     if space_scope.spaces_enforced():
         with space_scope.bind_scope(space_scope.OWNER_SPACE_ID, space_scope.OWNER_ACCOUNT_ID):
-            data = open_problems("en")
-    else:
-        data = open_problems("en")
+            return open_problems(lang, **options)
+    return open_problems(lang, **options)
+
+
+def _open_problems_line(labels: dict[str, str] | None = None) -> str | None:
+    """The Dashboard's open problems (resilience plan G2), the same list:
+    how many, each by name. None when nothing is open.
+
+    Once Spaces is enforced the list is the owner's space's (the digest is
+    the owner's; the bell answers for the space bound, S1-21), and other
+    people's open problems are counted per person, never named (S1-24)."""
+    data = _open_data('en')
     others = _others_problems(labels or {})
     rows, unread = data["problems"], data["unreadable"]
     if not rows and not unread and not others:
         return None
-    titles = "; ".join(str(r["title"])[:80] for r in rows[:5]) + ("; ..." if len(rows) > 5 else "")
+    titles = "; ".join(str(r["title"])[:80] for r in rows)
     line = f"Open problems: {len(rows)}" + (f" ({titles})" if titles else "")
     if others:
         line += f" -- in other people's spaces: {_split(others)}"
@@ -779,7 +782,7 @@ def _memory_incident_lines() -> list[str]:
     return lines
 
 
-def build_digest(hours: float = DIGEST_INTERVAL_HOURS) -> str:
+def build_digest(hours: float = DIGEST_INTERVAL_HOURS, *, chat: bool = False) -> str:
     """Render the digest. A log or the approval registry that cannot be read
     is skipped and said, so a usable digest goes out regardless."""
     since = (datetime.now(UTC) - timedelta(hours=hours)).timestamp()
@@ -814,15 +817,15 @@ def build_digest(hours: float = DIGEST_INTERVAL_HOURS) -> str:
     delivered = app.get("scheduled messages delivered", 0)
     if delivered:
         lines.append(f"Scheduled messages delivered: {delivered}")
-    memory = _memory_line(since)
+    memory = None if chat else _memory_line(since)
     if memory:
         lines.append(memory)
     # How the install looked from outside the machine this week (resilience
     # plan B1), only once it is paired with the observer.
-    outside = _outside_watch_line()
+    outside = None if chat else _outside_watch_line()
     if outside:
         lines.append(outside)
-    problems = _open_problems_line(labels)
+    problems = None if chat else _open_problems_line(labels)
     if problems:
         lines.append(problems)
 
@@ -844,7 +847,7 @@ def build_digest(hours: float = DIGEST_INTERVAL_HOURS) -> str:
 
     # What ran without its card: the operator's choice, never a fault, but
     # the approvals above are not the whole story without it.
-    if unasked:
+    if unasked and not chat:
         lines.append("")
         lines += _unasked_lines(unasked, *_operator_zone(), _others_chats(unasked), labels)
 
@@ -883,6 +886,11 @@ def build_digest(hours: float = DIGEST_INTERVAL_HOURS) -> str:
 
     problems.update(digest_problems())
     problems = {k: v for k, v in problems.items() if v}
+    if chat:
+        from kazma_core.observability.digest_chat import render
+
+        return render(hours, since, labels, completed, per_person, app, approvals, approvals_note,
+                      pauses, reloads, recovered, problems, alerts, unasked)
     packages = _package_lines() + _memory_incident_lines()
     if problems or packages:
         lines.append("")
@@ -925,7 +933,13 @@ async def _deliver_digest(text: str) -> str:
         if not await asyncio.to_thread(_has_any_sink):
             logger.info("[digest] no channel takes ops messages; the digest was not sent")
             return "no_channel"
-        delivered = await _deliver(text)
+        from kazma_core.observability.digest_chat import parts
+
+        delivered = True
+        for page in parts(text):
+            if not await _deliver(page):
+                delivered = False
+                break
     except Exception as exc:  # noqa: BLE001 -- the cadence must survive any sender
         logger.warning("[digest] delivery raised: %s", exc)
         return "failed"
@@ -956,7 +970,7 @@ async def _send_due_digest() -> float:
 
     if not digest_enabled():
         return _RETRY_S
-    text = await asyncio.to_thread(build_digest, DIGEST_INTERVAL_HOURS)
+    text = await asyncio.to_thread(build_digest, DIGEST_INTERVAL_HOURS, chat=True)
     if await _deliver_digest(text) == "failed":
         return _RETRY_S
     await asyncio.to_thread(stamp_run, _LAST_SENT_KEY)
