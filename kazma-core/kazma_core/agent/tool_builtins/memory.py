@@ -155,6 +155,12 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     from kazma_core.safety.outside_text_fetch import current_outside
 
     latest = latest_user_message(get_current_session_messages() or [])
+    if value is not None and len(texts) == 3:
+        from kazma_core.memory.belief_extractor import supports_home
+        from kazma_core.memory.outside_source import OUTSIDE_TEXT
+
+        if not supports_home(texts[0], texts[1], value, latest):
+            return None, OUTSIDE_TEXT
     judged = value if value is not None else " ".join(t for t in texts if t)
     seen = current_outside()
     return None, agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),

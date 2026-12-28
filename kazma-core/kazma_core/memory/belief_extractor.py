@@ -1520,6 +1520,38 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
+def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
+    """A first-person home on a turn with outside material needs a statement of residence.
+
+    Keep the existing checks for the person's own words and for every other relation.
+    """
+    from kazma_core.memory.fact_names import users_names
+    from kazma_core.memory.remember_request import asks_to_remember
+
+    if users_names(subject, predicate) != ("user", "lives_in"):
+        return True
+    if outside is None:
+        from kazma_core.memory.outside_source import holds_outside
+        from kazma_core.safety.outside_text_fetch import current_outside
+
+        seen = current_outside()
+        outside = bool(seen and (seen.read or seen.memory)) or holds_outside(user_text)
+    if not outside:
+        return True
+    words = own_words(user_text).strip()
+    opening = words.split(maxsplit=2)
+    if len(opening) == 3 and opening[1] in {"أني", "اني", "أنني", "انني"} and asks_to_remember(opening[0]):
+        words = "أنا " + opening[2]
+    # The quick pass needs a capital to find the end of a place name. A
+    # sentence ending at the proposed place supplies that boundary itself.
+    said_now = _said_now(words)
+    for match in re.finditer(r"\b[Ii] live (?:in|at)\s+([a-zA-Z]+(?: [a-zA-Z]+){0,2})(?=[.!?\n]|$)", words):
+        if said_now(match.start()) and _same_value_text(match[1], value):
+            return True
+    return any(f["predicate"] == "lives_in" and not _kazmas_reading(f) and _same_value_text(f["object"], value)
+               for f in extract_beliefs_heuristic(words))
+
+
 def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
                     sources: list[str] | None = None, names: Any = ()) -> str | None:
     """The source *clean* is filed with when its turn read outside text, or
@@ -1540,7 +1572,9 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names):
+    if users_words_hold(probe, user_text, names=names) and supports_home(
+        str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
+    ):
         return method
     if about_user:
         stats["outside_text"] = stats.get("outside_text", 0) + 1
