@@ -207,6 +207,30 @@ async def state_of(council_id: str) -> dict[str, Any]:
     return await asyncio.to_thread(store.load_state, s.space_id, s.asker, council_id)
 
 
+async def stopped_at_once(world: World, n: int = 2, *, subject: str = "", max_rounds: int = 3) -> str:
+    """A council of *n* seats that its person stopped before a seat answered;
+    its driver may still be letting go. Every seat waits until the stop is
+    asked for: on a slow runner the instant stand-ins otherwise finished the
+    whole council ("done") before the stop came (CI, PR 463)."""
+    from kazma_core.council import engine
+
+    stop_asked = asyncio.Event()
+
+    async def hold(client: Any, kind: str, round_no: int) -> None:
+        await stop_asked.wait()
+
+    prior, world.before_answer = world.before_answer, hold
+    try:
+        cid = await engine.start(subject=subject or "Should a small clinic move its booking to a cloud service?",
+                                 seats=seats_of(world, n), max_rounds=max_rounds)
+        await asyncio.sleep(0)
+        await engine.stop(cid)
+    finally:
+        stop_asked.set()
+        world.before_answer = prior
+    return cid
+
+
 async def paused_after_opening(world: World, n: int = 2, *, subject: str = "", **kw: Any) -> str:
     """A council of *n* seats whose opening is answered, stopped by its
     person and let go by its driver."""
@@ -307,4 +331,4 @@ def real_client(provider: str, model: str, http_log: list[dict[str, Any]], *, an
 
 __all__ = ["LLMError", "ScriptedClient", "World", "answers_to", "count_calls", "default_answer", "kind_of",
            "make_world", "paused_after_opening", "question_to", "real_client", "seats_of", "settled_turns",
-           "state_of", "wait_for"]
+           "state_of", "stopped_at_once", "wait_for"]
