@@ -585,7 +585,7 @@ async def _dispatch_swarm_from_chat(
         elif stopped:
             reply, _ = _delivery_message(swarm_task, result)
         elif result and result.aggregated_output:
-            reply = "\n\n".join([result.aggregated_output, *off])
+            reply = result.aggregated_output
         elif result and result.worker_results:
             lines = []
             for wr in result.worker_results:
@@ -598,6 +598,7 @@ async def _dispatch_swarm_from_chat(
             reply = f"⚠️ Task failed: {result.error}"
         else:
             reply = "⚠️ No result returned from swarm."
+        reply = "\n\n".join([reply, *(reason for reason in off if reason not in reply)])
 
         # Telegram gets rich quoted report formatting; other platforms use plain text.
         if msg.platform == "telegram" and result is not None and not stopped:
