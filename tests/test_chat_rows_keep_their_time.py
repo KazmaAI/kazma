@@ -1,162 +1,140 @@
-"""Each row of a chat keeps its own time and turn: at the next message, in a fork, after a restore.
+"""In the web page's copy of a chat app's chat each question keeps its time, and each answer its question.
 All is real but the model."""
 
 from __future__ import annotations
 
 import asyncio
-import time
+import itertools
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from langgraph.checkpoint.memory import MemorySaver
 
-from kazma_core.agent import steer, task_ledger, turn_identity
-from kazma_core.agent.plan_fence import is_graph_nudge
+from kazma_core.agent import turn_input
 from kazma_core.llm_provider import LLMError
+from kazma_core.memory import forget
 from kazma_core.memory.chat_history import epoch_of
-from kazma_gateway.agent_handler.graph import _merge_transcript, create_graph_handler
-from kazma_gateway.agent_handler.store import _InMemoryStore
+from kazma_gateway.agent_handler.graph import _merge_transcript
 from kazma_gateway.gateway import IncomingMessage
-from kazma_ui import session_manager, thread_rewind
+from kazma_ui import thread_rewind
 from kazma_ui.sse_chat import create_sse_chat_router
-from tests._memory_plant import open_mem
-from tests._no_models import finish_turn_memory
-from tests.test_long_runs_stage2d_safety_and_acceptance import _TC, _build_real_graph, _FakeResp
+from tests import _tt_graph as tt, test_chat_edit_forgets_the_old_answer as chat_app
+from tests.test_chat_edit_forgets_the_old_answer import world  # noqa: F401 -- the fixture
 
 EN, AR, PLAN = "I live in Lisbon.", "أنا أعيش في مسقط.", "Plan my trip"
-CHAT, T0 = "gw-telegram-7", 1_790_000_000.0
-KEPT = ("role", "content", "ts", "closed_at", "turn_id", "turn_uid")
+T0 = 1_790_000_000.0
 
 
-@pytest.fixture()
-def chat(tmp_path, monkeypatch):
-    task_ledger.reset_ledger_store(tmp_path / "task_ledgers.db")
-    for _mem in open_mem(tmp_path, monkeypatch):
-        yield Chat()
-    task_ledger.reset_ledger_store()
+def _rows(world) -> list[dict]:
+    return [{key: m[key] for key in ("role", "content", "ts", "closed_at", "turn_id", "turn_uid") if m.get(key)}
+            for m in world.store.get_by_thread_id(world.thread).messages]
 
 
-class Chat:  # of a chat app; also the model of its graph
-    def __init__(self) -> None:
-        self.during, self.told = None, []
-        self.graph = _build_real_graph(self, checkpointer=MemorySaver())
-        self.handle = create_graph_handler(graph=self.graph, store=_InMemoryStore(), manager=SimpleNamespace(
-            send=AsyncMock(return_value=True), adapters=[]))
-
-    async def chat(self, messages, **_k):
-        during, self.during = self.during, None
-        if not during:
-            return _FakeResp("Noted.")
-        await during()
-        return _FakeResp(tool_calls=[_TC("c1", "web_search", {})])
-
-    async def send(self, text, at=None) -> None:
-        await self.handle(IncomingMessage("telegram", "telegram:7", text, timestamp=at or time.time(),
-                                          context_metadata={"chat_id": "7", "message_id": 1}))
-
-    def say(self, text, at=None, during=None) -> list[dict]:
-        async def turn() -> None:
-            await self.send(text, at)
-            await asyncio.gather(*self.told)
-
-        self.during, self.told = during, []
-        asyncio.run(turn())
-        assert finish_turn_memory(settle=0) == []
-        return self.rows()
-
-    async def add(self, words) -> None:  # while the turn's first step runs
-        if words[0] != "/":  # to the task it works on
-            task = (store := task_ledger.get_ledger_store()).get_or_create(CHAT)
-            task.task_id, task.task_state = "task", "running"
-            store.save(task)
-        self.told.append(asyncio.create_task(self.send(words)))
-        await asyncio.sleep(0.05)
-        self.heard = time.time()
-        await asyncio.sleep(0.2)
-
-    def rows(self, thread=CHAT) -> list[dict]:
-        held = session_manager.get_session_manager().get_by_thread_id(thread).messages
-        return [{key: m[key] for key in KEPT if m.get(key)} for m in held]
-
-    def step(self, act, **kw):  # a restore or a fork of the chat as it is now
-        async def run():
-            state = dict((await self.graph.aget_state({"configurable": {"thread_id": CHAT}})).values)
-            record = SimpleNamespace(truncated=False, turn_index=1, seq=1, iteration=1, get_state=lambda: state,
-                                     timestamp=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1)))
-            return await act(self.graph, CHAT, "step", actor="t", surface="web", recorder=Mock(
-                get=lambda *_a, **_k: record, forget_after=lambda *_a: 0), **kw)
-        return asyncio.run(run())
+def _asked(world) -> list[tuple]:
+    return [(m["content"], epoch_of(m.get("ts"))) for m in _rows(world) if m["role"] == "user"]
 
 
-def asked(rows) -> list[tuple]:
-    return [(m["content"], epoch_of(m.get("ts"))) for m in rows if m["role"] == "user" and not is_graph_nudge(m["content"])]
+def _play(world, monkeypatch, story) -> None:
+    """*story* in one chat; its messages come a minute apart, from T0 on."""
+    clock = itertools.count(T0, 60)
+    monkeypatch.setattr(chat_app, "IncomingMessage", lambda *a, **k: IncomingMessage(*a, timestamp=next(clock), **k))
+    world.state = {"configurable": {"thread_id": world.thread, "checkpoint_ns": ""}}
+
+    async def run() -> None:
+        async with chat_app._chat(world) as say:
+            await story(say)
+    tt.run(run())
+
+
+async def _compact(world) -> dict:  # to its last turn, by the graph's own trim
+    state = dict((await world.graph.aget_state(world.state)).values)
+    state["messages"] = turn_input.trim_messages_deterministic(state["messages"], max_tokens=1)
+    await world.graph.aupdate_state(world.state, {"messages": state["messages"]})
+    return state
 
 
 @pytest.mark.parametrize("text", [EN, AR])
-def test_each_message_of_equal_words_keeps_its_time_and_its_turn(chat, text):
-    before: list[dict] = []
-    for n in range(4):
-        rows = chat.say(text, T0 + 60 * n)
-        assert rows[: len(before)] == before and len(rows) == 2 * n + 2
-        assert asked(rows) == [(text, T0 + 60 * k) for k in range(n + 1)]
-        before = rows
-    for one in ("turn_uid", "turn_id", "closed_at"):
-        assert len({m[one] for m in rows if one in m}) == 4
+def test_equal_messages_keep_their_time_and_their_turn(world, monkeypatch, text):  # noqa: F811
+    async def story(say) -> None:
+        before: list[dict] = []
+        for n in range(4):
+            await say(text)
+            assert _rows(world)[: len(before)] == before
+            before = _rows(world)
+            if n == 2:
+                await _compact(world)
+
+    _play(world, monkeypatch, story)
+    assert _asked(world) == [(text, T0 + 60 * k) for k in range(4)] and len(_rows(world)) == 8
+    assert all(len({m[one] for m in _rows(world) if one in m}) == 4 for one in ("turn_uid", "turn_id", "closed_at"))
 
 
-def test_a_question_has_its_own_time_or_none(chat):
-    async def look() -> None:  # at the chat's page, as its first turn runs
-        (app := FastAPI()).include_router(create_sse_chat_router(graph_getter=lambda: chat.graph))
+def test_a_look_at_the_page_as_the_first_turn_runs_keeps_the_time(world, monkeypatch):  # noqa: F811
+    async def answer(real=world.model.chat, **sent):
+        (app := FastAPI()).include_router(create_sse_chat_router(graph_getter=lambda: world.graph))
         async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as page:
-            assert (await page.get(f"/api/chat/sessions/{CHAT}/messages")).json()[0]["ts"]
+            assert (await page.get(f"/api/chat/sessions/{world.thread}/messages")).json()[0]["ts"]
+        return await real(**sent)
 
-    assert asked(chat.say(EN, T0, during=look)) == [(EN, T0)]
-    with session_manager.get_session_manager().transact(CHAT) as held:
-        del held.messages[0]["ts"]
-    assert asked(chat.say(AR, T0 + 60)) == [(EN, None), (AR, T0 + 60)]
+    world.model.chat = answer
+    _play(world, monkeypatch, lambda say: say(EN))
+    assert _asked(world) == [(EN, T0)]
 
 
 @pytest.mark.parametrize("end", [LLMError("The model's key is refused."), asyncio.CancelledError()], ids=["fails", "stops"])
 @pytest.mark.parametrize("text", [EN, AR])
-def test_a_question_sent_again_after_a_failure_is_a_message_of_its_own(chat, text, end):
-    chat.say(text, T0, during=Mock(side_effect=end))
-    chat.say(text, T0 + 60)
-    rows = chat.say(PLAN, T0 + 120)
-    assert asked(rows) == [(text, T0), (text, T0 + 60), (PLAN, T0 + 120)]
-    assert len({m["turn_uid"] for m in rows if m["role"] == "user"}) == 3
+def test_a_question_sent_again_after_a_failure_is_its_own(world, monkeypatch, text, end):  # noqa: F811
+    async def story(say) -> None:
+        with monkeypatch.context() as broken:
+            broken.setattr(world.model, "chat", Mock(side_effect=end))
+            await say(text)
+        await say(text)
+        await say(PLAN)
+
+    _play(world, monkeypatch, story)
+    assert _asked(world) == [(text, T0), (text, T0 + 60), (PLAN, T0 + 120)]
+    assert len({m["turn_uid"] for m in _rows(world) if m["role"] == "user"}) == 3
 
 
-@pytest.mark.parametrize("words", [EN, AR])
-@pytest.mark.parametrize("door", ["/steer ", "/steer! ", ""])
-def test_added_words_keep_the_time_they_were_said(chat, door, words):
-    began = time.time()
-    chat.say(PLAN, T0, during=lambda: chat.add(door + words))
-    rows = chat.say("Thanks", T0 + 60)
-    (_plan, first), (note, said), (_thanks, last) = asked(rows)
-    assert note.endswith(words) and began <= said <= chat.heard and (first, last) == (T0, T0 + 60)
-    fork = chat.step(thread_rewind.fork_thread)["session_id"]
-    assert chat.rows(fork) == [{k: v for k, v in m.items() if k != "turn_id"} for m in rows if m["content"][0] != "⚠"]
-    chat.step(thread_rewind.rewind_thread)
-    assert chat.say(EN, T0 + 120)[: len(rows)] == rows
+@pytest.mark.parametrize(("earlier", "messages"), [("Look", 1), ("Look here", 2)])
+def test_a_message_after_one_with_a_picture(earlier, messages):
+    held = [{"role": "user", "content": [{"type": "text", "text": earlier}, {"type": "image_url", "image_url": {}}]}]
+    graph = SimpleNamespace(checkpointer=1, aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": held})))
+    assert len(asyncio.run(turn_input.build_turn_messages(graph, {}, user_text="Look", turn_uid="u"))) == messages
 
 
-@pytest.mark.parametrize("words", [EN, AR])
-def test_words_added_before_a_turn_stand_under_its_question(chat, words):
-    steer.push_soft_steer(CHAT, words)
-    held = steer.unread_steers(CHAT)[0]
-    seen: list = []
-    chat.say(PLAN, T0, during=AsyncMock(side_effect=lambda: seen.extend(asked(chat.rows()))))
-    assert seen == [(PLAN, T0), (held["content"], epoch_of(held["ts"]))]
-    assert asked(chat.say("Thanks", T0 + 60))[:2] == seen
+@pytest.mark.parametrize(("way", "left"), [
+    ("nothing", [PLAN, "Done."]), ("forgotten", [PLAN, "Done."]), ("/undo", [PLAN]), ("/edit By train.", [PLAN, "By train."]),
+    ("restored", []), ("restored, the page not cut", []), ("/reset", None), ("deleted", None)])
+def test_a_compacted_chat_keeps_its_older_turns_but_not_what_was_taken_back(world, monkeypatch, way, left):  # noqa: F811
+    async def story(say) -> None:
+        await say(EN)
+        await say(AR)
+        world.older, then = _rows(world), await _compact(world)
+        assert [m["content"] for m in then["messages"] if m["role"] == "user"] == [AR]
+        await say(PLAN)
+        if way[0] == "/":
+            await say(way)
+        elif way == "forgotten":
+            assert forget.forget_chat(world.thread, tenant_id="default")["ok"]
+        elif way == "deleted":
+            world.store.delete(world.store.get_by_thread_id(world.thread).session_id)
+            await world.graph.checkpointer.adelete_thread(world.thread)
+        elif way != "nothing":
+            if way != "restored":
+                monkeypatch.setattr(thread_rewind, "_rewind_transcript", Mock(side_effect=OSError))
+            step = SimpleNamespace(truncated=False, turn_index=1, seq=1, iteration=1, get_state=lambda: then,
+                                   timestamp=_rows(world)[3]["ts"])
+            await thread_rewind.rewind_thread(world.graph, world.thread, "step", actor="t", surface="web", recorder=Mock(
+                get=lambda *_a, **_k: step, forget_after=lambda *_a: 0))
+        await say("Thanks")
 
-
-def test_a_model_is_not_sent_the_time():
-    note = steer.steer_message("a note", steer.Said(AR, "2026-12-28T09:00:00+00:00"))
-    assert note == {"role": "user", "content": "a note", "ts": "2026-12-28T09:00:00+00:00"}
-    assert turn_identity.without_uids([note]) == [steer.steer_message("a note", AR)]  # words of no known time
+    _play(world, monkeypatch, story)
+    older = [] if left is None else world.older
+    assert _rows(world)[: len(older)] == older
+    assert [m["content"] for m in _rows(world)[len(older):]] == [*(left or []), "Thanks", "Done."]
 
 
 def q(n, words="yes", **more) -> dict:
@@ -164,56 +142,65 @@ def q(n, words="yes", **more) -> dict:
 
 
 def a(n, words="Noted.", **more) -> dict:
-    return {"role": "assistant", "content": words, "ts": f"2026-12-28T09:0{n}:30+00:00", "closed_at": f"c{n}", "turn_id": f"t{n}",
-            **more}
+    return {"role": "assistant", "content": words, "ts": f"2026-12-28T09:0{n}:30+00:00", "turn_id": f"t{n}", **more}
 
 
-def bare(*rows) -> list[dict]:  # as the graph holds them
-    return [{k: m[k] for k in ("role", "content", "turn_uid") if k in m} for m in rows]
+def bare(m) -> dict:  # as the graph holds it
+    return {k: m[k] for k in ("role", "content", "turn_uid") if k in m}
 
 
-OLD = [q(1), a(1, "SAFE"), q(2), a(2, "OTHER"), q(3), a(3, "SAFE")]
-SAME = [q(1), a(1), q(2), a(2), q(3), a(3)]
-NAMED = [q(1, turn_uid="u1"), a(1), q(2, turn_uid="u2"), a(2), q(3), a(3)]
-NEW = {"role": "user", "content": "yes"}
-NUDGE = {"role": "user", "content": "[KAZMA_CONTINUE] Go on."}
+def merged(stored, *copy) -> list[dict]:
+    return _merge_transcript(stored, [bare(m) for m in copy], said_at=epoch_of(q(9)["ts"]))
 
 
-@pytest.mark.parametrize("stored", [OLD, SAME, NAMED], ids=["old", "same answers", "named"])
+HELLO = a(0, "Good morning.")  # Kazma's own message, before any question
+ONCE = [HELLO, q(1, "one"), a(1), q(2, "two"), a(2), q(3, "three"), a(3)]
+OLD = [HELLO, q(1), a(1, "SAFE"), q(2), a(2, "OTHER"), q(3), a(3, "SAFE")]
+NAMED = [HELLO, q(1, turn_uid="u1"), a(1), q(2, turn_uid="u2"), a(2), q(3, turn_uid="u3"), a(3)]
+
+
 @pytest.mark.parametrize("fewer", [0, 1, 2])
-@pytest.mark.parametrize("new", [[], [NEW], [{**NEW, "turn_uid": "u4"}]], ids=["nothing new", "unnamed", "named"])
-def test_equal_rows_are_matched_in_their_order(stored, fewer, new):
-    kept = stored[2 * fewer:]
-    assert _merge_transcript(stored, bare(*kept, *new), opening=bool(new)) == [*kept, *new]
+@pytest.mark.parametrize(("stored", "certain"), [(ONCE, True), (OLD, False), (NAMED, True)], ids=["once", "old", "named"])
+def test_equal_rows_are_matched_in_their_order(stored, certain, fewer):
+    """What stood before the copy's first turn stays where it is certain which one that is."""
+    copy = stored[1 + 2 * fewer:]
+    for new in ([], [q(9)], [q(9, turn_uid="u4")]):
+        assert merged(stored, *copy, *new) == [*(stored if certain or not fewer else copy), *new]
+        assert merged(stored, *stored, *new) == [*stored, *new]
 
 
-def test_a_row_is_of_one_turn_alone():
-    one, two = q(1, "one"), q(2, "two")
-    assert _merge_transcript([one, two, a(2)], bare(one, a(1), two, a(2))) == [one, *bare(a(1)), two, a(2)]
-    stored = [q(1), a(1), q(2, turn_uid="u2"), a(2)]
-    assert _merge_transcript(stored, bare(*stored)) == stored
-    other = bare(q(3, turn_uid="u3"))
-    assert _merge_transcript(stored[2:], other) == other
-    since = q(3, turn_uid="u3")  # named since it was stored
-    assert _merge_transcript(SAME, bare(*SAME[:4], since, a(3))) == [*SAME[:4], since, a(3)]
-    assert _merge_transcript(SAME[:2], [*bare(q(1)), NUDGE, *bare(a(1))]) == [q(1), NUDGE, a(1)]
+ONE, TWO, BARE = q(1, "one", turn_uid="u1"), q(2, "two", turn_uid="u2"), {"role": "assistant", "content": "Noted."}
+STEPS, SAID = a(1, parts=["p"]), q(2, "/steer By train")
 
 
-@pytest.mark.parametrize(("state", "place"), [({"parts": ["p"]}, 2), ({"open": True}, 4)], ids=["done", "running"])
-def test_a_row_the_graph_does_not_hold_stays_in_its_turn(state, place):
-    extra = {**a(9, "Looking."), **state}
-    stored = [*SAME[:2], extra, *SAME[2:4]] if place == 2 else [*SAME[:3], extra, SAME[3]]
-    assert _merge_transcript(stored, [*bare(*SAME[:4]), NEW], opening=True) == [
-        *SAME[:4][:place], extra, *SAME[:4][place:], NEW]
-    later = bare(q(4, "two"), a(4, "Done."))  # its question is not held any more
-    assert _merge_transcript(stored, later) == [extra, *later]
+@pytest.mark.parametrize(("stored", "copy", "rows"), [
+    ([ONE, STEPS], [TWO, a(2)], [{**TWO, "ts": q(9)["ts"]}, BARE]),  # equal answers to other questions
+    ([ONE, STEPS], [{**ONE, "turn_uid": "u3"}, a(1)], [{**ONE, "turn_uid": "u3", "ts": q(9)["ts"]}, BARE]),
+    ([ONE, STEPS, TWO, a(2)], [ONE, TWO, a(2)], [ONE, STEPS, TWO, a(2)]),
+    ([ONE, STEPS, a(2)], [ONE, a(2)], [ONE, STEPS, a(2)]),
+    ([ONE, a(1, "Looking.", parts=["p"]), a(1)], [ONE, a(1)], [ONE, a(1)]),  # one row for a reply
+    ([ONE, {**STEPS, "open": True}, a(2)], [ONE, a(2)], [ONE, a(2), {**STEPS, "open": True}]),  # it still runs
+    ([ONE, TWO, STEPS, q(3), a(3)], [ONE, q(3), a(3)], [ONE, q(3), a(3)]),  # never without its question
+    ([STEPS, TWO, a(2)], [BARE, ONE, a(1), TWO, a(2)], [BARE, {**ONE, "ts": TWO["ts"]}, BARE, TWO, a(2)]),
+    ([q(1), a(1), TWO, a(2), q(3), a(3)], [q(1), a(1), TWO, a(2)], [q(1), a(1), TWO, a(2)]),  # before the later one
+    ([q(1), a(1), TWO, a(2)], [TWO, a(2), q(9), a(9)], [q(1), a(1), TWO, a(2), q(9), BARE]),  # after the earlier one
+    ([HELLO], [HELLO, q(9)], [HELLO, q(9)]),
+    ([ONE, a(1)], [BARE, ONE, a(1)], [BARE, ONE, a(1)]),
+    # A copy that begins within a turn, its question cut off: with added words.
+    ([HELLO, ONE, a(1), TWO, SAID], [SAID, a(2)], [HELLO, ONE, a(1), TWO, SAID, BARE]),
+    ([HELLO, ONE, a(1), TWO, SAID, a(2)], [SAID, a(2), q(9)], [HELLO, ONE, a(1), TWO, SAID, a(2), q(9)]),
+    ([HELLO, ONE, SAID, a(1), TWO], [SAID, a(1), TWO, a(2)], [HELLO, ONE, SAID, a(1), TWO, BARE]),
+    ([q(1), SAID, a(1), q(3), a(3)], [SAID, a(1), q(3), a(3)], [q(3), a(3)]),  # which one, is not certain
+    ([{"role": "user", "content": "old"}, a(1)], [{"role": "user", "content": "old"}, a(1), q(9)],
+     [{"role": "user", "content": "old"}, a(1), q(9)]),  # a time that is not known is not made up
+])
+def test_a_row_is_matched_and_kept_in_its_own_turn_alone(stored, copy, rows):
+    assert merged(stored, *copy) == rows
 
 
-def test_a_step_is_placed_by_its_time_past_a_prompt_of_kazmas_own(chat):
-    rows = [q(1, author="dana"), a(1), NUDGE, a(1), q(2, author="rami"), a(2), q(3, author="rami"), a(3)]
-    assert thread_rewind._transcript_cut(rows, bare(q(2), a(2)), epoch_of(a(2)["ts"])) == 6
-    chat.say(EN)
-    with session_manager.get_session_manager().transact(CHAT) as held:
-        held.messages = rows
-    fork = thread_rewind._fork_rows(CHAT, bare(q(1), a(1)), epoch_of(a(1)["ts"]))
-    assert fork[0]["author"] == "dana"
+def test_a_question_with_no_row_of_its_own_came_before_the_next_one():
+    """The page's copy holds a long chat's newest rows alone, and no prompt of Kazma's own."""
+    nudge = q(1, "[KAZMA_CONTINUE] Go on.")
+    rows = merged([TWO, STEPS], ONE, a(1), TWO, nudge, a(2), q(9, "new"))
+    assert [m["content"] for m in merged([], SAID, a(2))] == [SAID["content"], BARE["content"]]  # nothing is stored yet
+    assert rows[3].pop("ts") and rows == [{**ONE, "ts": TWO["ts"]}, BARE, TWO, bare(nudge), STEPS, q(9, "new")]

@@ -823,9 +823,9 @@ async def _check_live_task(
         if came is None:
             return _gone_meanwhile(ledger)
         if came:
-            from kazma_core.agent.steer import soft_steer_note, steer_message
+            from kazma_core.agent.steer import soft_steer_note
 
-            notes = [steer_message(soft_steer_note(text), text) for text in came]
+            notes = [{"role": "user", "content": soft_steer_note(text)} for text in came]
             return _back_to_supervisor([*messages, *notes], task_check_nudge=False, exit_cause="")
         unanswered = ledger.continuation_step()
         if unanswered is not None:

@@ -1842,7 +1842,7 @@ async def build_turn_messages(
         if (
             isinstance(last, dict)
             and last.get("role") == "user"
-            and (last.get("content") or "").strip() == (user_text or "").strip()
+            and extract_latest_user_text([last], image_marker=False).strip() == (user_text or "").strip()
             and (not turn_uid or uid_of(last) in ("", turn_uid))  # another id: an earlier turn's question, sent again
         ):
             # The same message sent again: the turn now opening is the one

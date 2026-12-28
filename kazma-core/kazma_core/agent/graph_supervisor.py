@@ -1815,13 +1815,11 @@ async def supervisor_node(
     try:
         from kazma_core.agent.steer import (
             drain_soft_steers,
-            Said,
             hard_steer_note,
             hard_steer_payload,
             peek_hard_steer,
             pop_hard_steer,
             soft_steer_note,
-            steer_message,
         )
 
         _steer_tid = str(state.get("thread_id") or "")
@@ -1839,7 +1837,7 @@ async def supervisor_node(
             logger.info("[Supervisor] hard steer interrupt thread=%s", _steer_tid[:12])
             interrupt(hard_steer_payload(_hard_text))  # pauses; returns on resume
             _applied = pop_hard_steer(_steer_tid) or _hard_text
-            messages.append(steer_message(hard_steer_note(_applied), _applied))
+            messages.append({"role": "user", "content": hard_steer_note(_applied)})
 
         # Long-task runtime: check active task ledger, drain durable steer_inbox,
         # and apply read-only conflict answer if waiting on it.
@@ -1874,12 +1872,12 @@ async def supervisor_node(
                 # the write (2026-12; task_ledger.TaskLedgerStore.take_steers).
                 drained = _get_ledger_store().take_steers(_steer_tid, led.task_id)
                 if not_an_answer:
-                    drained.append(Said(not_an_answer))
+                    drained.append(not_an_answer)
                 return led, drained
 
             _active_task_ledger, _durable_steers = await asyncio.to_thread(_load_and_drain_task)
             for _st in _durable_steers:
-                messages.append(steer_message(soft_steer_note(_st), _st))
+                messages.append({"role": "user", "content": soft_steer_note(_st)})
             if _active_task_ledger is not None:
                 # The task is this turn's: its end is said in this turn's
                 # answer, and in no later one (agent/turn_tasks.py).
@@ -1891,7 +1889,7 @@ async def supervisor_node(
         # threads use the durable steer_inbox column drained above.
         if _active_task_ledger is None:
             for _s in drain_soft_steers(_steer_tid):
-                messages.append(steer_message(soft_steer_note(_s["text"]), _s["text"]))
+                messages.append({"role": "user", "content": soft_steer_note(_s["text"])})
     except GraphBubbleUp:
         raise  # LangGraph owns the pause and resumes this node.
     except Exception:

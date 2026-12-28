@@ -40,7 +40,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from kazma_core.memory.chat_history import epoch_of
@@ -244,7 +244,6 @@ def _transcript_cut(rows: list[Any], restored: list[Any], at: float | None = Non
     in the middle of a turn), it keeps the question and drops its answer.
     """
     from kazma_core.agent.plan_fence import is_graph_nudge
-    from kazma_core.agent.steer import is_question
 
     if not restored:
         return 0
@@ -254,7 +253,7 @@ def _transcript_cut(rows: list[Any], restored: list[Any], at: float | None = Non
     times = [epoch_of(rows[i].get("ts")) for i in users]
     late = next((k for k, t in enumerate(times) if at is not None and t is not None and t > at), len(users))
     asked_by_then = users[:late]
-    timed = at is not None and all(t is not None or not is_question(rows[i]) for i, t in zip(users, times, strict=True))
+    timed = at is not None and None not in times
     asked = [i for i, m in enumerate(restored) if _role(m) == "user" and not is_graph_nudge(_text(m.get("content")))]
     last = max((i for i, m in enumerate(restored) if _role(m) == "user"), default=-1)
     answers = [_said(m) for m in restored[last + 1:] if _role(m) == "assistant" and _said(m)]
@@ -460,7 +459,10 @@ def _projected_transcript(messages: list[Any]) -> list[dict[str, Any]]:
         text = _text(m.get("content")).strip()
         if not text:
             continue  # a tool-call shell
-        out.append(carry(m, {"role": role, "content": text}))
+        row = carry(m, {"role": role, "content": text})
+        if m.get("ts"):
+            row["ts"] = m["ts"]
+        out.append(row)
     return out
 
 
@@ -601,14 +603,13 @@ def _save_fork_chat(session_id: str, title: str, messages: list[dict[str, Any]],
 
 def _fork_rows(thread_id: str, state: list[Any], at: float | None = None) -> list[dict[str, Any]]:
     """The fork's chat rows: the step's questions and answers, each question
-    naming who asked it in the source chat, every row with its time there -- of the rows up to the step (of
+    naming who asked it in the source chat -- of the rows up to the step (of
     all, where its place is not known), the later ones are not the fork's.
     They named nobody, so a fork in a shared space could not be taken out
     (``others_wrote``) and its turns were the opener's. One whose asker is in
     doubt still names nobody (``reply_sink.carry_authors``). Blocking: the
     chat store."""
     from kazma_core.agent.plan_fence import is_graph_nudge
-    from kazma_core.agent.steer import is_question
 
     from kazma_ui.reply_sink import carry_authors
     from kazma_ui.session_manager import get_session_manager
@@ -623,26 +624,15 @@ def _fork_rows(thread_id: str, state: list[Any], at: float | None = None) -> lis
     rows = [m for m in rows if not (m["role"] == "user" and is_graph_nudge(m["content"])
                                     and _norm(m["content"]) not in written)]
     # By the step's own time alone: a place read from the texts is a guess.
-    timed = at is not None and all(epoch_of(m.get("ts")) is not None for m in said if is_question(m))
+    timed = at is not None and all(epoch_of(m.get("ts")) is not None for m in said if _role(m) == "user")
     cut = _transcript_cut(said, state, at) if timed else None
     source = said if cut is None else said[:cut]
-    held = {key: m for m, key in _placed(source)}
-    for row, key in _placed(rows):
-        for when in ("ts", "closed_at"):
-            if key[0] and held.get(key, {}).get(when):
-                row[when] = held[key][when]
-    return carry_authors(source, rows, one_person=_one_person(said), among=said)
-
-
-def _placed(rows: list[Any]) -> Iterator[tuple[dict[str, Any], tuple[str, str]]]:
-    """Each row with its turn's id and, but for the question that names the turn, its words."""
-    from kazma_core.agent.steer import is_question
-
-    uid = ""
+    times = {m["turn_uid"]: m["ts"] for m in source
+             if _role(m) == "user" and m.get("turn_uid") and m.get("ts")}
     for row in rows:
-        if question := is_question(row):
-            uid = str(row.get("turn_uid") or "")
-        yield row, (uid, "" if question else _said(row))
+        if row["role"] == "user" and row.get("turn_uid") in times:
+            row["ts"] = times[row["turn_uid"]]
+    return carry_authors(source, rows, one_person=_one_person(said), among=said)
 
 
 def _one_person(rows: list[Any]) -> bool:
