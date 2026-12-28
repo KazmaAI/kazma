@@ -105,11 +105,11 @@ nothing else on the install changes.
 The steps the command takes, and the rest (your own domain for the watch,
 its status page behind Cloudflare Access, email pages, Cloudflare's
 notifications), are in `deploy/observer/README.md`. Then pair this install,
-in **Settings → Alerts → Kazma Watch** (paste the pairing token you gave
+in **Settings → Alerts → Kazma Watch** (enter its address, paste the pairing token you gave
 the observer and press **Pair**), or on the machine Kazma runs on:
 
 ```bash
-kazma observer pair
+kazma observer pair --url https://watch.example.com  # use your watch's address
 ```
 
 Either way the token is used once and never kept: Kazma registers this
@@ -146,8 +146,8 @@ once more (it adds the `install_settings` table) and `npx wrangler deploy`.
 
 ## The status page
 
-`status.kazma.ai` (behind Cloudflare Access: you only) shows the condition
-now, the latest heartbeat, 90 days of uptime bars, every incident with its
+Once it is behind Cloudflare Access (you only, see "By hand"), your watch's
+page shows the condition now, the latest heartbeat, 90 days of uptime bars, every incident with its
 cause and length, and the last day's response times.
 
 ## Who watches the watcher

@@ -134,9 +134,10 @@ owner's credentials; Kazma never holds them.
    Service Auth policy allowing that token (and nothing else on that path).
    Kazma's health paths skip Kazma's own sign-in.
 
-4. **Access for the status page.** Add an Access application for
-   `status.kazma.ai` allowing the owner's email, and a second application
-   for `status.kazma.ai/v1/*` with a Bypass policy (the guard and
+4. **Access for the status page.** Set the custom domain in `wrangler.jsonc`
+   to your watch's host. Replace `watch.example.com` below with that host.
+   Add an Access application for `watch.example.com` allowing the owner's email,
+   and a second application for `watch.example.com/v1/*` with a Bypass policy (the guard and
    `kazma observer` cannot sign in to Access; those routes check their own
    signatures and token). Copy the status page application's AUD tag.
 
@@ -190,13 +191,15 @@ owner's credentials; Kazma never holds them.
    npx wrangler deploy
    ```
 
-10. **Pair the install.** On the machine Kazma runs on:
+10. **Pair the install.** On the machine Kazma runs on, use your watch's address:
 
     ```bash
-    kazma observer pair
+    kazma observer pair --url https://watch.example.com
     ```
 
-    It asks for the pairing token (or reads `KAZMA_OBSERVER_PAIRING_TOKEN`),
+    Without `--url`, Kazma uses the current pairing's address or asks for it
+    in a terminal. It names the host, asks for the pairing token (or reads
+    `KAZMA_OBSERVER_PAIRING_TOKEN` or the vault),
     registers the install, and writes `<install>/.kazma/observer.key`,
     readable by this account only. The guard sends its first heartbeat
     within a minute. `kazma observer status` shows what the guard and the
@@ -229,7 +232,7 @@ The owner's part, once:
 
 2. **The destination.** In the Cloudflare dashboard: Notifications ->
    Destinations -> Webhooks -> Create. Name: `Kazma Watch`. URL:
-   `https://status.kazma.ai/v1/cloudflare`. Secret: the same string as
+   `https://watch.example.com/v1/cloudflare`. Secret: the same string as
    step 1 (Cloudflare sends it in the `cf-webhook-auth` header on every
    request; a request without it is refused). Save and test: the test
    message arrives in Telegram as "A Cloudflare notification".
@@ -313,5 +316,7 @@ signers are held to the same signature vector
 D1 keeps one reading a minute for 30 days, hourly summaries for 400 days and
 incidents for good; about 7,000 writes a day, inside D1's free allowance.
 The observer reads the owner's own install and stores no visitor data.
+
 `kazma observer unpair --forget` deletes everything it kept about the
-install.
+install. If the pairing file is missing or damaged, add `--url` with
+your watch's address.
