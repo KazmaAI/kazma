@@ -8,8 +8,8 @@ description: Send voice notes, photos, and documents to Kazma on any platform �
 > This page is published at [kazma.ai/docs/voice-and-media/](https://kazma.ai/docs/voice-and-media/) ([Arabic](https://kazma.ai/ar/docs/voice-and-media/)).
 
 Kazma can **hear** (speech-to-text), **speak** (text-to-speech), and **see**
-(images/PDFs/docs) across every chat platform — Telegram, Discord, Slack, and
-the Web UI. This page covers how to enable and use voice and media.
+(images/PDFs/docs) across every chat platform — Telegram, Discord, Slack,
+WhatsApp, and the Web UI. On WhatsApp it answers a voice note in text. This page covers how to enable and use voice and media.
 
 ---
 
@@ -19,14 +19,14 @@ the Web UI. This page covers how to enable and use voice and media.
 
 | Surface | What it is |
 |---|---|
-| **Settings → Providers** | Who holds the API key (OpenAI, Groq, Cohere, …). Provider **Test** sends `/chat/completions` — it will refuse Whisper on purpose. |
-| **Settings → Voice** | How Kazma hears and speaks: STT provider *name*, Whisper model, language, TTS voice. A speech key typed here is used first, else the one of the matching provider card. |
+| **Settings → Providers** | Who holds the API key (OpenAI, Groq, Cohere, …). Provider **Test** sends a short chat message, so it refuses a speech model such as Whisper on purpose. |
+| **Settings → Voice** | How Kazma hears and speaks: STT provider *name*, Whisper model, language, TTS voice. A speech-to-text key typed here is used first, then the environment's (`.env`), then the matching provider card's. |
 
 Whisper is not a chat model. It is hidden from chat pickers and from Discover
 as a tickable chat model. Do not set it as the active chat model.
 
 Kazma voice is **turn-based by default** (STT → LangGraph → TTS) on every
-platform. On the **Web UI**, the Live button opens `/ws/voice`: the same
+platform but WhatsApp, which gets the reply in text. On the **Web UI**, the Live button opens `/ws/voice`: the same
 checkpointed supervisor graph and the **same chat thread/journal** as typed
 messages — live voice is a mouth, not a second brain. Speak; you can
 interrupt while it speaks.
@@ -45,12 +45,13 @@ and Energy VAD runs (logged once). No runtime model downloads.
   typed text); the journal authors the assistant — the chat UI paints the
   turn from it.
 - **TTS speaks the final reply only**, sentence by sentence (each clip is a
-  complete MP3, so playback starts with the first sentence). Supervisor
+  complete MP3 or WAV file, so playback starts with the first sentence). Supervisor
   planning, tool chatter, and failed turns (⚠️ notices) are never spoken.
 - **Danger tools pause for approval** like typed chat: you get the normal
   approval card in the chat UI (`POST /api/approve/{thread_id}` resumes);
-  voice replies "Approval needed" and keeps listening. If the socket is
-  still open when the approved turn finishes, the reply is spoken.
+  the page says "Approval needed — answer the card in chat to continue" and
+  keeps listening. If the socket is still open when the approved turn finishes,
+  and you did not speak meanwhile, the reply is spoken.
 - **Barge-in**: speaking again stops playback and starts a new turn (a new
   utterance is a new user message — it supersedes the in-flight one, same
   rule as typed chat).
@@ -98,7 +99,7 @@ reload the pages you have open.
 
 OpenAI Realtime and Gemini Live are **not used at all**: they cannot stay
 codec-only without owning the tool loop, which would bypass HITL. Voice always
-runs on the REST STT/TTS providers below, and there is no setting that changes
+runs on the speech providers below, and there is no setting that changes
 that.
 
 Voice is a **single config block that controls all platforms**. When enabled,
@@ -112,36 +113,42 @@ Settings → Voice no longer re-arms browser speech on refresh.
 
 ### Enable voice
 
-In `kazma.yaml` under `gateway`, or at runtime via the **Web UI → Settings →
-Voice** tab (writes to ConfigStore, takes effect immediately):
+In `kazma.yaml` under `voice`, or at runtime via the **Web UI → Settings →
+Voice** tab (writes to ConfigStore, takes effect immediately and wins over the
+file):
 
 ```yaml
-gateway:
-  voice:
-    enabled: true
-    tts_reply: true           # platform auto voice-note replies (toggle in UI)
-    stt_provider: openai      # speech-to-text provider (not the chat model)
-    stt_language: auto        # auto, ar, en, … (Settings is a dropdown)
-    tts_provider: edgetts     # text-to-speech provider
-    tts_voice: default
-    tts_output_format: mp3
+voice:
+  enabled: true
+  tts_reply: true           # platform auto voice-note replies (toggle in UI)
+  stt_provider: openai      # speech-to-text provider (not the chat model)
+  stt_language: auto        # auto, ar, en, … (Settings is a dropdown)
+  tts_provider: edgetts     # text-to-speech provider
+  tts_voice: default
+  tts_output_format: mp3
 ```
 
 | Setting | Effect |
 |---|---|
-| **Voice subsystem** (`enabled`) | Master on/off for STT + TTS everywhere |
+| **Voice Subsystem** (`enabled`) | Master on/off for voice notes in the chat apps: writing them down and answering aloud. In the web chat the microphone, **🔊** and Live work with it off too |
 | **Auto voice-note replies** (`tts_reply`) | Telegram/Discord/Slack: speak the reply after a voice inbound. Off = text-only replies; STT still works |
-| **STT language** (`stt_language`) | `auto` lets the provider detect. `ar` selects Cohere's Arabic STT path when Cohere is the STT provider |
-| **Voice** (`tts_voice`) | `default` or `auto`: each reply is read by a voice of its own language, on every platform. A named voice reads everything |
-| **STT / TTS provider** | Name only. Its key is the row below, else the environment's, else the same card as Settings → Providers |
+| **STT Language** (`stt_language`) | `auto` lets the provider detect. `ar` selects Cohere's Arabic STT path when Cohere is the STT provider |
+| **Voice Model / Voice ID** (`tts_voice`) | `default` or `auto`: with Edge TTS, each reply is read by a voice of its own language (Arabic or English), on every platform; the other providers read with their own default voice. A named voice reads everything |
+| **STT Provider** / **TTS Provider** | Name only. The key for listening (STT) is the row below, else the environment's, else the same card as Settings → Providers. The key for speaking (TTS) is the environment's, else the same card |
 | **STT API key** | A key for speech alone, kept for the STT provider chosen when you type it and not sent to another. The NVIDIA key is for the address typed beside it: after you change that, type the key again |
 
-The same keys are read live by all adapters (`voice_helpers.py`), so changing
-a setting in the UI affects Telegram, Discord, Slack, and Web at once.
+The adapters read the settings live, so changing them in the UI affects Telegram, Discord, Slack, WhatsApp and Web at once.
 
-NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. If STT provider is
-`nvidia` without `voice.stt_base_url` pointing at a Speech NIM, Kazma skips
-it and falls back to OpenAI then Groq.
+NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. The STT provider
+`nvidia` needs the address of a Speech NIM in `voice.stt_base_url` (else
+`NVIDIA_ASR_URL` or `NVIDIA_STT_URL` in the environment).
+
+**When the chosen provider cannot transcribe** (it has no key or address, is not
+installed, or fails), the web chat, Discord, Slack and WhatsApp try OpenAI and
+then Groq, if Kazma has a key for them. This holds for the local
+`faster-whisper` too: a recording it fails on then leaves your computer. To keep
+every recording at home, choose `faster-whisper` and give Kazma no OpenAI or
+Groq key. Telegram uses only the provider you chose.
 
 ### STT (speech-to-text) providers
 
@@ -150,7 +157,7 @@ it and falls back to OpenAI then Groq.
 | OpenAI | `openai` | Provider card / `OPENAI_API_KEY` | Default; `gpt-transcribe` (`whisper-1` stops on 2027-02-26). A chosen model OpenAI no longer serves is not sent. |
 | Groq Whisper | `groq` | Provider card / `GROQ_API_KEY` | Fastest; great for real-time. |
 | Cohere | `cohere` | Provider card / `COHERE_API_KEY` | Arabic model when language is `ar`; with `auto`, the model that finds the language itself. |
-| NVIDIA Speech NIM | `nvidia` | `voice.stt_base_url` + key | Not the LLM integrate URL. |
+| NVIDIA Speech NIM | `nvidia` | `voice.stt_base_url`, and a key if that server asks for one | Not the LLM integrate URL. |
 | faster-whisper (local) | `faster-whisper` | `pip install faster-whisper` | On-device; no API key. |
 
 ### TTS (text-to-speech) providers
@@ -158,10 +165,13 @@ it and falls back to OpenAI then Groq.
 | Provider | Key | Needs | Notes |
 |---|---|---|---|
 | Edge TTS | `edgetts` | nothing | **Free, no key** — the default. |
-| OpenAI | `openai` | `OPENAI_API_KEY` | `tts-1`. OpenAI stops its speech models on 2027-01-06: from that day it is not offered, and a saved OpenAI voice is read by the first of Edge TTS, Kokoro, Coqui or NVIDIA the install has. Settings → Voice and the web chat say so. |
-| NVIDIA NIM | `nvidia` | `NVIDIA_API_KEY` | |
-| Kokoro (local) | `kokoro` | local install | On-device. |
-| Coqui (local) | `coqui` | local install | On-device. |
+| OpenAI | `openai` | `OPENAI_API_KEY` or provider card | `tts-1`. OpenAI stops its speech models on 2027-01-06: from that day it is not offered, and a saved OpenAI voice is read by the first of Edge TTS, Kokoro, Coqui or NVIDIA the install has. Settings → Voice and the web chat say so. |
+| NVIDIA NIM | `nvidia` | `NVIDIA_API_KEY`, `NGC_API_KEY` or provider card | |
+| Kokoro (local) | `kokoro` | local install | On-device. No API key. |
+| Coqui (local) | `coqui` | local install | On-device. No API key. |
+
+With OpenAI or NVIDIA chosen and no key for it, nothing is read aloud: the reply
+stays in text.
 
 ### Per-platform behavior
 
@@ -170,14 +180,17 @@ it and falls back to OpenAI then Groq.
 | Telegram | Voice/audio note transcribed → text | TTS voice reply **only if** `tts_reply` and this turn was voice |
 | Discord | Audio attachment transcribed → text | Same gate; audio file upload |
 | Slack | Audio file transcribed → text | Same gate; file upload |
+| WhatsApp | Voice note or audio file transcribed → text | Text reply, no automatic voice note |
 | Web UI | `POST /api/voice/stt` | Explicit `POST /api/voice/tts` / live `/ws/voice` (not gated by platform `tts_reply`) |
 
-> If STT is not configured (no key / disabled), an inbound voice note returns
-> a friendly fallback message instead of failing silently.
+> If a voice note cannot be turned into text, Telegram tells you so in the chat.
+> Discord, Slack and WhatsApp hand the note to the agent as a file instead, and
+> do the same while **Voice Subsystem** is off. Telegram then skips a voice note
+> sent without a caption.
 
 Once [Spaces](spaces.md) is on, a voice note belongs to its sender's **Images and
 voice** switch (Settings → People), on every chat app: with it off the note is
-not downloaded or transcribed, the sender is told once in their language, and
+not transcribed, the sender is told once in their language, and
 no reply of theirs is spoken.
 
 ---
@@ -197,11 +210,11 @@ When you send an image or document, the attachment builder
 | Attachment type | Behavior |
 |---|---|
 | **Image** (PNG/JPEG/WEBP/GIF, ≤ 8 MB, vision-capable model) | Inlined as a base64 `image_url` vision block — the LLM sees it directly. Text-only models get a persist-and-stub path instead of `image_url` (avoids provider 400s). |
-| **Document** (PDF/DOCX/XLSX/PPTX/CSV/… when a document parser capability is available) | Saved under `kazma-data/attachments/`. The platform **auto-parses a bounded excerpt** via `DocumentService.read_transient_sync` (in the same isolated document worker as an upload, under the same PDF policy; an excerpt is never sent to a remote parser), wraps it in an untrusted fence (`source="document_attachment"`), and adds a pointer for full content (prefer durable `document_read` / platform tools when the file is also ingested). |
-| **Other / unparsable / over-cap media** | Persisted and represented as a text stub (`file_read` or path hint) so prompt size stays bounded. |
+| **Document** (PDF/DOCX/XLSX/PPTX/CSV/… when a document parser capability is available) | Saved under `kazma-data/attachments/` (with Spaces on, every space but the owner's has its own `attachments/` folder). The platform **auto-parses a bounded excerpt** via `DocumentService.text_layer_sync` (the first 2,000 characters, without OCR, in the same isolated document worker as an upload, under the same PDF policy; an excerpt is never sent to a remote parser), wraps it in an untrusted fence (`source="document_attachment"`), and adds a pointer for full content (prefer durable `document_read` / platform tools when the file is also ingested). |
+| **Other / unparsable media, images over 8 MB** | Persisted and represented as a text stub (`file_read` or path hint) so prompt size stays bounded. |
 
 **Limits (chat gateway attachment path):** 20 MiB per file, 10 files, 50 MiB
-aggregate. The durable [Document Intelligence](./document-intelligence.md)
+aggregate. A file past the tenth, or one that would pass the total, is left out, and the agent is told. The durable [Document Intelligence](./document-intelligence.md)
 platform uses its own intake limits (50 MiB default per file).
 
 The multimodal content follows the OpenAI vision format
@@ -215,18 +228,22 @@ The multimodal content follows the OpenAI vision format
 | Telegram | Photo / document / video / animation captured (was silently dropped) | `sendPhoto` / `sendDocument` / `sendVideo` / `sendAudio` |
 | Discord | Attachments + image embeds | Multipart file upload |
 | Slack | `files` (Socket Mode primary path) | `getUploadURLExternal` → upload → `completeUploadExternal` |
+| WhatsApp | Image, document or audio | Image, document or audio upload |
 | Web UI | `POST /api/chat/upload` (multipart, 20 MB cap) | Shown in the chat, each with a Download button |
 
 ### Sending media on the Web UI
 
 1. Click the attachment (📎) button in the chat box and pick a file.
 2. **Small text files** (≤ 1 MB, `.txt`/`.md`/`.py`/...) are inlined into the
-   message client-side — no upload round-trip.
+   message client-side — no upload round-trip. Only one goes with a
+   message: a second one replaces the first. Only its first 8,000 characters are
+   sent, and the chat does not say when a file was longer.
 3. **Images, PDFs, and binary files** are uploaded via
    `POST /api/chat/upload` and attached to your next message.
 
 The agent can also **produce** media to send back — e.g. `generate_image`
-(multi-backend) writes to `kazma-data/images/` and the path flows out as an
+(multi-backend) writes to `kazma-data/images/` (with Spaces on, every space but the owner's
+has its own `images/` folder) and the path flows out as an
 attachment on supported platforms. The tool reports the format and size read
 from the picture it received, and saves it with the matching file ending.
 
@@ -241,7 +258,7 @@ can open its files.
 
 ## Disabling
 
-Voice and media are opt-in. Voice defaults to `enabled: false`. Media capture
+Voice in the chat apps is opt-in: it defaults to `enabled: false`. Media capture
 is always on where the adapter supports it (it's just data on the message
 contract); if you want to suppress outbound media, that's controlled per-tool
-(the agent only sends attachments it explicitly creates).
+(the agent only sends files it makes, or ones it picks with `send_file`).

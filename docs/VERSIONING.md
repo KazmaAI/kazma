@@ -55,7 +55,13 @@ Only for a deliberate product milestone:
    - `pyproject.toml`
    - `kazma.yaml` → `agent.version`
    - `kazma-gateway/pyproject.toml`
-   - `kazma-tui` falls through to `kazma_core.version` (no hardcode needed)
+   - the fallback number in `kazma-core/kazma_core/version.py`,
+     `kazma-core/kazma_core/cli/ask.py` and `kazma-tui/kazma_tui/__init__.py`
+   - `kazma-core/kazma_core/config_defaults.py`: one more `RetiredDefault` for
+     `agent.version` that holds the old number, like the ones already there
+
+   Then run `uv lock` and `python scripts/shipped_defaults.py --write`, and
+   commit what they change: CI fails without them.
 2. Commit: `chore(version): base 0.10.0 → 0.10.1`
 3. Run **Actions → Release** (from `main`) to create tag `v0.10.1` + GitHub
    Release. Publish every release this way, never by uploading files by hand:
@@ -71,7 +77,8 @@ Do **not** put `+gSHA` into committed version files. Display code adds it.
 
 * Resolves `base` from `pyproject.toml` + short SHA from `HEAD`
 * Optionally creates annotated tag `v{base}` if missing
-* Creates/updates a GitHub Release noting the full `base+gSHA`
+* Creates the GitHub Release noting the full `base+gSHA`; a release that is
+  already published is refused (raise the version first)
 * **Does not** edit version files
 
 ## Local check
