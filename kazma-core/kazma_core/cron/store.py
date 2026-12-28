@@ -168,6 +168,7 @@ class ScheduledJob:
     #: Spaces is enforced the job fires as this account, in its space.
     #: ``created_by`` stays the actor's label for the trail.
     creator: str = ""
+    github_snapshot: str = field(default="", repr=False)
     # Only on the scheduler's in-memory copy. Never persist queue admission
     # across a restart or carry it into the next poll.
     queued_at: datetime | None = field(default=None, compare=False, repr=False)
@@ -271,6 +272,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source", "TEXT NOT NULL DEFAULT ''"),
     ("outside_text", "TEXT NOT NULL DEFAULT ''"),
     ("creator", "TEXT NOT NULL DEFAULT ''"),
+    ("github_snapshot", "TEXT NOT NULL DEFAULT ''"),
 )
 
 _EXTRA_SCHEMA = (
@@ -357,6 +359,7 @@ class FireResult:
     failure_budget: int = 3
     #: How late the fire started after its due time (metrics: p50/p95).
     lateness_s: float = 0.0
+    github_snapshot: str = field(default="", repr=False)
 
 
 #: Alerts handed out per drain pass, at most.
@@ -530,6 +533,7 @@ class SQLiteCronStore:
             series_start=str(val("series_start", "")), created_by=str(val("created_by", "")),
             updated_by=str(val("updated_by", "")), source=str(val("source", "")),
             outside_text=str(val("outside_text", "")), creator=str(val("creator", "")),
+            github_snapshot=str(val("github_snapshot", "")),
         )
 
     async def _jobs(self, sql: str, args: tuple[Any, ...] = ()) -> list[ScheduledJob]:
@@ -642,7 +646,7 @@ class SQLiteCronStore:
                  job.pending_edit, job.pending_cancel, job.finished_at, job.last_outcome,
                  job.last_fire_at, job.delivery_state, job.delivery_error, job.catchup_seconds,
                  job.series_start, job.created_by, job.updated_by, job.source, job.outside_text,
-                 job.creator),
+                 job.creator, job.github_snapshot),
             )
             await self._event(db, job.job_id, "created", actor=job.created_by, source=job.source,
                               detail={"timing": job.timing, "kind": job.kind, "capabilities": job.capabilities})
@@ -682,7 +686,7 @@ class SQLiteCronStore:
             if status == "pending":
                 await db.execute(
                     "UPDATE cron_jobs SET status = 'cancelled', finished_at = ?, last_outcome = 'cancelled', "
-                    "version = version + 1, updated_by = ? WHERE job_id = ? AND status = 'pending'",
+                    "github_snapshot = '', version = version + 1, updated_by = ? WHERE job_id = ? AND status = 'pending'",
                     (self._now_iso(), actor, job_id))
                 outcome = "cancelled"
             elif status == "running":
@@ -698,7 +702,7 @@ class SQLiteCronStore:
                     "WHERE job_id = ? AND state = 'pending'", (self.clock.time(), job_id))
                 await db.execute(
                     "UPDATE cron_jobs SET status = 'cancelled', finished_at = ?, last_outcome = 'cancelled', "
-                    "delivery_state = 'cancelled', version = version + 1, updated_by = ? WHERE job_id = ?",
+                    "github_snapshot = '', delivery_state = 'cancelled', version = version + 1, updated_by = ? WHERE job_id = ?",
                     (self._now_iso(), actor, job_id))
                 outcome = "cancelled"
             else:
@@ -758,6 +762,8 @@ class SQLiteCronStore:
                                          ("series_start", series_start), ("outside_text", outside_text))
                       if v is not None}
             if status == "pending":
+                if prompt is not None and prompt != row["prompt"]:
+                    change["github_snapshot"] = ""
                 sets = ", ".join(f"{k} = ?" for k in change)
                 await db.execute(
                     f"UPDATE cron_jobs SET {sets}, version = version + 1, updated_by = ? "
@@ -906,13 +912,18 @@ class SQLiteCronStore:
                 finished = "" if status == "delivering" else now_iso
             else:
                 status, finished = "failed", now_iso
+            snapshot = result.github_snapshot if result.success else ""
+            if cancel or prompt != row["prompt"]:
+                snapshot = ""
+            elif not snapshot:
+                snapshot = row["github_snapshot"]
             await db.execute(
-                "UPDATE cron_jobs SET status = ?, next_run = ?, timing = ?, prompt = ?, series_start = ?, "
+                "UPDATE cron_jobs SET github_snapshot = ?, status = ?, next_run = ?, timing = ?, prompt = ?, series_start = ?, "
                 "outside_text = ?, "
                 "pending_edit = '', pending_cancel = 0, fire_owner = '', lease_until = 0, fire_due = '', "
                 "last_result = ?, last_outcome = ?, last_fire_at = ?, failure_count = ?, finished_at = ?, "
                 "delivery_state = ?, delivery_error = '' WHERE job_id = ?",
-                (status, norm_iso(nxt) if nxt is not None else row["next_run"], timing, prompt, series_start,
+                (snapshot, status, norm_iso(nxt) if nxt is not None else row["next_run"], timing, prompt, series_start,
                  outside_text,
                  result.result_text or "", result.outcome, now_iso, failures, finished,
                  "pending" if delivery_id is not None else ("" if result.success else row["delivery_state"]),

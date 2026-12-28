@@ -1360,9 +1360,12 @@ class CronScheduler:
             # ``asyncio.wait_for`` ran it in a task of its own, which a second
             # cancel of the fire left running after the fire had ended
             # (tests/test_work_deadlines_stay_in_the_task.py).
+            from kazma_core.cron.weekly_github import incomplete, weekly_check
+
             async with asyncio.timeout(settings.task_budget_seconds):
-                turn = await run_agent_turn(graph=graph, thread_id=str(config["configurable"]["thread_id"]),
-                                            state=state, config=config, persist=False)
+                with weekly_check(job, now.astimezone(zone).date()) as weekly:
+                    turn = await run_agent_turn(graph=graph, thread_id=str(config["configurable"]["thread_id"]),
+                                                state=state, config=config, persist=False)
         except TimeoutError:
             logger.warning("[CronScheduler] %s timed out", job.job_id)
             return FireResult(success=False, outcome="timed_out",
@@ -1381,10 +1384,13 @@ class CronScheduler:
             logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, reason[:200])
             return FireResult(success=False, outcome="turn_failed", result_text=f"Turn failed: {reason[:500]}")
         summary = getattr(turn, "text", "") or ""
+        if weekly is not None:
+            summary = weekly.body or incomplete()
         body = compose_cron_delivery(summary, job.prompt)
         if late:
             body = f"{body}\n\n{late}"
-        return FireResult(success=True, outcome="delivering", result_text=summary, body=body)
+        return FireResult(success=True, outcome="delivering", result_text=summary, body=body,
+                          github_snapshot=weekly.snapshot if weekly else "")
 
     def _build_graph(self, capabilities: str) -> Any:
         builder = self._graph_builder
