@@ -17,7 +17,7 @@
 
 ### Philosophy
 
-Kazma is a **multi-platform autonomous agent framework**: one **LangGraph supervisor brain**, many **mouths** (Telegram/Discord/Slack/Web/TUI/`kazma ask`/`kazma acp`), one **IDE/tool execution layer**, and optional **swarm multi-worker orchestration**. Platform IDs never enter LangGraph state. Danger tools require **HITL** (three execution paths: graph interrupt, swarm bus, pipeline checkpoint) plus one **gate registry** (`hitl_gates.db`). Swarm FanOut is **tri-state**, not first-wins. Config is runtime-mutable via **ConfigStore** (SQLite or Postgres). There is **no** `kazma-memory` package.
+Kazma is a **multi-platform autonomous agent framework**: one **LangGraph supervisor brain**, many **mouths** (Telegram/Discord/Slack/Web/TUI/`kazma ask`/`kazma acp`), one **IDE/tool execution layer**, and optional **swarm multi-worker orchestration**. Platform IDs never enter LangGraph state. Danger tools require **HITL** (three execution paths: graph interrupt, swarm bus, pipeline checkpoint) plus one **gate registry** (`hitl_gates.db`). A shared swarm approval records the first valid approval or denial. Config is runtime-mutable via **ConfigStore** (SQLite or Postgres). There is **no** `kazma-memory` package.
 
 ### Runtime requirements
 
@@ -81,8 +81,8 @@ Kazma is a **multi-platform autonomous agent framework**: one **LangGraph superv
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ SWARM ENGINE                                                                 │
 │  dispatch / broadcast / pipeline / fanout / consult                          │
-│  handoff_guards (depth 5, visits 2) · ReliabilityRegistry (breakers/retry)  │
-│  FanOutBus tri-state HITL · NullBus fail-closed                              │
+│  handoff_guards (depth 5, visits 2) · ReliabilityRegistry (breakers/retry)   │
+│  FanOutBus shared HITL decision · NullBus + dashboard bridge                 │
 │  TaskStore (SQLite|Postgres) · SSE bridge · checkpoint_manager               │
 └───────────────────────────────┬──────────────────────────────────────────────┘
                                 │
@@ -329,7 +329,7 @@ kazma/
 | Persistence | `task_store.py` (SQLite\|Postgres) |
 | Lifecycle | `task_lifecycle.py`, `task_control.py` |
 | HITL pipeline | `checkpoint.py`, `checkpoint_manager.py` |
-| Bus | `bus.py` + platform adapters; FanOut **tri-state** HITL |
+| Bus | `bus.py` + platform adapters; FanOut **shared decision** HITL |
 | Autoscaler | `autoscaler.py` (`maybe_scale` only on `NoCapableWorkersError`) |
 | Gate registry | `checkpoint_manager._gate_register_pipeline` / `_gate_settle_pipeline` |
 | Memory | V2 `recall.search` via phonebook (fenced); not a 4-layer adapter |
@@ -338,7 +338,7 @@ kazma/
 
 | Service | Module | Cycle |
 |---------|--------|-------|
-| Swarm message bus | `swarm/bus.py` | Pub approval/report/alerts; FanOut tri-state |
+| Swarm message bus | `swarm/bus.py` | Pub approval/report/alerts; FanOut shared decision |
 | Cron scheduler | `cron/scheduler.py` | Must have `graph_builder=`; `delivery_target` at schedule time |
 | Memory worker | `memory/worker_bootstrap.py` | Eight schedulers (6h backup, 6h sleep, 24h reconsolidation, 15m GC, digest, ledger, drill, session purge) |
 | SSE telemetry | `telemetry_route.py` | Stream until `is_shutting_down` |

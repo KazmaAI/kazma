@@ -1128,7 +1128,14 @@ def _swarm_timeout(case: tuple[str, str]) -> bool:
     return reason in message and "17" in message and "42" in message
 
 
+def _worker_off(case: tuple[str, str]) -> bool:
+    from kazma_core.swarm.registry import WorkerEntry, worker_refusal
+
+    return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
+
+
 PAIRS: list[Pair] = [
+    Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),
@@ -2500,6 +2507,9 @@ DECLARED: dict[str, str] = {
                                     "strings that language_lock.in_their_language chooses between; "
                                     "nothing is decided by Arabic text; "
                                     "tests/test_content_refusal_failover.py",
+    M + "swarm/dispatch_helpers.py": "the heading above what a step had written when its time ended, two fixed "
+                                     "strings that language_lock.in_their_language chooses between; nothing is "
+                                     "decided by Arabic text; tests/test_swarm_step_keeps_findings.py (both)",
     M + "reasoning_text.py": "the marks a sentence ends with before a closing tag: the Arabic question "
                              "mark beside the Latin ones, one rule for both languages; "
                              "tests/test_reasoning_is_never_the_answer.py (both)",

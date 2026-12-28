@@ -55,7 +55,7 @@ def _as_sent(messages: list[dict]) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_the_bounce_never_ends_the_request_with_the_answer(runtime_on):
+async def test_the_bounce_never_ends_the_request_with_the_answer(runtime_on, monkeypatch):
     from kazma_core.agent.plan_fence import is_graph_nudge
     from kazma_core.agent.state import NodeName
     from kazma_core.agent.task_check import task_check_node
@@ -71,7 +71,25 @@ async def test_the_bounce_never_ends_the_request_with_the_answer(runtime_on):
         "max_iterations": 15,
     })
     assert res["next_node"] == NodeName.SUPERVISOR and res["no_plan_bounce"] == 1
-    sent = _as_sent(res["messages"])
+    # The graph must send the prompt but never checkpoint it as another
+    # request. Inspect the real provider input after system-note hoisting.
+    from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp
+
+    from tests._no_models import keep_models_out
+
+    keep_models_out(monkeypatch)
+    calls = []
+
+    class Recorder:
+        async def chat(self, messages, **kwargs):
+            calls.append(_as_sent(messages))
+            return _FakeResp(content="DONE")
+
+    await _build_real_graph(Recorder()).ainvoke(
+        {**res, "iteration": 2, "thread_id": "t-burnin-bounce", "max_iterations": 15},
+        {"configurable": {"thread_id": "t-burnin-bounce"}, "recursion_limit": 10},
+    )
+    sent, = calls
     assert sent[-1]["role"] == "user", [m["role"] for m in sent]
     assert is_graph_nudge(sent[-1]["content"])
 

@@ -17,13 +17,16 @@ description: Kazma Swarm Orchestration — code-audited reference
 ### 1.0 Platform bus (HITL / progress)
 
 Outbound swarm progress + danger-tool approvals go through `SwarmMessageBus`
-(`swarm/bus.py`). On Web boot (`app.py`):
+(`swarm/bus.py`). On Web boot (`kazma_gateway/chat_adapters.py`):
 
-- Every configured platform adapter (Telegram / Discord / Slack) is collected.
-- **One** adapter → wired directly.
+- The gateway collects eligible swarm senders (enabled, with a token and, for
+  Discord and Slack, a destination channel).
+- **One** sender → wired directly.
 - **Two or more** → wrapped in `FanOutBusAdapter` so stream/report/alert fan
-  out to all platforms, and an approval card is posted on each.
-- None configured → `NullBusAdapter` (fail-closed for danger tools).
+  out to all platforms. Approval delivery follows the request's space and
+  available destinations.
+- No eligible sender → `NullBusAdapter`. An available dashboard can receive
+  the approval request; a required approval must be obtained before execution.
 - Danger tools on this path go through `SafetyMiddleware.check()`. Which tools
   ask is the graph's own floor: `is_danger_tool()` is
   `safety.hitl.approval_floor()`, the tier rule `requires_approval()` uses, so
@@ -59,7 +62,7 @@ Outbound swarm progress + danger-tool approvals go through `SwarmMessageBus`
   the whole call the gate record keeps, with the card's hash, and while the
   request waits it has **Approve** and **Deny**: one more place to give the same
   decision, recorded as `web` with the signed-in user (an operator's action;
-  reading is open to any signed-in user). A swarm request is never on the
+  signed-in users can read approvals available in their space). A swarm request is never on the
   dashboard's pending list, which admits a gate by the chat session it belongs
   to. Two identical calls asking at once are two requests, each with its own
   gate record.
@@ -75,18 +78,22 @@ run in a context with no authority at all (`detached_context`).
 
 - **Roles** (`kazma_ui/swarm_panel/route_roles.py`). Every `/api/swarm/*` route
   is in `SWARM_ROUTE_ROLES`, enforced by the routers' `RoleCheckedRoute`:
-  reading (GET) needs a signed-in user; anything that runs, changes or routes
+  reading (`GET`) needs a signed-in user. With Spaces enforced, a task is read
+  only in its space, and the install's worker totals, breakers and output
+  target only by the administrator.
+  Anything that runs, changes or routes
   swarm work (dispatch, approve, reject, cancel, retry, workers and their
   system prompts, templates, the output target, breaker resets, start/stop)
   needs the admin decision. A route missing from the table is refused as
   admin-only, and `tests/test_swarm_route_roles.py` fails until it is listed.
 - **A single-operator surface** (decision D1,
-  `swarm/single_operator.py`). Swarm tasks are not separated per user, so on an
-  install with platform users (or `KAZMA_MULTI_USER=1`) every swarm surface
-  refuses: the Web API answers `409 swarm_single_operator`, the page says so in
-  its language, and the chat `/swarm` command and the agent's `dispatch_swarm` /
-  `check_swarm_task` reply with the reason. A settings store that cannot answer
-  refuses too.
+  `swarm/single_operator.py`). With Spaces enforced, swarm work runs in the
+  authorized space. Legacy multi-user installations without Spaces (platform
+  users or `KAZMA_MULTI_USER=1`) use the single-operator restriction: every
+  swarm surface refuses — the Web API answers `409 swarm_single_operator`, the
+  page says so in its language, and the chat `/swarm` command and the agent's
+  `dispatch_swarm` / `check_swarm_task` reply with the reason. A settings store
+  that cannot answer refuses too.
 - **Routing a result to another chat** with the chat command's
   `-> platform:chat` suffix is admin-only, like `/swarm config`.
 
@@ -125,9 +132,9 @@ run in a context with no authority at all (`detached_context`).
 
 An admitted task keeps its slot until its ending is stored. The limit
 counts the tasks that still hold a slot. Finishing the run does not free
-the slot. The write of the ending does. A paused task keeps its slot while
-it waits on a person. A paused pipeline restored at boot does not count
-against admission, as the run section above says. A task whose ending is
+the slot. The write of the ending does. A paused task releases its admission
+slot. Resuming it requires available capacity. This also applies to paused
+pipelines restored at startup. A task whose ending is
 recorded is not active to any caller while that write is still in flight.
 The list of active tasks leaves it out, a lookup does not return it, and
 cancel does not record "cancelled" over a success.
@@ -309,15 +316,15 @@ def __init__(
 | Attribute | Type | Purpose |
 |---|---|---|
 | `_workers` | `dict[str, SwarmWorker]` | Registered workers. |
-| `_active_tasks` | `dict[str, SwarmTask]` | Tasks that hold an admission slot. A finished task stays until its ending is stored, and is not active to a caller while it does ([Admission slots](#admission-slot)). |
+| `_active_tasks` | `dict[str, SwarmTask]` | Tasks tracked by the engine. Admission counts the entries that currently occupy a slot. A finished task stays until its ending is stored, and is not active to a caller while it does ([Admission slots](#admission-slot)). |
 | `_task_handles` | `dict[str, asyncio.Task]` | Handles for cancel. |
 | `_task_history` | `dict[str, SwarmTask]` | LRU-capped (`_max_history=500`). |
 | `_routing_engine` | `UnifiedRouter` | Auto-routing for `workers=["auto"]`. |
 | `_reliability` | `ReliabilityRegistry` | Breakers/retries/timeouts/validators/concurrency. |
 | `_checkpoint_handler` | `HITLCheckpointHandler` | Paused-pipeline state. |
 | `_checkpoint_mgr` | `CheckpointManager` | Checkpoint persistence + timeouts. |
-| `_task_store` | `TaskStore` | SQLite persistence. |
-| `_metrics_collector` | `MetricsCollector` | In-memory + SQLite metrics. |
+| `_task_store` | `TaskStore` | Task persistence through the configured SQLite or Postgres backend. |
+| `_metrics_collector` | `MetricsCollector` | In-memory metrics, persisted through the configured task store. Separate from the Prometheus registry. |
 | `_tracing_emitter` | `TracingEmitter` | In-house span emitter. |
 | `_phonebook` | `WorkerPhonebook` | Topology/DAG worker lookup. |
 | `_sse` | `SseBridge` | SSE event bridge. |
@@ -380,7 +387,7 @@ before a refusal too. A task the autoscaler took records it there
 - **HITL checkpoints** — `task.metadata["hitl_checkpoints"]` is a set of 1-based step indices. At a checkpoint, execution pauses with `status="paused"` and checkpoint metadata.
 - **Hand-on** — the next step gets the previous worker's output and the blackboard **fenced** (§1.0d).
 - **Resume** — `patterns.resume_pipeline`, after the last journaled step (§1.0c).
-- **Post-processing** (`patterns._finalize_pipeline`) runs four hooks: LLM "Refiner" synthesis, self-improvement, pipeline logger, then returns `PatternExecution`.
+- **Post-processing** (`patterns._finalize_pipeline`) runs the Refiner on success, invokes self-improvement, records pipeline output and returns `PatternExecution`.
 - **The Refiner** (Swarm audit SW-E15, decision D8: fixed). A pipeline that
   succeeded -- on its first run or a resume -- is distilled by one model call
   into a report. The report is the result's `synthesized_output` (the page's
@@ -417,9 +424,9 @@ before a refusal too. A task the autoscaler took records it there
 | `collect` | Metadata only; no aggregated output. |
 | `first_valid` | First successful result. |
 | `merge_all` | Join `[worker] output` blocks. |
-| `vote` | Majority tally; ties broken by first-seen order. |
+| `vote` | Selects the most frequent trimmed output among successful workers. Ties use first-seen order. |
 | `synthesize` | LLM synthesis via `_SYNTHESIS_SYSTEM_PROMPT`, each worker's output fenced; deterministic fallback `_fallback_synthesis`. |
-| *(unknown)* | Raises `ValueError`. |
+| *(unknown)* | Raises `ValueError` when there are successful outputs to aggregate. |
 
 A synthesis (here and in a consult) is the task's to account, like the
 Refiner's: its tokens and cost join the task's totals and `metadata.synthesis`,
@@ -512,7 +519,7 @@ The breaker is read off the event loop (`ReliabilityRegistry.breaker_for_dispatc
 
 | Field | Default |
 |---|---|
-| `max_retries` | `3` |
+| `max_retries` | `0` |
 | `base_delay` | `1.0` s |
 | `max_delay` | `60.0` s |
 | `jitter` | `True` |
@@ -526,7 +533,7 @@ Exponential backoff: `base_delay * 2**(attempt-1)`. One taxonomy with the LLM la
 | `default_timeout` | `300.0` s |
 | `on_timeout` | `fail` \| `retry` \| `skip` |
 
-Uses `asyncio.wait_for`. On timeout returns `\{"status": "timeout", ...\}` with optional `retry=True` / `skipped=True`.
+Uses `asyncio.timeout` with the effective worker deadline. On timeout returns `\{"status": "timeout", ...\}` with optional `retry=True` / `skipped=True`.
 
 ### 5.4 OutputValidator (`swarm/reliability.py`)
 
@@ -636,7 +643,7 @@ A pipeline can pause at configured steps for human approval.
 ### 8.1 Flow
 
 1. `SwarmEngine._handle_pipeline_checkpoint` delegates to `CheckpointManager.handle_pipeline_checkpoint`, which also `_gate_register_pipeline` (HITL Gate Registry — one row per pause).
-2. The manager stores state, **arms an auto-reject timeout** if `task.metadata["checkpoint_timeout"] > 0`, sets task status to `PAUSED`, and persists to SQLite.
+2. The manager stores state, **arms an auto-reject timeout** if `task.metadata["checkpoint_timeout"] > 0`, sets task status to `PAUSED`, and saves the checkpoint through the configured task store when one is available.
 3. Approval: `SwarmEngine.approve_checkpoint` cancels the timeout, settles the registry row, sets `checkpoint.status="approved"`, pops the paused entry, and resumes from `next_step = checkpoint.step + 1` via `resume_pipeline(...)`.
 4. Rejection: `SwarmEngine.reject_checkpoint` delegates to the handler and settles the gate.
 5. **T-2:** a pipeline timeout must **finalize the task and `settle_gate`**. One without the other leaves a live card or an orphan row.
@@ -662,7 +669,7 @@ A pipeline can pause at configured steps for human approval.
 | `total_tokens` | Token sum. |
 | `total_cost` | USD sum. |
 
-Flushes to `TaskStore.record_worker_metric` on every record, in a thread. Exposed via REST at `GET /api/swarm/workers/\{name\}/metrics`.
+With a task store configured, each record triggers a metric write. Event-loop callers schedule the write in a background thread; synchronous callers write directly. Exposed via REST at `GET /api/swarm/workers/\{name\}/metrics`.
 
 Swarm bookkeeping that fails and loses evidence or a decision is a WARNING and
 counts `kazma_swarm_failures_total{site}` on `GET /metrics`: `running_row` (the
@@ -802,7 +809,7 @@ so the swarm works with zero pre-registered workers.
   (`models.defaults.<kind>` from Settings → Models) → heuristic best-match by
   model-id patterns → active profile fallback. Env-lock (`KAZMA_MODEL`) always wins.
 - **UI.** Manage templates in the Swarm panel → **Templates** tab
-  (REST: `GET/POST/DELETE /api/swarm/templates`, `POST /api/swarm/autoscaler/reap`).
+  (REST: `GET /api/swarm/templates`, `POST /api/swarm/templates`, `DELETE /api/swarm/templates/\{name\}`, `POST /api/swarm/autoscaler/reap`).
 - **The autoscaler is template-driven, not LLM-per-task.** Keyword tokens + id
   heuristics get ~80% of the value at ~0 cost; the dormant `ModelRouter` graph
   hook (`model_router=None` in `agent_runner.py`) remains available for a future
@@ -816,7 +823,7 @@ so the swarm works with zero pre-registered workers.
 - **No line numbers here.** This page names files and symbols; line numbers drifted (the approve and reject routes moved by about 90 lines) and are not kept.
 - **Symbol `_MAX_VISITS` vs `MAX_VISITS`:** the engine docstring uses the underscored form, but the exported constant is `MAX_VISITS`. Same value (2).
 - **The registry holds only the workers you add and your changes to workers from `kazma.yaml`.** To let the file count again for a worker you edited or removed, stop Kazma and take that worker's row out of `swarm_registry.json`. The registry ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
-- **Prometheus exists on the app** (`GET /metrics`). Swarm `MetricsCollector` is a separate SQLite snapshot — not a second Prom registry.
+- **Prometheus exists on the app** (`GET /metrics`). Swarm `MetricsCollector` keeps in-memory metrics and can persist them through the configured task store — not a second Prom registry.
 - **Soul is ConfigStore / WorkerRegistry**, never `agent_evolution.json` and never a markdown `SOUL.md`.
 - Binding HITL rules: AGENTS.md §7 (one shared decision per bus request), §30 (registry), collision H-8/H-9/H-12/T-2.
 - **Swarm audit 2026-10-13** (`docs/audits/AUDIT_SWARM_2026-10-13.md`, tracker `docs/plans/SWARM_INDUSTRIAL_HARDENING_GOAL.md`): the approval boundary, run ownership, effect evidence, the live page and stream, roles, fences and signals above are its Stages 1–5.
