@@ -451,11 +451,16 @@ class IdeService:
         receipt: dict[str, str] = {}
 
         def unchanged() -> bool:
-            current = self._read_file_sync(rel_path).get("mark")
+            found = self._read_file_sync(rel_path)
+            current = found.get("mark")
+            if not current and found.get("error"):
+                receipt["error"] = found["error"]
             if current and current != over:
                 receipt["changed"] = current
             return current == over
 
+        if over and not await asyncio.to_thread(unchanged):
+            return {"ok": False, "path": rel_path, "error": _said("ide.save_changed", path=rel_path), **receipt}
         capture = editor_receipt.set(receipt if over else None)
         token = still_wanted.set(unchanged if over else None)
         try:

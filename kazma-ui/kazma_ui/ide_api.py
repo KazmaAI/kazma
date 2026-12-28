@@ -104,7 +104,7 @@ def create_ide_router() -> APIRouter:
             content = ""
         try:
             service = await _service()
-            if "over" in payload:
+            if payload.get("over") is not None:
                 return await service.write_file(path, str(content), over=str(payload["over"]))
             return await service.write_file(path, str(content))
         except Exception as exc:  # pragma: no cover - defensive

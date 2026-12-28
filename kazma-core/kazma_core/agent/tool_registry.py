@@ -817,6 +817,7 @@ class LocalToolRegistry:
         # the graph's interrupt() is the only gate and a second bus prompt
         # would deadlock the turn (the bus waits for an approval the user
         # already gave to the graph).
+        write_mark = None
         if not _hitl_already_approved and not _graph_is_authority:
             try:
                 import json as _json
@@ -860,6 +861,11 @@ class LocalToolRegistry:
                     # audit SW-S02: an argument named task_id approved every
                     # later call carrying it), and the card shows every
                     # argument, bounded by the card itself (SW-S03).
+                    if tool_name == "file_write":
+                        from kazma_core.tools.file_write import approved_write, file_mark, still_wanted
+
+                        if still_wanted.get() is None:
+                            write_mark = await asyncio.to_thread(file_mark, arguments.get("path"))
                     approved = await safety.check(
                         tool_name=tool_name,
                         tool_args=_json.dumps(arguments, default=str),
@@ -913,7 +919,12 @@ class LocalToolRegistry:
                 note_effect_invocation(tool_name)
                 _invoked = True
                 if tool.is_async:
-                    result = await tool.func(**arguments)
+                    token = approved_write.set((write_mark, "")) if write_mark else None
+                    try:
+                        result = await tool.func(**arguments)
+                    finally:
+                        if token is not None:
+                            approved_write.reset(token)
                 else:
                     # Run sync functions in a thread pool
                     result = await asyncio.to_thread(lambda: tool.func(**arguments))

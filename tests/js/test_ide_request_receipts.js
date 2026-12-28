@@ -60,6 +60,11 @@ function page(prompt) {
     await app.open("b");
     await app.save();
     app.switchTab("a");
+    const post = app._post;
+    app._post = async () => { throw new Error("lost"); };
+    await app.save();
+    assert.equal(app._activeTab().asked?.mark, "second");
+    app._post = post;
     disk = "third";
     await app.save();
     assert.equal(notices.at(-1), "ide.save_changed");
@@ -76,5 +81,17 @@ function page(prompt) {
     await app.newFile();
     assert.equal(app.tabs.length, 3);
     assert.equal(buffer, text);
+    const writes = [];
+    app._post = async (_, body) => { writes.push(body.content); return {ok:true, mark:"next"}; };
+    const first = app.save();
+    buffer += "!";
+    await first;
+    assert.ok(app.dirty);
+    const pending = app.save();
+    buffer += "?";
+    await app.save();
+    await pending;
+    assert.deepEqual(writes, [text, text + "!", buffer]);
+    assert.equal(app._extractPathFromResult("Wrote 1 lines, 3 bytes to a.txt"), "a.txt");
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

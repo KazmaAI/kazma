@@ -805,18 +805,19 @@ function ideApp() {
     },
 
     // ── Save (HITL-gated via file_write) ──
-    async save() {
-      var tab = this._activeTab();
-      if (!tab || tab.saving || !tab.mark) return;
-      var saved = this.getContent();
+    async save(queuedTab) {
+      var tab = queuedTab || this._activeTab();
+      if (!tab || !tab.mark) return;
+      if (tab.saving) { tab.saveAgain = true; return; }
+      var saved = tab === this._activeTab() ? this.getContent() : tab.content;
       var over = tab.asked && tab.asked.text === saved ? tab.asked.mark : tab.mark;
-      tab.asked = null;
       tab.saving = true;
       this.busy = true;
       try {
         var data = await this._post('/api/ide/write', {
           path: tab.path, content: saved, over: over,
         });
+        tab.asked = null;
         if (data.changed) {
           tab.asked = { text: saved, mark: data.changed };
           var warning = this._tx('ide.save_changed', '', { path: tab.path });
@@ -842,6 +843,11 @@ function ideApp() {
       } finally {
         tab.saving = false;
         this.busy = false;
+        if (tab.saveAgain) {
+          tab.saveAgain = false;
+          var latest = tab === this._activeTab() ? this.getContent() : tab.content;
+          if (latest !== saved && this.tabs.includes(tab)) await this.save(tab);
+        }
       }
     },
 
@@ -1332,7 +1338,8 @@ function ideApp() {
     _extractPathFromResult(resultText) {
       if (!resultText) return null;
       var text = typeof resultText === 'string' ? resultText : String(resultText);
-      // The file_write tool returns "Wrote <path>" or similar.
+      var written = text.match(/^Wrote \d+ lines, \d+ bytes to (.+)$/i);
+      if (written) return written[1];
       // The file_delete tool returns "Deleted: <path>".
       var match = text.match(/(?:Wrote|Written|Deleted?|Saved)[:\s]+([^\s,\n]+)/i);
       return match ? match[1].replace(/['"]/g, '') : null;

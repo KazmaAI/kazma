@@ -192,6 +192,9 @@ def test_only_readable_workspace_files_get_approval_marks(editor, monkeypatch):
     folder = editor.folder
     assert file_mark("missing") == "gone"
     assert file_mark("../outside.txt") is None
+    with monkeypatch.context() as granted:
+        granted.setattr("kazma_core.tools.file_write.check_path_access", lambda *a: SimpleNamespace(allowed=True))
+        assert file_mark("../outside.txt") is None
     assert file_mark(".") is None
     with (folder / "large").open("wb") as stream:
         stream.truncate(8 * 1024 * 1024 + 1)
@@ -221,9 +224,11 @@ def test_save_over_changed_file(editor, content):
     read = "/api/ide/read?path=draft.txt"
     original = editor.get(read).json()["mark"]
     target.write_bytes(b"other")
+    editor.safety.check.reset_mock()
     refused = _ask(editor, "write", dict(body, over=original))
+    editor.safety.check.assert_not_awaited()
     assert not refused["ok"] and target.read_bytes() == b"other"
-    assert refused["changed"] == editor.get(read).json()["mark"]
+    assert refused["changed"] == editor.get(read).json()["mark"] and refused["error"]
     saved = _ask(editor, "write", dict(body, over=refused["changed"]))
     assert saved["ok"] and saved["mark"] == original
     target.unlink()
@@ -231,7 +236,24 @@ def test_save_over_changed_file(editor, content):
     assert _ask(editor, "write", dict(body, over="gone"))["ok"]
 
 
-@pytest.mark.parametrize("case", ["changed", "created", "same", "legacy", "yolo"])
+def test_null_over(editor):
+    editor.safety.check.return_value = True
+    assert _ask(editor, "write", dict(path="note.py", content="ok", over=None))["ok"]
+
+
+def test_worker_write_wait(editor):
+    target = editor.folder / "note.py"
+
+    def answer(**kwargs):
+        target.write_bytes(b"other")
+        return True
+
+    editor.safety.check.side_effect = answer
+    result = asyncio.run(get_tool_registry().execute("file_write", {"path": target.name, "content": "mine"}))
+    assert target.read_bytes() == b"other" and result["refused"]
+
+
+@pytest.mark.parametrize("case", ["changed", "created", "same", "legacy", "yolo", "delete", "twice", "outside", "again"])
 def test_chat_write_card(editor, monkeypatch, case):
     from kazma_core.agent.graph_builder import build_supervisor_graph
     from kazma_core.agent.tool_registry import LocalToolRegistry
@@ -252,8 +274,13 @@ def test_chat_write_card(editor, monkeypatch, case):
     if case != "created":
         target.write_bytes(b"old")
     registry = LocalToolRegistry()
+    calls = [("file_write", {"path": target.name, "content": "mine"})]
+    if case == "delete":
+        calls.insert(0, ("file_delete", {"path": target.name}))
+    if case in ("twice", "outside"):
+        calls.insert(0, ("file_write", {"path": target.name, "content": "first"}))
     graph = build_supervisor_graph(
-        llm=_Script([[("file_write", {"path": target.name, "content": "mine"})]]),
+        llm=_Script([calls]),
         system_prompt="base", tool_definitions=registry.get_tool_definitions(),
         tool_executor=registry, cost_breaker=create_cost_breaker(),
         authority=create_authority(model="test", window=128000), tracer=KazmaTracer(backend="console"),
@@ -266,14 +293,24 @@ def test_chat_write_card(editor, monkeypatch, case):
         card, iid = _run(_card(graph, thread))
         if case == "legacy":
             card = {k: v for k, v in card.items() if k != "file_marks"}
-        if case != "same":
+        if case == "again":
+            monkeypatch.setattr("kazma_core.agent.graph_tool_worker._forget_changed", lambda *a: True)
+            _run(graph.ainvoke(build_resume_command(card, approved=True, interrupt_id=iid), _config(thread)))
+            repeated, iid = _run(_card(graph, thread))
+            assert repeated["file_marks"] == card["file_marks"]
+            card = repeated
+            monkeypatch.setattr("kazma_core.agent.graph_tool_worker._forget_changed", lambda *a: False)
+        if case not in ("same", "delete", "twice"):
             target.write_bytes(b"other")
-        answer = build_resume_command(card, approved=True, interrupt_id=iid)
+        answer = build_resume_command(card, approved=True, interrupt_id=iid, extra={"file_marks": {"fake": "gone"}})
+        assert answer.resume[iid].get("file_marks") == card.get("file_marks")
         _run(graph.ainvoke(answer, _config(thread)))
         snap = _run(graph.aget_state(_config(thread)))
     assert not snap.next
     result = _tool_text(snap, "file_write")
-    if case in ("changed", "created"):
+    if case == "outside":
+        assert sum("nothing was written" in str(r.get("content")) for r in snap.values["tool_results"].values()) == 2
+    if case in ("changed", "created", "outside", "again"):
         assert target.read_bytes() == b"other", result
         if case == "created":
             assert "تغيّر" in result and "لم يُكتب شيء" in result and "اقرأ" in result
