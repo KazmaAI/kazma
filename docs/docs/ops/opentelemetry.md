@@ -3,7 +3,8 @@
 > This page is published at [kazma.ai/docs/opentelemetry/](https://kazma.ai/docs/opentelemetry/) ([Arabic](https://kazma.ai/ar/docs/opentelemetry/)).
 
 Kazma emits [OpenTelemetry GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
-for every LLM call and every tool execution. If your organisation already runs
+for its model calls that are not streamed and for every run of one of its own
+tools ([where it is wired](#where-it-is-wired)). If your organisation already runs
 an OTel collector, Kazma's agent traces appear in it with no integration work
 and no Kazma-specific exporter, because the attribute names are the
 industry-standard ones rather than names we invented.
@@ -61,7 +62,7 @@ has never heard of Kazma:
 | Span | Kind | Name | Key attributes |
 |---|---|---|---|
 | LLM call | `CLIENT` | `chat {model}` | `gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons` |
-| Tool execution | `INTERNAL` | `execute_tool {name}` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.call.id` |
+| Tool execution | `INTERNAL` | `execute_tool {name}` | `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.tool.type` |
 
 A real trace from a live turn:
 
@@ -91,7 +92,7 @@ collide with a future convention attribute: `kazma.llm.duration_ms`,
 
 ## What you deliberately do not get
 
-**No prompts. No completions. No tool arguments. No tool results.**
+**No prompts, completions, tool arguments or tool results are written to a span's attributes.**
 
 The conventions make message capture opt-in precisely because it is a
 data-exfiltration surface. A product whose pitch is *your agent, your box*
@@ -101,9 +102,11 @@ no flag that turns them on.** Adding one is a decision with a privacy argument
 attached, not a config default, and a test fails if the strings reappear in the
 module.
 
-What ships is metadata: model, token counts, finish reasons, latency, tool
-names, error types. That is enough for cost attribution, latency budgets and
-failure rates, which is what the dashboard is for.
+What ships is metadata: provider and model, the token limit and temperature asked
+for, token counts, finish reason, the response's id, the number of tool calls,
+latency, tool names, whether a tool ended in an error, and the error of a call
+that failed. That is enough for cost attribution,
+latency budgets and failure rates, which is what the dashboard is for.
 
 ## It cannot break a turn
 
@@ -115,17 +118,18 @@ The one thing the guard must **not** swallow is your own exception. An early
 draft wrapped the span body in a broad `except Exception` intending to absorb
 failures in the span machinery, and it caught the caller's re-raised error
 instead — which would have reported every failed LLM call and every failed tool
-as a success. Two tests caught it before it shipped, and four more now pin the
+as a success. Tests caught it before it shipped and now pin the
 behaviour on both the instrumented and the no-OpenTelemetry path, including
 `KeyboardInterrupt`, so it cannot come back quietly.
 
 ## Where it is wired
 
-Both chokepoints, so coverage does not depend on call sites remembering:
+Two places, so coverage does not depend on call sites remembering:
 
 - `LLMProvider.chat()` → wraps `_chat_inner()`
 - `LocalToolRegistry.execute()` → wraps `_execute_inner()`
 
-Every LLM call and every tool execution in Kazma passes through one of those
-two, which is the same property the approval gate relies on (see
-[Threat model](https://github.com/KazmaAI/kazma/blob/main/docs/THREAT_MODEL.md)).
+A model call gets a span when it is not streamed: swarm workers, the council,
+research. The answers in a chat are streamed, so their model calls have none;
+with `KAZMA_LLM_STREAM=0` they get one too. Models reached through Anthropic's
+own API or Bedrock have no span, and neither has a tool of an MCP server.
