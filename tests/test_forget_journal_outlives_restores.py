@@ -566,7 +566,15 @@ def test_a_restore_that_cannot_prepare_changes_nothing(mem, monkeypatch, stop):
     assert (elsewhere / "kept.txt").read_text(encoding="utf-8") == "kept"
 
 
-def test_the_private_copy_is_declared_and_in_no_backup():
-    from kazma_core.store_registry import DATA_DIR_ENTRIES
+@pytest.mark.parametrize("name", ["memory_state.db", "notes.db", "ذاكرة العمل.db"])
+def test_the_private_copy_is_declared_and_in_no_backup(tmp_path, name):
+    from kazma_core.backup.universal import selectable_databases
+    from kazma_core.memory.backup import _private_folder
+    from kazma_core.store_registry import DATA_DIR_ENTRIES, carried_in_bundle
 
-    assert not DATA_DIR_ENTRIES[".memory_state.db.restore"].backed_up
+    folder = _private_folder(tmp_path / name)
+    folder.mkdir()
+    stage = folder / "memory_state.db"
+    stage.touch()
+    assert stage not in selectable_databases(tmp_path) and not carried_in_bundle(folder.name)
+    assert not DATA_DIR_ENTRIES[folder.name].backed_up

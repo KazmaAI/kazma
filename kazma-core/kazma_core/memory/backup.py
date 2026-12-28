@@ -259,7 +259,7 @@ _restore_lock = threading.Lock()
 
 def _private_folder(live: Path) -> Path:
     """Where a restore prepares its copy (``store_registry.DATA_DIR_ENTRIES``)."""
-    return live.with_name(f".{live.name}.restore")
+    return live.with_name(".memory_state.db.restore")
 
 
 def _remove_private_copy(live: Path) -> None:
@@ -308,7 +308,7 @@ def _prepare_and_copy(src: Path, live: Path) -> int:
     from kazma_core.security.file_access import create_private, restrict_to_owner
 
     folder = _private_folder(live)
-    stage = folder / live.name
+    stage = folder / "memory_state.db"
     with _restore_lock:
         _remove_private_copy(live)
         free = _free_bytes(live.parent)

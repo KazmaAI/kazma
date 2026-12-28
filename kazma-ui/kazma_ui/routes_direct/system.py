@@ -291,21 +291,21 @@ def register_system_routes(self: Any) -> None:
     @self.app.get("/api/system/memory/backups")
     def _list_memory_backups():
         """Show only copies accepted by Restore."""
+        from contextlib import suppress
+
         from kazma_core.memory.backup import memory_backup_files
 
         try:
             backups: list[dict[str, Any]] = []
             for f in sorted(memory_backup_files(), reverse=True):
-                try:
+                with suppress(OSError):
                     st = f.stat()
-                except Exception:
-                    continue
-                backups.append({
-                    "name": f.name,
-                    "size": st.st_size,
-                    "timestamp": int(st.st_mtime),
-                    "path": str(f),
-                })
+                    backups.append({
+                        "name": f.name,
+                        "size": st.st_size,
+                        "timestamp": int(st.st_mtime),
+                        "path": str(f),
+                    })
             return {"backups": backups}
         except Exception as e:
             from fastapi import HTTPException
