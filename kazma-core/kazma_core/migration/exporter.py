@@ -43,6 +43,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from kazma_core.errors import described_error
 from kazma_core.migration.bundle import (
@@ -79,9 +80,13 @@ def _installation_problem(data_dir: Path, backend: str) -> str | None:
     """
     if not data_dir.is_dir():
         return f"There is no Kazma data folder at {data_dir}."
+    from kazma_core.env_files import env_file_ladder
     from kazma_core.store_registry import STORES
 
     if any((data_dir / name).is_file() for name in STORES):
+        env = data_dir.parent / ".env"
+        if env.is_file() and env.resolve() not in [read.resolve() for read in env_file_ladder()]:
+            return f"The settings file {env} was not read: it names the database and holds the vault's key."
         return None
     return (f"{data_dir} holds no Kazma installation: none of Kazma's stores is there "
             f"(settings backend {backend}).")
@@ -137,8 +142,7 @@ _SKIP_INSIDE = frozenset({"__pycache__", "node_modules"})
 
 
 def _database_error(message: str, exc: Exception) -> str:
-    # A portable manifest must never include verbose development diagnostics.
-    # It also needs plain strings because asdict deep-copies its values.
+    # The manifest travels: plain words and a reference, never the diagnostics.
     info = described_error(message, exc, level=logging.WARNING)
     return f"{message} ({info.code}, ref: {info.ref})."
 
@@ -174,7 +178,7 @@ def export_bundle(
     if problem:
         raise ExportRefused(
             f"{problem} Run `kazma migrate export` from the install's folder, or set "
-            "KAZMA_DATA_DIR to its kazma-data folder. Nothing was written."
+            "KAZMA_DATA_DIR to its kazma-data folder and KAZMA_ENV_FILE to its .env. Nothing was written."
         )
     _log(f"Source: data folder {data_dir}, settings backend {source_backend}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,7 +260,7 @@ def export_bundle(
             failures.append(f"{arc_name} could not be located")
             continue
         if not src.exists():
-            if src.is_symlink():
+            if src.is_symlink() or not src.parent.exists():
                 away.append(src.name)
             continue
         _log(f"Copying {src.name}…")
@@ -282,6 +286,9 @@ def export_bundle(
                 manifest.table_counts[name] = _count_tables(src)
             else:
                 failures.append(f"{name} could not be copied")
+
+    if manifest.table_counts.get("vault.db", {}).get("secrets") and not (os.environ.get("KAZMA_VAULT_KEY") or "").strip():
+        failures.append("the vault's key (set KAZMA_VAULT_KEY)")
 
     # 5. The shared tables live only in the source database.
     if source_backend == "postgres":
@@ -310,16 +317,11 @@ def export_bundle(
         # verify() treated the zip as valid because the absent file was
         # never hashed. Record the failure so verify refuses the bundle.
         # The document catalog may have failed on the same database connection.
-        try:
-            import psycopg
-        except ImportError:
-            psycopg = None
-        if psycopg is not None and isinstance(exc, psycopg.Error):
-            detail = _database_error("Document database unavailable", exc)
-        else:
-            detail = str(exc)
+        lost = type(exc).__module__.startswith("psycopg")
+        detail = _database_error("Document database unavailable", exc) if lost else str(exc)
         logger.warning("[migrate:export] document store export failed: %s", detail)
-        manifest.table_counts["_document_store"] = {"error": detail[:300]}
+        titles = getattr(exc, "titles", "")  # for the person, never for the log
+        manifest.table_counts["_document_store"] = {"error": (detail + titles)[:600]}
         _log(f"  ⚠ document store incomplete: {detail}")
 
     # 7. meta.env — vault key (so vault.db decrypts) + public url.
@@ -336,8 +338,6 @@ def export_bundle(
 
     problems = incomplete_parts(manifest.table_counts)
     if problems and out_path.exists():
-        from uuid import uuid4
-
         out_path = out_path.with_name(f"{out_path.stem}.incomplete-{uuid4().hex[:8]}{out_path.suffix}")
     write_env_text(staging / "meta.env", render_meta_env(meta))
     try:
@@ -458,13 +458,13 @@ def _export_data_dir_files(
         log(f"  ⚠ {len(links)} link(s) are left out, and what they lead to is not in the bundle: {named(links, most=5)}")
     if failures:
         logger.warning(
-            "[migrate:export] %d file(s) could not be read: %s",
+            "[migrate:export] %d part(s) are missing: %s",
             len(failures), ", ".join(failures[:20]),
         )
         manifest.table_counts["_files"] = {
-            "error": f"{len(failures)} file(s) could not be read: " + ", ".join(failures[:10])
+            "error": f"{len(failures)} part(s) are missing: " + ", ".join(failures[:10])
         }
-        log(f"  ⚠ {len(failures)} file(s) could not be read")
+        log(f"  ⚠ {len(failures)} part(s) are missing")
 
 
 def _copy_carried(src: Path, dest: Path, rel: str, failures: list[str], skip: Path, links: list[str]) -> None:
@@ -621,6 +621,8 @@ def _export_document_store(
         _export_postgres_document_content(dsn, root, staging, manifest, _log)
         return
     db_src = root / "documents.db"
+    if not root.exists() and (root.is_symlink() or not root.parent.exists()):
+        raise RuntimeError("its folder is not there: is its disk away?")
     if not db_src.exists():
         _log("  (no documents.db — skipping document store)")
         return
@@ -682,7 +684,6 @@ def _export_document_store(
         if missing_blobs:
             from contextlib import closing
             from kazma_core.documents.backup import _open_snapshot
-
             with closing(_open_snapshot(db_dest)) as catalog:
                 _missing_documents(catalog, set(missing_blobs))
         manifest_count = 0
@@ -740,10 +741,12 @@ def _missing_documents(catalog, missing: set[str]) -> None:
             if ver and kind == "quarantine":
                 places.update(object_places(blob_rels, tenant, "originals", sha) or ())
         if places & missing:
-            titles[tenant, doc] = " ".join(str(title or doc).split())[:30]
-    sample = ", ".join(list(titles.values())[:5])
-    raise RuntimeError(f"document store is incomplete: {len(titles)} document(s) missing a referenced blob "
-                       f"or manifest: {sample}. Put the files back or delete these documents and export again.")
+            shown = "".join(ch if ch.isprintable() else " " for ch in str(title or doc))
+            titles[tenant, doc] = " ".join(shown.split())[:60]
+    error = RuntimeError(f"document store is incomplete: {len(titles)} document(s) missing a referenced blob or "
+                         "manifest. Put the files back or delete these documents and export again")
+    error.titles = ": " + ", ".join(list(titles.values())[:5])
+    raise error
 
 
 def _export_postgres_document_content(

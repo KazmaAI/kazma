@@ -96,10 +96,6 @@ class _DsnParts:
     dbname: str
 
 
-def _driver_dsn(dsn: str) -> str:
-    return dsn.replace(" ", "%20") if dsn.startswith(("postgres://", "postgresql://")) else dsn
-
-
 def _parse_dsn(dsn: str) -> _DsnParts:
     """Parse a ``postgresql://user:pass@host:port/dbname?opts`` DSN.
 
@@ -116,13 +112,14 @@ def _parse_dsn(dsn: str) -> _DsnParts:
         except ImportError:
             auth, sep, rest = dsn.rpartition("@")
             u = urlparse(auth.replace("#", "%23").replace("?", "%3F") + sep + rest)
-            if not u.hostname:
-                raise ValueError
-            return _DsnParts(u.hostname, str(u.port or 5432), unquote(u.username or "kazma"),
+            return _DsnParts(u.hostname or "localhost", str(u.port or 5432), unquote(u.username or "kazma"),
                              unquote(u.password or ""), unquote(u.path.lstrip("/") or "kazma"))
         errors += (Error,)
-        info = conninfo_to_dict(_driver_dsn(dsn))
-        return _DsnParts(info.get("host") or "localhost", str(int(info.get("port") or 5432)),
+        info = conninfo_to_dict(dsn)
+        port = str(info.get("port") or 5432)
+        if port.strip("0123456789,"):  # two servers have two ports
+            raise ValueError
+        return _DsnParts(info.get("host") or "localhost", port,
                          info.get("user") or "kazma", info.get("password") or "", info.get("dbname") or "kazma")
     except errors:
         raise PgBridgeError("Cannot read the Postgres database address") from None
@@ -267,7 +264,6 @@ def dump_database(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.exists():
         out_path.unlink()
-    dsn = _driver_dsn(dsn)
     parts = _parse_dsn(dsn)
     dump_cmd = resolve_pg_dump()
     conn_parts = _docker_adjusted_parts(dump_cmd, parts, dsn)
@@ -365,7 +361,6 @@ def restore_database(
     dump_path = Path(dump_path)
     if not dump_path.exists():
         raise PgBridgeError(f"dump file not found: {dump_path}")
-    dsn = _driver_dsn(dsn)
     parts = _parse_dsn(dsn)
     _create_kazma_functions(dsn)
     restore_cmd = resolve_pg_restore()

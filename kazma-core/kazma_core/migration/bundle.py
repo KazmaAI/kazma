@@ -81,12 +81,9 @@ _INCOMPLETE_PARTS = {
 
 def incomplete_parts(counts: dict) -> list[str]:
     """Use the same reasons when finishing an export and checking it later."""
-    errors = []
-    for key, label in _INCOMPLETE_PARTS.items():
-        part = counts.get(key)
-        if isinstance(part, dict) and part.get("error"):
-            errors.append(f"{label} export incomplete: {part['error']}")
-    return errors
+    parts = [(label, counts.get(key)) for key, label in _INCOMPLETE_PARTS.items()]
+    return [f"{label} export incomplete: {part['error']}" for label, part in parts
+            if isinstance(part, dict) and part.get("error")]
 
 
 _PG_FAILURES = {
@@ -107,17 +104,11 @@ def _postgres_problem(zf: zipfile.ZipFile, files: set[str], note: dict) -> str:
         return "data/postgres.dump is missing"
     from kazma_core.db.pg_backup import _is_valid_dump
 
-    # The path-based backup check needs just the header and evidence of
-    # enough data. Keep the probe bounded even for multi-GB dumps.
-    try:
-        with zf.open("data/postgres.dump") as member, tempfile.TemporaryDirectory() as folder:
-            probe = Path(folder) / "header"
-            probe.write_bytes(member.read(4096))
-            if not _is_valid_dump(probe):
-                return _PG_FAILURES["invalid"]
-    except OSError:
-        return "could not read or check data/postgres.dump"
-    return ""
+    # The check needs only the first bytes, also of a dump of many GB.
+    with zf.open("data/postgres.dump") as member, tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "header"
+        probe.write_bytes(member.read(4096))
+        return "" if _is_valid_dump(probe) else _PG_FAILURES["invalid"]
 
 
 def sha256_file(path: Path, *, chunk: int = 1 << 20) -> str:
