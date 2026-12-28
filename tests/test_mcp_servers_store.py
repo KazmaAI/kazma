@@ -52,7 +52,6 @@ def dual_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return len(items)
 
     mock_cs.mcp_rows.side_effect = lambda: dict(store_data)
-    mock_cs._stored_row.return_value = None
     mock_cs.get.side_effect = _get
     mock_cs.set.side_effect = _set
     mock_cs.batch_set.side_effect = _batch_set

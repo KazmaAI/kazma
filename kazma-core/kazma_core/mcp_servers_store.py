@@ -585,14 +585,15 @@ def _checked_names(value: Any, markers: bool = False) -> set[str]:
     return names
 
 
-def _used_names(store, yaml_path) -> set[str]:
+def _used_names(store, yaml_path, edits=None, include=None) -> set[str]:
     import yaml
 
     from kazma_core.config_store import base_key
-    from kazma_core.spaces.identity import OWNER_SPACE_ID, REGISTRY_KEY
+    from kazma_core.spaces.identity import OWNER_SPACE_ID, REGISTRY_KEY, _live_space
     from kazma_core.tenant_isolation import tenant_key
 
-    rows = store.mcp_rows()
+    rows = store.mcp_rows() | (edits or {})
+    registry = rows.pop(REGISTRY_KEY, {"spaces": {}})
     lists = {key: _checked_names(raw, base_key(key) == REMOVED_KEY) for key, raw in rows.items()}
     used = {name for key, names in lists.items() if base_key(key) == CONFIG_KEY for name in names}
     path = _resolve_yaml_path(yaml_path if yaml_path is not None else getattr(store, "_yaml_path", None))
@@ -601,16 +602,16 @@ def _used_names(store, yaml_path) -> set[str]:
     except FileNotFoundError:
         document = None
     if document is not None and (seed := _checked_names(document.get("mcp", {}).get("servers", []))):
-        row = store._stored_row(REGISTRY_KEY)
-        spaces = json.loads(row[0])["spaces"] if row else {}
-        if not isinstance(spaces, dict) or not all(isinstance(k, str) and k.strip() for k in spaces):
+        spaces = registry["spaces"]
+        if not isinstance(spaces, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, dict) for k, v in spaces.items()):
             raise ValueError("Invalid spaces")
-        for space in {OWNER_SPACE_ID, *spaces}:
+        active = {k for k in spaces if _live_space(registry, k)}
+        for space in active | {OWNER_SPACE_ID, include or OWNER_SPACE_ID}:
             used.update(seed - lists.get(tenant_key(REMOVED_KEY, tenant_id=space), set()))
     return used
 
 
-def forget_unused_logins(names: set[str], store=None, *, yaml_path=None) -> bool:
+def forget_unused_logins(names: set[str], store=None, *, yaml_path=None, erased=None) -> bool:
     """Validate the entire inventory before clearing a shared sign-in."""
     import yaml
 
@@ -619,6 +620,8 @@ def forget_unused_logins(names: set[str], store=None, *, yaml_path=None) -> bool
     from kazma_core.mcp.oauth import _config_key as login_key, clear_oauth
 
     try:
+        if erased:
+            names = _used_names(store, yaml_path, include=erased)
         used = _used_names(store if store is not None else get_config_store(), yaml_path)
         kept = {login_key(n) for n in used}
         dropped = {login_key(n): n for n in names if login_key(n) not in kept}

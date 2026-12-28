@@ -2819,7 +2819,7 @@ class ConfigStore(_ChangeNotices):
         if isinstance(to_store, _Veto):
             logger.debug("Setting skip (%s): %s (category=%s)", to_store.reason, key, category)
             return
-        dropped = self._mcp_names([key])
+        dropped = self._mcp_names({key: to_store})
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3168,7 +3168,7 @@ class ConfigStore(_ChangeNotices):
         if not prepared:
             return 0
         revisions = _expected_revisions(expected, prepared)
-        dropped = self._mcp_names(keys)
+        dropped = self._mcp_names({k: v for k, v, _ in prepared} | {k: [] for k in remove})
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3357,39 +3357,39 @@ class ConfigStore(_ChangeNotices):
         return merged or None
 
     def mcp_rows(self) -> dict[str, Any]:
-        """Read just the server lists and removal markers, without resolving secrets."""
+        """Read server lists, markers and the space registry in one statement."""
+        where = (" WHERE key IN ('identity.registry','mcp.servers','mcp.removed_servers') "
+                 "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'")
         with self._statement_lock(write=False):
             if self._use_postgres():
                 with self._pg_access():
                     pool = self._pg_pool()
                     if pool is None:
                         raise RuntimeError("Postgres pool unavailable")
-                    rows = pool.execute(
-                        "SELECT key, value FROM kazma_settings WHERE key IN ('mcp.servers','mcp.removed_servers') "
-                        "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'")
+                    rows = pool.execute("SELECT key, value FROM kazma_settings" + where)
             else:
-                rows = self._get_conn().execute(
-                    "SELECT key, value FROM settings WHERE key IN ('mcp.servers','mcp.removed_servers') "
-                    "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'").fetchall()
+                rows = self._get_conn().execute("SELECT key, value FROM settings" + where).fetchall()
         return {r["key"]: json.loads(r["value"]) if isinstance(r["value"], str) else r["value"]
-                for r in rows if base_key(r["key"]) in ("mcp.servers", "mcp.removed_servers")}
+                for r in rows if r["key"] == "identity.registry" or base_key(r["key"]) in ("mcp.servers", "mcp.removed_servers")}
 
-    def _mcp_names(self, keys: Iterable[str]) -> set[str]:
-        lists = [key for key in keys if base_key(key) == "mcp.servers"]
-        if not lists:
+    def _mcp_names(self, updates: dict[str, Any]) -> set[str]:
+        edits = {k: v for k, v in updates.items() if base_key(k) in ("mcp.servers", "mcp.removed_servers")}
+        if not edits:
             return set()
-        from kazma_core.mcp_servers_store import _editing_servers, _normalize_list
+        from kazma_core.mcp_servers_store import _editing_servers, _used_names, forget_unused_logins
         if _editing_servers.get():  # The page reports its own cleanup result after saving.
             return set()
-        return {str(s["name"]) for key in lists for s in _normalize_list(self._stored_raw(key))}
+        before = _used_names(self, None)
+        after = _used_names(self, None, edits)
+        if after - before and not forget_unused_logins(after - before, self):
+            raise ValueError(_said("settings.mcp_previous_login", "The previous sign-in could not be cleared."))
+        return before - after
 
     def _forget_mcp_logins(self, names: set[str]) -> None:
         if names:
             from kazma_core.mcp_servers_store import forget_unused_logins
-            with contextlib.suppress(Exception):  # the list is saved: this may not undo that answer
-                if forget_unused_logins(names, self):
-                    return
-            logger.warning("An MCP sign-in could not be cleared")
+            if not forget_unused_logins(names, self):
+                logger.warning("An MCP sign-in could not be cleared")
 
     @_ONE_KEY_IF_WRITTEN
     def delete(self, key: str) -> bool:
@@ -3402,7 +3402,7 @@ class ConfigStore(_ChangeNotices):
         # The row's pointer, to remove the vault copy a URL password was kept
         # under. A store that cannot be read raises here as the delete would.
         raw = None if is_sensitive_config_key(key) else self._stored_raw(key)
-        dropped = self._mcp_names([key])
+        dropped = self._mcp_names({key: []})
         deleted = False
         with self._statement_lock(write=True):
             if self._use_postgres():

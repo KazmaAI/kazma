@@ -1382,6 +1382,9 @@ def _erase_settings(space: str, threads: list[str]) -> int:
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
+    from kazma_core.mcp_servers_store import forget_unused_logins
+    if not forget_unused_logins(set(), store, erased=space):
+        logger.warning("An MCP sign-in could not be cleared during space erasure")
     gone = 0
     for key in _settings_keys(space, threads):
         gone += int(bool(store.delete(key)))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from functools import partial
 from unittest.mock import AsyncMock, Mock
 
@@ -186,6 +187,11 @@ def test_replacing_server_list(vault, write, monkeypatch):
     assert (oauth._load_tokens(NAME) is not None) == shared
 
 
+def _old_row(store, key, value):
+    with store._lock, store._get_conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES (?,?,0)", (key, value if key.endswith('.display') else json.dumps(value)))
+
+
 @pytest.mark.parametrize("other", ["case", "broken", "marker", "unrelated", "lookup"])
 def test_removal_reads_only_valid_lists(vault, tmp_path, monkeypatch, other):
     from kazma_core import mcp_servers_store as servers
@@ -198,10 +204,7 @@ def test_removal_reads_only_valid_lists(vault, tmp_path, monkeypatch, other):
     else:
         key = {"marker": "mcp.removed_servers", "unrelated": "display"}.get(other, "mcp.servers")
         value = [{"name": NAME.upper()}] if other == "case" else [None]
-        store.set("tenant.family." + key, value)
-        if other == "unrelated":
-            with store._lock, store._get_conn() as conn:
-                conn.execute("UPDATE settings SET value = ? WHERE key = ?", ("[", "tenant.family.display"))
+        _old_row(store, "tenant.family." + key, "[" if other == "unrelated" else value)
     monkeypatch.setattr(settings_mcp, "_agent_yaml_path", lambda: path)
     monkeypatch.setattr(settings_mcp, "_agent_config_raw", lambda: {})
     result = settings_mcp.MCPSettingsService(store).delete_mcp_server(NAME)
@@ -214,7 +217,8 @@ def test_removal_reads_only_valid_lists(vault, tmp_path, monkeypatch, other):
     else:
         assert result == {"status": "ok"}
 
-def test_seed_in_two_spaces(vault, tmp_path, monkeypatch):
+@pytest.mark.parametrize("last", ["page", "marker", "erase", "shared"])
+def test_seed_in_two_spaces(vault, tmp_path, monkeypatch, last):
     from kazma_core.spaces.identity import REGISTRY_KEY
     store = get_config_store()
     path = tmp_path / "seed.yaml"
@@ -223,12 +227,21 @@ def test_seed_in_two_spaces(vault, tmp_path, monkeypatch):
     monkeypatch.setattr(scope, "_enforced", True)
     monkeypatch.setattr("kazma_core.tenant_isolation.multi_user_or_production", lambda: True)
     save()
-    with tenant_scope("family"):
-        assert delete_mcp_server(NAME, yaml_path=path)
-    assert oauth._load_tokens(NAME)
+    monkeypatch.setattr(store, "_yaml_path", path)
     with tenant_scope("default"):
         assert delete_mcp_server(NAME, yaml_path=path)
-    assert not oauth._load_tokens(NAME)
+    assert oauth._load_tokens(NAME)
+    with tenant_scope("family"):
+        if last == "page":
+            assert delete_mcp_server(NAME, yaml_path=path)
+        elif last == "marker":
+            store.set("tenant.family.mcp.removed_servers", [NAME])
+        else:
+            spaces = {"family": {"erasing_at": 1}, **({"other": {}} if last == "shared" else {})}
+            from kazma_core.spaces.space_data import _erase_settings
+            store.atomic_update(REGISTRY_KEY, lambda _: {"spaces": spaces})
+            _erase_settings("family", [])
+    assert bool(oauth._load_tokens(NAME)) == (last == "shared")
 
 
 def test_undo_and_erasing_a_space(vault):
@@ -269,7 +282,7 @@ def test_invalid_inventory_keeps_all_logins(vault, tmp_path, monkeypatch, damage
     store = get_config_store()
     store.set("mcp.servers", [{"name": "unrelated"}])
     key = "tenant.b.mcp." + ("removed_servers" if damage == "marker" else "servers")
-    store.set(key, {"json": "[", "shape": {}, "entry": [{"name": ""}], "marker": [2]}.get(damage, []))
+    _old_row(store, key, {"json": "[", "shape": {}, "entry": [{"name": ""}], "marker": [2]}.get(damage, []))
     save()
     if damage == "sql":
         monkeypatch.setattr(type(store), "mcp_rows", Mock(side_effect=OSError("offline")))
@@ -277,22 +290,8 @@ def test_invalid_inventory_keeps_all_logins(vault, tmp_path, monkeypatch, damage
     assert oauth._load_tokens(NAME)
 
 
-def test_cleanup_failure_is_final(vault, tmp_path, monkeypatch):
-    path = tmp_path / "seed.yaml"
-    monkeypatch.setattr(settings_mcp, "_agent_yaml_path", lambda: path)
-    monkeypatch.setattr(settings_mcp, "_agent_config_raw", lambda: {})
-    upsert_mcp_server({"name": NAME, "url": URL}, yaml_path=path)
-    save()
-    clear = Mock(side_effect=[False, True])
-    monkeypatch.setattr(oauth, "clear_oauth", clear)
-    answer = settings_mcp.MCPSettingsService(get_config_store()).delete_mcp_server(NAME)
-    assert answer == {"status": "ok", "warning": "oauth_clear_failed"}
-    clear.assert_called_once()
-    assert oauth._load_tokens(NAME)
-
-
-@pytest.mark.parametrize("away", [False, True])
-def test_vault_failure_reaches_the_page(vault, tmp_path, monkeypatch, away):
+@pytest.mark.parametrize("failure", ["refused", "offline", "vault"])
+def test_cleanup_failure_is_final(vault, tmp_path, monkeypatch, failure):
     from kazma_core.security import vault as module
 
     path = tmp_path / "seed.yaml"
@@ -300,20 +299,32 @@ def test_vault_failure_reaches_the_page(vault, tmp_path, monkeypatch, away):
     monkeypatch.setattr(settings_mcp, "_agent_config_raw", lambda: {})
     upsert_mcp_server({"name": NAME, "url": URL}, yaml_path=path)
     save()
-    monkeypatch.setattr(vault, "delete", lambda *args, **kwargs: False)
-    if away:
-        monkeypatch.setattr(module, "get_vault", lambda: None)
+    if failure == "refused":
+        clear = Mock(return_value=False)
+        monkeypatch.setattr(oauth, "clear_oauth", clear)
+    else:
+        monkeypatch.setattr(vault, "delete", lambda *args, **kwargs: False)
+        if failure == "offline":
+            monkeypatch.setattr(module, "get_vault", lambda: None)
     answer = settings_mcp.MCPSettingsService(get_config_store()).delete_mcp_server(NAME)
     assert answer == {"status": "ok", "warning": "oauth_clear_failed"}
+    if failure == "refused":
+        clear.assert_called_once()
+        assert oauth._load_tokens(NAME)
     with pytest.raises(ValueError):
         upsert_mcp_server({"name": NAME, "url": URL}, yaml_path=path)
+    with pytest.raises(ValueError):
+        get_config_store().import_yaml(f"mcp:\n  servers:\n  - name: {NAME}")
+    assert get_config_store().get("mcp.servers") == "[]"
 
 
 def test_read_failure_precedes_the_list_write(vault, tmp_path, monkeypatch):
     path = tmp_path / "seed.yaml"
     upsert_mcp_server({"name": NAME, "url": URL}, yaml_path=path)
     save()
-    get_config_store().set("mcp.servers", [{"name": NAME}, None])
+    _old_row(get_config_store(), "mcp.servers", [{"name": NAME}, None])
+    with pytest.raises(ValueError):
+        get_config_store().import_yaml("mcp:\n  servers: []")
     assert not delete_mcp_server(NAME, yaml_path=path)
     assert oauth._load_tokens(NAME)
 
