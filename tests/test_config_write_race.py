@@ -32,6 +32,15 @@ def _isolated_store(tmp_path) -> ConfigStore:
     )
 
 
+@pytest.fixture(autouse=True)
+def _memory_switch_put_back(tmp_path):
+    """On Postgres every test reads the one settings table: memory is left as it was."""
+    store = _isolated_store(tmp_path)
+    was = store.snapshot("memory").stored("memory.enabled")
+    yield
+    store.delete("memory.enabled") if was is None else store.set("memory.enabled", was, "memory")
+
+
 # ══════════════════════════════════════════════════════════════════════
 # VAL-CRIT-007: config writes route through ConfigStore (locked)
 # ══════════════════════════════════════════════════════════════════════

@@ -47,6 +47,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.security.url_credentials import display_address
 
 logger = logging.getLogger(__name__)
 
@@ -931,7 +932,7 @@ class WebDAVSync:
         if not url:
             return {"ok": False, "remote": "webdav", "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
-        host = url.split("//")[1] if "//" in url else url
+        host = display_address(url).partition("://")[2]
         display = f"webdav:{host}/{self._ROOT_FOLDER}/{remote_name}"
         size = await asyncio.to_thread(lambda: local.stat().st_size)
         async with httpx.AsyncClient(timeout=300, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
@@ -998,7 +999,7 @@ class WebDAVSync:
                     "PROPFIND", url, auth=auth, headers={"Depth": "0"}
                 )
                 if resp.status_code in (200, 207):
-                    return {"ok": True, "message": f"WebDAV: {url}"}
+                    return {"ok": True, "message": f"WebDAV: {display_address(url)}"}
                 return {"ok": False, "error": f"WebDAV error: HTTP {resp.status_code}"}
         except Exception as exc:
             return _test_failure("WebDAV", exc)
@@ -1008,7 +1009,7 @@ class WebDAVSync:
         return {
             "provider": "webdav",
             "connected": bool(url and username),
-            "remote": f"webdav:{url}" if url else "",
+            "remote": f"webdav:{display_address(url)}" if url else "",
         }
 
 

@@ -18,6 +18,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "weekly_github.follow": {"en": "“Follow the people I don’t follow back”", "ar": "«تابعي من يتابعونني ولا أتابعهم»"},
     "weekly_github.unfollow": {"en": "“Unfollow the people who don’t follow me”", "ar": "«ألغِي متابعة من لا يتابعونني»"},
     "weekly_github.incomplete": {"en": "🟡 GitHub · I couldn’t get both complete lists. I skipped the comparison and kept the last complete check.", "ar": "🟡 GitHub · لم أحصل على القائمتين كاملتين. لم أُجرِ مقارنة واحتفظت بآخر فحص مكتمل."},
+    "chat.reset_done": {
+        "en": "🔄 Conversation cleared. Starting fresh.",
+        "ar": "🔄 مسحتُ المحادثة. لنبدأ من جديد.",
+    },
+    "chat.reset_partial": {
+        "en": "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again.",
+        "ar": "لم أتمكن من مسح المحادثة بالكامل. قد أظلّ متذكّرةً رسائلك السابقة. أرسل /reset مجددًا.",
+    },
     "task.checkpoint_unavailable": {
         "en": "I couldn't read the saved progress after {tool}, so I stopped without repeating it. {check}",
         "ar": "تعذّرت قراءة التقدّم المحفوظ بعد {tool}، فتوقفت دون تكرارها. {check}",
@@ -55,7 +63,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     # A long task's step whose receipt never closed, found after a restart:
     # {check} is how to check it (agent/unknown_outcome.check_line).
-    "task.another_effect": {"en": "Another action started at {when}. ", "ar": "بدأ إجراء آخر في {when}. "},
+    "task.another_effect": {"en": "Another action started at {when} ({position} of {total}). ", "ar": "بدأ إجراء آخر في {when} ({position} من {total}). "},
+    "task.answer_stopped": {"en": "The task stopped before I could save your answer.",
+                            "ar": "توقفت المهمة قبل أن أتمكن من حفظ إجابتك."},
     "task.effect_uncertain": {
         "en": (
             "The outcome of {label} is unknown (interrupted before confirmation), "

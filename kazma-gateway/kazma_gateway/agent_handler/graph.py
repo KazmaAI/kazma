@@ -6,11 +6,13 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
+from kazma_core.agent.turn_identity import new_turn_uid, uid_of
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
 from kazma_gateway.slash_commands import (
@@ -155,17 +157,16 @@ def _begin_again(thread_id: str) -> None:
 
 
 def _clear_web_chat(thread_id: str) -> None:
-    """/reset: the web chat of the thread is emptied. Blocking (the chat
-    store: a list and a save)."""
+    """Blocking. Keep the chat selected if any read or save fails."""
     from kazma_ui.session_manager import get_session_manager
 
     store = get_session_manager()
-    for sess in store.list_all(include_archived=True):
-        if thread_id in (sess.thread_id, sess.session_id):
-            sess.messages = []
-            sess.title = ""
-            store.put(sess)
-            break
+    for sid in store.session_ids_on_thread(thread_id):
+        with store.transact(sid) as session:
+            if thread_id not in (session.thread_id, sid):
+                raise RuntimeError("Chat changed threads during reset")
+            session.messages = []
+            session.title = ""
 
 
 def _forget_mouth(sender: str) -> None:
@@ -297,7 +298,7 @@ def _convert_messages_to_dicts(langgraph_messages) -> list[dict[str, Any]]:
             continue
         if role not in ("user", "assistant"):
             continue
-        if _is_internal_prompt_inject(text):
+        if _is_internal_prompt_inject(text) and not (role == "user" and uid_of(m)):
             continue
         dicts.append(carry(m, {"role": role, "content": text}))
     return dicts
@@ -312,12 +313,60 @@ _WEB_EXTRAS = (
     "pending",
     "model",
     "ts",
+    "closed_at",
     "tokens",
     "cost",
 )
 
 
-def _merge_transcript(existing: list, converted: list) -> list:
+def _is_question(m: Any) -> bool:
+    """Whether a chat row opens a person's turn: no added words, no prompt of Kazma's own."""
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn
+    return opens_turn(m) and (bool(uid_of(m)) or not is_graph_nudge(str(m.get("content") or "")))
+
+
+def _turns_of(rows: list) -> list[list[dict[str, Any]]]:
+    """*rows* by turn, its question first; before them, the rows that stand under no question."""
+    turns: list[list[dict[str, Any]]] = [[]]
+    for m in rows or []:
+        if isinstance(m, dict):
+            turns += [[]] if _is_question(m) else []
+            turns[-1].append(m)
+    return turns
+
+
+def _merge_turn(stored: list[dict[str, Any]], copy: list[dict[str, Any]], now: str) -> list[dict[str, Any]]:
+    """Match replies in this turn only. Keep page-only steps in place and running replies last."""
+    def key(m: dict[str, Any]) -> tuple[Any, str]:
+        return ("question", "") if _is_question(m) else (m.get("role"), str(m.get("content") or ""))
+
+    places: dict[tuple[Any, str], list[int]] = {}
+    for at, m in enumerate(stored):
+        places.setdefault(key(m), []).append(at)
+    own = {k: iter(places.get(k, [])[-n:]) for k, n in Counter(map(key, copy)).items()}
+    rows: list[tuple[int, dict[str, Any]]] = []
+    used, stood = set(), 0
+    for m in copy:
+        row, place = dict(m), next(own[key(m)], None)
+        if place is not None:
+            used.add(place)
+            stood = max(stood, place)
+            row |= {extra: value for extra in _WEB_EXTRAS
+                    if not row.get(extra) and (value := stored[place].get(extra)) not in (None, "", [])}
+        elif m.get("role") == "user" and not _is_question(m):
+            row.setdefault("ts", now)
+        rows.append((stood, row))
+    replies = {stored[at].get("turn_id") for at in used} - {None, ""}
+    for at, m in enumerate(stored):
+        runs = m.get("open") or m.get("pending")
+        if at not in used and m.get("role") == "assistant" and m.get("turn_id") not in replies and (
+                runs or m.get("parts") or m.get("activity")):
+            rows.append((len(stored) if runs else at, m))
+    return [row for _at, row in sorted(rows, key=lambda one: one[0])]
+
+
+def _merge_history(existing: list, converted: list) -> list:
     """Checkpoint text for new rows; parts/turn_id from the web row survive.
 
     A wholesale replace with converted dicts used to strip CoT from a
@@ -382,8 +431,77 @@ def _merge_transcript(existing: list, converted: list) -> list:
     return out
 
 
+def _partial_turn(stored: list, rest: list) -> int:
+    """The stored turn the rows before the copy's first question belong to: the newest that alone holds one of them."""
+    places = {}
+    for i, turn in enumerate(stored):
+        for m in turn[1:] if i else turn:
+            key = m.get("role"), str(m.get("content"))
+            if places.setdefault(key, i) != i:
+                places[key] = 0
+    return max((places.get((m.get("role"), str(m.get("content"))), 0) for m in rest), default=0)
+
+
+def _name_history(stored, copy, named):
+    """Older gateways named page questions one submission late. Never claim today's submission."""
+    missing = {}
+    for t in copy[1:-1]:
+        if (uid := uid_of(t[0])) and uid not in named:
+            missing.setdefault(str(t[0].get("content")), []).append(uid)
+    for i in range(len(stored) - 1, 0, -1):
+        question = stored[i][0]
+        if not uid_of(question) and (ids := missing.get(str(question.get("content")))):
+            named[uid := ids.pop()] = i
+            stored[i][0] = dict(question, turn_uid=uid)
+
+
+def _legacy_rows(stored, copy, named, first, start):
+    stop = next((named[uid_of(t[0])] for t in copy[1:] if uid_of(t[0]) in named), len(stored))
+    surviving = {str(t[0].get("content")) for t in copy[1:] if not uid_of(t[0])}
+    old = [m for i, t in enumerate(stored) if start <= i and (i < stop or (
+               first and i > first and str(t[0].get("content")) in surviving))
+           and (not i or not uid_of(t[0])) for m in t]
+    history = [m for i, t in enumerate(copy) if not i or not uid_of(t[0]) for m in t]
+    known = {str(m.get("content")) for m in old if m.get("role") == "user"}
+    legacy = _merge_history(old, history) if history else []
+    for m in legacy[:len(history)]:
+        if _is_question(m) and str(m.get("content")) not in known:
+            m.pop("ts", None)
+    return legacy, len(history)
+
+
+def _merge_transcript(existing: list, converted: list, *, said_at: float | None = None) -> list:
+    """The page's rows, turn by turn: a question's id decides, words only where a side has no id."""
+    stored, copy = _turns_of(existing), _turns_of(converted)
+    named = {uid_of(t[0]): i for i, t in enumerate(stored) if i and uid_of(t[0])}
+    now = datetime.now(UTC).isoformat()
+    _name_history(stored, copy, named)
+    first = named.get(uid_of(copy[1][0]), 0) if len(copy) > 1 else 0
+    start = _partial_turn(stored, copy[0]) if copy[0] else first
+    if start and copy[0] and any(named.get(uid_of(t[0]), start + 1) <= start for t in copy[1:]):
+        start = 0
+    start = start or max(0, first - 1)
+    out = [dict(m) for turn in stored[:start] for m in turn]
+    if start and copy[0]:
+        out.extend(_merge_turn(stored[start], [stored[start][0], *copy[0]], now))
+        copy[0], start = [], start + 1
+    legacy, size = _legacy_rows(stored, copy, named, first, start)
+    pos = 0
+    for i, turn in enumerate(copy):
+        if i and (uid := uid_of(turn[0])):
+            out.extend(_merge_turn(stored[named[uid]] if uid in named else [], turn, now))
+        elif turn:
+            pos += len(turn)
+            out.extend(legacy[pos - len(turn):None if pos == size else pos])
+    later = now if said_at is None else datetime.fromtimestamp(said_at, UTC).isoformat()
+    for m in reversed(out):
+        if _is_question(m):
+            later = m["ts"] = m.get("ts") or later
+    return out
+
+
 def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[str, Any], messages: list,
-                                  *, author: str = "", at_pause: bool = False) -> None:
+                                  *, author: str = "", at_pause: bool = False, said_at: float | None = None) -> None:
     """Synchronize platform session to Web UI for seamless season takeover.
 
     The web session_id **is** the gateway thread_id (``gw-telegram-…``), so
@@ -395,7 +513,7 @@ def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[
     by then); every user row keeps its author
     (``reply_sink.carry_authors``), so whose turn it is reads the same as on the
     web (S3-06 follow-up: a group's member could steer or stop another
-    member's turn).
+    member's turn). *said_at*: when that message came.
     """
     try:
         from kazma_core.sessions.directory import canonical_web_session
@@ -411,7 +529,8 @@ def _sync_platform_session_to_web(thread_id: str, platform: str, metadata: dict[
         # always ride over from the web row so a finished platform turn does
         # not land in the sidebar as text-only.
         if converted:
-            session.messages = carry_authors(existing, _merge_transcript(existing, converted), author, at_pause=at_pause)
+            session.messages = carry_authors(existing, _merge_transcript(existing, converted, said_at=said_at),
+                                             author, at_pause=at_pause)
 
         username = metadata.get("username") or metadata.get("display_name") or "user"
         plat = (platform or "chat").capitalize()
@@ -568,6 +687,7 @@ async def _rebuild_turn_messages(
     config: dict[str, Any],
     turn_messages: list[Any],
     fallback_text: str,
+    turn_uid: str = "",
 ) -> list[dict[str, Any]]:
     """This turn's messages on the chat's history (the checkpoint).
 
@@ -609,6 +729,7 @@ async def _rebuild_turn_messages(
         user_text=user_text,
         system_messages=turn_system or None,
         fallback_history=None,
+        turn_uid=turn_uid,
     )
     if isinstance(content, list) and rebuilt and rebuilt[-1].get("role") == "user":
         rebuilt[-1] = {**rebuilt[-1], "content": content}
@@ -1500,40 +1621,43 @@ def create_graph_handler(
 
             await end_chat_runs(thread_id, reason="chat_cleared")
             async with cmd_lock:
-                # 1. Delete checkpoints
-                if hasattr(graph, "checkpointer") and graph.checkpointer:
+                from kazma_ui.i18n import current_language, t
+
+                # The checkpoints are what the next answer is built from, the web chat
+                # holds the messages. While one is left, both pointers stay, so that the
+                # next /reset reaches the same chat. The platform's store holds no words.
+                whole = True
+                if getattr(graph, "checkpointer", None):
                     try:
                         await graph.checkpointer.adelete_thread(thread_id)
                     except Exception as exc:
-                        logger.error("[agent-handler] Failed to delete checkpoints on /reset: %s", exc)
+                        whole = False
+                        logger.warning("[agent-handler] /reset checkpoints failed for thread=%s (%s)", thread_id, type(exc).__name__)
 
-                # 2. Delete ConfigStore active mapping. The chat's own key
-                # in its space (S3-03), never the platform sender's: in a
-                # space that pointer is another chat (the stage 3 review, L10).
-                pointer = chat_key or sender
-                try:
-                    from kazma_core.config_store import get_config_store
-                    await asyncio.to_thread(get_config_store().delete, f"active_thread.{pointer}")
-                except Exception as exc:
-                    logger.debug("[agent-handler] ConfigStore delete active_thread failed: %s", exc)
-
-                # 3. Clear in-memory session cache
-                async with _sessions_lock:
-                    _sessions.pop(pointer, None)
-
-                # 4. Delete from Web UI SessionManager
                 try:
                     await asyncio.to_thread(_clear_web_chat, thread_id)
                 except Exception as exc:
-                    logger.debug("[agent-handler] Web UI session clear failed on /reset: %s", exc)
-
-                # 5. Delete from platform session store
+                    whole = False
+                    logger.warning("[agent-handler] /reset web chat failed for thread=%s (%s)", thread_id, type(exc).__name__)
                 try:
                     await _store.delete(thread_id)
                 except Exception as exc:
-                    logger.debug("[agent-handler] _store.delete failed: %s", exc)
+                    logger.warning("[agent-handler] /reset platform store failed for thread=%s (%s)", thread_id, type(exc).__name__)
 
-                reply_msg = "🔄 Conversation cleared and reset to default. Starting fresh!"
+                if whole:
+                    # The chat's own key in its space (S3-03), never the platform sender's:
+                    # in a space that pointer is another chat (the stage 3 review, L10).
+                    pointer = chat_key or sender
+                    step = "settings"
+                    try:
+                        await asyncio.to_thread(_forget_mouth, pointer)
+                        step = "cache"
+                        async with _sessions_lock:
+                            _sessions.pop(pointer, None)
+                    except Exception as exc:
+                        logger.warning("[agent-handler] /reset %s failed for thread=%s (%s)", step, thread_id, type(exc).__name__)
+
+                reply_msg = t("chat.reset_done" if whole else "chat.reset_partial", current_language())
                 ctx = msg.context_metadata
                 out_text, out_ctx = _prepare_tg_outbound(msg, reply_msg, ctx)
                 await manager.send(OutboundMessage(
@@ -1541,7 +1665,7 @@ def create_graph_handler(
                     text=out_text,
                     context_metadata=out_ctx,
                 ))
-                logger.info("[agent-handler] /reset completed for thread=%s", thread_id)
+                logger.info("[agent-handler] /reset %s for thread=%s", "completed" if whole else "left a part", thread_id)
             return
 
         # ── /compact: Force manually triggered context compaction ─
@@ -2254,7 +2378,7 @@ def create_graph_handler(
             # shared helper matches the Web SSE path.
             try:
                 rebuilt = await _rebuild_turn_messages(
-                    graph, config, list(state.get("messages") or []), msg.text or ""
+                    graph, config, list(state.get("messages") or []), msg.text or "", new_turn_uid()
                 )
                 if rebuilt:
                     state = {**state, "messages": rebuilt}
@@ -2335,6 +2459,7 @@ def create_graph_handler(
                 msg.context_metadata,
                 list(state.get("messages") or []),
                 author=bound_asker() or "",
+                said_at=msg.timestamp,
             )
 
             # ── Invoke graph ───────────────────────────────────────

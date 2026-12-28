@@ -385,7 +385,8 @@ def test_a_forgotten_turn_is_absent_and_the_next_turn_stays(tmp_path):
         conn.close()
     token = set_current_tenant_id("space-a")
     try:
-        read = own_chats.read_chat("Turns", manager)
+        assert not own_chats.read_chat("Turns", manager)["ok"]
+        read = own_chats.read_chat("web-turns", manager)
         assert read["ok"] is True
         assert "the forgotten announcement" not in read["text"]
         assert "saved the forgotten one" not in read["text"]
@@ -469,7 +470,8 @@ def test_words_from_before_a_copy_are_absent_and_later_words_stay(tmp_path):
     ))
     token = set_current_tenant_id("space-a")
     try:
-        read = own_chats.read_chat("Copied", manager)
+        assert not own_chats.read_chat("Copied", manager)["ok"]
+        read = own_chats.read_chat(thread, manager)
         assert "said in the other space" not in read["text"]
         assert "answer from there" not in read["text"]
         assert "said after the copy" in read["text"]
