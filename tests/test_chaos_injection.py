@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from kazma_core.chaos import (
@@ -297,3 +298,21 @@ def test_a_database_fault_surfaces_instead_of_being_swallowed(chaos_on):
     asyncio.run(get_injector().add_injection(_always(InjectionTarget.DATABASE)))
     with pytest.raises(ChaosInjectionError):
         upsert_reply("s1", "t1", "a reply that must not vanish quietly")
+
+
+def test_a_fault_whose_time_is_over_lets_the_next_call_through(chaos_on):
+    """The clean-up held the lock and asked for it again: the next call to the
+    target waited for good, and so did "stop"."""
+    async def scenario():
+        injector = get_injector()
+        over = _always(InjectionTarget.LLM_PROVIDER, expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        running = _always(InjectionTarget.DATABASE)
+        running.injection_id = over.injection_id + "_running"
+        await injector.add_injection(over)
+        await injector.add_injection(running)
+        assert await injector.should_inject(InjectionTarget.LLM_PROVIDER) is None
+        assert await injector.list_injections() == [running]
+        assert await injector.remove_injection(over.injection_id) is False
+        assert await injector.stop_all() == 1
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
