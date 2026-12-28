@@ -17,8 +17,8 @@ This page defines what “portable” means here — and what it does **not**.
 | Claim | Meaning |
 |-------|---------|
 | **Cross-platform** | Same monorepo; no OS-specific forks for core agent / IDE / swarm / gateway |
-| **Project-local data** | Runtime DBs, vectors, Kazma home (log, hub, skills, TUI) travel with the checkout |
-| **Projects folder separate** | Repos cloned via Switch Repo, and new projects, land in the projects folder (`~/kazma-workspace`, the setting `workspace.home`), never inside the install |
+| **Project-local data** | Runtime DBs, vectors and Kazma home (log, hub, skills, TUI) stay in the install folder (`kazma-data/` and `.kazma/`), not in your home folder. A Git clone leaves them out, and a Postgres database is outside the folder: to move an install to another machine, follow [Migration](migration) |
+| **Projects folder separate** | Repos cloned via Switch Repo, and new projects, land in the projects folder (`~/kazma-workspace`, the setting `workspace.home`), never inside the install. With Spaces on, other spaces use their own folders |
 | **Configurable** | Paths and service URLs override via env / `kazma.yaml` — never machine-absolute homes in shipped code |
 
 **Not claimed:** multi-process MCP rooted per concurrent swarm task (MCP is process-global).
@@ -29,11 +29,11 @@ This page defines what “portable” means here — and what it does **not**.
 |----------|------------------|-------------|
 | Project data (settings, checkpoints, swarm tasks, audit, RBAC, vectors, default sandbox) | `<project-root>/kazma-data/` | `paths.data_dir()` — override `KAZMA_DATA_DIR` |
 | Kazma home (log, hub registry, installed skills, TUI themes/state, preferences) | `<project-root>/.kazma/` | `paths.user_home()` — override `KAZMA_USER_HOME` |
-| Legacy home | `~/.kazma` | Migration source only (`migrate_legacy_user_home` / `merge_legacy_hub_if_empty`) |
+| Legacy home | `~/.kazma` | Migration source (`migrate_legacy_user_home` / `merge_legacy_hub_if_empty`). Still read there: `agent-skills/` and an old `restic.pass` |
 | Active coding workspace | scope → WorkspaceStore → pin → `KAZMA_WORKSPACE` → `{data_dir}/workspace` | `workspace.binding.resolve_active_root` |
 | Cloned user repos | the projects folder (`~/kazma-workspace`) | `workspace.home` / `kazma_core.workspace.projects_folder` |
 
-Project root is **not** “wherever you happened to `cd`” when a parent directory contains `pyproject.toml`. Launching from a subdirectory of the repo still anchors DBs under the monorepo root.
+Project root is **not** “wherever you happened to `cd`” when a parent directory contains `pyproject.toml`. Launching from a subdirectory of the repo still anchors DBs under the monorepo root, except from `kazma-gateway/`, which has a `pyproject.toml` of its own: start Kazma from the install folder.
 
 ## Invariants (keep these)
 

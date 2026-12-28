@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 from unittest.mock import Mock
 
 import pytest
@@ -132,3 +133,112 @@ def test_unreadable(tmp_path, monkeypatch):
     p.touch()
     monkeypatch.setattr(type(p), "open", Mock(side_effect=PermissionError))
     assert save_problem(p) == "unchecked"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("words", ["one two\n", "نص عربي\n"])
+async def test_nul_text(tmp_path, monkeypatch, stream, encoding, words):
+    from kazma_core.safety.call_preflight import call_refusal
+
+    monkeypatch.setattr("kazma_core.tools.file_read.MAX_READ_BUDGET", 65536)
+    monkeypatch.setattr("kazma_core.tools.file_read._STREAM_CHUNK_SIZE", 3)
+    text = "one\0two\n" if encoding == "utf-8" else words
+    path = tmp_path / "nul.txt"
+    await asyncio.to_thread(path.write_bytes, (text * (10000 if stream else 1)).encode(encoding))
+    async with workspace_path_scope(tmp_path):
+        answer = await file_read(path.name, limit=1)
+        refusal = await call_refusal("mcp__filesystem__edit_file", {"path": path.name, "edits": []})
+    assert ("write this text back" in answer) == bool(refusal) == (encoding != "utf-8")
+
+
+async def test_card_text(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from kazma_core.mcp.manager import UnifiedToolExecutor
+
+    await asyncio.to_thread((tmp_path / "old.txt").write_bytes, ORIGINAL)
+    monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", None)
+    mcp = Mock(execute_mcp_tool=AsyncMock())
+    mcp.get_server_for_tool.return_value = "filesystem"
+    mcp.get_server_trust.return_value = "approval_required"
+    safety = Mock(enabled=True, check=AsyncMock(return_value=False))
+    monkeypatch.setattr("kazma_core.swarm.safety.get_safety", lambda: safety)
+    name = "mcp__filesystem__write_file"
+    args = {"path": "old.txt", "content": "\ufffd"}
+    async with workspace_path_scope(tmp_path):
+        executor = UnifiedToolExecutor(mcp=mcp)
+        result = await executor.execute(name, args)
+        safety.check.assert_not_awaited()
+        mcp.execute_mcp_tool.assert_not_awaited()
+        assert result["refused"]
+        await executor.execute(name, dict(args, content="ok"))
+        safety.check.assert_awaited_once()
+
+
+async def test_card_text_once(tmp_path):
+    from kazma_core.agent.graph_tool_worker import _refuse_unrunnable_calls
+
+    await asyncio.to_thread((tmp_path / "old.txt").write_bytes, ORIGINAL)
+    args = {"path": "old.txt", "content": "\ufffd"}
+    async with workspace_path_scope(tmp_path):
+        for tool in ("mcp__filesystem__write_file", "file_write"):
+            _, errors = await _refuse_unrunnable_calls([{"name": tool, "arguments": args}])
+            message = errors[0]["content"]
+            assert message.count("Error:") == message.lower().count("nothing") == 1
+            assert "No save" not in message
+
+
+@pytest.mark.parametrize("tool", ["file_write", "mcp__filesystem__write_file"])
+def test_locked_policy(monkeypatch, caplog, tool):
+    from kazma_core.safety.file_preflight import file_refusal
+
+    monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
+                        Mock(side_effect=sqlite3.OperationalError("locked")))
+    assert file_refusal(tool, {"path": "old", "content": "\ufffd"}) is None
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+
+
+@pytest.mark.parametrize("transport", ["stdio", "streamable_http", "sse"])
+async def test_remote_write(tmp_path, monkeypatch, transport):
+    from unittest.mock import AsyncMock
+    from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
+    from kazma_core.safety.call_preflight import call_refusal
+
+    await asyncio.to_thread((tmp_path / "old.txt").write_bytes, ORIGINAL)
+    manager = AsyncMCPManager()
+    handle = MCPServerHandle(name="repo", transport=transport, connected=True)
+    manager._servers["repo"] = handle
+    monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", manager)
+    send = AsyncMock(return_value={"content": []})
+    monkeypatch.setattr(manager, "_send", send)
+    args = {"path": "old.txt", "content": "\ufffd"}
+    name = "mcp__repo__create_or_update_file"
+    async with workspace_path_scope(tmp_path):
+        assert await call_refusal(name, args)  # a file server, also one on http://localhost
+        args.update(owner="example", repo="project")
+        assert await call_refusal("mcp__repo__write_file", args)
+        assert not await call_refusal(name, args)
+        await manager._execute_tool_on_handle(handle, "repo", name, args)
+        send.assert_awaited_once()
+        monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
+                            Mock(side_effect=sqlite3.OperationalError("locked")))
+        with pytest.raises(sqlite3.OperationalError):
+            await manager._execute_tool_on_handle(handle, "repo", name, args)
+        monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
+                            Mock(return_value=Mock(allowed=False, reason="outside")))
+        assert (await manager._execute_tool_on_handle(handle, "repo", name, args))["is_error"]
+        send.assert_awaited_once()
+
+
+async def test_exemptions_and_folder(tmp_path):
+    from kazma_core.mcp.manager import _gate_mcp_path_access
+    from kazma_core.tools.text_newlines import save_refusal
+
+    path = tmp_path / "old\ufffd.txt"
+    await asyncio.to_thread(path.write_bytes, ORIGINAL)
+    async with workspace_path_scope(tmp_path):
+        args = {"path": path.name}
+        assert not await asyncio.to_thread(_gate_mcp_path_access, "write_file", dict(args, content="ok"))
+        assert not await asyncio.to_thread(_gate_mcp_path_access, "edit_file", dict(args, edits=[], dryRun=True))
+        assert await asyncio.to_thread(_gate_mcp_path_access, "edit_file", dict(args, edits=[], dryRun=False))
+    assert "not a regular file" in await asyncio.to_thread(save_refusal, tmp_path, "folder")
