@@ -28,10 +28,10 @@ description: Disaster Recovery — production ops
 | Memory / vectors / graph | `kazma-data/memory_state.db` (the V2 memory); `vector.db` (rebuilt from the memory stores); `vector_memory/` (the Knowledge Library's vectors, rebuilt from its chunks); `memory.db` and `knowledge_graph.db` are retired V1 copies | Medium |
 | Forget journal | `kazma-data/memory_forget_journal.db` | High -- every forget, kept outside the memory database so a restore of it does not undo them |
 | Cron jobs | `kazma-data/cron.db` | Medium |
-| Document Intelligence metadata | `{documents.storage_root}/documents.db` on SQLite (catalog, ACL, audit, and the jobs and intake reservations when they are on SQLite); Postgres tables when the install uses Postgres, unless `KAZMA_DOCUMENTS_METADATA_BACKEND=sqlite` | High — library + jobs |
+| Document Intelligence metadata | `{documents.storage_root}/documents.db` on SQLite (catalog, ACL, audit, and the jobs and intake reservations when they are on SQLite); Postgres tables when the install uses Postgres, unless `KAZMA_DOCUMENTS_METADATA_BACKEND=sqlite`, or `KAZMA_DOCUMENTS_JOBS_BACKEND=sqlite` while the metadata setting is unset or `auto` | High — library + jobs |
 | Document content-addressed blobs | `{documents.storage_root}/` (`quarantine`/`originals`/`artifacts` + manifests) | **Critical** — irrecoverable without backup. The 6-hour document backup captures metadata and blobs as one point in time: `kazma-data/backups/document-store-*` when metadata and jobs are on SQLite (restore: copy into an empty storage root), `document-pg-*` when both are on Postgres (restore with `scripts/document_pg_backup.py`; after the shared Postgres dump, with `--replace-document-tables`). SQLite metadata beside Postgres jobs is snapshotted like a SQLite store, its job queue being in the shared Postgres dump; Postgres metadata beside SQLite jobs (a fallback) is refused by name. The next start re-publishes indexed documents to their knowledge libraries (see [Document processing](./document-processing.md#backup), which records the measured restore drills) |
 | Graph memory | Neo4j (`bolt://…`) — Docker volume, NOT in the data dir | Medium–High |
-| MCP + connector config | `kazma.yaml` at the install root, NOT in the data dir | **Critical** — a restore without it boots with no tools |
+| MCP + connector config | `kazma.yaml` at the install root, NOT in the data dir | **Critical** — without it, what you set only in that file (an MCP server, a connector) is lost. The built-in tools are there without it |
 | Opaque web sessions | ConfigStore / Postgres | Low (users re-login) |
 
 **Out of band (never only on the app disk):**
@@ -61,16 +61,16 @@ Backups are **automatic**. Nothing needs running by hand.
 Each cycle produces a *staging generation* under
 `kazma-data/backups/universal/<epoch>/` containing every SQLite database
 (WAL-safe via the Online Backup API), assets, `.env`, `kazma.yaml`,
-`research/`, and a JSONL export of the Neo4j graph. Postgres is dumped
+`research/`, and a JSONL export of the Neo4j graph if Neo4j is configured. Postgres is dumped
 separately to `kazma-data/backups/pg/` with `pg_dump -Fc`.
 
-That generation is then snapshotted into **two independent restic
+With restic, its passphrase and an offsite target configured, that generation is snapshotted into **two independent restic
 repositories**, and one more each for a backup folder and the encrypted cloud
 copy when they are on:
 
 | Repository | Location | Credential |
 |---|---|---|
-| Local | `kazma-data/backups/restic` | passphrase at `<install>/.kazma/restic.pass` (see below) |
+| Local | `kazma-data/backups/restic` | passphrase normally at `<install>/.kazma/restic.pass` (see below) |
 | Offsite (recommended) | `s3:https://<account>.r2.cloudflarestorage.com/<bucket>` (or B2) | append-only host key (`PutObject`/`GetObject`/`ListBucket` + `DeleteObject` on `locks/*` only) |
 | Offsite (legacy) | `rclone:<remote>/restic` | rclone OAuth — **do not use Google Drive / a service account**. Service accounts have no Drive quota; `rclone:` write probes can look healthy while every upload 403s. |
 | Backup folder (optional) | `<folder>/kazma-restic` on another drive, a USB disk or a network share (Settings → Backup → A copy on another drive) | the same passphrase as the local repository. Restore with `python -m kazma_core.backup.restore --repo <folder>/kazma-restic --target <empty folder>`. A folder that is not there is said once and again when it is back; old copies go by its own count |
@@ -144,7 +144,7 @@ A clean run logs `[restic] maintenance ok: <local|remote> (forget --prune, check
 before that line existed, a maintenance that never ran was indistinguishable
 from one that always succeeded.
 
-On-disk staging keeps only **2** generations; the history lives in restic.
+On-disk staging keeps `KAZMA_BACKUP_RETENTION` generations (otherwise `backups.retention`, fallback **7**, minimum **1**) plus the newest complete generation if older; the history lives in restic.
 
 **The cloud zip copy has its own count.** Settings → Backup can also send
 each generation, zipped and without `.env`, to a cloud provider's
@@ -160,13 +160,14 @@ zip every six hours on the live install, until its owner deleted them by hand.
 
 ### The passphrase
 
-`<install>/.kazma/restic.pass` (a non-empty legacy `~/.kazma/restic.pass`
-still wins) decrypts **every** snapshot, local and offsite. It is
+The passphrase from `KAZMA_RESTIC_PASSWORD`, then a non-empty legacy
+`~/.kazma/restic.pass`, then `restic.pass` in `KAZMA_USER_HOME` (normally
+`<install>/.kazma`) decrypts **every** snapshot, local and offsite. It is
 deliberately NOT `KAZMA_SECRET` — the defect being fixed was the vault key
 travelling with the data it protects.
 
 > **Keep a copy off this machine.** Encryption moves the single point of
-> failure from the archive to the key. Without it, every backup is
+> failure from the archive to the key. Without it, every restic snapshot is
 > permanently unreadable.
 
 ### Verifying without restoring
@@ -179,12 +180,12 @@ Exit codes distinguish evidence: **0 / PASS** means every applicable check
 passed; **1 / FAIL** means a check found a failure; **2 / UNVERIFIED** means
 required checks could not complete, without evidence of corruption. Missing
 `pg_restore`, unavailable readback, and a repository locked by a live backup
-cannot certify recovery. Unverified runs issue a warning through the existing
-ops channel; failed checks issue a critical alert. Install the missing client
+cannot certify recovery. Scheduled unverified runs issue a warning through the existing
+ops channel; failed checks issue a critical alert. If only copies in progress remain, the scheduler retries without alerting. Install the missing client
 tools or resolve the reported dependency and rerun the read-only drill.
 
-It also runs on its own, **daily**, five minutes
-after boot and then once every 24 hours — counted from the last *completed*
+The scheduler first checks five minutes after boot. The drill runs
+when due, **daily**, once every 24 hours — counted from the last *completed*
 run, stored in the config store, so a host that restarts often cannot keep
 resetting the clock. (It used to be weekly, and the loop slept a full
 interval before its first pass, which on a frequently-restarting host meant
@@ -197,7 +198,7 @@ consequence:
 
 | Check | What it would catch |
 |---|---|
-| `vault:decrypt` — the backup's own `.env` key opens the backup's own vault | a stale or rotated `KAZMA_VAULT_KEY`. The file is present and exactly the right size either way, and every encrypted secret behind a wrong key is lost |
+| `vault:decrypt` — the backup's own `.env` key opens at least one of up to five sampled vault secrets, or the vault is empty | a stale or rotated `KAZMA_VAULT_KEY`. The file is present and exactly the right size either way, and every encrypted secret behind a wrong key is lost |
 | completeness against the manifest's own `databases.items` | a database the backup claimed to take and did not |
 | `PRAGMA integrity_check` on every SQLite file in a scratch copy | corruption in the copied pages |
 | zero tables is a **failure** | an empty file, which passes `integrity_check` happily |
@@ -209,7 +210,7 @@ consequence:
 | Check | What it would catch |
 |---|---|
 | the Postgres dump streamed through `pg_restore --file=-` | a dump whose *data* sections are damaged behind an intact TOC. Every block is read — but nothing is loaded, so this proves the archive reads, not that it restores |
-| the dump restored into a scratch database, checked, dropped | a dump that reads back but does not restore: a schema that will not recreate, rows that will not load, Kazma's tables missing, an empty `kazma_settings`. On by default with Postgres — see below |
+| the dump restored into a scratch database, checked, dropped | a dump that reads back but does not restore: a schema that will not recreate, rows that will not load, no Kazma tables, a missing or empty `kazma_settings`. On by default with Postgres — see below |
 | `restic check --read-data-subset=5%` | bit rot inside the repository's packs |
 | a `HEAD` read-back of the offsite object, comparing stored size to uploaded size | a truncated upload. A short object and a complete one look identical from the sending side, which returns 200 for both |
 | the encrypted cloud copy's newest backup restored from the bucket into a scratch folder (readable by this account only) and checked as the daily pass checks one here (`cloud:` checks), its Postgres dump listed, and the newest backup here in it; the WAL archive's copy listed with no segment missing from its newest base backup's start, and that base backup read back and laid out as a point-in-time restore begins | a cloud copy that uploads and never restores, that stopped receiving new backups, or whose WAL copy has a hole. Starting Postgres on the laid-out base to replay stays a step by hand. Also on the page (**Prove a restore**) and with `restore_drill --cloud` |
@@ -221,7 +222,7 @@ only ever been inferred from "the dump reads"). Set
 `backups.pg.restore_rehearsal` to `false`, or `KAZMA_PG_RESTORE_REHEARSAL=0`,
 to turn it off (`=1` turns it on over the setting). The weekly
 pass creates `kazma_restore_rehearsal_<epoch>` on the same server, restores the
-newest dump into it with `pg_restore`, checks that Kazma's tables came back and
+newest dump into it with `pg_restore`, checks that at least one Kazma table came back and
 `kazma_settings` is not empty, and drops it. Every `CREATE`/`DROP` re-checks the
 name against that exact pattern and refuses the live database's own name; a
 crash between the two leaves a scratch database the next run removes (older
@@ -286,14 +287,18 @@ Add `--generation <epoch>` to pick a specific point, or `--repo <path>` to
 restore from the offsite repository when the machine is gone. `--repo cloud`
 (or `folder`, `remote`) names this install's own while its settings are
 there. From the encrypted cloud copy on a new machine, set the bucket's key
-in that shell first and give the address:
+and the restic passphrase in that shell first and give the address:
 
 ```powershell
-$env:AWS_ACCESS_KEY_ID = '<the key>'; $env:AWS_SECRET_ACCESS_KEY = '<the secret>'; $env:AWS_DEFAULT_REGION = 'auto'
-python -m kazma_core.backup.restore --repo s3:https://<account>.r2.cloudflarestorage.com/<bucket>/kazma-restic --target D:\fresh-kazma
+# Each value is asked for, so it stays out of the shell's history
+$env:AWS_ACCESS_KEY_ID = Read-Host 'Bucket key'
+$env:AWS_SECRET_ACCESS_KEY = Read-Host 'Bucket secret'
+$env:KAZMA_RESTIC_PASSWORD = Read-Host 'Restic passphrase'
+$env:AWS_DEFAULT_REGION = 'auto'
+python -m kazma_core.backup.restore --repo 's3:https://<account>.r2.cloudflarestorage.com/<bucket>/kazma-restic' --target D:\fresh-kazma
 ```
 
-The database's WAL archive is in the same repository (snapshots tagged
+With encrypted cloud copy on, the database's WAL archive is in the same repository (snapshots tagged
 `pgwal`): restore the newest one into empty folders, put its archive and base
 backup folders where setup records them, then `kazma restore postgres --to
 TIME --into DIR` as below.
@@ -302,7 +307,7 @@ The target must be **empty** — a restore over an existing tree interleaves
 two states into one that looks plausible and is neither.
 
 You get an install layout: `.env`, `kazma.yaml`, `kazma-data/`,
-`neo4j_graph.jsonl`, and the paired Postgres dump under `pg/`. The backup's
+`neo4j_graph.jsonl` if exported, and any paired Postgres dump under `pg/`. The backup's
 `dbs/` and `assets/` are laid out AS the data dir: `kazma-data/settings.db`,
 `kazma-data/vault.db`, `kazma-data/attachments/` and so on, where Kazma reads
 them. A database that sat in an asset folder is taken from the consistent
@@ -318,6 +323,7 @@ reads, and reported success (FA-268).
 
 Not automatic, and deliberately so: these overwrite live data. The exact
 commands are printed at the end of step 2 with paths filled in.
+Check the target first. `scripts/pg_backup.py` uses the shell's database URL ahead of the same variable in `.env`.
 
 ```powershell
 # Postgres
@@ -325,7 +331,8 @@ python scripts/pg_backup.py restore --file "D:\fresh-kazma\pg\pg_shared_….dump
 if ($LASTEXITCODE -ne 0) { throw "Postgres restore failed" }
 
 # Graph memory, into an EMPTY Neo4j (it refuses a populated one)
-python -c "from kazma_core.backup.neo4j_backup import restore_graph; print(restore_graph(r'D:\fresh-kazma\neo4j_graph.jsonl'))"
+python -c "from kazma_core.backup.neo4j_backup import restore_graph; r=restore_graph(r'D:\fresh-kazma\neo4j_graph.jsonl'); print(r); raise SystemExit(int(not r.ok))"
+if ($LASTEXITCODE -ne 0) { throw "Graph restore failed" }
 ```
 
 ### Step 4 — point Kazma at it and start
@@ -349,8 +356,8 @@ before starting the restored runtime. All store paths use this directory even
 when the shell inherited live-install path overrides. This does not convert a
 Postgres generation or qualify semantic belief extraction.
 
-Copy `.env`, `kazma.yaml` and `kazma-data/` into the install root, or point
-`KAZMA_DATA_DIR` at the restored tree. Then:
+Copy `.env` and `kazma.yaml` into the install root. Copy `kazma-data/` there or point
+`KAZMA_DATA_DIR` at the restored `kazma-data/` folder. Then:
 
 - `GET /health/ready` → `ready`, all checks ok
 - **X starts paused.** Every universal backup carries
@@ -361,7 +368,7 @@ Copy `.env`, `kazma.yaml` and `kazma-data/` into the install root, or point
   test the X account in Settings, then resume in X Studio; old queues stay
   held for review, and an owner override of the X qualification accepted
   before the restore is off until it is turned on again.
-- **Forgets made after the backup stay forgotten.** Restoring an older
+- **Forgets made after the backup stay forgotten if the restoring install has the newer journal entries.** Restoring an older
   `memory_state.db` brings back the turns forgotten since; the forget journal
   (`memory_forget_journal.db`, beside it) names them, and Kazma applies them
   again at start, all in one pass ("forget convergence"). The restore keeps in
@@ -379,9 +386,9 @@ Copy `.env`, `kazma.yaml` and `kazma-data/` into the install root, or point
   RTO: the guide's "Restore drills" (Memory and RAG).
 - Login works
 - A prior chat session appears
-- Settings → providers still configured (the vault unlocks — this proves
+- Settings → providers still configured (check that the vault unlocks and
   `.env` came back)
-- Tools are listed (this proves `kazma.yaml` came back)
+- Tools are listed (also check that `kazma.yaml` came back)
 
 ### Failure modes
 
@@ -407,7 +414,7 @@ verify repository access and a restore drill afterwards.
 
 ## 4. Postgres and the complete state volume
 
-When `KAZMA_DATABASE_URL=postgresql://…` is set:
+When `KAZMA_DATABASE_URL=postgresql://…` is set and `KAZMA_DB_BACKEND` is not `sqlite` or `sqlite3`:
 
 | Component | Backend | Notes |
 |-----------|---------|-------|
@@ -428,7 +435,7 @@ KAZMA_PG_POOL_MIN=1
 KAZMA_PG_POOL_MAX=10
 KAZMA_PRODUCTION=1
 KAZMA_VAULT_KEY=…
-KAZMA_SECRET=…          # or IdP-only with multi-user
+KAZMA_SECRET=…          # required for a non-loopback bind
 KAZMA_PUBLIC_URL=https://kazma.example.com
 ```
 
@@ -501,7 +508,7 @@ Compose example: `docker-compose.postgres.yml`.
 |------|-----|
 | Single operator | `KAZMA_SECRET` + opaque session (default) |
 | Local multi-user | Create users via `platform.users` / `create_local_user()`; login with username+password |
-| OIDC | `KAZMA_OIDC_ISSUER`, `CLIENT_ID`, `CLIENT_SECRET`, `KAZMA_PUBLIC_URL` → `/api/auth/oidc/start` |
+| OIDC | `KAZMA_OIDC_ISSUER`, `KAZMA_OIDC_CLIENT_ID`, `KAZMA_OIDC_CLIENT_SECRET`, `KAZMA_PUBLIC_URL` → `/api/auth/oidc/start` |
 
 Roles: **viewer** < **operator** < **admin** (see `platform_rbac.py`).
 
@@ -527,7 +534,7 @@ which is the half that rots unnoticed.
 - [ ] Load the Postgres dump into a throwaway database
 - [ ] Load the graph into an empty Neo4j and compare node/relationship counts
 - [ ] Restore the newest document backup into an empty storage root (and, on Postgres, after the whole-database dump: `scripts/document_pg_backup.py verify`, then `restore ... --replace-document-tables`), start against it and open a document
-- [ ] Confirm the vault unlocks and tools are listed (proves `.env` + `kazma.yaml`)
+- [ ] Confirm the vault unlocks and tools are listed and check `.env` + `kazma.yaml` directly
 - [ ] Time it (update the RTO note above)
 - [ ] Confirm the restic passphrase is still recoverable from OUTSIDE this machine
 - [ ] Document any gaps in this file  
