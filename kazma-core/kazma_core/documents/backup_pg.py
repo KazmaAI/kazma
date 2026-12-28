@@ -421,7 +421,10 @@ def perform_pg_document_backup(
                 "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     finally:
         if pin is not None:
-            pin.unlink(missing_ok=True)
+            try:
+                pin.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("[documents.backup_pg] pin cleanup failed: %s", type(exc).__name__)
 
 
 def _ready_problems(

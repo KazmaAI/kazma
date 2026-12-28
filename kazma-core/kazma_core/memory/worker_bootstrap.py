@@ -1983,6 +1983,9 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
     for part in ("memory", "documents"):
         if payload.get("pending_parts") and part not in payload["pending_parts"]:
             continue
+        if part == "documents" and payload.get("documents_incomplete"):
+            failed[part] = "incomplete"
+            continue
         try:
             if part == "memory":
                 from kazma_core.memory.backup import perform_native_backups
@@ -2017,7 +2020,10 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                         report.get("error") or {key: verification.get(key) for key in
                                                 ("corrupt", "missing", "invalid_inventory") if verification.get(key)},
                     )
-                    if not report.get("path"):
+                    if report.get("path"):
+                        payload["documents_incomplete"] = True
+                        failed[part] = "incomplete"
+                    else:
                         kind = report.get("error_kind")
                         failed[part] = f"not made, {kind}" if kind else "not made"
         except Exception as exc:
@@ -2066,23 +2072,23 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
 async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
     """Run one nightly JSONL + GraphML export of the cognitive state."""
 
-    async def export() -> bool:
-        try:
-            from kazma_core.memory.export import export_nightly_snapshots
+    try:
+        from kazma_core.memory.export import export_nightly_snapshots
 
-            tenant_id = str(payload.get("tenant_id", "default"))
-            written = await asyncio.to_thread(export_nightly_snapshots, tenant_id=tenant_id)
-            failed = list(getattr(written, "failed", []))
-            if failed:
-                # A failed piece is a failed export (Memory audit M20): the queue
-                # retries it, then keeps it as a dead letter.
-                logger.warning("[memory_worker] nightly_export of %s incomplete: %s", tenant_id, ", ".join(failed))
-                return failed_because(f"The nightly export left out: {', '.join(failed)}.")
+        tenant_id = str(payload.get("tenant_id", "default"))
+        written = await asyncio.to_thread(export_nightly_snapshots, tenant_id=tenant_id)
+        failed = list(getattr(written, "failed", []))
+        if failed:
+            # A failed piece is a failed export (Memory audit M20): the queue
+            # retries it, then keeps it as a dead letter.
+            logger.warning("[memory_worker] nightly_export of %s incomplete: %s", tenant_id, ", ".join(failed))
+            result = failed_because(f"The nightly export left out: {', '.join(failed)}.")
+        else:
             logger.info("[memory_worker] nightly_export done: %d file(s)", len(written))
-            return True
-        except Exception as exc:
-            logger.warning("[memory_worker] nightly_export handler failed", exc_info=True)
-            return failed_because(f"The nightly export failed ({type(exc).__name__}); the details are in kazma.log.")
+            result = True
+    except Exception as exc:
+        logger.warning("[memory_worker] nightly_export handler failed", exc_info=True)
+        result = failed_because(f"The nightly export failed ({type(exc).__name__}); the details are in kazma.log.")
 
     async def check_mirror() -> None:
         # M-04 guard: nightly mirror-drift assertion (audit
@@ -2112,7 +2118,6 @@ async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
         except Exception:
             logger.debug("[memory_worker] mirror drift check skipped", exc_info=True)
 
-    result = await export()
     await check_mirror()
     return result
 

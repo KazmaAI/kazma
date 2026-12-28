@@ -613,7 +613,7 @@ class _MemoryWorker:
                     # max_attempts (crash-looping handlers that never ack).
                     dead = [r[0] for r in conn.execute(
                         """UPDATE memory_task_queue
-                           SET status = 'failed', attempts = attempts + 1,
+                           SET status = 'failed', attempts = attempts + 1, lease_token = NULL,
                                updated_at = ?,
                                error_log = 'lease expired: max attempts exceeded'
                            WHERE status = 'processing' AND updated_at < ?
@@ -795,8 +795,11 @@ class _MemoryWorker:
                 now = time.time()
                 token = task.get("lease_token")
                 # Persist partial results only on the installation backup row itself.
-                progress = json.dumps(task["retry_payload"]) if "retry_payload" in task else None
-                if not success and outage:
+                retry = task.get("retry_payload") if task.get("task_type") == "native_backup" else None
+                progress = json.dumps(retry) if retry else None
+                incomplete = retry and retry.get("documents_incomplete")
+                terminal = incomplete and retry["pending_parts"] == ["documents"]
+                if not success and outage and not terminal:
                     conn.execute(
                         """UPDATE memory_task_queue
                            SET status='pending', updated_at=?, error_log=?, lease_token=NULL,
@@ -824,12 +827,10 @@ class _MemoryWorker:
                     # increment opens this ack's transaction, so the status
                     # write below decides on the count it made.
                     rows = conn.execute(
-                        """UPDATE memory_task_queue SET attempts = attempts + 1,
-                               payload_json=CASE WHEN task_type='native_backup'
-                                   THEN COALESCE(?,payload_json) ELSE payload_json END
+                        """UPDATE memory_task_queue SET attempts = attempts + 1
                            WHERE id=? AND lease_token=?
-                           RETURNING attempts, max_attempts""",
-                        (progress, task["id"], token),
+                           RETURNING attempts, max_attempts, task_type""",
+                        (task["id"], token),
                     ).fetchall()  # all: a RETURNING statement left unstepped blocks the commit
                     counted = rows[0] if rows else None
                     if counted is None:
@@ -838,12 +839,18 @@ class _MemoryWorker:
                         conn.rollback()
                         return
                     attempts, max_attempts = int(counted[0]), int(counted[1] or 3)
-                    if attempts >= max_attempts:
+                    if attempts >= max_attempts or (terminal and counted[2] == "native_backup"):
+                        # An explicit Retry after repair can copy the incomplete documents again.
+                        if incomplete:
+                            retry.pop("documents_incomplete")
+                            progress = json.dumps(retry)
                         cur = conn.execute(
                             """UPDATE memory_task_queue
-                               SET status='failed', attempts=?, updated_at=?, error_log=?, lease_token=NULL
+                               SET status='failed', attempts=?, updated_at=?, error_log=?, lease_token=NULL,
+                                   payload_json=CASE WHEN task_type='native_backup'
+                                       THEN COALESCE(?,payload_json) ELSE payload_json END
                                WHERE id=? AND lease_token=?""",
-                            (attempts, now, (error or "")[:1000], task["id"], token),
+                            (attempts, now, (error or "")[:1000], progress, task["id"], token),
                         )
                         if cur.rowcount:
                             conn.commit()
@@ -852,9 +859,10 @@ class _MemoryWorker:
                         conn.execute(
                             """UPDATE memory_task_queue
                                SET status='pending', attempts=?, updated_at=?, error_log=?, lease_token=NULL,
-                                   next_attempt_at=?
+                                   next_attempt_at=?, payload_json=CASE WHEN task_type='native_backup'
+                                       THEN COALESCE(?,payload_json) ELSE payload_json END
                                WHERE id=? AND lease_token=?""",
-                            (attempts, now, (error or "")[:1000], now + _retry_delay(attempts),
+                            (attempts, now, (error or "")[:1000], now + _retry_delay(attempts), progress,
                              task["id"], token),
                         )
                 conn.commit()
