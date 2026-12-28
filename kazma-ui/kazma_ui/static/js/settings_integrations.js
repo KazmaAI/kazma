@@ -1148,7 +1148,7 @@
             const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
             const groups = {subjects:['subjects','references','editorial'], voice:['ai'], job:['jobs','summoners']};
             const fields = {mode:['mode','enabled','stance_check'], voice:['reply_style','post_length'],
-                subjects:['use_knowledge','knowledge_library'], limits:this.xLimitKeys(),
+                subjects:['use_knowledge','knowledge_library'], limits:[...this.xLimitKeys(), 'fixed_rules'],
                 job:['trigger','summoners','summoner_policy','allow_emoji_mood','unmatched','open_thread_marker','close_thread_marker']};
             return (groups[name] || []).some(k => JSON.stringify(before[k]) !== JSON.stringify(now[k])) ||
                 (fields[name] || []).some(k => JSON.stringify(before.values[k]) !== JSON.stringify(now.values[k]));
@@ -1751,7 +1751,7 @@
             try {
                 const data = await this._fetch('/api/x/reply');
                 if (data && data.ok !== false) {
-                    Object.assign(this.xReply, data);
+                    Object.assign(this.xReply, {_fixedReset:false, _fixedError:null, _wordLines:null, _siteLines:null}, data);
                     this.xReplyRoleBindings = {};
                     (data.ai_roles || []).forEach(role => {
                         this.xReplyRoleBindings[role] = Object.assign({ selection: 'inherit', provider: '', model: '' }, ((data.ai || {}).roles || {})[role] || {});
@@ -2055,7 +2055,7 @@
                 schema_version: 2, revision: 1, target: '', aliases: [], exclusions: [], scope: '',
                 exceptions: [], allowed_moods: [], allow_draft: true, allow_auto: false,
                 evidence_policy: '', evidence_max_age_days: 30, required_checks: ['context', 'target', 'stance', 'evidence', 'safety'],
-                id: 'subject_' + (root.kazmaRandomId ? root.kazmaRandomId() : crypto.randomUUID()).replace(/-/g, '').slice(0, 20),
+                fixed_rules: {}, id: 'subject_' + (root.kazmaRandomId ? root.kazmaRandomId() : crypto.randomUUID()).replace(/-/g, '').slice(0, 20),
                 match: [], view: '', mood: 'professional', side: 'support', register: '',
                 reply_style: {}, libraries: [], account_voice: '', account_facts: '', _advanced: false, _newCard: true,
                 hard_lines: [], examples: [], _matchText: '', _hardText: '', _exText: '',
@@ -2065,12 +2065,80 @@
                 { side: 'informative', evidence_policy: 'required', mood: this.xSetupJob === 'support' ? 'supportive' : 'professional' });
         },
 
+        xFixedInvalid(row) {
+            return !row._fixedReset && !!this.xReply.invalid_rules?.includes(row.id || null);
+        },
+
+        xFixedText(row, key) {
+            const lines = row.fixed_rules?.[key];
+            return Array.isArray(lines) ? lines.join('\n') : '';
+        },
+
+        xFixedSet(row, key, value) {
+            row._fixedError = null;
+            const rules = {...row.fixed_rules};
+            if (!key) {
+                row._fixedReset = true;
+                row.fixed_rules = {};
+                return;
+            }
+            if (typeof value === 'string') {
+                if (value || key === 'words') rules[key] = value.split('\n');
+                else rules[key] = undefined;
+            } else if (value) {
+                rules[key] = key === 'words' ? row._wordLines || [''] : true;
+                if (key === 'no_links' && row._siteLines) rules.allowed_sites = row._siteLines;
+            } else {
+                if (key === 'words') row._wordLines = rules.words;
+                const saved = JSON.parse(this.xReplySavedSignature || '{}');
+                const original = row._fixedReset ? {} :
+                    (row.id ? saved.subjects?.find(s => s.id === row.id) : saved.values)?.fixed_rules;
+                if (key === 'no_links') {
+                    row._siteLines = rules.allowed_sites;
+                    if (original?.allowed_sites) rules.allowed_sites = original.allowed_sites;
+                    else rules.allowed_sites = undefined;
+                }
+                if (original?.[key] === false || original?.[key]?.length === 0) rules[key] = original[key];
+                else rules[key] = undefined;
+            }
+            // An undefined entry is omitted from JSON but keeps its place if
+            // switched back on. The form compares its saved JSON in key order.
+            row.fixed_rules = rules;
+        },
+
+        xFixedChanges(subjects, cardsOnly = false) {
+            const saved = JSON.parse(this.xReplySavedSignature || '{}');
+            const changed = (current, old) => JSON.stringify(current) !== JSON.stringify(old);
+            const prior = new Map((saved.subjects || []).map(s => [s.id, s.fixed_rules]));
+            const result = {subjects: subjects.map(card => {
+                const copy = {...card};
+                const original = prior.has(card.id) ? prior.get(card.id) : {};
+                if (!changed(copy.fixed_rules, original)) delete copy.fixed_rules;
+                return copy;
+            })};
+            if (!cardsOnly && changed(this.xReply.fixed_rules, saved.values?.fixed_rules)) {
+                result.fixed_rules = this.xReply.fixed_rules;
+            }
+            return result;
+        },
+
+        xFixedRefusal(issue, snapshot) {
+            if (!issue || snapshot !== this.xReplySettingsSnapshot()) return false;
+            const row = issue.card === null ? this.xReply : this.xReply.subjects[issue.card];
+            const key = issue.field === 'words' ? 'settings.xt.fixed_word_error' : 'settings.xt.fixed_site_error';
+            const message = root.t(key).replace('{line}', issue.line);
+            row._fixedError = {field:issue.field, message};
+            this.xReplyProblems = [row.target ? row.target + ' · ' + message : message];
+            showToast(this.xReplyProblems[0], 'error');
+            return true;
+        },
+
         xReplySettingsSnapshot() {
             const keys = ['enabled', 'mode', 'max_posts_per_day', 'max_posts_per_month', 'summoners', 'trigger', 'max_replies_per_day',
                 'max_replies_per_target_per_day', 'max_replies_per_thread', 'cooldown_per_thread_s', 'min_target_followers',
                 'poll_interval_s', 'summoner_policy', 'allow_emoji_mood', 'stance_check', 'unmatched',
                 'use_knowledge', 'knowledge_library', 'open_thread_marker', 'close_thread_marker', 'reply_style',
-                'post_length'];
+                'post_length', 'fixed_rules'];
             return JSON.stringify({ values: Object.fromEntries(keys.map(key => [key, this.xReply[key]])),
                 summoners: this.xReplySummonersText, references: this.xReplyReferencesText,
                 editorial: this.xEditorial || [],
@@ -2265,7 +2333,7 @@
                 };
                 ['schema_version', 'revision', 'target', 'aliases', 'exclusions', 'scope', 'exceptions',
                  'allowed_moods', 'allow_draft', 'allow_auto', 'evidence_policy', 'evidence_max_age_days', 'required_checks',
-                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries', 'account_voice', 'account_facts'].forEach(function (key) {
+                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries', 'account_voice', 'account_facts', 'fixed_rules'].forEach(function (key) {
                     if (s[key] !== undefined) card[key] = s[key];
                 });
                 return card;
@@ -2279,6 +2347,7 @@
             const subjects = this.xReplySubjectPayload();
             const revision = this.xReply.settings_revision;
             const snapshot = JSON.stringify(subjects);
+            const requested = this.xReplySettingsSnapshot();
             const baseline = JSON.parse(this.xReplySavedSignature);
             this.xReplySaving = true;
             this.xReplyProblems = [];
@@ -2286,11 +2355,12 @@
                 const resp = await fetch('/api/x/reply/subjects', {
                     method: 'PUT', credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                    body: JSON.stringify({ expected_revision: revision, subjects })
+                    body: JSON.stringify({ expected_revision: revision, ...this.xFixedChanges(subjects, true) })
                 });
                 const data = await resp.json().catch(() => ({}));
                 if (!resp.ok || !data.ok || !Array.isArray(data.subjects)) {
-                    const lines = window.kazmaErrorLines(data);
+                    if (this.xFixedRefusal(data.fixed_error, requested)) return;
+                    const lines = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     this.xReplyProblems = lines.length ? lines : [root.t('common.request_failed')];
                     showToast(this.xReplyProblems[0], 'error');
                     return;
@@ -2303,6 +2373,7 @@
                 this.xReplyPolicyBaseline = JSON.parse(JSON.stringify(data.subjects));
                 if (snapshot === JSON.stringify(this.xReplySubjectPayload())) {
                     this.xReply.subjects = data.subjects;
+                    this.xReply.invalid_rules = data.invalid_rules;
                     baseline.subjects = this.xReplySubjectPayload();
                 } else baseline.subjects = JSON.parse(snapshot);
                 this.xReplySavedSignature = JSON.stringify(baseline);
@@ -2514,11 +2585,12 @@
                         drafting_references: this._xSplit(this.xReplyReferencesText, true),
                         editorial_review: review,
                         job_review: jobReview,
-                        subjects: subjects,
+                        ...this.xFixedChanges(subjects),
                     }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
                 if (!resp.ok || data.ok !== true) {
+                    if (this.xFixedRefusal(data.fixed_error, requested)) return;
                     const lines = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     // The server could not read what this page sent: a tab
                     // opened before an update sends the old form.
@@ -2535,7 +2607,7 @@
                 this.xReadEditorial(data.editorial, editedDuringSave);
                 this.xReadJobs(data.jobs, editedDuringSave);
                 if (!editedDuringSave) {
-                    Object.assign(this.xReply, data);
+                    Object.assign(this.xReply, {_fixedReset:false, _fixedError:null, _wordLines:null, _siteLines:null}, data);
                     this.xReplySummonersText = (data.summoners || []).join(', ');
                     this.xReplyReferencesText = (data.drafting_references || []).join('\n');
                 }

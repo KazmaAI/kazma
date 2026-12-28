@@ -308,3 +308,19 @@ def test_contacts(held, en, ar):
     for text in (en, ar):
         hit = broken_rule(text, {"no_contacts": True}, recipient="sam")
         assert (hit[0] if hit else None) == ("no_contacts" if held else None), text
+
+
+def test_the_editor_marks_only_unreadable_rules():
+    from kazma_core.config_store import get_config_store
+    from kazma_ui.x_reply_api import _payload
+
+    settings = get_config_store()
+    settings.set("connectors.x.reply.fixed_rules", {"no_prices": "yes"})
+    settings.set("connectors.x.reply.subjects", [
+        dict(id=name, match=[name], side="support", fixed_rules={"words": [word]})
+        for name, word in (("port", "two words"), ("tea", "سعر"))
+    ])
+    data = _payload()
+    assert data["invalid_rules"] == [None, "port"]
+    assert data["fixed_rules"] == {"no_prices": "yes"}
+    assert data["subjects"][1]["fixed_rules"] == {"words": ["سعر"]}
