@@ -345,6 +345,7 @@ async def test_swarm_manager_dispatch_wrapper_delegates_to_engine(in_process_con
         "duration_seconds": 0.0,
         "handoffs": [],
         "retry_safe": True,
+        "stopped_early": False,
     }
 
 
