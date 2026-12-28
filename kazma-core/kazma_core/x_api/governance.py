@@ -238,6 +238,8 @@ REVIEW_ACTIONS = {
 
 _WORDS = {
     "words": ("The reply contains a forbidden word.", "يحتوي الرد على كلمة ممنوعة."),
+    "no_prices": ("The reply may include a price.", "قد يتضمن الرد سعراً."),
+    "no_contacts": ("The reply may include an email address or phone number.", "قد يتضمن الرد بريداً إلكترونياً أو رقم هاتف."),
     "no_links": ("The reply includes a link outside the allowed sites.", "يتضمن الرد رابطاً لموقع غير مسموح به."),
     "no_other_accounts": ("The reply mentions another account.", "يشير الرد إلى حساب آخر."),
     "invalid_rules": ("Check the saved reply rules.", "راجع قواعد الرد المحفوظة."),
@@ -412,7 +414,7 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
     limit = reason.partition("[limit=")[2].partition("]")[0]
     def label(code: str, index: int) -> str:
         suffix = f" ({limit})" if code == "thread_limit" and limit.isdecimal() else ""
-        if code in ("words", "no_links", "no_other_accounts"):
+        if code in ("words", "no_links", "no_other_accounts", "no_prices", "no_contacts"):
             suffix = reason.partition(REASONS[code])[2].partition(" · ")[0]
         return _WORDS[code][index] + suffix
 

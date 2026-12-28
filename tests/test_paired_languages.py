@@ -1140,7 +1140,18 @@ def _worker_off(case: tuple[str, str]) -> bool:
     return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
 
 
+def _pipeline_steps(case: tuple[str, str, str]) -> bool:
+    from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+    lang, choose, missing = case
+    workers, errors = pipeline_steps(None, ["auto", "ghost"], lang=lang)
+    return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
+
+
 PAIRS: list[Pair] = [
+    Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
+         ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
+         ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
     Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
@@ -2392,6 +2403,7 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "env_files.py": "One encoding error in both languages together (test_env_bytes_utf16).",
     "kazma-ui/kazma_ui/app.py": "First sign-in instructions in both languages together.",
     M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
                               "are checked in tests/test_file_work_preflight.py.",

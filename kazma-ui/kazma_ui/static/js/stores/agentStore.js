@@ -1048,7 +1048,7 @@ function registerAgentStore() {
           // /messages is the record of those stretches.
           if (finalText && !isReplay) {
             this._applyTurnEvent({
-              type: 'done',
+              type: 'done', notice: data.stopped_for_shutdown ? '' : data.notice,
               content: finalText,
               seq: data.seq || frame.seq,
               turn_id: data.turn_id || frame.turn_id,
@@ -1110,6 +1110,11 @@ function registerAgentStore() {
 
         case 'error':
         case 'graph_error':
+          if (data.notice) {
+            this._applyTurnEvent({ type: 'error', notice: data.notice, turn_id: data.turn_id || frame.turn_id });
+            this._endTurn();
+            break;
+          }
           console.error('[AgentStore] Graph error:', frame);
           {
             const errMsg = frame.message || data.message || 'Graph execution error';

@@ -14,13 +14,13 @@ MCP (Model Context Protocol) is a standard for connecting AI agents to external 
 
 ## Configuration
 
-Add MCP servers to your skill manifest:
+List the MCP servers your skill needs in its manifest:
 
 ```yaml
 mcp_servers:
   - name: weather-api
     type: stdio
-    command: ["npx", "-y", "@modelcontextprotocol/server-weather"]
+    command: ["python", "-m", "weather_server"]
     env:
       WEATHER_API_KEY: "${WEATHER_API_KEY}"
 
@@ -35,6 +35,8 @@ mcp_servers:
     url: "http://localhost:3002/mcp"
 ```
 
+The list says what the skill needs; Kazma does not start these servers from it. Add each one on the **MCP Servers** page with **Add Server**, and choose its type under **Transport**. `weather_server` stands for a Python module of your own.
+
 ## Server types
 
 | Type | Transport | Use case |
@@ -45,9 +47,9 @@ mcp_servers:
 
 ## Security
 
-MCP servers run with the skill permissions:
+The permissions in the manifest say what the skill needs:
 
-- Network access requires `network_outbound` permission
-- File access requires `file_read` / `file_write` permissions
-- All calls are logged in the audit trail
-- Rate limiting prevents abuse
+- `network_outbound` for network access
+- `file_read` / `file_write` for file access
+
+While approvals are on, as they are by default, Kazma shows an approval card in a chat for every MCP tool. A call runs without one only when you listed the tool in `KAZMA_MCP_SAFE_ALLOWLIST` or already allowed it in this chat. A `stdio` server gets a basic environment and the variables you enter for it. Connect only servers you trust.

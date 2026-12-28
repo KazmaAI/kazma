@@ -13,8 +13,9 @@ admins may bypass it, and their merge has no queue run. Only the owner changes t
 
 ## How to merge
 
-Open a pull request against `main`. Once its required checks and reviews
-pass, choose **Merge when ready** and confirm to enqueue it. GitHub tests
+Open a pull request against `main`. Once its required checks
+pass and any review feedback is resolved, choose **Merge when ready** and
+confirm to enqueue it. GitHub tests
 the proposed merge with the latest base and any earlier queued changes.
 If the checks pass, GitHub merges it automatically. If the queue removes
 the PR, inspect the failed checks, fix the cause and enqueue it again.
@@ -23,8 +24,9 @@ Each `merge_group` request runs the full suite. A single PR's changed files
 cannot account for interactions with earlier entries in the queue.
 
 The queue builds at most two entries at once (**Build concurrency**,
-`max_entries_to_build: 2`). A full run is 55 jobs and the organization runs 60
-at once, so five entries side by side only wait for each other's runners.
+`max_entries_to_build: 2`). A full run nearly fills the 60 jobs the
+organization runs at once, so five entries side by side only wait for each
+other's runners.
 
 ## Before resubmitting
 
@@ -110,8 +112,8 @@ checks for `.github/workflows/ci.yml`:
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
-| `JS Syntax Check` | `node --check` over the static JS |
-| `Lint (Ruff)` | advisory findings reported; the step itself must pass |
+| `JS Syntax Check` | `node --check` over every JavaScript file in the repository |
+| `Lint (Ruff)` | a finding of the selected Ruff rules fails the job, and so does a workflow file that `actionlint` rejects |
 | `Security Scan` | bandit HIGH gate over product, `tests/`, `scripts/` |
 | `Shipped wheel and locked dependencies` | the wheel builds and its pins resolve |
 | `Fresh install (ubuntu-latest)` | `./setup.sh` installs Kazma from scratch on a clean runner, every part it chose is in place, and Kazma answers live and ready |
@@ -135,7 +137,7 @@ Matrix templates are expanded here: a literal `${{ matrix.os }}`
 is not a check name GitHub will report. The shards (`Tests, shard 1`,
 `Playwright, shard 1`, ...), `Windows-only tests`, `README metrics` and
 `SonarCloud has no new issues` are not required themselves: the aggregate checks above read them and
-fail when any of them failed, was cancelled or was skipped
+fail when a job the plan calls for failed, was cancelled or was skipped
 (`tests/test_ci_shards.py`, `tests/test_ci_delivery.py`).
 `Tests (Postgres backend)` requires all four Postgres jobs when selected.
 Each lock mode runs `scripts/postgres_suite.py --lane stores` and

@@ -8,13 +8,13 @@ sidebar_position: 4
 
 ## Process
 
-1. Fork the repository
+1. Fork the repository and set up your clone, with the commit hooks ([Development Setup](development-setup.md))
 2. Create a feature branch
-3. Make changes
-4. Run tests: `pytest`
-5. Lint: `ruff check .`
-6. Commit with descriptive message
-7. Push and create PR
+3. Make changes, with a test and a `changelog.d/<slug>.md` entry
+4. Run the test files your change touches: `python scripts/wt_pytest.py <test_file>`
+5. Commit with descriptive message
+6. Run `python scripts/prepush.py`; after a change in `kazma-ui` or `tests/e2e` also `python scripts/prepush.py --only browser --near`
+7. Push your branch and open a draft PR against `main`
 
 ## Commit messages
 

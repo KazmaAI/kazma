@@ -39,10 +39,13 @@ The **Swarm / Command Center** UI surfaces multi-worker orchestration: dispatch,
 
 You don't need to pre-register workers — the **Templates** tab manages the
 autoscaler. When a swarm task has no matching registered worker, the engine
-auto-spawns one from a template (shipped defaults: `coder`, `researcher`,
-`generalist`), each capped by `max_instances` and idle-reaped after 5 min.
-Templates with an empty model auto-select the best available model for the task
-kind. Full CRUD here (add/edit/delete, view live instance counts, reap idle).
+takes an idle worker of the best matching template or auto-spawns one (shipped
+defaults: `coder`, `researcher`, and `generalist`, which takes any task), each
+capped by `max_instances`. If all of them are busy at their cap, the task fails.
+A worker idle for 5 min is removed when the next worker is needed, or with
+**Reap Idle**. Templates with an empty model and provider auto-select the best
+available model for the task kind. Full CRUD here (add/edit/delete, view live
+instance counts, reap idle).
 See [Swarm orchestration §14](../guide/swarm-orchestration#14-dynamic-autoscaler--worker-templates).
 
 ## Related

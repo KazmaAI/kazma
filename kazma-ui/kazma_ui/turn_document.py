@@ -936,6 +936,13 @@ def _merge_ordered(
             kind = part.get("type")
             if kind == "text":
                 held = out[at]
+                if part.get("settled"):
+                    # A draft may stand above tools of its own run; a settled answer keeps its place.
+                    out.pop(at)
+                    out.insert(at if held.get("settled") else len(out), dict(part))
+                    return
+                if held.get("settled"):
+                    return
                 if bool(held.get("placed")) != bool(part.get("placed")) and not _same_stretch(
                         held.get("text"), part.get("text")):
                     if part.get("placed"):
@@ -968,13 +975,29 @@ def _merge_ordered(
         if part.get("type") == "reasoning" and _reasoning_already_shown(part, out):
             return
         seen.add(key)
+        if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
+                and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
+            out.insert(-1, dict(part))
+            return
         out.append(dict(part))
 
+    final = next((_stretch_of(p) for p in reversed(incoming) if any(map(p.get, ("settled", "notice")))), None)
     for part in existing:
+        if final is not None and part.get("placed") and (_stretch_of(part) or 0) >= final:
+            continue
         _add(part, replace=False)
+    # An unnumbered closer can supply missing tools, not another answer.
+    said = next((p for p in reversed(out) if p.get("type") == "text"), {})
+    if any(map(said.get, ("settled", "notice"))) and _unkeyed_text(incoming) and not _any_stretch(incoming):
+        for part in incoming:
+            if part.get("type") == "tool":
+                _add(part, replace=False)
+        return out
     for part in incoming:
         _add(part, replace=True)
 
+    if final is not None:
+        return out
     bare = _unkeyed_text(incoming) or _unkeyed_text(existing) or moved.strip()
     if not bare:
         return out
@@ -992,7 +1015,7 @@ def _merge_ordered(
         if str(out[index].get("text") or "").strip()
     ]
     prefix = "\n\n".join(earlier)
-    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix) else bare
+    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare
     if not use:
         return out
     current = str(out[last].get("text") or "").strip()
@@ -1028,7 +1051,7 @@ def _merge_ordered(
         nxt = use
     elif use.startswith(current) or current.startswith(use):
         nxt = _longer_text(current, use)
-    elif len(stretches) > 1:
+    elif len(stretches) > 1 or any(p.get("type") in ("tool", "hitl") for p in out):
         # A different sentence on a stepped turn is the next stretch.
         # Replacing the last narration with it hid that narration.
         out.append({"type": "text", "text": use, "stretch": next_stretch(out), "placed": True})

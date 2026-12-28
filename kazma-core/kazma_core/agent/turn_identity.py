@@ -95,10 +95,9 @@ def running_uid(messages: Iterable[Any]) -> str:
 
 
 def without_uids(messages: Iterable[Any]) -> list[Any]:
-    """*messages* as a model is sent them: no turn id. A message that holds
-    none is passed as it is."""
+    """Remove internal turn IDs and task notice flags before model calls."""
     return [
-        {k: v for k, v in m.items() if k != KEY} if isinstance(m, dict) and KEY in m else m
+        {k: v for k, v in m.items() if k not in (KEY, "task_notice")} if isinstance(m, dict) else m
         for m in messages
     ]
 

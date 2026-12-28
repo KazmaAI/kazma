@@ -359,10 +359,12 @@ async def test_thinking_with_no_opening_tag_is_not_kept_as_the_turns_words(monke
 @pytest.mark.parametrize("retracts", [True, False])
 def test_a_turn_keeps_no_thinking_of_a_model_with_no_opening_tag(monkeypatch, tmp_path, retracts):
     """Through the real graph and streamer: the saved row and the final frame
-    hold the answer alone. A client that takes nothing back is the control."""
+    hold the answer alone, also when the client takes nothing back. The control
+    is the draft before the answer: only a take-back removes the thinking there."""
     from kazma_core.llm_provider import LLMResponse
     from kazma_core.llm_stream import StreamDelta
 
+    from kazma_ui.sse_chat._streaming import DurablePresentation
     from tests.test_done_frame_names_the_answering_model import _turn
 
     thinking = "First the date, then the room."
@@ -379,9 +381,11 @@ def test_a_turn_keeps_no_thinking_of_a_model_with_no_opening_tag(monkeypatch, tm
                                                    usage={"total_tokens": 3}))
 
     monkeypatch.setenv("KAZMA_LLM_STREAM", "1")
+    drafts, save = [], DurablePresentation.commit
+    monkeypatch.setattr(DurablePresentation, "commit", lambda self, text, **kw: drafts.append(text) or save(self, text, **kw))
     done, row = _turn(monkeypatch, tmp_path, _Thinks(), f"retract-{retracts}")
-    assert done["content"] == ANSWER and row["content"] == ANSWER
-    assert ("First the date" in json.dumps(row)) is not retracts
+    assert done["content"] == row["content"] == ANSWER and "First the date" not in json.dumps(row)
+    assert ("First the date" in drafts[-2]) is not retracts, drafts
 
 
 # ── The review of d3ae5b2c8, N6: a retraction and a full queue ──────────

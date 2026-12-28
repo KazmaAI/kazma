@@ -133,8 +133,9 @@ How a run goes:
   need administrator rights: `setup.ps1` opens an administrator window for
   itself and goes on there (`-NoElevate` stays in the same window). On Linux
   and macOS each step asks for `sudo` itself.
-- **It finishes, or says what is left.** A step that fails (a cut-off
-  download) is tried again, three times in all; a part that still fails stops
+- **It finishes, or says what is left.** Most required steps get three tries.
+  A busy server or interrupted download gets up to six tries with growing waits.
+  A part that still fails stops
   only what needs it, and the end names what Kazma lacks for each part not
   installed. What was chosen and how each part ended is recorded in
   `kazma-data/setup_record.json`; running setup again (after a restart, or to

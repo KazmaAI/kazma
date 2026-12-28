@@ -37,7 +37,7 @@ code to one another).
   approval_timeout   thread_id, interrupt_id, tool, turn_id, message
   capacity           action, reply, long_active, yolo_active, plan_active
                      (/long, /plan, /yolo)
-  error              content (the request or the turn failed), code
+  error              content (the request or the turn failed), notice, code
                      ("chat_deleted": the chat was deleted or moved),
                      taken=false only for a refusal before saving or starting a turn.
                      Absence says nothing about acceptance.
@@ -45,6 +45,7 @@ code to one another).
                      interrupted, empty, model, turn_id, session_tokens, session_cost,
                      gate_views (tokens_per_second: null when no call reported
                      output tokens);
+                     notice (a failure follows partial words), or
                      stopped_for_shutdown, notice (Kazma is restarting: the
                      turn did not end, content is empty)
   turn_complete      the same data, right after done
@@ -2178,6 +2179,7 @@ def create_sse_chat_router(
                                 _extras[key] = extra
                         from kazma_core.agent.turn_identity import carry as _carry_turn
 
+                        _times = {m.get("turn_uid"): m.get("ts") for m in messages if isinstance(m, dict)}
                         ui = []
                         for m in prior:
                             if not _ui_ok(m):
@@ -2187,6 +2189,8 @@ def create_sse_chat_router(
                                 "role": m.get("role"),
                                 "content": str(m.get("content") or "").strip(),
                             })
+                            if item.get("turn_uid") and _times.get(item["turn_uid"]):
+                                item["ts"] = _times[item["turn_uid"]]
                             extra = _extras.get(item["content"])
                             if extra:
                                 item.update(extra)

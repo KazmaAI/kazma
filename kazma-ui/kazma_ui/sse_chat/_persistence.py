@@ -288,6 +288,7 @@ async def _checkpoint_backfill_unanswered(session: Any) -> list[dict]:
         # (reproduced 2026-09-26 on a turn that narrated before each tool).
         from kazma_ui.active_turns import is_turn_running
         from kazma_ui.sse_chat._streaming import is_thread_paused
+        from kazma_ui.turn_runtime import ends_with_notice
 
         if is_turn_running(tid) or is_thread_paused(tid):
             return messages
@@ -308,7 +309,7 @@ async def _checkpoint_backfill_unanswered(session: Any) -> list[dict]:
             ),
             None,
         )
-        asst = _user_facing_reply(_this_turn_assistant_text(vals.get("messages") or []))
+        asst = _user_facing_reply(_this_turn_assistant_text(vals.get("messages") or [], notice=ends_with_notice(vals)))
         cp_last_role = ""
         if isinstance(cp_last, dict):
             cp_last_role = (cp_last.get("role") or cp_last.get("type") or "").lower()

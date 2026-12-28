@@ -12,15 +12,15 @@ description: Kazma Architecture — code-audited reference (unified docs)
 
 ## 1. Philosophy: one brain, many mouths
 
-Kazma is organized around a strict separation between **reasoning** (the LangGraph supervisor graph) and **transport** (the platform adapters). A single graph instance — built once by `build_supervisor_graph()` — serves every channel. The graph never sees platform-specific identifiers; adapters own those and re-attach them only when emitting a reply.
+Kazma is organized around a strict separation between **reasoning** (the LangGraph supervisor graph) and **transport** (the platform adapters). Every channel uses the same graph code, `build_supervisor_graph()`: the server's chats share one compiled graph, and sub-agents, scheduled tasks and `kazma ask` build their own. The gateway keeps the platform's own fields (`chat_id`, `user_id`, `message_id`) in its `SessionStore`; the graph gets a thread ID and a `_gateway` block with the delivery target (e.g. `telegram:12345`) for later replies.
 
 The CLI (`kazma ask`) and ACP stdio (`kazma acp`) are additional mouths: they build the **same** supervisor in-process (no uvicorn). Tokens stream via `register_delta_queue`. HITL uses a MemorySaver checkpointer plus graph `interrupt()` — TTY `y/N`, or ACP `session/request_permission`.
 
 This yields three properties the rest of the system relies on:
 
-1. **Provider freedom** — the brain talks to any OpenAI-compatible endpoint over `httpx`. No vendor SDK is imported.
-2. **Channel parity** — a HITL pause, a tool call, and a streaming token are identical whether they originate from Telegram, the Web UI, or `kazma ask`.
-3. **Durable state** — because platform IDs live outside the graph, the graph state is purely conversational and can be checkpointed, replayed, and resumed across restarts.
+1. **Provider freedom** — the brain talks to any OpenAI-compatible endpoint over `httpx`. The generic client needs no vendor SDK. Native clients can use vendor libraries such as `boto3` for Bedrock.
+2. **Channel parity** — Telegram, the Web UI and `kazma ask` share the tool worker. Each channel presents approval requests and replies in its own way.
+3. **Durable state** — the graph state is checkpointed to a database, so a chat can be replayed and resumed across restarts. `kazma ask` keeps its checkpoints in memory, for that process only.
 
 ---
 
@@ -55,8 +55,9 @@ the bodies live in split modules. Do not hunt for HITL or retry inside
 
 | Node | Module | Role |
 |------|--------|------|
-| Supervisor | `graph_supervisor.py` (`supervisor_node`, `_call_llm_with_retry`) | LLM call + tool routing. Retries **transient** `LLMError` only. |
+| Supervisor | `graph_supervisor.py` (`supervisor_node`, `_call_llm_with_retry`) | LLM call + tool routing. Retries network errors, timeouts and transient `LLMError`s. On context overflow it can compact and retry once. |
 | Tool worker | `graph_tool_worker.py` (`tool_worker_node`, `_commitment_resolve_gate`) | Commitment first, then HITL `interrupt()`, then execute. |
+| Task check | `task_check.py` (`task_check_node`) | Only with `agent.task_runtime.enabled` on: checks the task's steps and evidence before the reply, and can send the turn back to the supervisor. |
 | Respond | `graph_respond.py` (`respond_node`) | Final reply. **Skips synthesis** when `turn_failed` is set. |
 | Wiring | `graph_builder.py` (`build_supervisor_graph`) | Assembles the graph; passes `hitl_config` into the tool-worker closure. |
 
@@ -67,25 +68,31 @@ flowchart LR
     START([user message]) --> SUP[Supervisor]
     SUP -- "LLM calls tools" --> TW[Tool Worker]
     TW -- "tool results" --> SUP
-    SUP -- "no tool calls" --> RESP[Respond]
+    SUP -- "auto-continue" --> SUP
+    SUP -- "exit" --> EXIT{Task check enabled?}
+    EXIT -- "yes" --> TC[Task Check]
+    EXIT -- "no" --> RESP[Respond]
+    TC -- "continue" --> SUP
+    TC -- "done" --> RESP
     RESP --> END([reply / SSE / journal])
     TW -- "danger tool + HITL on" --> INT[LangGraph interrupt]
     INT -- "approve via registry" --> TW
-    INT -- "deny / timeout" --> RESP
+    INT -- "deny / timeout" --> TW
+    TW -- "terminal result" --> EXIT
 ```
 
-- **HITL** is active only when `hitl_config` is passed at **all three** build sites: `agent_runner.get_streaming_graph()`, `agent_runner._ensure_graph`, and `app.py` startup recompile into `_graph_holder`. Live config is `get_hitl_config()`; YAML default timeout is **300s** (`safety.hitl.approval_timeout_seconds`), not 60.
+- **HITL** is active in a graph only when `hitl_config` is passed where it is built: `agent_runner.get_streaming_graph()`, `agent_runner._ensure_graph`, the `app.py` startup recompile into `_graph_holder`, and `build_child_graph()`. A graph without a checkpointer cannot pause, so it denies the calls that need approval. Live config is `get_hitl_config()`; YAML default timeout is **300s** (`safety.hitl.approval_timeout_seconds`), not 60.
 - **Decision vs execution:** `hitl_gates.db` owns whether the gate was answered; the LangGraph checkpoint owns whether the graph is paused. Web paints from the registry (`chat.js` `_serverGates`). See [AGENTS.md](https://github.com/KazmaAI/kazma/blob/main/AGENTS.md) §7 + §30 + §31.
 - **Context:** two layers, do not flatten. `ContextAuthority` / `TokenCounter.should_compact` still trips at **80% of the model window**. Independently, **context-integrity trim** fires at 95% of the window (`agent.trim.token_budget` sets another budget) and the summary net runs on every drop of user/assistant turns (AGENTS.md §29). The old “summary at 80% of window” dead band is gone.
 - **Turn Delivery:** the SSE/WS bubble is a **projection** of the turn journal. `close_turn` is the only closer. Token deltas append; only `turn_complete` replaces. Do not restore a second painter.
 
 ### 3.2 Durable execution
 
-- **Checkpointer:** `AsyncSqliteSaver` on `kazma-data/checkpoints.db`, or Postgres `checkpoints*` when `KAZMA_DATABASE_URL` is set (those tables are in `KAZMA_PG_TABLES`).
-- **Thread identity:** `thread_id` from sender (e.g. `gw-telegram-12345`) or UUID — `agent_handler/store.py`. Platform IDs never enter graph state.
+- **Checkpointer:** `AsyncSqliteSaver` on `kazma-data/checkpoints.db`, or Postgres `checkpoints*` (those tables are in `KAZMA_PG_TABLES`) when `KAZMA_DATABASE_URL` (or `DATABASE_URL`) is a Postgres address or `KAZMA_DB_BACKEND=postgres`; `KAZMA_DB_BACKEND=sqlite` keeps SQLite.
+- **Thread identity:** `agent_handler/store.py` checks an existing `thread_id`, a native topic or thread, then the sender's saved conversation before using a sender-based ID (e.g. `gw-telegram-12345`) or UUID.
 - **Crash recovery:** graph HITL pauses live in the checkpointer; swarm pauses in `CheckpointManager.restore_paused_tasks()`. At exclusive-owner startup, registry `boot_sweep()` holds interrupted claimed/resuming rows as execution errors while preserving their decision and actor. It **never** touches pending (the card must survive restart). Graph tool receipts reuse completed results and hold unknown effects for inspection.
 - **Shutdown:** `_on_shutdown()` must stop cron first, then drain swarm `_task_handles` / `stop_all()`, then close stores / HTTP pool / gateway. Hard-kill can corrupt SQLite.
-- **Time travel:** `/replay` and `/fork` (slash); snapshots in `kazma-data/snapshots.db` (LRU 50 per thread). `/fork` writes a **new** thread and must not overwrite `active_thread.{sender}`.
+- **Time travel:** `/replay` and `/fork` (slash); snapshots in `kazma-data/snapshots.db` (newest 50 per thread by default, also subject to size and total limits). `/fork` writes a **new** thread and must not overwrite `active_thread.{sender}`.
 
 ---
 
@@ -103,11 +110,11 @@ sequenceDiagram
     participant M as Bus (HITL)
 
     U->>A: text message
-    A->>S: put(thread_id, {chat_id, user_id, ...})
-    A->>H: IncomingMessage (no platform IDs in body)
+    A->>H: IncomingMessage with platform context
+    H->>S: save context under thread_id
     H->>G: graph.ainvoke({messages:[...]}, config={thread_id})
     loop ReAct
-        G->>L: POST /chat/completions (tools=...)
+        G->>L: OpenAI-compatible POST /chat/completions or native request (tools=...)
         L-->>G: tool_calls or final text
         alt danger tool
             G->>M: interrupt(approval_input)
@@ -129,10 +136,10 @@ Key invariants enforced along this path:
 
 | Invariant | Enforced by | Location |
 |---|---|---|
-| Platform IDs never enter graph state | `_PLATFORM_KEYS` + `_build_initial_state` | `agent_handler/store.py` |
+| The platform's own fields (`chat_id`, `user_id`, `message_id`) stay out of the graph state; `_gateway` carries the delivery target | `_PLATFORM_KEYS` + `_build_initial_state` | `agent_handler/store.py` |
 | Reply routes back to the correct chat | `_build_target_id(platform, ctx)` | `agent_handler/store.py` |
-| Wrong-provider model never hits wrong endpoint | `get_client()` auto-correction | `model_registry.py` |
-| Danger tools pause, never execute silently | `interrupt()` in `graph_tool_worker.py` + registry row | `graph_tool_worker.py`, `hitl_gates.py` |
+| A model name goes to the provider that lists it, also when another provider is active; `provider:model` names the provider itself | `get_client()` auto-correction | `model_registry.py` |
+| A call that needs approval pauses, and a graph that cannot pause denies it | `interrupt()` in `graph_tool_worker.py` + registry row | `graph_tool_worker.py`, `hitl_gates.py` |
 | Swapped provider invalidates stale clients | `set_active_model` clears cache | `model_registry.py` |
 | Failed LLM turn is not synthesized | `turn_failed` → `respond_node` skips | `graph_supervisor.py`, `graph_respond.py` |
 | Client does not author HITL state | `_serverGates` / TurnDocument projection | `chat.js`, `turn_runtime.close_turn` |
@@ -160,11 +167,15 @@ See [LLM Providers](../reference/llm-providers) for the full list and setup.
 
 ```python
 # model_registry.py (paraphrased)
-if effective_model:
+named, effective_model = self.split_model_ref(effective_model)
+if named:
+    provider_name = named
+elif effective_model:
     owner = self.find_provider_for_model(effective_model)
     if owner and owner["name"].lower() != provider_name.lower():
         # e.g. a DeepSeek model requested while OpenAI is active
-        provider_name = owner["name"]      # auto-correct
+        owner_name = owner["name"]
+        provider_name = owner_name        # auto-correct
         if model is None:
             self._active_provider = owner_name
             self._config_store.set("registry.active_provider", owner_name, ...)
@@ -174,7 +185,7 @@ This is why "never change model without provider" is a hard rule — see [Troubl
 
 ### 5.2 The NVIDIA NIM tool-fallback workaround
 
-Some providers (notably NVIDIA NIM) reject tool definitions with `404 "Function not found"`. The client detects this and retries once **without** tools so the caller still gets a text answer:
+Some providers (notably NVIDIA NIM) reject tool definitions with `404 "Function not found"`. When the answer names a limit on the number of tools, the client first retries with that many. Otherwise it retries once **without** tools, so the caller still gets a text answer unless that retry is refused too:
 
 ```python
 nim_function_not_found = status_code == 404 and "function" in detail_lower
@@ -201,8 +212,8 @@ Token streaming is `LLMProvider.chat_stream()` consumed by `invoke_llm_chat()` (
 |---|---|---|
 | Per-call cost | `(prompt_tokens * in_cost/1M) + (completion_tokens * out_cost/1M)` | `llm_provider.py` |
 | Cost ceiling | `CostCircuitBreaker` defaults to a $5.00 soft ceiling after 15 minutes without user interaction and a $15.00 immediate hard ceiling. Configure `KAZMA_MAX_COST`, `KAZMA_SILENCE_WINDOW` and `KAZMA_HARD_MAX_COST`. | `cost_breaker.py` |
-| Retries | Supervisor: transient `LLMError` only (`graph_supervisor.py`). Provider: 429 + network. Permanent 4xx fail fast. | `graph_supervisor.py`, `llm_provider.py` |
-| Rate-limit (429) handling | Retry-After + 3-attempt exponential backoff; exhausted 429 is `transient=True` + `kind=rate_limit_exhausted` (supervisor skips same-provider re-retry; failover still fires) | `llm_provider.py`, `anthropic_llm.py` |
+| Retries | Supervisor: network errors, timeouts, transient `LLMError`s, and one compaction on context overflow (`graph_supervisor.py`). Provider: 429, and a request refused for its tools or one field is asked again without it. Other permanent 4xx fail fast. | `graph_supervisor.py`, `llm_provider.py` |
+| Rate-limit (429) handling | Retry-After + exponential backoff with up to 3 retries after the first attempt; exhausted 429 is `transient=True` + `kind=rate_limit_exhausted` (supervisor skips same-provider re-retry; configured failover can still run) | `llm_provider.py`, `anthropic_llm.py` |
 
 > The cost breaker is a standalone dataclass; the agent layer must drive it via `record_cost` / `should_halt`. It is not auto-wired into `chat()`.
 
@@ -223,7 +234,7 @@ Programmable callbacks around `LocalToolRegistry.execute` and MCP unified execut
 | **PreToolUse** | Deny the call, or rewrite arguments | Skip HITL, skip commitment, auto-approve danger tools |
 | **PostToolUse** | Append a short observation note | Undo a tool that already ran |
 
-In-process: `register_pre_tool_hook` / `register_post_tool_hook` (matcher glob or `a|b`). Operator commands: YAML/ConfigStore `agent.hooks.pre_tool` / `post_tool` — JSON on stdin, JSON on stdout (or exit 2 = deny). Spawned with `asyncio.to_thread(subprocess.run)` (Windows SelectorEventLoop). Empty lists = no-op. Kill-switch: `KAZMA_TOOL_HOOKS=0`. A crashing hook **fail-opens** (the tool still runs); security stays HITL + commitment.
+In-process: `register_pre_tool_hook` / `register_post_tool_hook` (matcher glob or `a|b`). Operator commands: YAML/ConfigStore `agent.hooks.pre_tool` / `post_tool` — JSON on stdin, JSON on stdout (or exit 2 = deny). Spawned with `asyncio.to_thread` and `run_bounded` (Windows SelectorEventLoop). Empty lists = no-op. Kill-switch: `KAZMA_TOOL_HOOKS=0`. A crashing hook **fail-opens** (the tool still runs); security stays HITL + commitment.
 
 ### 5.7 Plan mode
 
@@ -270,7 +281,7 @@ Kazma's chat memory is the **V2 Cognitive Engine** (bi-temporal belief graph, PP
 
 | Subsystem | Backing | Used by | Status |
 |---|---|---|---|
-| **V2 Cognitive Engine** | Bi-temporal belief graph + 4-tier episodes + sqlite-vec (`memory_state.db`); **pgvector** when Postgres is on | Chat (per-turn recall, tools, auto-store, compaction) + swarm + self-improvement | ✅ **Chat default** — single read/write path (`recall()` from `memory/recall.py`) |
+| **V2 Cognitive Engine** | Bi-temporal belief graph + 4-tier episodes + sqlite-vec (`memory_state.db`); **pgvector** when Postgres is on and has the extension, unless Qdrant is chosen or `KAZMA_PGVECTOR=0` | Chat (per-turn recall, tools, auto-store, compaction) + swarm + self-improvement | ✅ **Chat default** — single read/write path (`recall()` from `memory/recall.py`) |
 | **Local Ego-Graph PPR** | Personalized PageRank over the belief/episode graph (2-hop, N≤200) | V2 recall boost | ✅ `memory/ppr.py` |
 | **Consolidator** | LLM/heuristic belief + episode extraction, prompt-fenced | Post-turn write pipeline | ✅ `memory/consolidator.py` |
 | **Durable consolidation queue** | SQLite-backed worker queue (`memory_ops.db`) | Async belief extraction, macro-sleep, backup/export | ✅ `memory/task_queue.py` |
@@ -331,12 +342,13 @@ Tracing now has two backends: **Langfuse** (primary, **auto-on when keys exist**
 
 ## 10. Cross-cutting data stores
 
-All SQLite stores in Kazma share the same concurrency model, centralized in `config_store.py` `apply_sqlite_pragmas()`:
+SQLite stores in Kazma share the same concurrency model, centralized in `config_store.py` `apply_sqlite_pragmas()` (a store may set a longer `busy_timeout`):
 
 ```sql
 PRAGMA journal_mode=WAL;       -- concurrent readers, single writer
 PRAGMA busy_timeout=5000;      -- 5 s wait on lock
 PRAGMA synchronous=NORMAL;     -- WAL-safe, faster than FULL
+PRAGMA journal_size_limit=67108864; -- WAL cut back to 64 MB after a checkpoint
 ```
 
 | Store | Path | Purpose |
@@ -344,7 +356,7 @@ PRAGMA synchronous=NORMAL;     -- WAL-safe, faster than FULL
 | ConfigStore | `kazma-data/settings.db` | Runtime settings (overrides `kazma.yaml`). Soul deltas: key `self_improvement.agent_evolution` |
 | LangGraph checkpointer | `kazma-data/checkpoints.db` or Postgres `checkpoints*` | Conversation state, HITL **execution** pauses |
 | HITL Gate Registry | `kazma-data/hitl_gates.db` | HITL **decision** truth (CAS). Single-process; not in `KAZMA_PG_TABLES` |
-| Turn journal / artifacts | `kazma-data/` (turn journal + `agent_artifacts.db`) | Turn Delivery SoT; durable proposals |
+| Turn journal / artifacts | Bounded in-memory turn journal + `kazma-data/agent_artifacts.db` | Turn Delivery SoT; saved draft proposals and findings |
 | TaskStore | `kazma-data/swarm_tasks.db` | Swarm tasks + worker metrics |
 | Time-travel snapshots | `kazma-data/snapshots.db` | `/replay` / `/fork` history |
 | V2 memory (hot) | `kazma-data/memory_state.db` | Beliefs, episodes, entities, PPR |
@@ -392,21 +404,23 @@ Full guide: [Document Intelligence](./document-intelligence.md) ·
 
 ## Safety & resilience (cross-cutting)
 
-Two cross-cutting subsystems sit across the supervisor and the tools:
+The following cross-cutting subsystems sit across the supervisor and the tools:
 
-- **Non-Stop & Self-Healing engine.** `supervised_invoke()` wraps graph
-  execution with node heartbeats and stall detection; on a stall it rolls back
+- **Non-Stop & Self-Healing engine.** With `agent.nonstop.enabled` on, `supervised_invoke()` wraps graph
+  execution with node heartbeats and stall detection; on a stall with a usable checkpoint it rolls back
   to the last durable checkpoint, injects a `[KAZMA RECOVERY]` reflection, and
-  resumes up to N attempts. Exhausted primary models fail over down
-  `agent.nonstop.failover.chain` with per-model cooldowns (without mutating the
-  active profile). A durable **LLM Call Ledger** (`kazma-data/llm_calls.db`)
-  records every call; stranded swarm tasks are requeued on startup; and a
+  resumes up to N attempts. With failover on, a request whose model still fails after
+  its retries, or that its vendor's content filter refuses, goes down
+  `agent.nonstop.failover.chain` (a refusal only to another vendor's model) with
+  per-model cooldowns (without mutating the active profile). A durable
+  **LLM Call Ledger** (`kazma-data/llm_calls.db`)
+  records calls when `agent.nonstop.ledger.enabled` is on. At startup Kazma marks interrupted running swarm tasks failed with an unknown outcome. Check what already happened before resubmitting. A
   watchdog auto-denies stale HITL approvals after
   `safety.hitl.approval_timeout_seconds`. Details: [Web UI → Non-Stop](../products/web-ui#non-stop-execution).
 - **Commitment Layer (resolve-before-act).** A policy gate between the LLM and
   durable mutations. Before scheduling/sending/executing/config-changing,
   `authorize_effect` resolves intent against memory and policy; ambiguous acts
-  raise a **semantic clarify/confirm** interrupt card on every platform. It runs
+  can raise a **semantic clarify/confirm** card on a resumable graph. A graph that cannot pause denies the action. It runs
   in `graph_tool_worker.tool_worker_node` before the HITL split so it can rewrite
   tool args first. Dedicated guide: [Commitment Layer](./commitment-layer).
 - **HITL Gate Registry.** One row per ask in `hitl_gates.db` (`pending → claimed
@@ -433,7 +447,8 @@ Two cross-cutting subsystems sit across the supervisor and the tools:
   Cause-quality for Guard 503 bodies is deferred:
   [`GUARD_OPS_ALERTING_CAUSE_QUALITY.md`](https://github.com/KazmaAI/kazma/blob/main/docs/plans/GUARD_OPS_ALERTING_CAUSE_QUALITY.md).
 - **SSRF.** Direct scraping pins the validated IP (`PinHostAsyncTransport`);
-  abort if the peer is private. Do not pin through `proxy=`.
+  abort if the peer is private. With a scraping proxy the tunnel goes to the checked
+  address (`EndpointAsyncTransport`); never hand the proxy the page's host name.
 
 ---
 

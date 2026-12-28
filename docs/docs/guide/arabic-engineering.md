@@ -33,17 +33,18 @@ Unicode bidi class of its letters (`R` and `AL` are right to left). It never
 uses a hand-written range of "Arabic characters", because those miss Hebrew,
 Syriac and Arabic Extended-B, and count vowel marks and Arabic-Indic digits as
 letters. A paragraph with no letters at all, such as a date or a divider,
-takes the direction of the document around it. The web interface uses the same
-rule: in either interface, English paragraphs run left to right and Arabic ones
-right to left, and a table's direction comes from the table's own language.
+takes the direction of the document around it. The web interface decides
+paragraph by paragraph too, but counts words: in either interface, English
+paragraphs run left to right and Arabic ones right to left, and a table's
+direction comes from the table's own language.
 
 **Where.** `kazma_core/documents/arabic.py` (`direction_of`,
 `is_rtl_dominant`), `kazma_ui/static/js/bidi.js` (`blockDir`, for the chat).
 
-**Proof.** `tests/test_arabic_single_home.py` (no other module may shape or
-judge direction), `tests/js/test_block_direction.js`,
-`tests/test_text_follows_its_language.py` (real turns in both interfaces,
-compared line by line).
+**Proof.** `tests/test_arabic_single_home.py` (only `arabic.py` imports
+the shaping libraries), `tests/js/test_block_direction.js` (sample text),
+`tests/test_text_follows_its_language.py` (styles, bindings and language selection),
+and `tests/e2e/test_text_follows_its_language.py` (real turns in both interfaces, compared line by line).
 
 ## 2. Drawing Arabic correctly in documents
 
@@ -193,7 +194,8 @@ translates it, and keeps its own direction.
 **Proof.** `tests/test_kazma_count.py` (every count key has every form),
 `tests/test_count_labels.py`, `tests/test_templates_have_no_english.py`,
 `tests/test_scripts_have_no_english.py`,
-`tests/e2e/test_pages_read_in_arabic.py` (every page rendered in Arabic).
+`tests/e2e/test_pages_read_in_arabic.py` (every page of the side menu, the
+sign-in page and every Settings tab rendered in Arabic).
 
 ## What this does not do
 

@@ -132,7 +132,11 @@ async def test_file_preflight_uses_connected_leaf(route, monkeypatch):
 
     _, mcp, _ = route
     add(mcp, "my__server", "read_file")
-    monkeypatch.setattr(manager, "_gate_mcp_path_access", lambda tool, args: {"content": tool})
+    def gate(tool, args, *, before_card):
+        assert before_card is True
+        return {"content": tool}
+
+    monkeypatch.setattr(manager, "_gate_mcp_path_access", gate)
     assert file_refusal("mcp__my__server__read_file", {}) == "read_file"
 
 

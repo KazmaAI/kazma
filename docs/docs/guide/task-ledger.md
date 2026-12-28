@@ -16,10 +16,10 @@ description: Durable task state that intent resolves against — continuation bi
 > ("uncommitted changes…") — and the model resolved "next" to a
 > `git commit` of unrelated config. A commit requires its own approval.
 >
-> The ledger makes that entire class structurally impossible: **short
-> continuations resolve against durable task state, never the transcript;
-> unresolved continuations can only produce a question; and repo mutations
-> always gate, even under YOLO.**
+> The ledger is there so that this cannot happen again: once a chat has a task
+> on record, **short continuations resolve against durable task state, never the
+> transcript; unresolved continuations can only produce a question; and repo
+> mutations always gate, even under YOLO.**
 
 ## What it is
 
@@ -28,26 +28,26 @@ One **active ledger per conversation**, stored in its own SQLite database
 
 | Field | Meaning |
 |-------|---------|
-| `goal` | The mission in one sentence (seeded from your first ≥40-char message; the agent refines it via the tool). |
-| `steps` | The declared plan — each step with `pending / running / done / failed` status and a one-line result. |
-| `next_action` | **The binding target**: the agent's own declared next step. |
+| `goal` | The request that started the task (seeded from your first message of 40 characters or more; the agent can read it back with the tool). |
+| `steps` | The declared plan — each step with `pending / running / done / blocked / failed` status and a one-line result. |
+| `next_action` | **The binding target**: the agent's own declared next step. When the task has a plan, the plan's next open step comes first. |
 | `findings` | Durable results worth keeping (e.g. the green-names list). |
 | `open_questions` | Unresolved forks to ask the user about. |
 
 Because it lives in SQLite, it survives restarts, browser refreshes,
-truncated replies, and new sessions — the resolution surface cannot be
-corrupted by transcript bugs.
+truncated replies, and coming back to the same chat later — the resolution
+surface cannot be corrupted by transcript bugs.
 
 ## How it stays current
 
 Two writers, no extra LLM calls required:
 
-1. **Deterministic extraction** — every assistant reply's
-   ```` ```plan ```` fence becomes the ledger's steps, and its closing
+1. **Deterministic extraction** — every assistant reply's closing
    declared-intent line — *"Now the social sweep for X, Y, Z"*, *"Next:
    …"*, *"التالي: …"* — becomes `next_action` (English and Arabic
    patterns; the last declaration wins, since the agent re-declares as it
-   re-plans).
+   re-plans). With `agent.task_runtime.enabled` off (it is on by default), a
+   reply's ```` ```plan ```` fence becomes the ledger's steps too.
 2. **The `task_plan` tool** — the agent records the task's steps. The
    old `task_ledger_update` tool is gone.
 
@@ -56,21 +56,23 @@ Two writers, no extra LLM calls required:
 When your message is a short continuation ("proceed", "next", "continue",
 كمّل، تابع), the supervisor consults the ledger **before** the turn runs:
 
-- **Declared next action exists → BINDING.** The turn context states
+- **An open step or a declared next action exists → BINDING.** The turn context states
   exactly which step "next" means — *"CONTINUATION BINDING: this means
   'the social sweep for potensfit, acerfit, voimfit'"* — with an explicit
-  escape clause so a genuinely-new task still overrides it.
-- **No declared next action → STRUCTURAL CLARIFY.** The turn is locked to
-  a single clarifying question and **all tools are removed for that
+  escape clause so a genuinely-new task still overrides it. The running step
+  comes first, then the next one not begun.
+- **A task on record, but no open step → STRUCTURAL CLARIFY.** The turn is
+  locked to a single clarifying question and **all tools are removed for that
   turn** — the agent physically cannot act on a guess. A misread costs
-  one question, never an action.
+  one question, never an action. A short "go ahead" to that question takes the
+  option Kazma recommended.
 - **A step waits for you → ANSWER, CONTINUE or SKIP.** When the last open
   step needs something only you can give, the plan shows "Waiting" and stays
   open. Your answer, or "continue" (كمّل), goes on with that step; "skip"
   (تخطى) leaves it out. Any other message is answered and the plan still
   waits.
 - **Topic shift → SUPERSEDE.** A detected pivot marks the old ledger
-  superseded (kept for history) and a fresh one seeds automatically.
+  superseded, and a fresh one seeds automatically.
 
 ## Blast radius
 
@@ -82,15 +84,16 @@ Two hard limits so even a genuine misunderstanding stays cheap:
   Git commands. With approvals off, the chat refuses Git changes and the swarm still asks.
   Known reads such as `git status` follow the usual tool rules.
 - **YOLO windows are 1 hour by default** (was 4). Override with
-  `KAZMA_YOLO_TTL_SECONDS` (`0`/`off` = no expiry) if you truly need
-  longer.
+  `KAZMA_YOLO_TTL_SECONDS` (seconds, at least 60; `off` = no expiry) if you
+  truly need longer. `/long yolo` and `/unrestricted` last as long as the
+  task's time budget (6 and 12 hours by default).
 
 ## Operating notes
 
 - The store is best-effort and never raises — a broken ledger degrades to
   "no ledger", never a failed turn.
-- Ledgers are per-conversation thread; history of superseded ledgers is
-  retained per thread.
+- Ledgers are per-conversation thread, one at a time: a new task replaces a superseded one, a
+  finished one is removed after 90 days, and forgetting a chat clears its record.
 - Wiring lives in `kazma_core/agent/task_ledger.py` and the supervisor
   (`graph_supervisor.py`); tests in `tests/test_task_ledger.py`.
 - Related: [Commitment layer](./commitment-layer) (semantic gates) and

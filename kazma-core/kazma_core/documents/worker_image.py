@@ -7,7 +7,7 @@ from. Until 2026-10-15 it was built by hand under any tag, and nothing said
 which code an image held beyond the documents package's own fingerprint.
 
 Here the tag is derived from everything the build reads: the Dockerfile, its
-``.dockerignore``, the hash-locked requirements and every file of
+``.dockerignore``, both requirements locks, the OCR installer and every file of
 ``kazma_core`` the build context sends (the ``.dockerignore`` keeps
 ``__pycache__`` and compiled files out, and so does this walk). The same code
 gives the same tag on any machine, Windows line endings or not; any change to
@@ -49,6 +49,8 @@ DOCUMENTS_LABEL = "io.kazma.document-worker-image.documents-code"
 _DOCKERFILE = Path("deploy") / "document-worker" / "Dockerfile"
 _DOCKERIGNORE = Path("deploy") / "document-worker" / "Dockerfile.dockerignore"
 _REQUIREMENTS = Path("deploy") / "document-worker" / "requirements.txt"
+# Even running guards hash this package, so changing the OCR digest changes their image name.
+_OCR_SHA256 = "36b63730270bc302d578a33380d9f6ef63dc31eaf5c7f7b20c8ee3f5a646bfad"
 _PACKAGE = Path("kazma-core") / "kazma_core"
 # What the .dockerignore keeps out of the package (**/__pycache__, **/*.pyc,
 # **/*.pyo). tests/test_document_worker_image.py holds the two lists together.

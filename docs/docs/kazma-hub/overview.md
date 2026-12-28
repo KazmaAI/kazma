@@ -6,8 +6,8 @@ sidebar_position: 1
 
 > This page is published at [kazma.ai/docs/hub/overview/](https://kazma.ai/docs/hub/overview/) ([Arabic](https://kazma.ai/ar/docs/hub/overview/)).
 
-Kazma Hub is the **local skill registry and CLI** for discovering, validating, signing, and installing agent skills.  
-A remote marketplace API may be configured (`hub_url`); many flows work fully offline against the local SQLite registry.
+Kazma Hub is the **local skill registry and CLI** for finding, validating, signing, and registering skills.  
+A remote marketplace API may be configured (`--hub-url` or `KAZMA_HUB_URL`); many flows work fully offline against the local SQLite registry.
 
 ## What exists today (verified)
 
@@ -37,10 +37,10 @@ submit, status, stats, badge, certified, check-certification
 
 ```bash
 kazma hub search "vault"
-kazma hub list
-kazma hub info author/skill-name
+kazma hub list                     # installed skills; find a registered one with search
+kazma hub info "kazma-hub://author/skill-name@1.0.0"
 kazma hub validate ./my-skill
-kazma hub sign ./my-skill          # requires KAZMA_SECRET
+kazma hub sign ./my-skill          # needs a class entry point: main:MySkill
 kazma hub check-certification ./my-skill
 kazma wizard
 ```
