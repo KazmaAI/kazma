@@ -38,6 +38,9 @@ CHILD_RUN_KINDS: tuple[str, ...] = ("research", "crawl", "swarm")
 _VALID_KINDS = frozenset(CHILD_RUN_KINDS)
 
 _MAX_TIMEOUT_S = 600.0
+#: What one call of the model waits at most: below the tool timeout (120 s),
+#: which would answer "timed out" where this answers "still running".
+_MAX_CALL_S = 90.0
 _POLL_INTERVAL_S = 1.0
 _HEARTBEAT_EVERY_S = 10.0
 
@@ -47,7 +50,6 @@ _RESEARCH_TERMINAL = frozenset({"done", "partial", "error", "cancelled", "interr
 _CRAWL_TERMINAL = frozenset(
     {"completed", "partial", "done", "failed", "error", "cancelled", "interrupted", "stopped"}
 )
-_SWARM_ACTIVE = frozenset({"running", "pending"})
 
 _active_waiters: set[tuple[str, str]] = set()
 _active_waiters_lock = threading.Lock()
@@ -73,7 +75,7 @@ _WAIT_FOR_CHILD_RUN_SCHEMA: dict[str, Any] = {
             "type": "number",
             "minimum": 0,
             "maximum": _MAX_TIMEOUT_S,
-            "description": "Maximum seconds to wait before returning a still-running status (default 60, max 600).",
+            "description": "Maximum seconds to wait before returning a still-running status (default 60; one call waits at most 90).",
         },
     },
     "required": ["kind", "id"],
@@ -137,24 +139,21 @@ def _query_crawl(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
 def _query_swarm(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
     """Return ``(found, state, is_terminal, details)`` for a swarm task."""
     from kazma_core.swarm import get_swarm_engine
-    from kazma_core.swarm.single_operator import swarm_refusal, task_of_this_space
+    from kazma_core.swarm.single_operator import swarm_refusal
+    from kazma_core.swarm.task import _fence_result, is_terminal, readable_task
 
     refusal = swarm_refusal()
     if refusal:
         raise RefusedBeforeEffect(f"Error: {refusal}")
-    engine = get_swarm_engine()
-    found = engine.get_active_task(child_id) if engine else None
-    if found is None and engine and getattr(engine, "_task_store", None):
-        found = engine._task_store.get_task(child_id)
-    if found is None or not task_of_this_space(found):
+    found = readable_task(get_swarm_engine(), child_id)
+    if found is None:
         return False, "not_found", True, {}
     state = str(getattr(found, "status", "pending")).lower().replace("taskstatus.", "")
-    is_term = state not in _SWARM_ACTIVE
-    result = getattr(found, "result", None)
-    details: dict[str, Any] = {
-        "error": str(getattr(result, "error", "") or "")[:500] if result else "",
-        "output": str(getattr(result, "output", "") or "")[:4000] if result else "",
-    }
+    is_term = is_terminal(state)
+    details = {}
+    if is_term:
+        prefix = f"swarm {child_id} state: {state}\n"
+        details["answer"], details["handed"] = _fence_result(found, prefix)
     return True, state, is_term, details
 
 
@@ -258,6 +257,8 @@ async def wait_for_child_run_impl(
     kind: str,
     id: str,
     timeout_s: float = 60.0,
+    *,
+    reattaching: bool = False,
 ) -> str:
     """Core implementation of ``wait_for_child_run(kind, id, timeout_s)``."""
     if not await asyncio.to_thread(task_runtime_config.task_runtime_enabled):
@@ -273,7 +274,8 @@ async def wait_for_child_run_impl(
     if not child_id:
         raise RefusedBeforeEffect("Error: child run id is required.")
     try:
-        wait_limit = max(0.0, min(float(timeout_s if timeout_s is not None else 60.0), _MAX_TIMEOUT_S))
+        longest = _MAX_TIMEOUT_S if reattaching else _MAX_CALL_S
+        wait_limit = max(0.0, min(float(timeout_s if timeout_s is not None else 60.0), longest))
     except (TypeError, ValueError):
         raise RefusedBeforeEffect("Error: timeout_s must be a non-negative number.") from None
 
@@ -324,6 +326,11 @@ async def wait_for_child_run_impl(
                         ensure_ascii=False,
                     )
 
+            if norm_kind == "swarm" and state == "paused" and (reattaching or now >= deadline):
+                # Recovery consumes only the progress prefix. Release its turn
+                # at a human checkpoint, while a model wait still counts as progress.
+                prefix = "" if reattaching else STILL_RUNNING_PREFIX + " "
+                return f"{prefix}swarm {child_id} is paused for human approval."
             if now >= deadline:
                 return (
                     f"{STILL_RUNNING_PREFIX} {norm_kind} {child_id} is still {state}. "
@@ -355,9 +362,10 @@ async def wait_for_child_run_impl(
         if norm_kind == "swarm":
             from kazma_core.swarm.chat_delivery import note_result_handed
 
-            note_result_handed(child_id)
+            if details.get("handed") and not reattaching:
+                note_result_handed(child_id)
+            return details.get("answer") or f"swarm {child_id} state: {state}"
 
-        # Fence untrusted text from research/swarm outputs before returning to the model.
         from kazma_core.safety.prompt_fence import fence_untrusted
 
         payload: dict[str, Any] = {
@@ -367,16 +375,15 @@ async def wait_for_child_run_impl(
         }
         if details.get("report_path"):
             payload["report_path"] = details["report_path"]
-        if details.get("error"):
-            payload["error"] = fence_untrusted(details["error"], source=f"child_run:{norm_kind}")
-        body = details.get("summary") or details.get("output") or ""
-        if body:
-            payload["summary"] = fence_untrusted(body, source=f"child_run:{norm_kind}")
         if norm_kind == "crawl":
             payload["pages_stored"] = details.get("pages_stored", 0)
         elif norm_kind == "research":
             payload["sources"] = details.get("sources", 0)
-        return json.dumps(payload, ensure_ascii=False)
+        lines = [json.dumps(payload, ensure_ascii=False)]
+        for key in ("error", "summary"):
+            if details.get(key):
+                lines.extend((key + ":", fence_untrusted(details[key], source=f"child_run:{norm_kind}")))
+        return "\n".join(lines)
     finally:
         with _active_waiters_lock:
             _active_waiters.discard(key)

@@ -14,7 +14,10 @@ SQLite gets four initialization attempts. PostgreSQL gets one outer settings
 attempt and at most five pool attempts, with a bounded backoff. Failed pools
 are closed before retrying. Boot schema checkout and statements each have
 a five-second timeout; that statement timeout applies only to the boot
-transaction. Normal queries keep their existing timeout policy.
+transaction. Normal queries keep their existing timeout policy. The web
+server does not give up after that: it tries again while the guard lets it,
+or for 13 minutes without a guard, and after a minute it starts read-only
+from its own copy of the settings, if there is one.
 
 Every settings mutator translates operational storage errors into a typed
 failure. Web APIs respond with HTTP 503, `Retry-After: 5` and
@@ -129,6 +132,7 @@ real cases and name their human label reviewer, then freeze the collection:
 
 ```powershell
 python scripts/agent_eval_review.py init --output reports/intake.json
+# Fill in the cases in reports/intake.json first; give every case a source_kind (real or synthetic).
 python scripts/agent_eval_review.py freeze --dataset reports/intake.json --output reports/frozen-holdout.json
 python scripts/live_eval.py reports/frozen-holdout.json --provider YOUR_PROVIDER --model YOUR_MODEL --output reports/candidate.json
 python scripts/agent_eval_review.py packet --report reports/candidate.json --output reports/review-packet.json

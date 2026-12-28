@@ -796,6 +796,7 @@ BINDERS: dict[str, str] = {
     "kazma-core/kazma_core/chat_files.py": "a chat move's two spaces, whose rule was asked",
     "kazma-core/kazma_core/cron/scheduler.py": "the job's own space and creator (work_scope)",
     "kazma-core/kazma_core/memory/task_queue.py": "the queued task's own tenant and person",
+    "kazma-core/kazma_core/migration/exporter.py": "the owner's: a move file carries the install, and only its owner makes one",
     "kazma-core/kazma_core/observability/connector_health.py": "the checked account's own space",
     "kazma-core/kazma_core/observability/daily_digest.py": "the owner's: the digest is the owner's",
     "kazma-core/kazma_core/runs/runbooks.py": "the owner's: runbooks act for the owner",

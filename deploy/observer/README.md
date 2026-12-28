@@ -2,8 +2,8 @@
 
 Everything that watches Kazma on its own machine — the guard, the
 supervisor watch, the ops alerts — goes silent with that machine. A power
-cut, a dead network, a machine that went to sleep or a stopped tunnel
-silences all of them at once. The observer watches from outside: a
+cut, a dead network or a machine that went to sleep silences all of them at
+once, and none of them pages you for a stopped tunnel. The observer watches from outside: a
 Cloudflare Worker on the kazma.ai account (resilience plan B1).
 
 ```text
@@ -90,20 +90,23 @@ too, and Kazma Watch pages its guard as gone; update that install.
 ## Setting it up (the owner, once)
 
 **The easy way:** `kazma observer setup` on the machine Kazma runs on
-(`kazma_core/observability/watch_setup.py`) does steps 1, 2, 5, 6 and 9 and
-pairs the install: it signs in with `wrangler login`, makes the D1 database
+(`kazma_core/observability/watch_setup.py`) does steps 1, 2, 6 (all but
+`HEALTHCHECKS_URL`) and 9 and pairs the install: it signs in with
+`wrangler login` when you are not signed in, makes the D1 database
 and its tables, deploys the Worker to `<name>.<subdomain>.workers.dev` with
 no custom domain, no status page and no email, sends the secrets on stdin
 (`wrangler secret bulk`), keeps the pairing token in Kazma's vault and pairs.
 An install with no public address is watched by heartbeats alone
 (`PULL_URL` empty: `heartbeat_silent` when they stop). Its work folder is
-`<data dir>/kazma-watch`. The steps below are for everything else: a domain
+`<data dir>/kazma-watch`; each run writes the Worker's code and
+`wrangler.jsonc` there anew. The steps below are for everything else: a domain
 of its own, the status page behind Access, email, Cloudflare's notifications.
 
 Everything below runs on the owner's Cloudflare account and needs the
 owner's credentials; Kazma never holds them.
 
-1. **The database.** From this folder (`npm ci` installs wrangler and every
+1. **The database.** From this folder, with Node.js 22.19 or newer (`npm ci`
+   installs wrangler and every
    package it needs at the versions and hashes `package-lock.json` records,
    with no install scripts; `npx` then runs that copy):
 
@@ -198,9 +201,10 @@ owner's credentials; Kazma never holds them.
     ```
 
     Without `--url`, Kazma uses the current pairing's address or asks for it
-    in a terminal. It names the host, asks for the pairing token (or reads
-    `KAZMA_OBSERVER_PAIRING_TOKEN` or the vault),
-    registers the install, and writes `<install>/.kazma/observer.key`,
+    in a terminal. It names the host and checks `KAZMA_OBSERVER_PAIRING_TOKEN`
+    first. If that is empty, it looks for the token that `kazma observer setup`
+    kept in the vault. If neither is available, it asks for the token.
+    Kazma registers the install and writes `<install>/.kazma/observer.key`,
     readable by this account only. The guard sends its first heartbeat
     within a minute. `kazma observer status` shows what the guard and the
     observer see; Settings → Alerts → Kazma Watch shows the same, and can
@@ -228,7 +232,7 @@ The owner's part, once:
    ```
 
    Until it is set, `/v1/cloudflare` answers 503 and pages nothing. (The
-   `/v1/*` paths already bypass Access, step 4 below.)
+   `/v1/*` paths already bypass Access, step 4 above.)
 
 2. **The destination.** In the Cloudflare dashboard: Notifications ->
    Destinations -> Webhooks -> Create. Name: `Kazma Watch`. URL:
@@ -314,9 +318,12 @@ signers are held to the same signature vector
 ## Storage and privacy
 
 D1 keeps one reading a minute for 30 days, hourly summaries for 400 days and
-incidents for good; about 7,000 writes a day, inside D1's free allowance.
-The observer reads the owner's own install and stores no visitor data.
-
+incidents for good; about 7,000 writes a day, inside D1's free allowance. It
+also keeps the last heartbeat, the time zone and email address Kazma told it,
+and Cloudflare's notices until 90 days after they end.
+The observer reads the owner's own install and stores no visitor data, except
+the [problem reports](#problem-reports) people send, kept 180 days.
 `kazma observer unpair --forget` deletes everything it kept about the
 install. If the pairing file is missing or damaged, add `--url` with
-your watch's address.
+your watch's address. Problem reports, and Cloudflare notices it did not join to an
+incident, belong to no install and stay until their own time is over.

@@ -32,8 +32,10 @@ Together the two say what happened:
 | What it sees | What it tells you |
 |---|---|
 | The site answers, the heartbeat arrives | Everything is up |
+| The site answers, the heartbeat says the disk is almost full | Kazma's disk is almost full |
 | The site does not answer, no heartbeat | The machine is not reachable: power, network or sleep |
 | The site does not answer, the heartbeat arrives | The tunnel is down; Kazma itself is running |
+| Cloudflare Access turns the watch away | The watch cannot get past Cloudflare Access: look at its service token |
 | The tunnel answers but Kazma does not, the heartbeat says Kazma is down | Kazma is down; the guard is restarting it |
 | The site answers but is not ready | Kazma is up; a dependency (the database, Docker) is away |
 | The site answers, no heartbeat | The guard stopped; Kazma is unsupervised |
@@ -49,11 +51,28 @@ reminder every hour while it lasts, and one message when it is over that
 says how long it lasted. Planned work — a `kazma update`, or the guard
 paused for maintenance — pages nothing.
 
+Kazma and its guard report some of these problems themselves (a restart, a
+dependency away, a full disk). The watch then leaves it to them, and pages
+you only when their message has not reached you within five minutes.
+
 ## What it is sent
 
-Only states and numbers: no chat, no files, no paths, no names, no error
-text. The guard builds the message from a fixed list of fields and signs it
-with a key only this install holds; the observer refuses a message that is
+No chat, no files, no paths, no names, no error text. The heartbeat carries
+this and nothing else:
+
+- a short code that stands for this install, the time and a running number;
+- the guard: its state, how long it has run and its version;
+- Kazma: its state, how long it has run, its version, and which of its own
+  checks fail;
+- whether a maintenance pause is on;
+- the state of the database, Docker and the tunnel's connector;
+- free disk space in percent and, on a machine with a battery or a UPS, the
+  power;
+- the alerts that are open: which one, when you were told and whether that
+  message arrived.
+
+The guard builds the message from a fixed list of fields and signs it
+with a key only this install and the observer hold; the observer refuses a message that is
 not signed with it, is more than five minutes old, or was already received.
 The signature covers the address it was sent to as well as the message, so
 a signed request is refused at any other of the observer's addresses (see
@@ -88,7 +107,7 @@ enough) and pairs this install with it, saying each step as it goes:
 5. It pairs this install, tells the watch your time zone, and sends you a
    test message on Telegram.
 
-Nothing secret is put on a command line or kept in a file: the bot's token
+No token is put on a command line or written to a file: the bot's token
 and the watch's pairing token go to Cloudflare as the Worker's secrets, and
 the pairing token is kept in Kazma's vault. Run it again after an update to
 deploy that build's watch (`--update` asks nothing); it keeps the database,
@@ -105,18 +124,19 @@ nothing else on the install changes.
 The steps the command takes, and the rest (your own domain for the watch,
 its status page behind Cloudflare Access, email pages, Cloudflare's
 notifications), are in `deploy/observer/README.md`. Then pair this install,
-in **Settings → Alerts → Kazma Watch** (enter its address, paste the pairing token you gave
-the observer and press **Pair**), or on the machine Kazma runs on:
+in **Settings → Alerts → Kazma Watch** (type your watch's address, paste the pairing token you gave
+the observer and press **Pair**), or on the machine Kazma runs on, with your
+watch's address in place of the example:
 
 ```bash
-kazma observer pair --url https://watch.example.com  # use your watch's address
+kazma observer pair --url https://watch.example.com
 ```
 
 Either way the token is used once and never kept: Kazma registers this
 install and writes the pairing key into Kazma's own folder, readable by your
-account only, then tells the observer your time zone (Settings → Memory's
-reminders zone), so its messages give times in it. Within a minute the guard
-is sending heartbeats.
+account only, then tells the observer your time zone (Settings → Agent →
+**Scheduled tasks timezone**), so its messages give times in it. Within a minute the guard
+is sending heartbeats. Keep the token yourself: `kazma observer unpair` asks for it.
 
 To see what it sees:
 
@@ -139,6 +159,9 @@ the observer kept about this install), or:
 kazma observer unpair --forget
 ```
 
+If you gave the watch your site's address, it still looks at the site
+afterwards; to end that too, delete the Worker in Cloudflare.
+
 The page needs no token for these: each request is signed with the
 install's own pairing key (`POST /v1/settings`, `/v1/test-page`,
 `/v1/leave`). An observer deployed before them needs `schema.sql` applied
@@ -146,15 +169,18 @@ once more (it adds the `install_settings` table) and `npx wrangler deploy`.
 
 ## The status page
 
-Once it is behind Cloudflare Access (you only, see "By hand"), your watch's
-page shows the condition now, the latest heartbeat, 90 days of uptime bars, every incident with its
-cause and length, and the last day's response times.
+The status page (behind Cloudflare Access: you only) is set up by hand, as
+`deploy/observer/README.md` says. At your watch's address it shows the condition
+now, the latest heartbeat, 90 days of uptime bars, the incidents of those days
+(the newest 50) with their cause and length, and the last day's response times.
 
 ## Who watches the watcher
 
-The observer pings Healthchecks.io every minute; if the pings stop,
-Healthchecks emails you. Cloudflare's own tunnel health notification is a
-second, independent signal for the tunnel.
+Make a check at Healthchecks.io and give the Worker its ping address (the
+secret `HEALTHCHECKS_URL`). The observer then pings it every minute; if the
+pings stop, Healthchecks emails you. Cloudflare's own tunnel health
+notification, which you turn on there, is a second, independent signal for the
+tunnel.
 
 ## The guard's settings
 

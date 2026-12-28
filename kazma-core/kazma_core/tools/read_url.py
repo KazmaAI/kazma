@@ -47,6 +47,9 @@ from kazma_core.web_acquire.scope import (
 from kazma_core.web_acquire.result import AcquisitionError, ExtractSaveResult, FetchResult, FetchErrorCode
 from kazma_core.web_acquire.trace import AttemptSpan, FetchTrace, active_trace, classify_failure
 from kazma_core.web_acquire.parser import parse_document
+from kazma_core.web_acquire.page_data import (
+    _is_thin_extraction, _looks_like_js_shell as _looks_like_js_shell, join_lines,
+)
 from kazma_core.web_acquire import dns_worker
 from kazma_core.web_acquire import pdf_source
 from kazma_core.web_acquire import provider_usage
@@ -249,19 +252,6 @@ _BOT_DETECTION_MARKERS = (
     "unusual traffic",
     "please verify you are a human",
     "security check",
-)
-
-_JS_SHELL_MARKERS = (
-    "id=\"root\"",
-    "id='root'",
-    "id=\"app\"",
-    "id='app'",
-    "id=\"__next\"",
-    "__next_data__",
-    "ng-version",
-    "data-reactroot",
-    "window.__INITIAL_STATE__",
-    "noscript",
 )
 
 # url -> (full_text, timestamp)
@@ -530,20 +520,6 @@ def _looks_like_bot_block(html: str, status_code: int) -> bool:
     return False
 
 
-_SHELL_TEXT_MAX = 2000
-
-
-def _looks_like_js_shell(html: str) -> bool:
-    sample = html[:12000].lower()
-    # Require JS app markers AND little article-like content
-    if not any(m in sample for m in _JS_SHELL_MARKERS):
-        return False
-    # Plain sites with a root div + real paragraphs are not shells
-    if sample.count("<p") >= 2 or "<article" in sample:
-        return False
-    return True
-
-
 def _strip_html_fallback(html: str) -> str:
     from kazma_core.web_acquire.html_extract import strip_html_fallback
 
@@ -566,32 +542,6 @@ def _extract_text(html: str) -> str:
     if trace is not None:
         trace.extract_truncated = truncated
     return text
-
-
-def _is_thin_extraction(text: str, html: str) -> bool:
-    """Whether Playwright is worth trying.
-
-    A static page may be short. Its markup, including images and inline
-    styles, says nothing about the amount a reader can see.
-    """
-    if not text or not text.strip():
-        return True
-    # SPA documentation sites (Docusaurus, Next.js docs, GitBook) whose static HTML
-    # extract yields under 2000 chars of mostly nav chrome
-    html_sample = html[:8000].lower()
-    is_spa_doc = any(
-        m in html_sample
-        for m in ("docusaurus", "next-route-announcer", "__next", "_next/static", "gatsby", "gitbook", "mkdocs")
-    )
-    if is_spa_doc and len(text) < 2000 and text.count("\n") < 25:
-        return True
-    # A shell's static extract is its chrome, a few hundred characters. A
-    # longer one is the page: every Wikipedia article (a <noscript> in its
-    # head, no <p> in its first 12 KB) was "thin" with 360,000 characters
-    # read, and research showed its sources as "quality thin" (2026-10-31).
-    if _looks_like_js_shell(html) and len(text.strip()) < _SHELL_TEXT_MAX:
-        return True
-    return False
 
 
 def _should_try_playwright(
@@ -628,8 +578,7 @@ def _slice_window(
     if off >= total and total > 0:
         return (
             f"[offset {off} past end of content — total {total} chars]\n"
-            f"Use offset=0 or a smaller offset. "
-            f"Or call read_url_to_file to save the full page."
+            "Use offset=0 or a smaller offset."
         )
 
     chunk = full[off : off + window]
@@ -1265,7 +1214,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 if not _is_textual_content_type(_ct):
                     return _failed(FetchErrorCode.UNSUPPORTED_CONTENT, f"Error: URL returned non-text content ({_ct or 'unknown'}) — "
                         "not extractable as a page. If this is a document you need, "
-                        "save it with read_url_to_file or add a document-ingest path.")
+                        "ask for the file as an upload.")
 
             html = html_raw
             if _trunc:
@@ -1342,10 +1291,13 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         return _failed_exception(exc, final_url)
 
     is_html = not _ct or "html" in _ct.lower()
+    page_data = ''
     if is_html:
         trace = active_trace.get()
         parsed = await parse_document(html, final_url, profile='knowledge' if trace and trace.profile == 'knowledge' else 'generic')
         text, links, links_complete = parsed['text'], parsed['links'], parsed['links_complete']
+        if not trace or trace.profile == 'generic':  # a library and its walk over the links read the page only
+            page_data = parsed.get('page_data', '')
     else:
         text = html[:PAGE_TEXT_MAX]
         links, links_complete = (), True
@@ -1375,7 +1327,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             final_url, why=f"thin_extract text={len(text)} html={len(html)}"
         )
         if recovered and (enrich_tabs or enrich_links or len(recovered) > len(text)):
-            return _succeeded(recovered, recovery=True)
+            whole = await asyncio.to_thread(join_lines, recovered, page_data) if page_data else recovered
+            return _succeeded(whole if len(whole) <= PAGE_TEXT_MAX else recovered, recovery=True)
         if enrich_tabs:
             return _failed(FetchErrorCode.UNAVAILABLE,
                            "Dynamic documentation panels could not be verified. Check local Chromium; incomplete tabs were not indexed.")
@@ -1384,6 +1337,10 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             trace.http_source = replace(source, truncated=True, links_complete=False,
                                         truncation_reasons=source.truncation_reasons + ("navigation_enrichment_unavailable",))
 
+    # The data never stands for the page: beside a little text it stays thin, and alone it is no page.
+    thin = is_html and _is_thin_extraction(text, html)
+    if page_data and text.strip():
+        text = await asyncio.to_thread(join_lines, text, page_data)
     if not text:
         if not tried_playwright:
             recovered = await _recover_hard_page(final_url, why="empty_extract")
@@ -1396,7 +1353,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             "Local recovery did not yield readable content. "
             "Hosted services require explicit acquisition policy permission." + hint)
 
-    return _succeeded(text, quality="thin" if is_html and _is_thin_extraction(text, html) else "usable")
+    return _succeeded(text, quality="thin" if thin else "usable")
 
 
 async def read_url(
@@ -1418,7 +1375,7 @@ async def read_url(
 
     A PDF is read as its text layer, page by page (``--- Page N ---``), up to
     20 MB; a scanned PDF (no text on any page) is refused, as OCR is not run.
-    For full-page research, use ``read_url_to_file`` then chunk tools.
+    For long pages, follow the next offset. Use ``read_url_to_file`` for a requested file.
     """
     if not url or not str(url).strip():
         return "Error: No URL provided."

@@ -14,7 +14,7 @@ system nor the network; for documents you do not trust run the attested
 guard runs) and set `security.execution.container_required`
 (`kazma setup policy --container-required on`) so the
 `process` profile is refused. Enable ClamAV for production intake
-(`documents.security.malware_scan=on` when `clamscan`/`clamdscan` is on PATH, or
+(the `clamd` daemon or `clamscan`; then `documents.security.malware_scan=on`, or
 `documents.security.malware_fail_closed=true`, the default under
 `KAZMA_PRODUCTION=1`), and leave `documents.security.remote_parse` off unless
 original documents may be uploaded to LlamaParse or Reducto. Document text
@@ -24,7 +24,7 @@ over legacy generators for multi-user deployments.
 
 ## Server binding
 
-Kazma listens on `127.0.0.1` by default. To listen on all interfaces, set a strong `KAZMA_SECRET` in the installation’s `.env` and choose the address with `KAZMA_HOST`.
+Kazma listens on `127.0.0.1` by default. To listen on all interfaces, set a strong `KAZMA_SECRET` in the installation’s `.env` and choose the address with `KAZMA_HOST`. If `.env` also sets `KAZMA_HOST`, that value replaces the one from your shell.
 
 ```powershell
 # Windows PowerShell
@@ -49,14 +49,17 @@ KAZMA_TRUSTED_PROXIES=127.0.0.1   # the proxy's address, not the client's
 
 Kazma treats a loopback client as the local operator and auto-issues an admin
 session to it, with no credential. That is what makes single-operator
-localhost use work without a login — and behind a same-host proxy,
-`request.client.host` is `127.0.0.1` for *every* internet visitor, so each of
-them inherits that trust on the first page load, over HTTP and WebSocket
-alike. This was audit finding F-01 (2026-08-29), reproduced end to end.
+localhost use work without a login — but behind a same-host proxy,
+`request.client.host` is `127.0.0.1` for *every* internet visitor, and until it
+was fixed each of them inherited that trust on the first page load, over HTTP
+and WebSocket alike. This was audit finding F-01 (2026-08-29), reproduced end
+to end.
 
 With the variable set, Kazma reads the real client from `X-Forwarded-For`
 (honoured only from the declared addresses, so a spoofed header from a direct
-client is ignored) and stops treating peer address as a credential at all.
+client is ignored) and stops treating the proxy's address as a credential.
+Once Spaces is on and a second person has an account, everyone signs in, on
+this machine too.
 Kazma applies the variable itself, in the app (`kazma_ui/proxy_headers.py`),
 after recording the TCP peer; every launcher starts uvicorn with
 `proxy_headers=False`, and a uvicorn you launch yourself needs
@@ -64,9 +67,9 @@ after recording the TCP peer; every launcher starts uvicorn with
 undeclared-proxy check saw the visitor instead of the proxy and raised a false
 alarm on the first tunnelled request of every boot.
 
-Your proxy must send the forwarded headers and must *overwrite* rather than
-append a client-supplied value. The shipped `deploy/nginx-ha.conf` already
-does:
+Your proxy must send the forwarded headers, and must add or overwrite the
+visitor's address itself, never pass on unchanged the header a visitor sent.
+The shipped `deploy/nginx-ha.conf` already does:
 
 ```nginx
 proxy_set_header Host              $host;
@@ -74,6 +77,10 @@ proxy_set_header X-Real-IP         $remote_addr;
 proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
+
+`$proxy_add_x_forwarded_for` adds the visitor's address at the end of the
+header. Kazma reads the header from the end and takes the first address that
+is not a declared proxy, so an address a visitor sends along is never taken.
 
 ### Getting the address wrong fails closed
 
@@ -93,7 +100,7 @@ Spoofing the header therefore costs an attacker the loopback convenience login
 and buys them nothing. The detector is only ever allowed to close doors.
 
 **Verify after every deploy** — `authenticated` must read `false` before login,
-and `proxy.state` tells you whether the configuration is coherent:
+then open the same URL in a signed-in browser to see `proxy.state`:
 
 ```bash
 curl -s https://your.domain/api/auth/status
@@ -126,7 +133,10 @@ shell_exec("ls -la")
 shell_exec("git status --short")
 ```
 
-Always allowed:
+In production, in multi-user mode and with `KAZMA_CODE_EXEC_DOCKER=force`,
+`shell_exec` is off altogether unless `KAZMA_HOST_SHELL=1`; with
+`kazma setup policy --container-required on` it stays off. Where it is on,
+these are always allowed:
 
 | Group | Binaries |
 |-------|----------|
@@ -139,14 +149,14 @@ Conditionally allowed:
 
 | Group | Binaries | Gate |
 |-------|----------|------|
-| File ops | `mkdir` `cp` `mv` `touch` | `KAZMA_SHELL_ALLOW_MUTATE=1`; off in multi-user/production |
+| File ops | `mkdir` `cp` `mv` `touch` | On; off in multi-user/production unless `KAZMA_SHELL_ALLOW_MUTATE=1` |
 | Archives | `tar` `gzip` `gunzip` `zip` `unzip` | Off in production strict mode — archive entries can write outside cwd |
-| Dev extras | `ps` `pgrep` `kazma` | Only when `KAZMA_PRODUCTION` is unset |
+| Dev extras | `pgrep` | Only when `KAZMA_PRODUCTION` is unset |
 
 Deliberately **absent**: `env` and `printenv` (dump secrets after one
-approval), `ps` in production (env leak on some platforms), every interpreter
+approval), `kazma`, `ps` (env leak on some platforms), every interpreter
 (`python`, `node`, `bash`, `sh`), every network tool (`curl`, `wget`, `ssh`),
-and container runtimes (`docker`). Use `python_exec` / `code_exec` for code
+and container runtimes (`docker`). Use `python_exec` for code
 and `read_url` for the network — both have their own sandboxes.
 
 ### shell_exec — Per-binary argument policy
@@ -164,8 +174,8 @@ These flags are now rejected per binary:
 | `find` | `-exec` `-execdir` `-ok` `-okdir` `-delete` `-fprintf` `-fprint` `-fls` |
 | `git` | `--upload-pack` `--receive-pack` `--exec-path` `-c` `--config-env` `--upload-archive` |
 | `tar` | `--use-compress-program` `--to-command` `-I` `--checkpoint-action` `--rmt-command` `--rsh-command` |
-| `zip` / `unzip` | `-TT` `--unzip-command` |
-| `grep` / `jq` | `-f` / `--file` (reads a file outside the vetted argument set) |
+| `zip` / `unzip` | `-TT`; for `zip` also `--unzip-command` |
+| `grep` / `jq` | `-f`, `--file` / `-f`, `--from-file` (reads a file outside the vetted argument set) |
 
 `git` additionally blocks the subcommands `push`, `clone`, `fetch`, `archive`,
 `daemon`, `http-backend`, `reset`, `rebase`, `remote`, `submodule`,
@@ -174,7 +184,7 @@ through the audited `/api/github/repos/clone` route instead.
 
 ### shell_exec — No shell interpretation
 
-Uses `subprocess.run(args, shell=False)` with `shlex.split()`. No shell metacharacters are interpreted:
+Splits the command into arguments itself (`split_command_line()`, built on `shlex.split()`) and starts the program directly, without a shell. No shell metacharacters are interpreted:
 
 - `$(...)` — blocked (no shell)
 - `` `...` `` — blocked (no shell)
@@ -184,22 +194,22 @@ Uses `subprocess.run(args, shell=False)` with `shlex.split()`. No shell metachar
 
 ### sqlite_query — Path restriction
 
-Only databases under `kazma-data/` or `~/.kazma/` can be queried. Multi-statement SQL injection is blocked:
+Only a SQLite file in your active workspace can be queried, named by `db_path`; Kazma's own stores are refused. Multi-statement SQL injection is blocked:
 
 ```python
 # Blocked — path traversal
 sqlite_query("SELECT * FROM users", db_path="../../etc/passwd")
 
 # Blocked — multi-statement injection
-sqlite_query("SELECT 1; DROP TABLE memories;")
+sqlite_query("SELECT 1; DROP TABLE memories;", db_path="app.db")
 
 # Allowed
-sqlite_query("SELECT * FROM checkpoints WHERE name = ?", params=["my-agent"])
+sqlite_query("SELECT * FROM checkpoints WHERE name = ?", db_path="app.db", params=["my-agent"])
 ```
 
 ## WebSocket security
 
-Both `/ws/chat` and `/ws/dashboard` endpoints validate `X-Kazma-Secret` on connection. Unauthenticated WebSocket connections are rejected.
+Both `/ws/chat/{session_id}` and `/ws/dashboard` check who connects: the browser's session cookie (from Kazma's own origin only), `X-Kazma-Secret` or a Bearer token. Unauthenticated WebSocket connections are rejected.
 
 ## API token storage
 
@@ -210,11 +220,11 @@ admin; operator by default), and that role is enforced on every request
 whether or not the install has platform users. A token made before tokens
 had a role acts as an operator. Once Spaces is on, a token below admin is
 refused every space's routes and sockets and the person's own routes
-(`own_sign_in_only`), except the A2A endpoint.
+(`own_sign_in_only`), except the A2A endpoint and a few reads about the install or the token itself (`TOKEN_MAY_ASK` in `kazma_ui/auth.py`).
 
 ## Password hashing
 
-User passwords use PBKDF2-SHA256 with a 16-byte random salt and timing-safe comparison (`hashlib.compare_digest`).
+User passwords use PBKDF2-SHA256 with a 16-byte random salt and timing-safe comparison (`same_secret`).
 
 ## HMAC signing key
 
@@ -222,11 +232,11 @@ The disclosure signing key is a per-installation secret — no hardcoded constan
 
 ## Dashboard XSS prevention
 
-All user-originating data is rendered via `textContent` (not `innerHTML`). Rich markup is escaped.
+All user-originating data is escaped before it goes into the page, or set as plain text (`textContent`). Rich markup is escaped.
 
 ## Skill loader integrity
 
-Skills are checksum-verified (SHA-256) before `exec_module`. Mismatched checksums block loading.
+A skill whose manifest holds a checksum is verified (SHA-256) before `exec_module`. Mismatched checksums block loading.
 
 ## Danger-tier tool approval
 
@@ -248,10 +258,10 @@ Consequences worth knowing:
   change that; the log line names it when it happens.
 - A custom `safety.hitl.require_approval_for` list now **adds** to the tier
   classification instead of replacing it. Narrowing it can no longer un-gate
-  `shell_exec`. To run a danger tool without prompting, use YOLO mode or an
+  `shell_exec`. To run a danger tool outside the always-ask list below without prompting, use YOLO mode or an
   explicit per-tool grant — both deliberate, audited, and revocable.
 
-65 tools currently require approval:
+The approval list names 65 tools:
 
 `browser_click`, `browser_eval_js`, `browser_fill_form`, `browser_navigate`, `cancel_scheduled`, `code_exec`, `computer_use`, `config_save`, `create_event`, `delete_event`, `dispatch_notification`, `document_cancel`, `document_redact`, `edit_scheduled`, `email_categorize`, `email_delete`, `email_send`, `file_append`, `file_apply_patch`, `file_apply_patch_set`, `file_delete`, `file_restore`, `file_write`, `git_checkout`, `git_commit`, `git_merge`, `git_pull`, `git_push`, `github_comment_issue`, `github_create_issue`, `github_create_pr`, `github_follow`, `github_merge_pr`, `github_unfollow`, `install_agent_skill`, `install_npm_packages`, `install_python_packages`, `memory_admin`, `memory_delete_entity`, `memory_forget_mentions`, `memory_invalidate`, `memory_merge_entities`, `memory_purge_empty_entities`, `pdf_fill_form`, `pdf_redact`, `python_exec`, `request_path_access`, `run_tests`, `run_unit_tests`, `schedule_task`, `send_file`, `send_message`, `shell_exec`, `uninstall_agent_skill`, `update_event`, `vault_delete`, `vault_retrieve`, `vault_store`, `x_api_act`, `x_cancel_scheduled_post`, `x_delete_post`, `x_post`, `x_schedule_post`, `x_schedule_repost`, `x_upload_media`
 
@@ -259,11 +269,11 @@ These can never be skipped — not by YOLO, not by a grant, not by
 `hitl.enabled: false` (X's automation rules require a human per outbound post;
 a Git change, a GitHub follow, a vault change and a forget by text ask every time too):
 
-`git_checkout`, `git_commit`, `git_merge`, `git_pull`, `git_push`, `github_follow`, `github_unfollow`, `memory_forget_mentions`, `request_path_access`, `vault_delete`, `vault_retrieve`, `vault_store`, `x_api_act`, `x_cancel_scheduled_post`, `x_delete_post`, `x_post`, `x_schedule_post`
+`git_checkout`, `git_commit`, `git_merge`, `git_pull`, `git_push`, `github_follow`, `github_unfollow`, `memory_forget_mentions`, `request_path_access`, `vault_delete`, `vault_retrieve`, `vault_store`, `x_api_act`, `x_cancel_scheduled_post`, `x_delete_post`, `x_post`, `x_schedule_post`, `x_schedule_repost`
 
 The vault tools also refuse Kazma's own secrets (settings secrets named `cfg:...`, mail and calendar sign-ins) and leave them out of `vault_list`: those belong to Settings.
 
-In Telegram, Discord and Slack an approval card has ✅ Approve, ❌ Deny and 🔓 Approve for task (every approval of this task until your next message). An X card names its action instead ("Post now", "Schedule post", "Delete post", "Cancel scheduled post") and offers no task approval. A card nobody answers expires after `safety.hitl.approval_timeout_seconds` (default 300 s): the tool is not run, and the chat is told.
+In Telegram, Discord and Slack an approval card has ✅ Approve, ❌ Deny and 🔓 Approve for task (every approval of this task until your next message). A card for a tool in the list above offers no task approval, and an X card names its action instead ("Post now", "Schedule post", "Delete post", "Cancel scheduled post"). A card nobody answers expires after `safety.hitl.approval_timeout_seconds` (default 300 s): the tool is not run, and the chat is told. The card of an active task waits longer (`agent.task_runtime.approval_wait_hours`).
 
 A CI gate (`tests/test_static_gates.py::test_every_registered_tool_has_a_tier`)
 fails the build if a newly registered tool has no tier, so the map stays
@@ -273,6 +283,6 @@ exhaustive by construction.
 
 All sensitive files (logs, checkpoints, registries) live under:
 - `kazma-data/` — project-scoped data
-- `~/.kazma/` — user-scoped config
+- `.kazma/` — Kazma's home folder, beside `kazma-data/`
 
-No runtime artifacts are stored at the repository root.
+Both are in the project's own folder; `KAZMA_DATA_DIR` and `KAZMA_USER_HOME` move them.

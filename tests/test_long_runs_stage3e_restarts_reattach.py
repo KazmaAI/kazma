@@ -214,7 +214,8 @@ async def test_reattach_waits_as_the_asker_and_not_for_one_who_left(monkeypatch)
 
     seen: list[tuple[str, str] | None] = []
 
-    async def _fake_wait(kind: str, cid: str, *, timeout_s: float = 0.0) -> str:
+    async def _fake_wait(kind: str, cid: str, *, timeout_s: float = 0.0, reattaching=False) -> str:
+        assert reattaching
         bound = scope_mod.current_scope()
         seen.append((bound.space_id, bound.asker) if bound is not None else None)
         return "done"
@@ -321,7 +322,8 @@ async def test_reattach_keeps_waiting_while_the_child_runs(tmp_path, monkeypatch
     still_left = {kind: 1 for kind in crt.CHILD_RUN_KINDS}
     waits: list[tuple[str, float]] = []
 
-    async def _wait(kind: str, cid: str, timeout_s: float = 60.0) -> str:
+    async def _wait(kind: str, cid: str, timeout_s: float = 60.0, reattaching=False) -> str:
+        assert reattaching
         waits.append((kind, timeout_s))
         if still_left[kind] > 0:
             still_left[kind] -= 1
@@ -343,7 +345,8 @@ async def test_reattach_keeps_waiting_while_the_child_runs(tmp_path, monkeypatch
         continued.clear()
         waits.clear()
 
-        async def _still_then_stopped(kind: str, cid: str, timeout_s: float = 60.0) -> str:
+        async def _still_then_stopped(kind: str, cid: str, timeout_s: float = 60.0, reattaching=False) -> str:
+            assert reattaching
             waits.append((kind, timeout_s))
             cur = store.active_for("t-reattach-moved")
             cur.stop_gen = int(cur.stop_gen or 0) + 1

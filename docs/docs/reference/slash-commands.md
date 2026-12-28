@@ -2,11 +2,11 @@
 id: slash-commands
 title: Slash Commands
 sidebar_label: Slash Commands
-description: Gateway slash commands reference (instant, no LLM)
+description: Gateway slash commands reference (most answer without a model call)
 ---
 > This page is published at [kazma.ai/docs/slash-commands/](https://kazma.ai/docs/slash-commands/) ([Arabic](https://kazma.ai/ar/docs/slash-commands/)).
 
-Kazma's gateway handles slash commands in Telegram, Discord and Slack before a
+Kazma's gateway handles slash commands in Telegram, Discord, Slack and WhatsApp before a
 message reaches the agent. Most answer at once, without a model call;
 `/research`, `/swarm` and `/ide skill` start work that uses one. The order
 they are tried in is under [Command Lifecycle](#command-lifecycle).
@@ -21,10 +21,13 @@ Surfaces the shared **Document Intelligence** platform (`DocumentIngestionServic
 via `/documents` (alias `/docs`) across Telegram, Discord, Slack, and other
 gateway chats. Reads use opaque IDs; no raw server paths from the user.
 
-Every chat acts as the install's operator (one operator per install), as the
+With Spaces off, every chat acts as the install's operator (one operator per install), as the
 agent's document tools and the Web **Documents** page do: the commands list
 and read every document of the install, whichever surface ingested it (since
-2026-10-13). With platform users (multi-user mode) they refuse. An id another
+2026-10-13; an install that kept the older per-platform memory mode shows each
+chat app its own documents). With platform users (multi-user mode) they refuse.
+With Spaces on, a chat acts as its linked account and reads the documents of the
+space it works in. An id another
 tenant holds answers exactly like an unknown one (`status` says "Not
 found"). None of the subcommands needs a gateway admin.
 
@@ -42,7 +45,7 @@ found"). None of the subcommands needs a gateway admin.
 
 Alias: `/docs …` accepts the same subcommands. There is no upload subcommand:
 a file sent in a chat is read transiently, not stored in the platform, and a document these
-commands can see enters through the agent's `document_import`. With durable
+commands can see enters through the Web **Documents** page or the agent's `document_import`. With durable
 writes switched off, convert and redact answer that writes are disabled.
 
 Guide: [Document Intelligence](../guide/document-intelligence) ·
@@ -125,15 +128,16 @@ checkpoints) is deleted and the Web UI's copy of the season is emptied.
 
 **Response:**
 ```
-🔄 Conversation cleared and reset to default. Starting fresh!
+🔄 Conversation cleared. Starting fresh.
 ```
+When a part could not be cleared: "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again."
 
 **Side effects:**
-- What Kazma learned is not forgotten: memory keeps it (`/memory off` keeps
+- What Kazma learned is not forgotten: memory keeps it (`/memory off confirm` keeps
   a chat out of memory and forgets what it left).
 - The chat's saved Time Travel steps are kept (`/replay clear` deletes them).
 
-**Required permissions:** None.
+**Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 
 ---
 
@@ -153,7 +157,7 @@ conversation nears the model's window. Useful before a long task, or when
 🗜️ Context compaction completed successfully! Your conversation history has been summarized and compressed.
 ```
 
-**Required permissions:** None.
+**Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 
 ---
 
@@ -170,7 +174,7 @@ been given.
 
 **Response (success):**
 ```
-✅ Removed last assistant response, and what Kazma remembered from it. You can continue the conversation.
+✅ Removed last assistant response, and forgot what Kazma remembered from it. You can continue the conversation.
 ```
 
 **Response (nothing to undo):**
@@ -184,7 +188,7 @@ been given.
 - What Kazma remembered from that turn -- the memory of it and the facts it
   learned -- is forgotten too.
 
-**Required permissions:** None.
+**Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 
 ---
 
@@ -218,13 +222,13 @@ Replaces the last assistant message in conversation history.
 **Side effects:**
 - The reply already sent in the chat app is not edited.
 
-**Required permissions:** None.
+**Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 
 ---
 
 ### `/replay`
 
-Time travel: list this chat's saved steps, restore the chat to one, compare two, or delete them. A step is saved after each supervisor iteration (see [Time travel](../guide/time-travel-and-replay.md)). A step is named by its id: the first eight characters `/replay list` shows are enough. An iteration number is not an address, because it restarts every turn.
+Time travel: list this chat's saved steps, restore the chat to one, compare two, or delete them. A step is saved after each supervisor iteration; in a long turn, every one up to the 20th, then every 10th and the turn's last (see [Time travel](../guide/time-travel-and-replay.md)). A step is named by its id: the first eight characters `/replay list` shows are enough. An iteration number is not an address, because it restarts every turn.
 
 Sub-commands:
 
@@ -289,7 +293,7 @@ Branch a saved step into a **new chat**; the original stays intact.
 
 Out-of-band signals to a **running** turn. These intercept *before* the
 in-flight turn's lock, so they take effect immediately rather than queuing
-behind it. Available on every platform (Web, Telegram, Discord, Slack).
+behind it. Available on every platform (Web, Telegram, Discord, Slack, WhatsApp).
 
 A plain message you send while a task runs is added to it too ("Added to the
 running task."). That needs a turn still working on the task. If the turn
@@ -361,7 +365,9 @@ saved as its reply.
 
 Running work: every chat turn, swarm task, scheduled job, document job,
 research session, crawl, X post, memory task and maintenance sweep Kazma is
-running or ran in the last day. What needs attention comes first: work that
+running or ran in the last day. With Spaces on, `/runs` shows the work of the
+space the chat works in. On an install with platform users and Spaces off it
+refuses. What needs attention comes first: work that
 waits for an answer or approval, stalls (no progress past its budget), gets stuck (nothing is running it
 anymore) or fails. See [Running work](../guide/running-work.md).
 
@@ -370,13 +376,15 @@ anymore) or fails. See [Running work](../guide/running-work.md).
 | `/runs` | What needs attention, then what is running |
 | `/runs all` | The same, with what finished in the last day |
 | `/runs show <id>` | One run (or the run of an incident `inc_…`): its state, last progress, failure reason and the actions it offers |
-| `/runs act <incident> <action>` | Act on an incident: `cancel`, `retry`, `retry_checked`, `close`, `dismiss` or `diagnose`. Admin-only, like the other commands that change Kazma for everyone |
+| `/runs act <incident> <action>` | Act on an incident: `cancel`, `retry`, `retry_checked`, `close`, `dismiss` or `diagnose`. Admin-only, like the other commands that change Kazma for everyone; with Spaces on, the person who asked for the work or an owner of its space may act |
 
 When work stalls, gets stuck or fails, Kazma sends a card to the chat it
-started from, with one button per action; a button press is `/runs act`. The
+started from, with one button per action; a button press is `/runs act`. (With
+Spaces on, only work of the owner's space is sent to a chat; any other space
+sees it on its Dashboard.) The
 first decision wins on every surface: a second press, here or on the
 Dashboard, is told what was decided and by whom. A run whose effects outside
-Kazma are unknown offers only `retry_checked` ("I checked its effects").
+Kazma are unknown offers only one kind of retry, `retry_checked` ("I checked its effects").
 `diagnose` decides nothing: the card keeps its buttons, and the diagnosis
 arrives below it. A failure you already retried or dismissed no longer needs
 attention; `/runs all` shows it as dealt with.
@@ -385,21 +393,15 @@ Dashboard's Running work card, where the buttons are.
 
 ### `/long` — budget/mission mode & the Partial protocol
 
-`/long on` (soft Research budget — may end **Partial**), `/long mission`
-(run-until-done with a hard wall, default 500 rounds), `/long status`,
+`/long on` and `/long mission` both give the next task the configurable Long budget.
+It defaults to 300 steps, 6 hours of active time, 15 million tokens and $30. Use `/long status` or
 `/long off`. A full reference lives in the diagnosis map (§11 Long-task);
 the behavior that matters in chat:
 
 - When a turn hits the budget/recursion limit, Kazma replies with the
-  salvaged progress (**Partial**). Reply **Proceed** (or the remaining
-  steps) and the stored continue-context is injected so nothing is re-done.
-- Since **2026-08-19** the continue-context is only injected for
-  continuation-shaped replies (short "proceed/continue/yes/…"): a fresh
-  command after a Partial runs as a **new task** — never reframed as a
-  note for the old mission.
-- A Partial **pauses** the long task (baseline budgets, no mission
-  framing) until you `/long` again or the TTL lapses; `/long off` clears
-  it immediately.
+  salvaged progress (**Partial**). Reply **Proceed** and Kazma goes on with
+  the task's next open step. A new command runs as a **new task**.
+  `/long off` returns to Standard.
 - `/mission` is `/long mission`. A task written after `/long mission` (or
   `/mission`) runs under the new budget straight away.
 
@@ -407,7 +409,7 @@ the behavior that matters in chat:
 
 Skips the approval card for danger tools **in this chat only**, for an hour
 (`KAZMA_YOLO_TTL_SECONDS`) or until `/yolo off`; turning it on and off is
-logged. X posts and Git changes still ask. Neither YOLO nor a task or tool
+logged. Only a gateway admin can turn it on. Folder requests, X posts and Git changes still ask. Neither YOLO nor a task or tool
 grant skips a Git change, alias or unknown Git command. With approvals off, the chat refuses Git changes and the swarm still asks.
 Known reads such as
 `git status` follow the usual tool rules. The exec denylist still
@@ -443,13 +445,14 @@ Answers a paused danger-tool approval from the chat, as its buttons do.
 
 | Command | Description |
 |:---|:---|
-| `/hitl approve [thread_id]` | Approve (also `yes`, `y`, `allow`) |
+| `/hitl approve <id>` | Approve (also `yes`, `y`, `allow`). `<id>` is the one the card shows (`hitl approve …`); without it nothing is approved |
 | `/hitl deny [thread_id]` | Deny |
-| `/hitl approve_task [thread_id]` | Approve every danger tool of this task, until your next message (at most 10 minutes; the limit is fixed). Not for a Git change or an X card (`x_post`, `x_schedule_post`, `x_delete_post`, `x_cancel_scheduled_post`): those take a one-time approval only, and `approve_task` approves nothing. |
-| `/hitl opt <thread_id> <option>` | Choose an option on a clarify / confirm card |
+| `/hitl approve_task <id>` | Approve this task's local steps (files and the like) until your next message (at most 10 minutes; the limit is fixed). Not for a command, a Git change, a folder request or an X card (`x_post`, `x_schedule_post`, `x_schedule_repost`, `x_delete_post`, `x_cancel_scheduled_post`): those take a one-time approval only, and `approve_task` approves nothing. |
+| `/hitl opt <id> <option>` | Choose an option on a clarify / confirm card |
 
-The thread defaults to this chat's. Only the person who started the paused
-task can answer it, and a card whose turn has moved on says it expired
+For `deny` the thread defaults to this chat's. With Spaces off, a gateway admin who
+owns the chat answers; with Spaces on, the person whose task it is, or the approvers
+set for them. A card whose turn has moved on says it expired
 instead of approving anything. A card nobody answers within
 `safety.hitl.approval_timeout_seconds` (default 300 s) expires: the chat gets
 "⏱ The approval for *tool* expired after *N* minutes with no answer, so it
@@ -559,7 +562,7 @@ active model, else `context.max_context_tokens`, else 1,000,000).
 
 An interactive configuration wizard. Show the current config, switch the
 model or personality, turn memory on or off, switch MCP servers, and export
--- all without editing YAML. Each change writes the one setting it changes.
+-- all without editing YAML. Each change writes the one setting it changes; a model switch also sets its provider.
 
 **Usage:**
 ```
@@ -588,6 +591,7 @@ are published to the agentskills.io hub and installed from GitHub.
 ```
 /skill list                    # list installed Agent Skills
 /skill install <owner/repo>    # install from GitHub (agentskills.io)
+/skill info <name>             # show the installed skill
 /skill activate <name>         # arm a skill for this chat
 /skill deactivate              # clear the active skill
 /skill uninstall <name>        # remove an Agent Skill
@@ -741,7 +745,7 @@ no pick of its own uses the default (Settings, or `/model default`).
 Models are named with their provider, `provider:model`, so the same model
 name from two providers is two choices. The list holds every model a working
 chat provider offers (switched on, with a key or on your network, not a
-speech service). On Telegram, `/model` opens a picker: tap a provider, then a
+speech service); with Spaces on, only the ones your account may use. On Telegram, `/model` opens a picker: tap a provider, then a
 model. Elsewhere it lists every model, numbered.
 
 **Usage:**
@@ -778,7 +782,7 @@ admin-only.
 ### `/memory`
 
 Reports how many facts Kazma holds for you and whether it remembers this
-chat. `/memory off` keeps this chat out of memory from now on and forgets
+chat. `/memory off` asks for confirmation. `/memory off confirm` keeps this chat out of memory from now on and forgets
 what it left there; Kazma recalls no memories in it either. `/memory on`
 lets new messages back in (what was forgotten stays forgotten).
 
@@ -793,6 +797,7 @@ go. The Memory page shows the same changes
 ```
 /memory
 /memory off
+/memory off confirm
 /memory on
 /memory changes
 /memory undo mc_1a2b3c4d
@@ -808,7 +813,9 @@ go. The Memory page shows the same changes
 **Context key:** `memory_count` — the current facts of your memory tenant.
 
 **Required permissions:** None; `/memory changes` and its undo, confirm and
-dismiss are admin-only (they show and change your facts).
+dismiss are admin-only (they show and change your facts). With Spaces on, any
+linked person may use them for the facts of the chat's space; a change to
+another member's fact is decided by that member or an owner of the space.
 
 ---
 
@@ -863,11 +870,13 @@ diagnostics out).
 ## `/ide` — IDE Coding Commands
 
 **Where handled:** `kazma_gateway/agent_handler/commands.py:_try_ide_command`
-(intercepted in the gateway, skips the graph — same path as `/swarm`).
+(intercepted in the gateway, skips the graph; `/ide swarm <task>` becomes a
+request to the agent).
 
-All `/ide` commands drive the transport-neutral `IdeService` in
-`kazma_core/ide/`. Mutating/executing operations (`edit`, `delete`, `run`,
-`git`) flow through the shared `LocalToolRegistry` + HITL danger-tool gate.
+Most `/ide` commands drive the transport-neutral `IdeService` in
+`kazma_core/ide/`; `/ide repo` uses the workspace store. Mutating/executing
+operations (`edit`, `delete`, `run`, Git changes) flow through the shared
+`LocalToolRegistry` + HITL danger-tool gate.
 
 ### Subcommands
 
@@ -880,36 +889,38 @@ All `/ide` commands drive the transport-neutral `IdeService` in
 | `/ide delete <file>` | Delete a file or directory (HITL-gated) |
 | `/ide run <command>` | Run a shell command in the workspace (HITL-gated) |
 | `/ide runfile <file>` | Run a script with its inferred interpreter |
-| `/ide grep <pattern> [glob]` | Regex search the workspace |
-| `/ide git <subcommand>` | Run a git subcommand (HITL-gated) |
+| `/ide grep <pattern> [glob]` | Regex search the workspace (Python files, unless you give a glob) |
+| `/ide git <subcommand>` | Run a git subcommand (plain reads such as `status` run at once; anything else is HITL-gated) |
 | `/ide repo` | Manage workspaces (list, switch, clone, activate by slug) |
-| `/ide skill [name] [file]` | Run a coding skill (refactor-file, write-tests, fix-lint, code-review) |
+| `/ide skill [name] [file]` | List coding skills, or give both a name and a file to run one (refactor-file, write-tests, fix-lint, code-review) |
 | `/ide swarm <task>` | Dispatch a coding task to the swarm |
 
 ### Examples
 
 ```
 /ide                              → shows help
-/ide open kazma_core/ide/service.py → reads the file
-/ide edit config.yaml "key: value" → writes (HITL approval required)
+/ide open kazma-core/kazma_core/ide/service.py → reads the file
+/ide edit config.yaml key: value   → writes (HITL approval required)
 /ide run pytest -q                → runs tests (HITL approval required)
 /ide repo clone KazmaAI/kazma      → clones + activates as workspace
-/ide skill write-tests kazma_core/ide/service.py → generates tests via swarm
+/ide skill write-tests kazma-core/kazma_core/ide/service.py → generates tests via swarm
 ```
 
-**Danger-tier operations** (`edit`, `delete`, `run`, `git`) require HITL
+**Danger-tier operations** (`edit`, `delete`, `run`, Git changes) require HITL
 approval — the same gate as the agent and swarm. See AGENTS.md §7.
 `/ide repo switch`, `/ide repo clone` and `/ide repo <owner/repo>` change
 the active workspace for everyone: admin-only (see [Permissions](#permissions)).
 
-**Available on:** Telegram, Discord, Slack, Web (chat), TUI.
+**Available on:** Telegram, Discord, Slack, WhatsApp. The web chat answers `/ide`
+with a link to the IDE page, and the terminal UI takes only `/ide swarm <task>`.
+With Spaces on, the space must be allowed Development.
 
 ---
 
 ## `/swarm` — Swarm Dispatch (chat)
 
-**Where handled:** `kazma_gateway/agent_handler/commands.py:_try_swarm_command`
-(intercepted in the gateway; the chat form of the `kazma swarm` CLI). Danger
+**Where handled:** The gateway answers help, status, list and configuration in `kazma_gateway/agent_handler/commands.py:_try_swarm_command`.
+A task becomes a request to the agent to dispatch workers (`kazma_core/agent/slash_turns.py`). Danger
 dispatches still go through the [swarm bus HITL gate](../guide/security-and-safety).
 
 | Command | Description |
@@ -919,13 +930,14 @@ dispatches still go through the [swarm bus HITL gate](../guide/security-and-safe
 | `/swarm list` | List registered workers |
 | `/swarm config` | Show output-routing config |
 | `/swarm config group <chat_id>` | Route swarm output to a Telegram group |
-| `/swarm config clear` | Disable output routing |
+| `/swarm config disable` | Turn output routing off and keep the group |
+| `/swarm config clear` | Delete the output routing |
 | `/swarm broadcast <task>` | Dispatch to **all** workers |
 | `/swarm pipeline <w1,w2,…> <task>` | Sequential pipeline |
 | `/swarm consult <w1,w2,…> <task>` | Parallel consult |
 | `/swarm fanout <w1,w2,…> <task>` | Parallel fan-out |
 | `/swarm dispatch <worker> <task>` | Dispatch to one named worker |
-| `/swarm <natural-language task>` | Auto-route to the best workers via `CapabilityRouter` |
+| `/swarm <natural-language task>` | Ask the agent to dispatch the task. A registered worker's name can come first |
 
 ### Examples
 ```
@@ -934,7 +946,7 @@ dispatches still go through the [swarm bus HITL gate](../guide/security-and-safe
 /swarm summarize today's AI news        # auto-routed
 ```
 
-`/swarm config group` and `/swarm config clear` are admin-only (see
+`/swarm config group`, `disable` and `clear` are admin-only (see
 [Permissions](#permissions)).
 
 **Deep dive:** [Swarm orchestration](../guide/swarm-orchestration) ·
@@ -948,9 +960,11 @@ dispatches still go through the [swarm bus HITL gate](../guide/security-and-safe
 Ingest documentation sites into searchable libraries from any chat app. The
 gateway answers every `/kb` command itself, with no model call. Commands that
 change a library are for the gateway's admins only
-(`slash_commands.changes_global_config`): the libraries are the install's,
-and every chat can inject from them. On an install with platform users every
-`/kb` command is refused, because libraries are not separated per user yet.
+(`slash_commands.changes_global_config`): with Spaces off the libraries are the
+install's, and every chat can inject from them. An install with platform users and
+Spaces off refuses every `/kb` command, because libraries are not separated per
+user there. With Spaces on, each space has its own libraries, and `/kb` works on
+those of the chat's space.
 
 | Command | Admin only | Description |
 |---------|------------|-------------|
@@ -965,7 +979,7 @@ and every chat can inject from them. On an install with platform users every
 
 ### Example
 ```
-/kb crawl fastapi https://fastapi.tiangolo.com     # ingest the whole site
+/kb crawl fastapi https://fastapi.tiangolo.com
 /kb search fastapi "dependency injection"
 /kb status fastapi
 ```
@@ -976,16 +990,18 @@ and every chat can inject from them. On an install with platform users every
 
 ## `/research` — Deep Research (chat)
 
-**Where handled:** `kazma_gateway/agent_handler/commands.py`. Gateway entry
-point to the deep-research pipeline (multi-query search → parallel acquire →
+**Where handled:** `kazma_core/agent/slash_turns.py` turns a topic into a request to the agent.
+It asks for the deep-research pipeline (multi-query search → parallel acquire →
 digest → LLM synthesis → report).
 
 | Command | Description |
 |---------|-------------|
-| `/research deep <topic>` | Run a full deep-research pass (progress pings while running) |
+| `/research deep <topic>` or `/research <topic>` | Ask the agent for a full deep-research report |
+| `/research` or `/research help` | Show help |
+| `/research status` | Say whether a research run of yours is active |
 
 You can also start research from the **Web `/research` panel** or by phrasing a
-request as deep research in normal chat. Disable routing with
+request as deep research in normal chat. Disable automatic routing of normal chat with
 `KAZMA_RESEARCH_ROUTE=0`.
 
 **Deep dive:** [Web research](../guide/web-research) ·
@@ -998,18 +1014,22 @@ request as deep research in normal chat. Disable routing with
 A chat-app message that starts with `/` reaches the gateway's handler
 (`kazma_gateway/agent_handler/graph.py`), which tries, in this order:
 
-1. The commands that act on the chat's saved conversation or on a running
-   turn: `/model`, `/hitl`, the session commands, `/reset`, `/compact`,
+1. With Spaces on, `/space`. Then an unknown command name is refused, `/help` is
+   answered, and a command that asks for work (`/research <topic>`, `/swarm <task>`,
+   `/ide swarm <task>`, `/skill activate`, an admin's `/skill install` and
+   `/skill uninstall`) becomes a request to the agent. After that, the commands
+   that act on the chat's saved conversation or on a running
+   turn: `/hitl`, `/model`, the session commands, `/reset`, `/compact`,
    `/long` / `/mission` / `/yolo` / `/unrestricted`, `/plan`, `/undo`,
    `/edit`, `/replay <step>`, `/fork`, `/steer`, `/abort` (`/stop`).
 2. The resolver. `_build_slash_ctx()` (`agent_handler/commands.py`) reads
    what the command reports from where it lives, and `resolve_slash_command()`
-   (`kazma_gateway/slash_commands.py`) answers `/help`, `/status`, `/memory`,
+   (`kazma_gateway/slash_commands.py`) answers `/status`, `/memory`,
    `/cost`, `/context`, `/personality`, `/config` and `/replay list|compare|clear`
    without a model call.
-3. `/swarm`, `/ide`, `/kb`, `/documents`, `/research`, `/x` and `/skill`.
+3. `/swarm`, `/ide`, `/runs`, `/report`, `/kb`, `/documents`, `/research`, `/x` and `/skill`.
 
-Anything else goes to the agent as a normal message.
+A `/kb`, `/documents` or `/ide` subcommand it does not know gets an error and a pointer to help. Anything else is added to the running task, if there is one, or goes to the agent as a normal message.
 
 ## Adding a New Slash Command
 
@@ -1024,17 +1044,22 @@ Anything else goes to the agent as a normal message.
 3. **Changes Kazma for everyone** (code, the model, configuration): add it
    to `changes_global_config()` in `slash_commands.py`, the admin gate's one
    rule (`tests/test_slash_admin_gate.py`).
-4. **Either way:** a line in `_cmd_help()`, an entry in
-   `BOT_MENU_COMMANDS` (the "/" menu Telegram shows) and a section on this
+4. **Either way:** a line in `_cmd_help()`, an entry in `COMMANDS`
+   (`kazma_core/agent/command_catalog.py`; `BOT_MENU_COMMANDS`, the "/" menu
+   Telegram shows, is made from it) and a section on this
    page. `tests/test_slash_help_and_menu.py` fails when the three disagree,
    and when the `/help` block above is not what the code sends.
 
 ## Permissions
 
+With Spaces on, a chat app answers only people whose chat-app account is linked to
+an enabled Kazma account, and only the install's admin, through their linked account,
+counts as an admin. With Spaces off:
+
 A chat app takes messages from the users its allowlist admits. An empty
 allowlist admits only the owner's own account Kazma already knows (a private
 Telegram chat Kazma pages you in, or a `platform:id` entry of
-`KAZMA_GATEWAY_ADMINS`), unless `KAZMA_GATEWAY_OPEN_TO_EVERYONE` is set: see
+`KAZMA_GATEWAY_ADMINS`), unless `KAZMA_GATEWAY_OPEN_TO_EVERYONE` is on: see
 [Who a chat app answers](../guide/gateways-and-platforms.md#who-it-answers).
 Within that:
 
@@ -1048,10 +1073,14 @@ Within that:
   or, with that allowlist empty, the owner's own account Kazma knows. With an
   empty allowlist, no owner's account known and no `KAZMA_GATEWAY_ADMINS`, no
   one is.
-- `/hitl` answers only a task you started, and `/session` takes over only
+- `/hitl` follows the [card rules](#hitl), and `/session` takes over only
   your own seasons.
-- `/yolo` and `/unrestricted` are refused where policy forbids them
-  (`KAZMA_ALLOW_YOLO=0`, production).
+- `/yolo`, `/long yolo` and `/unrestricted` need a gateway admin, and are
+  refused where policy forbids them (`KAZMA_ALLOW_YOLO=0`, production).
+- With Spaces on, `/reset`, `/compact`, `/undo`, `/edit` and `/replay <step>` are
+  for the person who opened the chat or an owner of its space, and never while
+  another member's turn runs. `/steer` is for the person whose turn it is; `/abort`
+  for them or an owner of the space.
 - A danger tool a command runs (`/ide run`, `/ide edit`, …) still stops at
   the approval card.
 

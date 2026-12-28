@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from kazma_core.agent.pipeline_schema import PipelineDAG, PipelineNode
 from kazma_core.errors import validation_error
 from kazma_core.swarm import engine
-from kazma_core.swarm.registry import get_worker_registry, worker_refusal
+from kazma_core.swarm.pipeline_steps import pipeline_steps
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +36,13 @@ def create_pipeline_router() -> APIRouter:
             nodes=[
                 PipelineNode(
                     id="node-researcher",
-                    worker_name="auto",
+                    worker_name="",
                     task_description="Query web sources and synthesize research notes on the requested topic.",
                     dependencies=[],
                 ),
                 PipelineNode(
                     id="node-writer",
-                    worker_name="auto",
+                    worker_name="",
                     task_description="Transform the synthesized research notes into a formatted final report.",
                     dependencies=["node-researcher"],
                 ),
@@ -85,28 +85,17 @@ def create_pipeline_router() -> APIRouter:
                 },
             )
 
-        # 2. Worker Registry Name Matching
-        registry = get_worker_registry()
-        unregistered_workers = []
+        from kazma_ui.i18n import current_language
 
-        for node in dag.nodes:
-            w_name = node.worker_name
-            # Allow "auto" as a valid polymorphic system router key
-            if w_name == "auto":
-                continue
-            if refused := worker_refusal(w_name, node.task_description, engine.get_swarm_engine()):
-                unregistered_workers.append(refused)
-            elif w_name not in registry:
-                unregistered_workers.append(
-                    f"Node '{node.id}' is assigned to unregistered worker '{w_name}'."
-                )
-
-        if unregistered_workers:
+        _, errors = pipeline_steps(
+            engine.get_swarm_engine(), [node.worker_name for node in dag.nodes], lang=current_language()
+        )
+        if errors:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 content={
                     "valid": False,
-                    "errors": unregistered_workers,
+                    "errors": errors,
                 },
             )
 

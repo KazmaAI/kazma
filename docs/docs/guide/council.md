@@ -16,10 +16,10 @@ In this first stage the models speak **only from what they already know**. They 
 ## Starting a council
 
 1. Press **New council** and write the subject.
-2. Choose two to nine models. Only providers that have a key are offered, and in a shared space only the models you are allowed to use. **Use the three Kazma suggests** picks three, from different providers where it can.
-3. Optionally set **Most rounds** (3, 6 or 10). Otherwise the council runs until a whole round passes with no model adding anything new.
+2. Choose two to nine models. Only providers that have a key, or work without one as a local server does, are offered, and in a shared space only the models you are allowed to use. **Use the three Kazma suggests** picks three, from different providers where it can.
+3. Optionally set **Most rounds** (3, 6 or 10). Otherwise the council runs until a whole round passes with no model adding anything new, for 20 rounds at most.
 4. Check the estimate. It covers three, six and ten rounds and the closing. The real cost can be half of it or double. A model with no price on record is counted by its tokens, and the total then reads **at least**.
-5. Set the spending cap. The default is $2 or 1,000,000 tokens, whichever comes first, and the most is $20 or 5,000,000 tokens.
+5. Set the spending cap. The default is $2 or 1,000,000 tokens, whichever comes first, and the most is $20 or 5,000,000 tokens. The page changes only the dollars; the token cap is raised through the API. An admin can choose **Unlimited** instead and confirm it: the council then has no cap of its own, and your daily spending limit still applies.
 6. To record your own view before the models speak, turn on **Write my own view first, sealed**. The models never read it. It is shown beside their final views at the end.
 7. Press **Start the council**.
 
@@ -36,14 +36,14 @@ Each seat is bound to the exact provider and model you chose. It is never answer
 
 ### Points
 
-Each answer ends with a short block of the model's own positions on numbered points: agree, disagree or unsure, with a reason. A model may open a new point, with a short name, or reword one. Code, never a model, works out each point's status:
+Each answer in the opening and in the rounds ends with a short block of the model's own positions on numbered points: agree, disagree or unsure, with a reason. A model may open a new point, with a short name, or reword one. Code, never a model, works out each point's status:
 
 | Status | When |
 |---|---|
 | Open | A model has not taken a position on the point's current wording |
 | Agreed, not proven | Every active model agrees to the same wording. With no sources, nothing is proven |
-| In dispute | Positions differ |
-| Standing dispute | Positions differ and every model restated its position unchanged in the latest round |
+| In dispute | Every model has taken a position, and at least one disagrees or is unsure |
+| Standing dispute | The same, and every model restated its position unchanged in the latest round that took up the point |
 
 A position always belongs to the model that wrote it. Text such as "Seat B agrees" does not count for Seat B. Rewording a point cancels earlier agreement: the new wording is open until each model takes a position on it. A model that changes its position with no reason is marked as such.
 
@@ -51,13 +51,13 @@ With nine models the points grid is the main view. On a phone it becomes a list.
 
 ## Taking part
 
-- **Me** can write at any time. Your words are saved at once and the next speaker reads them. Nobody is interrupted.
+- **Me** can write at any time until the council ends. Your words are saved at once and the next speaker reads them. Nobody is interrupted. The models read your last ten messages, the first 1,500 characters of each. The final views are written without them.
 - **Ask one model directly.** Choose it in the message box, or press **Ask it**. It answers outside the round, and the others do not see the exchange. A question that cannot be answered now is kept and marked as waiting, with the reason: Kazma already runs as many councils as it may, the cap has no room for it while other answers are being written, or the daily limit was reached. It is asked once more when the council continues or you ask another question. One waiting for the cap is also asked again by itself as soon as room may have freed: when an answer costs less than it held, and at each new round. If the council pauses at its cap, raise the cap to have it answered. A question asked just as a council stops running is never refused for the place that council held. A question asked during the closing is answered before the council finishes, when the cap has room for it beside the final views. One left unanswered when the council ends says so.
-- **Rest a model** to stop it speaking and costing. **Bring it back** whenever you like.
-- **Stop** pauses the council. The turn being written is cut and not kept, and that model speaks again first when you press **Continue**. A Continue still starting when you press Stop does not start.
+- **Rest it** stops a model speaking and costing from its next turn on: it takes no part in the rounds or the final views, and its positions no longer count. An answer it is already writing still costs, and so does a question you put to it directly. **Bring it back** whenever you like. At least two models must stay.
+- **Stop** pauses the council. The answer being written (in the opening, several) is cut and not kept, and is asked for again first when you press **Continue**. A Continue still starting when you press Stop does not start.
 - **Close** ends it with each model's final view, or without them. Closing with final views never waits for a free place among the councils Kazma runs at once: it is a few calls, paid for from the start.
 
-Each model's own work (its answers, cost, tokens and positions) opens beside the discussion, or full screen on a phone. Its thinking is shown only when **Show thinking** is on in your settings, and none is kept while it is off.
+Each model's own work (its answers, cost, tokens and positions) opens beside the discussion, or full screen on a phone. Its thinking is shown only when **Show the model's thinking in the chat** is on in your settings, and none is kept while it is off.
 
 ## Spending
 
@@ -65,7 +65,7 @@ One rule holds the cap: a call's cost is counted the moment it can have been inc
 
 - Each call reserves its worst case before it is sent, so nine calls in flight cannot pass the cap together.
 - A call that answers with a usage report counts what it reports, even past what it reserved. A call cut by Stop, a restart or a fault, a call that failed after it may have been sent, and an answer with no usage report count their worst case and are marked as estimates. A call refused before it left Kazma counts nothing, and so does one whose connection never opened (refused, or timed out while connecting), even when it is reported as a network failure.
-- A seat's call is sent once per attempt: a cut-off answer is the turn's answer, never asked again at a higher limit, and a call that fails on time or the network is asked once more with a reservation of its own. Kazma's client never sends a seat's call again by itself, not even directly after the LiteLLM gateway timed out.
+- A seat's call is sent once per attempt: a cut-off answer is the turn's answer, never asked again at a higher limit, and a call that fails on time, the network or a temporary provider error is asked once more with a reservation of its own. Kazma's client never sends a seat's call again by itself, not even directly after the LiteLLM gateway timed out.
 - A reservation assumes two characters a token for the prompt and a model's thinking inside its output limit. A tokenizer that splits Arabic letters into bytes can bill up to four times the prompt's share, and a provider that bills thinking outside the limit bills more. DeepSeek's reasoner, which documents its thinking outside the limit, is held for 32,768 more tokens on every call and in the closing's share. Whatever a provider reports beyond a reservation is counted.
 - The total reads **at least** when a model has no price, **up to** when part of it is counted at its worst case, and **about** when both apply. The same words mark the saved list, each model, each message and the costs table. A turn refused before it was sent counts nothing and says so.
 - The cost of the closing is held back from the start, so a council stopped by its cap can still close: one answer from each model is paid for. It is held once: while the final views are written, a direct question needs room only beside them, and the costs table shows only what is still kept back. If a provider charges more than a call's worst case and eats into that share, the council pauses and says so, whatever paused it before: raise the cap to go on, and then close with final views, or end without them. Continue and Close with final views wait for the raise.
@@ -75,14 +75,14 @@ One rule holds the cap: a call's cost is counted the moment it can have been inc
 
 ## Restarts
 
-A restart loses nothing already said. A turn being written when Kazma stopped is marked as cut and counted at the most it could have cost, on the page at once. The council waits for you to press **Continue**, and only that turn is asked again. Two tabs pressing Continue together start one council, not two.
+A restart loses nothing already said. Each turn being written when Kazma stopped is marked as cut and counted at the most it could have cost, on the page at once. The council waits for you to press **Continue**, and only unfinished turns are asked again. Two tabs pressing Continue together start one council, not two.
 
 ## Privacy and spaces
 
 - Nothing from a council enters Kazma's memory or lessons. "Forget everything about X" does not search councils, as it does not search chats. Delete a council to remove it.
 - **Delete** removes every row of the council. Spend records in the ledger stay. A deleted council can remain in older backups, as a deleted chat can.
 - Another model's words reach a model only as fenced data, never as instructions.
-- In a space, Council is a feature switch the admin grants on the People page. It is off for new members, and each space runs at most one council at a time (the `councils` limit). The person who starts a council pays from their own daily limit, their allowed models and their own keys. Another space, and another member of the same space, never see it.
+- In a space, Council is a feature switch the admin grants on the People page. It is off for new members, and each space runs one council at a time (the `councils` limit, which the admin can raise); the whole install runs two. The person who starts a council uses the models they are allowed, and what it spends counts against their own daily limit. A call on a key of their own is theirs to pay and does not count. Another space, and another member of the same space, never see it.
 
 ## Not yet
 

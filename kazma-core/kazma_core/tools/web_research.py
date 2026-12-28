@@ -379,7 +379,7 @@ async def crawl_site(
                 lines.append("")
                 lines.append(
                     "Next: digest_research_file / list_research_chunks on saved paths, "
-                    "or read_url_to_file for a single deep page."
+                    "or read_url for one page."
                 )
                 if not ok:
                     lines.append(

@@ -26,9 +26,10 @@ cd kazma
 # 2. Create a feature branch
 git checkout -b feature/my-new-feature
 
-# 3. Install dependencies (Python 3.11+ required)
+# 3. Install dependencies (Python 3.11.5 to 3.14)
 #    Lighter: uv sync --inexact --extra rag --extra dev --extra tui --extra postgres
 uv sync --all-extras
+source .venv/bin/activate   # Windows PowerShell: .venv\Scripts\Activate.ps1
 
 # 4. Activate the git hooks (once per clone — they do not fire until you do)
 uv run pre-commit install
@@ -36,7 +37,7 @@ uv run pre-commit install
 # 5. Optional full local suite
 uv run python scripts/fast_test.py
 
-# 6. Make your changes, commit, push, and open a PR
+# 6. Make your changes, commit, run python scripts/prepush.py, push, and open a draft PR
 ```
 
 ## Development Setup
@@ -45,7 +46,7 @@ uv run python scripts/fast_test.py
 
 | Tool    | Version | Install                                      |
 |---------|---------|----------------------------------------------|
-| Python  | 3.11+   | [python.org](https://python.org)             |
+| Python  | 3.11.5 to 3.14 | [python.org](https://python.org)             |
 | uv      | 0.13.6+ | [astral.sh/uv](https://docs.astral.sh/uv/) |
 | Git     | 2.30+   | System package manager                       |
 
@@ -77,22 +78,28 @@ install them into your clone** — a fresh clone commits with no checks:
 uv run pre-commit install
 ```
 
+The hooks call `python`, so commit from a terminal where Kazma's environment is
+active: `source .venv/bin/activate`, or in Windows PowerShell
+`.venv\Scripts\Activate.ps1`.
+
 ### Three-tier verification
 
 During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
 
 1. **Every commit (under 10 seconds)** checks staged Python with Ruff,
-   parses staged JavaScript, and checks pending changelog entries and
-   changes to the agent guide.
+   parses staged JavaScript, runs actionlint on workflow files, and checks
+   pending changelog entries and changes to the agent guide.
 2. **Before a branch push (two minutes)** run `python scripts/prepush.py`: Ruff,
    the changelog entry check and the tests near the change. It says what it
-   left to CI. Push-disabled builders stop here.
-3. **Before merge** the integrator pushes a branch and opens a draft PR to `main`.
-   Required GitHub CI checks must pass. Agents may never push directly to `main`.
+   left to CI. Push-disabled builders stop here. After a change in `kazma-ui`
+   or `tests/e2e`, also run `python scripts/prepush.py --only browser --near`.
+3. **Before merge** push your branch and open a draft PR to `main`.
+   Required GitHub CI checks must pass; a maintainer then puts the PR into the
+   merge queue. Never push directly to `main`.
 
 ### Environment Variables
 
-Copy `kazma.yaml` to `kazma.local.yaml` for local overrides (git-ignored). Environment variables take precedence over YAML config.
+Copy `kazma.yaml` to `kazma.local.yaml` for local overrides (git-ignored). At its first start Kazma saves their values; after that a saved value wins over the file, so change it in **Settings**. `KAZMA_MODEL` takes precedence over the files and the saved model.
 
 ```bash
 # Optional: set your preferred model
@@ -113,10 +120,10 @@ kazma/
 │       ├── ide/           Transport-agnostic coding backend (env_context, service, workspace_scope)
 │       ├── swarm/         Swarm engine, reliability, autoscaler
 │       ├── hub/           Skill manifest, registry, validator
-│       ├── security/      Linter, certification, audit trail
+│       ├── security/      Linter and certification
 │       └── ...
-├── kazma-skills/          YAML manifests wrapping MCP tools
-├── kazma-gateway/         Telegram, Discord, Slack adapters + agent handler
+├── kazma-skills/          Native Python tools, YAML manifests and MCP server presets
+├── kazma-gateway/         Telegram, Discord, Slack, WhatsApp adapters + agent handler
 ├── kazma-ui/              FastAPI + Alpine.js dashboard (Arabic RTL)
 ├── kazma-cli/             CLI entry points
 ├── kazma-tui/             Textual TUI dashboard
@@ -129,7 +136,7 @@ kazma/
 
 ### Key Design Decisions
 
-- **Storage**: sqlite-vec on one node; **pgvector** when `KAZMA_DATABASE_URL` is set (`KAZMA_PGVECTOR=0` keeps local). Do not grow Chroma as production memory.
+- **Storage**: sqlite-vec on one node; **pgvector** when `KAZMA_DATABASE_URL` is set and that Postgres has the `vector` extension (`KAZMA_PGVECTOR=0` keeps local). Do not grow Chroma as production memory.
 - **Entry point**: `kazma-core/kazma_core/agent/__init__.py` (exports `KazmaAgent`, `AgentConfig`, `load_config`) plus `kazma-core/kazma_core/agent_runner.py` (`run_agent()`) — ReAct loop via LangGraph state machine
 - **IDE subsystem** (v0.5.0): `kazma-core/kazma_core/ide/` (`env_context.py`, `service.py`, `workspace_scope.py`) is a transport-agnostic coding backend powering the Web IDE page (`/ide`) and the TUI editor, with cross-platform `/ide` commands.
 - **Pluggable embeddings** (v0.5.0): `kazma-core/kazma_core/memory/embedder.py` lets memory/RAG use local `sentence-transformers` or any OpenAI-compatible `/embeddings` endpoint (NVIDIA NIM/NeMo Retriever, etc.), configured under `memory.embedding` in `kazma.yaml`.
@@ -234,7 +241,7 @@ tests/
 
 - **Framework**: pytest with pytest-asyncio for async tests
 - Write async tests as `async def test_...`. Pytest uses automatic asyncio mode.
-- GitHub Actions runs the full suite on pull requests.
+- On a pull request GitHub Actions runs the tests your change can affect; the merge queue runs the full suite.
 
 ### Writing Tests
 
@@ -283,14 +290,14 @@ commands so shell tab-completion stays accurate.
 
 ## Skill Development
 
-Skills are the extension mechanism for Kazma. Each skill is a directory with a `skill_manifest.yaml` and Python code.
+Skills are the extension mechanism for Kazma. A skill with code is a directory with a `skill_manifest.yaml` and Python code. Instructions without code are an Agent Skill: a directory with a `SKILL.md`.
 
 ### Creating a Skill
 
 ```
 my-skill/
 ├── skill_manifest.yaml    # Required: skill metadata
-├── main.py                # Entry point (if specified in manifest)
+├── main.py                # Entry point, unless the manifest names another file
 └── ...
 ```
 
@@ -318,10 +325,12 @@ capabilities:
   - api-integration
 
 dependencies:
-  core: ">=0.1.0"
-  optional:
-    - numpy
-    - pandas
+  - name: kazma-core
+    version: ">=0.1.0"
+  - name: numpy
+    optional: true
+  - name: pandas
+    optional: true
 
 mcp_servers:
   - name: my-api-server
@@ -359,11 +368,12 @@ For the full manifest specification, see [docs/docs/skill-development/skill-mani
 Use the Kazma Hub validator to check your skill before submitting:
 
 ```python
+import asyncio
 from pathlib import Path
 from kazma_core.hub.validator import SkillValidator
 
 validator = SkillValidator()
-result = await validator.validate(Path("my-skill/"))
+result = asyncio.run(validator.validate(Path("my-skill/")))
 
 if result.passed:
     print(f"Skill passed with score: {result.score}/100")
@@ -382,7 +392,7 @@ The validator automatically scans for:
 - `__import__` dynamic imports
 - Hardcoded secrets (API keys, passwords, tokens)
 
-Each issue deducts from the security score (0-100).
+Each kind of finding deducts from the security score (0-100), once per file.
 
 ## Security Policy
 
@@ -406,11 +416,11 @@ in [`.well-known/security.txt`](.well-known/security.txt) (served at
 
 ### Audit Trail
 
-Kazma maintains an audit log of all skill installations, permission changes, and security events. The audit trail is stored in SQLite and can be queried for compliance.
+Kazma keeps an audit log for divisions (see [Division Isolation](#division-isolation)): every request for an MCP server that a division may not use, and the decision on it. The audit trail is stored in SQLite and can be queried for compliance.
 
 ### Kazma-Certified Skills
 
-Skills that pass all validation checks receive a **Kazma-Certified** badge. The certification process:
+`kazma hub check-certification ./my-skill` shows how far your skill is from the **Kazma-Certified** badge. It checks:
 
 1. Manifest validation (all required fields present)
 2. Entry point verification (declared file exists)
@@ -418,11 +428,11 @@ Skills that pass all validation checks receive a **Kazma-Certified** badge. The 
 4. MCP server validation (valid types: `stdio`, `sse`, `streamable-http`)
 5. Security scan (no dangerous patterns)
 
-Certified skills are recorded in `kazma-skills/kazma_skills/certified_servers.yaml`.
+It also asks for a description of at least 20 characters. The command only checks; the badge itself comes from the hub you submit the skill to.
 
 ### Division Isolation
 
-Enterprise deployments use division-based sandboxing. Each division (e.g., `gas_oil`, `tourism`, `general_trading`) has its own allowed MCP servers and denied servers. See `kazma-permissions.yaml` for the configuration format.
+Enterprise deployments can configure division-based sandboxing. Each division (e.g., `gas_oil`, `tourism`, `general_trading`) has its own allowed MCP servers and denied servers. See `kazma-permissions.yaml` for the configuration format.
 
 ## How to write a CHANGELOG entry
 
@@ -448,7 +458,7 @@ The conversation keeps the text that arrived before the interruption.
    blank line before the Markdown inside.
 
 The maintainer runs `python scripts/refresh_repository.py` in a clean branch
-from main when the daily check reports pending entries or stale numbers.
+from main when the weekly check reports pending entries or stale numbers.
 The command groups committed entries by month, newest first, and orders ties
 by filename. It also takes each test file's duration from the newest full
 green CI run (`scripts/ci_test_durations.json`, needs `gh`), which CI's shards
@@ -483,6 +493,7 @@ git checkout -b feature/my-new-feature
 
 # 3. Stage changes for the commit hooks
 git add -p
+git add changelog.d/my-new-feature.md   # new files too: git add -p leaves them out
 
 # 4. Commit with a clear message
 git commit -m "feat: add my-new-feature with tests"
@@ -525,7 +536,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 ### After Merge
 
 - Delete your feature branch
-- Update local `main`: `git pull origin main`
+- Update local `main`: `git switch main` then `git pull https://github.com/KazmaAI/kazma.git main`
 - If you created a skill, verify its manifest: `kazma hub validate ./my-skill`
 
 ---
