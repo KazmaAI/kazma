@@ -1309,11 +1309,15 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
     WorkspaceStore reads the ``workspaces`` table from settings.db (per
     stores/workspaces.py), but the exporter emits it as a standalone file for
     path-rewrite clarity. This merges the (already path-translated) rows back
-    into the live settings.db, REPLACING any existing workspaces rows.
+    into the live settings.db, REPLACING any existing workspaces rows. A row
+    keeps its space; a bundle from before the spaces travelled gives every
+    row to the owner's.
 
     Returns the number of rows merged. Idempotent: safe to re-run.
     """
     import sqlite3
+
+    from kazma_core.db.sqlite_columns import add_missing_columns
 
     conn = sqlite3.connect(settings_db)
     try:
@@ -1330,16 +1334,19 @@ def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int
             CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);
             """
         )
+        add_missing_columns(conn, "workspaces", (("space_id", "TEXT NOT NULL DEFAULT 'default'"),))
         # ATTACH the bundle's workspaces.db and copy rows (delete-then-insert
         # so re-runs are idempotent).
         conn.execute("ATTACH DATABASE ? AS src", (workspaces_db,))
         try:
+            held = {row[1] for row in conn.execute("PRAGMA src.table_info(workspaces)")}
+            space = "space_id" if "space_id" in held else "'default'"
             conn.execute("DELETE FROM workspaces")
             cur = conn.execute(
                 "INSERT INTO workspaces "
-                "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github) "
-                "SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github "
-                "FROM src.workspaces"
+                "(id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,space_id) "
+                "SELECT id,name,root_path,created_at,is_active,repo_url,owner,repo,default_branch,is_github,"
+                f"{space} FROM src.workspaces"
             )
             conn.commit()
             return cur.rowcount
