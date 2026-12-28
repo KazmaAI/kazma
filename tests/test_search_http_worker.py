@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from kazma_core.security import process_budget
-from kazma_core.web_acquire import resources, search_http, search_runtime
+from kazma_core.web_acquire import origin_state, resources, search_http, search_runtime
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 
 
@@ -218,15 +218,15 @@ def test_tavily_pause_accounting(services, monkeypatch):
     assert len(calls) == 1
 
 
-def test_clock_refusal_is_not_a_service_pause(services, monkeypatch):
-    from kazma_core.web_acquire import origin_state
-
-    ws, _, calls, _ = services
-    refusal = AcquisitionError(FetchErrorCode.THROTTLED, "System clock moved backwards")
-    monkeypatch.setattr(origin_state, "start", Mock(side_effect=refusal))
-    with pytest.raises(AcquisitionError, match="clock moved"):
-        ws._run_search("Kuwait", 2)
-    assert not calls
+@pytest.mark.parametrize("hours", [-1, 1])
+def test_clock_moves_while_a_pause_is_read(services, monkeypatch, hours):
+    services[3].append(429)
+    for ended in (True, hours > 0):
+        with pytest.raises(AcquisitionError) as refused:
+            search_http.run_http_search("searxng", "Kuwait", 2, base="http://127.0.0.1:8088", local=True)
+        assert isinstance(refused.value, search_http.SearchCooldown) is ended
+        clock = Mock(return_value=time.time() + 3600 * hours)
+        monkeypatch.setattr(origin_state, "release", lambda *a: monkeypatch.setattr(time, "time", clock))
 
 
 def test_spent_allowance_after_pause_asks_the_next_service(services, monkeypatch):
