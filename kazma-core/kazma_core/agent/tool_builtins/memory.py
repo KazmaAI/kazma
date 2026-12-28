@@ -159,27 +159,28 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     seen = current_outside()
     source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
                                 names=_space_names())
+    import re
+    import unicodedata
+
+    from kazma_core.memory.outside_source import OUTSIDE_TEXT, holds_outside
+    from kazma_core.memory.own_words import is_plain, own_words
     from kazma_core.memory.provenance import AGENT_ASSERTED, USER_EXPLICIT, USER_SOURCES
     from kazma_core.memory.query_terms import content_terms
+    from kazma_core.memory.remember_request import is_remember_request
 
-    literal = judged.strip()
+    def signed(text: str) -> str:
+        normal = unicodedata.normalize("NFKC", text).translate(str.maketrans("−‐‑‒–—﹣", "-------"))
+        return re.sub(r"(?<=\w)\s+(?=[+#-](?!\w))", "", normal)
+    literal = signed(judged.strip())
     unindexed = literal and not content_terms(literal)
-    if unindexed or (source in USER_SOURCES and not any(c.isspace() for c in literal)):
-        import re
-
-        from kazma_core.memory.own_words import is_plain, own_words
-        from kazma_core.memory.remember_request import is_remember_request
-
-        # The index can omit a short code or split a signed value into words.
+    if unindexed or (source in USER_SOURCES and re.fullmatch(r"[A-Za-z0-9_+#'-]+|[\d٫٬،:.,/+-]+", literal)):
         mine = own_words(latest)
-        tokens = re.findall(r"(?:[\w+#−-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", mine)
-        if unindexed and source == AGENT_ASSERTED and literal in tokens and is_plain(latest) and is_remember_request(mine):
-            source = USER_EXPLICIT
-        elif source in USER_SOURCES and re.fullmatch(r"[A-Za-z0-9_+#−'-]+|[\d٫٬،:.,/+−-]+", literal):
-            if literal.casefold() not in {word.casefold() for word in tokens}:
-                from kazma_core.memory.outside_source import OUTSIDE_TEXT, holds_outside
-
+        tokens = re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", signed(mine))
+        if not is_plain(latest) or literal.casefold() not in {word.casefold() for word in tokens}:
+            if source in USER_SOURCES:
                 source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
+        elif unindexed and source == AGENT_ASSERTED and literal in tokens and is_remember_request(mine):
+            source = USER_EXPLICIT
     return None, source
 
 
