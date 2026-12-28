@@ -13,8 +13,8 @@ Kazma uses LangGraph for its agent loop and ordinary libraries for the rest
 (FastAPI, httpx, SQLite, Postgres, Chroma, Playwright). This page is about the
 parts it builds itself. Most of them exist because something went wrong on a
 real install, so each section says what the problem was, what Kazma does
-about it, where the code lives, and which test proves it. Each of those tests
-is also run against the old behaviour, to show it fails there: a check that
+about it, where the code lives, and which test proves it. Many of those tests
+are also run against the old behaviour, to show they fail there: a check that
 has never failed proves nothing.
 
 For the path one message takes through all of this, see
@@ -30,12 +30,13 @@ agent had moved on to its next question, approved a question the person had
 never seen. A card could also show "Approved" for work that was never
 resumed.
 
-**What Kazma does.** Every approval, on every path, is one row in a gate
-registry with a strict state machine: `pending`, `claimed`, `resuming`,
+**What Kazma does.** All three ask through one gate registry, one row for each
+question, with a strict state machine: `pending`, `claimed`, `resuming`,
 `settled` (plus `timeout`, `superseded` and `error`). Every change is a single
-compare-and-set; a click that loses the race gets a 409 with the row's real
-state. A decision names the exact question it answers (LangGraph's interrupt
-id), so it can only resume that question. The registry decides *whether* a
+compare-and-set; a click on the web that loses the race gets a 409 with the
+question's real state. A decision names the exact question it answers (in a
+chat, LangGraph's interrupt id), so it can only resume that question. The
+registry decides *whether* a
 question was answered; the LangGraph checkpoint says *whether the graph is
 really paused*. The pages draw what those two say; they never guess.
 
@@ -117,8 +118,8 @@ finished call returns its recorded result. A call that started but never
 finished is held as "effect unknown": the turn stops with an honest warning
 instead of running it again. Tools mark failures that happened *before* they
 did anything (`RefusedBeforeEffect`), so the model can correct those and try
-again. A test reads every tool's body to check that refusals are marked this
-way.
+again. A test reads the body of every built-in tool that can change something to
+check that refusals are marked this way.
 
 **Where.** `kazma_core/agent/effect_journal.py`,
 `kazma_core/agent/tool_refusal.py`.
@@ -139,8 +140,10 @@ how many of the question's
 content words it holds. The background is the average similarity of the
 candidates ranked 4th to 15th, because an embedding model puts almost
 everything a little similar. Below a floor, nothing is injected. Behind the best
-candidate by more than a gap, nothing is injected either. Meaning search
-compares every stored memory exactly, with no partial index. Facts are
+candidate by more than a gap, nothing is injected either. Only a fact the
+question asks for by name ("What is my city?") skips both. Meaning search
+compares every stored memory exactly, with no partial index; past 20,000
+memories it picks the nearest candidates first and compares those exactly. Facts are
 bi-temporal: they record when a fact became true and when it was written, so
 an old statement read late cannot overwrite a newer one. Forgetting writes a
 tombstone and a journal entry, so a restored backup forgets again, and no
@@ -207,10 +210,11 @@ stalled, nothing said so.
 **What Kazma does.** One supervisor reads every kind of work from its own
 store without writing to it. It judges each by its progress, not by whether
 its process is alive, and opens an incident when one stalls, gets stuck or
-fails. The incident arrives as a card with buttons in the chat the work
-started from. The card is recorded with its delivery state before it is sent:
-a restart never sends it twice, and a card that was never sent goes out at the
-next start. The first decision wins on every surface.
+fails. The incident arrives as a card with buttons in the Telegram, Discord or
+Slack chat the work started from, or else in your ops channels. The card is
+recorded with its delivery state before it is sent: a restart never sends it
+twice, and a card that was never sent goes out at the next start if it is still
+needed. The first decision wins on every surface.
 
 **Where.** `kazma_core/runs/` (`supervisor.py`, `kinds.py`, `incidents.py`).
 [Running work](running-work.md) has the user's view.
@@ -267,8 +271,10 @@ a git hook) inherits the server's environment, with its keys, unless something
 stops it.
 
 **What Kazma does.** Secrets live in an encrypted vault (AES-256-GCM).
-Programs started by tools get a cleaned environment with no Kazma variables,
-nothing named like a credential, and no URL carrying a password. Masking works
+Programs started by tools get a cleaned copy of the server's environment:
+Kazma's own variables are left out, and so is anything named like a credential
+or any URL carrying a password, unless you allow its name in
+`KAZMA_CHILD_ENV_ALLOW`. Masking works
 by key name and by value, so a password inside a database URL is masked too. A
 test finds every place a tool, the IDE, a skill or the chat apps start a
 process, and checks where its environment comes from.
@@ -286,9 +292,10 @@ cannot bring the database back, and only adds an outage.
 
 **What Kazma does.** `kazma_guard.py` runs Kazma and reads its health answers.
 No answer three times in a row means a restart. An answer that says "not
-ready: the database is down" means waiting, with one page to the operator, and
-a restart only after ten minutes. A reload is graceful: the guard asks Kazma to
-stop, waits for chat turns to finish (`--when-idle`), and starts the new code.
+ready: the database is down" means waiting, with one page to the operator,
+until the database is back. Any other "not ready" that lasts ten minutes ends in
+a restart. A reload is graceful: the guard waits for chat turns to finish
+(`--when-idle`), asks Kazma to stop, and starts the new code.
 It writes a heartbeat, so Kazma pages the operator if its guard ever dies, and
 it keeps the server's last words when it crashes.
 

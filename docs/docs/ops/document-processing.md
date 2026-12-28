@@ -24,7 +24,9 @@ Operational surface for the
 
 Electronic PDFs use a **scored multi-engine bake-off** (PyMuPDF primary →
 optional pypdfium2 → pdfplumber → pypdf). Scanned / empty / presentation-form
-layers route through isolated **Tesseract** OCR (`ara+eng` auto order). Full
+layers route through isolated OCR: the neural engine when it is installed, else
+**Tesseract** (`ara+eng` auto order). When neither can run, the pages keep the
+text they had and the document carries a warning. Full
 product detail: [Document Intelligence → PDF text extraction](../guide/document-intelligence.md#pdf-text-extraction-arabic--multi-engine).
 
 | Check | Healthy signal |
@@ -32,7 +34,7 @@ product detail: [Document Intelligence → PDF text extraction](../guide/documen
 | `GET /api/documents/health` (the Documents page's capability list) | PDF parser **ready** when PyMuPDF or pdfplumber is installed |
 | pypdfium2 / pypdf only | Parser **degraded** (text only — tables not advertised) |
 | Arabic electronic PDF | Logical-order tokens; IR metadata `extractor` / `extraction_score` |
-| Arabic scan | The neural OCR engine (`documents.ocr.engine`: `auto` uses it once installed, below), else Tesseract + `ara` traineddata on PATH (Arabic-Indic digits not read) |
+| Arabic scan | The neural OCR engine (`documents.ocr.engine`: `auto` uses it once installed, below), else Tesseract on PATH with the `ara` and `eng` language data (Arabic-Indic digits not read) |
 | After `kazma update` | CLI imports (`kazma serve` works); see [Kazma Update](./kazma-update) |
 
 Deploy deps: `pip install -e ".[document-platform]"` (pymupdf + pypdfium2) and
@@ -46,8 +48,8 @@ default on). A ruled grid on the page is found from its lines, each cell is
 read on its own, and a number cell Tesseract reads as junk is read again as
 digits. The table becomes one table block, cells right to left for an Arabic
 table. It costs about one Tesseract call per cell (a 33-row contents page
-took ~20 s); at most 600 cells and 120 s a page, after which the page keeps
-its own reading. Tables without ruling lines, tables narrower than about a
+took ~20 s); at most 600 cells and 120 s a page, after which the tables not yet
+read keep the page's own reading. Tables without ruling lines, tables narrower than about a
 fifth of the page and cells merged across rules keep the page's reading.
 Measured on a real 300 dpi scan of an Arabic booklet: a contents table's page
 numbers went from 22 % to 91 % read, and from 3 % to 56 % of its rows came
@@ -62,8 +64,8 @@ either bundled font; European digits are. The neural engine reads them.
 installed here (or in the worker image, in the container profile) and with
 Tesseract otherwise; `neural` is the same and says on the document when
 Tesseract had to read it; `tesseract` never uses the neural engine.
-`/api/settings/documents` and `/api/documents/health` say which engine reads
-pages (`selected_engine`) and why the neural one cannot.
+`/api/settings/documents` (`ocr_engine_health.selected`) and `/api/documents/health`
+(`health.ocr.selected_engine`) say which engine reads pages and why the neural one cannot.
 
 Install it on a host (the `process` profile):
 
@@ -76,8 +78,9 @@ python scripts/ocr_models.py verify
 `install` downloads the four pinned models (each checked against its size
 and SHA-256), converts EasyOCR's two PyTorch recognizers to ONNX (checked
 against PyTorch on fixed inputs) and writes a `manifest.json`. The conversion
-needs PyTorch once; without it in this interpreter the script runs it through
-`uv run --isolated` (CPU wheels on Linux), so Kazma's own environment gains
+needs PyTorch and ONNX once; without them in this interpreter the script runs it
+through `uv run --isolated` (CPU wheels on Linux; `uv` must be installed), so
+Kazma's own environment gains
 nothing. `KAZMA_OCR_MODEL_DIR` moves the model directory. The document worker
 uses the models only when they match the manifest, and downloads nothing.
 The directory is not backed up or carried by `kazma migrate` (it is
@@ -100,10 +103,20 @@ scan; on the real scan (five pages of an Arabic booklet), cover-page terms
 100 -> 94 %, 86 -> 71 %) and one page the single number Tesseract read. It
 costs time and memory: on one core (the worker's limit) about 15 s for
 an Arabic text page and 30–45 s for a page with ruled tables, against 2–8 s,
-and about 800 MB of the worker's 1 GiB. Near the worker's time limit
-(`documents.workers.timeout_seconds`, 300 s) the remaining pages are read by
-Tesseract and the document's warnings say from which page: raise the limit
-(about 45 s a scanned page) to keep a long scan on the neural engine.
+and about 800 MB of the worker's 1 GiB.
+
+**A long scan needs no setting.** Kazma reads an uploaded scan a few pages per
+worker run, so its length alone never reaches the time limit. Only when pages
+are slow can one run come near it (`documents.workers.timeout_seconds`, 300 s;
+**Worker timeout (s)** in Settings → Documents): the remaining pages of that run
+are then read by Tesseract, and the document's warnings say from which page.
+Raise the limit to keep them on the neural engine (in the container profile the
+broker ends a run after 600 s at most).
+
+**Memory needs no setting either.** On Linux the neural engine needs 2 GiB of
+address space: when `documents.workers.memory_mb` (default 1024) is lower, Kazma
+starts that run again with 2048 MiB. In the container profile the broker's own
+limit counts (2048 MiB).
 
 ---
 
@@ -236,7 +249,7 @@ refusals (429/503/507 and `intake_in_progress`) also carry `Retry-After`:
 | Declared length past the intake limit | **413** `intake_too_large` | `documents.intake.max_bytes` (default 50 MiB) |
 | Tenant storage quota | **413** `quota_exceeded` | `documents.quotas.tenant_bytes` (default 10 GiB) |
 | Durable writes switched off | **503** `document_platform_disabled` | `documents.enabled` |
-| Required malware scan cannot run | **503** `malware_scanner_unavailable`, before the body is read | `documents.security.malware_scan` = `on`, or `documents.security.malware_fail_closed` |
+| Required malware scan cannot run | **503** `malware_scanner_unavailable`, normally before the body is read | `documents.security.malware_scan` = `on`, or `auto` with `documents.security.malware_fail_closed` |
 | Intake outlived its lease and was taken over | **409** `intake_taken_over` | `documents.intake.lease_seconds` (default 300) |
 
 The Web upload (`POST /api/documents`) asks the budget limits -- the storage
@@ -249,13 +262,13 @@ declared size). The body is then spooled under the storage root
 removes what a crash leaves; the service re-checks everything at intake, and
 the malware scan and the tenant storage quota are applied there.
 
-Every document route answers an error code with the same status
+Document routes use the same status for each code in the shared table
 (`documents_api._STATUS_BY_CODE`): a refusal the server's state causes --
 writes off, no scanner, no permitted worker profile -- is a 503 with
 `Retry-After` on every route. Until 2026-10-13 writes switched off answered
 422 on the action routes and a missing required scanner 400, after the body.
 
-The JSON-body routes (`/import`, `/generate`, `/merge`, `/convert`, `/split`,
+The JSON-body routes (`/import`, `/{id}/move`, `/generate`, `/merge`, `/convert`, `/split`,
 `/fill-form`, `/redact`, `/index`, `/unindex`, `/search`, and `/{id}/delete`
 whose body is optional) read their body
 through a 2 MiB bounded reader: a declared length past it is refused unread and
@@ -270,14 +283,16 @@ Pending streams count against queue and tenant admission caps. Unsized streams
 reserve the configured maximum intake size; declared lengths must match before
 blob publication. Successful reads reconcile the reservation to actual bytes.
 The window survives service restarts. Verified idempotent replays consume no new
-admission credit, including when the queue is full. Manual job retries also
+admission credit, including when the queue is full (except a Web upload, which is
+refused before its body is read). Manual job retries also
 reserve capacity and require write access to a live document.
 
 `GET /api/documents/ops/capacity` reports pending reservation counts and bytes,
 with machine-readable `degraded_reasons`. An unavailable reservation database
 refuses intake with **503**. An already reserved key returns **409** with
 `intake_in_progress`; a different request using it returns
-`idempotency_conflict`. Request keys are limited to 256 characters.
+`idempotency_conflict`. Request keys must be nonblank, at most 256 characters
+and must not begin with `retry:`.
 Replay looks up the stored tenant/key pair, preserving older job IDs. New IDs
 encode tenant, key and object kind as distinct values so delimiter-containing
 tenant names and keys cannot alias each other.
@@ -303,7 +318,8 @@ nothing is saved (retry it); it removes the rows it wrote, and the sweep
 removes any it left, for a day after the takeover.
 
 A reservation written by a build without the lease (no heartbeat) is never
-taken over: it stays held and counts as `admission.stranded` in
+taken over unless its owner is provably dead: it stays held and counts as
+`admission.stranded` in
 `GET /api/documents/ops/capacity`, and readiness reports
 `stranded_intake_reservations` with the reason
 `document_intake_reservations_stranded` (a lapsed lease is counted there too
@@ -329,8 +345,8 @@ test database; a SQLite adapter does not qualify PostgreSQL concurrency.
 
 Default free-floor is **512 MiB**; on a production host consider ≥ 1 GiB
 (Settings → Documents or ConfigStore). Parse stages check the floor too: a
-stage that would start below it is retried later (`storage_full`), never run
-into a full disk.
+stage that would start below it is retried later (`storage_full`), up to the
+job's attempt limit.
 
 ---
 
@@ -343,8 +359,11 @@ The collector is a crash-safe **mark/sweep** with the metadata database
 - Reclaims orphan/unreferenced blobs, post-promotion quarantine copies,
   expired-tombstone content, terminally-failed (rejected/dead-letter) version
   content, orphan blob rows, orphan manifests, and aged-out audit rows.
-- **Never** deletes referenced blobs, current-version content, or artifacts
-  (content-addressed dedup preserved within a space).
+- **Never** deletes the files of a document that is not deleted: its current
+  version, its artifacts and the blobs they need
+  (content-addressed dedup preserved within a space). A deleted document's files
+  go once its tombstone has expired (`documents.retention.tombstone_days`,
+  default 30), if no other document needs them.
 - Sweeps **folder by folder**: once Spaces is enforced each space's files
   are in its own folder (the root for the owner's space, `spaces/<id>/` for
   the others), and a space's folder keeps only its own space's references.
@@ -387,7 +406,8 @@ mounts. The security model is in
 ### Choose the profile
 
 **Settings → Documents → Where untrusted documents run** (admin only):
-*Local process* or *A container per job*. The setting is
+*Local process: time and memory limits, no file or network isolation* or
+*A container per job: no network, none of this install's files*. The setting is
 `security.execution.document_worker_isolation`. It is under `security.`, so
 the agent's config tools cannot change it, and a settings restore never
 changes it. `KAZMA_DOCUMENT_WORKER_ISOLATION` in the environment still wins
@@ -422,8 +442,8 @@ On an install the guard supervises (`scripts/service/kazma_guard.py`, the
   `KAZMA_GUARD_BROKER_REQUEST_FILE`. A `.env` that names another broker wins;
   the guard then runs none.
 - **The image for this code.** The broker asks for
-  `kazma-document-worker:src-<16 hex>`, a tag derived from everything the
-  image is built from (the Dockerfile, its requirements, all of `kazma_core`).
+  `kazma-document-worker:src-<16 hex>`, a tag derived from the worker's
+  Dockerfile, its requirements and all of `kazma_core`.
   While that tag is not built it serves the newest image the build script
   made, and stops to switch (exit 6, restarted at once) as soon as it is.
 - **Kept running.** A broker that exits is restarted (5 s, 15 s ... 5 min); one
@@ -468,10 +488,10 @@ on Windows):
    then exits 1.
 
 2. **Choose the container profile**: Settings → Documents → *Use the container
-   profile* (or the switch, then **Save**).
+   profile* (or the switch, then **Save document settings**).
 
-3. **Restart the guard once**, as below -- only because the guard that runs
-   today started before it could run the broker. The Documents page and
+3. **Restart the guard once**, as below, only if the running guard predates
+   broker support. The Documents page and
    `kazma_guard.py --status` say when this is needed.
 
 #### Restart the guard
@@ -482,6 +502,12 @@ boot. To run a newer guard, when no chat turn runs:
 
 ```powershell
 .venv\Scripts\python.exe scripts\service\kazma_guard.py --pause --stop --when-idle --reason "guard update"
+```
+
+Go on only when it says `server stopped`: when a turn is still running after
+15 minutes it stops nothing (exit code 3); try again later.
+
+```powershell
 schtasks /End /TN KazmaAgent
 schtasks /Run /TN KazmaAgent
 .venv\Scripts\python.exe scripts\service\kazma_guard.py --resume
@@ -537,7 +563,8 @@ The guard now starts what Kazma runs on (`KAZMA_GUARD_START_DEPENDENCIES`,
   outage stopped. A container stopped while Docker stayed up was stopped by
   someone and is left alone. One limit: after Docker itself restarts, a
   recorded container you had stopped by hand before is started too.
-- **Paging.** One page when Docker has not answered for 10 minutes, one when
+- **Paging.** One page when Docker has not answered for 5 minutes (3 when the
+  guard cannot start it itself, for example because nobody is signed in), one when
   it is back, one when a container will not start after three tries. Docker
   coming back ends the guard's restart wait at once, so Kazma starts within
   seconds, not at the end of a five-minute backoff.
@@ -559,7 +586,7 @@ docker build -f deploy/document-worker/Dockerfile -t kazma-document-worker:local
 
 ```bash
 mkdir -p secrets
-python -c "import secrets; print(secrets.token_urlsafe(48))" > secrets/document_broker_token
+python -c "import secrets; open('secrets/document_broker_token', 'x').write(secrets.token_urlsafe(48))"
 ```
 
 ```bash
@@ -586,7 +613,8 @@ and `KAZMA_DOCUMENT_BROKER_TOKEN_FILE=<file>` for Kazma. The token is the
 only authentication on TCP: the broker listens on loopback unless started
 with `--allow-non-loopback`. Its exit codes: 0 asked to stop, 2 could not
 start, 3 the policy did not hold or the image reported no engines, 4 no
-worker image, 5 Docker does not answer, 6 the image asked for appeared.
+worker image, 5 Docker does not answer, 6 the image asked for appeared,
+7 the listening address was refused or the TCP port is unavailable.
 
 ### Check it
 
@@ -594,7 +622,7 @@ worker image, 5 Docker does not answer, 6 the image asked for appeared.
   --token-file <file> --attest-only` prints the attestation and the image's
   engine report (exit 0 = the policy holds and the image reported its
   engines, 3 = it does not, with each problem named, 2 = the broker could not
-  start).
+  start, 4 = missing image, 5 = Docker unavailable, 7 = refused address).
 - `GET /api/documents/ops/readiness` → `worker_isolation`: `mode`, `ready`,
   `filesystem_isolation`, `network_isolation`, `hostile_document_profile`
   (`container_broker` when ready; `unqualified` for the `process` profile),
@@ -621,8 +649,8 @@ worker image, 5 Docker does not answer, 6 the image asked for appeared.
   WeasyPrint does not refuse what the image can do, and an engine the image
   lacks reads unavailable with the image's reason.
 - **A stale image is visible.** The image reports a fingerprint of its
-  document code, and the build script labels it with the fingerprint of
-  everything it was built from. `image_code_matches: false`,
+  document code, and the build script labels it with the source fingerprint
+  used for the tag above. `image_code_matches: false`,
   `image_current: false` or `image_fallback: true` (each adds the readiness
   reason `document_worker_image_outdated`, and the certifier's
   `worker_isolation` check fails) means the image serving is not known to run
@@ -695,9 +723,9 @@ Intake runs ClamAV when configured (`documents.security.malware_scan` =
 again under the policy of the moment. The probe appears on readiness
 (`malware`) and Settings → Documents.
 
-A scan is **required** when the mode is `on` or
-`documents.security.malware_fail_closed` is on -- its default is on with
-`KAZMA_PRODUCTION=1`, so a production host without `clamscan`/`clamdscan`
+A scan is **required** when the mode is `on`, or `auto` with
+`documents.security.malware_fail_closed` on -- its default is on with
+`KAZMA_PRODUCTION=1`, so a production host without a working ClamAV
 refuses uploads. When a required scan cannot run, readiness reports
 `malware_scanner_unavailable` with `accepting_durable_writes: false`, a new
 upload is refused (`malware_scanner_unavailable`), and a job already queued is
@@ -731,11 +759,13 @@ before one on the PATH, and setup runs and schedules only that one.
 ### Keep the signatures current
 
 ClamAV is only as good as its signatures. The probe reads their build date
-from `clamscan --version` (`malware.signatures`: `built`, `age_days`,
-`stale`). Signatures older than 7 days -- ClamAV's own threshold -- or of no
-known age degrade readiness (`malware_signatures_stale`,
-`malware_signatures_unknown`), and the maintenance sweep raises the ops alert
-`documents.malware_signatures` once a day while it lasts. Uploads are still
+from ClamAV's daemon when it answers, else from `clamscan --version`
+(`malware.signatures`: `built`, `age_days`, `stale`). Signatures older than 7
+days -- ClamAV's own threshold -- or of no known age degrade readiness
+(`malware_signatures_stale`, `malware_signatures_unknown`); the maintenance
+sweep then runs `freshclam` (at most every six hours) and, while that does not
+help, raises the ops alert
+`documents.malware_signatures` once a day. Uploads are still
 scanned: the alert says the control has stopped learning, not that it is off.
 
 Running `freshclam` once at setup is not enough: new signatures come out
@@ -761,7 +791,7 @@ this check first read it (2026-11-02). Schedule it:
   starts anyway.
 
 To check: the Documents readiness (`malware.signatures.age_days` and
-`status`) after a `freshclam` run. Kazma reads the age on every check, so it
+`status`) after a `freshclam` run. Kazma reads the age again within a minute, so it
 changes without a restart.
 
 ### What each scan costs
@@ -814,7 +844,7 @@ either way: `clamscan` scans every upload without the daemon. When the daemon ca
 is larger than its `StreamMaxLength`, the scan is `clamscan`'s, as before.
 A daemon that was reached and gave no verdict (an `ERROR` answer, a
 timeout, an answer Kazma does not know) is a scanner error, never "clean":
-a required scan holds the upload as any scanner error does. Each scan logs
+a required scan refuses the upload (a queued job is retried) as any scanner error does. Each scan logs
 its verdict, route (`clamd` or `clamscan`) and time with the job it is for
 (`[documents.malware] job <id>: clean via clamd in 4 ms`), never the file's
 text. An upload scanned the slow way raises `documents.malware_scan_slow`
@@ -842,8 +872,10 @@ needs validation again.
 There is no restore command for a SQLite store: with Kazma stopped, copy the
 backup directory's contents into an **empty** storage root (the configured
 `documents.storage_root`, by default `kazma-data/document-store`) and start.
-Queued work resumes, and ACLs and job history come back with the documents;
-this is the drill `tests/test_document_backup_restore_hardening.py` runs, and
+Queued work resumes, and ACLs and job history come back with the documents
+(when the jobs are on Postgres, the queue and its history are in the shared dump
+below, not here); this is the drill
+`tests/test_document_backup_restore_hardening.py` runs, and
 `scripts/certify_documents.py` repeats it for one document
 (`backup_restore_sqlite`).
 
@@ -863,7 +895,7 @@ none, from the configured backends.
   Postgres dump (`pg_shared_*`). Before, the scheduled job took this shape to
   the coordinated backup below because the jobs were on Postgres, which read a
   catalog that was not there (or copied tables an earlier configuration left).
-- **Postgres metadata beside SQLite jobs** (only after a fallback: the
+- **Postgres metadata beside SQLite jobs** (chosen explicitly or after the
   queue's Postgres repository could not start) cannot be held by any backup
   at one point in time and is refused by name
   (`document_backup_backend_unsupported`).
@@ -898,11 +930,14 @@ manual `backup --dest` prunes nothing.
 
 A restore verifies the backup first, and goes only into a database that has
 **none of the document tables** yet (an empty one, or one holding only Kazma's
-other tables) and an **empty** storage root; it refuses anything else. It
+other tables) and an **empty** storage root; it refuses anything else
+(`--replace-document-tables`, below, is the one exception, for the tables). It
 restores in one transaction that stops at the first error, re-checks every
 table's row count against the snapshot, expires the leases of the dead source
 and marks its unfinished intakes as restored so the next start rolls them
-back. Then point the install at the restored store and restart: queued and
+back. A restore that fails takes out what it made; if something had to stay, the
+error says so and names the journal beside the storage root. Once it ends with
+`"ok": true`, point the install at the restored store and restart: queued and
 interrupted jobs resume.
 
 **Restoring both Postgres backups into one database** (drilled:
@@ -911,8 +946,11 @@ interrupted jobs resume.
 contains the document tables, but not as of the moment the content files were
 copied. Restore in this order:
 
-1. The shared dump (`python scripts/pg_backup.py restore ...`) into the new
-   database: Kazma's other tables, and document tables that are too old.
+1. The shared dump into the new database: Kazma's other tables, and document
+   tables that are too old. `scripts/pg_backup.py` restores into the database that
+   `KAZMA_DATABASE_URL` names, over what is there, so point it at the **new**
+   database first: `python scripts/pg_backup.py restore --file <dump name>`
+   (`python scripts/pg_backup.py list` shows the names).
 2. The coordinated backup with `--replace-document-tables`
    (`python scripts/document_pg_backup.py restore <backup dir> --target-url <url> --storage-root <empty dir> --replace-document-tables`):
    after the backup verifies and the storage root is found empty, it drops the
@@ -1002,7 +1040,10 @@ configured backends, as it has no running service):
 
 The importer puts the files into the target's document-store root after the
 other stores, and installs `documents.db` only when the target's catalog is on
-SQLite. A referenced file missing at export marks the bundle incomplete and
+SQLite. A target that follows Postgres by default is switched for it
+(`KAZMA_DOCUMENTS_METADATA_BACKEND=sqlite` is written into its `.env`); one that
+names Postgres, or has no `.env`, refuses the import before anything changes.
+A referenced file missing at export marks the bundle incomplete and
 `verify` refuses it. A document store that fails to restore on import **fails
 the import** (`ok: false`, the error in `errors`, the staged files kept); it
 used to be a warning beside a successful import. See [Migration](./migration.md).
@@ -1053,7 +1094,8 @@ Always read `GET /api/documents/ops/readiness`:
 `metadata_postgres_unavailable_fell_back_to_sqlite`) or when the service adds a
 reason of its own: `document_worker_isolation_unavailable`,
 `document_worker_image_outdated`, `document_intake_reservations_stranded`,
-`malware_scanner_unavailable`. It is `disabled` (with `underlying_status`) when
+`malware_scanner_unavailable`, `malware_signatures_missing`,
+`malware_signatures_stale` or `malware_signatures_unknown`. It is `disabled` (with `underlying_status`) when
 durable writes are switched off (`durable_writes_disabled`). A backend chosen in `.env` — SQLite
 metadata beside Postgres jobs, the common single-server shape — is `ready`
 with `metadata_multi_replica: false`; `multi_replica` is true only when both
@@ -1088,7 +1130,9 @@ service under a steady upload mix (the fidelity corpus and small texts), a
 service restart every `--restart-every` seconds and an intake killed
 mid-publication every `--crash-every` seconds, with throughput, intake-to-ready
 p50/p95/p99, process-tree RSS and what is left pending or in scratch in its
-`--report`. It runs on private SQLite stores unless `--use-env` is given, and
+`--report`. It runs on private SQLite stores in a temporary folder unless
+`--use-env` or `--data-dir` names others (never those of an install you use: it
+writes thousands of documents), and
 fails when a job does not finish, a reservation stays pending or scratch
 outlives the run. A 48-hour run passed on 2026-10-19 (commit `de461eae`, the
 default `process` profile, private SQLite stores, one Windows workstation):
@@ -1106,7 +1150,7 @@ python scripts/document_soak.py --duration 172800 --report soak.json
 
 ```bash
 python scripts/document_fidelity.py          # measure and compare to the floors
-python scripts/document_fidelity.py --lock   # write today's numbers as the floors
+python scripts/document_fidelity.py --lock   # write today's numbers as the floors; refused if one would drop
 ```
 
 A versioned corpus (EN, AR and bilingual documents rendered by Kazma's own
