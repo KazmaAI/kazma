@@ -55,15 +55,17 @@ def services(monkeypatch, tmp_path):
     store.close()
 
 
-@pytest.mark.parametrize("base", ["http://searxng:8080", "http://192.168.1.20:8088"])
-def test_pause_skips_guesses(services, monkeypatch, base):
+@pytest.mark.parametrize("base,known", [("http://searxng:8080", None), ("http://192.168.1.20:8088", None),
+                                        ("http://192.168.1.20:8088", "http://127.0.0.1:8088")])
+def test_pause_skips_guesses(services, monkeypatch, base, known):
     from kazma_core.config_store import get_config_store
     ws, _, calls, replies = services
     get_config_store().set("search.searxng_url", "")
     monkeypatch.setenv("KAZMA_SEARXNG_URL", base)
+    ws._searxng_cache["base"] = known  # a guess that answered before may be the same server
     replies.extend([429, "hit"])
     assert ws._run_search("Kuwait", 2)[2] == "bing"
-    assert [name for name, _ in calls] == [base, "bing"]
+    assert [name for name, _ in calls] == [known or base, "bing"]
 
 
 def test_search_429_skips_alias_and_uses_second_address(services):
@@ -171,6 +173,24 @@ def test_dead_configured_address_rests(services):
     assert [name for name, _ in calls] == [bases[0], bases[2], "bing", "bing"]
 
 
+@pytest.mark.parametrize("reached,later,asked", [(False, 0, False), (False, 61, True), (True, 0, True)])
+def test_only_an_unreached_address_rests_and_only_a_minute(services, monkeypatch, reached, later, asked):
+    ws, bases, calls, replies = services
+    replies.extend([429, dict(status="error", reached=reached), "hit", "hit"])
+    ws._run_search("Kuwait", 2)
+    monkeypatch.setattr(time, "time", Mock(return_value=time.time() + later))
+    assert ws._run_search("Kuwait", 2)[2] == ("searxng" if asked else "bing")
+    assert calls[-1][0] == (bases[2] if asked else "bing")
+
+
+def test_a_rest_is_not_made_longer(services):
+    ws, bases, _, replies = services
+    ws._searxng_cache["resting"] = {bases[2]: time.time() + 20}
+    replies.extend([dict(status="error", reached=False)] * 8)
+    ws._searxng_search("Kuwait", 2)
+    assert ws._searxng_cache["dead_until"] < time.time() + 21
+
+
 @pytest.mark.parametrize("retry,wait", [("9" * 200, " (more than an hour)"), ("9" * 300, "")])
 def test_pause_advice(services, retry, wait):
     ws, bases, _, replies = services
@@ -178,8 +198,10 @@ def test_pause_advice(services, retry, wait):
                          origin_feedback=dict(url=bases[0], status=429, retry_after=retry)), {}, {}, {}])
     _, notes, _ = ws._run_search("Kuwait", 2)
     assert notes[0] == f"searxng:cooldown{wait}@{bases[0]}"
-    message = ws._format_empty("Kuwait", notes)
-    assert "indicated delays" not in message and "Rephrase" in message and "read_url" in message
+    for tried, others in ((notes, True), (notes[:1], False)):
+        message = ws._format_empty("Kuwait", tried)
+        assert "after the pause" in message and "read_url" in message
+        assert ("Rephrase" in message) is ("found nothing" in message) is others
 
 
 def test_tavily_pause_accounting(services, monkeypatch):

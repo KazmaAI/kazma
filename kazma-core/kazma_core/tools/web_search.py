@@ -194,6 +194,8 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
         except SearchCooldown as exc:
             if configured is None:
                 configured = _configured_bases()
+                if base not in configured:  # a guess: a configured name may be the same server
+                    configured = []
             paused.add(address)
             notes.append(f"searxng:cooldown{exc.wait}@{base}")
             continue
@@ -222,7 +224,7 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
             note = f"searxng:unavailable@{base} ({status})"
         last_note = _better_note(last_note, note)
     if not reached_any and not paused:
-        _searxng_cache.update(base=None, dead_until=now + 60.0)
+        _searxng_cache.update(base=None, dead_until=min([now + 60.0, *resting.values()]))
     if notes:
         resting.update({base: now + 60 for base in dead})
         _searxng_cache["resting"] = resting
@@ -420,9 +422,12 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
 
 def _format_empty(query: str, attempts: list[str]) -> str:
     tried = ", ".join(attempts) if attempts else "(none)"
-    if any(note.partition(":")[2].startswith("cooldown") for note in attempts):
-        return (f"Error: Search services requested a pause.\n\n**Backends tried:** {tried}\n\n"
-                "Rephrase the question or use ``read_url`` on a known URL.")
+    said = [note.partition(":")[2] for note in attempts]
+    if any(what.startswith("cooldown") for what in said):
+        others = any(what.startswith(("empty", "unrelated")) for what in said)
+        return (f"Error: A search service asked for a pause{' and the others found nothing' if others else ''}.\n\n"
+                f"**Backends tried:** {tried}\n\nSearch again after the pause. Until then use ``read_url`` on a known URL."
+                f"{' Rephrase the question to ask the other services again.' if others else ''}")
     return (
         f"No web results for: {query!r}\n\n"
         f"**Backends tried:** {tried}\n\n"
