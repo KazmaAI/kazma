@@ -1179,6 +1179,26 @@ class SQLiteCronStore:
         rows = await self._conn().execute_fetchall("SELECT COUNT(*) AS n FROM cron_alerts WHERE sent_at IS NULL")
         return int(rows[0]["n"]) if rows else 0
 
+    async def prior_task_answer(self, job: ScheduledJob) -> str:
+        """The latest result for this job in its own space, never a missed-run notice.
+
+        A failure can replace last_result with an error. In that case the last
+        successful body may still be in the outbox. It expires normally.
+        """
+        if job.kind != "task" or not _looks_recurring(job.timing):
+            return ""
+        if job.last_outcome in {"delivering", "delivered"} and job.last_result:
+            from kazma_core.agent.plan_fence import prose_for_user
+
+            return prose_for_user(job.last_result).strip()
+        if not job.last_outcome:
+            return ""
+        rows = await self._conn().execute_fetchall(
+            "SELECT body FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "
+            "AND purpose = 'result' AND state NOT IN ('cancelled', 'dropped') ORDER BY id DESC LIMIT 1",
+            (job.job_id, job.tenant_id))
+        return str(rows[0]["body"]) if rows else ""
+
     async def deliveries_for(self, job_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """A job's deliveries, newest first (the retry history)."""
         rows = await self._conn().execute_fetchall(
