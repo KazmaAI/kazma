@@ -204,7 +204,7 @@ The process-wide singleton (`model_registry.py:199`) managing providers, models,
 A swarm pattern: ordered stages sharing a blackboard, with optional HITL checkpoints.
 
 **Platform isolation**
-The invariant that `chat_id`/`user_id`/`message_id` etc. never enter the graph state — they live in the `SessionStore` and are re-attached on reply via `_build_target_id()`.
+The gateway keeps `chat_id`, `user_id` and `message_id` in its `SessionStore`. The graph receives a delivery address in `_gateway.delivery_target`, built by `_build_target_id()`.
 
 ---
 

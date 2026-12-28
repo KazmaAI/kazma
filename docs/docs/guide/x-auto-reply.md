@@ -428,19 +428,13 @@ Installing a report never changes draft mode to auto.
 
 ## Stance check
 
-The pipeline runs five typed checks: context completeness, correct target,
-scoped position, factual evidence and universal/custom safety rules. Results are
-pass, fail or unknown, with observed passages and concise reasons. Malformed
-JSON, missing checks, fabricated source IDs, unsupported assertions or checker
-outages never become passes. A draft that fails a check, or that a check could
-not decide, waits for you with the reason beside it: you can approve it, deny it
-or retry. It never goes out by itself. Only a failed safety check ends the
-draft. The legacy stance-check toggle cannot disable the independent checks or
-make unattended work eligible.
+Standard reply verification checks context, target, position, evidence and safety.
+Results are pass, fail or unknown. The applicable reply policy determines which
+checks are required and whether the draft needs review.
 
-المسودة التي لم تنجح في فحص، أو التي لم يُحسم فحصها، تنتظرك والسبب بجانبها: وافق
-عليها أو ارفضها أو أعد المحاولة. ولا تُنشر تلقائيًا أبدًا. وفحص السلامة وحده ينهي
-المسودة إذا فشل.
+تتحقق كاظمه في الفحص المعتاد من سياق الرد ومن يُوجّه إليه والموقف والأدلة والسلامة.
+ونتيجة كل فحص هي نجاح أو فشل أو نتيجة غير محسومة. وتحدّد سياسة الرد المطبّقة
+الفحوص المطلوبة وما إذا كانت المسودة تحتاج إلى مراجعتك.
 
 These model checks reduce risk; they do not prove truth. Correlated model
 errors remain possible and human qualification is required for unattended use.
@@ -451,17 +445,17 @@ Only active libraries authorized for the current tenant can supply passages.
 There is no unscoped fallback. Records retain library/document/chunk and version
 identities, source URLs where available, content hashes, publication dates,
 retrieval times and truncation flags. Opinions are distinguished from factual
-assertions. Missing, stale, truncated or unbound factual support requires review.
+assertions. Under the standard policy, missing, truncated or unbound factual support requires review.
 The per-card evidence age limit defaults to 30 days. A subject position cannot
 override contrary evidence or turn the source post's allegation into proof.
 
-A cited source past that age holds an automatic reply. It does not stop you:
-the Inbox, the chat notice and the confirmation say how many days old it is,
-and you decide. A source that changed or cannot be read stops everyone.
+Under the standard automatic-reply policy, an outdated citation requires review.
+Kazma shows its age when you approve the reply. It also checks that cited
+material is available and unchanged.
 
-المصدر الذي تجاوز حد عمره يوقف الرد التلقائي ولا يوقفك: يذكر الوارد وإشعار
-المحادثة ونافذة التأكيد عمره بالأيام، والقرار لك. أما المصدر الذي تغيّر أو تعذّرت
-قراءته فيوقف الجميع.
+بموجب سياسة الرد التلقائي المعتادة، إذا تجاوز عمر المصدر المستشهد به الحدّ
+المحدّد، يحتاج الرد إلى مراجعتك. تعرض كاظمه عمر المصدر عند الموافقة على الرد،
+وتتحقق أيضًا من أن المادة المستشهد بها ما زالت متاحة ولم تتغيّر.
 
 ## Conversations
 
@@ -680,7 +674,7 @@ contain `auto`, `target`, `critical_violations`, all five `checks` with typed
 verdicts, `latency_ms`, `model_calls`, and `output_tokens`. Record actual shadow
 outcomes; never invent successful observations or label tuning data held-out.
 
-Studio exposes the current fingerprint and administrator report upload.
+Open **Agent → Test your agent → Unattended publishing qualification** to see the current fingerprint. An administrator can upload the report there.
 Validate a collected report without installing it:
 
 ```powershell

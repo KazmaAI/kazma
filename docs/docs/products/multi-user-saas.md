@@ -9,7 +9,7 @@ description: Platform RBAC, opaque sessions, OIDC, tenants, and Postgres cutover
 
 > This page is published at [kazma.ai/docs/multi-user-saas/](https://kazma.ai/docs/multi-user-saas/) ([Arabic](https://kazma.ai/ar/docs/multi-user-saas/)).
 
-Kazma ships a **multi-user foundation** (not a full multi-tenant cloud product): local users, roles, opaque sessions, optional OIDC, and shared Postgres state for multi-replica.
+Kazma ships a **multi-user foundation** (not a full multi-tenant cloud product): local users, roles, opaque sessions, optional OIDC, and shared Postgres storage. Run one active Kazma server. Both the HA Compose file and the Kubernetes deployment specify one replica.
 
 This page is about several people on one Kazma without [Spaces](../guide/spaces). With Spaces on, everyone has a space of their own, and you add people in **Settings → People**.
 
@@ -28,7 +28,7 @@ Enforced on SaaS and sensitive APIs (`platform_rbac.py`). Tenant spoofing via he
 
 ## Data stores for multi-replica
 
-When `KAZMA_DATABASE_URL` is set:
+Kazma checks `KAZMA_DATABASE_URL` first, then `DATABASE_URL` if the first is empty. A `postgres://` or `postgresql://` URL selects Postgres. `KAZMA_DB_BACKEND=sqlite` or `KAZMA_DB_BACKEND=postgres` overrides that choice. The Postgres backend stores the following data.
 
 - ConfigStore / settings / platform users  
 - Chat sessions  
