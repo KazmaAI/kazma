@@ -33,6 +33,7 @@ ROW_WORK = "kazma-core/kazma_core/spaces/row_work.py"
 #: The install's own statements: ``file::function`` -> why no one space is the
 #: answer. A name is a function, and everything it calls is the install's.
 INSTALL: dict[str, str] = {
+    "kazma-core/kazma_core/update_watch.py::_postgres": "The database server version is shared by every space.",
     "kazma-core/kazma_core/checkpoint_retention.py::_prune_postgres_checkpoints":
         "retention, by age alone, over every space's chats",
     "kazma-ui/kazma_ui/hitl_timeout.py::_watchdog_loop":

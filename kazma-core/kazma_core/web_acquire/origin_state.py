@@ -117,7 +117,10 @@ def start(origin, token, delay):
         if token not in row['waiting']:
             raise ValueError('Origin ownership was lost')
         if row['cooldown'] is None or row['cooldown'] > now:
-            raise AcquisitionError(FetchErrorCode.THROTTLED, 'Durable HTTP origin cooldown active; no request or recovery backend dispatched.', transient=True)
+            remaining = ('with no scheduled end' if row['cooldown'] is None else
+                         f"for another {math.ceil(row['cooldown'] - now)} seconds")
+            raise AcquisitionError(FetchErrorCode.THROTTLED, transient=True,
+                                   message=f"{origin[1]} asked Kazma to wait {remaining}. Use another source for now.")
         if len(row['active']) >= 2:
             return _waited(before, row, now, .05)
         if delay:

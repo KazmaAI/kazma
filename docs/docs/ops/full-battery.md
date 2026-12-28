@@ -32,7 +32,7 @@ Base URL below is `http://127.0.0.1:9090`. Change it if yours is not. Do **not**
 **Two messages**, in order, on Web chat **or** Telegram.
 
 1. Send only: `/long mission`  
-   Wait for the `MISSION ON` ack. That slash is **not** sent to the model — if you paste the probe under it in the same bubble, the probe never runs.
+   Wait for the reply that starts with `Preset: Long.` The slash command itself is **not** sent to the model.
 2. Then paste the block below (no slash on the first line).
 
 After a server reload that includes the 2026-09-17 `/long mission`+body fall-through, a single paste starting with `/long mission` plus the probe also works. Until then, use two messages.
@@ -50,14 +50,14 @@ Result is PASS, FAIL, or SKIP (SKIP only if the feature is honestly not configur
 
 1. Identity — context_info (workspace root, active model, provider).
 2. Clock — current_datetime.
-3. ConfigStore — config_read agent.max_iterations and safety.hitl.enabled.
-4. Memory — memory_search q="kazma" (or memory_list_beliefs). Empty beliefs = PASS "empty", not FAIL.
+3. ConfigStore — config_read agent.max_iterations, safety.hitl_enabled and safety.hitl.enabled.
+4. Memory — memory_search query="kazma" (or memory_list_beliefs). Empty beliefs = PASS "empty", not FAIL.
 5. Workspace — file_list "."
 6. Git — git_status and git_log. SKIP only if not a repo.
-7. Web search — web_search q="Kazma AI agent".
+7. Web search — web_search query="Kazma AI agent".
 8. Fetch — read_url of ONE https URL from step 7. FAIL if SSRF/timeout/empty. Confirm body is fenced (kazma:data).
 9. Research stack — research_readiness.
-10. Swarm — do NOT dispatch. Confirm check_swarm_task (or equivalent) is registered and answers. FAIL on import/"No swarm".
+10. Swarm — do NOT dispatch. Confirm check_swarm_task (or equivalent) is registered and answers with an existing task_id and wait_seconds=0. SKIP if no task exists. FAIL on import/"No swarm".
 11. HITL config — config_read safety.require_approval_for. Do not call a danger tool.
 12. MCP — mcp_list_resources (not mcp_test_server; that is write-tier). SKIP if no servers.
 13. Documents — document_status with **no** document_id/job_id (platform overview: enabled, workers, catalog). Empty catalog = PASS. SKIP if documents.enabled is false.
@@ -87,14 +87,14 @@ Do not claim Telegram/Discord/Slack, backups, Postgres dumps, restic, or HITL bu
 
 PowerShell. Loopback autologin may apply in a **browser**; this shell is not a browser. Run it from the **live install** directory so `.env` can supply `KAZMA_SECRET` (the script never prints the value).
 
-A **401** on a gated `/api/*` when no secret was sent is the gate working, **not** a dead subsystem. `Invoke-WebRequest` follows redirects, so `/health/details` without a secret can show **200 HTML** — that is the **login page**, not a leak of model names. JSON with `active_model` and no credential **is** a leak.
+A **401** on a gated `/api/*` when no secret was sent is the gate working, **not** a dead subsystem. This probe follows no redirect, so `/health/details` without a secret gives 401, 302 or 303. A plain `Invoke-WebRequest` follows it and shows **200 HTML** — that is the **login page**, not a leak of model names. JSON with `active_model` and no credential **is** a leak.
 
 ```powershell
 $base = 'http://127.0.0.1:9090'
 Set-Location "$env:USERPROFILE\kazma"   # live install; change if yours differs
 
 if (-not $env:KAZMA_SECRET) {
-  foreach ($p in @((Join-Path (Get-Location) '.env'), 'G:\GitHubRepos\kazma\.env')) {
+  foreach ($p in @((Join-Path (Get-Location) '.env'))) {
     if (-not (Test-Path $p)) { continue }
     $line = Select-String -Path $p -Pattern '^\s*KAZMA_SECRET\s*=' | Select-Object -First 1
     if (-not $line) { continue }
@@ -168,10 +168,10 @@ cd "$env:USERPROFILE\kazma"   # or your development clone, if that is the live p
 | `/api/status` | `"status":"ok"` (or `"degraded"` with named `init_errors`) | 500 / empty |
 | `/api/research/ready` | **With secret:** JSON backends. **No secret:** 401 (gate PASS — body not verified) | 500; 200 without a secret (should be gated) |
 | `/api/backup/list` | **With secret:** JSON `backups` (empty list is PASS). **No secret:** 401 | 500; 200 without a secret |
-| `/api/backup/status` | Same as backup-list | 500; 200 without a secret |
-| `/api/pending-approvals` | **With secret:** JSON list (empty is PASS). **No secret:** 401 | 500; 200 without a secret |
+| `/api/backup/status` | **With secret:** JSON backup progress (`phase`, `detail`). **No secret:** 401 | 500; 200 without a secret |
+| `/api/pending-approvals` | **With secret:** JSON `pending` list and `count` (empty is PASS). **No secret:** 401 | 500; 200 without a secret |
 | `/health/details` | **With secret:** JSON (`checks`, not HTML). **No secret:** 401 JSON, or 303 `/login`, or 200 login HTML if redirects were followed | **200 JSON** with `active_model` and no credential (leak). 500 |
-| `kazma_guard.py --status` | Guard sees the same `build.commit` as `/health/live` | Guard down, or commit mismatch (process did not pick up the pull) |
+| `kazma_guard.py --status` | Guard running, supervision active, server healthy. Then compare `build.commit` from `/health/live` with `git rev-parse --short HEAD` in that folder | Guard down, or commit mismatch (process did not pick up the pull) |
 
 **Human clicks (one each, 30 seconds)**
 
@@ -193,7 +193,7 @@ If mission is already on from Part A, paste the block below as-is. If not: send 
 You are running Part C of the Kazma full-system battery: one real HITL write.
 
 Create a unique probe file in the active workspace:
-  path: kazma-battery-probe.txt
+  path: kazma-battery-probe.txt (stop before writing if it already exists)
   contents: one line "kazma-battery <UTC ISO timestamp from current_datetime> <thread id if you have it>"
 
 Use file_write (not python_exec, not shell_exec). Stop and wait for HITL. Do not retry the write, do not YOLO, do not use a different tool to bypass the card.
@@ -214,19 +214,19 @@ Do not invent a success. Do not send email, post to X, or dispatch swarm.
 
 HITL-card rows: you cannot see the operator's screen. After graph interrupt() + resume, the tool result is ordinary success ("Wrote N lines") — that is the **post-approve payload**, not proof the gate was skipped. Mark those two rows **OPERATOR** (not PASS, not FAIL) and quote the tool result. The operator scores PASS/FAIL from whether ⚠️ Approval required / Approve actually appeared.
 
-Same `hitl approve <uuid>` on write and delete is expected: that uuid is the **thread_id**, not a per-gate id.
+Use each card's `hitl approve <thread_id>~<gate_id>` reply. The thread can stay the same, but the gate changes.
 ```
 
 **How to score C**
 
 **You** score the card rows from the UI, not from the model's table.
 
-After resume, the model only sees `Wrote N lines` / `Deleted: …`. That is normal. Telegram `hitl approve <uuid>` is the **thread_id** (same uuid for write and delete on one turn is expected).
+After resume, the model only sees `Wrote N lines` / `Deleted: …`. That is normal. On Telegram, use the **thread_id** and **gate_id** shown for each approval.
 
 | What you saw | Meaning |
 |--------------|---------|
 | Card on Web (or Telegram) → Approve → file exists → second card → file gone | Graph HITL path works on **that mouth** |
-| ⚠️ Approval required on Telegram, then you `hitl approve` / tap Approve | Same PASS — the model may still have written FAIL; ignore that |
+| ⚠️ Approval required on Telegram, then you send the card's `hitl approve <thread_id>~<gate_id>` / tap Approve | Same PASS — the model may still have written FAIL; ignore that |
 | Write succeeds with **no** card | HITL is off, YOLO is on, or the tool is not danger-tier. Treat as FAIL unless you intended YOLO |
 | Card on Web but you sent C on Telegram | You proved the wrong mouth |
 | `file_write` error “outside workspace” | Binding, not HITL |
@@ -244,7 +244,7 @@ Only if the corresponding product is how you use Kazma:
 | Documents | Upload one PDF on `/documents`; job leaves `received` |
 | Voice | One voice note on Telegram, or Web STT if you use it |
 | Email send | `email_send` to **yourself** in sandbox first; HITL on send |
-| Backup write | Settings → Backup → Run now; wait until status is not a silent “complete” with a failed offsite item |
+| Backup write | Settings → Backup → Back Up Now; wait until status is not a silent “complete” with a failed offsite item |
 
 ---
 
@@ -252,50 +252,50 @@ Only if the corresponding product is how you use Kazma:
 
 Run from the **live install** directory. Never restore onto the live tree. Never print passphrases, vault keys, or DSNs.
 
-`/api/backup/list` `"postgres": false` means the **universal generation's dump was stale or skipped at copy time**, not “this install is SQLite”. Check `KAZMA_DB_BACKEND` and `kazma-data/backups/pg/pg_shared_*.dump` (magic `PGDMP`).
+`/api/backup/list` `"postgres": false` means the **universal generation's dump status was missing or the check found no valid, recent dump**, not “this install is SQLite”. Check `KAZMA_DB_BACKEND` and `kazma-data/backups/pg/pg_shared_*.dump` (magic `PGDMP`).
 
 ```powershell
 Set-Location "$env:USERPROFILE\kazma"   # live install
-$env:KAZMA_DATA_DIR = (Resolve-Path '.\kazma-data')
-$env:KAZMA_USER_HOME = (Resolve-Path '.\.kazma')
-if (-not $env:KAZMA_RESTIC_PASSWORD -and (Test-Path '.\.kazma\restic.pass')) {
-  $env:KAZMA_RESTIC_PASSWORD = (Get-Content '.\.kazma\restic.pass' -Raw).Trim()
-}
+# Nothing to set: run here, these commands read this install's .env, kazma-data and passphrase.
+# Kazma checks KAZMA_RESTIC_PASSWORD, then ~/.kazma/restic.pass, then restic.pass in its user home.
 
 # Restore drill: 0=PASS, 1=FAIL, 2=UNVERIFIED (required check did not run).
 & '.venv\Scripts\python.exe' -m kazma_core.backup.restore_drill
 
 # restic: local + offsite snapshot lists (newest DATA, not restic latest).
 & '.venv\Scripts\python.exe' -m kazma_core.backup.restore --list
+# Repeat for the configured offsite repository (--repo cloud for encrypted cloud):
+# & '.venv\Scripts\python.exe' -m kazma_core.backup.restore --list --repo remote
 
 # Restore rehearsal into TEMP, then delete the target. Not the live install.
-$dst = Join-Path $env:TEMP 'kazma-restore-rehearsal'
-if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
-New-Item -ItemType Directory -Path $dst | Out-Null
+$dst = Join-Path $env:TEMP ("kazma-restore-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $dst -ErrorAction Stop | Out-Null
 & '.venv\Scripts\python.exe' -m kazma_core.backup.restore --target $dst
-# Expect: env present, config present, databases readable. Then delete $dst.
+# Expect: env present, config present, databases readable. Then delete only the folder just created.
 
-# Postgres dumps (SKIP if KAZMA_DB_BACKEND is sqlite / no KAZMA_DATABASE_URL).
+# Postgres dumps (SKIP on SQLite, including no database URL and no forced backend). This lists names and sizes. Check headers and ages separately.
 & '.venv\Scripts\python.exe' scripts\pg_backup.py list
 
 # migrate: export+verify+dry-import. Writes staging under kazma-data/.migrate-export-*
 # Prefer a copy of the tree, not the live install, if you do not want staging there.
-# kazma migrate export --out $env:TEMP\kazma-bundle.zip --no-assets
-# kazma migrate verify $env:TEMP\kazma-bundle.zip
-# kazma migrate import $env:TEMP\kazma-bundle.zip --workspace $env:TEMP\kazma-dry --dry-run
+# $bundle = Join-Path $env:TEMP ("kazma-" + [guid]::NewGuid() + ".zip")
+# kazma migrate export --out $bundle --no-assets
+# kazma migrate verify $bundle
+# kazma migrate import $bundle --workspace $env:TEMP\kazma-dry --dry-run
+# Remove-Item -LiteralPath $bundle   # it holds the vault and its key
 ```
 
 **How to score D**
 
 | Probe | PASS | FAIL | SKIP |
 |-------|------|------|------|
-| Restore drill | All checks ok, including `vault:decrypt` with stored secrets | Any FAIL; vault key opens nothing | No universal backup yet |
+| Restore drill | Exit 0, including `vault:decrypt` for an empty vault or a sample with a readable secret | Exit 1, including no universal backup or no readable sampled secret | Exit 2 is UNVERIFIED, not SKIP |
 | restic `--list` | ≥1 restore point; local and offsite counts if a remote is set | No passphrase, repo missing, snapshots fail | restic not on PATH and no repo |
 | Restore rehearsal | `.env` + `kazma.yaml` + readable DBs in the TEMP target | restic restore error; no `.env` | — |
-| PG dumps | `pg_shared_*.dump` with `PGDMP` magic; not stale past 8h | Backend is postgres and no dump / bad magic | SQLite backend |
-| migrate verify | Bundle valid; vault pairing `match` (or `empty` on a new target) | Hash/tamper errors; `mismatch` without `--reset-vault-key` | — |
+| PG dumps | `pg_shared_*.dump` with `PGDMP` magic, over 1,024 bytes; not stale past 8h | Backend is postgres and no dump / bad magic / too small / stale | SQLite backend |
+| migrate verify + import --dry-run | `verify` finds the bundle valid. `import --dry-run` checks vault pairing `match` (or `empty` on a new target) | Hash/tamper errors; `mismatch` without `--reset-vault-key` | — |
 
-Offsite write probe is `remote_writable()` on `s3:` / `rclone:` (PUT+DELETE under `locks/`). A remote that lists but cannot write is FAIL.
+Offsite write probe is `remote_writable()` on `s3:` (PUT+DELETE under `locks/`) / `rclone:` (probe file in the remote folder). A remote that lists but cannot write is FAIL.
 
 ---
 

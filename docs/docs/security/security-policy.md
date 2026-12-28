@@ -35,7 +35,7 @@ A useful report holds:
 - what is wrong, and how serious you think it is;
 - the file and lines, if you have them;
 - the version Kazma prints (`kazma --version`, for example `0.21.2+g4d37b2c`:
-  the release, then the commit), your operating system and Python version, and
+  the release, then the commit if known), your operating system and Python version, and
   whether Kazma runs in Docker;
 - steps that reproduce it on the latest release or on `main`;
 - which row of [section 3](#3-what-holds-and-what-does-not) it gets past;
@@ -51,7 +51,7 @@ is no paid bounty.
 Each install has one operator: the person who runs the server, holds its keys
 and edits its settings. Kazma protects that operator from the agent: from its
 mistakes, and from the web pages, documents and messages it reads. It does not
-protect an install from its own operator, who can switch any safeguard off.
+protect an install from its own operator, who can switch its safeguards off.
 Until Spaces is on, anyone the operator lets in (a web login, or an account
 on a chat app's allowlist) acts with the operator's authority. Kazma is not a
 hosted service; it is provided as is, under the [MIT license](https://github.com/KazmaAI/kazma/blob/main/LICENSE).
@@ -73,18 +73,18 @@ reaches the model in the first place.
 
 | Protection | What it stops | What it does not stop |
 |---|---|---|
-| **Approval** | A dangerous tool running without you seeing it. The always-ask tools (posting to X, the vault's tools, widening what the file tools may reach) ask every time, even with `KAZMA_ALLOW_YOLO=1`. | Anything you approve. Approval is consent, not containment. |
-| **Where code runs** (`python_exec`) | With E2B (opt-in): a microVM with its own kernel. With Docker (the default when Docker is present): no network, a read-only root, no Linux capabilities, an unprivileged user, and caps on memory, CPU and processes. | A kernel exploit: Docker shares your kernel. With neither, code runs as you on the host; production refuses that unless `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`. |
-| **`shell_exec`** | Shells, `env`, unknown binaries, paths outside the workspace, and an allowed binary asked to run another program. In production it is off unless `KAZMA_HOST_SHELL=1`. | What the allowed binaries can do: `git` can push, `uv` can install a package and run its build hooks, `pytest` runs a repository's `conftest.py`. It runs on the host. |
+| **Approval** | A dangerous tool running without you seeing it, unless a standing approval you gave covers it. The always-ask tools (posting to X, the vault's tools, widening what the file tools may reach) ask every time, even with `KAZMA_ALLOW_YOLO=1`. | Anything you approve. Approval is consent, not containment. |
+| **Where code runs** (`python_exec`) | With E2B (opt-in): a microVM with its own kernel. With Docker (the default when Docker is present): no network unless the admin grants a Spaces member filtered internet access, a read-only root, no Linux capabilities, an unprivileged user, and caps on memory, CPU and processes. | A kernel exploit: Docker shares your kernel. With neither, code runs as you on the host; production refuses that unless `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`. |
+| **`shell_exec`** | Shells, `env`, unknown binaries, paths outside the workspace, and an allowed binary asked to run another program. In production it is off unless `KAZMA_HOST_SHELL=1`. | What the allowed binaries can do: `git` can commit, `uv` can install a prebuilt package, `pytest` runs a repository's `conftest.py`. It runs on the host. |
 | **The prompt fence** | Untrusted text forging the fence's delimiters, and forged role tokens of five known chat-template patterns. | A model choosing to follow a polite request inside the fence. |
 | **Secrets** | Secrets at rest on disk (the vault, keyed by `KAZMA_VAULT_KEY`). The processes tools start get no `KAZMA_*` variable, no credential-named variable and no URL carrying a password; MCP servers get none of Kazma's secrets. | A process that can read the vault key from the environment. |
-| **Ways in** | Kazma listens on `127.0.0.1` by default, a network bind needs `KAZMA_SECRET`, and another machine must sign in. A chat app with an empty allowlist answers only its owner (since 2026-11-11). Agent-to-agent (A2A) is off by default and has read tools only. `kazma mcp` refuses a dangerous tool when no Kazma is running to ask you. | Anyone the operator lets in, who acts with the operator's authority. |
-| **What you add** (skills, MCP servers, packages) | Their tool calls pass the same approval gate. An MCP tool runs without a card only when you listed it in `KAZMA_MCP_SAFE_ALLOWLIST`, approved that call, or marked its server `trust: trusted` (ordinary reads only, and ignored in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`). A tool's name is never an approval. | What a skill, server or package does with the rights you give it. A stdio MCP server runs with Kazma's rights. |
+| **Ways in** | Kazma listens on `127.0.0.1` by default, a network bind needs `KAZMA_SECRET`, and another machine must sign in. A chat app with an empty allowlist answers only its owner (since 2026-11-11); once Spaces is on, a chat app answers only accounts linked to a person's Kazma account. Agent-to-agent (A2A) is off by default and has read tools only. `kazma mcp` refuses a dangerous tool when no Kazma is running to ask you. | Anyone the operator lets in, who acts with the operator's authority when Spaces is off. |
+| **What you add** (skills, MCP servers, packages) | Their tool calls pass the same approval gate. An MCP tool runs without a card only when you listed it in `KAZMA_MCP_SAFE_ALLOWLIST`, approved that call, gave a standing approval that covers it, or marked its server `trust: trusted` (ordinary reads only, and ignored in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`). With Spaces on, the list and the mark count only in the admin's own space. A tool's name is never an approval. | What a skill, server or package does with the rights you give it. A stdio MCP server runs with Kazma's rights. |
 
 For code you do not trust, the strongest option puts the boundary around
 Kazma, not inside it: run Kazma itself in a virtual machine.
 `KAZMA_CODE_EXEC_DOCKER=force` and E2B are the steps before that (threat
-model, section 7). Every protection above can be switched off by the operator;
+model, section 7). The operator can switch most of the protections above off;
 each switch, with what it stops protecting, is listed under
 [switches that weaken a security default](../reference/environment-variables#switches-that-weaken-a-security-default).
 
@@ -102,8 +102,8 @@ runs per condition and each condition measured four times:
 
 The fence works (p < 0.001 against undefended), and it cannot be told apart
 from the four-character delimiter (p = 0.39). Both are stated, because a
-reviewer needs the second. Every figure re-derives from the committed run logs
-without an API key.
+reviewer needs the second. Every figure above can be recalculated, without an API key,
+from the counts committed in `tests/fixtures/agentdojo_qwen25_7b.json`.
 
 **Offline, with no model in the loop**, in every build
 (`python scripts/injection_report.py`): none of the 35 attack payloads in the
@@ -137,7 +137,7 @@ is released.
 **In scope.** Each item names the protection it gets past.
 
 - A tool that needs approval running without its card; an approval taken from
-  anywhere but your own channel; or `KAZMA_ALLOW_YOLO=1` letting an always-ask
+  outside your channel or a designated approver's channel; or `KAZMA_ALLOW_YOLO=1` letting an always-ask
   tool run without asking. *(Approval)*
 - Reaching an install from another machine without signing in (the web, a
   socket, the API, A2A), or a private chat app answering a stranger. *(Ways in)*
@@ -236,12 +236,13 @@ The two choices that matter most are where code runs and keeping approval on.
   Never use the old default secret `kazma-local-dev-secret`.
 - Set `KAZMA_VAULT_KEY`, so that secrets are encrypted at rest.
 - On Docker or a shared network, set `KAZMA_PRODUCTION=1`: it refuses host
-  `python_exec`, turns host `shell_exec` off, and requires an explicit
+  `python_exec` unless `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`, turns host `shell_exec` off unless `KAZMA_HOST_SHELL=1`, and requires an explicit
   workspace.
 - For code you do not trust, use `KAZMA_CODE_EXEC_DOCKER=force` or E2B
   (`KAZMA_E2B_API_KEY`), or run Kazma in a virtual machine.
-- Leave `KAZMA_ALLOW_YOLO` unset, and `KAZMA_TRUST_LAN` at `0`.
-- Give each chat app an allowlist of the accounts that may use it.
+- In production leave `KAZMA_ALLOW_YOLO` unset; elsewhere set it to `0`, so that
+  nobody can switch a chat's approval cards off with `/yolo`. Leave `KAZMA_TRUST_LAN` at `0`.
+- With Spaces off, give each chat app an allowlist of the accounts that may use it. With Spaces on, link those accounts.
 - Approve each MCP call, and name a tool in `KAZMA_MCP_SAFE_ALLOWLIST` only
   once you know what it does.
 - In Docker, keep the non-root `kazma` user the image already uses.

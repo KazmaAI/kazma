@@ -13,7 +13,8 @@ description: What is new in Kazma, by area, newest first, one line each, with a 
 
 Since November 2026 Kazma has a new navigation, memory that keeps every word
 and understands Arabic as it does English, long tasks with a plan you can
-watch, and an installer that sets everything up in one run. Each line below
+watch, and an installer that sets everything up in one run, or in two when
+Windows needs a restart in between. Each line below
 says what changed for you, newest first, grouped by area. For every change
 with its details, see the
 [Changelog](https://github.com/KazmaAI/kazma/blob/main/CHANGELOG.md).

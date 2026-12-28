@@ -36,7 +36,7 @@ import httpx
 from kazma_core.background import spawn_background
 from kazma_core.english_count import count_noun
 from kazma_core.env_files import env_credential
-from kazma_gateway.adapters.slack_parse import is_new_message
+from kazma_gateway.adapters.slack_parse import is_new_message, without_bot_mention
 from kazma_gateway.adapters.slack_receive import SLACK_REASONS, drop_reason, event_key, where_of
 from kazma_gateway.adapters.slack_send import sanitize_outbound
 from kazma_gateway.gateway import (
@@ -124,6 +124,8 @@ class SlackAdapter(SenderGate, BaseAdapter):
         self.name = "slack"
 
         self._bot_token = bot_token or env_credential("SLACK_BOT_TOKEN")
+        self._bot_user_id = ""
+        self._identity_refused = False
         self._app_token = app_token or env_credential("SLACK_APP_TOKEN")
         self._allowed_teams: set[str] = set(allowed_teams or [])
         self._allowed_channels: set[str] = set(allowed_channels or [])
@@ -401,7 +403,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
         """
         from kazma_gateway.adapters.slack_parse import parse_message_event
 
-        return parse_message_event(event)
+        return parse_message_event(event, bot_user_id=self._bot_user_id)
 
     # ── Typing indicator (fire-and-forget) ──────────────────────────
 
@@ -925,6 +927,23 @@ class SlackAdapter(SenderGate, BaseAdapter):
 
         await self._http.aclose()
 
+    async def _learn_own_id(self) -> None:
+        """Ask who we are until Slack has said so. Called before each connection or poll."""
+        if self._bot_user_id:
+            return
+        try:
+            response = await self._http.post(
+                f"{_SLACK_API}/auth.test", headers={"Authorization": f"Bearer {self._bot_token}"}, timeout=5.0)
+            me = response.json()
+            if isinstance(me, dict) and me.get("ok"):
+                self._bot_user_id = str(me.get("user_id") or "")
+            elif isinstance(me, dict) and not self._identity_refused:
+                self._identity_refused = True
+                logger.warning("[Slack] auth.test refused (%s): a command after a mention may not be read",
+                               me.get("error", "unknown"))
+        except (httpx.HTTPError, ValueError):
+            logger.debug("[Slack] auth.test unavailable")
+
     # ── Socket Mode ─────────────────────────────────────────────────
 
     async def _listen_socket_mode(self) -> None:
@@ -937,6 +956,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
 
         while not self._shutdown.is_set():
             try:
+                await self._learn_own_id()
                 # Get WSS URL from Slack
                 resp = await self._http.post(
                     f"{_SLACK_API}/apps.connections.open",
@@ -1285,6 +1305,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
 
         while not self._shutdown.is_set():
             try:
+                await self._learn_own_id()
                 await self._poll_channels()
                 should_exit = await self.jitter_sleep(self._shutdown)
                 if should_exit:
@@ -1433,8 +1454,9 @@ class SlackAdapter(SenderGate, BaseAdapter):
             self._refuse(refusal, event, user_id, channel_id, msg.get("text"))
             return
 
-        text = msg.get("text", "").strip()
         raw_files = msg.get("files") or []
+        said = msg.get("text", "").strip()
+        text = without_bot_mention(said, self._bot_user_id) or ("" if raw_files else said)
         if not text and not raw_files:
             self._note_drop("no_text", event)
             return

@@ -30,11 +30,6 @@ ROLE_HEX: dict[str, str] = {
     "thinking": "#56b6c2",
 }
 
-# Conversation turns sent to the provider per chat (≈2 messages per turn).
-# Bounds prompt size for long TUI sessions; older turns stay in
-# self._messages for /context and /export.
-_MAX_HISTORY_TURNS = 30
-
 
 def _adopt(panel: ChatPanel, session: str, thread: str, rows: list[dict]) -> None:
     """Publish a session and its projection together, after successful loading."""
@@ -991,6 +986,16 @@ class ChatPanel(Vertical):
                     if isinstance(result, dict) and result.get("output"):
                         output = result["output"]
                         break
+            if output and data.get("result_status") == "partial":
+                from kazma_core.swarm.chat_delivery import partial_message
+                from kazma_core.swarm.task import SwarmTask, TaskResult
+
+                task_id = data.get("task_id") or ""
+                output = partial_message(
+                    SwarmTask(prompt=task, id=task_id),
+                    TaskResult(task_id=task_id, status="partial", aggregated_output=output,
+                               worker_results=data.get("results") or [], metadata=data.get("metadata") or {}),
+                )
             if output:
                 self._last_response = str(output)
                 self.write("assistant", str(output))

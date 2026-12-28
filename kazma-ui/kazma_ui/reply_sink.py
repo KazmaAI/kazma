@@ -599,6 +599,25 @@ def resolve_reply_text(
 # ══════════════════════════════════════════════════════════════════════
 
 
+def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]:
+    if parts and "partial" in parts[-1] and parts[-1].get("notice"):
+        from kazma_ui.turn_document import next_stretch
+
+        notice = dict(parts[-1])
+        partial = notice.pop("partial").strip()
+        parts = parts[:-1]
+        last = next((p for p in reversed(existing_parts) if p.get("type") == "text"), {})
+        if not last.get("notice"):
+            n = next_stretch(existing_parts)
+            if partial and partial != notice["text"]:
+                if existing_parts and existing_parts[-1] is last and not last.get("settled"):
+                    n = max(0, n - 1)
+                parts.append({"type": "text", "text": partial, "stretch": n})
+                n += 1
+            parts.append(dict(notice, stretch=n, placed=True))
+    return parts
+
+
 @chaos_injection(InjectionTarget.DATABASE)
 def upsert_reply(
     session_id: str,
@@ -679,7 +698,7 @@ def upsert_reply(
                         row["content"] = text
 
             if parts is not None:
-                from kazma_ui.turn_document import activity_of, merge_parts, text_of
+                from kazma_ui.turn_document import activity_of, bounded_turn_thinking, merge_parts, text_of
 
                 existing_parts = (
                     row.get("parts") if isinstance(row.get("parts"), list) else []
@@ -690,9 +709,9 @@ def upsert_reply(
                     ]
                 merged = merge_parts(
                     existing_parts,
-                    parts,
+                    _number_failure(existing_parts, parts),
                 )
-                row["parts"] = merged
+                row["parts"] = merged = bounded_turn_thinking(merged)
                 derived = text_of(merged)
                 if derived:
                     row["content"] = derived

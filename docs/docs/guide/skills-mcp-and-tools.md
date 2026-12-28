@@ -14,7 +14,7 @@ description: Kazma Skills, MCP & Tools — code-audited reference (unified docs,
 
 | Term | Meaning |
 |---|---|
-| **Tool** | A function the supervisor can call (file ops, shell, memory, web, …). Registered in `ToolRegistry`. |
+| **Tool** | A function the supervisor can call (file ops, shell, memory, web, …). Registered in `LocalToolRegistry`. |
 | **Skill** | A manifest + Python module that registers one or more tools. Kazma's own live in `kazma-skills/kazma_skills/native/<folder>/` and load at start; the Hub registry lists skills but cannot install them (§4.3). |
 | **MCP server** | An external Model Context Protocol server (stdio, SSE, or Streamable HTTP) whose tools are discovered at runtime and proxied into the agent. |
 | **Hub** | The skill registry/marketplace (`kazma hub …`) with certification and signing. |
@@ -25,10 +25,10 @@ description: Kazma Skills, MCP & Tools — code-audited reference (unified docs,
 
 `kazma-core/kazma_core/agent/tool_registry.py` is the registry the supervisor consults each turn. Key points:
 
-- **`execute(tool_name, arguments)`** (`tool_registry.py:335`) — the single execution path. It:
-  1. Pops `_hitl_approved` from args (line 349) — the double-gate flag.
-  2. For danger tools, calls `await safety.check(...)` unless already approved (lines 384-417).
-  3. **Fail-closed:** any exception in the safety check returns `is_error=True` "blocked — SafetyMiddleware unavailable" (lines 411-417).
+- **`execute(tool_name, arguments)`** (`tool_registry.py:467`) — the single execution path of Kazma's own tools (for the tools of an MCP server see §5.2). It:
+  1. Pops `_hitl_approved` from args (line 505) — the double-gate flag.
+  2. For danger tools, calls `await safety.check(...)` unless already approved, or the chat asks with its own card (lines 820-876).
+  3. **Fail-closed:** any exception in the safety check returns `is_error=True` "blocked — SafetyMiddleware unavailable" (lines 877-884).
 - **Built-in tools** include `memory_search`, `memory_store`, filesystem/shell tools, and the **web research** set (`web_search`, `read_url`, `read_url_to_file`, `crawl_site`, chunk/digest helpers) registered at startup.
 - **Memory tools** route through the V2 cognitive engine: `memory_search` → `recall()` (bi-temporal beliefs + PPR); `memory_store` → `mutate_belief()` + `mirror_episode()`. The legacy `set_vector_memory(...)` singleton was removed with the V1 stack.
 - **Native skills** (e.g. `advanced-web-crawler`) auto-load via `NativeSkillLoader` — distinct from installable Agent Skills.
@@ -72,7 +72,8 @@ A hub skill's manifest (`kazma_core/hub/manifest_schema.py`) declares the entry 
 name: my-skill
 version: 1.0.0
 description: "Example skill"
-entry_point: my_skill.py        # Python file implementing the tool(s)
+entry_point: my_skill:MySkill   # MySkill in my_skill.py
+license: MIT
 capabilities: [mcp, file_read]
 author: your-org
 # Added by `kazma hub sign`:
@@ -84,15 +85,15 @@ signature: <HMAC-SHA256 of the checksum>
 
 Skill signing is real, fail-closed, and lives in the Hub subsystem.
 
-**Signing** — `kazma hub sign &lt;path>` (`kazma_core/hub/cli.py:703-770`):
+**Signing** — `kazma hub sign &lt;path>` (`kazma_core/hub/cli.py:723-792`):
 
 ```python
 # Read the entry-point .py file
 raw = py_file.read_bytes()
 actual_hash = hashlib.sha256(raw).hexdigest()
 
-# HMAC-SHA256 over the checksum, keyed by KAZMA_SECRET
-signing_secret = secret or os.environ["KAZMA_SECRET"]
+# HMAC-SHA256 over the checksum, keyed by --secret or, without it, Kazma's own secret
+signing_secret = secret or get_kazma_secret()
 sig = hmac.new(
     signing_secret.encode(),
     actual_hash.encode(),
@@ -104,17 +105,17 @@ manifest["checksum"] = actual_hash
 manifest["signature"] = sig
 ```
 
-Requires `KAZMA_SECRET` (env or `--secret`); exits if unset (`cli.py:728-733`).
+Kazma signs with `--secret` if you give one, else with its own secret: `KAZMA_SECRET`, or the one it made and saved for itself. It exits when it finds none (`cli.py:742–758`). When Kazma loads the skill it checks the signature with its own secret, so a skill signed with another `--secret` isn't loaded.
 
-**Verification on load (fail-closed)** — `kazma_core/hub/loader.py:206-266` (`SkillLoader._load_module_from_file`):
+**Verification on load (fail-closed)** — `kazma_core/hub/loader.py:195–277` (`SkillLoader._load_module_from_file`):
 
 | Condition | Behavior |
 |---|---|
-| `checksum` present, mismatch | `SkillLoadError` — "may have been tampered with" (lines 227-232). |
-| `signature` present, no `KAZMA_SECRET` | `SkillLoadError` (lines 237-241). |
-| `signature` present, HMAC mismatch | `SkillLoadError` (lines 242-250). |
-| No `checksum` at all | Warning logged; loads unsigned (backward compat, lines 251-257). |
-| Any verification error | Fatal — not swallowed (lines 259-266). |
+| `checksum` present, mismatch | `SkillLoadError` — "may have been tampered with" (lines 235–242). |
+| `signature` present, but Kazma has no secret to check it with | `SkillLoadError` (lines 245–252). |
+| `signature` present, HMAC mismatch | `SkillLoadError` (lines 253–261). |
+| No `checksum` at all | Warning logged; loads unsigned (backward compat, lines 262–268). |
+| Any verification error | Fatal — not swallowed (lines 270–277). |
 
 Verification uses `hmac.compare_digest` (constant-time) for both checksum and signature.
 
@@ -136,8 +137,8 @@ Kazma reads them from its bundled folder, from the skill folders in your home
 (`~/.agents/skills`, shared with other agentskills.io clients, and
 `.claude/skills`, `.cursor/skills`, `.kazma/agent-skills`) and from the
 project's own folders. Installing a skill signs it with this install's key
-(HMAC-SHA256 of the file, keyed by `KAZMA_SECRET`, stored in
-`.kazma-install.json` beside it).
+(HMAC-SHA256 of the file's SHA-256 checksum, keyed by `KAZMA_SECRET` or, without
+one, by the secret Kazma saved for itself, stored in `.kazma-install.json` beside it).
 
 Activation checks that signature. The skill list the model sees, the
 `list_agent_skills` tool, `kazma agent-skills list` and the Skills page all
@@ -150,11 +151,11 @@ with this install's key: see
 
 ## 4. The Hub (`kazma hub`)
 
-The Hub is a Click-based CLI for the skill registry/marketplace (`kazma_core/hub/cli.py:104`). See [CLI Reference → hub](cli-reference#9-kazma-hub--skill-hub-click-group) for the full subcommand list.
+The Hub is a Click-based CLI for the skill registry/marketplace (`kazma_core/hub/cli.py:106`). See [CLI Reference → hub](cli-reference#9-kazma-hub--skill-hub-click-group) for the full subcommand list.
 
 ### 4.1 The hub
 
-The hub REST API that once lived in this repository (`kazma_core/hub/api.py`) was removed on 2026-09-30: nothing ran it (audit AUD-013). `kazma hub` talks to a remote hub at `KAZMA_HUB_URL`.
+The hub REST API that once lived in this repository (`kazma_core/hub/api.py`) was removed on 2026-09-30: nothing ran it (audit AUD-013). Search uses the local registry. Remote commands such as `kazma hub submit` use `--hub-url`, then `KAZMA_HUB_URL`, then `https://hub.kazma.ai`.
 
 ### 4.2 Certification
 
@@ -162,11 +163,11 @@ The hub REST API that once lived in this repository (`kazma_core/hub/api.py`) wa
 - `kazma hub badge &lt;skill_ref>` — show a certification badge.
 - `kazma hub check-certification &lt;path>` — check a skill against certification criteria.
 
-> **"Trust tiers" do NOT exist as a cryptographic/security feature.** The only "trust" references in the codebase are (a) the hub's plain `certified: bool` flag and (b) an MCP server's `trust` setting. The default `approval_required` keeps the approval card. `trusted` is governed by the installation's production policy (which requires explicit authorization), the active space and the tool's credential requirements. This is explicitly flagged because older docs implied a tiered trust model.
+> **"Trust tiers" do NOT exist as a cryptographic/security feature.** The only "trust" references in the codebase are (a) the hub's plain `certified: bool` flag and (b) an MCP server's `trust` setting. See §5.2 for `approval_required` and `trusted`. This is explicitly flagged because older docs implied a tiered trust model.
 
 ### 4.3 Finding & installing skills (consumer workflow)
 
-**Search** the registry by text, capability, tag, or author (`cli.py:171-234`):
+**Search** the registry by text, capability, tag, or author (`cli.py:174–208`):
 ```bash
 kazma hub search "weather"
 kazma hub search --capabilities "image_analysis,data_processing"
@@ -174,10 +175,10 @@ kazma hub search --tags "utility,beginner-friendly"
 kazma hub search --author "kazma-team"
 ```
 
-**Browse** installed skills and inspect one in detail (`cli.py:208-303`):
+**Browse** installed skills and inspect one in detail (`cli.py:248–312`):
 ```bash
 kazma hub list
-kazma hub info author/skill-name
+kazma hub info kazma-hub://author/skill-name@1.0.0
 ```
 
 **Install** is not implemented. `kazma hub install`, the
@@ -195,7 +196,7 @@ skill or give the agent its tools. Install an Agent Skill instead.
 
 | Transport | Config | Auth |
 |---|---|---|
-| `stdio` | `command: [argv]` — subprocess spawn. | **None.** The subprocess gets the allowlisted basics plus its own `env` (audit H-4), never Kazma's secrets. |
+| `stdio` | `command: [argv]` — subprocess spawn. | **None.** The subprocess gets the allowlisted basics plus its own `env` (audit H-4), never Kazma's secrets unless you set `KAZMA_MCP_INHERIT_ENV=1`. |
 | `sse` | `url` + optional `auth` field. | **Yes** — `AsyncMCPManager._connect_sse` supports a first-class `auth` config injecting `Authorization: Bearer &lt;token>` or a custom header. |
 | `streamable_http` (alias `http`) | `url` + optional `auth` field. MCP **2025-03-26 spec** — single POST endpoint with SSE response streaming + `Mcp-Session-Id` resumption. | **Yes** — same `auth` field as SSE. |
 
@@ -203,7 +204,7 @@ skill or give the agent its tools. Install an Agent Skill instead.
 
 ### 5.2 Tool classification (`classify_mcp_tool`)
 
-MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:448–478`) examines the underlying tool name. Execution policy separately determines the approval required for a call.
+MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:507–537`) examines the underlying tool name. Execution policy separately determines the approval required for a call.
 
 | Category | Meaning |
 |---|---|
@@ -211,7 +212,7 @@ MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:448�
 | **`safe`** | Recognized read operations with no danger classification |
 | **`unknown`** | Names that match neither category |
 
-The gate in `UnifiedToolExecutor.execute()` does not go by this label: an MCP tool asks for approval by default, one with a read-shaped name included.
+In a chat, Kazma shows an approval card for every MCP tool, whatever its name says and whatever the server's `trust`. A call runs without a card only when you listed the tool in `KAZMA_MCP_SAFE_ALLOWLIST` or already allowed it in this chat (**Allow tool**, **Approve for task** or YOLO). So marking a server `trusted` changes nothing in the chat while approvals are on. The mark counts in a second check that `UnifiedToolExecutor.execute()` makes behind the chat (`mcp/manager.py:2635–2706`), also when approvals are turned off in Settings: there a `trusted` server's ordinary reads, such as `list_directory`, run without a card, while changes, unclear names and reads of keys still ask, and a server left on `approval_required`, the default, asks for every call. In production `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. With Spaces on, neither the mark nor the allowlist counts outside the owner's personal space: there a call runs only when you allowed it.
 
 ### 5.3 Configuring an MCP server
 
@@ -220,7 +221,7 @@ mcp:
   servers:
     - name: filesystem
       transport: stdio
-      trust: approval_required  # `trusted` is governed by production, space and credential rules
+      trust: approval_required  # See §5.2 for trusted servers.
       command:
         - npx
         - '-y'
@@ -236,10 +237,6 @@ mcp:
       transport: streamable_http   # MCP 2025-03-26 spec
       url: https://mcp.example.com/mcp
       trust: approval_required
-  ide_server:
-    enabled: true
-    root: .
-    max_file_size: 1048576
 ```
 
 Name an exact version for an `npx`/`uvx` server (`package@1.2.3`): without one, every start runs whatever the registry serves that day, with your rights. The filesystem server Kazma ships is pinned (`@modelcontextprotocol/server-filesystem@2026.8.31`, the version the preset catalog records), and an install that booted before the pin runs it pinned too: a stored copy that names the package with no version is read with today's version, and a version you wrote yourself is left as you wrote it.
@@ -248,9 +245,9 @@ Name an exact version for an `npx`/`uvx` server (`package@1.2.3`): without one, 
 
 The `/mcp` page provides a visual **Add Server** modal that replaces manual YAML editing. It has two modes:
 
-**Quick add (preset)** — a dropdown of MCP servers grouped by category, from `kazma_skills/certified_servers.yaml`: 13 servers, each a package published by the MCP project or by the vendor of the service it connects to (Filesystem, Git, Time, Memory, Sequential Thinking, Playwright, Firecrawl, Brave Search, Context7, Notion, Stripe, Heroku, AWS Documentation). Pick one and the form fills the name, transport, command and the environment variables to fill in; you type the API key, and Kazma keeps it in the vault. Every preset's package is checked against npm and PyPI (`python scripts/verify_mcp_catalog.py`, recorded in `tests/fixtures/mcp_catalog_registry.json` and held by `tests/test_mcp_catalog.py`). Until 2026-09-30 the list offered 81 "certified" servers, 78 of which named packages that never existed. Left out on purpose: a raw URL fetcher (it would bypass the egress guard `read_url` enforces) and GitHub (Kazma has its own GitHub tools).
+**Quick add (preset)** — a dropdown of MCP servers grouped by category, from `kazma_skills/certified_servers.yaml`: 13 servers, each a package published by the MCP project or by the vendor of the service it connects to (Filesystem, Git, Time, Memory, Sequential Thinking, Playwright, Firecrawl, Brave Search, Context7, Notion, Stripe, Heroku, AWS Documentation). Pick one and the form fills the name, transport, command and the environment variables to fill in; you type the API key, and Kazma keeps it in the vault once that is set up (Kazma does that at its first start, see §6.4). Every preset's package is checked against npm and PyPI (`python scripts/verify_mcp_catalog.py`, recorded in `tests/fixtures/mcp_catalog_registry.json` and held by `tests/test_mcp_catalog.py`). Until 2026-09-30 the list offered 81 "certified" servers, 78 of which named packages that never existed. Left out on purpose: a raw URL fetcher (it would bypass the egress guard `read_url` enforces) and GitHub (Kazma has its own GitHub tools).
 
-**Secrets stay in the vault.** A key an MCP server needs (an `env` entry named like a credential, an `auth` value or token, a header, a `--api-key=...` flag in the command, a password in a URL) is stored in Kazma's vault; `kazma.yaml` and the settings database keep a `vault://` pointer, the MCP pages and APIs show `****`, and the server receives the real value when it starts. Keys saved before 2026-09-30 move to the vault the next time Kazma connects its MCP servers (`kazma_core/mcp/secrets.py`).
+**Secrets stay in the vault.** Once the vault is set up, a key an MCP server needs (an `env` entry named like a credential, an `auth` value or token, a header, a `--api-key=...` flag in the command, a password in a URL) is stored in Kazma's vault; `kazma.yaml` and the settings database keep a `vault://` pointer, the MCP pages and APIs show `****`, and the server receives the real value when it starts. Keys saved before 2026-09-30 move to the vault the next time Kazma connects its MCP servers (`kazma_core/mcp/secrets.py`).
 
 **Custom** — the same raw command form, with three safety nets:
 1. **shlex-style parsing** — quoted args with spaces survive (`npx -y foo "path/with spaces"`).
@@ -261,7 +258,7 @@ The `/mcp` page provides a visual **Add Server** modal that replaces manual YAML
    A blue notice explains the rewrite so you know what changed.
 3. **Validate-before-save** — before persisting, the server connection is tested via `/api/mcp/test-config`. If it fails (spawn error, 0 tools, bad key), the error + subprocess stderr is shown inline and the server is **not saved**. No more "0 tools, no idea why."
 
-Servers added, changed or removed through the pages are kept in Kazma's settings and survive restarts. Kazma never writes them into `kazma.yaml`: it is a tracked file in your install's folder, and a change there makes a later `git pull` refuse to update it. `kazma.yaml` is the starting list and the place to add a server by hand; removing one of its servers from a page keeps it out of the list without editing the file (the setting `mcp.removed_servers`), and adding it again brings it back. The one exception: a key typed into `kazma.yaml` is moved into the vault, and the file keeps a `vault://` pointer in its place. Until 2026-10-02 every change from a page rewrote `kazma.yaml`.
+Servers added, changed or removed through the pages are kept in Kazma's settings and survive restarts. Kazma never writes them into `kazma.yaml`: it is a tracked file in your install's folder, and a change there makes a later `git pull` refuse to update it. `kazma.yaml` is the starting list and the place to add a server by hand; removing one of its servers from a page keeps it out of the list without editing the file (the setting `mcp.removed_servers`), and adding it again brings it back. The one exception: once the vault is set up, a key typed into `kazma.yaml` is moved into it, and the file keeps a `vault://` pointer in its place. Until 2026-10-02 every change from a page rewrote `kazma.yaml`.
 
 The filesystem server always works on the active workspace: Kazma passes the workspace folder when it starts the server, and again after **Switch Repo**. It is stored with the `${KAZMA_ACTIVE_WORKSPACE}` placeholder and `workspace_bound: true`, and an old saved copy with a fixed sandbox path is read and saved back in that form. The card shows the folder the server runs on.
 
@@ -279,7 +276,7 @@ The namespace prefix is transparently stripped when routing the tool call back t
 
 ### 5.6 IDE server
 
-The in-process IDE/file MCP server (`mcp.ide_server`) exposes file read/write over the workspace root with a 1 MB per-file cap (`max_file_size`). Per audit reports, it is expected to require `_secret` matching `KAZMA_SECRET` via `hmac.compare_digest`; verify against `mcp_server.py` before relying on it.
+The IDE MCP server (`kazma_gateway/mcp_server.py`) gives an editor seven tools over one folder: search, read, write and list files, run the tests, run a command, and git status. Start it with `python -m kazma_gateway.mcp_server --root .`; `KAZMA_MCP_IDE_ENABLED=false` switches it off. It reads files up to 1 MB. `write_file`, `run_tests` and `run_command` need `KAZMA_SECRET` in its environment and the same value as `_secret` in the call. While approvals are on they are refused all the same, because this server can't show an approval card; `kazma mcp` (§5.7) can.
 
 ### 5.7 Resources, prompts, sampling, roots
 
@@ -289,11 +286,11 @@ Kazma is an MCP **client** (ACP already hosts Kazma in editors). As of 2026-08-2
 |---------|-----------|
 | **Resources** | `mcp_list_resources` / `mcp_read_resource`. Read body is wrapped in `format_untrusted_block(source="mcp_resource:…")` — data, not instructions. |
 | **Prompts** | `mcp_list_prompts` / `mcp_get_prompt`. Returned as **user-visible** text. Not injected as system. |
-| **Sampling** | `sampling/createMessage` is **off** unless `KAZMA_MCP_SAMPLING=1`. Then a real HITL card (`kind=mcp_sampling`) waits in-place (does not unwind MCP stdio). Approve via the existing Once button (`POST /api/approve/{thread_id}`). The LLM call has **no tools**. Timeout `KAZMA_MCP_SAMPLING_TIMEOUT` (default 60s). |
+| **Sampling** | `sampling/createMessage` is **off** unless `KAZMA_MCP_SAMPLING=1` (or `true`, `on`, `yes`). Then a real HITL card (`kind=mcp_sampling`) waits in-place (does not unwind MCP stdio); a request that belongs to no chat is refused, since nobody can be asked. Approve via the existing Once button (`POST /api/approve/{thread_id}`). The LLM call has **no tools**. Timeout `KAZMA_MCP_SAMPLING_TIMEOUT` (default 60s). |
 | **Elicitation** | Same: no auto-fill of server-driven forms. |
 | **Roots** | `roots/list` returns the **active workspace** only (same binding ladder as file tools). |
 
-We do **not** ship an MCP *server* for other IDEs to host our tools (D7).
+`kazma mcp` serves Kazma’s tools over stdio for editors and other MCP clients.
 
 ---
 
@@ -317,7 +314,7 @@ The Secret Vault is a native skill that provides **encrypted-at-rest** storage f
 | **Key derivation** | PBKDF2-HMAC-SHA256, 600,000 iterations, per-installation 32-byte random salt. |
 | **Encryption** | AES-256-GCM with 12-byte random nonce per record. Auth tag built into GCM. |
 | **Storage** | Separate encrypted SQLite DB at `kazma-data/vault.db` (NOT the plaintext `settings.db`). |
-| **Tenant isolation** | Uses `get_current_tenant_id()` ContextVar. Tenant-specific secrets + global fallback. |
+| **Tenant isolation** | Uses `get_current_tenant_id()` ContextVar. Tenant-specific secrets + global fallback. With Spaces on, each space reads only its own secrets; the ones stored before Spaces belong to the owner's space. |
 | **HITL gating** | `vault_store`, `vault_retrieve` and `vault_delete` require human approval before execution. |
 
 ### 6.3 Tools
@@ -326,7 +323,7 @@ The Secret Vault is a native skill that provides **encrypted-at-rest** storage f
 |---|---|---|
 | `vault_store(name, value, category, metadata)` | **always** | Store or update an encrypted secret. Like retrieval and deletion, each operation requires one-time approval. |
 | `vault_retrieve(name)` | **Yes** | Retrieve and decrypt a secret. Returns `[SECRET — handle with care]\n&lt;value>`. |
-| `vault_list()` | No | List all secret names + categories (values NOT shown). |
+| `vault_list()` | No | List your secret names + categories (values NOT shown). |
 | `vault_delete(name)` | **Yes** | Permanently delete a secret. |
 
 ### 6.4 Enabling the vault
@@ -336,7 +333,7 @@ The Secret Vault is a native skill that provides **encrypted-at-rest** storage f
 KAZMA_VAULT_KEY=your-vault-passphrase
 ```
 
-Any string works — it's a passphrase, not a pre-derived key. The PBKDF2 derivation converts it into the 256-bit AES key.
+Any text works for a new vault — it's a passphrase, not a pre-derived key. The PBKDF2 derivation converts it into the 256-bit AES key. Kazma writes a key into `.env` itself at its first start if there is none: leave that one as it is, because another passphrase can't open the secrets already stored.
 
 ### 6.5 Security note on retrieval
 
@@ -368,25 +365,23 @@ The simplest extension is a registered tool function. Minimal pattern:
 
 ```python
 # my_tools.py
-from kazma_core.agent.tool_registry import register_tool
-
-@register_tool(
-    name="weather_lookup",
-    description="Look up current weather for a city.",
-    danger=False,            # set True if it should trigger HITL
-)
-async def weather_lookup(city: str) -> str:
-    # ... your implementation ...
-    return f"Weather in {city}: sunny, 25C"
+def register_weather(registry):
+    @registry.register(
+        name="weather_lookup",
+        description="Look up current weather for a city.",
+    )
+    async def weather_lookup(city: str) -> str:
+        # ... your implementation ...
+        return f"Weather in {city}: sunny, 25C"
 ```
 
-Register it during startup (or via a skill's entry point). The supervisor will expose it to the LLM as a callable tool. If `danger=True`, execution flows through the HITL gate (see [Security & Safety](security-and-safety)).
+Save the code as a file in `kazma_core/agent/tool_builtins/`, import `register_weather` from it in the `__init__.py` there, and call `register_weather(registry)` at the end of `register_builtin_tools`. After a restart the supervisor offers it to the LLM. Until the tool has a tier in `TOOL_TIERS` (`kazma_core/safety/hitl.py`), every call asks for approval; `read` lets it run without asking, `danger` asks (see [Security & Safety](security-and-safety)). The other places to declare a new tool: §3.4.
 
 ---
 
 ## Documentation Audit Notes
 
 - **HMAC skill signing is real and fail-closed** — contrary to what one might assume from the mix of subsystems, the loader genuinely refuses tampered/unsigned-by-required skills.
-- **"Trust tiers" are NOT a code feature.** Documented explicitly to counter any implication of a tiered trust model. Only the hub's boolean `certified` flag and an MCP server's `trust` setting (governed by production policy, the active space and credential requirements) exist.
-- **MCP stdio transport has no auth.** SSE and Streamable HTTP support bearer/custom-header auth. A stdio server starts with the allowlisted basics (PATH, the temp and home folders, the locale, proxy settings) plus its own `env`, never Kazma's secrets (audit H-4; the Test button's client joined it on 2026-09-30; `KAZMA_MCP_INHERIT_ENV=1` passes the whole environment).
-- **`classify_mcp_tool` unknown → danger** is the safe default and should be preserved.
+- **"Trust tiers" are NOT a code feature.** Documented explicitly to counter any implication of a tiered trust model. Only the hub's boolean `certified` flag and an MCP server's `trust` setting (see §5.2) exist.
+- **MCP stdio transport has no auth.** SSE and Streamable HTTP support bearer/custom-header auth. A stdio server starts with the allowlisted basics (PATH, the temp and home folders, the locale, proxy settings that hold no password) plus its own `env`, never Kazma's secrets (audit H-4; the Test button's client joined it on 2026-09-30; `KAZMA_MCP_INHERIT_ENV=1` passes the whole environment).
+- **`classify_mcp_tool()` answers `unknown` for a name it does not recognize**, and such a tool asks, on a `trusted` server too (§5.2). That is the safe default and should be preserved.

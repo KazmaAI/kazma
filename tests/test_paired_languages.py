@@ -1140,7 +1140,18 @@ def _worker_off(case: tuple[str, str]) -> bool:
     return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
 
 
+def _pipeline_steps(case: tuple[str, str, str]) -> bool:
+    from kazma_core.swarm.pipeline_steps import pipeline_steps
+
+    lang, choose, missing = case
+    workers, errors = pipeline_steps(None, ["auto", "ghost"], lang=lang)
+    return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
+
+
 PAIRS: list[Pair] = [
+    Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
+         ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
+         ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
     Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
@@ -2409,6 +2420,9 @@ DECLARED: dict[str, str] = {
         "the /long and /yolo replies, fixed strings in both languages; "
         "language_lock.in_their_language picks by what the person wrote; nothing is decided "
         "by Arabic text; tests/test_capacity_commands.py",
+    "kazma-gateway/kazma_gateway/adapters/slack_parse.py":
+        "the comma, colon or semicolon after the bot's own mention, Latin and Arabic in one strip: "
+        "the same rule for both languages; tests/test_slack_adapter.py",
     "kazma-gateway/kazma_gateway/adapters/whatsapp.py":
         "two short notes (a file it could not download, an approval only the owner may answer) "
         "written in both languages; WhatsAppAdapter._say passes the pair to "

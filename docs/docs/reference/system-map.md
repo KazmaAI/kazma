@@ -11,7 +11,7 @@ description: Pointer to the full monorepo architecture system map
 
 The **full monorepo architecture map** (data-flow diagram, package catalogs, subsystem deep-dives, remediation crosswalk) is maintained as:
 
-**[`docs/ARCHITECTURE_AND_SYSTEM_MAP.md`](https://github.com/kazma-ai/kazma/blob/main/docs/ARCHITECTURE_AND_SYSTEM_MAP.md)**
+**[`docs/ARCHITECTURE_AND_SYSTEM_MAP.md`](https://github.com/KazmaAI/kazma/blob/main/docs/ARCHITECTURE_AND_SYSTEM_MAP.md)**
 
 That file is the engineering single source of truth for *how packages wire together*. This docs site focuses on operator and developer guides.
 
@@ -20,7 +20,7 @@ That file is the engineering single source of truth for *how packages wire toget
 | Package | Role |
 |---------|------|
 | `kazma-core` | Agent brain, swarm, tools, model registry, vault, IDE service, ConfigStore, **document intelligence** (`documents/`, including the stdlib-only document worker broker `documents/worker_broker.py`, which runs outside Kazma with its images under `deploy/`) |
-| `kazma-gateway` | Telegram / Discord / Slack adapters + agent handler (`/documents` slash, transient attachment reads) |
+| `kazma-gateway` | Telegram / Discord / Slack / WhatsApp adapters + agent handler (`/documents` slash, transient attachment reads) |
 | `kazma-ui` | FastAPI web UI, SSE chat, settings, IDE, swarm panel, **`/documents`** + documents API |
 | `kazma-tui` | Textual dashboard / editor / **Documents tab** (reads the documents API of the running server) |
 | `kazma-cli` | `kazma` CLI entrypoints (incl. migrate with document store) |
@@ -36,9 +36,9 @@ before and after.
 | Package | Facade | Submodules |
 |---------|--------|-----------|
 | `kazma_ui/routes_direct/` | `register_direct_routes` | `memory` `system` `settings` `auth` `backup` `misc` `_shared` |
-| `kazma_ui/sse_chat/` | `create_sse_chat_router` | `_helpers` `_persistence` `_streaming` |
+| `kazma_ui/sse_chat/` | `create_sse_chat_router` | `_capacity` `_command_discovery` `_helpers` `_persistence` `_runs` `_streaming` `_time_travel` |
 | `kazma_ui/i18n/` | `TRANSLATIONS`, `t`, `make_translator` | `catalog/` — one module per UI section |
-| `kazma_core/agent/tool_builtins/` | `register_builtin_tools` | `filesystem` `memory` `system` `knowledge` `research` `mcp` `external` |
+| `kazma_core/agent/tool_builtins/` | `register_builtin_tools` | `filesystem` `memory` `system` `knowledge` `research` `runs` `mcp` `external` |
 
 Two rules follow:
 
@@ -46,7 +46,7 @@ Two rules follow:
   in `tool_builtins` so a name registered twice still resolves the same way.
 - Patch a seam where it is **defined**, not on the facade. `_module_graph`
   lives in `sse_chat/_helpers`; a patch applied to `kazma_ui.sse_chat` will
-  not reach the `from … import` binding in `_streaming`.
+  not change the `_helpers._module_graph()` call in `_persistence`.
 
 ## Critical runtime rules
 

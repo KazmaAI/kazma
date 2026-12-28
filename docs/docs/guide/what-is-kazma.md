@@ -49,8 +49,9 @@ approval card with the exact command, and nothing runs until you approve it
 It remembers facts and conversations across chats, shows which memories each
 answer used, and forgets on request.
 
-**Try it:** "Forget everything that mentions my old address." After you
-approve, every memory and fact that holds it is gone
+**Try it:** "Forget everything that mentions my old address." Kazma shows how
+much it found, and any other spellings. After you approve, every memory and
+fact with those exact words is gone
 ([Memory](memory-and-rag.md)).
 
 ### Read your documents {#read-your-documents}
@@ -93,7 +94,7 @@ reminder arrives in this chat, in your time zone
 chat and the cost of every answer.
 
 **Try it:** pick a model in the message box. This chat uses it, and each
-answer shows its tokens and cost
+answer shows its tokens and cost, or "price unknown" if no price is known
 ([LLM providers](../reference/llm-providers.md)).
 
 ### Arabic and English as equals {#arabic-and-english-as-equals}
@@ -120,15 +121,18 @@ voting. They work side by side and the vote picks the answer
 A failed model call shows a ⚠️ warning, never a made-up answer, and a switch
 to another model is said.
 
-**Try it:** when a task stalls, a card arrives in the chat it started from,
-with **Retry** and **Cancel** ([Running work](running-work.md)).
+**Try it:** when a swarm task you started from Telegram, Discord or Slack stalls
+or fails, a card arrives in that chat, with **Cancel** while it runs and
+**Retry** once it has failed ([Running work](running-work.md)).
 
 ### Run for months on its own {#run-for-months-on-its-own}
 
-A guard restarts it on real failures, everything is backed up every 6 hours,
-and alerts reach you on Telegram.
+A guard restarts it on real failures, Kazma backs up its databases and files
+every 6 hours, and alerts reach you on Telegram once you set that up
+(**Settings → Alerts**).
 
-**Try it:** run `kazma update`. It waits for the chats to go quiet, then
+**Try it:** from the install folder, run `.venv/bin/python -m kazma_cli update`
+(Windows: `.venv\Scripts\python.exe`). It waits for the chats to go quiet, then
 stops Kazma, installs the update and starts it again
 ([Kazma update](../ops/kazma-update.md)).
 

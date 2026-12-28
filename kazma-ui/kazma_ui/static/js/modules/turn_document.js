@@ -391,6 +391,14 @@
     return found;
   }
 
+  /** Mirrors turn_document.py:_thought_rank; characters, not UTF-16 units. */
+  function thoughtRank(part, other) {
+    var shown = function(p) { return String(p.text || '').split('\n\n[\u2026]\n\n').join(''); };
+    var text = String(part.text || ''), mine = shown(part), size = Array.from(mine).length;
+    var holds = text.startsWith(String(other.text || '')) || (!part.total && mine !== text && mine.endsWith(shown(other)));
+    return [mine ? 1 : 0, holds ? 1 : 0, Number(part.total) || size, size];
+  }
+
   /**
    * Merge two records of the SAME stretch's thinking text. It only grows
    * while the stretch runs, and the page may hold more of it than the last
@@ -403,11 +411,11 @@
     if (!incoming || typeof incoming !== 'object') {
       return existing && typeof existing === 'object' ? existing : {};
     }
-    var oldT = String((existing && existing.text) || '');
-    var newT = String(incoming.text || '');
-    var text = newT;
-    if (!newT || (oldT.indexOf(newT) === 0 && oldT.length > newT.length)) text = oldT;
-    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
+    var a = thoughtRank(existing || {}, incoming), b = thoughtRank(incoming, existing || {});
+    var differs = [0, 1, 2, 3].find(function(n) { return a[n] !== b[n]; });
+    var kept = a[differs] > b[differs] ? existing : incoming;
+    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: String(kept.text || '') };
+    if (kept.total) out.total = kept.total;
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);
     if (!(secs > 0) && existing) secs = Number(existing.seconds);
@@ -701,6 +709,12 @@
       if (at >= 0) {
         if (!replace) return;
         if (part.type === 'text') {
+          if (part.settled) {
+            if (out[at].settled) out[at] = part;
+            else { out.splice(at, 1); out.push(part); }
+            return;
+          }
+          if (out[at].settled) return;
           if (!!out[at].placed !== !!part.placed && !sameStretchText(out[at].text, part.text)) {
             if (part.placed) { moved = String(part.text || ''); return; }
             moved = String(out[at].text || '');
@@ -717,7 +731,9 @@
           copy.type = 'text';
           copy.stretch = stretchOf(part);
           if (!part.placed) delete copy.placed;
+          var late = out[at].placed && out[out.length - 1].type === 'thinking';
           out[at] = copy;
+          if (late) out.push(out.splice(at, 1)[0]);  // saved after the closer's answer, thought before it
         } else if (part.type === 'tool') out[at] = mergeToolPart(out[at], part);
         else if (part.type === 'hitl') out[at] = mergeHitlPart(out[at], part);
         else if (part.type === 'reasoning') out[at] = mergeReasoningPart(out[at], part);
@@ -733,11 +749,33 @@
       }
       if (part.type === 'reasoning' && reasoningAlreadyShown(part, out)) return;
       seen[key] = 1;
+      // A late tool closes the narration just before a provisional final.
+      if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
+          && (stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
+        out.splice(out.length - 1, 0, part);
+        return;
+      }
       out.push(part);
     }
     var i;
-    for (i = 0; i < existing.length; i++) add(existing[i], false);
+    // A settled stretch supersedes the closer's provisional position.
+    var finalNumber = null;
+    for (i = incoming.length - 1; i >= 0; i--) {
+      if (incoming[i] && (incoming[i].settled || incoming[i].notice)) { finalNumber = stretchOf(incoming[i]); break; }
+    }
+    for (i = 0; i < existing.length; i++) {
+      if (finalNumber != null && existing[i] && existing[i].placed && stretchOf(existing[i]) >= finalNumber) continue;
+      add(existing[i], false);
+    }
+    if (unkeyedText(incoming) && !anyStretch(incoming)) {
+      for (i = out.length - 1; i >= 0 && out[i].type !== 'text'; i--) {}
+      if (i >= 0 && (out[i].settled || out[i].notice)) {
+        incoming.forEach(function (p) { if (p.type === 'tool') add(p, false); });
+        return out;
+      }
+    }
     for (i = 0; i < incoming.length; i++) add(incoming[i], true);
+    if (finalNumber != null) return out;
     var bare = unkeyedText(incoming) || unkeyedText(existing) || moved.trim();
     if (!bare) return out;
     var stretches = [];
@@ -759,7 +797,7 @@
     }
     var prefix = earlier.join('\n\n');
     var use = bare;
-    if (prefix && bare.indexOf(prefix) === 0) use = bare.slice(prefix.length).trim();
+    if (prefix && bare.indexOf(prefix + '\n\n') === 0) use = bare.slice(prefix.length).trim();
     if (!use) return out;
     var cur = String(out[last].text || '').trim();
     // A tool already sits after this narration. The checkpoint's answer is
@@ -793,7 +831,8 @@
     var doubled = use && cur.indexOf(use) === 0 && cur.slice(-use.length) === use
       && cur.length > use.length && cur.slice(0, cur.length - use.length).trim() === use;
     var sameStretch = use.indexOf(cur) === 0 || cur.indexOf(use) === 0;
-    if (!doubled && !sameStretch && stretches.length > 1) {
+    // After a silent approval even stretch zero can be a step.
+    if (!doubled && !sameStretch && (stretches.length > 1 || turnIsStepped({ parts: out }) || hitlPartOf(out))) {
       var more = 0;
       for (i = 0; i < out.length; i++) {
         var gotMore = stretchOf(out[i]);
@@ -1334,7 +1373,8 @@
     // sentence, the stream was not the answer: keep it as reasoning, the
     // same rule partsFromStream has always used. A stepped turn does not
     // do this — its earlier stretches are already their own parts.
-    if (stretches.length === 1 && !turnIsStepped(next)) {
+    var stepped = turnIsStepped(next) || !!hitlPartOf(parts);
+    if (stretches.length === 1 && !stepped) {
       var only = String(parts[last].text || '').trim();
       if (only && only !== finalText && finalText.indexOf(only) !== 0 && only.indexOf(finalText) !== 0) {
         var kept = [];
@@ -1356,21 +1396,24 @@
     }
     var prefix = earlier.join('\n\n');
     var use = finalText;
-    if (prefix && finalText.indexOf(prefix) === 0) use = finalText.slice(prefix.length).trim();
+    if (prefix && finalText.indexOf(prefix + '\n\n') === 0) use = finalText.slice(prefix.length).trim();
     if (!use) return;
     // Trimmed, as the final text is: a live stretch after a tool starts with
     // a blank line, and read with it the final copy of the same answer
     // looked like another sentence and was drawn under it (2026-12-16).
     var cur = String(parts[last].text || '').trim();
-    if (!(use.indexOf(cur) === 0 || cur.indexOf(use) === 0)) {
-      // A different sentence is the next stretch, not a rewrite of the
-      // narration already on screen.
+    // Only a tool or approval closes the preceding narration. Otherwise
+    // the terminal answer replaces the open draft, even when shorter.
+    var closed = parts.slice(last + 1).some(function (p) {
+      return p && (p.type === 'tool' || p.type === 'hitl');
+    });
+    if (closed && use !== cur) {
       parts.push({ type: 'text', text: use, stretch: nextStretch(parts) });
       next.parts = parts;
       next.stream = use;
       return;
     }
-    var nextText = mergeLiveStretch(cur, 0, use).live;
+    var nextText = stepped ? use : mergeLiveStretch(cur, 0, use).live;
     var copy = {};
     var k;
     for (k in parts[last]) {
@@ -1390,7 +1433,10 @@
     // A snapshot that ends the turn is no repeat of one read while it ran: a turn
     // stopped before its first word has the same (empty) text in both.
     var ends = ev.type === 'hydrate' && doc.status !== 'done' && !ev.open && !ev.pending;
-    if (doc.seen && doc.seen[key] && !ends) return doc;
+    // A newer row can fill in steps without changing the answer in the key.
+    if (ev.type === 'hydrate' && doc.status === 'done' && (ev.open || ev.pending)) return doc;
+    var newer = ev.type === 'hydrate' && Number(ev.rev) > Number(doc.rev || 0);
+    if (doc.seen && doc.seen[key] && !ends && !newer) return doc;
     var next = {
       turnId: doc.turnId || String(ev.turn_id || ev.turnId || ''),
       seq: doc.seq || 0,
@@ -1590,14 +1636,15 @@
       var thought = String(ev.content || '');
       if (!thought) return doc;
       var segment = String(ev.segment || '');
-      var sofar = '';
+      var sofar = '', total = 0;
       for (var ti = 0; ti < next.parts.length; ti++) {
         var tp = next.parts[ti];
         if (tp && tp.type === 'thinking' && String(tp.segment || '') === segment) {
           sofar = String(tp.text || '');
+          total = thoughtRank(tp, tp)[2];  // never what the page holds of a cut one
         }
       }
-      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought }]);
+      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought, total: total + Array.from(thought).length }]);
       return next;
     }
     if (type === 'turn_heartbeat') {
@@ -1610,7 +1657,7 @@
       }
       return next;
     }
-    if (type === 'done' || type === 'turn_complete') {
+    if (type === 'done' || type === 'turn_complete' || (type === 'error' && ev.notice)) {
       var doneMs = Number(ev.duration_ms);
       if (isFinite(doneMs) && doneMs > 0) {
         var doneS = doneMs / 1000;
@@ -1629,7 +1676,12 @@
         next.liveAck = 0;
         return next;
       }
-      settleAnswer(next, String(ev.content || next.stream || ''));
+      if (!ev.notice) settleAnswer(next, String(ev.content || next.stream || ''));
+      else if (textOf(next.parts) !== ev.notice) {
+        // A cut or failed turn: the words stay, the notice stands below them.
+        next.parts.push({ type: 'text', text: ev.notice, stretch: nextStretch(next.parts), notice: true });
+        next.stream = ev.notice;
+      }
       next.liveAck = 0;
       next.status = 'done';
       return next;

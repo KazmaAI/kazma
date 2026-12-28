@@ -18,9 +18,9 @@ from kazma_core.web_acquire import browser_driver as bd
 from kazma_core.web_acquire.result import AcquisitionError
 
 
-def _whole_tree(leader: psutil.Process, at_least: int) -> list[psutil.Process]:
+def _whole_tree(leader: psutil.Process, at_least: int, within: float = 1) -> list[psutil.Process]:
     """The driver and all it started. Chromium answers a moment before its helpers run (seen on CI's Windows)."""
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + within
     while len(tree := [leader, *leader.children(recursive=True)]) < at_least and time.monotonic() < deadline:
         time.sleep(0.02)
     return tree
@@ -130,7 +130,8 @@ async def test_real_chromium_hung_close_ends_descendants_before_releasing_capaci
     async def verify():
         owner = BrowserJob()
         await owner._start_impl()
-        processes = _whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3)
+        processes = await asyncio.to_thread(
+            _whole_tree, psutil.Process(owner._driver.transport.proc.pid), 3, within=30)
         assert len(processes) >= 3, 'Chromium descendants did not start'
         async def hang():
             await asyncio.Event().wait()
@@ -150,22 +151,26 @@ async def test_watchdog_ends_real_browser_even_while_its_event_loop_is_blocked(m
         pytest.skip('Windows Job qualification; Linux runs require delegated cgroup v2')
     from kazma_core.playwright_loop import run_in_browser_loop
     from kazma_core.web_acquire.browser import BrowserJob
-    monkeypatch.setattr(bd, '_LIFETIME', 2)
+    # The browser keeps its whole lifetime while it starts, however slow the
+    # machine is; the watchdog's clock goes past the end once the tree is seen.
+    ahead = [0.0]
+    monkeypatch.setattr(bd, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
     ready, release = threading.Event(), threading.Event()
     processes = []
     async def blocked():
         owner = BrowserJob()
         try:
             await owner._start_impl()
-            processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3))
+            processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3, within=30))
+            ahead[0] = bd._LIFETIME
             ready.set()
-            assert release.wait(6), 'Main loop did not finish the watchdog observation'
+            assert release.wait(45), 'Main loop did not finish the watchdog observation'
         finally:
             await owner._close_impl()
-    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=12))
+    task = asyncio.create_task(run_in_browser_loop(blocked(), timeout=120))
     try:
-        assert await asyncio.to_thread(ready.wait, 4), 'Real Chromium did not initialize'
-        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=5)
+        assert await asyncio.to_thread(ready.wait, 45), 'Real Chromium did not initialize'
+        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=30)
         assert len(processes) >= 3 and not alive and len(gone) == len(processes)
     finally:
         release.set()
@@ -350,7 +355,7 @@ async def main():
  owner=BrowserJob()
  await owner._start_impl()
  leader=psutil.Process(owner._driver.transport.proc.pid)
- for _ in range(50):
+ for _ in range(1500):
   if len(leader.children(recursive=True))>1: break
   await asyncio.sleep(0.02)
  pids=[os.getpid(),leader.pid,*[p.pid for p in leader.children(recursive=True)]]
@@ -371,7 +376,7 @@ asyncio.run(main())
         # A short-lived Chromium helper can exit while the marker is locked.
         # Observe the live tree too, including replacements since publication.
         parent = psutil.Process(pids[0])
-        descendants = _whole_tree(psutil.Process(pids[1]), 3)
+        descendants = _whole_tree(psutil.Process(pids[1]), 3, within=30)
         assert len(descendants) >= 3
         # Only the job can stop suspended processes when the parent exits.
         for descendant in descendants:
