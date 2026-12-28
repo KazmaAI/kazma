@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import httpx
 
+from kazma_core.errors import redact_secrets
 from kazma_tui.client import TerminalClient, Unavailable
 
 logger = logging.getLogger(__name__)
@@ -18,12 +19,6 @@ logger = logging.getLogger(__name__)
 #: Kazma answers these before it takes a message. A 500 or a gateway's 502 says
 #: nothing about that, so its message is never called unsent.
 _NOT_TAKEN = (401, 403, 404, 413, 429, 503)
-
-# These two pre-turn responses in sse_chat have no machine-readable code.
-_REFUSALS = {
-    "Session budget exceeded. Please restart.": "turn.budget",
-    "Message too large (over 512,000 characters). Split it into parts.": "turn.refused_413",
-}
 
 
 async def frames(response: httpx.Response) -> AsyncIterator[tuple[str, dict[str, Any]]]:
@@ -85,7 +80,8 @@ class Turn:
         if kind == "token":
             self.draft += content
         elif kind == "error":
-            self.error = content.strip()[:1000]
+            clean = "".join(c if c.isprintable() else " " for c in redact_secrets(content))
+            self.error = clean.strip()[:600]
             self.state = "failed"
         elif kind in ("approval_required", "hitl") and not data.get("replay"):
             self.state = "wait" if data.get("state", "pending") == "pending" else "open"
@@ -114,19 +110,15 @@ class Turn:
                         b"config_store_unavailable" not in await response.aread()):
                     self.state, self.why = "unsent", f"turn.refused_{response.status_code}"
                 return
-            first = "message" in body
+            first_send = "message" in body
             async for kind, data in frames(response):
-                if first and kind == "error" and "turn_id" not in data and "seq" not in data:
-                    reason = None
-                    if data.get("code") == "chat_deleted":
-                        reason = "turn.refused_404"
-                    elif data.keys() == {"content"}:
-                        reason = _REFUSALS.get(str(data["content"]))
-                    if reason:
-                        self.state, self.why = "unsent", reason
-                        return
-                first = False
                 self.apply(kind, data)
+                # A refusal on reattach says nothing about the original send.
+                if (first_send and kind == "error" and data.get("taken") is False
+                        and not (self.turn_id or self.cursor or data.get("replay"))):
+                    self.state, self.why = "unsent", "turn.refused"
+                    return
+                first_send = False
                 if self.state in ("failed", "recover") or (
                     kind == "turn_complete" and self.state in ("closed", "empty")
                 ):

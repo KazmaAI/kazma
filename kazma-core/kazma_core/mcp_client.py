@@ -303,6 +303,14 @@ class MCPClient:
             MCPError: If the call fails or the server reports an error.
         """
         self._assert_connected()
+        from kazma_core.division_runtime import check_division_tool, division_result
+
+        judged = self.server_name
+        refusal = await division_result(check_division_tool(name, server=judged))
+        if refusal:
+            raise MCPError(refusal)
+        if self.server_name != judged:  # another connection took its place meanwhile
+            raise MCPError("Division permissions check failed. Nothing ran.")
         params: dict[str, Any] = {"name": name}
         if arguments:
             params["arguments"] = arguments

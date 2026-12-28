@@ -34,6 +34,8 @@ AGENT_STORE_JS = REPO / "kazma-ui" / "kazma_ui" / "static" / "js" / "stores" / "
 
 #: Calls that send one frame: (function name, index of the event-name argument).
 _FRAME_CALLS = {"emit_j": 0, "_sse_frame": 0, "_journal_fast_path": 1}
+#: Calls that send one kind of frame only, the payload first: (function name, event).
+_ONE_FRAME_CALLS = {"_refusal_frame": "error"}
 #: Fields the docs state for every journaled frame (the paragraph above the table).
 _COMMON_FIELDS = {"seq", "turn_id", "replay", "capacity"}
 #: Frames the chat page reads from its WebSocket, not from the SSE dispatcher.
@@ -85,6 +87,9 @@ def sent_frames(sources: dict[str, str]) -> dict[str, list[tuple[str, set[str] |
                         out.setdefault(ev.value, []).append(
                             (f"{path}:{child.lineno}", _dict_keys(child.args[index + 1], func))
                         )
+                if name in _ONE_FRAME_CALLS and "sse_chat/" in path and child.args:
+                    out.setdefault(_ONE_FRAME_CALLS[name], []).append(
+                        (f"{path}:{child.lineno}", _dict_keys(child.args[0], func)))
                 if name == "emit":  # a journal write: broker.emit(thread_id, {"type": ..., "data": ...})
                     for arg in child.args:
                         if not isinstance(arg, ast.Dict):
@@ -191,10 +196,12 @@ def test_the_gate_sees_a_new_frame_a_new_field_and_a_stale_row() -> None:
             "    yield await emit_j('brand_new', {'x': 1})\n"
             "    payload = {'content': '', 'secret_field': 2}\n"
             "    yield await emit_j('token', payload)\n"
+            "    yield _refusal_frame({'content': '', 'hidden_field': 3})\n"
         )
     }
     sent = sent_frames(planted)
-    found = problems(sent, {"token": {"content"}, "retired": {"a"}})
+    found = problems(sent, {"token": {"content"}, "error": {"content"}, "retired": {"a"}})
     assert any(f.startswith("brand_new: sent") for f in found), found
     assert any("token:" in f and "secret_field" in f for f in found), found
+    assert any("error:" in f and "hidden_field" in f for f in found), found
     assert any(f.startswith("retired: has a row") for f in found), found

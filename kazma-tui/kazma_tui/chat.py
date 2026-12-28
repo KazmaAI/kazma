@@ -368,6 +368,8 @@ class ChatPanel(Vertical):
         self._thread_id = self._thread_id or self._session_id
         turn = Turn(self._session_id)
         self._turn = turn
+        pending = {"role": "user", "content": prompt}
+        self._messages.append(pending)
         preview = self.query_one("#chat-draft", Static)
         self.show_progress(True)
 
@@ -381,17 +383,17 @@ class ChatPanel(Vertical):
             await turn.run(self.app.terminal_client, text=prompt, model=self._session_model,
                            workspace_id=await self._ensure_workspace_id(), paint=paint)
             self._thread_id = turn.thread or self._thread_id
-            if turn.state != "unsent":
-                self._messages.append({"role": "user", "content": prompt})
             if turn.state == "closed":
                 self._last_response = redact_secrets(turn.answer)
                 self._messages.append({"role": "assistant", "content": self._last_response,
                                        "turn_id": turn.turn_id, "lifecycle": "closed"})
                 self.write("assistant", self._last_response)
             elif turn.state == "unsent":
+                self._messages[:] = [row for row in self._messages if row is not pending]
                 box = self.query_one("#chat-input", Input)
                 since = box.value  # typed while this one was on its way
-                self.write("error", word(turn.why) + " " + word("turn.back_in_front" if since else "turn.back"))
+                note = "turn.message_back" if turn.error else "turn.back"  # the server's reason may not name it
+                self.write("error", (turn.error or word(turn.why)) + " " + word(note + ("_in_front" if since else "")))
                 back = (typed or prompt) + (" " if since else "")
                 cursor = box.cursor_position + len(back)
                 box.value = back + since

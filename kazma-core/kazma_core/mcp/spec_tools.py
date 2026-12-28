@@ -9,7 +9,8 @@ never saw a failure to retry.
 
 The flag is restored **out of band**, via the ``Error:`` prefix that
 ``tool_registry`` already recognises (alongside ``⚠️`` and ``Safety:``), and
-the failure body is **still fenced**. Both halves matter and they pull in
+the server's failure body is **still fenced**. Kazma's own marked refusals
+are local messages. Both halves matter and they pull in
 opposite directions:
 
 * ``fence_untrusted(text, is_error=True)`` returns text RAW, on the contract
@@ -61,6 +62,8 @@ def _error_out(what: str, result: Any, *, source: str) -> str:
     from kazma_core.safety.prompt_fence import fence_untrusted
 
     body = str((result or {}).get("content") or "") if isinstance(result, dict) else str(result or "")
+    if isinstance(result, dict) and result.get("refused"):
+        return f"Error: {body}"
     detail = fence_untrusted(body, source=source) if body.strip() else ""
     return f"Error: {what} failed." + (f"\n{detail}" if detail else "")
 
@@ -70,7 +73,10 @@ async def mcp_list_resources(server: str = "") -> str:
     mgr = _manager()
     if mgr is None:
         return "Error: MCP manager is not connected."
-    rows = await mgr.list_resources(server.strip() or None)
+    omissions: list[str] = []
+    rows = await mgr.list_resources(server.strip() or None, omissions=omissions)
+    if omissions and not rows:
+        return "Error: " + "\n".join(omissions)
     if not rows:
         return "No MCP resources listed (server may not implement resources/list)."
     lines = []
@@ -81,9 +87,10 @@ async def mcp_list_resources(server: str = "") -> str:
         lines.append(f"{srv}: {name} {uri}".strip())
     from kazma_core.safety.prompt_fence import fence_untrusted
 
-    return fence_untrusted(
+    listed = fence_untrusted(
         "\n".join(lines), source=f"mcp_resources:{server or 'all'}"
     )
+    return "\n".join([*omissions, listed])
 
 
 async def mcp_read_resource(server: str, uri: str) -> str:
@@ -105,7 +112,10 @@ async def mcp_list_prompts(server: str = "") -> str:
     mgr = _manager()
     if mgr is None:
         return "Error: MCP manager is not connected."
-    rows = await mgr.list_prompts(server.strip() or None)
+    omissions: list[str] = []
+    rows = await mgr.list_prompts(server.strip() or None, omissions=omissions)
+    if omissions and not rows:
+        return "Error: " + "\n".join(omissions)
     if not rows:
         return "No MCP prompts listed (server may not implement prompts/list)."
     lines = []
@@ -116,9 +126,10 @@ async def mcp_list_prompts(server: str = "") -> str:
         lines.append(f"{srv}: {name} — {desc}".strip(" —"))
     from kazma_core.safety.prompt_fence import fence_untrusted
 
-    return fence_untrusted(
+    listed = fence_untrusted(
         "\n".join(lines), source=f"mcp_prompts:{server or 'all'}"
     )
+    return "\n".join([*omissions, listed])
 
 
 async def mcp_get_prompt(server: str, name: str, arguments: str = "") -> str:
