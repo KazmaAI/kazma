@@ -38,6 +38,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query
 
+from kazma_core.cost_breaker import note_person_acted
 from kazma_ui.rate_limit import rate_limit
 from kazma_core.errors import safe_error, validation_error
 
@@ -120,7 +121,7 @@ def create_ide_router() -> APIRouter:
                 old_string=str(payload.get("old_string") or ""),
                 new_string=str(payload.get("new_string") or ""),
                 patch=str(payload.get("patch") or ""),
-                replace_all=bool(payload.get("replace_all")),
+                replace_all=payload.get("replace_all", False),
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] apply_patch failed: %s", exc)
@@ -365,6 +366,7 @@ def create_ide_router() -> APIRouter:
         context = str(payload.get("context", "") or "")
         workspace_id = str(payload.get("workspace_id", "") or "").strip() or None
         try:
+            await asyncio.to_thread(note_person_acted)
             return await (await _service()).send_to_swarm(
                 instruction, workers=workers, pattern=pattern,
                 context=context, workspace_id=workspace_id,
@@ -396,6 +398,7 @@ def create_ide_router() -> APIRouter:
         if not path:
             return {"ok": False, "error": "Missing 'path'", "task_id": None}
         try:
+            await asyncio.to_thread(note_person_acted)
             return await (await _service()).send_skill_to_swarm(skill_name, path)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] skill dispatch failed: %s", exc)

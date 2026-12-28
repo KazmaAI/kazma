@@ -207,6 +207,28 @@ def keep_proofs(
 
 
 _LEADING_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+#: One run of a name's characters, with a known ending if it has one.
+_NAME_RUN = re.compile(r"[\w\-/\\]++(\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b)?")
+
+
+def _file_names(text: str) -> list[str]:
+    """The file names in *text*, with their folders.
+
+    Each run is read once. Looking for a name from each of its letters took
+    0.4 s at 12,000 characters, in the turn's own loop.
+    """
+    names, at = [], 0
+    while run := _NAME_RUN.search(text, at):
+        at = run.end()
+        # A name opens at a letter. Right after another name ("a.pdf-b.txt")
+        # its separator belongs to it.
+        after_a_name = run.start() and re.match(r"\w", text[run.start() - 1])
+        name = run[0] if after_a_name else run[0].lstrip("-/\\")
+        if run[1] and name != run[1]:
+            names.append(name)
+        elif run[1]:
+            at = run.start(1)  # "-.txt.pdf": no name before the first ending
+    return names
 
 
 def _planned_this_turn(messages: list[dict[str, Any]]) -> bool:
@@ -349,10 +371,10 @@ def _verify_pending_claims(
                 _tname = str(_tr.get("name") or "").lower()
                 if any(tok in _tname for tok in ("write", "create", "save", "patch", "export", "render", "document")):
                     _blob = str(_tr.get("content") or "")
-                    for _m in re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", _blob):
+                    for _m in _file_names(_blob):
                         created_artifacts.add(_m.lower())
                         created_artifacts.add(_m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower())
-            mentioned = re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", out_text)
+            mentioned = _file_names(out_text)
             has_created_artifact = any(
                 m.lower() in created_artifacts or m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower() in created_artifacts
                 for m in mentioned
@@ -675,18 +697,25 @@ def format_stopped_task_summary(ledger: TaskLedger, *, user_text: str = "") -> s
     return _said(user_text or ledger.goal, lambda lang: _stopped_summary_in(lang, ledger))
 
 
+def should_request_plan(user_text: str) -> bool:
+    from kazma_core.agent.intent.heuristics import has_several_asks
+    from kazma_core.agent.json_echo_format import asks_without_tools
+
+    return has_several_asks(user_text) and not asks_without_tools(user_text)
+
+
 def _no_plan_bounce_note(user_text: str) -> str:
     """Bilingual no-plan bounce note (EN/AR) matching the user's language."""
     if _is_arabic_text(user_text):
         return (
             "[KAZMA:TASK-LEDGER]\n"
             "يحتوي هذا الطلب على عدة أجزاء ولم تُسجَّل خطة بعد: "
-            "سجّل الخطوات باستخدام task_plan، أو أكّد أن جميع الأجزاء مُجاب عنها أعلاه."
+            "إذا بقي عمل يحتاج خطة فسجّل الخطوات باستخدام task_plan. احترم أي منع للأدوات أو التخطيط."
         )
     return (
         "[KAZMA:TASK-LEDGER]\n"
         "This request has several parts and no plan was recorded: "
-        "record the steps with task_plan, or confirm every part is answered above."
+        "if remaining work needs a plan, record the steps with task_plan. Respect any ban on tools or planning."
     )
 
 
@@ -721,6 +750,42 @@ def _replace_task_ledger_note(messages: list[dict[str, Any]], note_text: str) ->
 TASK_CHECK_CONTINUE = "[KAZMA_TASK_CHECK] Continue the task as the task note says."
 
 
+def answer_check_prompt(user_text: str) -> dict[str, str]:
+    """Only on the model request. A saved user prompt would hide the answer on stop."""
+    instruction = (
+        "إذا اكتملت الإجابة فاكتب فقط تم. وإلا فأضف الجزء الناقص فقط بلغة السائل دون تكرار."
+        if _is_arabic_text(user_text) else
+        "If every part was answered, reply only DONE. Otherwise add only what is missing "
+        "in the person's language, without repeating the answer."
+    )
+    return {"role": "user", "content": "[KAZMA_TASK_CHECK] " + instruction}
+
+
+def _is_task_confirmation(text: str) -> bool:
+    """Only a whole acknowledgement, allowing common wrappers and a full stop."""
+    letters = "".join(c for c in text.casefold() if c.isalnum())
+    return letters in {"done", "تم", "تمت", "yes", "نعم", "allpartswereansweredabove",
+                       "تمتالإجابةعلىجميعالأجزاءأعلاه", "تمتالإجابةعنجميعالأجزاءأعلاه"}
+
+
+def answer_addition(reply: str, answer: str) -> str:
+    """What the check's *reply* adds to *answer*: nothing for an acknowledgement,
+    a repeat, leaked tool markup or a stub (respond would drop the whole answer)."""
+    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+
+    extra = reply.strip()
+    word = extra.split(None, 1)[0] if extra else ""
+    rest = extra[len(word):]
+    # "DONE. More" and "DONE" on its own line; "تم إرسال ..." is a sentence.
+    if _is_task_confirmation(word) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
+        extra = rest.strip()
+    extra = extra.removeprefix(answer.strip() + "\n").strip()
+    repeated = "\n" + extra + "\n" in "\n" + answer.strip() + "\n"
+    if _is_task_confirmation(extra) or repeated or is_unusable_assistant_content(extra):
+        return ""
+    return extra
+
+
 def _back_to_supervisor(messages: list[dict[str, Any]], **patch: Any) -> dict[str, Any]:
     """Route back to the supervisor; every such route of the check comes here.
 
@@ -733,7 +798,7 @@ def _back_to_supervisor(messages: list[dict[str, Any]], **patch: Any) -> dict[st
     """
     out = list(messages)
     tail = next((m for m in reversed(out) if isinstance(m, dict) and m.get("role") != "system"), None)
-    if tail is not None and tail.get("role") == "assistant" and not tail.get("tool_calls"):
+    if not patch.get("no_plan_bounce") and tail and tail.get("role") == "assistant" and not tail.get("tool_calls"):
         out.append({"role": "user", "content": TASK_CHECK_CONTINUE})
     return {"messages": out, "next_node": NodeName.SUPERVISOR, **patch}
 
@@ -770,6 +835,17 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     from kazma_core.agent.turn_tasks import KEY as _TURN_TASKS, with_live
 
     seen = {_TURN_TASKS: with_live(state, ledger.task_id)}
+    wait = ledger.waiting_on
+    if wait.get("kind") == "effect_uncertain":
+        from kazma_core.agent.graph_respond import _add_line
+        from kazma_core.agent.task_parking import _format_effect_uncertain_question
+
+        q = _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", ""))
+        shown = any(q in str(m.get("content")).split("\n\n") for m in messages if m.get("role") == "assistant")
+        last = messages and messages[-1].get("role")
+        if last == "user" or (last == "assistant" and wait.get("another_at") and not shown):
+            _add_line(messages, q)
+        return {**seen, "messages": messages, "next_node": NodeName.RESPOND, "task_check_nudge": False}
     return {**(await _check_live_task(ledger, state, thread_id, messages, exit_cause)), **seen}
 
 
@@ -959,11 +1035,9 @@ async def _route_without_task(
     out, unless a request with several parts was answered with no plan (the
     no-plan bounce, once)."""
     if exit_cause == "model_done" and not _ends_with_question(assistant_text):
-        from kazma_core.agent.intent.heuristics import has_several_asks
-
         bounced = int((ledger.counters or {}).get("no_plan_bounce", 0) if ledger is not None else 0)
         bounced = max(bounced, int(state.get("no_plan_bounce", 0) or 0))
-        if bounced == 0 and has_several_asks(user_text) and not _planned_this_turn(messages):
+        if bounced == 0 and assistant_text and should_request_plan(user_text) and not _planned_this_turn(messages):
             if ledger is not None:
                 ledger.counters["no_plan_bounce"] = 1
                 if not await _save_ledger(ledger):
@@ -971,6 +1045,8 @@ async def _route_without_task(
             note = _no_plan_bounce_note(user_text)
             return _back_to_supervisor(
                 _replace_task_ledger_note(messages, note),
+                # A check after the first answer must not restart turn accounting.
+                iteration=max(1, int(state.get("iteration") or 0)),
                 no_plan_bounce=1,
                 task_check_nudge=True,
                 exit_cause="",

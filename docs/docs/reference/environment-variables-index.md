@@ -26,7 +26,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_AUTOLOGIN_HOSTS` | (none) | `kazma_ui.auth` | yes |
 | `KAZMA_AUTO_STORE_BELIEFS` | (none) | `kazma_core.memory.belief_extractor` | yes |
 | `KAZMA_BACKUPS_DIR` | (none) | `kazma_core.paths`, `kazma_core.store_registry` | yes |
-| `KAZMA_BACKUP_RETENTION` | (none) | `kazma_core.backup.universal` | yes |
+| `KAZMA_BACKUP_RETENTION` | (none) | `kazma_core.backup.universal`, `kazma_ui.settings` | yes |
 | `KAZMA_BASE_URL` | (none) | `kazma_core.ide.env_context`, `kazma_core.runtime.local_api` | yes |
 | `KAZMA_BOT_EMAIL` | `""` | `kazma_core.git_identity` | yes |
 | `KAZMA_BOT_NAME` | `""` | `kazma_core.git_identity` | yes |

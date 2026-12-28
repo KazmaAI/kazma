@@ -177,6 +177,13 @@ from any other entry before admission. A full swarm answers `429
 swarm_at_capacity` with `Retry-After`. A stored result keeps each large worker
 output once, referenced from its other places.
 
+Workers normally read 16,000 characters per page, up to 8,000 for either web search even under
+`/unrestricted`, and 2,000 for other tools (16,000 unrestricted). To stay below 60,000 characters, workers
+shorten older results first, keeping the latest two. In a batch of more than about three full pages, earlier
+pages may first appear as previews with rereading instructions. When previews fill the budget, the oldest
+shrink to one line, which also says when a call ended with an error. When lines fill it, the oldest reads
+leave, other calls last.
+
 ### 1.0f What a fault leaves (chaos runs)
 
 `scripts/swarm_chaos.py` injects one fault at a time into a real engine with

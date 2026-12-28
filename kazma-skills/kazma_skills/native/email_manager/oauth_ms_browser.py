@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -114,9 +115,9 @@ async def finish_ms_browser_oauth(code: str, attempt: dict[str, Any]) -> dict[st
     meta = attempt if isinstance(attempt, dict) else {}
     if meta.get("provider") != "microsoft":
         return {"ok": False, "error": "Invalid or expired OAuth state. Try Connect Microsoft again."}
-    cid = _client_id()
-    secret = _client_secret()
-    tenant = meta.get("tenant") or _tenant()
+    cid = await asyncio.to_thread(_client_id)
+    secret = await asyncio.to_thread(_client_secret)
+    tenant = meta.get("tenant") or await asyncio.to_thread(_tenant)
     redirect = meta.get("redirect_uri") or ms_redirect_uri()
     if not cid:
         return {"ok": False, "error": "Microsoft client_id not configured"}
@@ -143,8 +144,6 @@ async def finish_ms_browser_oauth(code: str, attempt: dict[str, Any]) -> dict[st
     if not (payload.get("access_token") or ""):
         return {"ok": False, "error": "No access_token from Microsoft"}
     if meta.get("account"):
-        import asyncio
-
         from kazma_skills.native.email_manager.oauth_ms import store_microsoft_account_tokens
 
         try:
@@ -162,7 +161,7 @@ async def finish_ms_browser_oauth(code: str, attempt: dict[str, Any]) -> dict[st
         from kazma_skills.native.email_manager.oauth_ms import store_microsoft_calendar_tokens
 
         try:
-            address = store_microsoft_calendar_tokens(payload)
+            address = await asyncio.to_thread(store_microsoft_calendar_tokens, payload)
         except RuntimeError as exc:
             return {"ok": False, "purpose": "calendar", "error": str(exc)}
         logger.info("[calendar.oauth] Outlook Calendar tokens stored")
@@ -177,7 +176,7 @@ async def finish_ms_browser_oauth(code: str, attempt: dict[str, Any]) -> dict[st
     from kazma_skills.native.email_manager.credentials import VaultWriteFailed
 
     try:
-        address = store_microsoft_tokens(payload, cid)
+        address = await asyncio.to_thread(store_microsoft_tokens, payload, cid)
     except VaultWriteFailed as exc:  # never "connected" over a token not kept (FA-104)
         return {"ok": False, "purpose": "mail", "code": "vault_unavailable", "error": str(exc)}
     logger.info("[email.oauth] Microsoft Graph browser OAuth tokens stored")

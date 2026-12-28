@@ -30,6 +30,11 @@ LONG_POST = "Kazma metrics — " + "x" * 260 + " END"
 #: Always-ask tools that do not act in public, and why: their card keeps the
 #: ordinary header and says it asks every time.
 NOT_PUBLIC = {
+    "git_commit": "records a local commit",
+    "git_push": "updates a configured remote, which may be private",
+    "git_pull": "integrates changes locally",
+    "git_merge": "merges local history",
+    "git_checkout": "changes the working tree",
     "request_path_access": "widens what the file tools may read or write for "
     "the session; nothing leaves the machine",
     "vault_retrieve": "puts a stored secret into the model's context; nothing is published",

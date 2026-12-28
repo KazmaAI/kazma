@@ -302,6 +302,8 @@ GET /api/email/accounts
 - Sandbox never sends real mail.  
 - Graph OAuth is the recommended M365 path; IMAP/POP basic auth only works when the tenant still allows it.  
 - POP is inbox-oriented (no folders/labels/drafts, and no Trash: a mail can only be deleted for good); prefer IMAP or OAuth when possible.
+- POP mail is preview-only when the server omits its unique ID (UIDL), repeats it or gives an invalid one.
+- If a preview is unreadable, Kazma marks that row and tries up to three more sign-ins to read the remaining previews.
 
 ## Related
 

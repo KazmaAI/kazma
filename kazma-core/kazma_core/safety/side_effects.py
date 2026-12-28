@@ -25,6 +25,7 @@ Design
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -37,7 +38,7 @@ __all__ = [
     "SemanticTier", "UNCARDED_EFFECTS",
     "ToolEffectProfile", "get_effect_profile", "classify_mcp_tool_effect",
     "DESTINATIONS", "MCP_DESTINATION_FIELDS", "REACH", "destination_defaults",
-    "destination_fields", "is_plain_read", "is_read_only", "reach",
+    "command_segments", "git_write_call", "destination_fields", "is_plain_read", "is_read_only", "reach",
     "read_only_arguments", "requires_semantic_check",
     "requires_security_approval", "writes_only_working_state",
 ]
@@ -555,20 +556,51 @@ _GH_CHANGES = frozenset({"create", "merge", "close", "reopen", "edit", "delete",
 _PUBLISHES = {"npm": "publish", "twine": "upload", "docker": "push", "cargo": "publish", "gem": "push"}
 
 
-def _segments(command: str) -> list[list[str]]:
+def git_write_call(tool: str, arguments: Any) -> bool:
+    """Read the graph arguments or the registry's JSON."""
+    if tool not in {"shell_exec", "exec", "run_command"} or arguments is None:
+        return False
+    from kazma_core.agent.task_ledger import is_git_write_command
+
+    try:
+        if isinstance(arguments, str):
+            if not arguments.lstrip().startswith(("{", "[", '"')):
+                return is_git_write_command(arguments)
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                return arguments.lstrip().startswith(("{", "[")) or is_git_write_command(arguments)
+            if isinstance(arguments, str):
+                return is_git_write_command(arguments)
+        return not isinstance(arguments, dict) or any(
+            not isinstance(arguments[k], str) or is_git_write_command(arguments[k])
+            for k in ("command", "cmd") if k in arguments)
+    except (ValueError, MemoryError, RecursionError):
+        return True
+
+
+def command_segments(command: str, *, strict: bool = False) -> list[list[str]]:
     """*command*'s simple commands (split at ``;``, ``&&``, ``||`` and
     ``|``), each its words. Linear: one pass over the text."""
     import shlex
 
     try:
-        lexer = shlex.shlex(str(command or ""), posix=True, punctuation_chars=";&|")
+        separators = ";&|()\r\n\x60" if strict else ";&|"
+        lexer = shlex.shlex(str(command or ""), posix=True, punctuation_chars=separators)
         lexer.whitespace_split = True
+        if strict:
+            # Retain Windows paths and inspect every line, including substitutions.
+            lexer.whitespace = " \t"
+            lexer.commenters = ""
+            lexer.escape = ""
         tokens = list(lexer)
     except ValueError:
+        if strict:
+            raise
         tokens = str(command or "").split()
     out: list[list[str]] = [[]]
     for token in tokens:
-        if token and set(token) <= set(";&|"):
+        if token and set(token) <= set(separators):
             out.append([])
         else:
             out[-1].append(token)
@@ -578,7 +610,7 @@ def _segments(command: str) -> list[list[str]]:
 def _command_reaches_out(command: str) -> bool:
     """Whether a shell command sends, pushes or publishes outside this
     machine (module table above). Unknown words are local."""
-    for seg in _segments(command):
+    for seg in command_segments(command):
         program = seg[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
         rest = [w.lower() for w in seg[1:]]
         if program == "git" and "push" in rest:

@@ -64,11 +64,13 @@ COPY . .
 # --only-binary: wheels only (every locked package has one for this image's
 # Python); a package that stops shipping one fails the build, never runs
 # its setup.py here (SonarCloud review, 2026-11-16).
+# --no-deps: the exported set is whole. It leaves orjson out ([tool.uv] in
+# pyproject.toml), and pip asked for it: no image was built from 22 December 2026.
 COPY --from=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 /uv /usr/local/bin/uv
 RUN uv export --locked --no-emit-project --format requirements-txt \
         --extra rag --extra postgres --extra document-platform --group build \
         -o /tmp/kazma-requirements.txt \
-    && pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/kazma-requirements.txt \
+    && pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r /tmp/kazma-requirements.txt \
     && pip install --no-cache-dir --no-deps --no-build-isolation -e . \
     && rm /tmp/kazma-requirements.txt
 

@@ -970,6 +970,7 @@ class _EffectJournal:
     def inspect(
         self, thread_id: str, *, limit: int = 200,
         turn_ids: list[str] | None = None, space: str | None = None,
+        open_since: float | None = None, settled_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Read receipt metadata without exposing results or changing state.
 
@@ -1011,11 +1012,27 @@ class _EffectJournal:
                 else:
                     where += " AND space = ?"
                 args.append(space)
-            args.append(min(1000, max(1, limit)))
+            extra = ""
+            order = " ORDER BY started_at DESC"
+            if settled_only:
+                if "answer" not in columns:
+                    return []
+                where += " AND answer IN ('again', 'went_out', 'skip')"
+            elif open_since is None:
+                order += " LIMIT ?"
+                args.append(min(1000, max(1, limit)))
+            else:
+                # Restart needs every open receipt, even behind a page of completed calls.
+                where += " AND started_at >= ? AND (state != 'completed' OR result_uncertain)"
+                args.append(open_since)
+                if "answer" in columns:
+                    where += " AND answer NOT IN ('again', 'went_out', 'skip')"
+                if "step" in columns:
+                    extra = "step, "
             rows = conn.execute(
-                "SELECT effect_id, thread_id, tool, state, started_at, completed_at, "
+                "SELECT effect_id, thread_id, tool, state, started_at, completed_at, " + extra +
                 "json_extract(result_json, '$.effect_uncertain') AS result_uncertain "
-                "FROM tool_effects WHERE " + where + " ORDER BY started_at DESC LIMIT ?",
+                "FROM tool_effects WHERE " + where + order,
                 args,
             ).fetchall()
             return [dict(row) for row in rows]
@@ -1167,8 +1184,8 @@ def _fence_of(state: dict[str, Any], name: str, arguments: Any, *, outside: bool
     task, step = "", ""
     if scope:
         task = scope
-    elif outside:
-        task, step, _kind = _plan_of(state)
+    else:  # a local call's step is only a note: an unreadable plan doesn't keep it back
+        task, step, _kind = _plan_of(state, strict=outside)
     seen, held = _seen_receipts(state)
     return Fence(
         turn_at=str(state.get("created_at") or ""), process=_PROCESS,

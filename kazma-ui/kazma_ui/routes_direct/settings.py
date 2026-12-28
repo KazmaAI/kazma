@@ -16,7 +16,7 @@ from kazma_core.background import spawn_background
 from kazma_core.errors import safe_error
 
 from kazma_ui.rate_limit import rate_limit
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,8 @@ def register_settings_routes(self: Any) -> None:
             return invalid_json_response()
         if not isinstance(body, dict):
             return JSONResponse({"ok": False, "error": "a JSON object is required"}, status_code=422)
+        if (refused := check_switches(body, "merge_knowledge_into_chat", "explain_recall", "smart_search")) is not None:
+            return refused
         try:
             from kazma_core.config_store import get_config_store
 
@@ -83,29 +85,13 @@ def register_settings_routes(self: Any) -> None:
                     except SettingRejected as exc:
                         return JSONResponse({"ok": False, "error": safe_error(exc)}, status_code=422)
                     items.append((key, value, category))
-            if "merge_knowledge_into_chat" in (body or {}):
-                items.append(
-                    (
-                        "memory.v2.merge_knowledge_into_chat",
-                        bool(body["merge_knowledge_into_chat"]),
-                        "memory",
-                    )
-                )
-            if "explain_recall" in (body or {}):
-                items.append(
-                    (
-                        "memory.v2.explain_recall",
-                        bool(body["explain_recall"]),
-                        "memory",
-                    )
-                )
+            for field in ("merge_knowledge_into_chat", "explain_recall"):
+                if field in body:
+                    items.append((f"memory.v2.{field}", body[field], "memory"))
+
             def _save() -> None:
-                store = get_config_store()
-                if items and hasattr(store, "batch_set"):
-                    store.batch_set(items)
-                else:
-                    for k, v, c in items:
-                        store.set(k, v, category=c)
+                if items:
+                    get_config_store().batch_set(items)
 
             # Off the loop: a settings write is a database round trip.
             await asyncio.to_thread(_save)

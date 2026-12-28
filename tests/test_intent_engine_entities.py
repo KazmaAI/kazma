@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from kazma_core.agent.intent.entities import resolve_entities
+from kazma_core.agent.intent.entities import _EXPLICIT_PATH_RE, resolve_entities
 from kazma_core.agent.intent.heuristics import detect_acts
 from kazma_core.agent.intent.types import ActKind, EntitySet
 
@@ -66,6 +66,14 @@ class TestAttachmentResolution:
         entities = resolve_entities(text=text, attachments=atts, acts=acts)
         assert len(entities.files) == 1
         assert entities.files[0].filename == "cal.pdf"
+
+    @pytest.mark.parametrize(("text", "found"), [
+        ("read docs/a-b.pdf and /srv/x.md, ./c.TXT", ["docs/a-b.pdf", "srv/x.md", "c.TXT"]),
+        (r"C:\notes\خطة.docx", [r"notes\خطة.docx"]),
+        ("a.pdf.b a.mdx --.csv", ["a.pdf"]),
+    ])
+    def test_the_names_a_text_holds(self, text, found):
+        assert [m[3] for m in _EXPLICIT_PATH_RE.finditer(text)] == found
 
     def test_no_global_mtime_scan(self, tmp_path):
         """Do NOT pick up files from global attachments dir when attachments=[]."""

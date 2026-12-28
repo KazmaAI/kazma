@@ -670,7 +670,8 @@ def test_smart_search_needs_a_switch_on_import_and_in_settings(journal, monkeypa
     path = "/api/settings/memory/merge-kb"
     with TestClient(app) as client:
         assert not kb_smart_search_enabled() and not client.get(path).json()["smart_search"]
-        assert client.put(path, json={"smart_search": bad}).status_code == 422
+        response = client.put(path, json={"smart_search": bad})
+        assert response.status_code == 400 and "smart_search" in response.json()["error"]
         assert client.put(path, json={"smart_search": True}).status_code == 200
         assert kb_smart_search_enabled() and client.get(path).json()["smart_search"]
 

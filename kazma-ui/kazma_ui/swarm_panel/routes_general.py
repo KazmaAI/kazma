@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from kazma_ui.json_body import switch_error
 
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
 from kazma_ui.swarm_panel.routes_approvals import valid_approval_id
@@ -128,6 +129,8 @@ def register_general_routes(
     @router.put("/api/swarm/output-target")
     def set_output_target(payload: dict[str, Any]) -> JSONResponse:
         """Set or clear the swarm output-routing target."""
+        if message := switch_error(payload, "clear", "enabled"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         svc = get_swarm_service()
         if svc.get_config_store() is None:
             return JSONResponse(

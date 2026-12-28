@@ -100,6 +100,35 @@ for (const lang of ["en", "ar"]) {
 
 for (const [search, box, list] of [["searchHub", "hubQuery", "hubResults"],
   ["searchMarketplace", "marketQuery", "marketResults"]]) {
+  for (const lang of ["en", "ar"]) {
+    test(`${lang}: ${search} reports only the current failure`, async () => {
+      const page = skills(lang);
+      const app = page.app;
+      const error = box === "marketQuery" ? "marketError" : "hubError";
+      app[box] = "tide";
+      app[search]();
+      const late = page.last();
+      app[search]();
+      await page.last().reply(502, { error: "failed" });
+      assert.ok(app[error]);
+      assert.equal(app[error], page.say("skills.search_failed"));
+      if (error === "marketError") {
+        app[search]();
+        await page.last().reply(429, { error: "rate_limited" });
+        assert.equal(app.marketError, page.say("skills.search_limit"));
+        app[search]();
+        await page.last().reply(429, { error: "rate_limited", retry_after: 25 });
+        assert.equal(app.marketError, page.say("skills.search_wait", { seconds: 25 }));
+        assert.equal(app.marketResultsLoaded, false);
+      }
+      app[search]();
+      assert.equal(app[error], "");
+      await page.last().reply(200, []);
+      await late.reply(500, {});
+      assert.equal(app[error], "");
+      if (error === "marketError") assert.equal(app.marketResultsLoaded, true);
+    });
+  }
   test(`${search}: the results are those of the words in the box`, async () => {
     const page = skills("en");
     const type = (words) => { page.app[box] = words; page.app[search](); };

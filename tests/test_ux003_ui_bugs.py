@@ -179,7 +179,7 @@ class TestCostBreakerType:
     def test_cost_breaker_forces_respond(self, supervisor_py):
         halt_idx = supervisor_py.find("cost_breaker.should_halt()")
         assert halt_idx > 0
-        body = supervisor_py[halt_idx:halt_idx + 800]
+        body = supervisor_py[halt_idx:supervisor_py.index("\n    # ── ", halt_idx)]
         assert "NodeName.RESPOND" in body
         assert "⚠️" in body
 

@@ -528,7 +528,7 @@ DROPPED_ELSEWHERE = {
     # read-only answer, the spend accounting and the plan fence: each uses
     # its copy after a refused save. (The steer drain no longer saves a
     # copy: the store takes the inbox in one transaction, 2026-12.)
-    "kazma-core/kazma_core/agent/graph_supervisor.py": 9,
+    "kazma-core/kazma_core/agent/graph_supervisor.py": 8,
     # A child run recorded on the record it waits on.
     "kazma-core/kazma_core/agent/child_run_tool.py": 1,
     # get_or_create: a record made here has no read to be stale against, and

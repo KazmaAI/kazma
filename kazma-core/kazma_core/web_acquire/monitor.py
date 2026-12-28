@@ -655,6 +655,7 @@ def _recent_alerts(language):
             continue
         result.append(dict(id=row['id'], title=_LABELS[row['condition']][int(ar)],
             subsystem='Acquisition', status=row['condition'], reason=_detail(row, language),
+            job_status=state.get('jobs', {}).get(row['key'], {}).get('status'),
             callback_id='link:' + row['link'], button_text=(
                 CRAWL_LIMIT_ACTION[int(ar)].format(n=row['action']['next_pages']) if row['condition'] == 'page_cap'
                 else 'عرض التنفيذ والنتائج' if ar else 'View run and results'),

@@ -1,0 +1,254 @@
+"""A task check can finish the answer without talking over it."""
+from __future__ import annotations
+
+import asyncio
+import json
+from copy import copy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from kazma_core.llm_provider import LLMError
+from langgraph.checkpoint.memory import MemorySaver
+
+from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp, _NoopControls, _setup_env
+
+EN = "1. Name the nearest planet.\n2. Give its distance."
+AR = "1. اذكر أقرب كوكب للشمس.\n2. اذكر المسافة."
+def config(limit):
+    return {"configurable": {"thread_id": "check"}, "recursion_limit": limit}
+def question(prompt):
+    return {"thread_id": "check", "messages": [{"role": "user", "content": prompt}]}
+@pytest.fixture
+def runtime(tmp_path, monkeypatch):
+    cs, tl = _setup_env(tmp_path, monkeypatch)
+    cs.get_config_store().set("agent.show_thinking", True, "agent")
+    monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=1, min_wait=0, max_wait=0))
+    try:
+        yield
+    finally:
+        tl.reset_ledger_store()
+        cs.reset_config_store()
+
+class Model:
+    def __init__(self, prompt, second, *, complete=True):
+        self.first = "عطارد." if prompt.startswith(AR) else "Mercury."
+        if complete:
+            self.first += " ٥٨ مليون كم." if prompt.startswith(AR) else " 58 million km."
+        self.second, self.calls = second, []
+
+    async def chat(self, messages, **kwargs):
+        self.calls.append(messages)
+        recovering = self.second in ("retry", "backup", "other", "overflow")
+        assert len(self.calls) <= 2 + (recovering or self.second == "tool")
+        if len(self.calls) == 2:
+            self.tools = kwargs.get("tools")
+            refused, long = (LLMError("no", transient=False, kind=kind) for kind in ("content_refused", "context_overflow"))
+            failures = {"timeout": TimeoutError(), "error": ValueError("check failed"), "refusal": refused, "other": refused,
+                        "overflow": long, "retry": ConnectionError(), "backup": ConnectionError()}
+            if self.second in failures:
+                raise failures[self.second]
+            if self.second == "cut":
+                return _FakeResp(content="partial")
+            if self.second == "tool":
+                return _FakeResp(content="58 km", tool_calls=[SimpleNamespace(id="a", name="web_search", arguments={})])
+        if recovering and len(self.calls) == 3:
+            assert (kwargs.get("model") == "fake-backup") == (self.second in ("backup", "other"))
+            reply = ("تم ✅", "DONE") if self.second in ("other", "overflow") else ("٥٨", "58")
+            return _FakeResp(content=reply[not self.first.startswith("ع")])
+        return _FakeResp(content=[self.first, self.second, "Saved."][len(self.calls) - 1])
+
+    async def chat_stream(self, messages, **kwargs):
+        reply = await self.chat(messages, **kwargs)
+        if len(self.calls) == 2:
+            yield SimpleNamespace(thinking="private-check")
+            if self.second == "cut":
+                yield SimpleNamespace(content="partial")
+                return
+        for char in reply.content:
+            yield SimpleNamespace(content=char)
+        if self.second == "STOP" and len(self.calls) == 2:
+            self.stop()
+            await asyncio.sleep(0)
+        yield SimpleNamespace(response=reply)
+
+@pytest.mark.parametrize("prompt,second,addition", [
+    (EN, "DONE", ""), (EN, "", ""), (EN, '"Done."', ""), (EN, "**DONE**.", ""), (EN, "DONE!", ""),
+    (AR, "«تم».", ""), (AR, "**تم**", ""), (EN, "Mercury. 58 million km.", ""),
+    (EN, "Yes, 8.", "Yes, 8."), (AR, "تم: ٤٠", "تم: ٤٠"),
+    (EN, "DONE\n\nMercury. 58 million km.", ""),
+    (EN, '<tool_call>{"name": "task_plan"}</tool_call>', ""),
+    (EN, "DONE. The distance is 58 million km.", "The distance is 58 million km."),
+    (AR, "تم\n\nالمسافة ٥٨ مليون كم.", "المسافة ٥٨ مليون كم."),
+    (AR, "تم قياس المسافة: ٥٨ مليون كم.", "تم قياس المسافة: ٥٨ مليون كم."),
+    (AR, "المسافة ٥٨ مليون كم.", "المسافة ٥٨ مليون كم."),
+])
+async def test_terminal_answer(runtime, prompt, second, addition, monkeypatch):
+    from kazma_core.agent.turn import run_agent_turn
+    from kazma_core.observability import llm_ledger
+    receipts = AsyncMock()
+    monkeypatch.setattr(llm_ledger, "arecord_llm_call", receipts)
+    monkeypatch.setenv("KAZMA_LLM_STREAM", "0")
+    model = Model(prompt, second, complete=not addition)
+    turn = await run_agent_turn(
+        graph=_build_real_graph(model), thread_id="check",
+        state=question(prompt), config=config(12), persist=False)
+    assert turn.text == model.first + ("\n\n" + addition if addition else "")
+    assert len(model.calls) == 2 and model.tools
+    assert not any("KAZMA:TASK-LEDGER" in m["content"][:20] for m in turn.state["messages"])
+    assert (turn.state["turn_tokens"], turn.state["last_cost_usd"]) == (160, 0.001)
+    assert [call.kwargs["cost_usd"] for call in receipts.await_args_list] == [0.001, 0.001]
+    assert ("تم" if prompt == AR else "DONE") in model.calls[1][-1]["content"]
+
+delivery = pytest.mark.parametrize("prompt,second", [
+    (EN, "DONE"), (AR, "تم"), (EN, "58 million km."), (AR, "٥٨ مليون كم."),
+    (EN, "retry"), (AR, "retry"), (EN, "backup"), (AR, "backup"),
+    (EN, "timeout"), (AR, "refusal"), (EN, "error"), (AR, "cut"), (AR, "تم ✅"), (EN, "other"), (AR, "other"),
+])
+
+def delivery_model(prompt, second, monkeypatch):
+    model = Model(prompt, second, complete=second in ("DONE", "تم"))
+    if second == "retry":
+        monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=2, min_wait=0, max_wait=0))
+    if second in ("backup", "other"):
+        from kazma_core.agent import nonstop
+        backup = copy(model)
+        backup.provider_preset = "groq"
+        monkeypatch.setattr("kazma_core.agent.graph_supervisor._failover_clients", {"fake-backup": backup})
+        monkeypatch.setattr(nonstop, "get_nonstop_config", lambda: nonstop.NonStopConfig(failover=nonstop.FailoverConfig(True, ["fake-backup"])))
+        monkeypatch.setattr("kazma_core.model_registry.get_model_registry", SimpleNamespace)
+        monkeypatch.setattr("kazma_core.observability.model_fallback.report_failover", lambda **_: None)
+    return model
+
+def expected_reply(model, second):
+    if second in ("retry", "backup"):
+        assert len(model.calls) == 3
+        return model.first + ("\n\n٥٨" if model.first.startswith("ع") else "\n\n58")
+    assert len(model.calls) == 2 + (second == "other")
+    extra = {"58 million km.": second, "٥٨ مليون كم.": second}.get(second)
+    return model.first + ("\n\n" + extra if extra else "")
+
+@delivery
+def test_stream_and_row(runtime, prompt, second, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_ui.active_turns import reset_active_turns
+    from kazma_ui.delivery import reset_turn_broker
+    from kazma_ui.session_manager import get_session_manager, reset_session_manager
+    from kazma_ui.sse_chat import create_sse_chat_router
+    model = delivery_model(prompt, second, monkeypatch)
+    app = FastAPI()
+    app.include_router(create_sse_chat_router(graph=_build_real_graph(model, checkpointer=MemorySaver()), system_prompt="You are Kazma."))
+    resets = (reset_session_manager, reset_turn_broker, reset_active_turns)
+    [reset() for reset in resets]
+    try:
+        with TestClient(app) as client:
+            body = client.post("/api/chat/stream", json={"message": prompt, "session_id": "check"}).text
+            rows = get_session_manager().get("check").messages
+            expected = expected_reply(model, second)
+            assert rows[-1]["content"] == expected
+            assert "private-check" not in body + str(rows)
+            tokens = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
+                             for frame in body.split("\n\n") if "event: token\n" in frame)
+            assert tokens == expected
+    finally:
+        [reset() for reset in reversed(resets)]
+
+@delivery
+async def test_app(runtime, prompt, second, monkeypatch):
+    from kazma_gateway.agent_handler.graph import create_graph_handler
+    from kazma_gateway.gateway import IncomingMessage
+    model = delivery_model(prompt, second, monkeypatch)
+    manager = AsyncMock()
+    handler = create_graph_handler(graph=_build_real_graph(model, checkpointer=MemorySaver()), manager=manager, system_prompt="You are Kazma.")
+    await handler(IncomingMessage(platform="telegram", sender_id="telegram:user", text=prompt, context_metadata={"chat_id": "check"}))
+    assert [call.args[0].text for call in manager.send.call_args_list] == [expected_reply(model, second)]
+
+@pytest.mark.parametrize("prompt", [EN, AR])
+async def test_missing_part_may_use_a_tool(runtime, monkeypatch, prompt):
+    said = []
+    monkeypatch.setattr("kazma_core.llm_stream.emit_token_delta", lambda text, **_: said.append(text))
+    model = Model(prompt, "tool")
+    result = await _build_real_graph(model).ainvoke(question(prompt), config(14))
+    told = [(m["role"], m["content"]) for m in result["messages"] if m["role"] in ("assistant", "tool")]
+    assert [text for role, text in told if role == "assistant"] == [model.first, "58 km", "Saved."]
+    assert "ok:web_search" in str(told) and "\n\n58 km" in said
+
+@pytest.mark.parametrize("prompt", [EN, AR])
+async def test_stop(runtime, prompt):
+    from kazma_ui.sse_chat._helpers import _this_turn_assistant_text
+    model = Model(prompt, "STOP")
+    model.stop = asyncio.current_task().cancel
+    graph = _build_real_graph(model, checkpointer=MemorySaver())
+    cfg = config(12)
+    with pytest.raises(asyncio.CancelledError):
+        await graph.ainvoke(question(prompt), cfg)
+    saved = (await graph.aget_state(cfg)).values
+    assert _this_turn_assistant_text(saved["messages"]) == model.first
+
+@pytest.mark.parametrize("prompt", [EN + " Use no tools.", AR + " لا تستخدم أدوات.",
+    EN + " Don't use any tools.", EN + " Use no tools!", AR + " لا تستخدم أي أداة.", AR + " بدون أدوات."])
+async def test_no_tools(runtime, prompt):
+    model = Model(prompt, "Unexpected second call")
+    await _build_real_graph(model).ainvoke(question(prompt), config(12))
+    assert len(model.calls) == 1
+    from kazma_core.agent.task_check import plan_first_note
+    assert not any(plan_first_note(prompt) in m["content"] for m in model.calls[0])
+
+def test_additions():
+    from kazma_core.agent.task_check import answer_addition
+    from kazma_core.agent.json_echo_format import asks_without_tools
+    for first, extra in [("4", "40"), ("Mercury", "Mercury's distance is 58."), ("a 40", "40"), ("٤", "٤٠")]:
+        assert answer_addition(extra, first) == extra
+    assert answer_addition("a\nb\nc", "a\nb") == "c"
+    assert not answer_addition("b", "a\nb\nc")
+    for word in ("Done ✅", "تم ✅", "تمت.", "تَمّ\u200f", "Yes.", "نعم.", "DONE. All parts were answered above.",
+                 "تم. تمت الإجابة على جميع الأجزاء أعلاه."):
+        assert not answer_addition(word, "4")
+    assert not asks_without_tools("Copy this sign:\nDo not use tools")
+
+@pytest.mark.parametrize("stop", ["cost", "tokens", "error"])
+async def test_preserved(runtime, monkeypatch, stop):
+    from kazma_core.agent import turn_token_budget
+    receipts = AsyncMock()
+    monkeypatch.setattr("kazma_core.observability.llm_ledger.arecord_llm_call", receipts)
+    model = Model(AR, "error")
+    monkeypatch.setattr(_NoopControls, "should_halt", lambda self: stop == "cost" and bool(model.calls))
+    monkeypatch.setattr(turn_token_budget, "effective_limit", lambda *_: 80 if stop == "tokens" else None)
+    result = await _build_real_graph(model).ainvoke(question(AR), config(12))
+    assert [m["content"] for m in result["messages"] if m["role"] == "assistant"] == [model.first]
+    assert not result.get("turn_failed") and not result.get("turn_budget_stopped")
+    assert len(model.calls) == (2 if stop == "error" else 1)
+    assert receipts.await_args.kwargs["status"] == ("error" if stop == "error" else "ok")
+
+async def test_only_check_a_finished_answer(runtime, monkeypatch):
+    from kazma_core.agent import steer, task_check
+    messages = [{"role": "user", "content": EN}, {"role": "assistant", "content": ""}]
+    assert not (await task_check.task_check_node({"messages": messages, "exit_cause": "model_done"})).get("no_plan_bounce")
+    model = Model(EN, "Updated.")
+    monkeypatch.setattr(steer, "drain_soft_steers", lambda _: [{"text": "Change it."}] if len(model.calls) == 1 else [])
+    await _build_real_graph(model).ainvoke({"thread_id": "check", "messages": messages[:1]}, config(10))
+    assert "Change it." in str(model.calls[1]) and "[KAZMA_TASK_CHECK]" not in str(model.calls[1])
+
+@pytest.mark.parametrize("stub", [
+    "The server runs on localhost:9090. Let me check the logs.",
+    "The error is at app.py:42. Let me look at that line.",
+    "It is 10:30 now. Let me check your calendar.",
+    "الساعة الآن ١٠:٣٠. Let me check your calendar.",
+])
+def test_stub(stub):
+    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+    assert is_unusable_assistant_content(stub)
+
+async def test_overflow_in_the_check_saves_no_hidden_prompt(runtime, monkeypatch):
+    shorter = AsyncMock(side_effect=lambda messages, **_: messages[-2:])
+    monkeypatch.setattr("kazma_core.agent.semantic_compact.semantic_compact_messages", shorter)
+    result = await _build_real_graph(Model(AR, "overflow")).ainvoke(question(AR), config(12))
+    assert shorter.await_count == 1 and [m["content"] for m in result["messages"] if m["role"] != "system"] == [AR, "عطارد. ٥٨ مليون كم."]
+
+async def test_picture_budget(runtime, monkeypatch):
+    monkeypatch.setattr(_NoopControls, "should_halt", lambda self: True)
+    result = await _build_real_graph(Model(AR, "")).ainvoke({
+        "messages": [{"role": "user", "content": [{"type": "text", "text": AR}]}],
+        "thread_id": "check", "task_check_nudge": True, "no_plan_bounce": 1})
+    assert result["messages"][-1]["role"] == "assistant"
