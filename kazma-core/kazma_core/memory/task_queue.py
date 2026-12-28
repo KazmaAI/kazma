@@ -723,6 +723,8 @@ class _MemoryWorker:
                 try:
                     with _task_space(binding):
                         success = await handler(payload)
+                        if not success and task_type == "native_backup":
+                            task["retry_payload"] = payload
                 finally:
                     _FAILURE_REASONS.reset(reasons_token)
                 await asyncio.to_thread(
@@ -792,6 +794,13 @@ class _MemoryWorker:
                 apply_sqlite_pragmas(conn)
                 now = time.time()
                 token = task.get("lease_token")
+                # Keep backup progress in the same lease-guarded transaction
+                # as the retry, including database waits and operator retries.
+                if "retry_payload" in task:
+                    conn.execute(
+                        "UPDATE memory_task_queue SET payload_json=? WHERE id=? AND lease_token=?",
+                        (json.dumps(task["retry_payload"]), task["id"], token),
+                    )
                 if not success and outage:
                     conn.execute(
                         """UPDATE memory_task_queue

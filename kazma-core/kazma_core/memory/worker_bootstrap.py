@@ -1978,42 +1978,57 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
     the same nightly cadence. The universal backup (ALL DBs + assets + PG)
     is a SEPARATE task (``universal_backup``) so this handler stays fast.
     """
-    try:
-        from kazma_core.memory.backup import perform_native_backups
+    # Each part on its own: a failure of one never keeps the other away.
+    failed: dict[str, str] = {}
+    for part in ("memory", "documents"):
+        if payload.get("pending_parts") and part not in payload["pending_parts"]:
+            continue
+        try:
+            if part == "memory":
+                from kazma_core.memory.backup import perform_native_backups
 
-        retention = int(payload.get("retention", 10))
-        # sqlite3.backup() of both memory DBs: seconds of disk I/O, off the
-        # loop (a loop-stall dump caught _backup_one on it, 2026-09-13).
-        written = await asyncio.to_thread(perform_native_backups, retention=retention)
-        logger.info("[memory_worker] native_backup done: %d file(s)", len(written))
-    except Exception as exc:
-        logger.warning("[memory_worker] native_backup handler failed", exc_info=True)
-        return failed_because(f"The memory backup failed ({type(exc).__name__}); the details are in kazma.log.")
-    # Document store backup is independent — a failure here must not fail the
-    # memory backup that already succeeded.
-    try:
-        from kazma_core.documents.backup import perform_document_backup
+                retention = int(payload.get("retention", 10))
+                # sqlite3.backup() of both memory DBs: seconds of disk I/O, off the
+                # loop (a loop-stall dump caught _backup_one on it, 2026-09-13).
+                written = await asyncio.to_thread(
+                    perform_native_backups, retention=retention, pending=payload.get("pending_databases"),
+                )
+                if written.failed:
+                    payload["pending_databases"] = written.failed
+                    failed[part] = f"not copied: {', '.join(written.failed)}"
+                logger.info("[memory_worker] native_backup done: %d file(s)", len(written))
+            else:
+                from kazma_core.documents.backup import perform_document_backup
 
-        report = await asyncio.to_thread(
-            perform_document_backup,
-            retention=max(1, int(payload.get("retention", 10)) // 2),
-        )
-        if report.get("ok"):
-            logger.info(
-                "[memory_worker] document backup done: %s blob(s)",
-                report.get("copied_blobs", report.get("skipped", 0)),
-            )
-        else:
-            # A backup that ran and did not verify has no "error": say what
-            # its verification found (a damaged or missing file by name).
-            verification = report.get("verification") or {}
-            logger.warning(
-                "[memory_worker] document backup failed: %s",
-                report.get("error") or {key: verification.get(key) for key in
-                                        ("corrupt", "missing", "invalid_inventory") if verification.get(key)},
-            )
-    except Exception:
-        logger.warning("[memory_worker] document backup failed", exc_info=True)
+                report = await asyncio.to_thread(
+                    perform_document_backup, retention=max(1, int(payload.get("retention", 10)) // 2),
+                )
+                if report.get("skipped") and report.get("ok"):
+                    logger.info("[memory_worker] document backup skipped: %s", report["skipped"])
+                elif report.get("ok"):
+                    logger.info("[memory_worker] document backup done: %s blob(s)", report.get("copied_blobs", 0))
+                else:
+                    # A backup that ran and did not verify has no "error": say what
+                    # its verification found (a damaged or missing file by name).
+                    verification = report.get("verification") or {}
+                    logger.warning(
+                        "[memory_worker] document backup %s: %s",
+                        "not complete" if report.get("path") else "not made",
+                        report.get("error") or {key: verification.get(key) for key in
+                                                ("corrupt", "missing", "invalid_inventory") if verification.get(key)},
+                    )
+                    if not report.get("path"):
+                        kind = report.get("error_kind")
+                        failed[part] = f"not made, {kind}" if kind else "not made"
+        except Exception as exc:
+            logger.warning("[memory_worker] %s backup failed", part, exc_info=True)
+            failed[part] = f"not made, {type(exc).__name__}"
+    if failed:
+        # The queue saves this with the failure. Repeating a successful part
+        # would prune an older generation just to replace it with a duplicate.
+        payload["pending_parts"] = list(failed)
+        parts = " and ".join(f"{part} ({why})" for part, why in failed.items())
+        return failed_because(f"The nightly backup of {parts} failed; the details are in kazma.log.")
     return True
 
 
@@ -2050,19 +2065,26 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
 
 async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
     """Run one nightly JSONL + GraphML export of the cognitive state."""
-    try:
-        from kazma_core.memory.export import export_nightly_snapshots
 
-        tenant_id = str(payload.get("tenant_id", "default"))
-        written = await asyncio.to_thread(export_nightly_snapshots, tenant_id=tenant_id)
-        failed = list(getattr(written, "failed", []))
-        if failed:
-            # A failed piece is a failed export (Memory audit M20): the queue
-            # retries it, then keeps it as a dead letter.
-            logger.warning("[memory_worker] nightly_export of %s incomplete: %s", tenant_id, ", ".join(failed))
-            return failed_because(f"The nightly export left out: {', '.join(failed)}.")
-        logger.info("[memory_worker] nightly_export done: %d file(s)", len(written))
+    async def export() -> bool:
+        try:
+            from kazma_core.memory.export import export_nightly_snapshots
 
+            tenant_id = str(payload.get("tenant_id", "default"))
+            written = await asyncio.to_thread(export_nightly_snapshots, tenant_id=tenant_id)
+            failed = list(getattr(written, "failed", []))
+            if failed:
+                # A failed piece is a failed export (Memory audit M20): the queue
+                # retries it, then keeps it as a dead letter.
+                logger.warning("[memory_worker] nightly_export of %s incomplete: %s", tenant_id, ", ".join(failed))
+                return failed_because(f"The nightly export left out: {', '.join(failed)}.")
+            logger.info("[memory_worker] nightly_export done: %d file(s)", len(written))
+            return True
+        except Exception as exc:
+            logger.warning("[memory_worker] nightly_export handler failed", exc_info=True)
+            return failed_because(f"The nightly export failed ({type(exc).__name__}); the details are in kazma.log.")
+
+    async def check_mirror() -> None:
         # M-04 guard: nightly mirror-drift assertion (audit
         # AUDIT_MEMORY_SYSTEM_2026-08-24). Tombstone propagation should keep
         # this at zero; a non-zero count means dead facts are live in the
@@ -2089,10 +2111,10 @@ async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
                 )
         except Exception:
             logger.debug("[memory_worker] mirror drift check skipped", exc_info=True)
-        return True
-    except Exception as exc:
-        logger.warning("[memory_worker] nightly_export handler failed", exc_info=True)
-        return failed_because(f"The nightly export failed ({type(exc).__name__}); the details are in kazma.log.")
+
+    result = await export()
+    await check_mirror()
+    return result
 
 
 async def _handle_connector_health(payload: dict[str, Any]) -> bool:
@@ -2148,7 +2170,10 @@ async def _handle_restic_maintenance(payload: dict[str, Any]) -> bool:
         # whole restored backup (vault and .env) in the temp folder.
         from kazma_core.backup.restore_drill import sweep_drill_leftovers
 
-        await asyncio.to_thread(sweep_drill_leftovers)
+        try:
+            await asyncio.to_thread(sweep_drill_leftovers)
+        except (ImportError, OSError, RuntimeError, ValueError):
+            logger.warning("[memory_worker] drill cleanup failed", exc_info=True)
         if not await asyncio.to_thread(restic_available):
             return True
         password, _ = await asyncio.to_thread(ensure_password)
@@ -2317,7 +2342,12 @@ def _snapshot_pg_to_restic(path: Any) -> list[str]:
             alert_missing_password("memory worker pg dump")
             return sorted(paths)
         for name, repo in paths.items():
-            res = backup(repo, password, [str(path)], tags=["kazma", "pg"])
+            try:
+                res = backup(repo, password, [str(path)], tags=["kazma", "pg"])
+            except Exception:
+                logger.warning("[memory_worker] pg dump copy to %s raised", name, exc_info=True)
+                failed.append(name)
+                continue
             if res.ok:
                 logger.info("[memory_worker] pg dump snapshotted to %s", name)
             else:
