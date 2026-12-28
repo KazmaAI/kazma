@@ -18,24 +18,24 @@ Chat turn
   ├─ Personal memory (V2): beliefs + episodes  → memory_state.db
   ├─ Knowledge Library (optional inject)       → knowledge_* stores
   └─ Optional scale adapters
-       • pgvector (auto when Postgres DSN is set) / Qdrant
+       • pgvector (auto when a Postgres DSN is set and that server ships it) / Qdrant
        • Postgres dual-mirror or state.role=primary
-       • Neo4j (dual-write; Dashboard still paints SQLite)
+       • Neo4j (dual-write; Memory map still paints SQLite)
 ```
 
 | Store | Role | Default |
 |-------|------|---------|
 | V2 cognitive | “Who I am / what we said” | SQLite primary on one node |
 | Knowledge Library | “What the docs say” + citations | Separate store |
-| Dense vectors | Episode/belief embeddings | sqlite-vec → **pgvector** when you leave one node |
+| Dense vectors | Episode/belief embeddings | sqlite-vec → **pgvector** once Kazma has a Postgres address and that server ships it ("Dense engine" in [Memory & RAG](./memory-and-rag.md#recall--post-turn)) |
 | Neo4j | Dual-write of belief triples | **Optional** |
 | Postgres | Multi-process state mirror / primary | **Optional** |
 
 ## Operator checklist
 
 1. **Personal memory** — defaults; chat “Remember my favorite color is teal.” then “What color?”  
-2. **Docs** — ingest Knowledge Library; keep **Inject Knowledge into chat** on (Settings → **Memory**).  
-3. **Federated search** — Dashboard → Search all knowledge → **Federated** (`MEM` / `KB` chips).  
+2. **Docs** — ingest a Knowledge Library, turn on its **Auto-inject** toggle and keep **Inject Knowledge Library into every chat turn** on (Settings → **Memory**).
+3. **Federated search** — Memory → Search memory → **Include the Knowledge Library** → **Search** (`MEM` / `KB` chips).
 4. **Explain recall** (on by default) — Settings → Memory → **Explain recall**; each turn's **Memory used** row names the channels that found each memory.  
 5. **Smart Knowledge search** (optional) — expand inject to all active libs on technical questions.  
 6. **Memory admin (`/memory`)** — graph + entities/beliefs (below).  
@@ -49,18 +49,18 @@ Use this page to clean topology without raw SQL.
 
 | Goal | How |
 |------|-----|
-| See the belief graph | Top **Graph & health** canvas; Refresh if labels look stale. Truncation banner also reports **connections hidden by the node cap**. |
-| Group / ungroup a node | Inspect → **Group under→** (click parent) or **Ungroup**. View-only — beliefs are untouched. |
-| Find an entity beyond the top 150 | Entities search box → type the name/alias (FTS5, diacritic-insensitive); use **Load more** if "Showing X of Y" shows more |
-| Rename hub “You” → brand name | Entities: find person **User** / `ent_…` or hub → **Rename** → e.g. `Mubder`. Canvas hub should show that name. |
+| See the belief graph | Top **Memory map** canvas. Use **Reload the map** if labels look stale. Truncation banner also reports **connections hidden by the node cap**. |
+| Group / ungroup a node | Inspect → **Place under…** (click parent) or **Unplace**. View-only — beliefs are untouched. |
+| Find an entity beyond the top 150 | Clean up memory → Things search box → type the name/alias (FTS5, diacritic-insensitive); use **Load more** if "Showing X of Y" shows more |
+| Rename hub “You” → brand name | Clean up memory → Things → find person **User** / `ent_…` or hub → **Rename** → e.g. `Mubder`. Canvas hub should show that name. |
 | Rename a project node | Click node or entity row → **Rename** (id stays `shipx`; label becomes `ShipX`) |
-| Focus list ↔ graph | Click a row to zoom the canvas; click a node to highlight the list |
-| Fix a wrong belief | Beliefs tab → **Edit** (single modal: object / predicate / subject) |
-| Undo a mistaken edit/invalidate | Click **[Undo]** on the action toast (60s window) — or restore from Maintenance → backups for older mistakes |
-| Merge duplicate shells | Set Src + Tgt → **Merge** (beliefs rewired to target; receipt shows the count) |
-| Link two entities | Src + Tgt + predicate → **Link** |
-| Drop junk beliefs | Select → **Invalidate** |
-| Why was a belief used? | Click a belief → drawer shows "recalled N× · last … · from `episode`"; **Probe from this belief** to see neighbors |
+| Focus list ↔ graph | Click a row to zoom the canvas; double-click a node to highlight the list |
+| Fix a wrong belief | Clean up memory → Facts tab → **Edit** (one form: subject / predicate / object) |
+| Undo a mistaken edit/invalidate | Click **[Undo]** on the action toast (60s window). For an older mistake an admin can go back to a backup: Health and maintenance → Backups and upkeep → **Show backups**. That replaces all of memory, in every space: edits, joins and saved notes made since are lost, conversations since are read again, and what you asked Kazma to forget stays forgotten |
+| Merge duplicate shells | Set From + To → **Join into one** (beliefs rewired to target; receipt shows the count) |
+| Link two entities | From + To + Relation → **Connect** |
+| Drop junk beliefs | Select → **Remove selected** |
+| Why was a belief used? | Click a belief → drawer shows the recall count, last recall, source and any recorded episode or session. Use **What would Kazma recall with this?** to see neighbors |
 
 ### Hub identity note
 
@@ -82,13 +82,14 @@ Includes isolation, KB toggles, backends, Neo4j Test/Sync, **and embedder** (no 
 | `memory.backends.*` | Vector / state / graph adapters + failover |
 | Graph provider `neo4j` | Dual-write triples; topology **paint** stays SQLite |
 | `tenant_mode` | Retired. Memory is kept per space. An install that stored `per_platform` or `per_user` keeps it until its owner ends it in Settings → Memory; nothing can choose one again. |
-| `KAZMA_MEMORY_ENFORCE_TENANT=1` | Scope every `/api/memory` route by the request tenant -- reads, counts, mutations, undo, hygiene, graph-clear (always on in production and multi-user; off = `default`) |
+| `KAZMA_MEMORY_ENFORCE_TENANT=1` | Scope every `/api/memory` route by the request tenant -- reads, counts, mutations, undo, hygiene, graph-clear (always on in production, multi-user and with Spaces on; off = `default`). The task queue, reconsolidation and evaluation cover the whole install and are for admins |
 
 ## Neo4j
 
 `kazma setup install` sets Neo4j up on Windows and Linux (Express and Full,
 since 2026-11-13): a generated password in the install's `.env`, Neo4j on
-Kazma's container engine, and Kazma pointed at it. By hand:
+Kazma's container engine, and Kazma pointed at it. By hand, install the `neo4j`
+Python driver first (Settings → Packages), then:
 
 ```bash
 # KAZMA_NEO4J_PASSWORD=<a long random value> in .env, then:
@@ -102,10 +103,10 @@ Choose a strong password before starting Compose; an unset password refuses
 startup. The published HTTP and Bolt ports bind to loopback. Its heap and page
 cache are 512 MB each (`KAZMA_NEO4J_HEAP`, `KAZMA_NEO4J_PAGECACHE` in `.env`).
 
-Or UI: Graph store **Neo4j** → Save → **Test Neo4j** → **Sync beliefs → Neo4j** (or wait for the next maintenance pass, within 15 minutes).
+To connect to a running server in the UI, choose Graph store **Neo4j** → enter the URL and password → Save → **Test Neo4j** → **Sync beliefs → Neo4j** (or wait for the next maintenance pass, within 15 minutes).
 
 - Masked password `***` in the form does **not** wipe the vault secret on Test.  
-- **Clear graph** invalidates SQLite beliefs **and** deletes that tenant's Neo4j edges written by this install. If Neo4j was down during the clear, the next maintenance pass removes them.  
+- **Clear graph** invalidates SQLite beliefs **and** deletes that tenant's Neo4j edges written by this install. If Neo4j was down during the clear, maintenance removes them after it responds again, over several passes if necessary.
 - Do **not** make Neo4j a required install for single-user setups.
 
 ## Maintenance
@@ -117,7 +118,7 @@ Or UI: Graph store **Neo4j** → Save → **Test Neo4j** → **Sync beliefs → 
 | global reconsolidation (dedupe + re-embed + count recompute) | ~24h; **auto-partitions** large corpora |
 | memory graph sync (the Neo4j copy: changed facts each pass, every fact daily) | 15 min, when Neo4j is the graph store |
 
-Dashboard: **Run reconsolidation**, queue **retry** / **Clear failed**, component health board.
+Admins can open Memory → Health and maintenance for **Merge duplicate facts now**, queue **retry** / **Delete failed tasks**, and the component health board.
 
 ## What not to do
 
@@ -125,7 +126,7 @@ Dashboard: **Run reconsolidation**, queue **retry** / **Clear failed**, componen
 - Do **not** require Neo4j for a normal install.  
 - Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until `python scripts/reconcile_memory_mirror.py --dry-run` reports no dead-in-mirror / only-in-mirror rows.  
 - Do **not** treat “memory V2” as a product version entity (hygiene blocks subjects like `kazma_v2_4_0`).  
-- Do **not** rewrite belief **subject** ids by hand to “fix” labels — use **Rename** (display) or **Merge** (identity).  
+- Do **not** rewrite belief **subject** ids by hand to “fix” labels — use **Rename** (display) or **Join into one** (identity).
 - Do **not** expect empty person shells with zero beliefs to appear as extra graph nodes — self shells focus the hub.
 
 ## Related

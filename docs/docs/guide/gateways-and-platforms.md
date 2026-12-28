@@ -12,7 +12,7 @@ description: Kazma Gateways & Platforms — code-audited reference (unified docs
 
 ## 1. Architecture
 
-Kazma's gateway package (`kazma-gateway/kazma_gateway/`) was refactored from a single `agent_handler.py` into an **`agent_handler/` package** (decomposition noted in `agent_handler/__init__.py:4`). The shape is:
+Kazma's gateway package (`kazma-gateway/kazma_gateway/`) was refactored from a single `agent_handler.py` into an **`agent_handler/` package** (decomposition noted in `agent_handler/__init__.py:3`). The shape is:
 
 ```mermaid
 flowchart LR
@@ -122,7 +122,9 @@ With Spaces enforced, chat access follows linked accounts. Otherwise, configure 
 - on Telegram, a private chat Kazma already uses to reach you: the guard's alert chat (`guard.telegram.chat_id`, Settings → Alerts) or the delivery chat (`connectors.telegram.swarm_chat_id`). A group or channel id is never taken as a person;
 - on any platform, a `platform:id` entry of `KAZMA_GATEWAY_ADMINS` (for example `discord:123456789012345678` or `slack:U0123ABCD`).
 
-Discord and Slack keep no owner's user id anywhere else, so with an empty list and no admin entry they answer no one until you add yourself. With Spaces enforced, linked accounts and assigned permissions determine access. Otherwise, the gateway's administrator and platform allowlist rules apply: the owner's account Kazma knows is an admin there (approvals, `/config`), as a listed user is.
+Discord and Slack keep no owner's user id anywhere else, so with an empty list and no admin entry they answer no one until you add yourself.
+
+Who is an admin there (answers approvals, uses `/config`)? With Spaces on it is the chat account linked to this install's admin, and an approval card is answered by the person it waits for. With Spaces off it is only the people `KAZMA_GATEWAY_ADMINS` names. When that is not set, it is everyone on the platform's list, and when that list is empty too, the owner's account Kazma knows.
 
 A refused sender writing to the bot in a direct message is told, at most once a day, that the bot is private, what their user id is, and where the owner adds it, in the language they wrote in. In a group, a server channel or a Slack channel the refusal is silent. A native `/kazma` command answers the same words privately (only the person who ran it sees them). Every refusal is recorded and logged with its reason, as in [2.4](#connector-test).
 
@@ -138,7 +140,7 @@ Kazma talks on WhatsApp through Meta's **WhatsApp Cloud API**, with a business p
 |---|---|
 | Class | `WhatsAppAdapter`, `name = "whatsapp"`. |
 | Receive | A **webhook**: Meta sends every message to `/api/webhooks/whatsapp` on Kazma's public address (`KAZMA_PUBLIC_URL`). There is no polling, so Kazma must be reachable from the internet, for example through a Cloudflare Tunnel. |
-| Who is calling | Meta verifies the webhook with a GET challenge and verify token. Kazma checks the `X-Hub-Signature-256` signature on incoming POST notifications using the Meta app secret, before it reads anything, and answers 401 to a call without a valid one. With no app secret saved it answers no call at all. |
+| Who is calling | Meta verifies the webhook with a GET challenge and verify token. Kazma checks the `X-Hub-Signature-256` signature on incoming POST notifications using the Meta app secret, before it does anything with the message, and answers 401 to a call without a valid one. With no app secret saved it refuses every message (503). |
 | Send | Graph API `POST /<phone number id>/messages`, with the access token in a header, never in an address. Answers are converted to WhatsApp's own marks (`*bold*`, `_italic_`, code kept as written) and split at 4,096 characters. Links get no preview. |
 | Reads | Text, photos, documents (downloaded and handed on as files), voice notes (transcribed by the same speech-to-text as the other chat apps), and Kazma's own buttons. A sticker, location, contact or reaction is recorded and not answered. |
 | Approvals | Reply buttons: **Approve**, **Deny** and **Approve for task**. A question with more than three choices is a list. A public action (an X post) names itself on its button and has no task approval, as on every chat app. |
@@ -213,12 +215,12 @@ state["_gateway"] = {
 
 After `graph.ainvoke()` completes (`agent_handler/graph.py:2574`), the handler does `ctx = await _store.get(thread_id)` to **rehydrate** platform IDs, then routes via `_build_target_id(platform, ctx)` (`store.py:304`):
 
-- `chat_id` when available (Telegram)
+- `chat_id` when available (Telegram/WhatsApp)
 - a Discord thread ID where present
 - otherwise `channel_id` (Discord/Slack)
 - Produces platform-prefixed IDs like `"telegram:12345"`.
 
-> **Persistence by design:** Session entries are **not** deleted after a reply (`graph.py:2569-2574`) so crash-recovery routing can rehydrate context. Stale entries are evicted lazily by a 300-second TTL (`graph.py:52,2722`, `sessions/ttl.py:23`).
+> **Persistence by design:** Session entries are **not** deleted after a reply (`graph.py:2569-2574`) so crash-recovery routing can rehydrate context. Stale entries are evicted lazily by a 300-second TTL (`graph.py:878,2722`, `sessions/ttl.py:23`).
 
 ---
 
@@ -231,7 +233,7 @@ The SessionStore holds platform IDs ↔ thread_id mappings — **never** the gra
 | `SessionStore` (abstract) | `gateway.py:257` | `get`, `put`, `delete`, optional `evict_older_than`. |
 | `_InMemoryStore` | `agent_handler/store.py:158` | Testing/fallback; tracks monotonic timestamps for TTL. |
 | SQLite `SessionStore` | `stores/sqlite.py` | Persistent. |
-| LangGraph checkpointer | `stores/checkpoint.py` | Used by the UI for conversation state (`app.py:724`). |
+| LangGraph checkpointer | `stores/checkpoint.py` | Used by the UI for conversation state (`app.py:2124–2136`). |
 
 The `IncomingMessage` docstring (`gateway.py:114`) states it plainly: *"The Brain never touches platform-specific fields. Raw platform IDs live inside context_metadata."*
 

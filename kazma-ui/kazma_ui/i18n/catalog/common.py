@@ -354,6 +354,29 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "غير محفوظ",
         "en": "unsaved",
     },
+    "ide.review_more.zero": {"en": "Show the other {n} lines", "ar": "لا أسطر متبقية"},
+    "ide.review_more.one": {"en": "Show the other {n} line", "ar": "عرض السطر المتبقي"},
+    "ide.review_more.two": {"en": "Show the other {n} lines", "ar": "عرض السطرين المتبقيين"},
+    "ide.review_more.few": {"en": "Show the other {n} lines", "ar": "عرض {n} أسطر متبقية"},
+    "ide.review_more.many": {"en": "Show the other {n} lines", "ar": "عرض {n} سطرًا متبقيًا"},
+    "ide.review_more.other": {"en": "Show the other {n} lines", "ar": "عرض {n} سطر متبقٍ"},
+    "ide.review_less": {"en": "Show fewer lines", "ar": "عرض أسطر أقل"},
+    "ide.review_omitted": {
+        "en": "Not shown in this file — changes: {changes}, diff lines: {lines}.",
+        "ar": "لم تُعرض من هذا الملف تغييرات عددها {changes}، وعدد أسطر الفروق فيها {lines}.",
+    },
+    "ide.review_stale": {
+        "en": "The file changed since you opened the review. Nothing was undone. Review the changes again.",
+        "ar": "تغيّر الملف بعد فتح المراجعة. لم يُلغَ أي تغيير. راجع التغييرات من جديد.",
+    },
+    "ide.review_mixed": {
+        "en": "The sequence of line endings changed ({before}).",
+        "ar": "تغيّر ترتيب نهايات الأسطر ({before}).",
+    },
+    "ide.review_endings": {
+        "en": "Line endings changed from {before} to {after}.",
+        "ar": "تغيّرت نهايات الأسطر من {before} إلى {after}.",
+    },
     "ide.review_title": {
         "ar": "مراجعة التعديلات",
         "en": "Review patches",
@@ -649,12 +672,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Streamable HTTP",
     },
     "mcp.trust_approval": {
-        "ar": "يتطلب موافقة (HITL للأدوات الخطرة)",
-        "en": "Approval Required (HITL for danger tools)",
+        "ar": "يتطلب الموافقة (لكل أداة)",
+        "en": "Approval required (every tool)",
     },
     "mcp.trust_trusted": {
-        "ar": "موثوق (بدون HITL)",
-        "en": "Trusted (no HITL)",
+        "ar": "موثوق (التغييرات تطلب الموافقة)",
+        "en": "Trusted (changes still ask)",
     },
     "mcp.url_label": {
         "ar": "العنوان:",
@@ -1092,6 +1115,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "skills.installing": {
         "ar": "جاري التثبيت…",
         "en": "Installing…",
+    },
+    "skills.search_failed": {
+        "en": "Search failed. Please try again.",
+        "ar": "تعذّر البحث. حاول مرة أخرى.",
+    },
+    "skills.search_limit": {
+        "en": "GitHub allows only a few searches per minute. Try again shortly.",
+        "ar": "يسمح GitHub بعدد قليل من عمليات البحث في الدقيقة. حاول مجددًا بعد قليل.",
+    },
+    "skills.search_wait": {
+        "en": "GitHub allows only a few searches per minute. Try again in {seconds}s.",
+        "ar": "يسمح GitHub بعدد قليل من عمليات البحث في الدقيقة. حاول مجددًا بعد قليل. مدة الانتظار بالثواني: {seconds}.",
     },
     "skills.marketplace_empty": {
         "ar": "لا توجد مهارات مطابقة. جرّب كلمات أعم.",

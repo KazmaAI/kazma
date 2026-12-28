@@ -207,6 +207,28 @@ def keep_proofs(
 
 
 _LEADING_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+#: One run of a name's characters, with a known ending if it has one.
+_NAME_RUN = re.compile(r"[\w\-/\\]++(\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b)?")
+
+
+def _file_names(text: str) -> list[str]:
+    """The file names in *text*, with their folders.
+
+    Each run is read once. Looking for a name from each of its letters took
+    0.4 s at 12,000 characters, in the turn's own loop.
+    """
+    names, at = [], 0
+    while run := _NAME_RUN.search(text, at):
+        at = run.end()
+        # A name opens at a letter. Right after another name ("a.pdf-b.txt")
+        # its separator belongs to it.
+        after_a_name = run.start() and re.match(r"\w", text[run.start() - 1])
+        name = run[0] if after_a_name else run[0].lstrip("-/\\")
+        if run[1] and name != run[1]:
+            names.append(name)
+        elif run[1]:
+            at = run.start(1)  # "-.txt.pdf": no name before the first ending
+    return names
 
 
 def _planned_this_turn(messages: list[dict[str, Any]]) -> bool:
@@ -349,10 +371,10 @@ def _verify_pending_claims(
                 _tname = str(_tr.get("name") or "").lower()
                 if any(tok in _tname for tok in ("write", "create", "save", "patch", "export", "render", "document")):
                     _blob = str(_tr.get("content") or "")
-                    for _m in re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", _blob):
+                    for _m in _file_names(_blob):
                         created_artifacts.add(_m.lower())
                         created_artifacts.add(_m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower())
-            mentioned = re.findall(r"\b[\w\-/\\]+\.(?:md|txt|pdf|docx|xlsx|pptx|json|csv|py)\b", out_text)
+            mentioned = _file_names(out_text)
             has_created_artifact = any(
                 m.lower() in created_artifacts or m.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower() in created_artifacts
                 for m in mentioned
@@ -813,6 +835,17 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     from kazma_core.agent.turn_tasks import KEY as _TURN_TASKS, with_live
 
     seen = {_TURN_TASKS: with_live(state, ledger.task_id)}
+    wait = ledger.waiting_on
+    if wait.get("kind") == "effect_uncertain":
+        from kazma_core.agent.graph_respond import _add_line
+        from kazma_core.agent.task_parking import _format_effect_uncertain_question
+
+        q = _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", ""))
+        shown = any(q in str(m.get("content")).split("\n\n") for m in messages if m.get("role") == "assistant")
+        last = messages and messages[-1].get("role")
+        if last == "user" or (last == "assistant" and wait.get("another_at") and not shown):
+            _add_line(messages, q)
+        return {**seen, "messages": messages, "next_node": NodeName.RESPOND, "task_check_nudge": False}
     return {**(await _check_live_task(ledger, state, thread_id, messages, exit_cause)), **seen}
 
 
@@ -968,7 +1001,7 @@ async def _check_live_task(
             notify_plan(ledger.thread_id)
             q_text = _read_only_question(user_text, write_steps)
             return {
-                "messages": messages + [{"role": "assistant", "content": q_text}],
+                "messages": messages + [{"role": "assistant", "content": q_text, "task_notice": True}],
                 "next_node": NodeName.RESPOND,
                 "task_check_nudge": False,
             }

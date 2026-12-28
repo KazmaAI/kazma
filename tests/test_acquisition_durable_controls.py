@@ -30,7 +30,7 @@ async def test_origin_cooldown_survives_new_scheduler_and_redirect(durable):
     first = origins._OriginScheduler(durable=True)
     first.observe('https://a.example/', 302, httpx.Headers({'Retry-After': '120', 'Location': 'https://b.example/path'}))
     for url in ('https://a.example/new', 'https://b.example/new'):
-        with pytest.raises(AcquisitionError, match='cooldown'):
+        with pytest.raises(AcquisitionError, match='asked Kazma to wait'):
             async with origins._OriginScheduler(durable=True).request(url):
                 pytest.fail('cooldown lost on restart')
 
@@ -57,7 +57,7 @@ def test_server_delay_never_cleared_by_older_success(durable, retry):
     scheduler.observe('https://feedback.example/', 200, httpx.Headers())
     token = origin_state.queue(key)
     try:
-        with pytest.raises(AcquisitionError, match='cooldown'):
+        with pytest.raises(AcquisitionError, match='asked Kazma to wait'):
             origin_state.start(key, token, 0)
     finally:
         origin_state.release(key, token)

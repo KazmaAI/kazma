@@ -166,14 +166,14 @@
     var live = (data.incidents || []).filter(function (r) { return r.state === 'open' || r.state === 'acting'; });
     var done = (data.incidents || []).filter(function (r) { return r.state !== 'open' && r.state !== 'acting'; });
     var active = (data.runs || []).filter(function (r) {
-      return ['queued', 'running', 'waiting_human', 'stalled', 'slow'].indexOf(r.state) >= 0;
+      return !r.attention && ['queued', 'running', 'waiting_human', 'stalled', 'slow'].indexOf(r.state) >= 0;
     });
     var attention = (data.runs || []).filter(function (r) { return r.attention; });
     state.kinds = data.kinds || {};
 
     var summary = document.getElementById('runs-summary');
     if (summary && window.kazmaCount) {
-      summary.textContent = window.kazmaCount('runs.count_attention', attention.length) + ' · ' +
+      summary.textContent = window.kazmaCount('runs.count_attention', data.attention_count ?? attention.length) + ' · ' +
         window.kazmaCount('runs.count_active', active.length);
     }
 
@@ -182,7 +182,7 @@
     if (!incidents || !list) return;  // not on this page (any more)
     incidents.replaceChildren.apply(incidents, live.map(incidentCard));
 
-    var shown = active.concat(attention.filter(function (r) { return active.indexOf(r) < 0; }));
+    var shown = attention.concat(active);
     list.replaceChildren.apply(list, shown.map(runRow));
 
     var errors = Object.keys(data.errors || {});

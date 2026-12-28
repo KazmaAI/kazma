@@ -37,6 +37,17 @@ for (const c of fixture.cases) {
   let parts = [];
   for (const write of c.writes) parts = TD.mergeParts(parts, write);
   ok(c.name, same(texts(parts), c.texts) && same(parts.map((p) => p.type), c.order), JSON.stringify(parts));
+  if (c.reloadBetweenWrites) {
+    let saved = []; const rows = c.writes.map((write, i) => {
+      saved = TD.mergeParts(saved, write);
+      return {type:"hydrate", role:"assistant", turn_id:"late", rev:i+1, parts:saved, content:TD.textOf(saved)};
+    });
+    const final = rows[rows.length - 1];
+    for (const row of rows) {
+      const replay = TD.applyEvent(TD.applyEvent(TD.fromMessage(row), final), final);
+      ok("reload at revision " + row.rev, same(texts(replay.parts), c.texts) && same(replay.parts.map((p) => p.type), c.order), JSON.stringify(replay.parts));
+    }
+  }
 }
 
 // The live end: the stream after a tool starts with a blank line, and the
@@ -77,5 +88,36 @@ ok("a refused stop leaves the turn as it was", phase(doc) === "working", phase(d
 const row = { role: "assistant", turn_id: "t4", content: "Half", rev: 3, parts: [{ type: "text", text: "Half", stretch: 0 }] };
 ok("a stored stopped turn reads stopped", phase(TD.fromMessage(Object.assign({ stopped: true }, row))) === "cancelled");
 ok("control: without the mark it read completed", phase(TD.fromMessage(row)) === "completed");
-
+for (const stopped of [false, true]) {
+  const closed = TD.fromMessage({ role: "assistant", turn_id: "late", rev: 1, stopped, content: "Done." });
+  const late = TD.applyEvent(closed, { type: "hydrate", rev: 2, open: true, content: "Done." });
+  ok("open snapshot cannot reopen " + (stopped ? "stopped" : "completed"), late.status === "done", late.status);
+  ok("continue takes new output", TD.applyEvent(closed, { type: "token", seq: 8, content: "More." }).status === "streaming");
+}
+const card = (state) => [{ type: "hitl", tool: "file_write", interrupt_id: "g", state }];
+const waiting = TD.fromMessage({ role: "assistant", open: true, rev: 1, parts: card("pending") });
+const resumed = TD.applyEvent(waiting, { type: "hydrate", rev: 2, open: true, parts: card("approved") });
+ok("approval resumes a paused turn", waiting.status === "paused" && resumed.status === "streaming");
+for (const draft of ["All finished.\n\nI checked everything.", "One file remains. All done."]) {
+  const tool = { type: "tool", name: "file_list", call_id: "a", state: "done" };
+  const answer = { type: "text", stretch: 0, text: "One file remains.", settled: true };
+  const live = TD.fromMessage({ role: "assistant", open: true, parts: [tool, { type: "text", stretch: 0, text: draft }] });
+  const ended = TD.applyEvent(live, { type: "done", content: answer.text });
+  ok("done replaces " + draft, same(texts(ended.parts), [answer.text]), texts(ended.parts));
+  const read = TD.applyEvent(ended, { type: "hydrate", rev: 2, parts: [tool, answer], content: answer.text });
+  ok("read after correction", same(texts(read.parts), [answer.text]), texts(read.parts));
+}
+for (const tool of [true, false]) {
+  const words = "Still working. ".repeat(41).trim();
+  const parts = (tool ? [{type:"tool", name:"file_list", call_id:"a"}] : []).concat({type:"text", stretch:0, text:words});
+  const saved = {role:"assistant", content:"Failed", rev:3, parts:parts.concat({type:"text", stretch:1, text:"Failed", notice:true})};
+  let live = TD.fromMessage({role:"assistant", open:true, parts});
+  for (const type of ["error","done","turn_complete"]) {
+    live = TD.applyEvent(live, {type, content:"Failed", notice:"Failed"});
+    ok(type+" keeps partial", same(texts(live.parts), [words,"Failed"]));
+  }
+  for (const doc of [TD.applyEvent(live,{...saved,type:"hydrate"}), TD.fromMessage(saved)]) ok("cut read", same(texts(doc.parts), [words,"Failed"]));
+}
+const gate = TD.fromMessage({role:"assistant", open:true, parts:card("denied").concat({type:"text",text:"Draft",stretch:0})});
+ok("gate alone steps", TD.applyEvent(gate,{type:"done",content:"Answer"}).parts.every(p=>p.type!=="reasoning"));
 process.exit(fail ? 1 : 0);

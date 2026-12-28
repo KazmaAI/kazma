@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from kazma_core.arabic.direction import mark_ltr_names
 from kazma_ui.i18n.catalog import activity as _activity
 from kazma_ui.i18n.catalog import agents as _agents
 from kazma_ui.i18n.catalog import alerts as _alerts
@@ -90,4 +91,4 @@ def merged() -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for module in CATALOG_MODULES:
         out.update(module.TRANSLATIONS)
-    return out
+    return {key: {**row, "ar": mark_ltr_names(row["ar"])} for key, row in out.items()}

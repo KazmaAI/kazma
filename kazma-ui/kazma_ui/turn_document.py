@@ -734,6 +734,37 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
     return n if n > 0 else None
 
 
+#: The most thinking text a turn keeps, its marks included (§56), and the mark where some was left out.
+THINKING_KEEP_CHARS = 16_000
+THINKING_CUT = "\n\n[…]\n\n"
+
+
+def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*parts* with one limit for all the turn's thinking, the newest first: the
+    text it falls in keeps its end behind a mark, older ones none (no block)."""
+    out, room = [dict(part) for part in parts], THINKING_KEEP_CHARS
+    for part in reversed(out):
+        text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
+        if len(text) > room:
+            start = len(text) + len(THINKING_CUT) - room
+            # An older mark that begins before the cut and ends after it goes whole.
+            mark = text.find(THINKING_CUT, start - len(THINKING_CUT) + 1, start + len(THINKING_CUT))
+            text, room = text[start if mark < 0 else mark + len(THINKING_CUT):], 0
+            part["text"] = THINKING_CUT + text if text else ""
+        room = max(0, room - len(text))
+    return out
+
+
+def _thought_rank(part: dict[str, Any], other: dict[str, Any]) -> tuple[bool, bool, int, int]:
+    """How much of a thought *part* holds: any words, all of *other*'s (also a row
+    without ``total`` cut less), the length before any cut, and its own words."""
+    text, theirs = str(part.get("text") or ""), str(other.get("text") or "")
+    words, total = text.replace(THINKING_CUT, ""), int(part.get("total") or 0)
+    holds = text.startswith(theirs) or (
+        not total and words != text and words.endswith(theirs.replace(THINKING_CUT, "")))
+    return bool(words), holds, total or len(words), len(words)
+
+
 def _merge_thinking_part(
     existing: dict[str, Any] | None,
     incoming: dict[str, Any] | None,
@@ -748,16 +779,15 @@ def _merge_thinking_part(
     """
     if not isinstance(incoming, dict):
         return dict(existing) if isinstance(existing, dict) else {}
-    old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
-    new = str(incoming.get("text") or "")
-    text = new
-    if not new or (old.startswith(new) and len(old) > len(new)):
-        text = old
+    old = existing if isinstance(existing, dict) else {}
+    kept = old if _thought_rank(old, incoming) > _thought_rank(incoming, old) else incoming
     out: dict[str, Any] = {
         "type": "thinking",
         "segment": str(incoming.get("segment") or ""),
-        "text": text,
+        "text": str(kept.get("text") or ""),
     }
+    if kept.get("total"):
+        out["total"] = kept["total"]
     # The closed duration ("Thought for N s") survives a later text-only
     # checkpoint. A reload paints it; the live page no longer has the clock.
     secs = _closed_seconds(incoming)
@@ -906,6 +936,13 @@ def _merge_ordered(
             kind = part.get("type")
             if kind == "text":
                 held = out[at]
+                if part.get("settled"):
+                    # A draft may stand above tools of its own run; a settled answer keeps its place.
+                    out.pop(at)
+                    out.insert(at if held.get("settled") else len(out), dict(part))
+                    return
+                if held.get("settled"):
+                    return
                 if bool(held.get("placed")) != bool(part.get("placed")) and not _same_stretch(
                         held.get("text"), part.get("text")):
                     if part.get("placed"):
@@ -922,6 +959,8 @@ def _merge_ordered(
                 if not part.get("placed"):
                     merged.pop("placed", None)
                 out[at] = merged
+                if held.get("placed") and out[-1].get("type") == "thinking":
+                    out.append(out.pop(at))  # saved after the closer's answer, thought before it
             elif kind == "tool":
                 out[at] = merge_tool_part(out[at], part)
             elif kind == "hitl":
@@ -936,13 +975,29 @@ def _merge_ordered(
         if part.get("type") == "reasoning" and _reasoning_already_shown(part, out):
             return
         seen.add(key)
+        if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
+                and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
+            out.insert(-1, dict(part))
+            return
         out.append(dict(part))
 
+    final = next((_stretch_of(p) for p in reversed(incoming) if any(map(p.get, ("settled", "notice")))), None)
     for part in existing:
+        if final is not None and part.get("placed") and (_stretch_of(part) or 0) >= final:
+            continue
         _add(part, replace=False)
+    # An unnumbered closer can supply missing tools, not another answer.
+    said = next((p for p in reversed(out) if p.get("type") == "text"), {})
+    if any(map(said.get, ("settled", "notice"))) and _unkeyed_text(incoming) and not _any_stretch(incoming):
+        for part in incoming:
+            if part.get("type") == "tool":
+                _add(part, replace=False)
+        return out
     for part in incoming:
         _add(part, replace=True)
 
+    if final is not None:
+        return out
     bare = _unkeyed_text(incoming) or _unkeyed_text(existing) or moved.strip()
     if not bare:
         return out
@@ -960,13 +1015,7 @@ def _merge_ordered(
         if str(out[index].get("text") or "").strip()
     ]
     prefix = "\n\n".join(earlier)
-    use = bare
-    offset = 0
-    for bit in earlier:
-        if len(prefix) - offset <= len(bare) and bare.startswith(prefix[offset:]):
-            use = bare[len(prefix) - offset:].strip()
-            break
-        offset += len(bit) + 2
+    use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare
     if not use:
         return out
     current = str(out[last].get("text") or "").strip()
@@ -1002,7 +1051,7 @@ def _merge_ordered(
         nxt = use
     elif use.startswith(current) or current.startswith(use):
         nxt = _longer_text(current, use)
-    elif len(stretches) > 1:
+    elif len(stretches) > 1 or any(p.get("type") in ("tool", "hitl") for p in out):
         # A different sentence on a stepped turn is the next stretch.
         # Replacing the last narration with it hid that narration.
         out.append({"type": "text", "text": use, "stretch": next_stretch(out), "placed": True})

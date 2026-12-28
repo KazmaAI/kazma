@@ -43,6 +43,15 @@ for (const c of fixture.cases) {
   ok(c.name, got.text === c.expect && got.segment === "s1" && got.type === "thinking", JSON.stringify(got));
 }
 
+for (const c of fixture.either_order) {
+  const [keep, drop] = [c.keep, c.drop].map(([text, total]) => ({ type: "thinking", segment: "s1", text, ...(total && { total }) }));
+  const got = [TD.mergeThinkingPart(keep, drop), TD.mergeThinkingPart(drop, keep)];
+  ok(c.name, got.every((part) => part.text === keep.text && part.total === keep.total), JSON.stringify(got));
+}
+const cut = { ...TD.empty("t3"), parts: [{ type: "thinking", segment: "s1", text: "\n\n[\u2026]\n\nthe end", total: 900 }] };
+ok("a reloaded page counts on from the real length, not from what it holds",
+  TD.applyEvent(cut, { type: "thinking", content: " \u{1F600}.", segment: "s1", seq: 1 }).parts[0].total === 903);
+
 // ── frames ──────────────────────────────────────────────────────────────
 let doc = TD.empty("t1");
 doc = TD.applyEvent(doc, { type: "thinking", content: "The user ", segment: "s1", seq: 1 });

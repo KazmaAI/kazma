@@ -28,11 +28,12 @@ import logging
 import os
 import re
 import time
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 from kazma_core.safety.prompt_fence import fence_untrusted
 from kazma_core.http_tls import shared_ssl_context
@@ -328,9 +329,128 @@ def _cache_result_put(url: str, result: FetchResult) -> None:
         _full_text_cache.popitem(last=False)
 
 
+_REFUSAL_LIMIT = 512
+_refusal_lock = threading.Lock()
+
+
+@dataclass
+class _ReadTrace(FetchTrace):
+    remember: bool = False
+
+
+@dataclass
+class _Refusal:
+    addresses: OrderedDict = field(default_factory=OrderedDict)
+    first: tuple = ()
+    closed: tuple = ()
+
+
+_refusals: OrderedDict[tuple, _Refusal] = OrderedDict()
+
+
+def _page_key(url):
+    from urllib.parse import urlsplit
+    from kazma_core.spaces.scope import require_space_id
+    from kazma_core.web_acquire.origins import _origin
+    from kazma_core.web_acquire.robots import active_robots
+    bot = bool((context := active_robots.get()) and context.enforce())  # named KazmaBot, as saves are: a site may refuse only that name
+    parts = urlsplit(url := url if url.startswith(("http://", "https://")) else "https://" + url)
+    address = hashlib.sha256(((parts.path or "/") + "?" + parts.query).encode()).digest()
+    query = "&".join(q for q in parts.query.split("&") if not q.lower().startswith("utm_"))
+    return (require_space_id(), _origin(url), bot), address, (hash(parts.path.rstrip("/")), hash(query) if query else None)
+
+
+def _refusal(key, *, message=None, success=False, alias=False, expires=None):
+    """Count the requested page on same-origin redirects, otherwise the destination."""
+    origin, address, path = key
+    with _refusal_lock:
+        now = time.monotonic()
+        entry = _refusals.get(origin)
+        if message:
+            entry = _refusals.setdefault(origin, _Refusal())
+            if len(_refusals) > _REFUSAL_LIMIT:
+                _refusals.popitem(last=False)
+            _refusals.move_to_end(origin)
+            if not alias:
+                if entry.first and entry.first[0] > now:
+                    old, query = entry.first[1]
+                    if old != path[0] or (query and path[1] and query != path[1]):
+                        entry.closed = now + 1800, message
+                    elif not path[1]:
+                        path = entry.first[1]
+                entry.first = now + 1800, path
+            entry.addresses[address] = expires or now + 1800, message
+            if len(entry.addresses) > 64:
+                entry.addresses.popitem(last=False)
+        elif entry and success:
+            entry.first = entry.closed = ()
+        elif entry:
+            return next((hit for hit in (entry.addresses.get(address), entry.closed) if hit and hit[0] > now), None)
+
+
+def _browser_outcome():
+    trace = active_trace.get()
+    source = trace.browser_source or next((a for a in reversed(trace.attempts) if a.backend == "chromium"), None)
+    refused = source and (source.error_code == FetchErrorCode.CHALLENGE or source.http_status == 403)
+    unavailable = source and source.error_code == FetchErrorCode.UNAVAILABLE
+    missing = unavailable and any(x in (source.error or "") for x in ("Executable doesn't exist", "No module named 'playwright"))
+    return refused, unavailable, missing
+
+
+async def _refusal_result(status, url):
+    refused, unavailable, missing = _browser_outcome()
+    trace = active_trace.get()
+    remember = trace.remember and (status == 403 or status < 400)
+    if refused:
+        detail = "Kazma's browser was refused too."
+    elif missing or (unavailable and not remember):
+        detail = ("Kazma's browser could not run. Check Chromium installation "
+                  f"(the web extra: {extra_install_hint('web')}; then `playwright install chromium`).")
+    else:
+        detail = "Kazma's browser " + ("may not run here." if unavailable else "could not read the page.")
+    site = httpx.URL(url).host if remember else "This site"
+    result = _failed(FetchErrorCode.CHALLENGE, f"{site} refuses automated readers (HTTP {status}). {detail} "
+                     "Do not ask this site again for now. Use another source or the search result snippet.")
+    if remember and (refused or unavailable):
+        asked, final = _page_key(trace.url), _page_key(url)
+        _refusal(asked, message=result.error, alias=asked[0] != final[0])
+        if final != asked:
+            _refusal(final, message=result.error, alias=asked[0] == final[0])
+    if remember and (text := await _rescue(url)):
+        return _succeeded(text, recovery=True)
+    return result
+
+
+async def _remembered(url, *, dispatch=False):
+    trace = active_trace.get()
+    if hit := trace.remember and url and _refusal(_page_key(url)):
+        expires, message = hit
+        if dispatch and url != trace.url:
+            asked = _page_key(trace.url)
+            _refusal(asked, message=message, alias=asked[0] != _page_key(url)[0], expires=expires)
+        if any(acquisition_policy().permits(p) for p in ("firecrawl", "jina")):
+            if not dispatch:
+                return None
+            if recovered := await _rescue(url):
+                return _succeeded(recovered, recovery=True)
+        until = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() + expires - time.monotonic()))
+        return _failed(FetchErrorCode.CHALLENGE, f"{message} Earlier refusal remembered until {until}.")
+
+
+async def _rescue(url):
+    """The hosted reader; one that waits or is used up has no answer."""
+    try:
+        return await _hosted_recovery(url)
+    except AcquisitionError as exc:
+        if exc.code not in (FetchErrorCode.LIMIT, FetchErrorCode.THROTTLED):
+            raise
+
+
 def clear_url_cache() -> None:
     """Clear the in-process full-text cache (tests)."""
     _full_text_cache.clear()
+    with _refusal_lock:
+        _refusals.clear()
 
 
 def _friendly_error(exc: Exception, url: str = "") -> str:
@@ -359,11 +479,13 @@ def _friendly_error(exc: Exception, url: str = "") -> str:
 
 
 def _looks_like_bot_block(html: str, status_code: int) -> bool:
-    """True only for *HTML* challenge / hard-block pages — not short static sites.
+    """Detect HTTP 403 or an HTML challenge — not short static sites.
 
     Must NOT treat plain extracted text (or tiny legitimate pages like
     example.com) as bot walls — that forced Playwright and failed ingests.
     """
+    if status_code == 403:  # a refusal even with no body or a custom error page
+        return True
     if not html:
         return False
     # Non-HTML extracts (markdown from Jina, already-plain text) are never
@@ -782,7 +904,13 @@ async def _recover_hard_page(url: str, *, why: str = "") -> str | None:
     if trace is not None:
         trace.recovered_source = None
     logger.info("[read_url] Hard-page recovery for %s (%s), policy=%s", url, why or "unspecified", policy.mode)
-    text = await _fetch_with_playwright(url)
+    try:
+        text = await _fetch_with_playwright(url)
+    except AcquisitionError as exc:
+        if trace is None or exc.code != FetchErrorCode.UNAVAILABLE or not why.startswith("bot_wall"):
+            raise
+        trace.browser_source = FetchResult(ok=False, url=url, error=str(exc), error_code=exc.code)
+        text = None
     if text:
         if trace is not None and trace.recovered_source is None:
             trace.recovered_source = FetchResult(ok=True, url=trace.url, backend="chromium")
@@ -794,6 +922,14 @@ async def _recover_hard_page(url: str, *, why: str = "") -> str | None:
         source = trace.browser_source
         raise AcquisitionError(source.error_code, source.error or "Browser acquisition was refused.",
                                transient=source.transient)
+    if why.startswith("bot_wall") and getattr(trace, "remember", False) and trace.http_source and (
+            trace.http_source.http_status == 403 or trace.http_source.http_status < 400):
+        return None  # record local refusal before hosted recovery
+    return await _hosted_recovery(url)
+
+
+async def _hosted_recovery(url):
+    policy = acquisition_policy()
     if _is_registry_or_api_url(url):
         return None
     backend = (os.environ.get("KAZMA_FETCH_BACKEND") or "auto").strip().lower()
@@ -867,7 +1003,7 @@ async def fetch_result(
 ) -> FetchResult:
     """Typed entry to the single bounded ladder; legacy text is an adapter."""
     started = time.perf_counter()
-    trace = FetchTrace(url=(url or "").strip(),
+    trace = _ReadTrace(url=(url or "").strip(), remember=purpose in {"chat", "research_save", "research", "generic"},
                        profile="knowledge" if purpose == "kb" else "discovery" if purpose == "kb_discovery" else "generic")
     from kazma_core.web_acquire.origins import origin_delay
 
@@ -922,6 +1058,13 @@ async def _bounded_fetch_result(
                 with policy_scope(policy), remote_scope():
                     from kazma_core.web_acquire.robots import require_robots
 
+                    from kazma_core.spaces.scope import NoSpaceBound, require_space_id
+                    try:
+                        require_space_id()
+                    except NoSpaceBound:  # nobody to remember a refusal for: read as before
+                        active_trace.get().remember = False
+                    if (blocked := await _remembered(url)) and _cache_result_get(url) is None:
+                        return blocked
                     await require_robots(url)  # enforce current rules before cache reuse or admission
                     cached = await _reusable_cached(url)
                     if cached is not None:
@@ -932,6 +1075,8 @@ async def _bounded_fetch_result(
                         text = await _fetch_full_text_impl(url)
                     if scope is not None and scope.violation:
                         return _failed(FetchErrorCode.SCOPE, scope.violation)
+                    if active_trace.get().remember and text.page_ok and text.backend in ("httpx", "chromium") and str(text.final_url).startswith("http"):
+                        _refusal(_page_key(text.final_url), success=True)
                     return text
         except AcquisitionScopeError as exc:
             return _failed(FetchErrorCode.SCOPE, str(exc))
@@ -969,6 +1114,9 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         return _failed_exception(exc, url)
     except ValueError as exc:
         return _failed(FetchErrorCode.INVALID_URL, f"Error: Invalid URL — {exc}")
+
+    if blocked := await _remembered(url, dispatch=True):
+        return blocked
 
     # Optional anti-bot / JS-heavy backends (not invincible; improves hard sites)
     opt = await _fetch_via_optional_backends(url)
@@ -1029,14 +1177,12 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 )
             except SSRFError as exc:
                 return _failed_exception(exc, url)
-            # Retry with backoff on 429/403 (bot wall) AND 5xx (transient)
-            # origin errors) — industry-standard: a 502/503 deserves one or
-            # two retries with jitter before the recovery cascade fires.
+            # A 403 goes straight to local recovery without rotating the user agent.
             import asyncio as _asyncio
             import random as _random
 
             for _retry in range(3):
-                if response.status_code not in (429, 403, 500, 502, 503, 504):
+                if response.status_code not in (429, 500, 502, 503, 504):
                     break
                 delay = 1.5 * (_retry + 1) + _random.uniform(0, 0.75)
                 logger.info(
@@ -1077,6 +1223,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                     return _failed(FetchErrorCode.SECURITY, f"Error: Redirect blocked (SSRF): {exc}")
                 except ValueError as exc:
                     return _failed(FetchErrorCode.INVALID_URL, f"Error: Redirect target invalid — {exc}")
+                if blocked := await _remembered(redirect_url, dispatch=True):
+                    return blocked
                 _rh = (_urlparse(redirect_url).hostname or "").lower()
                 if _rh and validated_ips:
                     _pins[_rh] = address_for_proxy(validated_ips) if _via_proxy else validated_ips[0]
@@ -1130,7 +1278,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             # them, the empty extract is misread as a JS shell, and recovery
             # launches Playwright (~10s) for what was a fast API call
             # (RDAP / oEmbed / Twitter info.json). Return the JSON as text.
-            if status_code < 400 and _is_json_payload(_ct, html):
+            if (status_code < 400 or status_code == 403) and _is_json_payload(_ct, html):
                 return _succeeded(html, quality="json")
 
             if (not _ct or "html" in _ct.lower()) and (await parse_document(html, final_url, login_only=True))['login']:
@@ -1138,6 +1286,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                                "Use a public page or an explicitly supported authenticated source.")
 
             if _looks_like_bot_block(html, status_code):
+                if (status_code == 403 or status_code < 400) and (blocked := await _remembered(final_url, dispatch=True)):
+                    return blocked
                 logger.info(
                     "[read_url] Bot detection on %s (status=%s), hard-page recovery",
                     final_url,
@@ -1147,15 +1297,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 recovered = await _recover_hard_page(
                     final_url, why=f"bot_wall status={status_code}"
                 )
-                if recovered:
-                    return _succeeded(recovered, recovery=True)
-                return _failed(FetchErrorCode.CHALLENGE, f"Error: Server returned HTTP {status_code} for {final_url} "
-                        "(bot protection or access denied). "
-                        "Local recovery did not yield readable content. "
-                        "Hosted services require explicit acquisition policy permission. "
-                        "Check Chromium installation "
-                        f"(the web extra: {extra_install_hint('web')}; then "
-                        "`playwright install chromium`).")
+                return _succeeded(recovered, recovery=True) if recovered else await _refusal_result(status_code, final_url)
 
             if status_code >= 400 and not _looks_like_bot_block(html, status_code):
                 # JSON APIs answer with status codes: RDAP returns **404 with
@@ -1247,12 +1389,12 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             recovered = await _recover_hard_page(final_url, why="empty_extract")
             if recovered:
                 return _succeeded(recovered, recovery=True)
+        hint = (f" Check the web extra ({extra_install_hint('web')}) and run `playwright install chromium`."
+                if _browser_outcome()[2] else "")
         return _failed(FetchErrorCode.EMPTY, f"Error: Could not extract readable content from {final_url}. "
             "The page may be empty, require JavaScript, or block automated access. "
             "Local recovery did not yield readable content. "
-            "Hosted services require explicit acquisition policy permission. "
-            f"Check the web extra ({extra_install_hint('web')}) "
-            "and run `playwright install chromium`.")
+            "Hosted services require explicit acquisition policy permission." + hint)
 
     return _succeeded(text, quality="thin" if is_html and _is_thin_extraction(text, html) else "usable")
 

@@ -31,6 +31,10 @@ server:
 ui:
   static_use_hash: true
 
-# Prefer engines that return stable JSON results; defaults are fine for most.
-# Rate-limit soft blocks on brand queries are handled by Kazma's multi-backend
-# failover (DDG → Bing → Wikipedia).
+# Keep the default engines and add two more for queries where Google CSE
+# returns nothing or DuckDuckGo is suspended.
+engines:
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false

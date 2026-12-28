@@ -154,7 +154,7 @@ def _morph_to_unified(text: str) -> str:
 
 def apply_unified_diff(original: str, patch: str) -> str:
     """Apply unified-diff (or Morph) hunks in order. Raises :class:`PatchError`."""
-    if any(line.startswith("@@ -") for line in patch.splitlines()):
+    if any(line.startswith("@@ -") for line in patch.split("\n")):
         from kazma_core.ide.hunks import apply_numbered_patch
         from kazma_core.ide.service import _said
 

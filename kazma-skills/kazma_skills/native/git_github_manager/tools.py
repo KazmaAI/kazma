@@ -356,6 +356,8 @@ def _push_known(code: int, stdout: str, err: str) -> bool:
     # A later destination can lose its reply after an earlier one printed refs.
     # A 413 refuses the pack, but Git also reports that request's lost sideband.
     text = err.lower()
+    if any(line.startswith("pushing submodule '") for line in text.split("\n")):
+        return False  # submodules go first: one may have arrived before this failure
     too_large = False
     sideband = "send-pack: unexpected disconnect while reading sideband packet"
     hangup = "fatal: the remote end hung up unexpectedly"

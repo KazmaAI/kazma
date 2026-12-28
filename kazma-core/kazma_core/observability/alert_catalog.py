@@ -377,8 +377,8 @@ CATALOG: tuple[_Entry, ...] = (
     # -- the install ------------------------------------------------------------------------------
     _ops("install.requirements_unmet", "warn", "Installed packages are older than this build requires",
          "الحزم المثبّتة أقدم مما يتطلبه هذا الإصدار", page=_PACKAGES),
-    _ops("install.updates", "info", "A new Kazma release is available",
-         "إصدار جديد من كاظمه متاح", page=_SYSTEM),
+    _ops("install.updates", "info", "An update is available",
+         "يتوفر تحديث", page=_SYSTEM),
     _ops("security.advisories_new", "warn", "A dependency advisory affects this install",
          "تنبيه أمني لإحدى الاعتماديات يخص هذا التثبيت"),
     _ops("security.service_exposed", "warn", "A service of Kazma's is reachable beyond this machine",

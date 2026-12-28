@@ -29,8 +29,10 @@ of Kazma has been done yet.
    rule for which files are Kazma's own, one masker of secrets. A second copy
    of a decision drifts, and the drifted copy is where the hole is.
 2. **Closed by default.** A tool nobody classified asks for approval. An API
-   route is signed-in only unless it is listed as open. A chat app answers
-   nobody until its owner is known. A policy engine that fails refuses.
+   route is signed-in only unless it is listed as open. With an empty
+   allowlist a chat app answers nobody until its owner is known; once Spaces
+   is on, it answers only accounts linked to a person's Kazma account. A
+   policy engine that fails refuses.
 3. **Never pretend.** A failed step is reported as failed, never as an
    answer: a turn whose model call failed says so instead of writing a
    plausible reply over it, and an action whose outcome is unknown is never
@@ -45,8 +47,8 @@ of Kazma has been done yet.
 
 Every tool has a risk tier: read, safe (reads private data), write, or
 danger. Danger tools -- running commands, sending email, posting, deleting,
-installing -- pause the turn and ask the operator, on the web or in the chat
-app the turn came from. A tool with no tier is treated as dangerous.
+installing -- pause the turn to ask the operator or designated approver on the web or in the chat
+app the turn came from, unless a standing approval covers the call. A tool with no tier is treated as dangerous.
 
 - **One decision per question.** Approvals from every path (the chat graph,
   the swarm, pipelines, clarifying questions) are rows in one registry, each
@@ -55,7 +57,9 @@ app the turn came from. A tool with no tier is treated as dangerous.
   answers, so a retried click cannot approve a later question the person
   never saw.
 - **The card shows what will happen.** Every argument is shown (secrets
-  hidden, the arguments' digest kept). An action that cannot run anyway --
+  hidden, the arguments' digest kept); a long value is shortened on a chat
+  card, which says how much it hides, and a command or code too long for the
+  card cannot be approved there. An action that cannot run anyway --
   a shell command the policy refuses, a browser the machine cannot start --
   is refused before a card is shown.
 - **Some things always ask.** Publishing to X and widening the folders a
@@ -86,7 +90,8 @@ app the turn came from. A tool with no tier is treated as dangerous.
   another site in a URL.
 - **What ran without asking is reported.** Approval-free windows and
   standing approvals are allowed, and every call one of them let through is
-  listed in the next day's digest.
+  counted in the next day's digest: by chat and tool, or only by person for
+  other people's chats.
 
 ## 2. Policy before effects
 
@@ -94,7 +99,7 @@ A policy layer sits between the model and anything durable, and it runs
 before the approval card, so it can correct or refuse first:
 
 - A reminder's time is resolved against what memory knows ("the day before
-  my exam" is the stored exam date), and the tool's arguments are rewritten
+  my exam" is one day before the stored exam date), and the tool's arguments are rewritten
   to it; a recurring request is never booked as a one-off.
 - Catastrophic commands (`rm -rf /`, fork bombs, `curl | sh`, disk wipes) are
   refused outright, before any card.
@@ -102,7 +107,8 @@ before the approval card, so it can correct or refuse first:
   secrets, MCP commands and hooks are protected configuration.
 - Messages can be limited to an allowlist of recipients.
 - A swarm worker runs with a narrower scope than the main agent, and a
-  scheduled task is offered only the tools it declared when it was booked.
+  scheduled task is offered only the tools of the access it was booked with
+  (read, or read and write), never one that needs approval.
 
 If the policy engine itself fails, the action is refused.
 
@@ -125,8 +131,8 @@ Around the fence:
   say of yourself: a forwarded message, a pasted chat or mail, a quote,
   someone's reported words and a text you ask Kazma to work on or about are
   not, and neither is a question. When your own words replace a fact you
-  stated, the change is shown on the Memory page and can be undone. A
-  reading only the model made never replaces your fact: it waits for your
+  stated, the change is shown on the Memory page and can be undone
+  until that fact changes again or the old one is forgotten. A reading only the model made never replaces your fact: it waits for your
   answer there.
 - **Lessons and memories come only from turns memory keeps.** A failed turn,
   or a chat you keep out of memory, teaches nothing.
@@ -171,14 +177,14 @@ Around the fence:
   tools, searches or `shell_exec`.
 - **Processes Kazma starts get no secrets.** A command, a test run, an
   installer or a hook gets an environment without Kazma's variables,
-  credentials or passwords in URLs, a home folder of its own, and no
-  repository-chosen program runs during Kazma's own git reads.
+  credentials or passwords in URLs, and `shell_exec` gets a home folder of
+  its own. No repository-chosen program runs during Kazma's own git reads.
 - **Secrets live in the vault.** Settings, provider rows, MCP servers and
   backups hold pointers; every page and API masks secrets by name and by
   value (a password inside a URL); secrets reach other programs on stdin,
-  never on a command line; offsite backups leave secret files out. With
-  Spaces on, each space's secrets are sealed with a key of its own, which
-  the install's vault key wraps.
+  never on a command line; plain offsite copies leave secret files out. Encrypted Restic backups include them. With
+  Spaces on, each space's vault secrets are sealed with a key of its own, which
+  the install's vault key wraps; the admin's own space uses the vault key itself.
 - **Logs hold no secrets.** Kazma's log writer masks a password inside an
   address in every line and traceback, whatever wrote it, and it masks a
   credential phrase by the value's shape
@@ -218,7 +224,7 @@ digits. A plain word stays. These stay as written: "the password is
 required", "Reset the password on 3 machines", "I forgot the password
 yesterday.", "كلمة المرور لازم تكون طويلة" and "نسيت كلمة المرور أمس."
 
-A four-digit year after a bare English password, secret or API-key label
+A year from 1900 through 2099 after a bare English password, secret or API-key label
 stays. The same label after "is", followed by four digits, is a value and
 is masked. A two-piece compound whose pieces are longer stays, such as a
 name for a rotation policy. A one-digit count stays.
@@ -262,13 +268,17 @@ A quoted JSON member whose key is a credential label is masked in both.
 ## 6. Risky work runs boxed in
 
 - **Code.** `python_exec` runs in a Docker container whenever Docker is
-  present, with no network, read-only mounts, limits on memory and
+  present, with no network (unless the admin grants a Spaces member filtered
+  internet access), read-only mounts, limits on memory and
   processes, and the snippet's own restricted builtins. Without Docker it
   runs on the machine itself, unless the install requires a container
-  (production, multi-user mode, `KAZMA_CODE_EXEC_DOCKER=force`,
-  `kazma setup policy --container-required on`, or anyone but the admin once
-  Spaces is on); then it is refused. A cloud microVM
-  (E2B) is available for code that is genuinely untrusted. `shell_exec` runs only allowlisted programs, refuses
+  (production or multi-user mode without `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`,
+  `KAZMA_CODE_EXEC_DOCKER=force`, `kazma setup policy --container-required on`,
+  or, with Spaces on, anyone but the admin or any work outside the admin's own
+  space); then it is refused. A cloud microVM
+  (E2B) is available for code that is genuinely untrusted; with
+  `KAZMA_E2B_API_KEY` set it is tried first, except under
+  `--container-required on` and for anyone but the admin. `shell_exec` runs only allowlisted programs, refuses
   their flags that start other programs, runs only git's reading and local
   commands (an allowlist), refuses a tar archive on another machine, and
   keeps paths in the workspace. A saved web page is a note in the research
@@ -277,7 +287,7 @@ A quoted JSON member whose key is a credential label is masked in both.
   process with time, memory and CPU limits, or in a per-job container with
   no network and a read-only root (the profile to use for documents you do
   not trust). PDF active content -- scripts, launch actions, embedded files,
-  links that reach outside -- is refused inside the worker.
+  links other than HTTP, HTTPS and `mailto:` -- is refused inside the worker.
 - **The web.** Every fetch resolves the name in a bounded worker, refuses
   private addresses, pins the connection to the checked address and checks
   the address it actually reached. The browser runs inside an operating
@@ -297,28 +307,30 @@ A quoted JSON member whose key is a credential label is masked in both.
   a configured LiveKit server); sign-ins run in the same tab and each
   attempt is bound to the browser that started it.
 - Chat apps answer only the senders their owner allowed (with an empty list,
-  only the owner's own known accounts); webhooks check the platform's
+  only the owner's own known accounts) or, once Spaces is on, only accounts
+  linked to a person's Kazma account; webhooks check the platform's
   signature on every call.
 
 ## 8. The person decides what is kept
 
 Forgetting is a tombstone, not a deletion, so nothing that rebuilds memory
 can bring a forgotten turn back: the chat store, turn reconciliation,
-backups restored later and summaries all check the forget ledger. A restore
-replays every forget made since. "Don't remember this chat" keeps a whole
+backups restored later and summaries all check the forget ledger. A restore replays every
+forget this install made since the backup, when Kazma starts on it. "Don't remember this chat" keeps a whole
 chat out, and a fork inherits it. Rewinding a chat rewinds what memory
 learned from the turns taken back.
 
 ## 9. Operating honestly
 
-- One problem pages once, from one sender, with one recovery message;
+- One problem pages once per cooldown, from one sender, with one recovery message;
   Kazma, its guard and an outside watcher agree who speaks.
 - An outside watcher on the operator's own Cloudflare account notices what
   nothing on the machine can: a machine that is off, asleep or cut off.
 - A backup proves it can write before it reports success, and restore paths
   are drilled with the real tools.
-- Every alert, approval and automatic decision lands in the daily digest and
-  the weekly report.
+- The daily digest counts the alerts, the approvals by outcome and the calls a
+  standing approval let through; the weekly report says which protections
+  fired, what needs a look and which targets were missed.
 
 ## 10. People apart: Spaces
 
@@ -352,8 +364,9 @@ on; the switch is written only by Kazma's own code, never as a setting. How it i
   and alerts say how long someone's words are, never the words.
 
 What it does not do: it is not a boundary against the person who runs the
-machine, who can read the disk and the backups; per-space encryption is
-planned, not built; and it has not been reviewed independently.
+machine, who can read the disk and the backups; encrypting a space
+so that only its members can open it is planned, not built; and it has not
+been reviewed independently.
 
 ## How it is tested, and what is not yet
 

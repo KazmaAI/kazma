@@ -46,6 +46,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تعد هذه المحادثة متاحة، فلم يُنفَّذ ردك ولم يُشغَّل أي إجراء.",
         "en": "This chat is no longer available, so your answer was not carried out and nothing was run.",
     },
+    "chat.card_gone": {"en": "This approval card is gone. Refresh the chat to see what’s waiting.",
+        "ar": "لم تعد بطاقة الموافقة هذه متاحة. حدّث المحادثة لرؤية الطلبات المعلّقة."},
+    "chat.card_read_retry": {"en": "Couldn’t read this approval card. Please try again.",
+        "ar": "تعذّرت قراءة بطاقة الموافقة هذه. حاول مرة أخرى."},
     # An Approve that names no card (/api/approve's 409 ``names_no_card``):
     # it answered whatever card was live, so a retry approved the next one.
     "chat.approve_names_no_card": {
@@ -1485,7 +1489,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "chat.hitl_note_print_limits": {
         "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
-        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. لا تُنشأ النسخة إذا كان في الملف نماذج أو تعليقات أو روابط غير مدعومة. احتفظ بالأصل.",
     },
     "chat.hitl_note_document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.",

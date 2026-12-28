@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import Depends, Request
 from kazma_core.errors import safe_error
+from kazma_ui.json_body import check_switches
 
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.routes_direct._shared import (
@@ -355,6 +356,8 @@ def register_memory_routes(self: Any) -> None:
     async def _memory_v2_federated_search(request: Request):
         """Federated search: cognitive memory + Knowledge Library (labeled, not merged)."""
         body = await _json_object(request)
+        if (refused := check_switches(body, "include_memory", "include_knowledge")) is not None:
+            return refused
         query = str(body.get("query") or "").strip()
         if not query:
             return {
@@ -374,8 +377,8 @@ def register_memory_routes(self: Any) -> None:
                 session_id=body.get("session_id") or None,
                 limit_memory=int(body.get("limit_memory") or 5),
                 limit_kb=int(body.get("limit_kb") or 5),
-                include_memory=bool(body.get("include_memory", True)),
-                include_knowledge=bool(body.get("include_knowledge", True)),
+                include_memory=body.get("include_memory", True),
+                include_knowledge=body.get("include_knowledge", True),
             )
         except Exception as exc:
             return {
@@ -391,7 +394,9 @@ def register_memory_routes(self: Any) -> None:
         Body optional: ``{"include_optional": false}``.
         """
         body = await _json_object(request)
-        include_optional = bool(body.get("include_optional", False))
+        if (refused := check_switches(body, "include_optional")) is not None:
+            return refused
+        include_optional = body.get("include_optional", False)
         try:
             from kazma_core.memory.eval_golden import run_golden_eval
 

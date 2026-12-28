@@ -10,6 +10,7 @@ from kazma_core import swarm
 from kazma_core.swarm import SwarmTask, WorkerConfig, registry
 from kazma_core.swarm.autoscaler import WorkerTemplate
 from kazma_core.swarm.phonebook import WorkerPhonebook
+from kazma_core.swarm.task import TaskResult, WorkerResult
 from tests.test_swarm_ui_panel import _build_client
 from kazma_ui.services import get_swarm_service
 from kazma_gateway.agent_handler import commands, swarm_dispatch as chat
@@ -168,11 +169,15 @@ async def test_aggregate(saved, monkeypatch, pattern):
     monkeypatch.setattr(chat, "_maybe_send_to_output_target", AsyncMock())
     async def run(*args):
         saved.update("awake", enabled=False)
-        return SimpleNamespace(status="partial", aggregated_output="done", worker_results=[SimpleNamespace(error="private error")])
+        rows = [WorkerResult("awake", "t", "success", "done"), WorkerResult("quiet", "t", "error", "", error=OFF)]
+        if pattern == "consult":  # the refused one is left out: only the note says so
+            return TaskResult("t", "success", rows[:1], aggregated_output="done")
+        return TaskResult("t", "partial", rows, aggregated_output="done")
     monkeypatch.setattr(chat, "_wait_for_dispatch", run)
     msg = SimpleNamespace(platform="discord", context_metadata={"chat_id": "42"})
     await chat._dispatch_swarm_from_chat(msg, None, None, "t", _engine(None), ["awake", "quiet", "quiet"], "work", pattern)
-    assert reply.await_args.args[4] == f"done\n\n{OFF}"
+    said = reply.await_args.args[4]
+    assert said == f"done\n\n{OFF}" if pattern == "consult" else "done" in said and OFF in said
 
 def test_yaml(saved):
     engine = swarm.SwarmEngine(swarm.SwarmConfig(enabled=True, workers=[WorkerConfig("quiet", "in_process")]))

@@ -259,13 +259,17 @@ class AlertDispatcher:
         cls._last_dispatch.clear()
 
     @classmethod
-    def resolve_alerts_for_subsystem(cls, subsystem: str) -> None:
+    def resolve_alerts_for_subsystem(cls, subsystem: str, *, status: str | None = None) -> None:
         """Clear alerts for a specific subsystem once it is resolved."""
         cls._init_default_channels()
         with cls._buffer_lock:
             cls._recent_alerts = [
-                a for a in cls._recent_alerts if a.subsystem.lower() != subsystem.lower()
+                a for a in cls._recent_alerts
+                if a.subsystem.lower() != subsystem.lower() or (status is not None and a.status != status)
             ]
+            if status is not None:
+                # A new episode can begin within the previous one's dedup window.
+                cls._last_dispatch.pop(f"{subsystem.lower()}:{status.upper()}", None)
 
     @classmethod
     def post_banner(
@@ -466,6 +470,9 @@ async def _health_check_loop(interval_s: float = 300.0) -> None:
                         ),
                         severity="WARNING",
                     )
+                else:
+                    # Memory also carries the runtime manager's ACTIVE notice.
+                    AlertDispatcher.resolve_alerts_for_subsystem("Memory", status="DEGRADED")
             except Exception:
                 pass
 
@@ -473,7 +480,7 @@ async def _health_check_loop(interval_s: float = 300.0) -> None:
             try:
                 import psutil
 
-                ram_pct = float(psutil.virtual_memory().percent)
+                ram_pct = float((await asyncio.to_thread(psutil.virtual_memory)).percent)
                 if ram_pct >= 90.0:
                     await trigger_system_alert(
                         subsystem="System",
@@ -481,6 +488,8 @@ async def _health_check_loop(interval_s: float = 300.0) -> None:
                         message=f"RAM usage at {ram_pct:.0f}% — approaching capacity",
                         severity="WARNING",
                     )
+                elif ram_pct <= 85.0:
+                    AlertDispatcher.resolve_alerts_for_subsystem("System", status="DEGRADED")
             except ImportError:
                 pass
             except Exception:

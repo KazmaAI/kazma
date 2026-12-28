@@ -30,11 +30,6 @@ ROLE_HEX: dict[str, str] = {
     "thinking": "#56b6c2",
 }
 
-# Conversation turns sent to the provider per chat (≈2 messages per turn).
-# Bounds prompt size for long TUI sessions; older turns stay in
-# self._messages for /context and /export.
-_MAX_HISTORY_TURNS = 30
-
 
 def _adopt(panel: ChatPanel, session: str, thread: str, rows: list[dict]) -> None:
     """Publish a session and its projection together, after successful loading."""
