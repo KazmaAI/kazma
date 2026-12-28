@@ -276,6 +276,174 @@ def test_the_legacy_restore_would_have_without_the_ledger(mem):
     assert restore_legacy_episode_archive(mem.db)["restored"] == 1
 
 
+@pytest.mark.parametrize(("first", "later"), [("sapphire", "orchard"), ("ياقوت", "بستان")])
+@pytest.mark.parametrize("case", ["episode", "mentions", "copied", "empty", "damaged", "safe", "trimmed", "copy_only"])
+def test_transcript_titles(mem, monkeypatch, caplog, first, later, case):
+    from kazma_core.memory.transcript_recall import format_transcript_block, search_transcripts
+    from kazma_ui.session_manager import ChatSession, SessionManager
+
+    def search(word):
+        return search_transcripts(word, tenant_id="default")
+
+    path = mem.dir / "chat_sessions.db"
+    store = SessionManager(db_path=str(path))
+    try:
+        chat = ChatSession(session_id="s1", tenant_id="default", thread_id="th1",
+                           messages=[_u(first, _iso(40)), _a("ok")])
+        store.put(chat)
+        assert chat.title == first
+        if case in ("empty", "damaged"):
+            other = ChatSession(session_id="s2", tenant_id="default", thread_id="th2",
+                                messages=[_u(first), _a("ok"), _u(later)])
+            store.put(other)
+            other.trim_messages(max_messages=1)
+            store.put(other)
+            assert first not in str(other.messages)
+        else:
+            chat.messages.extend([_u(later, _iso(1)), _a("ok")])
+            if case in ("trimmed", "copy_only"):
+                chat.messages = [{**chat.messages[-2], "turn_uid": "later"}, _a("ok")]
+            if case == "safe":
+                chat.messages.append(_u([{"type": "text", "text": later + "\n" + later * 20}]))
+                chat.title = ChatSession(session_id="tmp", messages=[_u("/long on"), chat.messages[-1]]).auto_title()
+            store.put(chat)
+    finally:
+        store.close()
+    assert search(first)
+    if case == "damaged":
+        db = sqlite3.connect(path)
+        try:
+            with db:
+                db.execute("UPDATE sessions SET messages = ? WHERE session_id = 's1'", ("[" + first,))
+        finally:
+            db.close()
+        caplog.clear()
+    elif case in ("copied", "copy_only"):
+        monkeypatch.setattr("kazma_core.spaces.threads.copied_threads", lambda: {"th1": time.time() - 864000})
+    else:
+        eid = _live_turn(question=first)
+        if case == "mentions":
+            forget.forget_mentions(first, tenant_id="default")
+        else:
+            assert forget.forget_episode(eid, tenant_id="default")["ok"]
+    if case in ("empty", "damaged"):
+        assert [h["session_id"] for h in search(first)] == ["s2"]
+        if case == "damaged":
+            warnings = [r for r in caplog.records if r.name.endswith("transcript_recall")]
+            assert len(warnings) == 1 and warnings[0].levelname == "WARNING"
+            assert first not in caplog.text and "JSONDecodeError" in caplog.text and "s1" in caplog.text
+        return
+    assert not search(first)
+    hits = search(later)
+    assert len(hits) == 1 and later in hits[0]["snippet"]
+    assert hits[0]["title"] == (chat.title if case == "safe" else "(untitled session)")
+    assert first not in str(hits) + format_transcript_block(hits)
+
+
+@pytest.mark.parametrize(("lang", "first", "later"), [("en", "sapphire", "orchard"), ("ar", "ياقوت", "بستان")])
+@pytest.mark.parametrize("case", ["step", "grown", "nested", "ids", "legacy", "retained", "renamed"])
+def test_fork_or_tool(mem, monkeypatch, lang, first, later, case):
+    import asyncio
+
+    from kazma_core.agent.tool_builtins.system import register_system_tools
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.memory.dual_write import mirror_episode
+    from kazma_core.memory.transcript_recall import search_transcripts
+    from kazma_core.tools import own_chats
+    from kazma_ui.session_manager import ChatSession, SessionManager
+    from kazma_ui.thread_rewind import _fork_title
+
+    store = SessionManager(db_path=str(mem.dir / "chat_sessions.db"))
+    monkeypatch.setattr("kazma_ui.session_manager.get_session_manager", lambda: store)
+    uid = {} if case in ("legacy", "nested", "retained", "renamed") else {"turn_uid": "old"}
+    try:
+        rows = [{**_u(first), **uid}, _a("SECRET"), {**_u(later), "turn_uid": "new"}]
+        chat = ChatSession(session_id="original", thread_id="original", tenant_id="default", messages=rows)
+        store.put(chat)
+        if case in ("step", "grown", "nested", "retained", "renamed"):
+            title = _fork_title("original", 2, lang)
+            copied = rows if case in ("retained", "renamed") else rows[2:]
+            if case == "renamed":
+                title += " - work"
+            key = "fork-test" if case == "renamed" else "fork"
+            chat = ChatSession(session_id=key, thread_id=key, tenant_id="default",
+                               title=title, messages=copied)
+            store.put(chat)
+            if case == "grown":
+                chat.messages = rows + [_u(later), _a("ok")] * 100
+                chat.trim_messages()
+            if case == "nested":
+                chat.title = _fork_title(chat.thread_id, 3, lang)
+            store.put(chat)
+            assert len(search_transcripts(first, tenant_id="default")) == 2
+        eid = mirror_episode(session_id="original", turn_number=1, user_text=first, assistant_text="SECRET",
+                             created_at=time.time() - 86400, metadata=uid)
+        assert forget.forget_episode(eid, tenant_id="default")["ok"]
+        assert not search_transcripts(first, tenant_id="default")
+        read = own_chats.read_chat(chat.session_id, store)
+        assert read["ok"] and later in read["text"]
+        assert "SECRET" not in str(read)
+        assert first not in str(read) + str(own_chats.list_chats(store))
+        assert not own_chats.read_chat(first, store)["ok"]
+        assert not own_chats.read_chat(first[:3], store)["ok"]
+        registry = LocalToolRegistry()
+        register_system_tools(registry)
+        tool = registry._tools["read_my_chats"].func
+        opened = asyncio.run(tool(chat=chat.session_id))
+        missing = asyncio.run(tool(chat=first))
+        assert later in opened and '"ok": false' in missing
+        output = opened + missing + asyncio.run(tool())
+        assert first not in output and "SECRET" not in output
+        if case == "retained":
+            # Same wording in an unrelated chat or a new identified turn stays readable.
+            for key, question in [("other", _u(first)), ("fork-new", {**_u(first), "turn_uid": "distinct"})]:
+                store.put(ChatSession(session_id=key, thread_id=key, tenant_id="default", messages=[question]))
+                assert first in own_chats.read_chat(key, store)["text"]
+            found = {hit["session_id"] for hit in search_transcripts(first, tenant_id="default")}
+            assert found == {"other", "fork-new"}
+            monkeypatch.setattr("kazma_core.memory.tenant_view.spaces_enforced", lambda: True)
+            _, own, _ = forget.forgotten_uids_in_chat("default", [key])
+            _, other, _ = forget.forgotten_uids_in_chat("another-space", [key])
+            assert forget.question_sha(first) in own and not other
+        if case == "step":
+            store.put(ChatSession(session_id="safe", thread_id="safe", tenant_id="default", messages=[_u(later)]))
+            safe = _fork_title("safe", 1, lang)
+            store.put(ChatSession(session_id="after", thread_id="after", tenant_id="default",
+                                  messages=[_u(later)], title=safe))
+            assert own_chats.read_chat(safe, store)["id"] == "after"
+            assert safe in [h["title"] for h in search_transcripts(later, tenant_id="default", limit=8)]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("word", ["orchard", "بستان"])
+def test_odd_rows(mem, word):
+    from kazma_core.memory.transcript_recall import _Reader
+    from kazma_ui.session_manager import ChatSession
+
+    assert not ChatSession(session_id="s", messages=[{**_u(word), "steer": True}]).auto_title()
+    hit = _Reader([word], "default").hit({"session_id": "s", "score": 1,
+        "messages": json.dumps([None, "junk", {"content": "junk"}, _u(word + " " + word)], ensure_ascii=False)})
+    assert hit and hit["score"] == 1 and "junk" not in hit["snippet"]
+
+
+@pytest.mark.parametrize(("first", "later"), [("sapphire", "orchard"), ("ياقوت", "بستان")])
+def test_hidden_title_cannot_outrank_a_better_match(mem, first, later):
+    from kazma_core.memory.transcript_recall import search_transcripts
+    from kazma_ui.session_manager import ChatSession, SessionManager
+
+    store = SessionManager(db_path=str(mem.dir / "chat_sessions.db"))
+    try:
+        store.put(ChatSession(session_id="s1", tenant_id="default", thread_id="th1", title=later,
+                              messages=[_u(first), _u(later + " 123")]))
+        store.put(ChatSession(session_id="s2", tenant_id="default", thread_id="th2", title="Notes",
+                              messages=[_u(f"{later} {later}")]))
+    finally:
+        store.close()
+    assert forget.forget_episode(_live_turn(question=first), tenant_id="default")["ok"]
+    assert [h["session_id"] for h in search_transcripts(later, tenant_id="default", limit=1)] == ["s2"]
+
+
 def test_past_chats_search_leaves_a_forgotten_turn_out(mem):
     from kazma_core.memory.transcript_recall import search_transcripts
 
