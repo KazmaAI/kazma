@@ -206,11 +206,8 @@ def memory_backup_files() -> list[Path]:
     from kazma_core.paths import backups_dir
 
     root = Path(backups_dir()).resolve()
-    return [
-        p for p in root.glob("memory_*_*.db")
-        if is_memory_backup_name(p.name) and not p.is_symlink()
-        and p.is_file() and p.resolve().parent == root
-    ]
+    return [p for p in root.glob("*_*.db") if is_memory_backup_name(p.name)
+            and not p.is_symlink() and p.is_file() and p.resolve().parent == root]
 
 
 def memory_backup_path(name: str) -> Path | None:

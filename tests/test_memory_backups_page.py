@@ -168,12 +168,18 @@ def test_optimise_succeeds_when_both_do(mem):
     assert body["status"] == "success" and body["failed"] == []
 
 
-def test_restore_pending_words_and_counts(mem, monkeypatch):
+@pytest.mark.parametrize("stem", ["memory_state", "notes", "ذاكرة العمل"])
+def test_restore_pending_words_and_counts(mem, monkeypatch, stem):
     from kazma_core.memory import forget_journal, graph_sync, topic_summaries
+    from kazma_core.memory.backup import perform_native_backups
     from kazma_ui.i18n.catalog.memory_page import TRANSLATIONS
 
-    state, _ = _backups(mem)
+    if stem != "memory_state":
+        shutil.copyfile(mem / "memory_state.db", mem / f"{stem}.db")
+        monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(mem / f"{stem}.db"))
+    state = next(p for p in perform_native_backups() if p.name.startswith(stem + "_"))
     client = _client()
+    assert [b["name"] for b in client.get("/api/system/memory/backups").json()["backups"]] == [state.name]
 
     def restore():
         return client.post("/api/system/memory/restore", json={"backup_name": state.name})
