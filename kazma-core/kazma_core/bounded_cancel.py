@@ -167,6 +167,8 @@ async def _wait_on(
                 await asyncio.wait({task})
             except asyncio.CancelledError:
                 unfinished = not task.done()
+                if not deadline.expired():
+                    deadline.reschedule(None)  # a Stop has the whole bound to clean up
                 await cancel_and_wait(task, what=what, timeout=cancel_timeout)
                 raise
     except TimeoutError:
