@@ -3,5 +3,4 @@
 **Security** · Kazma checks the off-site backup server on Save, Test, restore, undo and settings import.
 
 Changing folders on the same server keeps the password. A new server needs its password or S3 secret key.
-For a move, Kazma checks the server recorded with each password in the bundle’s vault.
-If there is no record, save the password again before exporting. Encrypted backup messages hide sign-ins.
+Moving Kazma to another computer keeps the address and its password together. Messages from encrypted backups hide sign-ins.

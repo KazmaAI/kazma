@@ -21,6 +21,10 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from kazma_core import paths
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.db.sqlite_session import connect_read_only
+from kazma_core.language_lock import operator_message
 from kazma_core.security.url_credentials import offsite_server_key
 
 __all__ = ["SettingRejected", "base_key", "import_leaves", "validate_import_rows", "validate_setting"]
@@ -602,11 +606,9 @@ def offsite_servers(secret, values):
 
 
 def _offsite_rows(secret):
-    from kazma_core.db.sqlite_session import connect_read_only
-    from kazma_core.paths import vault_db_path
     from kazma_core.security.vault import _metadata
 
-    with closing(connect_read_only(vault_db_path())) as db:
+    with closing(connect_read_only(paths.vault_db_path())) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='secrets'").fetchone():
             return []
         return [_metadata(m) for m, in db.execute("SELECT metadata FROM secrets WHERE name = ?", (secret,))]
@@ -618,8 +620,6 @@ def check_offsite_server(key: str, value: Any, replacements: dict[str, str] | No
     if not secret or (replacements and secret in replacements):
         return
     from kazma_core.config_store import get_config_store, is_vault_ref
-    from kazma_core.db.pg_helpers import store_errors
-    from kazma_core.paths import vault_db_path
     from kazma_core.security.vault import get_vault, vault_disabled
 
     try:
@@ -630,7 +630,7 @@ def check_offsite_server(key: str, value: Any, replacements: dict[str, str] | No
             return
         vault = get_vault()
         if vault is None:
-            if vault_disabled() and (not Path(vault_db_path()).exists() or not _offsite_rows(secret)):
+            if vault_disabled() and (not Path(paths.vault_db_path()).exists() or not _offsite_rows(secret)):
                 return
             raise RuntimeError(OFFSITE_CHECK_FAILED)
         needs_password = vault.describe_secret(secret)
@@ -979,24 +979,26 @@ def _invalid_mapping(key: str, value: Any, leaves: set[str], longest: int) -> st
     return None
 
 
-def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *, with_passwords=False):
+def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *, with_passwords: bool | None = None):
     """Apply the Settings rules before the single import write. Retain
     migration rows of other classes intact and never report their values."""
+    from kazma_core.config_store import is_vault_ref
     from kazma_core.settings_restore import SETTING, classify
 
     accepted = []
-    moving = None
+    moving = {}
     if with_passwords:
-        from kazma_core.db.pg_helpers import store_errors
-
         moving = {k: v for k, v, _ in items if k in OFFSITE_SECRETS}
         try:
-            for secret in set(OFFSITE_SECRETS.values()):
-                for saved in _offsite_rows(secret):
-                    for k, digest in offsite_servers(secret, moving).items():
-                        if saved.get(k) != digest:
-                            refused(k)
-                            return []
+            for k, secret in OFFSITE_SECRETS.items():
+                value = moving.get(k, "21" if k.endswith(".port") else "")
+                rows = _offsite_rows(secret)
+                if rows and k not in moving:  # Never inherit the target's FTP port or S3 endpoint.
+                    accepted.append((k, value, "backups"))
+                digest = offsite_server_key(k, value)
+                if not is_vault_ref(value) and any(row.get(k, digest) != digest for row in rows):
+                    refused(k)
+                    return []
         except store_errors() as exc:
             raise SettingRejected(OFFSITE_CHECK_FAILED) from exc
     leaves = _import_leaf_keys()
@@ -1009,7 +1011,9 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
                 continue
             try:
                 value, _ = validate_setting(key, value, _moving=moving)
-            except SettingRejected:
+            except SettingRejected as exc:
+                if with_passwords is False and exc.message == OFFSITE_NEW_SERVER:  # bundle without a vault
+                    raise SettingRejected(operator_message("settings.migrate.offsite")) from None
                 refused(key)
                 continue
         accepted.append((key, value, category))

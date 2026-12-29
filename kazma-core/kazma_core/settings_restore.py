@@ -67,7 +67,7 @@ from kazma_core.config_store import (
     is_vault_ref,
 )
 from kazma_core.security.url_credentials import mask_url_credentials, url_has_credentials
-from kazma_core.settings_validation import SettingRejected, base_key, check_offsite_server, validate_setting
+from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 
 __all__ = [
     "BACKUP_MARKER",
@@ -857,7 +857,9 @@ class _Planner:
         try:
             merged, category = validate_setting(key, merged)
         except SettingRejected as exc:
-            plan.refused[key] = str(exc)
+            from kazma_ui.i18n import current_language, t
+
+            plan.refused[key] = t("settings.restore_offsite", current_language()) if exc.message == OFFSITE_NEW_SERVER else exc.message
             return
         if current is not _MISSING and _same_setting(key, merged, current):
             if len(plan.kept_keys) == kept_before:

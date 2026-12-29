@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from kazma_ui.rate_limit import rate_limit
 from fastapi.templating import Jinja2Templates
 
+from kazma_core import settings_validation as validation
 from kazma_core.checkpoint_retention import (
     DEFAULT_RETENTION_DAYS as DEFAULT_CHECKPOINT_RETENTION_DAYS,
     INACTIVE_KEEP as CHECKPOINT_INACTIVE_KEEP,
@@ -36,10 +37,7 @@ from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.security.url_credentials import display_address
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
-from kazma_core.settings_validation import (
-    OFFSITE_CHECK_FAILED, OFFSITE_NEW_SERVER, OFFSITE_SECRETS, SettingRejected, check_offsite_server,
-    offsite_servers, validate_setting,
-)
+from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
     MAX_TASK_RETENTION_DAYS,
@@ -102,9 +100,9 @@ def offsite_message(message: str) -> str:
     from kazma_ui.i18n import current_language, t
 
     lang = current_language()
-    if message == OFFSITE_NEW_SERVER:
+    if message == validation.OFFSITE_NEW_SERVER:
         return t("settings.bk.new_server", lang=lang)
-    if message == OFFSITE_CHECK_FAILED:
+    if message == validation.OFFSITE_CHECK_FAILED:
         return t("settings.bk.check_failed", lang=lang)
     if message.startswith("Unknown provider: "):
         return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
@@ -850,7 +848,7 @@ class SettingsRouterBuilder:
             try:
                 before = _held_value(_v, key) or ""  # a failed read is a refusal, not "none"
                 if value:
-                    _v.store(key, value, category="backups", metadata=offsite_servers(key, values))
+                    _v.store(key, value, category="backups", metadata=validation.offsite_servers(key, values))
                 else:
                     _v.delete(key)
                 note_secret_written(key, lambda: _store_vault_global(key, before, {}))
@@ -892,7 +890,7 @@ class SettingsRouterBuilder:
 
             left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
             passwords = {}
-            for key in dict.fromkeys(OFFSITE_SECRETS.values()):
+            for key in dict.fromkeys(validation.OFFSITE_SECRETS.values()):
                 password = req.get(key.removeprefix("backups.offsite.").replace(".", "_"))
                 if isinstance(password, str) and password.strip() and not is_masked_secret_placeholder(password.strip()):
                     passwords[key] = password
@@ -911,7 +909,7 @@ class SettingsRouterBuilder:
                     try:
                         if key in _OFFSITE_ADDRESSES:
                             value = _offsite_address(key, value)
-                        check_offsite_server(key, value, passwords)
+                        validation.check_offsite_server(key, value, passwords)
                     except SettingRejected:
                         if enabled is not False or testing:
                             raise

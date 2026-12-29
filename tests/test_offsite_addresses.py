@@ -12,9 +12,14 @@ from fastapi.testclient import TestClient
 
 from kazma_core import config_store, settings_restore
 from kazma_core.backup import cloud_sync, restic_repo as restic, universal
+from kazma_core.migration.exporter import export_bundle
+from kazma_core.migration.importer import ImportReport, _restore_settings
+from kazma_core.observability import ops_alerts
 from kazma_core.security import vault
+from kazma_core.settings_validation import SettingRejected, validate_import_rows, validate_setting
 from kazma_ui import i18n, settings
 from kazma_ui.routes_direct.backup import register_backup_routes
+from tests.test_migration_carries_no_revoked_state import _run
 
 API = "/api/settings/backup/offsite"
 URL = "https://alice:p%40ss@nas.test/folder"
@@ -65,7 +70,7 @@ def test_form_and_test(site):
 
 
 @pytest.mark.parametrize("lang,word", [("en", "password"), ("ar", "كلمة المرور")])
-@pytest.mark.parametrize("provider,field", [("webdav", "webdav_url"), ("", "rclone_remote")])
+@pytest.mark.parametrize("provider,field", [("webdav", "webdav_url"), ("", "rclone_remote"), ("webdav", "locked")])
 def test_changed_mask(site, monkeypatch, lang, word, provider, field):
     from kazma_core import host_programs
 
@@ -74,6 +79,9 @@ def test_changed_mask(site, monkeypatch, lang, word, provider, field):
     monkeypatch.setattr(host_programs, "find", lambda name: pytest.fail("attempted rclone"))
     before = data.copy()
     payload = {"provider": provider, field: ("https://" if provider else "webdav:") + "****@new.test/folder"}
+    if field == "locked":
+        monkeypatch.setattr(vault, "vault_disabled", lambda: False)
+        payload = dict(provider=provider, webdav_url="https://other.test")
     save = client.put(API, json=payload)
     test = client.post(API + "/test", json=payload).json()
     assert save.status_code == 400 and word in save.json()["detail"]
@@ -217,6 +225,14 @@ def test_folder_and_spaces(site):
 def test_error_words():
     words = r"C:\Users\me@work\x: mailto:me@x.com"
     assert universal._copy_message(words) == words
+    sign_in = "alice:" + "p" * 600 + "@nas.test/folder"
+    repo = "rclone:webdav:" + sign_in
+    message = restic._meaningful_error(json.dumps({"message": f"Fatal: {sign_in}"}), None, repo)
+    assert "****@nas.test" in message and "alice" not in message
+    record = restic.ResticResult(repo=repo, error=repo, skipped=repo).as_dict()
+    assert {record[key] for key in ("repo", "error", "skipped")} == {"rclone:webdav:****@nas.test/folder"}
+    folder = r"D:\me@work\restic"
+    assert restic.ResticResult(repo=folder, error=folder).as_dict() == dict(ok=False, action="", repo=folder, error=folder)
 
 
 def test_upload_label(site, tmp_path):
@@ -241,8 +257,6 @@ def test_prune_errors(monkeypatch):
 
 @pytest.mark.parametrize("remote", ["rclone:" + OLD, "s3:" + URL, "rclone:webdav:سالم:١٢٣@nas.test/folder"])
 def test_repository_labels(remote, monkeypatch):
-    from kazma_core.observability import ops_alerts
-
     error = f"cannot open {remote} ({remote.removeprefix('rclone:')})"
     run = Mock(return_value=SimpleNamespace(returncode=1, stderr=error, stdout=""))
     alert = Mock()
@@ -290,9 +304,8 @@ def test_server_and_password(kept, monkeypatch, lang, word, provider, initial, s
         return {"provider": provider, f"{provider}_{secret}": password,
                 **{f"{provider}_{k}": v for k, v in fields.items()}}
 
-    assert client.put(API, json=form(initial)).status_code == 200
-    assert client.put(API, json=form(initial, "first")).status_code == 200
-    assert client.put(API, json=form(same)).status_code == 200
+    for payload in (form(initial), form(initial, "first"), form(same)):
+        assert client.put(API, json=payload).status_code == 200
     assert vault.retrieve_scoped(key) == "first"
     before = data.copy()
     save = client.put(API, json=form(other))
@@ -310,106 +323,88 @@ def test_server_and_password(kept, monkeypatch, lang, word, provider, initial, s
 
 
 def test_same_check_for_settings_and_import(saved):
-    from kazma_core.settings_validation import SettingRejected, validate_import_rows, validate_setting
-
     client, data = saved
     other = "https://elsewhere.test"
     with pytest.raises(SettingRejected, match="password"):
         validate_setting("backups", {"offsite": {"webdav": {"url": other}}})
     refused = []
-    assert validate_import_rows([(KEY, other, "backups")], refused.append) == []
-    assert refused == [KEY]
+    assert validate_import_rows([(KEY, other, "backups")], refused.append) == [] and refused == [KEY]
     backup = json.dumps({settings_restore.BACKUP_MARKER: 1, "settings": {KEY: other}})
-    plan = settings_restore._plan_restore(backup, config_store.get_config_store())
-    assert KEY in plan.refused and not plan.writes
+    store = config_store.get_config_store()
+    plan = settings_restore._plan_restore(backup, store)
+    assert "with its password" in plan.refused[KEY] and not plan.writes
     row = {"key": KEY, "value": other}
     assert client.put("/api/settings", json=[row]).status_code == 400
     assert client.put("/api/settings/single", json=row).status_code == 400
     assert validate_setting(KEY, data[KEY])[0] == data[KEY]
 
+    for before, keep in [(None, True), (other, True), ("https://NAS.test:443/d", False)]:
+        entry = {"existed": before is not None, "before": before, "after": data[KEY]}
+        data[settings_restore.UNDO_KEY] = json.dumps({"keys": {KEY: entry}})
+        undo = settings_restore.undo(store, dry_run=True)["plan"]
+        assert undo["kept_keys"] == ([KEY] if keep else [])
+        assert undo["reverted"] == ([] if keep else [KEY])
 
-def test_unavailable_vault_keeps_current_server(site, monkeypatch):
-    client, data, http = site
-    monkeypatch.setattr(vault, "vault_disabled", lambda: False)
-    before = data.copy()
-    form = dict(provider="webdav", webdav_url="https://other.test")
-    assert client.put(API, json=form).status_code == 400
-    assert not client.post(API + "/test", json=form).json()["ok"]
-    assert data == before
-    http.request.assert_not_called()
-
-
-@pytest.mark.parametrize("before,keep", [(None, True), ("https://other.test", True), ("https://NAS.test:443/d", False)])
-def test_restore_undo_keeps_server_with_its_password(saved, before, keep):
-    _, data = saved
-    entry = {"existed": before is not None, "before": before, "after": data[KEY]}
-    data[settings_restore.UNDO_KEY] = json.dumps({"keys": {KEY: entry}})
-    plan = settings_restore.undo(config_store.get_config_store(), dry_run=True)["plan"]
-    assert plan["kept_keys"] == ([KEY] if keep else [])
-    assert plan["reverted"] == ([] if keep else [KEY])
+    store._stored_raw = data.get
+    data[KEY] = "vault://cfg:" + KEY
+    store.get = lambda key: URL if key == KEY else data.get(key)
+    plan = settings_restore._plan_restore(backup.replace(other, data[KEY]), store, vault_has=lambda _: True)
+    assert KEY not in plan.refused and not plan.writes
+    with pytest.raises(SettingRejected, match="password"):
+        validate_setting(KEY, "vault://cfg:another")
 
 
-def test_repository_message_in_json():
-    sign_in = "alice:" + "p" * 600 + "@nas.test/folder"
-    repo = "rclone:webdav:" + sign_in
-    text = json.dumps({"message": f"Fatal: {sign_in}"})
-    message = restic._meaningful_error(text, None, repo)
-    assert "****@nas.test" in message and "alice" not in message
-    record = restic.ResticResult(repo=repo, error=repo, skipped=repo).as_dict()
-    assert {record[key] for key in ("repo", "error", "skipped")} == {"rclone:webdav:****@nas.test/folder"}
-    folder = r"D:\me@work\restic"
-    assert restic.ResticResult(repo=folder, error=folder).as_dict() == dict(ok=False, action="", repo=folder, error=folder)
-
-
-def test_move_offsite(kept, tmp_path, monkeypatch):
-    from kazma_core.migration.exporter import export_bundle
-    from tests.test_migration_carries_no_revoked_state import _run
-
-    client, data, _ = kept
+def test_move_offsite(saved, tmp_path, monkeypatch):
+    client, data = saved
     monkeypatch.setattr("kazma_core.paths.data_dir", lambda **kw: tmp_path)
     config_store.get_config_store().snapshot = lambda *_: {}
     config_store.get_config_store().export_yaml = lambda: json.dumps(data)
-    form = dict(webdav_url="https://nas.test", ftp_host="files.test", ftp_port=2121,
+    form = dict(webdav_url="https://second.test", ftp_host="files.test", ftp_port=2121,
                 s3_endpoint="https://bucket.test", webdav_password="a", ftp_password="b", s3_secret_key="c")
+    monkeypatch.setattr("kazma_core.spaces.scope._enforced", True)
     assert client.put(API, json=form).status_code == 200
-    for name in ("good", "changed"):
+    for name in ("good", "changed", "older"):
+        if name == "older":
+            vault.get_vault()._conn.execute("UPDATE secrets SET metadata = '{}'")
         export_bundle(tmp_path / (name + ".zip"), include_assets=False)
-        data[KEY] = "https://elsewhere.test"
         result = _run(f"""
             import json
             from kazma_core.migration.importer import import_bundle
             from kazma_core.backup.cloud_sync import _read_config, _read_vault
-            from kazma_core.paths import vault_db_path
-            from pathlib import Path
             r = import_bundle("{name}.zip", server_stopped=True)
-            print(json.dumps([r.ok, r.errors, Path(vault_db_path()).exists(), r.ok and
+            print(json.dumps([r.ok, r.errors, r.ok and
                 [_read_config("backups.offsite." + k, "") for k in ("webdav.url","ftp.host","ftp.port","s3.endpoint")] +
                 [_read_vault("backups.offsite." + k) for k in ("webdav.password","ftp.password","s3.secret_key")]]))
         """, tmp_path / name, tmp_path)
-        if name == "good":
-            assert result == [True, [], True, ["https://nas.test", "files.test", "2121", "https://bucket.test", "a", "b", "c"]]
+        assert (tmp_path / name / "vault.db").exists() == (name != "changed")
+        if name == "changed":
+            assert not result[0] and KEY in str(result[1])
         else:
-            assert not result[0] and KEY in str(result[1]) and not result[2]
+            assert result == [True, [], [data[KEY], "files.test", "2121", "https://bucket.test", "a", "b", "c"]]
+        data[KEY] = "https://elsewhere.test"
 
 
 @pytest.fixture
 def saved(kept):
-    form = dict(provider="webdav", webdav_url="https://nas.test", webdav_password="sample")
-    assert kept[0].put(API, json=form).status_code == 200
+    assert kept[0].put(API, json=dict(provider="webdav", webdav_url="https://nas.test", webdav_password="a")).status_code == 200
     return kept[:2]
 
 
-def test_legacy_move(saved, tmp_path):
-    from kazma_core.migration.importer import ImportReport, _restore_settings
-
+def test_legacy_move(saved, tmp_path, monkeypatch):
     _, data = saved
-    for own, address in [(True, URL), (False, URL), (False, "https://other.test"), (True, "https://other.test")]:
+    other = "https://other.test"
+    pointer = "vault://cfg:" + KEY
+    for own, address in [(True, URL), (False, URL), (False, other), (True, other), (True, pointer), (True, None)]:
         data.clear()
-        (tmp_path / "config.yaml").write_text(json.dumps({KEY: address}))
+        if address is None:
+            monkeypatch.setattr("kazma_core.settings_validation._offsite_rows", Mock(side_effect=OSError))
+        (tmp_path / "config.yaml").write_text(json.dumps({KEY: address or URL}))
         report = ImportReport()
         _restore_settings(tmp_path, SimpleNamespace(has_file=lambda f: own and f == "data/vault.db"), report, print)
-        assert bool(report.errors) == (not own or address != URL), report.errors
-        assert data.get(KEY) == (URL if own and address == URL else None)
+        ok = own and address in (URL, pointer)
+        assert bool(report.errors) != ok and data.get(KEY) == (address if ok else None)
+        if not own or not address:
+            assert ("then import again" if not own else "could not check") in str(report.errors)
 
 
 @pytest.mark.parametrize("state", ["none", "wrong", "locked"])
@@ -423,13 +418,3 @@ def test_inaccessible_password(saved, tmp_path, monkeypatch, state, request):
         request.addfinalizer(box.close)
     reply = client.put(API, json=dict(webdav_url="https://other.test"))
     assert reply.status_code == 400 and reply.json()["detail"] and data[KEY] == "https://nas.test"
-
-
-def test_restore_address_pointer(saved):
-    _, data = saved
-    store = config_store.get_config_store()
-    store._stored_raw = data.get
-    data[KEY] = "vault://cfg:" + KEY
-    store.get = lambda key: URL if key == KEY else data.get(key)
-    plan = settings_restore._plan_restore(json.dumps({settings_restore.BACKUP_MARKER: 1, "settings": data}), store, vault_has=lambda _: True)
-    assert KEY not in plan.refused and not plan.writes

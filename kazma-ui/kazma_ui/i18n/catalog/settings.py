@@ -885,6 +885,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The folder cannot be used ({code}).",
     },
     # The encrypted cloud copy in the S3 card's bucket (backup.encrypted_cloud).
+    "settings.migrate.offsite": {
+        "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
+    },
+    "settings.restore_offsite": {
+        "en": "The saved password belongs to a different off-site backup server. Save that address with its password here first, then restore again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -5701,7 +5709,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
     "settings.bk.check_failed": {
         "en": "Nothing was saved. Kazma could not check the saved off-site password.",
-        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة مرور النسخ الخارجي المحفوظة.",
+        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة المرور المحفوظة للنسخ الخارجي.",
     },
     "settings.bk.new_server": {
         "en": "Nothing was saved. This is a new server. Enter its password or S3 secret key again.",
