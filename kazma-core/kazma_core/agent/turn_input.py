@@ -838,22 +838,55 @@ _NO_SEND_RE = re.compile(
     r")\b"
 )
 
-# Only a closed quote introduced as an example can hide a whole clause.
-# Exclude each opener inside its own quote to keep incomplete quotes linear.
+# A quoted order cannot authorize sending. Only an introduced example can
+# hide a prohibition. Exclude openers inside each quote for linear matching.
+_SEND_QUOTE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|‘[^‘'\r\n]*'|“[^“”\r\n]*”|«[^«»\r\n]*»|`[^`\r\n]*`)"""
 _SEND_EXAMPLE = re.compile(
-    r"\b(?:translate|explain|example|phrase|wording|what does|meaning of|how do (?:i|you) say|"
-    r"ترجمي?|اشرحي?|مثال|مثلا|عبارة|جملة|كلمة|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)"
+    r"\b(?:translate|explain|example|phrase|wording|what does|meaning of|mean by|how do (?:i|you) say|"
+    r"ترجمي?|اشرحي?|مثال|مثلا|[بل]?(?:عبارة|جملة|كلمة)|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)"
     r"(?:[ \t]+(?:this|the following|the sentence|the phrase|هذه|التالي|الجملة|العبارة))?[ \t:،,：]*"
-    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|‘[^‘'\r\n]*'|“[^“”\r\n]*”|«[^«»\r\n]*»|`[^`\r\n]*`)"""
+    + _SEND_QUOTE
 )
 _SEND_MENTION = re.compile(
     r"\b(?:what does|meaning of|how do (?:i|you) say|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)$"
 )
 _SEND_DESCRIBED = re.compile(r"""["'”»`]\s+(?:means?|is an example|is a phrase|تعني|يعني|مثال|عبارة)\b""")
-_SEND_REPORT = re.compile(r"(?:^|[.!?؟] )(?:i|we|they|هي|الشركة|المدرسة|المنصة|لماذا|ليش)$")
+_SEND_REPORT = re.compile(
+    r"(?:^|[.!?؟] )(?:i|we|they|why do you|(?:our|my) \w+s|هي|الشركة|المدرسة|المنصة|"
+    r"(?:شركة|إدارة) \w+|(?:لماذا|ليش)(?: دايما)?)$"
+)
+_SEND_OR = re.compile(r"(?<!لا )\b(?:[أات]رسل|تدز|تطرش|تبعث|تبعت)[^.!؟?]*$")
+_SEND_QUESTION = re.compile(r"[^.!؟?\n]{0,200}[؟?]")
+_SEND_DEFERRED = re.compile(r"\b(?:when|once|(?<!even )if|until|unless|after|[إا]ذا|لما|بعد ما|عقب ما|إلا)\b")
+_SEND_ORDER = re.compile(
+    r"(?:^|[,،] ?|\b(?:please|then|and|now|but|just|so|(?:can|could|will|would) you) )"
+    r"(?:send|forward|e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
+    r"|(?:(?:^|[,،] ?|\b(?:عادي|ثم|بس|من فضلك|لو سمحتي?) |\b[وف])"
+    r"(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)|\bممكن ت(?:رسل|دز|طرش|بعث|بعت))"
+    r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
+)
+
+
+def _requests_delivery(text: str) -> bool:
+    # Keep a pasted line with its label ("Earlier message:\nSend it").
+    text = re.sub(r"[:：]\s+", ": ", re.sub(_SEND_QUOTE, " … ", text))
+    for sentence in re.split(r"[.!?؟;؛\n]+", text):
+        sentence = " ".join(sentence.split())
+        order = _SEND_ORDER.search(sentence)
+        if not order:
+            continue
+        # Include leading conditions ("if I agree, send it"), but stop at a
+        # separate limit ("send now and never email her after nine").
+        limit = _NO_SEND_RE.search(sentence, order.end())
+        if not _SEND_DEFERRED.search(sentence, 0, limit.start() if limit else len(sentence)):
+            return True
+    return False
 
 
 def _has_no_send_instruction(text: str) -> bool:
+    from kazma_core.safety.prompt_fence import outside_fences
+
+    text = outside_fences(text)
     # The apostrophe in "don't" does not end a single-quoted example.
     text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
     text = _SEND_EXAMPLE.sub(" … ", text)
@@ -865,7 +898,13 @@ def _has_no_send_instruction(text: str) -> bool:
             continue
         if _SEND_REPORT.search(prefix):
             continue
-        return True
+        if match[0] == "لا ترسل" and re.fullmatch(r"\w+ة", prefix) and text.startswith(" لي ", match.end()):
+            continue
+        if match[0].startswith("ولا") and _SEND_OR.search(prefix) and _SEND_QUESTION.match(text, match.end()):
+            continue
+        # A request to deliver something leaves the choice of recipient,
+        # channel and attachment to the model and the usual approval policy.
+        return not _requests_delivery(text)
     return False
 
 
