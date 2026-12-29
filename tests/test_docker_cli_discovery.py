@@ -168,7 +168,6 @@ def test_the_python_exec_jail_uses_the_same_lookup(fake_docker, monkeypatch):
 
 @pytest.fixture
 def pg_on(tmp_path, monkeypatch):
-    monkeypatch.setattr(pg_backup.availability, "_sign_in", lambda: (True, None))
     monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: True)
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path / "pg")
     monkeypatch.setattr("kazma_core.db.backend.get_database_url",

@@ -390,8 +390,7 @@ def run(args: list[str]) -> int:
             return options.check or options.dry_run or renew_witness(sample(conn), accept=True)
         url = backend.get_database_url() if backend.is_postgres() else None
         reason = postgres_pool.refusal_reason(url, check=accept) if url else "No PostgreSQL database is configured."
-        if reason:
-            _say(reason)
+        _say(reason or ("Nothing was changed." if options.check or options.dry_run else "Kazma accepts this database now."))
         return int(bool(reason))
     if options.upgrade:
         from kazma_cli.postgres_upgrade import upgrade_postgres
@@ -1590,7 +1589,7 @@ def _record_server(platform, service: str, major: int, port: int, archive_dir: P
                         keep=keep or (where.reattach and bool(rec)), data_dir=data_dir,
                         base_dir=where.layout.base_backups(major) if where.placed else None)
     if not options.no_env and (options.move_from_container or not installed and not where.reattach):
-        renew_witness()
+        renew_witness(dsn=pgs.database_url("", port))
     if where.reattach:
         _say(f"-> The database kept in {data_dir} is attached to the {service} service again. The "
              "installer's own empty one is left under Program Files, unused.")

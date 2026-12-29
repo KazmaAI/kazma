@@ -61,7 +61,6 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
-from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -661,8 +660,6 @@ def _superuser_password() -> str:
 
 def wal_sweep(now: float | None = None) -> str:
     """The maintenance sweep "WAL archive" (see the module docstring)."""
-    if availability.is_away():
-        return "database_away_read_only"
     from kazma_core.db.backend import get_database_url
     from kazma_core.postgres_service import read_record
 

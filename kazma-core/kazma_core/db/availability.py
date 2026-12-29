@@ -135,36 +135,46 @@ def witness_sql(permission: Any) -> str:
 def sample(conn: Any) -> Any:
     return conn.execute(witness_sql(conn.execute(CAN_IDENTIFY).fetchone())).fetchone()
 
-def renew_witness(row: Any = ..., *, accept: bool = False) -> bool:
+def renew_witness(row: Any = ..., *, accept: bool = False, dsn: str = "") -> bool:
+    """Compare or accept one address. Setup without a sample resets only its target."""
     path = paths.data_dir() / "pg_witness.json"
-    if row is ...:
-        path.unlink(missing_ok=True)
-        return True
-    system, name, timeline, position = row.values() if isinstance(row, dict) else row
-    where = hashlib.sha256(repr(_database_of(backend.get_database_url() or "")).encode()).hexdigest()
-    lsn = int(position or 0)
+    where = hashlib.sha256(repr(_database_of(dsn or backend.get_database_url() or "")).encode()).hexdigest()
     with _witness_lock:
+        others = {}
         try:
-            old = json.loads(path.read_text(encoding="utf-8"))
-            if not (type(old["lsn"]) is int and 0 <= old["lsn"] < 2**64 and isinstance(old["name"], str)
+            current = json.loads(path.read_text(encoding="utf-8"))
+            others = dict(current.pop("others", {}))
+            others[current.get("where", where)] = current
+            old = others.pop(where, None)
+            if old is not None and not (type(old["lsn"]) is int and 0 <= old["lsn"] < 2**64 and isinstance(old["name"], str)
                     and isinstance(old["timeline"], str) and isinstance(old["at"], (float, int))
                     and (old["system_id"] is None or isinstance(old["system_id"], str) and old["system_id"].isdigit())):
                 raise ValueError
-        except (OSError, ValueError, KeyError, TypeError):
-            if not _state.unknown_said:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            old = None
+            if row is not ... and not _state.unknown_said:
                 logger.warning("[database] missing or damaged witness: cannot tell whether this is the same database")
                 _state.unknown_said = True
-        else:
-            if not accept and old.get("where", where) == where:
-                if (old["name"] != name or system and old["system_id"] and old["system_id"] != system
-                        or position is not None and old["lsn"] - lsn > 16 * 1024**2):
-                    return False
-                system = system or old["system_id"]
-                if lsn <= old["lsn"] and system == old["system_id"] and "where" in old:
-                    return True
-                lsn = max(lsn, old["lsn"])
+        if row is ...:
+            if others:
+                _, latest = others.popitem()
+                atomic_files.atomic_write_text(path, json.dumps(dict(latest, others=others)))
+            else:
+                path.unlink(missing_ok=True)
+            return True
+        system, name, timeline, position = row.values() if isinstance(row, dict) else row
+        lsn = int(position or 0)
+        if old and not accept:
+            if (old["name"] != name or system and old["system_id"] and old["system_id"] != system
+                    or position is not None and old["lsn"] - lsn > 16 * 1024**2):
+                return False
+            system = system or old["system_id"]
+            if lsn <= old["lsn"] and system == old["system_id"] and current.get("where") == where:
+                return True
+            lsn = max(lsn, old["lsn"])
         try:
-            record = dict(system_id=system, name=name, timeline=timeline or "", lsn=lsn, where=where, at=_wall())
+            record = dict(system_id=system, name=name, timeline=timeline or "", lsn=lsn, where=where, at=_wall(),
+                          others=dict(list(others.items())[-8:]))  # most recently used addresses last
             atomic_files.atomic_write_text(path, json.dumps(record))
         except OSError as exc:
             if accept:
@@ -690,7 +700,7 @@ def _sign_in() -> tuple[bool | None, str | None]:
         require_postgres_driver()
     except ImportError:
         return None, None
-    reason = refusal_reason(dsn, check=lambda conn: renew_witness(sample(conn)))
+    reason = refusal_reason(dsn, check=lambda conn: renew_witness(sample(conn), dsn=dsn))
     return (reason is None), reason
 
 
@@ -774,10 +784,10 @@ def wrong_notice() -> None:
     if not _state.wrong and cached_reason() == WRONG and (entry := entry_for("database.wrong")):
         rec = postgres_service.read_record().get("postgres") or {}
         local = rec.get("os") == "windows" and rec.get("service") and _server_of(backend.get_database_url() or "") == ("localhost", str(rec.get("port")))
-        _state.wrong = database_advice(entry, local)
+        wrong = _state.wrong = database_advice(entry, local)
         logger.warning("[database] %s", entry.title)
         missing = f" Missing folder: {folder}" if local and (folder := rec.get("data_dir")) and not os.path.isdir(folder) else ""
-        _alert("database.wrong", _state.wrong["en"], _state.wrong["ar"] + missing, severity="critical")
+        _alert("database.wrong", wrong["en"], wrong["ar"] + missing, severity="critical")
         if _state.on_wrong:
             _state.on_wrong()
 

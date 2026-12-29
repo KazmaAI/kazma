@@ -421,8 +421,9 @@ def upgrade_compose(compose_file: str | Path, *, project: str | None = None, yes
         try:
             _move_in(dep, dump, before, journal, run, say)
             if dep.has_kazma:
-                dep.d.compose("run", "--rm", "--no-deps", "--entrypoint", "rm", "kazma",
-                              "-f", "/app/kazma-data/pg_witness.json")
+                dep.d.compose("run", "--rm", "--no-deps", "--entrypoint", "sh", "kazma", "-c",
+                              "test ! -f /app/kazma-data/pg_witness.json || exec python -P -c "
+                              "'from kazma_core.db.availability import renew_witness; renew_witness()'")
             else:
                 renew_witness()
         except (_StepFailedError, subprocess.SubprocessError, OSError) as exc:

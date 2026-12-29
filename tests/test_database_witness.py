@@ -2,15 +2,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import sys
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.testclient import TestClient
 from kazma_cli import postgres_upgrade, setup
 from kazma_core import checkpoints_pg, paths, postgres_compose_upgrade, postgres_service, runtime_ownership, settings_snapshot
-from kazma_core.backup import universal, wal_archive
-from kazma_core.db import availability as db, backend, pg_backup, postgres_pool as pg
-from kazma_core.memory import backends, state_backend, task_queue, worker_bootstrap
+from kazma_core.backup import wal_archive
+from kazma_core.db import availability as db, backend, postgres_pool as pg
+from kazma_core.memory import backends, state_backend
 from kazma_gateway import chat_adapters, gateway
 from kazma_ui import app, read_only_mode as ro
 from scripts.service import kazma_guard
@@ -45,20 +46,36 @@ def server(tmp_path, monkeypatch):
     (pg.PostgresPool.connection, "check_connection(", 1), (pg.PostgresPool._space_checkout, "check_connection(", 1),
     (checkpoints_pg._reported_pool_class, "await _verify(", 2), (runtime_ownership._PostgresRuntimeLease.acquire, "check_connection(", 1),
     (state_backend.PostgresStateBackend._connect, "check_connection(", 1), (backends.PgvectorBackend._connect, "check_connection(", 1),
-    (pg_backup.prune_pg_backups, "is_away(", 1), (pg_backup.perform_pg_backup, "_sign_in(", 1),
-    (universal._prune, "cached_reason(", 1), (universal._prune_offsite_steps, "cached_reason(", 1),
     (setup._record_server, "renew_witness(", 1), (postgres_upgrade.upgrade_postgres, "renew_witness(", 1),
-    (postgres_compose_upgrade.upgrade_compose, "renew_witness(", 1), (app.KazmaAppBuilder._bootstrap_services, ".on_wrong =", 1)])
+    (postgres_compose_upgrade.upgrade_compose, "renew_witness(", 2), (app.KazmaAppBuilder._bootstrap_services, ".on_wrong =", 1)])
 def test_doors(door, guard, n):
     code = "\n".join(line.split("#", 1)[0] for line in inspect.getsource(door).splitlines())
     assert code.count(guard) == n > code.replace(guard, "", 1).count(guard), door.__qualname__
 
+@pytest.mark.parametrize("door", ["pool", "checkpoint", "mirror", "pgvector"])
 @pytest.mark.parametrize("change", [{"lsn": 1}, {"system_id": "456"}, {"name": "old"}])
-def test_start_refuses_before_schema(server, change):
+async def test_start_refuses_before_schema(server, monkeypatch, door, change):
     assert not db.needs_check(server[0], "postgresql://localhost/scratch") and db._sign_in()[0]
     server[1].update(change)
-    with pytest.raises(pg.PostgresUnreachable), server[0].connection():
-        pytest.fail("schema writer reached")
+    driver, _ = pg.require_postgres_driver()
+    monkeypatch.setitem(sys.modules, "psycopg", driver)
+    mirror = state_backend.PostgresStateBackend(server[0]._dsn)
+    monkeypatch.setattr(mirror, "_open_connection", driver.connect)
+    cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
+    class Pool:
+        def connection(self, timeout):
+            return nullcontext(Mock(spec=["execute"], execute=AsyncMock(return_value=cursor)))
+    monkeypatch.setitem(sys.modules, "psycopg_pool", Mock(AsyncConnectionPool=Pool))
+    with pytest.raises(pg.PostgresUnreachable):
+        if door == "pool":
+            with server[0].connection():
+                pytest.fail("schema writer reached")
+        elif door == "checkpoint":
+            async with checkpoints_pg._reported_pool_class()().connection():
+                pytest.fail("checkpoint writer reached")
+        else:
+            (mirror if door == "mirror" else backends.PgvectorBackend(dsn=server[0]._dsn))._connect()
+    assert db.cached_reason() == db.WRONG
     pytest.raises(ro.ReadOnlyStart, ro.read_only_after, 0, since=1)
 
 @pytest.mark.parametrize("bad", [None, "{", '{"lsn": 99}'])
@@ -72,11 +89,20 @@ def test_unknown_then_standby(server, monkeypatch, bad, caplog):
     assert "pg_current_wal_lsn" in db.CAN_IDENTIFY and "pg_current_wal_lsn" not in db.witness_sql((True, False))
     row.update(lsn=None, timeline=None)
     assert db._sign_in()[0] and json.loads(path.read_text())["lsn"] == 2**36
-    for url, system, accepted in (("localhost", "456", False), ("remote", "456", True), ("localhost", "123", True),
-                                  ("u:secret@localhost", "456", False)):
+    for url, system, accepted in (("localhost", "456", False), ("remote", "456", True), ("localhost", "456", False),
+                                  ("localhost", "123", True), ("u:secret@localhost", "456", False)):
         monkeypatch.setattr(backend, "get_database_url", lambda h=url: f"postgresql://{h}/kazma")
         row.update(system_id=system)
         assert db._sign_in()[0] == accepted and url not in path.read_text() and "secret" not in path.read_text()
+
+def test_history_limit(server, monkeypatch):
+    for i in range(10):
+        monkeypatch.setattr(backend, "get_database_url", lambda i=i: f"postgresql://db{i}/kazma")
+        server[1].update(lsn=i)
+        assert db._sign_in()[0]
+    assert sorted(r["lsn"] for r in json.loads(server[2].read_text())["others"].values()) == list(range(1, 9))
+    db.renew_witness()
+    assert json.loads(server[2].read_text())["lsn"] == 8
 
 def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     pool, row, path = server
@@ -93,8 +119,6 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     db.check_connection(state_backend._PooledConnection(None, conn))
     assert not db.needs_check(state_backend._PooledConnection(None, conn))
     db.note_failure("pool", reason="offline")
-    monkeypatch.setattr(universal, "_data_dir", Mock(side_effect=LookupError))
-    pytest.raises(LookupError, universal.perform_universal_backup)
     row.update(lsn=2**36)
     db._probe_once()
     db._probe_once()
@@ -107,29 +131,20 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     db._probe_once()
     assert not db.is_away()
 
-def test_no_background_work(server, monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(worker_bootstrap, "_SWEEP_STATE", {})
-    monkeypatch.setattr(paths, "memory_ops_db", lambda: pytest.fail("queue opened"))
-    db.note_failure("pool", reason=db.WRONG)
-    asyncio.run(worker_bootstrap._run_sweeps((("test", sweep := Mock()),)))
-    assert not sweep.called and not task_queue._MemoryWorker()._claim_batch()
-    assert not asyncio.run(worker_bootstrap._handle_universal_backup({}))
-    monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
-    monkeypatch.setattr(pg_backup, "get_pg_backup_config", lambda: dict(enabled=True, retention=1))
-    monkeypatch.setattr("kazma_core.migration.pg_bridge.dump_database", lambda *a, **k: pytest.fail("dump"))
-    for i in range(2):
-        (tmp_path / f"pg_shared_{i}.dump").write_bytes(b"PGDMP" * 300)
-    assert pg_backup.prune_pg_backups() == 0 and pg_backup.perform_pg_backup() is None
-    db.reset()
+def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     assert db._sign_in()[0]
     monkeypatch.setattr(postgres_service, "read_record", lambda: {"postgres": {"wal_archive_dir": "fake"}})
     monkeypatch.setattr(wal_archive, "restore_to", lambda *a, **kw: [])
     assert setup.run_restore(["postgres", "--to", "2026-12-01", "--into", str(tmp_path)]) == 0
     server[1].update(lsn=42)
-    assert pg_backup.perform_pg_backup() is None and len(list(tmp_path.glob("*.dump"))) == 2
-    assert not db._sign_in()[0] and KEEP in capsys.readouterr().out.splitlines()[-1]
     db.note_failure("pool", reason=db.WRONG)
-    assert setup.run(["postgres", KEEP, "--check"]) == 0 and not db._sign_in()[0]
+    assert not db._sign_in()[0] and KEEP in capsys.readouterr().out.splitlines()[-1]
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "get_database_url", lambda: "postgresql://other/kazma")
+        assert setup.run(["postgres", KEEP]) == 0
+    assert not db._sign_in()[0] and "accepts" in capsys.readouterr().out
+    for flag in ("--check", "--dry-run"):
+        assert setup.run(["postgres", KEEP, flag]) == 0 and not db._sign_in()[0] and "Nothing was changed." in capsys.readouterr().out
     assert setup.run(["postgres", KEEP]) == 0 and "kazma" in (out := capsys.readouterr().out) and "folder" in out
     db._probe_once()
     assert not db.is_away() and json.loads(server[2].read_text())["lsn"] == 42

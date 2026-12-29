@@ -356,7 +356,7 @@ the new database; once it is seen signed in there, the container is stopped
 and kept (it does not start again by itself). If Kazma is not seen signed in,
 the container is left running and the command says so. If Kazma was not
 running, the container is stopped at once and you start Kazma yourself. The container is the
-way back (start it, put the old address back). A new host, port or database name starts a new history. Remove it with `docker rm`
+way back (start it, put the old address back). Kazma checks each host, port and database name against its own history, keeping the current address and the last eight others. Remove the container with `docker rm`
 once you are sure. A Kazma running with no guard to stop it is refused before
 anything is done: stop it yourself, then run the command.
 

@@ -201,7 +201,6 @@ def _pg_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _backend_mod, "get_database_url",
         lambda: "postgresql://u:p@127.0.0.1:5433/kazma",
     )
-    monkeypatch.setattr(pg_backup.availability, "_sign_in", lambda: (True, None))
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
     return tmp_path
 
