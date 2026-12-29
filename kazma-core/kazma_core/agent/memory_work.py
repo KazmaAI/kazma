@@ -66,7 +66,7 @@ def _cleans(part: str) -> bool:
         part.startswith(("merge ", "align ", "restructure ", "clean", "ادمج", "نظف")))
 
 
-def _request_steps(words: str, *, graph_context: bool, later: bool) -> set[str]:
+def _request_steps(words: str, *, graph_context: bool, later: bool, letter: bool = False) -> set[str]:
     """A comma may end an aside. A conjunction needs a preceding action."""
     from kazma_core.memory import own_words as own
 
@@ -74,6 +74,8 @@ def _request_steps(words: str, *, graph_context: bool, later: bool) -> set[str]:
     if later and not (_PLACE.search(words) or _CLEAN.search(words) or own.speaks_in_first_person(words)
                       or own.THAT_I_AR.intersection(re.findall(r"\w+", words))
                       or re.search(r"\b(?:remember|تذكري?|احفظي?) (?:this|that|it|هذا|هذه|هذي|ذلك)[.!]?$", words)):
+        return set()
+    if letter and not _PLACE.search(words):
         return set()
     steps: set[str] = set()
     directed = False
@@ -111,9 +113,8 @@ def _request_steps(words: str, *, graph_context: bool, later: bool) -> set[str]:
                 continue
             else:
                 tokens = re.findall(r"[\w']+", request)
-                if (steps or ":" in request or not tokens or tokens[0] in own.WRITE_VERBS_EN
-                        or tokens[0] in own.WRITE_VERBS_AR or not own.REPORTING_EN.isdisjoint(tokens)
-                        or not own.REPORTING_AR.isdisjoint(tokens)):
+                if (steps or not tokens or tokens[0] in own.WRITE_VERBS_EN or tokens[0] in own.WRITE_VERBS_AR
+                        or not (own.REPORTING_EN | own.REPORTING_AR).isdisjoint(tokens[-2:])):
                     return steps
                 break
     return steps
@@ -141,7 +142,7 @@ def memory_work(text: str, *, bulk: bool) -> tuple[str, bool]:
         r"(?<!\w)(?:'[^']+'|\"[^\"]+\"|«[^«»]+»|“[^“”]+”|‘[^‘’]+’|`[^`]+`)", "quoted",
         fold_for_search(passage.replace("\n", "; ")),
     ).replace("’", "'")
-    if re.search(r"[,،.!] (?:just kidding|امزح|no wait,? don't)[.!]*$", words):
+    if re.search(r"[,،.!] (?:(?:oh|actually|sorry|no|wait|لحظه|لا)[,،.]? )*(?:just kidding|don't|never ?mind|forget it|actually no|لا[,،]? خلاص|امزح|انساه|انسي الموضوع)[.!]*$", words):
         return "", False
     words = _ACCESS_CONTEXT.sub("", words)
     graph_context = words.startswith(("entities ", "the graph ", "the entities "))
@@ -149,17 +150,16 @@ def memory_work(text: str, *, bulk: bool) -> tuple[str, bool]:
         return "cleanup", False
     steps: set[str] = set()
     first, _, rest = words.partition("; ; ")
-    if re.fullmatch(r"(?:hi|hello|dear|هلا|مرحبا|عزيزي|عزيزتي) \w+[,،]", first) and not _OPENING.fullmatch(first[:-1] + " "):
-        rest = ""
+    letter = bool(re.fullmatch(r"(?:hi|hello|dear|هلا|مرحبا|عزيزي|عزيزتي) \w+[,،]", first)
+                  and not _OPENING.fullmatch(first[:-1] + " ")) or bool(re.search(
+        r"(?:^|[.!?؟;؛] ?)(?:(?:please|can you|could you|ممكن|لو سمحتي?) )?(?:reply to|respond to|(?:write|draft) (?:a )?(?:polite )?reply|"
+        r"ردي? علي|اكتبي? رد)\b|\b(?:(?:think of|review) this (?:message|email)|رايك (?:بهالرساله|بالرساله|في الرساله))\b", words))
     for later, block in ((False, first), (True, rest)):
-        if later and re.search(r"\b(?:reply to|respond to|(?:write|draft) (?:a )?(?:polite )?reply|ردي? علي|اكتبي? رد|"
-                               r"(?:think of|review) this (?:message|email)|رايك (?:بهالرساله|بالرساله|في الرساله))\b", words):
-            break
         for sentence in re.split(r"(?<=[.!?؟]) |[;؛] *", block):
             if re.fullmatch(r"(?:(?:my|your|the) memory graph is messy, (?:please )?clean it up|"
                             r"there are duplicate entities in the graph, (?:please )?merge them)[.!]?", sentence):
                 steps.add("cleanup")
-            steps.update(_request_steps(sentence, graph_context=graph_context, later=later))
+            steps.update(_request_steps(sentence, graph_context=graph_context, later=later, letter=later and letter))
             if sentence and "store" in steps and is_forget_request(sentence):
                 steps.remove("store")
     if len(steps) > 1 or "research" in steps:
