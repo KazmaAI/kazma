@@ -93,7 +93,7 @@ def get_cron_parent() -> dict[str, str] | None:
     return None
 
 
-#: A fire's lease is its task budget plus this margin (the graph build, the
+#: A fire's lease is twice its task budget (a second try has it again) plus this margin (the graph build, the
 #: target, the finishing transaction), never shorter than the minimum: a
 #: reminder needs no budget (audit 2026-10-26 AUD-019).
 _FIRE_LEASE_MARGIN_S = 300.0
@@ -389,10 +389,10 @@ _STORED_INSTRUCTION_NOTE = (
 
 def _refused_for_the_old_answer(messages: list[Any]) -> bool:
     """Refused before this run read anything itself. A later refusal comes without the old answer too."""
-    from kazma_core.safety.outside_text_fetch import _result_is_outside_text
+    from kazma_core.safety.outside_text_fetch import _messages_hold_outside_text
 
-    results = (str(m.get("content")) for m in messages if m.get("role") == "tool")
-    return "was auto-denied" in next((r for r in results if "was auto-denied" in r or _result_is_outside_text(r)), "")
+    refused = (i for i, m in enumerate(messages) if m.get("role") == "tool" and "was auto-denied" in str(m.get("content")))
+    return (first := next(refused, None)) is not None and not _messages_hold_outside_text(messages[:first])
 
 
 def _fire_turn_state(
@@ -1250,7 +1250,6 @@ class CronScheduler:
         # The lease covers the whole fire: the task budget (up to an hour)
         # plus the time around the turn. It was a fixed 600 s, so a healthy
         # 15-minute task fire outlived its own lease (audit 2026-10-26 AUD-019).
-        # A run that starts again without its last answer has the budget twice.
         lease = max(_FIRE_LEASE_MIN_S, 2 * float(settings.task_budget_seconds) + _FIRE_LEASE_MARGIN_S)
         claimed = await self._store.claim_job(job.job_id, owner=self._owner, lease_seconds=lease,
                                               expected_version=job.version,

@@ -351,7 +351,7 @@ chat, the booking is refused and says why.
   operator turned on `safety.cron_fire_without_hitl`. The agent cannot turn
   it on itself. A reminder still fires: it runs no model.
 - A task's turn has a time budget (`cron.task_budget_seconds`, default 300).
-  A second try without the last answer has the same time again.
+  A task that compares with its last answer may start once more without it, with the same time again.
   A turn that fails -- the model provider is down, the turn errors or runs
   out of time -- is a failed fire: it is counted on the job and raises an
   alert. The error text is never sent as if it were the reminder. After 3

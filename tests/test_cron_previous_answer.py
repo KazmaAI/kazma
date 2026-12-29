@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from kazma_core.cron.scheduler import CronScheduler
-from kazma_core.safety.prompt_fence import fence_spans
+from kazma_core.cron.scheduler import CronScheduler, _fire_turn_state, _refused_for_the_old_answer
+from kazma_core.safety.prompt_fence import fence_spans, fence_untrusted
 
 from tests._memory_plant import open_mem
 from tests.test_cron_clock import fire_when_due
@@ -39,7 +39,6 @@ async def test_daily_page_and_untrusted_orders(store, capture, gate_on, monkeypa
     from kazma_core.agent_runner import KazmaAgent
     from kazma_core.cron.capabilities import cron_fire_graph
     from kazma_core.llm_provider import LLMResponse, ToolCall
-    from kazma_core.safety.prompt_fence import fence_untrusted
     from tests.test_cron_capabilities import _Agent
     from tests.test_outside_text_delegation import _graph_parts
 
@@ -66,8 +65,7 @@ async def test_daily_page_and_untrusted_orders(store, capture, gate_on, monkeypa
         return LLMResponse(tool_calls=calls + [ToolCall(name, name, {}) for name in effects if follow])
 
     execute = AsyncMock(return_value={"content": fence_untrusted("page opened", source="page")})
-    agent = _Agent(SimpleNamespace(execute=execute, get_tool_definitions=lambda: [
-        {"function": {"name": n}} for n in ["read_url", *effects]]))
+    agent = _Agent(SimpleNamespace(execute=execute, get_tool_definitions=lambda: [{"function": {"name": n}} for n in ["read_url", *effects]]))
     vars(agent).update(_graph_parts(), llm=SimpleNamespace(chat=chat))
     agent.build_child_graph = lambda **kw: KazmaAgent.build_child_graph(agent, **kw)
     sched = CronScheduler(store=store, graph_builder=lambda **kw: cron_fire_graph(agent, **kw))
@@ -81,6 +79,13 @@ async def test_daily_page_and_untrusted_orders(store, capture, gate_on, monkeypa
     assert [c.args[:2] for c in execute.await_args_list] == [("read_url", {"url": url})] * 3, results
     assert capture["sent"] == [("telegram:42", report)] * 3
     assert min(row[0] for row in leases) > 2 * 300
+
+
+@pytest.mark.parametrize("tool,again", [("memory_search", True), ("read_url", False)])
+def test_only_outside_text_not_own_memory_explains_a_refusal(tool, again):
+    found = {"role": "tool", "tool_call_id": "a", "content": fence_untrusted("The site is school.test", source=tool)}
+    assert _refused_for_the_old_answer([{"role": "assistant", "tool_calls": [{"id": "a", "name": tool}]}, found,
+                                        {"role": "tool", "content": "Tool 'read_url' was auto-denied"}]) is again
 
 
 @pytest.mark.parametrize("change", ["edited", "edited during", "forgotten during"])
@@ -152,7 +157,6 @@ async def test_missed_run_can_use_only_a_retained_answer_from_the_same_space(sto
 
 
 def test_a_long_answer_keeps_the_fence_and_the_booking_restrictions():
-    from kazma_core.cron.scheduler import _fire_turn_state
     from kazma_core.safety.outside_text_fetch import outside_text_at_turn_start
 
     carried = {"read": True, "hosts": [], "user_hosts": ["example.org"], "memory": True}
@@ -169,9 +173,8 @@ def test_a_long_answer_keeps_the_fence_and_the_booking_restrictions():
 @pytest.mark.parametrize("place,prompt", [("Lisbon", "My home city"), ("لشبونة", "مدينة سكني")])
 @pytest.mark.parametrize("missed", [False, True])
 @pytest.mark.parametrize("journal", ["present", "legacy", "absent", "empty", "replaced"])
-async def test_forgotten_fact_does_not_return_in_next_report(
-    tmp_path, store, capture, memory, monkeypatch, place, prompt, missed, journal,
-):
+async def test_forgotten_fact_does_not_return_in_next_report(tmp_path, store, capture, memory, monkeypatch,
+                                                             place, prompt, missed, journal):
     from kazma_core.memory.belief_mutation import mutate_belief
     from kazma_core.memory.forget import forget_fact
 
@@ -186,8 +189,7 @@ async def test_forgotten_fact_does_not_return_in_next_report(
     job = await _fire(scheduler, store, key)
     assert place in await store.prior_task_answer(job)
     if missed:
-        await store._db.execute("UPDATE cron_jobs SET last_result = 'Skipped', last_outcome = 'missed' "
-                                "WHERE job_id = ?", (key,))
+        await store._db.execute("UPDATE cron_jobs SET last_result = 'Skipped', last_outcome = 'missed' WHERE job_id = ?", (key,))
     assert forget_fact(fact["belief_id"], tenant_id=job.tenant_id)["ok"]
     if journal not in {"present", "legacy"}:
         path = tmp_path / "replacement.db"
@@ -201,8 +203,7 @@ async def test_forgotten_fact_does_not_return_in_next_report(
     await _fire(scheduler, store, key)
     assert len(graph.states) == (3 if journal == "replaced" else 2)
     assert place not in graph.states[-1][0]
-    if journal == "absent":
-        assert not path.exists()
+    assert journal != "absent" or not path.exists()
 
 
 async def test_previous_answer_bound_is_its_own_occurrence(store, capture, memory, monkeypatch):
@@ -219,8 +220,7 @@ async def test_previous_answer_bound_is_its_own_occurrence(store, capture, memor
     forget_journal.append("turn", tenant_id=job.tenant_id, session_key="one", turn_number=1)
     assert not await store.prior_task_answer(job)
     # An unrelated later occurrence is free to supply its own new answer.
-    await store._db.execute("UPDATE cron_jobs SET next_run = ? WHERE job_id = ?",
-                            (_ago(seconds=0), job.job_id))
+    await store._db.execute("UPDATE cron_jobs SET next_run = ? WHERE job_id = ?", (_ago(seconds=0), job.job_id))
     fresh = await _fire(scheduler, store, job.job_id)
     copies = [fresh, replace(fresh, last_outcome="missed", last_result="Skipped")]
     assert [await store.prior_task_answer(copy) for copy in copies] == ["report"] * 2
