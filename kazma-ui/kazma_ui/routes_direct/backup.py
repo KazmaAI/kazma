@@ -76,7 +76,7 @@ def register_backup_routes(self: Any) -> None:
                 result = await asyncio.to_thread(perform_universal_backup, trigger="manual")
                 if (result or {}).get("error") == "database_away_read_only":
                     # Nothing ran: the page must not show the last backup as this one's success.
-                    info = availability._state.wrong.get(lang) or entry_for("database.wrong").title
+                    info = availability._state.wrong.get(lang) or getattr(entry_for("database.wrong"), "title_ar" if lang == "ar" else "title")
                     _set_progress("error", detail=info, error=info)
             except Exception as exc:
                 from kazma_core.backup.universal import _set_progress

@@ -405,7 +405,7 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
 
         why = validation_error(exc)
         if any(words in why for words in ("connection to server", "could not connect to server", "could not translate host")):
-            why = "pg_dump could not connect to Postgres"  # its own words name the address and the role
+            why = "pg_dump could not connect to Postgres (see kazma.log)"  # its own words name the address and the role
         if getattr(exc, "interrupted", False):
             # A reload during the dump: the guard's stop reached pg_dump too.
             logger.info("[pg_backup] the dump was stopped by Kazma's own stop; the next pass dumps again")
