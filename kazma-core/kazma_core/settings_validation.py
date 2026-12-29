@@ -810,6 +810,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         **{key: (_cron_bound(key), None) for key in SETTING_BOUNDS},
         FIRE_WITHOUT_HITL_KEY: (_strict_bool, None),
         INSTALL_EDITS_KEY: (_strict_bool, "safety"),
+        "safety.cloud_when_local_unavailable": (_strict_bool, "safety"),
         # Tools at Windows' Low integrity level (security.low_integrity).
         TOOL_INTEGRITY_KEY: (_strict_bool, "security"),
         TENANT_MODE_KEY: (_tenant_mode, "memory"),

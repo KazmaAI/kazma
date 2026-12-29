@@ -12,7 +12,7 @@ Supported providers:
 - ``openai``   — OpenAI's transcription API (cloud; :data:`OPENAI_STT_MODEL`)
 - ``groq``     — Groq Whisper API (cloud, free tier)
 - ``cohere``   — Cohere Transcribe (cloud)
-- ``nvidia``   — NVIDIA NIM ASR (cloud API)
+- ``nvidia``   — NVIDIA NIM ASR (local or cloud)
 - ``faster-whisper`` — faster-whisper (local GPU/CPU)
 """
 
@@ -29,10 +29,12 @@ from typing import Any, Protocol, runtime_checkable
 import httpx
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.observability.log_words import words_for_log
-from kazma_core.runtime.live_llm import header_key
+from kazma_core.runtime.live_llm import header_key, url_is_local
+from kazma_core.safety.deployment_policy import policy_read_failures
 from kazma_core.voice.stt_keys import saved_key
 
 __all__ = [
+    "LOCAL_UNAVAILABLE",
     "OPENAI_STT_MODEL",
     "STTProvider",
     "get_last_error",
@@ -45,6 +47,7 @@ __all__ = [
     "transcribe_preferring",
 ]
 
+LOCAL_UNAVAILABLE = "voice.local_unavailable"
 _last_error: ContextVar[str | None] = ContextVar("kazma_stt_last_error", default=None)
 
 
@@ -201,6 +204,28 @@ def sanitize_transcript(text: str | None) -> str | None:
     return raw
 
 
+def _is_local(provider: str, address: str | None) -> bool:
+    """An unregistered choice may be a local service, too."""
+    return (provider == "faster-whisper" or get_stt_provider(provider) is None
+            or (provider == "nvidia" and url_is_local(address or "")))
+
+
+def _cloud_allowed() -> bool:
+    from kazma_core.config_store import get_config_store
+    from kazma_core.settings_validation import switch_is_on
+
+    try:
+        return switch_is_on(get_config_store().get("safety.cloud_when_local_unavailable"))
+    except policy_read_failures() as exc:
+        logger.warning("[STT] Cloud permission unavailable (%s)", type(exc).__name__)
+        return False
+
+
+def _stayed_here(kind: str) -> None:
+    _note_error(LOCAL_UNAVAILABLE)
+    logger.warning("[STT] stayed here: the local service gave no transcript (%s)", kind)
+
+
 async def transcribe(
     audio_bytes: bytes,
     *,
@@ -208,10 +233,11 @@ async def transcribe(
     language: str = "auto",
     api_key: str | None = None,
     audio_format: str = "ogg",
+    _nim_url: str | None = None,
 ) -> str | None:
     """Transcribe audio using the named provider.
 
-    Falls back to ``openai`` if the named provider is not registered. With no
+    An unregistered name uses OpenAI only with cloud permission. With no
     *api_key*, the one saved for that provider is used (:mod:`stt_keys`),
     and without one the provider finds its own.
 
@@ -220,8 +246,22 @@ async def transcribe(
     error); callers can inspect :func:`get_last_error`.
     """
     _last_error.set(None)
+    provider = provider.strip().lower()
     p = get_stt_provider(provider)
+    if provider == "nvidia":
+        try:
+            _nim_url = _nim_url or await asyncio.to_thread(_nvidia_asr_base_url)
+        except policy_read_failures() as exc:
+            _stayed_here(type(exc).__name__)
+            return None
+        if p is _NVIDIA and _nim_url:
+            p = _nvidia_stt(_nim_url)
+    local = _is_local(provider, _nim_url)
+    local_only = local and not await asyncio.to_thread(_cloud_allowed)
     if p is None:
+        if local_only:
+            _stayed_here("unregistered service")
+            return None
         logger.warning("[STT] Unknown provider '%s' — falling back to openai", provider)
         provider, api_key = "openai", None  # that provider's key, not OpenAI's
         p = get_stt_provider(provider)
@@ -230,13 +270,21 @@ async def transcribe(
         logger.error("[STT] No providers registered")
         return None
     if not api_key:
-        from kazma_core.safety.deployment_policy import policy_read_failures
-
         try:
             api_key = await asyncio.to_thread(saved_key, provider)
         except policy_read_failures() as exc:
             logger.warning("[STT] the saved speech key could not be read (%s); %s uses its own", type(exc).__name__, provider)
-    return await p(audio_bytes, language=language, api_key=api_key, audio_format=audio_format)
+    try:
+        text = await p(audio_bytes, language=language, api_key=api_key, audio_format=audio_format)
+    except (OSError, RuntimeError, ValueError, ImportError, httpx.HTTPError) as exc:
+        if not local:
+            raise
+        _note_error(type(exc).__name__)
+        text = None
+    if text is None and local_only:
+        kind = (get_last_error() or "").partition(":")[0]
+        _stayed_here(kind if kind.isidentifier() and kind.endswith(("Error", "Timeout")) else "unavailable")
+    return text
 
 
 async def transcribe_preferring(
@@ -247,7 +295,7 @@ async def transcribe_preferring(
     api_key: str | None = None,
     audio_format: str = "ogg",
 ) -> str | None:
-    """Try *provider*, then OpenAI, then Groq.
+    """Try *provider*, then OpenAI and Groq when cloud use is allowed.
 
     NVIDIA without a Speech NIM URL is skipped (the LLM integrate URL is
     not ASR — that used to toast "add a key" on live voice). An empty
@@ -258,31 +306,40 @@ async def transcribe_preferring(
     """
     primary = (provider or "openai").strip().lower() or "openai"
     chain: list[str] = []
-    for name in (primary, "openai", "groq"):
+    # With permission, transcribe itself tries OpenAI for an unknown choice.
+    backup = "openai" if primary == "none" or get_stt_provider(primary) else ""
+    for name in (primary, backup, "groq"):
         if name and name not in chain and name != "none":
             chain.append(name)
 
     last: str | None = None
     first_error: str | None = None
     for name in chain:
+        options = {}
         if name == "nvidia":
             try:
-                if not await asyncio.to_thread(_nvidia_asr_base_url):
+                address = await asyncio.to_thread(_nvidia_asr_base_url)
+                if not address:
                     logger.info(
                         "[STT] skipping nvidia — no Speech NIM URL "
                         "(set voice.stt_base_url or pick openai/groq)"
                     )
                     first_error = "NVIDIA ASR endpoint not configured"
                     continue
-            except Exception:
-                continue
+                options["_nim_url"] = address
+            except policy_read_failures() as exc:
+                _stayed_here(type(exc).__name__)
+                return None
         last = await transcribe(
             audio_bytes,
             provider=name,
             language=language,
             api_key=api_key if name == primary else None,
             audio_format=audio_format,
+            **options,
         )
+        if get_last_error() == LOCAL_UNAVAILABLE:
+            return None
         if last:
             return last
         if last == "":
@@ -492,15 +549,11 @@ def _nvidia_asr_base_url() -> str | None:
     Whisper/Riva ASR is a separate OpenAI-compatible NIM you self-host
     (or set explicitly via ``voice.stt_base_url`` / ``NVIDIA_ASR_URL``).
     """
-    try:
-        from kazma_core.config_store import get_config_store
+    from kazma_core.config_store import get_config_store
 
-        cs = get_config_store()
-        explicit = cs.get("voice.stt_base_url")
-        if explicit and str(explicit).strip():
-            return str(explicit).strip().rstrip("/")
-    except Exception:
-        pass
+    explicit = get_config_store().get("voice.stt_base_url")
+    if explicit and str(explicit).strip():
+        return str(explicit).strip().rstrip("/")
     env = os.environ.get("NVIDIA_ASR_URL") or os.environ.get("NVIDIA_STT_URL")
     if env:
         return env.strip().rstrip("/")
@@ -558,7 +611,7 @@ def list_nvidia_stt_models() -> list[dict[str, str]]:
     return models
 
 
-def _nvidia_stt() -> STTProvider:
+def _nvidia_stt(address: str | None = None) -> STTProvider:
     """NVIDIA Speech NIM ASR (OpenAI-compatible /v1/audio/transcriptions).
 
     Requires a **Speech NIM** base URL (local or remote), e.g.
@@ -590,7 +643,7 @@ def _nvidia_stt() -> STTProvider:
             "webm": "audio/webm",
         }.get(ext, f"audio/{ext}")
 
-        base_url = await asyncio.to_thread(_nvidia_asr_base_url)
+        base_url = address or await asyncio.to_thread(_nvidia_asr_base_url)
         # Legacy mistake: using LLM provider base_url (integrate.api…) → 404
         if not base_url:
             llm_url = await asyncio.to_thread(_get_provider_base_url_from_db, "nvidia")
@@ -745,14 +798,14 @@ def _faster_whisper_stt() -> STTProvider:
             return await asyncio.to_thread(_run, audio_bytes, audio_format, language)
         except ModuleNotFoundError as exc:
             if (exc.name or "").split(".")[0] != "faster_whisper":
-                _note_error(str(exc) or "faster-whisper STT failed")
+                _note_error(f"{type(exc).__name__}: {exc}")
                 logger.exception("[STT/faster-whisper] Failed")
                 return None
-            _note_error("faster-whisper is not installed")
+            _note_error("ModuleNotFoundError: faster-whisper is not installed")
             logger.error("[STT/faster-whisper] pip install faster-whisper required")
             return None
         except Exception as exc:
-            _note_error(str(exc) or "faster-whisper STT failed")
+            _note_error(f"{type(exc).__name__}: {exc}")
             logger.exception("[STT/faster-whisper] Failed")
             return None
 
@@ -764,5 +817,6 @@ def _faster_whisper_stt() -> STTProvider:
 register_stt_provider("openai", _openai_stt())
 register_stt_provider("groq", _groq_stt())
 register_stt_provider("cohere", _cohere_stt())
-register_stt_provider("nvidia", _nvidia_stt())
+_NVIDIA = _nvidia_stt()
+register_stt_provider("nvidia", _NVIDIA)
 register_stt_provider("faster-whisper", _faster_whisper_stt())

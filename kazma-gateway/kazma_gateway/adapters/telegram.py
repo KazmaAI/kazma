@@ -934,6 +934,9 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                                      {**message_metadata(update, message), "parse_mode": ""}, words)
                 return None
             transcript = await self._handle_voice_message(message)
+            if transcript == "":
+                self._note_drop("voice_unread", message)
+                return None
             if transcript is not None:
                 meta = message_metadata(update, message)
                 meta["voice_transcribed"] = True
@@ -1290,6 +1293,10 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                         )
                 except Exception:
                     logger.debug("[telegram] Failed to send voice fallback message")
+            from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
+
+            if audio_bytes and get_last_error() == LOCAL_UNAVAILABLE:
+                return ""  # Keep the recording out of the caption's file handoff.
             return None
         return transcription
 

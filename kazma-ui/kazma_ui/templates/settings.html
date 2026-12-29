@@ -4879,13 +4879,13 @@
                 </label>
             </div>
 
-            <!-- Voice Controls Section, shown only when enabled -->
-            <div x-show="voiceForm.enabled" x-transition x-cloak>
+            <!-- Web voice works independently of the chat-app switch. -->
+            <div>
 
                 <div style="height:1px; background:var(--border-subtle); margin:16px 0;"></div>
 
                 <!-- Platform auto voice-note replies (Telegram/Discord/Slack) -->
-                <div class="card-nested" style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;padding:16px;">
+                <div class="card-nested" x-show="voiceForm.enabled" x-cloak style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;padding:16px;">
                     <div style="flex:1; min-width:0;">
                         <div style="font-weight:600; margin-bottom:4px;">{{ t('voice.tts_reply_title') }}</div>
                         <p style="font-size:0.85rem;color:var(--text-muted);margin:0;">
@@ -4913,6 +4913,16 @@
                                     <option :value="provider" x-text="provider"></option>
                                 </template>
                             </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="f-voice-cloud">{{ t('voice.cloud_when_local_unavailable') }}</label>
+                            <label class="toggle">
+                                <input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable"
+                                       aria-describedby="voice-cloud-help" @change="saveVoiceSettings()">
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <p id="voice-cloud-help" class="form-help">{{ t('voice.cloud_help') }}</p>
                         </div>
 
                         <div class="form-group">

@@ -1769,6 +1769,7 @@ class SettingsRouterBuilder:
                 "enabled": _get_bool("voice.enabled", False),
                 "tts_reply": _get_bool("voice.tts_reply", True),
                 "stt_provider": stt_provider,
+                "cloud_when_local_unavailable": _get_bool("safety.cloud_when_local_unavailable"),
                 "stt_model": _get_val("voice.stt_model", "default"),
                 "stt_base_url": _get_val("voice.stt_base_url", ""),
                 "tts_provider": _get_val("voice.tts_provider", "edgetts"),
@@ -1793,6 +1794,7 @@ class SettingsRouterBuilder:
 
             config_store.set("voice.enabled", req.enabled, category="voice")
             config_store.set("voice.tts_reply", req.tts_reply, category="voice")
+            config_store.set("safety.cloud_when_local_unavailable", req.cloud_when_local_unavailable, category="safety")
             config_store.set("voice.stt_model", req.stt_model, category="voice")
             config_store.set("voice.tts_provider", req.tts_provider, category="voice")
             config_store.set("voice.tts_voice", req.tts_voice, category="voice")
