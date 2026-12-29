@@ -34,6 +34,7 @@ __all__ = [
     "FOLLOW_LIST_MAX",
     "FOLLOW_TOOLS",
     "LACKS_FOLLOW",
+    "LISTED_LOGIN_RE",
     "LOGIN_RE",
     "NO_ACCOUNT",
     "REQUEST_TIMEOUT_S",
@@ -70,6 +71,8 @@ REQUEST_TIMEOUT_S = 20.0
 
 #: Letters, digits, single hyphens, at most 39. Consecutive hyphens fail.
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+# GitHub lists can include legacy and managed accounts outside the write rules.
+LISTED_LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 
 FOLLOW_TOOLS = frozenset({"github_follow", "github_unfollow"})
 

@@ -3,6 +3,22 @@
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "weekly_github.week": {"en": "GitHub · week of {day}", "ar": "GitHub · أسبوع {day}"},
+    "weekly_github.baseline": {"en": "🟢 First complete check · next time I can compare", "ar": "🟢 أول فحص مكتمل · تبدأ المقارنة في المرة القادمة"},
+    "weekly_github.loss": {"en": "🟡 People who unfollowed you · {n}", "ar": "🟡 عدد من ألغوا متابعتك · {n}"},
+    "weekly_github.quiet": {"en": "🟢 Nobody left", "ar": "🟢 لم يُلغِ أحد متابعتك"},
+    "weekly_github.left": {"en": "Left you since {day}", "ar": "ألغوا متابعتك منذ {day}"},
+    "weekly_github.numbers": {"en": "Your numbers", "ar": "أرقامك"},
+    "weekly_github.followers": {"en": "Followers", "ar": "المتابعون"},
+    "weekly_github.following": {"en": "Following", "ar": "تتابع"},
+    "weekly_github.new": {"en": "New followers", "ar": "متابعون جدد"},
+    "weekly_github.not_following_back": {"en": "You follow them, they don’t follow you", "ar": "تتابعهم ولا يتابعونك"},
+    "weekly_github.not_followed_back": {"en": "They follow you, you don’t follow them", "ar": "يتابعونك ولا تتابعهم"},
+    "weekly_github.ask": {"en": "In a normal chat you can ask for either action. Each needs your approval.", "ar": "يمكنك طلب الإجراء في محادثة عادية. يتطلب كل إجراء موافقتك."},
+    "weekly_github.follow": {"en": "“Follow the people I don’t follow back”", "ar": "«تابعي من يتابعونني ولا أتابعهم»"},
+    "weekly_github.unfollow": {"en": "“Unfollow the people who don’t follow me”", "ar": "«ألغِي متابعة من لا يتابعونني»"},
+    "weekly_github.named": {"en": "I skipped the weekly comparison because the task supplied a username instead of using the linked GitHub account.", "ar": "تخطّيت المقارنة الأسبوعية لأن المهمة حدّدت اسم مستخدم بدلاً من استخدام حساب GitHub المرتبط."},
+    "weekly_github.incomplete": {"en": "🟡 GitHub · I couldn’t get both complete lists. I skipped the comparison and kept the last complete check.", "ar": "🟡 GitHub · لم أحصل على القائمتين كاملتين. لم أُجرِ مقارنة واحتفظت بآخر فحص مكتمل."},
     "chat.reset_done": {
         "en": "🔄 Conversation cleared. Starting fresh.",
         "ar": "🔄 مسحتُ المحادثة. لنبدأ من جديد.",
