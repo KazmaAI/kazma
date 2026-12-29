@@ -17,7 +17,7 @@ from kazma_tui.editor import EditorScreen, PromptScreen
 from kazma_tui.files import FilesPanel
 from textual.app import App
 from textual.events import Key, Paste
-from textual.widgets import RichLog, Static, TextArea
+from textual.widgets import Button, RichLog, Static, TextArea
 
 pytestmark = pytest.mark.asyncio
 
@@ -381,6 +381,25 @@ async def test_a_second_save_asks_nothing_and_keeps_every_line_end(folder, perso
     await person.press("x", "ctrl+s")
     await person.press("y", "ctrl+s")
     assert "Saved" in person.said and file.read_bytes() == f"xya{end}b{end}c{end}".encode(), person.said
+
+
+@pytest.mark.parametrize(("width", "height"), [(120, 40), (80, 24), (160, 40)])
+async def test_editor_toolbar_fits_and_close_can_be_clicked(folder, person, width, height):
+    (folder / "note.txt").write_text("unchanged", encoding="utf-8")
+    await person.open(folder, "note.txt")
+    await person.pilot.resize_terminal(width, height)
+    await person.settle()
+    screen = person.app.screen
+    toolbar = screen.query_one(".editor-toolbar")
+    buttons = list(toolbar.query(Button))
+    assert len(buttons) == 9
+    for button in buttons:
+        assert toolbar.content_region.contains_region(button.region), (button.id, button.region, toolbar.content_region)
+        assert button.content_region.width >= len(str(button.label)) + 2 * button.styles.line_pad, button.id
+    assert screen.query_one(TextArea).content_region.height >= 1
+    assert await person.pilot.click("#btn-close")
+    await person.settle()
+    assert not person.editing
 
 
 async def test_a_file_only_looked_at_closes_with_no_question(folder, person) -> None:

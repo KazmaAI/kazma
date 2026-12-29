@@ -15,7 +15,7 @@ from pathlib import Path
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, ItemGrid, Vertical
 from textual.content import Content
 from textual.events import Key, Paste
 from textual.screen import ModalScreen, Screen
@@ -110,8 +110,7 @@ class EditorScreen(Screen[None]):
         color: $text;
     }
     EditorScreen TextArea { height: 1fr; border: solid $border; }
-    EditorScreen .editor-toolbar { height: auto; padding: 0 1; }
-    EditorScreen .editor-toolbar Button { margin: 0 1 0 0; }
+    EditorScreen .editor-toolbar Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
     EditorScreen .editor-status {
         height: auto;
         padding: 0 1;
@@ -120,6 +119,7 @@ class EditorScreen(Screen[None]):
     }
     EditorScreen RichLog#editor-output {
         height: 12;
+        max-height: 40%;
         border: solid $border;
         background: $panel;
     }
@@ -165,7 +165,7 @@ class EditorScreen(Screen[None]):
                      classes="editor-header")
         # Locked until the file is in it: one that could not be read was an empty box, and Save emptied it.
         yield _EditorText(id="editor-text", read_only=True)
-        with Horizontal(classes="editor-toolbar"):
+        with ItemGrid(classes="editor-toolbar", min_column_width=16):
             yield Button("Save (^S)", id="btn-save", variant="primary")
             yield Button("Run (^R)", id="btn-run")
             yield Button("Cmd", id="btn-cmd")
