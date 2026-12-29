@@ -910,6 +910,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The folder cannot be used ({code}).",
     },
     # The encrypted cloud copy in the S3 card's bucket (backup.encrypted_cloud).
+    "settings.migrate.offsite": {
+        "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
+    },
+    "settings.restore_offsite": {
+        "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -5724,6 +5732,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.check_failed": {
+        "en": "Nothing was saved. Kazma could not check the saved off-site password.",
+        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة المرور المحفوظة للنسخ الخارجي.",
+    },
+    "settings.bk.new_server": {
+        "en": "Nothing was saved. This is a new server. Enter its password or S3 secret key again.",
+        "ar": "لم يُحفظ شيء. هذا خادم جديد. أدخل كلمة المرور أو مفتاح S3 السري من جديد.",
+    },
     "settings.bk.address_password": {
         "en": "Nothing was saved. Enter the whole address again, with its password.",
         "ar": "لم يُحفظ شيء. أدخل العنوان كاملًا مع كلمة المرور.",

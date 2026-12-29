@@ -42,9 +42,10 @@ USER, PASSWORD = "سالم", "كلمة سر for the NAS"
 
 
 @pytest.fixture
-def owner(monkeypatch):
+def owner(monkeypatch, tmp_path):
     """The real app, asked as the owner's own page asks it."""
     monkeypatch.delenv("KAZMA_BACKUP_RETENTION", raising=False)
+    monkeypatch.setattr("kazma_core.paths.vault_db_path", lambda: str(tmp_path / "form-vault.db"))
     monkeypatch.setattr("kazma_core.logging_config.apply_level", lambda level: None)  # this process's own log
     return TestClient(secured_app(monkeypatch), base_url="http://127.0.0.1", raise_server_exceptions=False,
                       headers={"x-kazma-secret": SECRET, "content-type": "application/json"})

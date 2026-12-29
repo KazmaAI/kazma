@@ -741,6 +741,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
     def refused(key: str) -> None:
         report.error(f"Settings import refused {key!r}. The previous value was kept.")
 
+    paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
     try:
         if rows_path.exists():
@@ -749,7 +750,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             rows = json.loads(rows_path.read_text(encoding="utf-8"))
             items = [(str(r["key"]), r["value"], str(r.get("category") or "general"))
                      for r in rows if isinstance(r, dict) and _carried_in_migration(str(r.get("key", "")))]
-            n = get_config_store().batch_set(validate_import_rows(items, refused))
+            n = get_config_store().batch_set(validate_import_rows(items, refused, with_passwords=paired))
             left = len(rows) - len(items)
             log(f"  restored {n} settings row(s); {left} row(s) of runtime state and sessions stayed behind")
             return
@@ -763,7 +764,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             except yaml.YAMLError as exc:
                 raise ValueError(f"config.yaml is not readable YAML: {exc}") from exc
             items = [row for row in import_leaves(data) if _carried_in_migration(row[0])]
-            n = get_config_store().batch_set(validate_import_rows(items, refused))
+            n = get_config_store().batch_set(validate_import_rows(items, refused, with_passwords=paired))
             log(f"  imported {n} config keys")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         # An error, not a warning: the target would run without the source's

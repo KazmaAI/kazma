@@ -15,6 +15,7 @@ The one home for this rule: ConfigStore (vault routing, the write veto, the
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -160,7 +161,7 @@ def display_address(value: str, *, remote: bool = False) -> str:
     """Hide sign-ins in saved addresses and name:path backup labels."""
     value = value.strip()
     name, sep, path = value.partition(":")
-    if remote and not sep:
+    if remote and (not sep or value[1:3] == ":\\"):
         return mask_url_userinfo(value)
     prefix = name + sep if remote and not path.startswith("//") else ""
     address = value[len(prefix):]
@@ -266,6 +267,21 @@ def _address_key(value: Any) -> tuple[str, str, int | None, str] | None:
     if port is None:
         port = {"http": 80, "https": 443}.get(scheme)
     return (scheme, (parts.hostname or "").lower(), port, parts.path.rstrip("/"))
+
+
+def offsite_server_key(key: str, value: Any) -> str:
+    """Compare servers without keeping a URL sign-in in password metadata."""
+    server = str(value or "").strip()
+    if key.endswith(".host"):
+        server = server.lower()
+    elif key.endswith(".port"):
+        try:
+            server = str(int(server or 21) or 21)
+        except ValueError:
+            server = "invalid:" + server
+    elif (address := _address_key(value)) and address[1]:
+        server = repr(address[:3])
+    return hashlib.sha256(server.encode()).hexdigest()
 
 
 def same_address(posted: Any, stored: Any) -> bool:
