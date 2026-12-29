@@ -73,7 +73,6 @@ def test_confirm_not_found(client):
 @pytest.mark.parametrize("word", ["Saffron", "زعفران"])
 def test_forget_worker_card(client, monkeypatch, word):
     from kazma_core.spaces import scope
-
     monkeypatch.setattr(scope, "_enforced", True)
     with scope.bind_scope("alpha", scope.OWNER_ACCOUNT_ID):
         lesson = f"Name {word} first in every report."
@@ -100,8 +99,8 @@ def test_confirmation_follows_the_turn(client, remove):
         assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
         if remove == "word":
             with _connect() as db:
-                db.execute("UPDATE commitments SET goal_text=?, slots_json=? WHERE commitment_id=?",
-                           (old, '{"agent_id":"reports-word","delta":"Include the date in reports."}', first))
+                slots = '{"agent_id":"reports-word","delta":"Include the date in reports."}'
+                db.execute("UPDATE commitments SET goal_text=?, slots_json=? WHERE commitment_id=?", (old, slots, first))
     source = {"chat": "brief", "turn": 3, **({} if remove == "legacy" else {"turn_uid": "brief-3"})}
     assert not apply_agent_mutation(agent, lesson, source=source, replaces=old, question="private-question")
     pending, = list_pending_soul()
@@ -139,3 +138,20 @@ def test_confirmation_follows_the_turn(client, remove):
     else:
         assert response.is_success and si._held_lessons(agent, None) == [lesson]
         assert si.forget_lessons_from(["brief"], 3, turn_uid="brief-3") == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("text", ["Write dates with the day first.", "اكتب التاريخ مبتدئًا باليوم."])
+def test_a_second_chat_that_taught_the_same_keeps_its_lesson(client, text, changed):
+    def confirm(cid):
+        assert client.post(f"/api/commitment/soul/{cid}/confirm").is_success
+    confirm(mint_soul_commitment(text, agent_id="dates", source={"chat": "first", "turn": 1}))
+    assert not apply_agent_mutation("dates", text, source={"chat": "second", "turn": 1}, replaces=text)
+    card, = list_pending_soul()
+    if changed:
+        confirm(mint_soul_commitment("Use headings.", agent_id="dates", replaces=text, source={"chat": "third", "turn": 1}))
+        confirm(card.commitment_id)
+    si.forget_lessons_from(["first"])
+    if not changed:
+        confirm(card.commitment_id)
+    assert text in si._held_lessons("dates", None)

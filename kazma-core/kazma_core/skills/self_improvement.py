@@ -1493,7 +1493,8 @@ def _read_refiner_reply(reply: str, lessons: list[str]) -> dict[str, Any]:
 
 def _contributors(entry, lesson, new):
     held = _lessons(str(entry.get("soul") or ""))[1]
-    matched = {text for text in held if text == lesson or _same_lesson(text, new)}
+    # The very same text is no contributor: its own message taught it whole.
+    matched = {text for text in held if text != new and (text == lesson or _same_lesson(text, new))}
     return [s for h in entry.get("history") or [] if isinstance(h, dict) and isinstance(h.get("delta"), str)
             and h["delta"] in matched for s in _sources(h)]
 

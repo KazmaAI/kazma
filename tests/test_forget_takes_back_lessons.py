@@ -13,9 +13,11 @@ The forget without the call (the code before theme 5) is the negative control.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,27 +163,18 @@ def test_negative_control_the_old_forget_kept_the_lesson(soul, monkeypatch):
 @pytest.mark.parametrize("question", ["Remember saffron please", "تذكر الزعفران من فضلك"])
 @pytest.mark.parametrize("during", [True, False, "rewrite", "combined"])
 def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, during):
-    import asyncio
-    from types import SimpleNamespace
-
     from kazma_core.memory import forget
     from kazma_core.memory.dual_write import mirror_episode
     from kazma_core.skills.lesson_signal import LessonSignal
 
-    eid = mirror_episode(session_id="tea", turn_number=1, user_text=question,
-                         assistant_text="Done", metadata={"turn_uid": uid})
-    assert eid
+    assert (eid := mirror_episode(session_id="tea", turn_number=1, user_text=question,
+                                  assistant_text="Done", metadata={"turn_uid": uid}))
     results = []
-
     def remove():
-        if kind == "episode":
-            result = forget.forget_episode(eid, tenant_id="default", by="user")
-        elif kind == "chat":
-            result = forget.forget_chat("tea", tenant_id="default")
-        else:
-            result = forget.forget_mentions(question.split()[1], tenant_id="default")
-        results.append(result["ok"])
-
+        gone = {"episode": lambda: forget.forget_episode(eid, tenant_id="default", by="user"),
+                "chat": lambda: forget.forget_chat("tea", tenant_id="default"),
+                "mention": lambda: forget.forget_mentions(question.split()[1], tenant_id="default")}
+        results.append(gone[kind]()["ok"])
     rewrite = during in ("combined", "rewrite")
     second = SECOND
     if during == "combined":
@@ -189,7 +182,6 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
         second = f"Always include recipients, subjects and {question.split()[1]} in printed letter headers."
     if rewrite:
         assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, second, source={"chat": "tea", "turn": 1, "turn_uid": uid})
-
     async def chat(messages):
         if during:
             await asyncio.to_thread(remove)
@@ -197,9 +189,8 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
         return SimpleNamespace(content=("REPLACE 1: " if rewrite else "NEW: ") + text)
 
     monkeypatch.setattr(si, "_llm_for_delta", lambda: SimpleNamespace(chat=chat))
-    outcome = asyncio.run(si._learn_from_turn(
-        question, "Done", session="new" if rewrite else "tea", turn=1, tenant_id="default", turn_uid=uid,
-        signal=LessonSignal("feedback", question)))
+    outcome = asyncio.run(si._learn_from_turn(question, "Done", session="new" if rewrite else "tea", turn=1,
+                                              tenant_id="default", turn_uid=uid, signal=LessonSignal("feedback", question)))
     if not during:
         assert _lessons() == [FIRST]
         remove()
@@ -223,15 +214,12 @@ def test_independent_lesson_and_old_history(soul):
 
 def test_standing_lessons_keep_their_sources(soul):
     _teach(FIRST, "first", 1)
-    for turn in range(1, 61):
+    for turn in [*range(1, 61), 60]:
         _teach(SECOND, "later", turn)
-    _teach(SECOND, "later", 60)
     history = si._load_agent_evolution()["agents"]["supervisor"]["history"]
     assert len(history) <= 40
-    sources = [s for h in history for s in [h["source"], *h.get("also_from", [])]]
-    assert len(sources) == 61
-    assert si.forget_lessons_from(["first"], 1) == 1
-    assert si.forget_lessons_from(["later"], 1) == 0
+    assert len([s for h in history for s in [h["source"], *h.get("also_from", [])]]) == 61
+    assert [si.forget_lessons_from(["first"], 1), si.forget_lessons_from(["later"], 1)] == [1, 0]
     assert _lessons() == [SECOND]
     assert si.forget_lessons_from(["later"]) == 1
 
@@ -239,20 +227,16 @@ def test_standing_lessons_keep_their_sources(soul):
 def test_unreadable_ledger_declines_quietly(soul, tmp_path, caplog):
     with closing(sqlite3.connect(tmp_path / "memory_state.db")) as db:
         db.execute("ALTER TABLE memory_forgotten RENAME COLUMN question_sha TO unavailable")
-    assert not si.apply_agent_mutation("supervisor", FIRST, source={"chat": "tea", "turn": 1},
-                                       question="private-question")
-    assert _lessons() == []
-    assert "ledger" in caplog.text and "private-question" not in caplog.text
+    assert not si.apply_agent_mutation("supervisor", FIRST, source={"chat": "tea", "turn": 1}, question="private-question")
+    assert not _lessons() and "ledger" in caplog.text and "private-question" not in caplog.text
 
 
 @pytest.mark.parametrize("replay", [False, True])
 def test_ledger_only_turn_takes_back_its_lesson(soul, tmp_path, replay):
     from kazma_core.memory import forget, forget_journal
-
     _teach(FIRST, "brief", 1)
     if replay:
-        entry = forget_journal.Entry(1, time.time(), "turn", "default", "brief", 1,
-                                     forget.question_sha("please"), "", "", "")
+        entry = forget_journal.Entry(1, time.time(), "turn", "default", "brief", 1, forget.question_sha("please"), "", "", "")
         with closing(sqlite3.connect(str(tmp_path / "memory_state.db"))) as conn:
             forget.replay_turn(conn, entry)
     else:
