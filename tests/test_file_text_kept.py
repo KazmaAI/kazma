@@ -206,7 +206,8 @@ async def test_remote_write(tmp_path, monkeypatch, transport):
 
     await asyncio.to_thread((tmp_path / "old.txt").write_bytes, ORIGINAL)
     manager = AsyncMCPManager()
-    handle = MCPServerHandle(name="repo", transport=transport, connected=True)
+    handle = MCPServerHandle(name="repo", transport=transport, connected=True,
+                             tools=[{"name": "create_or_update_file"}])
     manager._servers["repo"] = handle
     monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", manager)
     send = AsyncMock(return_value={"content": []})
@@ -218,15 +219,17 @@ async def test_remote_write(tmp_path, monkeypatch, transport):
         args.update(owner="example", repo="project")
         assert await call_refusal("mcp__repo__write_file", args)
         assert not await call_refusal(name, args)
-        await manager._execute_tool_on_handle(handle, "repo", name, args)
+        assert manager.resolve_tool(name, "repo") == ("repo", "create_or_update_file")
+        await manager._execute_checked_tool("repo", name, args)
         send.assert_awaited_once()
+        assert send.await_args.args[2]["name"] == "create_or_update_file"
         monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
                             Mock(side_effect=sqlite3.OperationalError("locked")))
         with pytest.raises(sqlite3.OperationalError):
-            await manager._execute_tool_on_handle(handle, "repo", name, args)
+            await manager._execute_checked_tool("repo", name, args)
         monkeypatch.setattr("kazma_core.workspace.path_policy.check_path_access",
                             Mock(return_value=Mock(allowed=False, reason="outside")))
-        assert (await manager._execute_tool_on_handle(handle, "repo", name, args))["is_error"]
+        assert (await manager._execute_checked_tool("repo", name, args))["is_error"]
         send.assert_awaited_once()
 
 

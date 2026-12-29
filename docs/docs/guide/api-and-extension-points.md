@@ -312,7 +312,7 @@ def block_shell(event):
 register_pre_tool_hook(block_shell, matcher="shell_exec")
 ```
 
-Or YAML (`agent.hooks.pre_tool` / `post_tool`): each entry is `{matcher, command, timeout_seconds?}`. The command receives JSON on stdin (`hook_event_name`, `tool_name`, `tool_input`, and for post `tool_response`) and may print JSON (`decision`, `tool_input` / `updatedInput`, `reason`, `extra`) or exit `2` to deny. **Hooks cannot auto-approve HITL.** Kill-switch: `KAZMA_TOOL_HOOKS=0`.
+Or YAML (`agent.hooks.pre_tool` / `post_tool`): each entry is `{matcher, command, timeout_seconds?}`. The command receives JSON on stdin (`hook_event_name`, `tool_name`, `tool_input`, for post `tool_response`, and for a connected server's tool its full name in `full_tool_name`; a matcher with the full name catches calls by either name, one with the short name only calls by the short name) and may print JSON (`decision`, `tool_input` / `updatedInput`, `reason`, `extra`) or exit `2` to deny. **Hooks cannot auto-approve HITL.** Kill-switch: `KAZMA_TOOL_HOOKS=0`.
 
 ### 4.2 Add a provider
 
