@@ -166,30 +166,30 @@ def _research_readiness(*, probe_search, job_id, within):
             "message": (
                 "SearXNG URL configured"
                 if searx_url
-                else "SearXNG not configured — will try DuckDuckGo/Bing (less reliable)"
+                else "No SearXNG URL configured. Search also tries local SearXNG addresses, Bing and Wikipedia."
             ),
         }
     )
 
-    ddg_ok = False
-    try:
-        import duckduckgo_search  # noqa: F401
+    # Every backend that can run uses the same HTTP worker. This is a
+    # local check only. The optional live probe tests whether search answers.
+    from kazma_core.web_acquire import search_http
 
-        ddg_ok = True
-    except ImportError:
-        pass
+    search_path = callable(getattr(search_http, "run_http_search", None))
     checks.append(
         {
-            "id": "duckduckgo_pkg",
-            "ok": ddg_ok,
-            "level": "info" if ddg_ok else "warn",
+            "id": "search_path",
+            "ok": search_path,
+            "level": "info" if search_path else "error",
             "message": (
-                "duckduckgo_search package available"
-                if ddg_ok
-                else "duckduckgo_search not installed"
+                "Built-in HTTP search is installed"
+                if search_path
+                else "Built-in HTTP search is unavailable. Check the Kazma installation."
             ),
         }
     )
+    if not search_path:
+        ok = False
 
     # ── Proxy ───────────────────────────────────────────────────────
     from kazma_core.proxy.client import get_active_proxy_url
@@ -291,21 +291,6 @@ def _research_readiness(*, probe_search, job_id, within):
             }
         )
 
-    # Soft fail only when no search path at all is plausible
-    if not searx_url and not ddg_ok:
-        ok = False
-        checks.append(
-            {
-                "id": "search_path",
-                "ok": False,
-                "level": "error",
-                "message": (
-                    "No search path: configure KAZMA_SEARXNG_URL or install "
-                    "duckduckgo_search"
-                ),
-            }
-        )
-
     return {
         "ok": ok,
         "ready": ok,
@@ -329,7 +314,7 @@ def _hints(checks: list[dict[str, Any]]) -> list[str]:
             "Search returned no results — check network, proxy, or SearXNG JSON format"
         )
     if not by_id.get("search_path", {}).get("ok", True):
-        out.append("Install duckduckgo_search or configure SearXNG before deep research")
+        out.append("Check the Kazma installation for the built-in HTTP search worker")
     return out
 
 

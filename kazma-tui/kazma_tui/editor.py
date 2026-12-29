@@ -15,9 +15,9 @@ from pathlib import Path
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, ItemGrid, Vertical
 from textual.content import Content
-from textual.events import Key
+from textual.events import Key, Paste
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, RichLog, Static, TextArea
 
@@ -72,6 +72,24 @@ class PromptScreen(ModalScreen[str]):
             self.dismiss("")
 
 
+class _EditorText(TextArea):
+    def _refuse_paste(self, text: str) -> bool:
+        # Textual splits on these characters too, then joins with ordinary line ends.
+        if self.read_only or not any(mark in text for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+            return False
+        self.screen._set_status(word("editor.paste_marks"), _WARN)
+        return True
+
+    def on_paste(self, event: Paste) -> None:
+        if self._refuse_paste(event.text):
+            event.prevent_default()
+            event.stop()
+
+    def action_paste(self) -> None:
+        if not self._refuse_paste(self.app.clipboard):
+            super().action_paste()
+
+
 class EditorScreen(Screen[None]):
     """Full-screen code editor for a single workspace file.
 
@@ -92,8 +110,7 @@ class EditorScreen(Screen[None]):
         color: $text;
     }
     EditorScreen TextArea { height: 1fr; border: solid $border; }
-    EditorScreen .editor-toolbar { height: auto; padding: 0 1; }
-    EditorScreen .editor-toolbar Button { margin: 0 1 0 0; }
+    EditorScreen .editor-toolbar Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
     EditorScreen .editor-status {
         height: auto;
         padding: 0 1;
@@ -102,6 +119,7 @@ class EditorScreen(Screen[None]):
     }
     EditorScreen RichLog#editor-output {
         height: 12;
+        max-height: 40%;
         border: solid $border;
         background: $panel;
     }
@@ -134,6 +152,7 @@ class EditorScreen(Screen[None]):
         self.rel_path = rel_path
         self.workspace_root = workspace_root
         self._original: str = ""
+        self._bom = ""
         self._on_disk: str | None = None  # read_file's ``mark`` of what this text was made from
         #: The question on the screen now (a word key, or a changed file's mark) and the text it is about.
         self._asked: tuple[str, ...] = ()
@@ -145,8 +164,8 @@ class EditorScreen(Screen[None]):
         yield Static(Content.assemble(("Editing:", "bold"), f" {self.rel_path or '(workspace root)'}  ", (abs_path, "dim")),
                      classes="editor-header")
         # Locked until the file is in it: one that could not be read was an empty box, and Save emptied it.
-        yield TextArea(id="editor-text", read_only=True)
-        with Horizontal(classes="editor-toolbar"):
+        yield _EditorText(id="editor-text", read_only=True)
+        with ItemGrid(classes="editor-toolbar", min_column_width=16):
             yield Button("Save (^S)", id="btn-save", variant="primary")
             yield Button("Run (^R)", id="btn-run")
             yield Button("Cmd", id="btn-cmd")
@@ -154,7 +173,7 @@ class EditorScreen(Screen[None]):
             yield Button("Git diff (^D)", id="btn-gitdiff")
             yield Button("Status (^T)", id="btn-status")
             yield Button("Grep (^F)", id="btn-grep")
-            yield Button("Swarm (^W)", id="btn-swarm", variant="success")
+            yield Button(word("ui.swarm"), id="btn-swarm", variant="success")
             yield Button("Close", id="btn-close")
         yield Static("Ready", id="editor-status", classes="editor-status")
         yield RichLog(id="editor-output", markup=False, highlight=True, max_lines=2000)
@@ -182,10 +201,14 @@ class EditorScreen(Screen[None]):
 
         self._on_disk = result.get("mark")
         text_area = self.query_one("#editor-text", TextArea)
-        text_area.load_text(result.get("content", ""))
+        # The UTF-8 mark belongs before the first cursor position.
+        content = result.get("content", "")
+        self._bom = "\ufeff" if content.startswith("\ufeff") else ""
+        body = content.removeprefix(self._bom)
+        text_area.load_text(body)
         self._original = text_area.text
         # Textual gives every line end back as one kind, and ends a line at \f or U+2028 too.
-        text_area.read_only = text_area.text != result.get("content", "")
+        text_area.read_only = text_area.text != body
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:
@@ -217,7 +240,7 @@ class EditorScreen(Screen[None]):
         try:
             if (over := await self._may_replace(service, text, asked)) is None:
                 return
-            result = await service.write_file(self.rel_path, text, over=over)
+            result = await service.write_file(self.rel_path, self._bom + text, over=over)
             if not result.get("ok"):
                 error = result.get("error", "save failed")
                 if key := result.get("error_key"):  # the service does not know the terminal's language

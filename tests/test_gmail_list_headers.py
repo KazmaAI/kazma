@@ -51,6 +51,35 @@ def _listed(backend):
     return asyncio.run(backend.list_messages(ListQuery(folder="INBOX", limit=5)))
 
 
+@pytest.mark.parametrize("folder", ["Missing", "لا يوجد", "inbox-other"])
+def test_unknown_folder_stops_before_listing_mail(gmail, monkeypatch, folder):
+    async def unexpected_request(*args, **kwargs):
+        pytest.fail("An unsupported folder must not request any messages")
+
+    monkeypatch.setattr(gmail, "_request", unexpected_request)
+    with pytest.raises(ValueError, match="Gmail folder.*Inbox"):
+        asyncio.run(gmail.list_messages(ListQuery(folder=folder, query="invoice", unread_only=True)))
+
+
+@pytest.mark.parametrize(("folder", "prefix"), [
+    ("", "in:inbox "), ("  ", "in:inbox "), (" InBox ", "in:inbox "),
+    ("sent", "in:sent "), ("[Gmail]/Sent Mail", "in:sent "),
+    ("Trash", "in:trash "), ("Drafts", "in:drafts "), ("spam", "in:spam "),
+    ("All Mail", ""), ("[Gmail]/All Mail", ""),
+])
+def test_folder_filter_combines_with_search_and_unread(gmail, monkeypatch, folder, prefix):
+    requests = []
+
+    async def listing(method, path, *, params):
+        requests.append((method, path, params["q"]))
+        return {"messages": []}
+
+    monkeypatch.setattr(gmail, "_request", listing)
+    query = ListQuery(folder=folder, query=" invoice ", unread_only=True)
+    assert asyncio.run(gmail.list_messages(query)) == []
+    assert requests == [("GET", "/users/me/messages", prefix + "is:unread invoice")]
+
+
 def test_the_listing_shows_sender_date_and_subject(gmail):
     (mail,) = _listed(gmail)
     assert mail.from_addr == HEADERS["From"]

@@ -1107,7 +1107,7 @@
   }
 
   function _scheduleReconcile() {
-    if (_reconcileTimer) return;
+    if (_pageListeners.signal.aborted || _reconcileTimer) return;
     var wait = (typeof document !== 'undefined' && document.hidden)
       ? _RECONCILE_HIDDEN_MS : _RECONCILE_MS;
     _reconcileTimer = setTimeout(_reconcileTick, wait);
@@ -1115,6 +1115,7 @@
 
   function _reconcileTick() {
     _reconcileTimer = null;
+    if (_pageListeners.signal.aborted) return;
     if (!chatSessionId) return;   // no session: there is nothing to deliver
     try { _resyncDelivery('reconcile'); } catch (eR) { /* never fatal */ }
     // Counted from the PREVIOUS resync's answer, which is the conservative
@@ -11479,6 +11480,8 @@
     // next visit runs the file again and binds its own (audit 2026-10-26
     // AUD-030). The desync healer ran every 1.5 s on every later page.
     try { _pageListeners.abort(); } catch (e) {}
+    clearTimeout(_reconcileTimer);
+    _reconcileTimer = null;
     if (_turnSyncTimer) { clearInterval(_turnSyncTimer); _turnSyncTimer = null; }
     if (_turnWatchdogTimer) { clearTimeout(_turnWatchdogTimer); _turnWatchdogTimer = null; }
     try { _stopHeaderTicker(); } catch (e) {}
