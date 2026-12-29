@@ -144,9 +144,9 @@ When a part could not be cleared: "I couldn't clear the chat completely. I may s
 ### `/compact`
 
 In a chat app, Kazma can shorten the context it uses for your next message.
-It keeps the latest exchange and replaces older exchanges with a brief local
-summary. The summary includes only excerpts, so details can be lost. The
-command makes no model or tool calls.
+It keeps the latest exchange and makes a local note from up to 40 of the
+most recent messages before it. The note contains excerpts, so details can
+be lost. The command makes no model or tool calls.
 
 **Usage:**
 ```
@@ -158,7 +158,8 @@ command makes no model or tool calls.
 I shortened the earlier context and kept the latest exchange.
 ```
 
-Kazma leaves a busy chat alone. It also leaves the context as it is if
+After `/stop`, you can shorten the chat once work and approvals have ended.
+Kazma also leaves the context as it is if
 there is no earlier exchange or the summary would take as much room or more.
 If Kazma cannot confirm the change, it says so.
 

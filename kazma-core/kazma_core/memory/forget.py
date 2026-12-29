@@ -3224,16 +3224,19 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
                 (*keys, from_turn, before, *spaces),
             )
         }
-        stored = {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
-            f"AND created_at <= ?{within}{no_uid}",
-            (*keys, from_turn, before, *spaces),
-        )}
-        stored |= {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
-            f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
-            (*keys, from_turn, before, *spaces),
-        )}
+        # Compaction reuses numbers. Only an unidentified question can own pre-ID memories.
+        stored: set[int] = set()
+        if any(not (q + ["", ""])[1] for q in questions.values()):
+            stored = {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
+                f"AND created_at <= ?{within}{no_uid}",
+                (*keys, from_turn, before, *spaces),
+            )}
+            stored |= {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
+                f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
+                (*keys, from_turn, before, *spaces),
+            )}
         turns = 0
         for turn in sorted(stored | set(questions)):
             sha, uid = (list(questions.get(turn) or []) + ["", ""])[:2]

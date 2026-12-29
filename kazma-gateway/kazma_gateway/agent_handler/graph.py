@@ -682,66 +682,40 @@ async def _persist_hitl_pause(
         )
 
 
-def _latest_question_index(messages: list[dict[str, Any]]) -> int:
-    """Include the question before running_turn's suffix, or -1 if none."""
-    from kazma_core.agent.plan_fence import running_turn
-    from kazma_core.agent.steer import is_steer_row
-
-    # Steers belong to the current turn. A named question is still a person's
-    # question even when its wording matches a graph continuation prompt.
-    rows = []
-    for message in messages:
-        if is_steer_row(message):
-            rows.append({})
-        elif uid_of(message):
-            rows.append({**message, "content": ""})
-        else:
-            rows.append(message)
-    return len(rows) - len(running_turn(rows)) - 1
-
-
 async def _compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str) -> str:
     """Shorten completed history without running the previous turn a second time."""
     from kazma_core.agent.semantic_compact import inject_summary_of_dropped
     from kazma_core.safety.prompt_fence import whole_fences
     from kazma_core.summarizer import estimate_tokens
     from kazma_ui.thread_locks import thread_busy, thread_mutation
+    from kazma_ui.thread_rewind import open_questions
 
     if thread_busy(thread_id):
         return "chat.compact_busy"
     async with thread_mutation(thread_id):
-        state = await graph.aget_state(config)
-        if thread_busy(thread_id) or getattr(state, "next", ()) or getattr(state, "interrupts", ()):
+        if thread_busy(thread_id) or any(await open_questions(graph, thread_id)):
             return "chat.compact_busy"
+        state = await graph.aget_state(config)
         messages = list(state.values.get("messages") or []) if state else []
-        last = _latest_question_index(messages)
-        if last <= 0:
+        questions = [i for i, m in enumerate(messages) if _is_question(m)]
+        if len(questions) < 2:
             return "chat.compact_small"
-        earlier = [m for m in messages[:last] if m.get("role") in ("user", "assistant", "tool")]
-        if not any(_is_question(m) for m in earlier):
-            return "chat.compact_small"
-
-        # Ask only for the dropped turns' local summary. Keep system notes and
-        # the latest question, its tools and its answer together, verbatim.
-        note = await inject_summary_of_dropped(earlier, [], llm=None)
+        earlier = messages[:questions[-1]]
+        note = await inject_summary_of_dropped(earlier, [], llm=None, heads=40)
         if not note or len(note) != 1 or note[0].get("role") != "system":
             return "chat.compact_failed"
         body = note[0].get("content") or ""
         if whole_fences(body, source="compaction") != [(0, len(body))]:
             return "chat.compact_failed"
-        anchors = [m for m in messages[:last] if m.get("role") not in ("user", "assistant", "tool")]
-        shorter = anchors + note + messages[last:]
+        anchors = [m for m in earlier if m.get("role") not in ("user", "assistant", "tool")]
+        shorter = anchors + note + messages[questions[-1]:]
         if estimate_tokens(shorter) >= estimate_tokens(messages):
             return "chat.compact_small"
 
-        # A write's return alone cannot tell us what the next turn will see.
         saved = await graph.aupdate_state(config, {"messages": shorter}, as_node="respond")
-        if not saved:
-            logger.warning("[agent-handler] /compact checkpoint write was not acknowledged")
-            return "chat.compact_failed"
-        checked = await graph.aget_state(config)
+        checked = await graph.aget_state(config) if saved else None
         if not checked or checked.values.get("messages") != shorter:
-            logger.warning("[agent-handler] /compact checkpoint did not match the requested change")
+            logger.warning("[agent-handler] /compact checkpoint write not confirmed")
             return "chat.compact_failed"
         return "chat.compact_done"
 
@@ -1746,10 +1720,7 @@ def create_graph_handler(
             ctx = await _store.get(thread_id) or msg.context_metadata
             out_text, out_ctx = _prepare_tg_outbound(msg, t(result, current_language()), ctx)
             if not await manager.send(OutboundMessage(
-                target_id=_build_target_id(msg.platform, ctx),
-                text=out_text,
-                context_metadata=out_ctx,
-            )):
+                target_id=_build_target_id(msg.platform, ctx), text=out_text, context_metadata=out_ctx)):
                 logger.warning("[agent-handler] /compact reply not delivered")
             return
 
