@@ -1702,6 +1702,8 @@ async def _login_of(token: str, user: str) -> tuple[str, str]:
 
 
 async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[list[str], bool, str]:
+    from kazma_core.safety.github_follow import LOGIN_RE
+
     pages, capped, note = await _collect_pages(
         _github_get_url("GET", path), token=token, max_pages=_FOLLOW_HARD,
     )
@@ -1718,7 +1720,7 @@ async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[lis
             continue
         for row in parsed:
             login = row.get("login") if isinstance(row, dict) else None
-            if not isinstance(login, str) or not _LOGIN.fullmatch(login.removesuffix("[bot]")):
+            if not isinstance(login, str) or not LOGIN_RE.fullmatch(login.removesuffix("[bot]")):
                 complete = False
                 continue
             if row.get("type") == "Bot" or login.endswith("[bot]"):

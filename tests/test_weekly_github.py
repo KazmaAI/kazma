@@ -18,6 +18,7 @@ from tests.test_github_read import _patch_fetch
     {"name": "missing login"},
     {"type": "Bot"},
     {"login": "[bot]"},
+    {"login": "ab--cd"},
     {"login": "bad name[bot]", "type": "Bot"},
 ])
 async def test_no_partial_or_organization_suggestion(monkeypatch, broken):
