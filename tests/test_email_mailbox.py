@@ -498,6 +498,22 @@ async def test_a_mail_that_was_not_sent_is_not_a_step_done(box, monkeypatch) -> 
     _nothing_happened(await _call(tools.email_send, **{**DRAFT, "action": "send"}))
 
 
+@pytest.mark.parametrize(("folders", "target"), [
+    (["INBOX.Drafts"], "INBOX.Drafts"),
+    (["Drafts", "INBOX.Drafts"], "Drafts"),
+    (["[Gmail]/Drafts", "Drafts", "INBOX.Drafts"], "[Gmail]/Drafts"),
+    ([], "INBOX"),
+])
+async def test_draft_prefers_a_dedicated_folder_before_inbox(box, folders, target):
+    for folder in folders:
+        box.folders[folder] = {}
+    before = {name: set(mails) for name, mails in box.folders.items()}
+    assert "Draft saved" in (await _call(tools.email_send, **DRAFT))["content"]
+    added = [(name, mails[uid][1]) for name, mails in box.folders.items() for uid in mails.keys() - before[name]]
+    assert added == [(target, {"\\Draft"})]
+    assert "Later" in _subjects(box, target)
+
+
 async def test_a_draft_is_saved_or_said_not_to_be(box) -> None:
     box.folders["Drafts"], box.answers["APPEND"] = {}, "NO over quota"
     _nothing_happened(await _call(tools.email_send, **DRAFT))
