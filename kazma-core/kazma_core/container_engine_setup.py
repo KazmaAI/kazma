@@ -805,8 +805,10 @@ def check_engine_versions(run: Runner, say: Callable[[str], None], *,
                           confirm: Callable[[], bool] | None = None,
                           refusal: Callable[[bool], str] | None = None, force=False) -> int:
     code, report = _packages(run, "preview" if confirm else "versions")
+    retry = "To check again without installing updates, run:\nkazma setup engine --upgrade --check"
     if code:
-        say(f"Could not check Docker releases. Check WSL and retry. {report.strip()[-400:] or f'WSL exited with code {code}.'}")
+        detail = report.strip()[-400:] or f"WSL exited with code {code}."
+        say(f"Could not check Docker releases. {detail}\nCheck WSL and the network. {retry}")
         return 1
     rows = report.splitlines()
     if len(rows) >= 8 and rows[-1] == "REPAIR_NEEDED":
@@ -815,7 +817,7 @@ def check_engine_versions(run: Runner, say: Callable[[str], None], *,
         return 1
     plan = confirm and refusal and rows and rows[-1].startswith(("PLAN 0 ", "PLAN 1 "))
     if len(rows) != 6 or not plan and rows[-1] not in ("CURRENT", "UPDATE_AVAILABLE"):
-        say("Docker's package report was incomplete. Retry the check.")
+        say(f"Docker's package report was incomplete. {retry}")
         return 1
     for row in rows[:-1]:
         say(row)
