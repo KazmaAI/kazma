@@ -22,6 +22,7 @@ It enforces three invariants that a naive copy-paste breaks — see the
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -275,6 +276,8 @@ def _cmd_import(args: list[str]) -> None:
     _refuse_unreadable(bundle_path)
 
     workspace = _flag_value(args, "--workspace", default=None)
+    if workspace:
+        workspace = os.path.abspath(workspace)
     reset_vault_key = "--reset-vault-key" in args
     dry_run = "--dry-run" in args
     force = "--force" in args
