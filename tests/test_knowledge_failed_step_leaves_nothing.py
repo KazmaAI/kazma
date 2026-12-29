@@ -197,6 +197,21 @@ def test_a_refused_verification_read_never_puts_text_back_or_erases_a_newer_publ
 # ── Medium: a replacement whose record fails, its predecessor never recorded ─
 
 
+def _publishes_and_answers_late(*args) -> None:
+    """``_publishes_slowly``, its answer's file there a while before its text:
+    a busy machine does that now and then, and the test read "" (2026-12-29)."""
+    write, result = Path.write_text, Path(args[7])
+
+    def late(path, *text, **how):
+        if path == result:
+            path.touch()
+            time.sleep(0.3)
+        return write(path, *text, **how)
+
+    Path.write_text = late  # in this process only, which ends with its answer
+    _publishes_slowly(*args)
+
+
 @pytest.mark.parametrize("case", ["unrecorded_predecessor", "recorded_predecessor", "healthy",
                                   "control_blind_undo"])
 def test_a_failed_replacement_puts_back_only_a_recorded_predecessor(library, same_install, tmp_path,
@@ -216,7 +231,7 @@ def test_a_failed_replacement_puts_back_only_a_recorded_predecessor(library, sam
     repo = adapter.repository
     marker, gate, result = (tmp_path / name for name in ("ready", "go", "result"))
     mode = "control_unchecked" if case == "recorded_predecessor" else "before_the_record"
-    child = h._spawn(_publishes_slowly, str(lib.store.path), str(lib.svc.storage.root),
+    child = h._spawn(_publishes_and_answers_late, str(lib.store.path), str(lib.svc.storage.root),
                      lib.tenant, str(doc.document_id), mode, str(marker), str(gate), str(result), "no_owner")
 
     def versions() -> set[str]:
@@ -230,7 +245,7 @@ def test_a_failed_replacement_puts_back_only_a_recorded_predecessor(library, sam
     def finish_first(**kwargs):
         assert versions() == {str(newer.version_id)}
         gate.write_text("go", encoding="utf-8")
-        h._wait_for(result, child)
+        child.join(120)  # its answer is whole once it has ended: the file is there before its text
         first.append(result.read_text(encoding="utf-8"))
 
         def once(action, table, *rest):
