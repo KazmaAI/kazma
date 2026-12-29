@@ -64,9 +64,10 @@ _CATALOG_DESCRIPTIONS = {
         "Settings."
     ),
     "read_url_to_file": (
-        "Fetch a URL and save the extract as a .md or .txt note in the workspace’s research folder "
-        "(research/ or KAZMA_RESEARCH_DIR). A clipped extract is marked partial. Use only when "
-        "asked for a saved file. For reading use read_url. Args: url, path (optional)."
+        "Save a URL extract (.md or .txt). Clipped results say partial. Args: url, path "
+        "(optional). A file name or relative path goes under KAZMA_RESEARCH_DIR (default "
+        "research/) unless already under either folder. Use only when asked for a saved file. For "
+        "reading use read_url."
     ),
     "digest_research_file": (
         "Return a bounded extractive digest (default ~12k). Read all chunks if they fit, otherwise "
@@ -79,10 +80,10 @@ _CATALOG_DESCRIPTIONS = {
         "SearXNG."
     ),
     "generate_image": (
-        "Generate an image from a text prompt. 'auto' uses KAZMA_IMAGE_PROVIDER first. With no "
-        "selection, the first available key chooses 'dall-e' (OpenAI GPT Image) then 'flux' (FAL). "
-        "With neither key, or on own-key-only turns, 'auto' uses 'pollinations' (no key). Returns "
-        "the saved file path."
+        "Generate an image from a prompt. Set provider to 'dall-e' (OpenAI GPT Image), 'flux' "
+        "(FAL), 'pollinations' (no key) or 'auto'. Auto uses KAZMA_IMAGE_PROVIDER, else the first "
+        "keyed backend in that order. With neither key or on own-key-only turns it uses "
+        "Pollinations. Returns the saved file path."
     ),
     "download_image": (
         "Save a picture from the web (PNG, JPEG, GIF or WebP, at most 20 MiB) as a file in the "
