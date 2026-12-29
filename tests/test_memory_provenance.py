@@ -307,6 +307,37 @@ def test_short_value_sources(mem, prompt, quote, link):
         assert _current(mem.db)[f"field_{i}"] == (value, label)
 
 
+@pytest.mark.parametrize("said,first,later", [
+    ("Remember my dentist is Khalid. Is that name common?", "Khalid", "Omar"),
+    ("Remember that Sara's my wife", "Sara", "Dana"),
+    ("Remember my son Hamad's school starts Sunday", "Hamad", "Omar"),
+    ("Remember I take my coffee black. My doctor says it is fine.", "black", "sweet"),
+    ("Remember I'm allergic to shrimps", "shrimp", "milk"),
+    ("تذكري أن طبيب أسناني خالد. هل الاسم منتشر؟", "خالد", "عمر"),
+    ("تذكري أن مدرسة ولدي حمد تبدأ الأحد", "حمد", "عمر"),
+    ("تذكري أني أشرب قهوتي سادة. طبيبي يقول عادي.", "سادة", "حلوة"),
+])
+def test_a_word_the_person_asked_to_keep_stays_theirs(mem, said, first, later):
+    fact = dict(subject="user", predicate="field", predicate_type="functional")
+    _call("memory_link_entities", user_said=said, object=first, **fact)
+    assert _current(mem.db)["field"] in {(first, "user_explicit"), (first, "user_stated")}
+    assert '"user_fact_stands"' in _call("memory_link_entities", object=later, **fact)
+
+
+@pytest.mark.parametrize("said,values,homes", [
+    ("Remember I'm allergic to peanuts and shrimp, and I moved from Doha to Muscat.",
+     ["peanuts", "shrimp"], ["Doha", "Muscat"]),
+    ("تذكري أن عندي حساسية من الفستق والروبيان وانتقلت من الدوحة إلى مسقط", ["الفستق", "الروبيان"], ["الدوحة", "مسقط"]),
+])
+def test_a_note_keeps_every_value_of_a_list_and_the_last_home(mem, said, values, homes):
+    facts = [("allergic_to", v) for v in values] + [("lives_in", v) for v in homes]
+    _call("memory_store", user_said=said, text=said,
+          metadata={"facts": [dict(predicate=p, object=v) for p, v in facts]})
+    held = [tuple(r) for r in mem.db.execute(
+        "SELECT predicate, object FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL")]
+    assert sorted(held) == sorted(facts[:2] + facts[3:])
+
+
 @NOTES
 @pytest.mark.parametrize("mode", ["words", "forms", "limits", "room", "outside", "support", "names", "unknown", "short"])
 def test_note_review(mem, monkeypatch, prompt, note, city, other, member, mode):

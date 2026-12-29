@@ -173,7 +173,8 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
         normal = re.sub(r"(?<=\w)\s+(?=[+#-](?!\w))", "", normal)
         return re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", normal)
     parts = tokens(judged)
-    if len(parts) == 1 and (not content_terms(judged) or re.fullmatch(r"[a-zA-Z0-9_+#'-]+|[\d٫٬،:.,/+-]+", parts[0])):
+    # A code, a size or a number counts only whole; an ordinary word is judged as above.
+    if len(parts) == 1 and (not content_terms(judged) or len(parts[0]) < 3 or re.search(r"[\d+#]|-$", parts[0])):
         mine = own_words(latest)
         words = tokens(mine)
         if not is_plain(latest) or parts[0].casefold() not in {word.casefold() for word in words}:
@@ -1147,7 +1148,7 @@ def register_memory_tools(registry: Any) -> None:
         # still lands as additive ``noted`` set-beliefs.
         import sqlite3
 
-        from kazma_core.memory.belief_mutation import mutate_belief
+        from kazma_core.memory.belief_mutation import _classify_predicate, mutate_belief
         from kazma_core.memory.current_facts import fact_candidates
         from kazma_core.memory.dual_write import mirror_episode
         from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
@@ -1213,7 +1214,9 @@ def register_memory_tools(registry: Any) -> None:
                     label = "" if screen_agent_text(predicate.replace("_", " ")) else " " + predicate[:60]
                     omitted.append(f"#{index}{label} ({reason})")
                     continue
-                checked[sub, predicate] = fact, sub, predicate, obj, source
+                # A list keeps each of its values, one home or reset date the last one.
+                listed = _classify_predicate(predicate, fact["predicate_type"], source=source) == "set"
+                checked[sub, predicate, obj if listed else ""] = fact, sub, predicate, obj, source
             # Episode (raw text snapshot) — always keep diary trail
             # Filed under the tool's own name, never a chat the call's
             # arguments name: the chat it came from is ``note_meta`` above,
