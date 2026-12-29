@@ -221,17 +221,13 @@ class GmailApiBackend:
     async def _list_messages(self, query: ListQuery) -> list[EmailMessage]:
         limit = max(1, min(50, int(query.limit or 20)))
         q_parts = []
-        folder = (query.folder or "INBOX").strip()
-        if folder.upper() == "INBOX" or folder.lower() == "inbox":
-            q_parts.append("in:inbox")
-        elif folder.lower() in ("sent", "[gmail]/sent mail"):
-            q_parts.append("in:sent")
-        elif folder.lower() in ("trash",):
-            q_parts.append("in:trash")
-        elif folder.lower() in ("drafts",):
-            q_parts.append("in:drafts")
-        elif folder.lower() in ("spam",):
-            q_parts.append("in:spam")
+        folder = (query.folder or "").strip().lower() or "inbox"
+        if folder == "[gmail]/sent mail":
+            folder = "sent"
+        if folder in ("inbox", "sent", "trash", "drafts", "spam"):
+            q_parts.append(f"in:{folder}")
+        elif folder not in ("all mail", "[gmail]/all mail"):
+            raise ValueError("Unsupported Gmail folder. Choose Inbox, Sent, Trash, Drafts, Spam or All Mail.")
         if query.unread_only:
             q_parts.append("is:unread")
         if query.query:
