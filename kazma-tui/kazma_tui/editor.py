@@ -134,6 +134,7 @@ class EditorScreen(Screen[None]):
         self.rel_path = rel_path
         self.workspace_root = workspace_root
         self._original: str = ""
+        self._bom = ""
         self._on_disk: str | None = None  # read_file's ``mark`` of what this text was made from
         #: The question on the screen now (a word key, or a changed file's mark) and the text it is about.
         self._asked: tuple[str, ...] = ()
@@ -182,10 +183,14 @@ class EditorScreen(Screen[None]):
 
         self._on_disk = result.get("mark")
         text_area = self.query_one("#editor-text", TextArea)
-        text_area.load_text(result.get("content", ""))
+        # The UTF-8 mark belongs before the first cursor position.
+        content = result.get("content", "")
+        self._bom = "\ufeff" if content.startswith("\ufeff") else ""
+        body = content.removeprefix(self._bom)
+        text_area.load_text(body)
         self._original = text_area.text
         # Textual gives every line end back as one kind, and ends a line at \f or U+2028 too.
-        text_area.read_only = text_area.text != result.get("content", "")
+        text_area.read_only = text_area.text != body
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:
@@ -217,7 +222,7 @@ class EditorScreen(Screen[None]):
         try:
             if (over := await self._may_replace(service, text, asked)) is None:
                 return
-            result = await service.write_file(self.rel_path, text, over=over)
+            result = await service.write_file(self.rel_path, self._bom + text, over=over)
             if not result.get("ok"):
                 error = result.get("error", "save failed")
                 if key := result.get("error_key"):  # the service does not know the terminal's language
