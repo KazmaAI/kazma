@@ -79,6 +79,10 @@ import psutil
 
 logger = logging.getLogger(__name__)
 
+#: The states of a process that has ended. Linux shows a killed one as "zombie"
+#: and then, while its parent takes it away, for a moment as "dead".
+ENDED = (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+
 #: Two readings of one kept start differ by at most this much: the 3-decimal
 #: text the document intake and migration folder records keep.
 FORMAT_SLACK_S = 0.002
