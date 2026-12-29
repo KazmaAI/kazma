@@ -414,6 +414,5 @@ def test_real_lock(monkeypatch):
     pin = next(p["version"] for p in lock["package"] if p["name"] == "httpx")
     monkeypatch.setattr(ds, "_installed_packages", lambda: [("httpx", "0"), ("absent-package", "1")])
     osv = FakeOSV({}, {})
-    report = asyncio.run(ds.audit_installed(client=osv.client()))
-    assert report.total == 2
+    assert asyncio.run(ds.audit_installed(client=osv.client())).total == 2
     assert sorted((q["package"]["name"], q["version"]) for q in osv.queries) == [("absent-package", "1"), ("httpx", "0"), ("httpx", pin)]
