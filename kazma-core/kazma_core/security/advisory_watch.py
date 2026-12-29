@@ -166,9 +166,9 @@ def notices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         case = "update" if safe else "wait" if len(fixed) == len(rows) else "no_fix"
         if not version:
             logger.warning("[advisories] cannot read installed version")
-        risk = "direct" if direct else "through" if parents else "unknown"
+        risk = "direct" if direct else "through" if parents else "direct" if any(package in g for g in groups.values()) else "unknown"
         if pins is None or not version or not groups:
-            case, risk = "wait", "unknown"
+            case, risk = "no_fix" if case == "no_fix" else "wait", "unknown"
         elif not (required or owners or pins.keys() & names):
             case, risk = "unused", "low"
         result.append(dict(package=package, version=version or "?", case=case, risk=risk,
@@ -237,8 +237,8 @@ def report_items(report: scanner.DependencyReport, state=None, now=None) -> list
         }
         prior = before.get(key) or {}
         item["first_seen"] = prior.get("first_seen") or prior.get("at") or (prior and state.get("checked_at")) or now or time.time()
-        released = bool(vuln.fixed_version) and key in told and key in before and not prior.get("fixed")
-        released = released and now and vuln.package not in unfixed
+        released = vuln.fixed_version and key in told and now and vuln.package not in unfixed and any(
+            o.get("package") == vuln.package and not o.get("fixed") for o in before.values())
         if released or prior.get("fix_released_at"):
             item["fix_released_at"] = now if released else prior["fix_released_at"]
         open_now.append(item)

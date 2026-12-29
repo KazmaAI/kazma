@@ -222,10 +222,9 @@ def test_failed_send_is_not_told(alerts, monkeypatch):
 
 @pytest.mark.parametrize("sink,expected", [(True, ["failed", "failed"]), (False, ["told", "quiet"])])
 async def test_delivery(monkeypatch, sink, expected):
-    monkeypatch.setattr(ops_alerts, "_server_loop", asyncio.get_running_loop())
-    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: sink)
-    monkeypatch.setattr(ops_alerts, "_deliver", AsyncMock(return_value=False))
-    monkeypatch.setattr(ops_alerts, "ops_alerts_enabled", lambda: True)
+    for name, value in dict(_server_loop=asyncio.get_running_loop(), _has_any_sink=lambda: sink,
+                            _deliver=AsyncMock(return_value=False), ops_alerts_enabled=lambda: True).items():
+        monkeypatch.setattr(ops_alerts, name, value)
     assert [await asyncio.to_thread(advisory_watch.advisory_sweep, now=t, audit=lambda: _report(PYJWT))
             for t in (T0, T0 + DAY)] == expected
 
@@ -234,12 +233,12 @@ def test_five_complete_notices(alerts, monkeypatch):
     monkeypatch.setattr(advisory_watch, "_brought_by", lambda p: (False, ("parent",)))
     many = [Vulnerability(f"pkg{i}", "1", "A" * 800) for i in range(60)]
     advisory_watch.advisory_sweep(now=T0, audit=lambda: _report(*many))
-    detail = alerts[0][1]
-    assert len(detail) <= 3500 and detail.count("What to do") == 5 and "and 55 more" in detail
+    assert len(alerts[0][1]) <= 3500 and alerts[0][1].count("What to do") == 5 and "and 55 more" in alerts[0][1]
     assert len(advisory_watch.open_advisories()) == 60
     many.append(Vulnerability("pkg0", "1", "B"))
     assert advisory_watch.advisory_sweep(now=T0 + DAY, audit=lambda: _report(*many)) == "told"
     many[-1] = Vulnerability("pkg0", "1", "B", fixed_version="99")
     assert advisory_watch.advisory_sweep(now=T0 + 2 * DAY, audit=lambda: _report(*many)) == "quiet" and len(alerts) == 2
-    many[55] = Vulnerability("pkg55", "1", "A" * 800, fixed_version="2")
+    many[55:] = [Vulnerability("pkg55", "1", "A", fixed_version="2"), Vulnerability("pkg55", "1", "C")]
     assert advisory_watch.advisory_sweep(now=T0 + 3 * DAY, audit=lambda: _report(*many)) == "told"
+    assert advisory_watch.advisory_sweep(now=T0 + 4 * DAY, audit=lambda: _report(*many[:-1])) == "told"

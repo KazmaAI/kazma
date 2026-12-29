@@ -361,8 +361,8 @@ def test_no_reviewed_advisory_is_reachable_from_product_code() -> None:
     *(("", parent, "3", [], "install the next", "ثبّت أول") for parent in ("base", "bridge")),
     *((pin, parent, fixed, [], "Update Kazma", "حدّث كاظمه") for pin, parent, fixed in [("3", "", "3"), ("3", "parent", "3"), ("1", "parent", None)]),
     ("2", "direct", "3", [], "directly", "مباشرة"),
-    ("2", "parent", None, [], "No fixed version", "لم يصدر"),
-    *((pin, "parent", fix, ids, "install the next", "ثبّت أول") for pin, fix, ids in [("2", "3", []), (None, None, []), ("3", "3", ["B"])]),
+    *((pin, "parent", None, [], "No fixed version", "لم يصدر") for pin in ("2", None)),
+    *((pin, "parent", fix, ids, "install the next", "ثبّت أول") for pin, fix, ids in [("2", "3", []), (None, "3", []), ("3", "3", ["B"])]),
 ])
 def test_package_notice(monkeypatch, tmp_path, caplog, lang, pin, used, fixed, hits, en, ar):
     from kazma_core.install_requirements import UnmetRequirement
@@ -387,7 +387,6 @@ def test_package_notice(monkeypatch, tmp_path, caplog, lang, pin, used, fixed, h
     osv = FakeOSV(affected, {"A": _advisory("A", "part", fixed), "B": _advisory("B", "part", "4")})
     monkeypatch.setattr(ds, "_client", osv.client)
     assert aw.advisory_sweep(now=1_798_027_200) == "told"
-    step = ar if lang == "ar" else en
     assert {q["version"] for q in osv.queries} == {v for _, v in affected}
     if pin is None:
         assert caplog.text.count("cannot read uv.lock") == 1 and ("لم يتضح" if lang == "ar" else "uncertain") in sent[0]
@@ -401,7 +400,7 @@ def test_package_notice(monkeypatch, tmp_path, caplog, lang, pin, used, fixed, h
     check = asyncio.run(SecurityHardeningRunner(tmp_path).run_check("check_dependency_vulnerabilities"))
     assert "pyjwt" in check.message and "kazma update" in check.message
     for text in (sent[0], str(row), str(shown), chat, check.recommendation, str(daily_digest._package_lines())):
-        assert step in text and "uv pip install" not in text and ">=" not in text
+        assert (ar if lang == "ar" else en) in text and "uv pip install" not in text and ">=" not in text
         assert ("مفتوح منذ" if lang == "ar" else "Open since") in text
         assert ("--reinstall" in text) == (en == "Update Kazma")
 
@@ -410,9 +409,10 @@ def test_real_lock(monkeypatch):
     import tomllib
     installed = dict(ds._installed_packages())
     assert aw.notices([dict(package="httptools", version=installed["httptools"])])[0]["case"] != "unused"
-    lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf8"))
-    pin = next(p["version"] for p in lock["package"] if p["name"] == "httpx")
+    lock = (Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf8")
+    pin = next(p["version"] for p in tomllib.loads(lock)["package"] if p["name"] == "httpx")
     monkeypatch.setattr(ds, "_installed_packages", lambda: [("httpx", "0"), ("absent-package", "1")])
-    osv = FakeOSV({}, {})
-    assert asyncio.run(ds.audit_installed(client=osv.client())).total == 2
+    assert asyncio.run(ds.audit_installed(client=(osv := FakeOSV({}, {})).client())).total == 2
+    monkeypatch.setattr(aw, "_brought_by", lambda p: (False, ()))
+    assert aw.notices([dict(package="playwright", version="0")])[0]["risk"] == "direct"
     assert sorted((q["package"]["name"], q["version"]) for q in osv.queries) == [("absent-package", "1"), ("httpx", "0"), ("httpx", pin)]
