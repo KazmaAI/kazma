@@ -40,8 +40,10 @@ coroutine can never land inside someone else's group.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -168,6 +170,9 @@ class ScheduledJob:
     #: Spaces is enforced the job fires as this account, in its space.
     #: ``created_by`` stays the actor's label for the trail.
     creator: str = ""
+    # A finish time alone misses a forget during the run. Old results lack this bound.
+    last_result_due: str = ""
+    last_result_journal: str = ""
     github_snapshot: str = field(default="", repr=False)
     # Only on the scheduler's in-memory copy. Never persist queue admission
     # across a restart or carry it into the next poll.
@@ -272,6 +277,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source", "TEXT NOT NULL DEFAULT ''"),
     ("outside_text", "TEXT NOT NULL DEFAULT ''"),
     ("creator", "TEXT NOT NULL DEFAULT ''"),
+    ("last_result_due", "TEXT NOT NULL DEFAULT ''"),
+    ("last_result_journal", "TEXT NOT NULL DEFAULT ''"),
     ("github_snapshot", "TEXT NOT NULL DEFAULT ''"),
 )
 
@@ -359,6 +366,7 @@ class FireResult:
     failure_budget: int = 3
     #: How late the fire started after its due time (metrics: p50/p95).
     lateness_s: float = 0.0
+    answer_journal: str = ""
     github_snapshot: str = field(default="", repr=False)
 
 
@@ -463,6 +471,12 @@ class SQLiteCronStore:
         await add_missing_columns_async(self._db, "cron_jobs", _ADDED_COLUMNS)
         for statement in _EXTRA_SCHEMA:
             await self._db.execute(statement)
+        await add_missing_columns_async(self._db, "cron_deliveries", [("answer_journal", "TEXT NOT NULL DEFAULT ''")])
+        await self._db.execute("""CREATE TRIGGER IF NOT EXISTS cron_prompt_changed AFTER UPDATE OF prompt
+            ON cron_jobs WHEN NEW.prompt != OLD.prompt BEGIN
+            UPDATE cron_jobs SET last_result_journal = '' WHERE job_id = NEW.job_id;
+            UPDATE cron_deliveries SET answer_journal = '' WHERE job_id = NEW.job_id;
+            END""")
         await self._normalize_next_runs()
         await self._queue_unalerted_deliveries()
         logger.info("[CronStore] Initialized at %s", self._db_path)
@@ -533,6 +547,7 @@ class SQLiteCronStore:
             series_start=str(val("series_start", "")), created_by=str(val("created_by", "")),
             updated_by=str(val("updated_by", "")), source=str(val("source", "")),
             outside_text=str(val("outside_text", "")), creator=str(val("creator", "")),
+            last_result_due=str(val("last_result_due", "")), last_result_journal=str(val("last_result_journal", "")),
             github_snapshot=str(val("github_snapshot", "")),
         )
 
@@ -646,7 +661,7 @@ class SQLiteCronStore:
                  job.pending_edit, job.pending_cancel, job.finished_at, job.last_outcome,
                  job.last_fire_at, job.delivery_state, job.delivery_error, job.catchup_seconds,
                  job.series_start, job.created_by, job.updated_by, job.source, job.outside_text,
-                 job.creator, job.github_snapshot),
+                 job.creator, job.last_result_due, job.last_result_journal, job.github_snapshot),
             )
             await self._event(db, job.job_id, "created", actor=job.created_by, source=job.source,
                               detail={"timing": job.timing, "kind": job.kind, "capabilities": job.capabilities})
@@ -885,9 +900,9 @@ class SQLiteCronStore:
                 fire_key = f"{job_id}:{due}:{result.purpose}"
                 cur = await db.execute(
                     "INSERT OR IGNORE INTO cron_deliveries (job_id, tenant_id, fire_key, purpose, target, body, "
-                    "due_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "due_at, created_at, answer_journal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (job_id, row["tenant_id"], fire_key, result.purpose, result.target, result.body,
-                     due, self.clock.time()))
+                     due, self.clock.time(), result.answer_journal))
                 delivery_id = cur.lastrowid if cur.rowcount else None
             failures = 0 if result.success else int(row["failure_count"] or 0) + 1
             budget_exhausted = False
@@ -921,11 +936,12 @@ class SQLiteCronStore:
                 "UPDATE cron_jobs SET github_snapshot = ?, status = ?, next_run = ?, timing = ?, prompt = ?, series_start = ?, "
                 "outside_text = ?, "
                 "pending_edit = '', pending_cancel = 0, fire_owner = '', lease_until = 0, fire_due = '', "
-                "last_result = ?, last_outcome = ?, last_fire_at = ?, failure_count = ?, finished_at = ?, "
+                "last_result = ?, last_result_due = ?, last_result_journal = ?, last_outcome = ?, "
+                "last_fire_at = ?, failure_count = ?, finished_at = ?, "
                 "delivery_state = ?, delivery_error = '' WHERE job_id = ?",
                 (snapshot, status, norm_iso(nxt) if nxt is not None else row["next_run"], timing, prompt, series_start,
                  outside_text,
-                 result.result_text or "", result.outcome, now_iso, failures, finished,
+                 result.result_text or "", due, result.answer_journal, result.outcome, now_iso, failures, finished,
                  "pending" if delivery_id is not None else ("" if result.success else row["delivery_state"]),
                  job_id))
             event_id = await self._event(db, job_id, "fire_finished", source="scheduler", detail={
@@ -1190,6 +1206,21 @@ class SQLiteCronStore:
         rows = await self._conn().execute_fetchall("SELECT COUNT(*) AS n FROM cron_alerts WHERE sent_at IS NULL")
         return int(rows[0]["n"]) if rows else 0
 
+    async def prior_task_answer(self, job: ScheduledJob) -> str:
+        """A missed or failed run may still have a previous result in the outbox."""
+        if not job.last_outcome or job.kind != "task" or not _looks_recurring(job.timing):
+            return ""
+        if job.last_outcome in {"delivering", "delivered"} and job.last_result:
+            from kazma_core.agent.plan_fence import prose_for_user
+
+            return await _checked_answer(job.tenant_id, prose_for_user(job.last_result).strip(),
+                                         job.last_result_due, job.last_result_journal)
+        rows = await self._conn().execute_fetchall(
+            "SELECT body, due_at, answer_journal FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "
+            "AND purpose = 'result' AND state NOT IN ('cancelled', 'dropped') ORDER BY id DESC LIMIT 1",
+            (job.job_id, job.tenant_id))
+        return await _checked_answer(job.tenant_id, *rows[0]) if rows else ""
+
     async def deliveries_for(self, job_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """A job's deliveries, newest first (the retry history)."""
         rows = await self._conn().execute_fetchall(
@@ -1288,6 +1319,37 @@ class SQLiteCronStore:
         if self._db:
             await self._db.close()
             self._db = None
+
+
+_JOURNAL_ERRORS = (sqlite3.Error, OSError, RuntimeError, ValueError, OverflowError)
+
+
+async def answer_journal(job: ScheduledJob) -> str:
+    """Bind a new answer to the journal present before its run starts."""
+    if job.kind != "task" or not _looks_recurring(job.timing):
+        return ""
+    from kazma_core.memory import forget_journal
+    try:
+        return await asyncio.to_thread(forget_journal.copy_origin, initialize=not job.last_result_journal)
+    except _JOURNAL_ERRORS as exc:
+        logger.warning("[cron] cannot date answer against forget journal (%s)", type(exc).__name__)
+        return ""
+
+
+async def _checked_answer(tenant_id: str, answer: str, due_at: str, origin: str) -> str:
+    """Use the start of the occurrence, including forgets during generation."""
+    from kazma_core.memory import forget_journal
+
+    due = _parse(due_at)
+    if not answer or not tenant_id or not origin or due is None:
+        return ""
+    try:
+        invalid = await asyncio.to_thread(
+            forget_journal.copy_invalidated_since, tenant_id, since=due.timestamp(), origin=origin)
+    except _JOURNAL_ERRORS as exc:
+        logger.warning("[cron] omitting previous answer: forget journal unavailable (%s)", type(exc).__name__)
+        return ""
+    return "" if invalid else answer
 
 
 def _parse(value: Any) -> datetime | None:
