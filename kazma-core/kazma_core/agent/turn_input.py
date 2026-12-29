@@ -691,13 +691,14 @@ def latest_turn_priority_note(
 WORKING_MEMORY_MARKER = "[KAZMA_WORKING_MEMORY]"
 
 # Constraint tags placed into SupervisorState.hard_constraints at iter 0.
+SEND_LIMITS = frozenset({"no_send", "no_email"})
 AUDIT_ONLY_CONSTRAINTS = frozenset(
     {
         "audit_only",
         "read_only",
         "no_code_change",
         "no_writes",
-        "no_send",
+        *SEND_LIMITS,
     }
 )
 
@@ -865,31 +866,51 @@ _SEND_ORDER = re.compile(
     r"(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)|\bممكن ت(?:رسل|دز|طرش|بعث|بعت))"
     r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
 )
+_SEND_END = (
+    r"(?:\s+(?:yet|now|today|out|at all|for now|please|to any(?:one|body)|الحين|الآن|الان|اليوم|لأحد|لاحد|[أا]بدا|رجاء|لو سمحتي?))*"
+    r"\s*(?:$|[.,،!?؟:;؛…)\n]|\b(?:until|before|because|and|but|قبل|لين|لأن|بس)\b)"
+)
+_SEND_PLAIN = re.compile(
+    r"(?:\s+(?:it|this|that|them|these|anything|the (?:e-?mail|message|reply|draft|letter)"
+    r"|شي|شيء|شيئا|[أا]ي شيء?|ال[إا]يميل|الرسالة|المسودة|الرد))?" + _SEND_END
+)
+_SEND_NAMED = re.compile(r"\s+((?:\w+\s+){0,4}?\w+)" + _SEND_END)
+_SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
+_SEND_BY_MAIL = re.compile(r"\be-?mail|[إا]يميل|بريد")
 
 
-def _requests_delivery(text: str) -> bool:
-    # Keep a pasted line with its label ("Earlier message:\nSend it").
-    text = re.sub(r"[:：]\s+", ": ", re.sub(_SEND_QUOTE, " … ", text))
-    for sentence in re.split(r"[.!?؟;؛\n]+", text):
-        sentence = " ".join(sentence.split())
+def _requests_delivery(text: str) -> tuple[bool, set[str]]:
+    """Chat delivery and the words of external orders, indexed once for all retractions."""
+    here = False
+    ordered: set[str] = set()
+    text = re.split(r"[:：](?!\d)", re.sub(_SEND_QUOTE, " … ", text), maxsplit=1)[0]
+    for part in re.finditer(r"[^.!?؟;؛\n]+[?؟]?", text):
+        sentence = " ".join(part[0].split())
         order = _SEND_ORDER.search(sentence)
-        if not order:
+        if not order or re.match(r"(?:dear|hi|hello|السلام عليكم)\b", sentence):
             continue
-        # Include leading conditions ("if I agree, send it"), but stop at a
-        # separate limit ("send now and never email her after nine").
         limit = _NO_SEND_RE.search(sentence, order.end())
-        if not _SEND_DEFERRED.search(sentence, 0, limit.start() if limit else len(sentence)):
-            return True
-    return False
+        end = limit.start() if limit else len(sentence)
+        if _SEND_DEFERRED.search(sentence, 0, end):
+            continue
+        wanted = sentence[order.start():end]
+        question = sentence.endswith(("?", "؟"))
+        if _SEND_HERE.search(wanted) and not _SEND_BY_MAIL.search(wanted):
+            here |= not question or limit is not None
+        elif not question:
+            ordered.update(re.findall(r"\w+", wanted))
+    return here, ordered
 
 
-def _has_no_send_instruction(text: str) -> bool:
+def _send_limit(text: str) -> str:
     from kazma_core.safety.prompt_fence import outside_fences
 
     text = outside_fences(text)
     # The apostrophe in "don't" does not end a single-quoted example.
     text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
     text = _SEND_EXAMPLE.sub(" … ", text)
+    ordered = None
+    here = False
     for match in _NO_SEND_RE.finditer(text):
         # Bound the context per match even in a long list of examples.
         before = text[max(0, match.start() - 96):match.start()]
@@ -902,10 +923,20 @@ def _has_no_send_instruction(text: str) -> bool:
             continue
         if match[0].startswith("ولا") and _SEND_OR.search(prefix) and _SEND_QUESTION.match(text, match.end()):
             continue
-        # A request to deliver something leaves the choice of recipient,
-        # channel and attachment to the model and the usual approval policy.
-        return not _requests_delivery(text)
-    return False
+        if ordered is None:
+            here, ordered = _requests_delivery(text)
+        # A plain stop also retracts an earlier order. An outward-only stop
+        # still permits a file explicitly requested in this chat.
+        plain = _SEND_PLAIN.match(text, match.end())
+        if plain and "telegram" not in match[0]:
+            if ordered or not re.search(r"e-?mail|out\b|to any|[إا]يميل|لأحد|لاحد", match[0] + plain[0]):
+                return "no_send"
+        named = _SEND_NAMED.match(text, match.end())
+        if named and ordered and set(named[1].split()) - {"it", "this", "that", "the", "my", "to", "إلى"} <= ordered:
+            return "no_send"
+    if ordered is None or ordered:
+        return ""
+    return "no_email" if here else "no_send"
 
 
 _OUTSIDE_SCOPE = re.compile(r"(?:(?:files?|code|anything)\s+)?(?:outside|beyond)\b|خارج(?:\s|$)", re.I)
@@ -995,16 +1026,9 @@ def parse_hard_constraints(text: str, *, full_message: str | None = None) -> lis
     if _has_global_audit_instruction(t):
         found.extend(["audit_only", "read_only", "no_code_change", "no_writes"])
     # A long draft can end with a no-send instruction beyond the goal preview.
-    if _has_no_send_instruction(t if full_message is None else full_message):
-        found.append("no_send")
-    # Dedupe preserving order
-    seen: set[str] = set()
-    out: list[str] = []
-    for c in found:
-        if c not in seen:
-            seen.add(c)
-            out.append(c)
-    return out
+    if limit := _send_limit(t if full_message is None else full_message):
+        found.append(limit)
+    return found
 
 
 def extract_active_attachments(
@@ -1452,7 +1476,9 @@ def is_tool_allowed_under_constraints(
                 return False
             return "read" in n.lower() or "list" in n.lower() or "get" in n.lower()
         return False
-    if "no_send" in cons and n in ("send_file", "send_email", "email_send"):
+    if n in ("send_email", "email_send") and cons.intersection(SEND_LIMITS):
+        return False
+    if n == "send_file" and "no_send" in cons:
         return False
     if _is_write_execute_tool(n) and cons.intersection(
         {"audit_only", "read_only", "no_code_change", "no_writes"}
@@ -1474,7 +1500,7 @@ def filter_tools_for_constraints(
     if not tools:
         return tools
     cons = {str(c).lower() for c in (hard_constraints or []) if c}
-    if not cons.intersection(AUDIT_ONLY_CONSTRAINTS) and "no_send" not in cons:
+    if not cons.intersection(AUDIT_ONLY_CONSTRAINTS):
         return tools
 
     filtered: list[dict[str, Any]] = []

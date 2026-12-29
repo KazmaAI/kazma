@@ -1,7 +1,5 @@
-## Keep email and file sending off with a direct instruction (2026-12-28)
+## Keep a draft in the chat when asked (2026-12-29)
 
-**Chat** · “Draft this, but never send it” and “اكتبي مسودة ولا تدزينها” keep the email and file sending tools out of that turn.
+**Chat** · “Send it to Ali. Wait, don't send anything” and “أرسليه لعلي. لحظة، لا ترسلين شي” disable email and file sending for that turn.
 
-The instruction can come after a long draft. Kazma ignores fenced attachment text for this check and leaves file writing and recall available when otherwise allowed.
-
-“Send me the PDF here, don't email it” leaves the tools available under your usual approval settings. Indirect wording such as “I'll send it myself” can also leave them available.
+A direct stop can also follow a long draft. “Send me the PDF here, don't email it” keeps file delivery to this chat available and blocks both email tools. “Don't send it to Ali, send it to Sara” leaves delivery available under your approval settings.
