@@ -1151,6 +1151,12 @@ def _worker_off(case: tuple[str, str]) -> bool:
     return case[1] in worker_refusal(WorkerEntry(name="quiet", enabled=False), case[0])
 
 
+def _career_request(text: str) -> bool:
+    from kazma_core.agent.turn_input import is_multi_part_memory_work
+
+    return is_multi_part_memory_work(text)
+
+
 def _pipeline_steps(case: tuple[str, str, str]) -> bool:
     from kazma_core.swarm.pipeline_steps import pipeline_steps
 
@@ -1160,6 +1166,10 @@ def _pipeline_steps(case: tuple[str, str, str]) -> bool:
 
 
 PAIRS: list[Pair] = [
+    Pair("career_request", (M + "agent/memory_work.py",),
+         "Do deep research on jobs", "ابحث بعمق عن وظائف", _career_request, True),
+    Pair("career_mention", (M + "agent/memory_work.py",),
+         "Tell me about jobs", "أخبرني عن وظائف", _career_request, False),
     Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
          ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
          ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
