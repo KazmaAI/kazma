@@ -198,6 +198,40 @@ def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(backend, "get_database_url", lambda: None)
     assert setup.run(["postgres", KEEP]) and "configured" in capsys.readouterr().out
 
+def test_nothing_is_said_when_it_is_solved_meanwhile(server, monkeypatch):
+    db.note_failure("pool", reason=db.WRONG)
+    monkeypatch.setattr(postgres_service, "read_record", lambda: db.reset() or {})
+    db.wrong_notice()
+    assert not db._state.wrong and not db._alert.called
+
+@pytest.mark.parametrize("door", ["space", "checkpoint space", "lease"])
+async def test_the_other_doors_refuse(server, monkeypatch, tmp_path, door):
+    assert db._sign_in()[0]
+    server[1].update(lsn=1)
+    driver, _ = pg.require_postgres_driver()
+    with pytest.raises(pg.PostgresUnreachable):
+        if door == "space":
+            monkeypatch.setattr(server[0], "_space_half", lambda: server[0]._pool, raising=False)
+            with server[0]._space_checkout("s", None):
+                pytest.fail("space writer reached")
+        elif door == "lease":
+            conn = driver.connect()
+            answer = conn.execute.side_effect
+            conn.execute.side_effect = lambda sql, args=None: Mock(fetchone=lambda: (True,)) if args else answer(sql)
+            monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=lambda *a, **k: conn, Error=OSError))
+            runtime_ownership._PostgresRuntimeLease(server[0]._dsn, tmp_path).acquire()
+        else:
+            cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
+            class Pool:
+                def connection(self, timeout):
+                    return nullcontext(Mock(spec=["execute"], execute=AsyncMock(return_value=cursor)))
+            monkeypatch.setitem(sys.modules, "psycopg_pool", Mock(AsyncConnectionPool=Pool))
+            monkeypatch.setattr("kazma_core.db.row_security.checkpoint_door", lambda: "s")
+            monkeypatch.setattr("kazma_core.db.row_security.armed", lambda: "")
+            async with checkpoints_pg._reported_pool_class()().connection():
+                pytest.fail("checkpoint writer reached")
+    assert db.cached_reason() == db.WRONG
+
 def test_switches_and_wrong_copy_page_and_alert(server, monkeypatch, tmp_path):
     missing = str(tmp_path / "gone")
     fake = Mock(start=AsyncMock(), stop=AsyncMock(), send=AsyncMock(), queue=asyncio.Queue())

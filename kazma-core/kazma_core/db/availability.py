@@ -789,7 +789,11 @@ def wrong_notice() -> None:
     if not _state.wrong and cached_reason() == WRONG and (entry := entry_for("database.wrong")):
         rec = postgres_service.read_record().get("postgres") or {}
         local = rec.get("os") == "windows" and rec.get("service") and _server_of(backend.get_database_url() or "") == ("localhost", str(rec.get("port")))
-        wrong = _state.wrong = database_advice(entry, local)
+        wrong = database_advice(entry, local)
+        with _lock:
+            if _state.reason != WRONG or _state.wrong:  # solved, or told by another thread, meanwhile
+                return
+            _state.wrong = wrong
         logger.warning("[database] %s", entry.title)
         missing = f" Missing folder: {folder}" if local and (folder := rec.get("data_dir")) and not os.path.isdir(folder) else ""
         _alert("database.wrong", wrong["en"], wrong["ar"] + missing, severity="critical")
