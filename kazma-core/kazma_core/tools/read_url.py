@@ -35,6 +35,7 @@ from typing import Any
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.safety.prompt_fence import fence_untrusted
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.install_hint import extra_install_hint
@@ -852,7 +853,7 @@ async def _recover_hard_page(url: str, *, why: str = "") -> str | None:
     trace = active_trace.get()
     if trace is not None:
         trace.recovered_source = None
-    logger.info("[read_url] Hard-page recovery for %s (%s), policy=%s", url, why or "unspecified", policy.mode)
+    logger.info("[read_url] Hard-page recovery for %s (%s), policy=%s", words_for_log(url), why or "unspecified", policy.mode)
     try:
         text = await _fetch_with_playwright(url)
     except AcquisitionError as exc:
@@ -1136,7 +1137,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                 delay = 1.5 * (_retry + 1) + _random.uniform(0, 0.75)
                 logger.info(
                     "[read_url] HTTP %d on %s — retry %d/3 in %.1fs",
-                    response.status_code, final_url, _retry + 1, delay,
+                    response.status_code, words_for_log(final_url), _retry + 1, delay,
                 )
                 await _asyncio.sleep(delay)
                 # Rotate UA (+ proxy exit IP when configured) for the retry.
@@ -1219,7 +1220,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             html = html_raw
             if _trunc:
                 logger.info(
-                    "[read_url] body capped at %d bytes for %s", _max_bytes, final_url
+                    "[read_url] body capped at %d bytes for %s", _max_bytes, words_for_log(final_url)
                 )
 
             # JSON short-circuit (2026-08-21 domain-sweep incident): JSON
@@ -1239,7 +1240,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
                     return blocked
                 logger.info(
                     "[read_url] Bot detection on %s (status=%s), hard-page recovery",
-                    final_url,
+                    words_for_log(final_url),
                     status_code,
                 )
                 tried_playwright = True  # recovery includes Playwright
@@ -1319,7 +1320,7 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
         tried_playwright = True
         logger.info(
             "[read_url] Thin/empty extract or JS shell for %s (%d chars text / %d html)",
-            final_url,
+            words_for_log(final_url),
             len(text),
             len(html),
         )
@@ -1611,7 +1612,7 @@ async def _save_url_extract(url, path, *, allow_partial, root, receipt_cb=None):
         return ExtractSaveResult(result, error="Refusing to overwrite an existing extract. Use a different path.",
                                  error_code=FetchErrorCode.EXISTS)
     except OSError as exc:
-        logger.warning("[read_url] extract save failed: %s", exc)
+        logger.warning("[read_url] extract save failed: %s", error_for_log(exc))
         return ExtractSaveResult(result, error=f"Could not save extract ({type(exc).__name__}). Check workspace storage.",
                                  error_code=FetchErrorCode.STORAGE)
     try:

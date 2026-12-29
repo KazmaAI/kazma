@@ -48,6 +48,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from kazma_core.background import spawn_background
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.security.secret_compare import same_secret
 from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp_api import DEFAULT_API_VERSION, WhatsAppClient, WhatsAppError, explain
@@ -286,8 +287,8 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         async def run() -> None:
             try:
                 await self._process(message, previous)
-            except Exception:
-                logger.exception("[whatsapp] Reading a message failed")
+            except Exception as exc:
+                logger.error("[whatsapp] Reading a message failed: %s", error_for_log(exc))
                 self._note_drop("processing_failed", message)
 
         task = spawn_background(run(), name="whatsapp-reader")
@@ -398,7 +399,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             try:
                 data, mime = await self._client.download_media(m.media_id)
             except _META_FAILURES as exc:
-                logger.warning("[whatsapp] A %s could not be downloaded: %s", m.kind, exc)
+                logger.warning("[whatsapp] A %s could not be downloaded: %s", m.kind, error_for_log(exc))
                 self._note_drop("media_failed", m)
                 await self._say(m.from_id, m.text,
                                 "I could not download that file from WhatsApp. Please send it again.",
@@ -513,7 +514,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         try:
             await self._client.send_text(to, in_their_language(said, english, arabic))
         except _META_FAILURES as exc:  # the note is best effort; the drop is recorded
-            logger.warning("[whatsapp] Could not send a note to %s: %s", to, exc)
+            logger.warning("[whatsapp] Could not send a note to %s: %s", to, error_for_log(exc))
 
     # ── sending ───────────────────────────────────────────────────────
 
@@ -547,7 +548,8 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         except _META_FAILURES as exc:  # reported and said; the outbox decides
             part_failed(exc)
             self._note_send_failure(to, exc)
-            logger.warning("[whatsapp] Sending to %s failed: %s", to, exc)
+            reason = explain(exc.code, status=exc.status, subcode=exc.subcode) if isinstance(exc, WhatsAppError) else error_for_log(exc)
+            logger.warning("[whatsapp] Sending to %s failed: %s", to, reason)
             return False
         self._failures.pop(to, None)
         return True
@@ -633,7 +635,8 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
                 status.message or "WhatsApp did not deliver it")
             if status.code == WINDOW_CLOSED_CODE and status.recipient:
                 _keep(self._closed, status.recipient, why)
-            logger.warning("[whatsapp] A message to %s was not delivered: %s", status.recipient or "?", why)
+            logger.warning("[whatsapp] A message to %s was not delivered: %s", status.recipient or "?",
+                           explain(status.code, words_for_log(status.message)))
             outcome = ("failed", why)
         elif status.status in ("sent", "delivered", "read"):
             outcome = ("delivered", "")

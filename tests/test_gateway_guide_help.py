@@ -260,16 +260,14 @@ async def test_no_adapter_logs_a_help_question(platform, lead, caplog) -> None:
     assert QUESTION not in shown and "apricot" not in shown
 
 
-def test_the_log_line_shows_an_ordinary_message_and_never_help_words() -> None:
-    """The one rule the adapters use: the start of an ordinary message
-    (negative control), the command alone for any form of /help."""
+def test_the_log_line_shows_message_length_and_only_the_help_command() -> None:
     from kazma_gateway.receive_log import logged_text
 
-    assert logged_text("hello there") == "hello there", "control: an ordinary message is shown"
-    assert logged_text("x" * 200) == "x" * 80
+    assert logged_text("hello there") == "<11 chars>"
+    assert logged_text("x" * 200) == "<200 chars>"
     for help_text in (f"/help {QUESTION}", f"  /HELP {QUESTION}", f"/help@KazmaBot {QUESTION}", f"\n/help {QUESTION}"):
-        assert "apricot" not in logged_text(help_text), help_text
-    assert logged_text("/helpme please") == "/helpme please", "another word is not Help"
+        assert logged_text(help_text) == "/help [its words are not logged]", help_text
+    assert logged_text("/helpme please") == "<14 chars>", "another word is not Help"
 
 
 #: Names an inbound message goes by in the gateway's code.

@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.memory.own_words import own_words
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -423,7 +424,7 @@ async def _llm_extract(
         ]
         raw = await ledgered_chat(client, messages, work="deep_pass")
     except Exception as exc:  # noqa: BLE001 - no client, or no answer: retry later
-        logger.warning("[belief_extract] LLM extraction call failed: %s", exc)
+        logger.warning("[belief_extract] LLM extraction call failed: %s", error_for_log(exc))
         return None, True
     try:
         if hasattr(raw, "content"):
@@ -445,7 +446,7 @@ async def _llm_extract(
             logger.info("[belief_extract] %d facts in one reply: the first %d are kept", len(beliefs), _MAX_BELIEFS)
         return beliefs[:_MAX_BELIEFS], False
     except (ValueError, TypeError, AttributeError) as exc:  # an unusable answer: nothing to learn
-        logger.warning("[belief_extract] LLM extraction answer unusable: %s", exc)
+        logger.warning("[belief_extract] LLM extraction answer unusable: %s", error_for_log(exc))
         return None, False
 
 
@@ -479,8 +480,8 @@ def _sanitize_belief(b: dict[str, Any]) -> dict[str, Any] | None:
 
         if is_blocked_belief_triple(subject, predicate, obj):
             logger.info(
-                "[belief_extract] rejected blocked subject: %.60s",
-                subject,
+                "[belief_extract] rejected blocked subject: %s",
+                words_for_log(subject),
             )
             return None
     except Exception:
@@ -491,7 +492,7 @@ def _sanitize_belief(b: dict[str, Any]) -> dict[str, Any] | None:
     # be shown to every later turn (the framework audit's F10).
     triple = f"{subject} {predicate} {obj}"
     if is_override_delta is not None and (is_override_delta(triple) or _carries_injection(triple)):
-        logger.warning("[belief_extract] rejected injection-like belief: %.60s", obj)
+        logger.warning("[belief_extract] rejected injection-like belief: %s", words_for_log(obj))
         return None
     try:
         confidence = max(0.0, min(1.0, float(b.get("confidence", 0.5))))

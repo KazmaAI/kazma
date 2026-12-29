@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.swarm.bus import (
     ApprovalRequest,
     BusAdapter,
@@ -151,7 +152,7 @@ class SlackBusAdapter(BusAdapter):
                 return False
             return True
         except Exception as exc:
-            logger.warning("[SlackBus] chat.update failed: %s", exc)
+            logger.warning("[SlackBus] chat.update failed: %s", error_for_log(exc))
             return False
 
     # ── BusAdapter interface ────────────────────────────────────────

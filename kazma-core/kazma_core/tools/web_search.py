@@ -23,6 +23,7 @@ import warnings
 from typing import Any
 
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 from kazma_core.web_acquire.search_http import SearchCooldown
 
@@ -410,7 +411,7 @@ def _run_search(query: str, max_results: int) -> tuple[list[dict[str, str]], lis
         if results and not _answers_the_query(query, results):
             logger.warning(
                 "[web_search] %s answered %r with %d unrelated results; trying the next backend",
-                name, query, len(results),
+                name, words_for_log(query), len(results),
             )
             attempts.append(f"{name}:unrelated")
             continue
@@ -495,7 +496,7 @@ async def web_search(query: str, max_results: int = 8) -> str:
 
     if not results:
         logger.warning(
-            "[web_search] All backends empty for %r attempts=%s", q, attempts
+            "[web_search] All backends empty for %r attempts=%s", words_for_log(q), attempts
         )
         # Actionable empty-result guidance (rephrase / read_url / local SearXNG).
         return _format_empty(q, attempts)
@@ -508,7 +509,7 @@ async def web_search(query: str, max_results: int = 8) -> str:
         )
     except Exception as exc:
         # The search answered; only its Research-tab entry is missing.
-        logger.warning("[web_search] search not recorded in Research history: %s", exc)
+        logger.warning("[web_search] search not recorded in Research history: %s", error_for_log(exc))
 
     # Titles and snippets are remote-authored text (audit F-09) — a result
     # snippet is a cheap injection vector precisely because it looks like

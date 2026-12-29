@@ -30,6 +30,7 @@ from kazma_core.observability.llm_ledger import (
     generation_tokens_of,
     provider_of,
 )
+from kazma_core.observability.log_words import error_for_log
 
 __all__ = ["reset_failover_cache", "resilient_chat"]
 
@@ -374,7 +375,7 @@ async def resilient_chat(
                         "[%s] failover model '%s' failed: %s (cooldown %.0fs)",
                         label or "resilient-chat",
                         fb_model,
-                        fb_exc,
+                        error_for_log(fb_exc),
                         cooldown_seconds,
                     )
 

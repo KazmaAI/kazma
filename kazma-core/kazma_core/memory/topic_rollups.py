@@ -56,6 +56,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from kazma_core.memory.limits import ROLLUP_PART_CHARS
+from kazma_core.observability.log_words import error_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -762,7 +763,7 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
     except LLMError as exc:
         if not await asyncio.to_thread(_summaries_enabled):
             return True
-        logger.warning("[summaries] the model call for roll-up %s failed: %s -- retried later", row["id"], exc)
+        logger.warning("[summaries] the model call for roll-up %s failed: %s -- retried later", row["id"], error_for_log(exc))
         return False
     if not await asyncio.to_thread(_summaries_enabled):
         return True

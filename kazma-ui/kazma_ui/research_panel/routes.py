@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from kazma_core.observability.log_words import words_for_log
 from kazma_ui.json_body import check_switches
 
 from kazma_ui.rate_limit import rate_limit
@@ -171,7 +172,7 @@ def _export_reply(fmt: str, msg: Any) -> JSONResponse:
     if not filename:
         text = str(msg or "").strip()
         error = text[len("Error:"):].strip() if text.startswith("Error:") else text
-        logger.warning("[research] %s export saved no file: %s", fmt, text[:300])
+        logger.warning("[research] %s export saved no file: %s", fmt, words_for_log(text))
         return JSONResponse(
             {"ok": False, "format": fmt, "error": error or "export_saved_no_file"},
             status_code=500,

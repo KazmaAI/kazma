@@ -9,6 +9,7 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.summarizer import _normalize_msg
 from kazma_core.turn_notes import note_kind, opens_with
 
@@ -453,7 +454,7 @@ def _format_retrieved_memories(memories: list[dict[str, Any]]) -> str:
             continue
         if is_override_delta is not None and is_override_delta(text):
             logger.warning(
-                "[graph_builder] dropped injection-like memory hit: %.80s", text
+                "[graph_builder] dropped injection-like memory hit: %s", words_for_log(text)
             )
             continue
         # Cap each memory at 300 chars so 5 memories ≤ ~1500 chars.

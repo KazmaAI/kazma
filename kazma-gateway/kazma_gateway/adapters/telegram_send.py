@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_gateway import send_report
 from kazma_gateway.adapters.message_parts import boundary
 
@@ -261,7 +262,7 @@ async def send_chunks_with_retry(
                     chunk_sent = True
                     send_report.part_delivered()
                     break
-                logger.error("[telegram] sendMessage not ok: %s", result)
+                logger.error("[telegram] sendMessage not ok: %s", words_for_log(result))
                 chunk_sent = False
                 break
 
@@ -294,7 +295,7 @@ async def send_chunks_with_retry(
                     continue
                 send_report.part_failed(exc)
                 try:
-                    err_body = exc.response.text[:300]
+                    err_body = words_for_log(exc.response.text)
                 except Exception:
                     err_body = "<unreadable>"
                 logger.error(
@@ -306,7 +307,7 @@ async def send_chunks_with_retry(
                 chunk_sent = False
                 break
             except Exception as exc:
-                logger.exception("[telegram] Failed to send to %d", chat_id)
+                logger.error("[telegram] Failed to send to %d: %s", chat_id, error_for_log(exc))
                 # A read timeout after the request left: it may have arrived
                 # (the chat outbox never sends such a reply twice).
                 send_report.part_failed(exc)

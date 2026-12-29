@@ -56,7 +56,7 @@ import time
 from typing import Any
 
 from fastapi import WebSocket
-from kazma_core.observability.log_words import words_for_log
+from kazma_core.observability.log_words import error_for_log, words_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -322,8 +322,10 @@ async def handle_voice_websocket(
                         except Exception as exc:
                             from kazma_core.errors import safe_error
 
-                            logger.exception("[ws-voice] Processing failed")
-                            await _send_error(str(safe_error(exc)))
+                            info = safe_error(exc, log=False)
+                            logger.error("[ws-voice] Processing failed ref=%s code=%s: %s",
+                                         info.ref, info.code, error_for_log(exc))
+                            await _send_error(str(info))
                         finally:
                             processing = False
                             await _send({"type": "listening"})
@@ -447,7 +449,7 @@ async def _process_utterance(
         # every pause. Only surface a real provider failure (no key, HTTP).
         err = get_last_error()
         if err:
-            logger.warning("[ws-voice] STT provider failed: %s", err)
+            logger.warning("[ws-voice] STT provider failed: %s", words_for_log(err))
             # One toast per socket — a 400 on every pause is unusable.
             if stt_alerted is None or not stt_alerted.get("told"):
                 if stt_alerted is not None:
@@ -462,7 +464,7 @@ async def _process_utterance(
     record_voice_stt(stt_provider, "ok", time.monotonic() - _t0)
     record_voice_utterance("ws", "stt_ok")
     await _ws_send(websocket, {"type": "transcribed", "text": text})
-    logger.info("[ws-voice] Transcribed: %s", words_for_log(text, 100))
+    logger.info("[ws-voice] Transcribed: %s", words_for_log(text))
 
     if cancel is not None and cancel.is_set():
         return
@@ -613,7 +615,7 @@ async def _speak_reply(
                         return
                     clip.extend(chunk)
             except Exception as exc:
-                logger.warning("[ws-voice] TTS failed mid-reply: %s", exc)
+                logger.warning("[ws-voice] TTS failed mid-reply: %s", error_for_log(exc))
                 status = "error"
                 return
             if not clip:

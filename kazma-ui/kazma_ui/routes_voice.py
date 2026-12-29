@@ -16,6 +16,7 @@ from fastapi.responses import Response
 from kazma_core.http_tls import shared_ssl_context
 from pydantic import BaseModel
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.upload_limits import MAX_STT_BYTES
 
@@ -134,8 +135,10 @@ async def speech_to_text(
 
         record_voice_stt(provider, "error", time.monotonic() - started)
         record_voice_utterance("rest", "error")
-        logger.exception("[STT] endpoint failure (provider=%s format=%s bytes=%d)", provider, ext, len(audio_bytes))
-        raise HTTPException(status_code=500, detail=str(safe_error(e))) from e
+        info = safe_error(e, log=False)
+        logger.error("[STT] endpoint failure (%s %s %d bytes) ref=%s code=%s: %s",
+                     provider, ext, len(audio_bytes), info.ref, info.code, error_for_log(e))
+        raise HTTPException(status_code=500, detail=str(info)) from e
 
     elapsed = time.monotonic() - started
     if text is None:

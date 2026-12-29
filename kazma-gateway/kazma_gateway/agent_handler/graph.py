@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
 from kazma_core.agent.turn_identity import new_turn_uid, uid_of
+from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import md_to_tg_html
 from kazma_gateway.slash_commands import (
@@ -1692,7 +1693,7 @@ def create_graph_handler(
                     else:
                         reply_msg = "🗜️ No conversation history found to compact yet."
                 except Exception as exc:
-                    logger.error("[agent-handler] /compact failed for thread=%s: %s", thread_id, exc)
+                    logger.error("[agent-handler] /compact failed for thread=%s: %s", thread_id, error_for_log(exc))
                     reply_msg = "⚠️ Failed to compact context. (Compaction error)"
 
                 ctx = await _store.get(thread_id) or msg.context_metadata
@@ -2039,8 +2040,8 @@ def create_graph_handler(
                         target_id=_build_target_id(msg.platform, ctx),
                         text=_c_text, context_metadata=_c_ctx,
                     ))
-            except Exception:
-                logger.exception("[agent-handler] /steer! resume failed thread=%s", thread_id[:12])
+            except Exception as exc:
+                logger.error("[agent-handler] /steer! resume failed thread=%s: %s", thread_id[:12], error_for_log(exc))
                 _e_text, _e_ctx = _prepare_tg_outbound(
                     msg, "⚠️ Could not resume the task after steering.", ctx,
                 )
@@ -2738,7 +2739,7 @@ def create_graph_handler(
                     ))
 
             except Exception as inv_exc:
-                logger.exception("[agent-handler] Graph invocation failed for %s", sender)
+                logger.error("[agent-handler] Graph invocation failed for %s: %s", sender, error_for_log(inv_exc))
                 # Use msg.context_metadata directly instead of re-accessing
                 # the store (which may be the source of the original exception)
                 ctx = msg.context_metadata
@@ -2903,7 +2904,7 @@ def create_graph_handler(
                 + " You can continue the conversation."
             )
         except Exception as exc:
-            logger.warning("[agent-handler] /undo failed: %s", exc, exc_info=True)
+            logger.warning("[agent-handler] /undo failed: %s", error_for_log(exc))
             return "⚠️ Could not undo the last response: the chat could not be changed. Try again."
 
     def _extract_edit_command(text: str | None) -> str | None:
@@ -2968,7 +2969,7 @@ def create_graph_handler(
                 + " You can continue the conversation.",
             )
         except Exception as exc:
-            logger.warning("[agent-handler] /edit failed: %s", exc, exc_info=True)
+            logger.warning("[agent-handler] /edit failed: %s", error_for_log(exc))
             return corrected_text, "⚠️ Could not edit the last response: the chat could not be changed. Try again."
 
     # ── /replay <step> + /fork <step>: Time-travel restore + branch ──
@@ -3070,7 +3071,7 @@ def create_graph_handler(
         except SnapshotStoreError:
             return _REFUSAL_TEXT["store_unavailable"]
         except Exception as exc:
-            logger.warning("[agent-handler] /replay failed: %s", exc, exc_info=True)
+            logger.warning("[agent-handler] /replay failed: %s", error_for_log(exc))
             return f"⚠️ Could not restore step `{ref}`: {exc}"
         return (
             f"🕰️ *Restored this chat to step `{snapshot_id[:8]}` (turn {out['turn_index']}).*\n\n"
@@ -3117,7 +3118,7 @@ def create_graph_handler(
         except SnapshotStoreError:
             return _REFUSAL_TEXT["store_unavailable"]
         except Exception as exc:
-            logger.warning("[agent-handler] /fork failed: %s", exc, exc_info=True)
+            logger.warning("[agent-handler] /fork failed: %s", error_for_log(exc))
             return f"⚠️ Could not fork step `{ref}`: {exc}"
 
         # Copy platform context so the fork can route replies. Override the

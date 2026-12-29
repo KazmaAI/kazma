@@ -95,6 +95,7 @@ from kazma_core.agent.tool_scope import _workspace_scope_error
 # The per-call HITL authority lives in ``safety/call_authority.py`` (the
 # detached-work starters need it without importing this module); these names
 # stay importable from here, where every caller and test found them.
+from kazma_core.observability.log_words import args_for_log, error_for_log
 from kazma_core.safety.call_authority import (  # noqa: E402
     CallAuthority,
     _graph_hitl_gate_ctx,
@@ -778,16 +779,11 @@ class LocalToolRegistry:
             missing = [param for param in required if param not in arguments]
             if missing:
                 schema_hint = tool.input_schema or {}
-                from kazma_core.observability.log_words import args_for_log
-
                 logger.warning(
-                    "Tool '%s' called without required args %s — raw arguments: %s",
+                    "Tool '%s' called without required args %s — argument lengths: %s",
                     tool_name,
                     missing,
-                    args_for_log(
-                        arguments,
-                        json.dumps(arguments, ensure_ascii=False)[:500],
-                    ),
+                    args_for_log(arguments),
                 )
                 await asyncio.to_thread(
                     _record_procedural_outcome,
@@ -883,7 +879,7 @@ class LocalToolRegistry:
                         }
             except Exception as exc:
                 # Safety unavailable — fail closed (do not execute danger tools).
-                logger.warning("[ToolRegistry] Safety check failed or unavailable for %s: %s", tool_name, exc)
+                logger.warning("[ToolRegistry] Safety check failed or unavailable for %s: %s", tool_name, error_for_log(exc))
                 return {
                     "content": f"Tool '{tool_name}' blocked — SafetyMiddleware unavailable.",
                     "is_error": True,
@@ -1004,7 +1000,7 @@ class LocalToolRegistry:
                         tool_name,
                         attempt,
                         max_attempts,
-                        exc,
+                        error_for_log(exc),
                         wait_time,
                     )
                     await asyncio.sleep(wait_time)
@@ -1014,7 +1010,7 @@ class LocalToolRegistry:
                 # The tool refused before it changed anything: an ordinary,
                 # correctable error, never "effects unknown" (tool_refusal).
                 _invoked = False
-                preview = (str(exc)[:200].splitlines() or [""])[0]
+                preview = error_for_log(exc)
                 if isinstance(exc, KnownEffectError):
                     logger.info("Tool '%s' failed with a known, repeatable effect: %s", tool.name, preview)
                 else:
@@ -1030,7 +1026,7 @@ class LocalToolRegistry:
                 # Surface the ACTUAL error so the model can correct its call
                 # instead of retrying blind against "check server logs".
                 duration_ms = (time.monotonic() - start) * 1000
-                logger.error("Tool '%s' argument error after %.0fms: %s", tool_name, duration_ms, exc, exc_info=True)
+                logger.error("Tool '%s' argument error after %.0fms: %s", tool_name, duration_ms, error_for_log(exc))
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
                 schema_hint = tool.input_schema or {}
                 return await _with_post({
@@ -1045,15 +1041,13 @@ class LocalToolRegistry:
             except Exception as exc:
                 # Non-retryable error — return immediately
                 duration_ms = (time.monotonic() - start) * 1000
-                logger.error("Tool '%s' failed after %.0fms: %s", tool_name, duration_ms, exc, exc_info=True)
+                logger.error("Tool '%s' failed after %.0fms: %s", tool_name, duration_ms, error_for_log(exc))
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
                 return await _with_post({"content": f"Error: Tool '{tool_name}' failed: {exc}", "is_error": True})
 
         # All retry attempts exhausted
         duration_ms = (time.monotonic() - start) * 1000
-        # exc_info=last_exc (not True) — we are outside an except block here,
-        # so exc_info=True logged no traceback on the retryable-failure path.
-        logger.error("Tool '%s' failed after %d attempts (%.0fms): %s", tool_name, max_attempts, duration_ms, last_exc, exc_info=last_exc)
+        logger.error("Tool '%s' failed after %d attempts (%.0fms): %s", tool_name, max_attempts, duration_ms, error_for_log(last_exc))
         await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
         return await _with_post({"content": f"Error: {last_exc}", "is_error": True})
 

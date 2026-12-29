@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 
 from kazma_core.background import spawn_background
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_gateway.adapters.discord_receive import DiscordReceiveLog
 from kazma_gateway.adapters.discord_send import sanitize_outbound
 from kazma_gateway.receive_log import logged_text
@@ -593,9 +594,9 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 )
             except asyncio.QueueFull:
                 self._note_drop("queue_full", raw)
-        except Exception:
+        except Exception as exc:
             self._receive.drop_event("processing_failed", raw)
-            logger.exception("[discord] Failed to process message in background")
+            logger.error("[discord] Failed to process message in background: %s", error_for_log(exc))
 
     def _chain_channel_work(self, chain_key: str, coro: Any) -> None:
         """Run *coro* after the previous work for *chain_key* finishes.
@@ -839,7 +840,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 if queue is not None:
                     queue.put_nowait(msg)
             except Exception as exc:
-                logger.warning("[discord] Failed to enqueue interaction command: %s", exc)
+                logger.warning("[discord] Failed to enqueue interaction command: %s", error_for_log(exc))
             old_content = data.get("message", {}).get("content", "")
             if private_component:
                 return  # Already acknowledged before enqueueing.
@@ -901,8 +902,8 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 f"/channels/{target}/messages",
                 json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
-        except (httpx.HTTPError, OSError, ValueError):
-            logger.warning("[discord] plan send failed", exc_info=True)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.warning("[discord] plan send failed: %s", error_for_log(exc))
             return ""
         if resp.status_code >= 400:
             logger.warning("[discord] plan send %s", resp.status_code)
@@ -923,8 +924,8 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 f"/channels/{target}/messages/{message_id}",
                 json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
-        except (httpx.HTTPError, OSError, ValueError):
-            logger.warning("[discord] plan edit failed", exc_info=True)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.warning("[discord] plan edit failed: %s", error_for_log(exc))
             return False
         if resp.status_code >= 400:
             logger.warning("[discord] plan edit %s", resp.status_code)
@@ -1018,10 +1019,10 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                     break  # success — move to next chunk
                 except httpx.HTTPStatusError as exc:
                     send_report.part_failed(exc)
-                    logger.error("[discord] HTTP %d on send to %s: %s", exc.response.status_code, channel_id, exc.response.text[:200])
+                    logger.error("[discord] HTTP %d on send to %s: %s", exc.response.status_code, channel_id, words_for_log(exc.response.text))
                     break
                 except Exception as exc:
-                    logger.error("[discord] Send failed: %s: %s", type(exc).__name__, str(exc)[:200])
+                    logger.error("[discord] Send failed: %s: %s", type(exc).__name__, words_for_log(exc))
                     # A read timeout after the request left: it may have
                     # arrived (the chat outbox never sends it twice).
                     send_report.part_failed(exc)

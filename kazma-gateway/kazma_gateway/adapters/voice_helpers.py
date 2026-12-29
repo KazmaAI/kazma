@@ -29,6 +29,7 @@ import logging
 import re
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import TURN_OF_KEY, Attachment, IncomingMessage, OutboundMessage
 from kazma_gateway.receive_log import logged_text
 
@@ -369,8 +370,8 @@ async def transcribe_audio(
         record_voice_stt(provider, _status, time.monotonic() - _t0)
         record_voice_utterance("gateway", _status)
         return None
-    except Exception:
-        logger.exception("[voice] STT failed provider=%s", provider)
+    except Exception as exc:
+        logger.error("[voice] STT failed provider=%s: %s", provider, error_for_log(exc))
         return None
 
 
@@ -501,6 +502,6 @@ async def synthesize_speech(text: str, *, require_tts_reply: bool = False) -> by
                 len(audio),
             )
         return audio
-    except Exception:
-        logger.exception("[voice] TTS failed")
+    except Exception as exc:
+        logger.error("[voice] TTS failed: %s", error_for_log(exc))
         return None

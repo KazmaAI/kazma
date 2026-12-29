@@ -35,6 +35,7 @@ import re
 import sqlite3
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -302,7 +303,7 @@ def anchor_leaf_subject(
     if result.get("action") not in ("noop", None):
         logger.info(
             "[ego_anchor] anchored leaf subject '%s' (%s)",
-            subject[:48], result.get("action"),
+            words_for_log(subject), result.get("action"),
         )
     return result
 

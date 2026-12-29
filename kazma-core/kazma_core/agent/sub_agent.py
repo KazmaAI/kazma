@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
+
 __all__ = ["SubAgentManager", "SubAgentResult", "get_sub_agent_manager", "set_sub_agent_manager"]
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ class SubAgentManager:
         carried = delegation_state()
 
         async with self._semaphore:
-            logger.info("[SubAgent] Spawning %s: %.80s", task_id, goal)
+            logger.info("[SubAgent] Spawning %s: %s", task_id, words_for_log(goal))
 
             try:
                 # Build child graph with HITL config
@@ -194,7 +196,7 @@ class SubAgentManager:
                 )
 
             except Exception as exc:
-                logger.exception("[SubAgent] %s failed", task_id)
+                logger.error("[SubAgent] %s failed: %s", task_id, error_for_log(exc))
                 return SubAgentResult(
                     task_id=task_id,
                     goal=goal,
