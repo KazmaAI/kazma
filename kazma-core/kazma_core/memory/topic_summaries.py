@@ -708,6 +708,9 @@ def _live_turn_ids(conn: sqlite3.Connection, ids: list[str]) -> set[str]:
     )}
 
 
+_PAUSED = ""  # Summary IDs are nonempty. None means the source changed.
+
+
 def _store(
     conn: sqlite3.Connection, *, tenant_id: str, period_key: str, start: float, end: float,
     turns: list[_Turn], title: str, summary: str, model: str, summary_id: str | None = None,
@@ -723,9 +726,10 @@ def _store(
     the turns left, when enough are, waits to be written again); a summary
     written again must still be waiting for that (``status = 'rebuild'``),
     so one the user forgot stays a tombstone. Returns the id written, or
-    None when nothing was.
+    None when the source changed, or _PAUSED when summaries are off.
     """
     from kazma_core.memory.embedder import encode_text_to_blob, get_embedding_model_name
+    from kazma_core.memory.recall import _summaries_enabled
 
     # The vector is made before the write transaction, never inside it.
     blob = encode_text_to_blob(f"{title}\n{summary}")
@@ -742,6 +746,8 @@ def _store(
     # statement raises.
     with conn:
         conn.execute("BEGIN IMMEDIATE")
+        if not _summaries_enabled():
+            return _PAUSED
         live = _live_turn_ids(conn, ids)
         if summary_id:
             if live != set(ids):
@@ -841,6 +847,22 @@ def _retire(conn: sqlite3.Connection, summary_id: str) -> None:
 # ── The queue's work ─────────────────────────────────────────────────────
 
 
+def _pause_week(tenant_id: str, period_key: str) -> bool:
+    """Acknowledge the job and give its attempt back to the ordinary sweep."""
+    conn = _open()
+    if conn is not None:
+        try:
+            conn.execute(
+                "UPDATE memory_summary_periods SET queued_at = NULL, attempts = MAX(0, attempts - 1) "
+                "WHERE tenant_id = ? AND period_key = ? AND status = 'queued' AND queued_at IS NOT NULL",
+                (tenant_id, period_key),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return True
+
+
 async def summarize_period(
     tenant_id: str, period_key: str, start: float, end: float,
     *, chat: ChatFn | None = None, model: str = "",
@@ -851,9 +873,12 @@ async def summarize_period(
     import asyncio
 
     from kazma_core.llm_provider import LLMError
+    from kazma_core.memory.recall import _summaries_enabled
 
     cfg = await asyncio.to_thread(_config)  # memory settings (audit 2026-10-26 AUD-111)
     tenant_id = space_named_or_bound(tenant_id)
+    if not cfg["enabled"]:
+        return await asyncio.to_thread(_pause_week, tenant_id, period_key)
 
     def prepare() -> tuple[sqlite3.Connection | None, list[_Turn], _Grouping]:
         from kazma_core.memory.chat_history import chat_ids
@@ -888,10 +913,16 @@ async def summarize_period(
                 # The prompt's days are in the operator's zone, a settings
                 # read: built off the loop.
                 messages = await asyncio.to_thread(_messages, group, period_key, start)
+                if not await asyncio.to_thread(_summaries_enabled):
+                    return await asyncio.to_thread(_pause_week, tenant_id, period_key)
                 parsed = _parse(await chat(messages), words=_words(group))
             except LLMError as exc:
+                if not await asyncio.to_thread(_summaries_enabled):
+                    return await asyncio.to_thread(_pause_week, tenant_id, period_key)
                 logger.warning("[summaries] the model call for %s failed: %s -- retried later", period_key, exc)
                 return False
+            if not await asyncio.to_thread(_summaries_enabled):
+                return await asyncio.to_thread(_pause_week, tenant_id, period_key)
             if parsed is None:
                 counts["unusable"] += 1
             elif parsed["skip"]:
@@ -902,9 +933,13 @@ async def summarize_period(
                     turns=group, title=parsed["title"], summary=parsed["summary"], model=model,
                     min_turns=cfg["min_turns"],
                 )
+                if stored == _PAUSED:
+                    return await asyncio.to_thread(_pause_week, tenant_id, period_key)
                 counts["written" if stored else "forgotten_meanwhile"] += 1
         detail = {"chats": grouping.chats, "by_meaning": grouping.by_meaning, "bar": grouping.bar,
                   "topics": len(grouping.groups), **counts}
+        if not await asyncio.to_thread(_summaries_enabled):
+            return await asyncio.to_thread(_pause_week, tenant_id, period_key)
         await asyncio.to_thread(_finish_period, conn, tenant_id, period_key, turns=len(turns), detail=detail)
         logger.info(
             "[summaries] %s (%s): %d turns, %d topics, %d written, %d skipped, %d unusable",
@@ -922,8 +957,12 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
     import asyncio
 
     from kazma_core.llm_provider import LLMError
+    from kazma_core.memory.recall import _summaries_enabled
 
     cfg = await asyncio.to_thread(_config)  # memory settings (audit 2026-10-26 AUD-111)
+
+    if not cfg["enabled"]:
+        return True
 
     def prepare() -> tuple[sqlite3.Connection | None, sqlite3.Row | None, list[_Turn]]:
         conn = _open()
@@ -963,10 +1002,16 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         turns.sort(key=lambda t: t.at)
         try:
             messages = await asyncio.to_thread(_messages, turns, row["period_key"], row["period_start"])
+            if not await asyncio.to_thread(_summaries_enabled):
+                return True
             parsed = _parse(await chat(messages), words=_words(turns))
         except LLMError as exc:
+            if not await asyncio.to_thread(_summaries_enabled):
+                return True
             logger.warning("[summaries] the model call for %s failed: %s -- retried later", summary_id, exc)
             return False
+        if not await asyncio.to_thread(_summaries_enabled):
+            return True
         if parsed is None or parsed["skip"]:
             await asyncio.to_thread(_retire, conn, summary_id)
             return True
@@ -1085,10 +1130,11 @@ def _due_periods(conn: sqlite3.Connection, now: float, min_turns: int) -> list[t
 def _reembed(conn: sqlite3.Connection) -> int:
     """Re-encode summaries whose vector is missing or another model's."""
     from kazma_core.memory.embedder import encode_text_to_blob, get_embedding_model_name
+    from kazma_core.memory.recall import _summaries_enabled
 
     model = get_embedding_model_name()
     rows = conn.execute(
-        "SELECT id, title, summary_text FROM memory_summaries WHERE status = 'active' "
+        "SELECT id, tenant_id, title, summary_text, updated_at FROM memory_summaries WHERE status = 'active' "
         "AND (embedding IS NULL OR COALESCE(embedding_model_version, '') != ?) LIMIT ?",
         (model or "", _REEMBED_PER_PASS),
     ).fetchall()
@@ -1097,12 +1143,16 @@ def _reembed(conn: sqlite3.Connection) -> int:
         blob = encode_text_to_blob(f"{row['title']}\n{row['summary_text']}")
         if blob is None:
             break  # no embedder: nothing else will encode either
-        conn.execute(
-            "UPDATE memory_summaries SET embedding = ?, embedding_model_version = ? WHERE id = ?",
-            (blob, model, row["id"]),
-        )
-        done += 1
-    conn.commit()
+        if not _summaries_enabled():
+            break
+        with conn:
+            done += conn.execute(
+                "UPDATE memory_summaries SET embedding = ?, embedding_model_version = ? "
+                "WHERE id = ? AND tenant_id = ? AND status = ? AND title = ? "
+                "AND summary_text = ? AND updated_at = ?",
+                (blob, model, row["id"], row["tenant_id"], "active", row["title"], row["summary_text"],
+                 row["updated_at"]),
+            ).rowcount
     return done
 
 

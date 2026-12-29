@@ -274,21 +274,24 @@ def _nearest_entity(
     return eid, math.sqrt(max(0.0, 2.0 - 2.0 * float(sim)))
 
 
-def _store_name_vector(conn: sqlite3.Connection, eid: str, tenant_id: str, vector: bytes | None) -> None:
+def _store_name_vector(
+    conn: sqlite3.Connection, eid: str, tenant_id: str, vector: bytes | None, *, expected_name: str | None = None,
+) -> bool:
     """Store an entity's name vector once (no vector yet, the caller's
     tenant's row); commits only a transaction it began."""
     if not vector or not eid:
-        return
+        return False
     from kazma_core.memory.embedder import get_embedding_model_name
 
     began = not conn.in_transaction
-    conn.execute(
+    changed = conn.execute(
         "UPDATE entities SET embedding = ?, embedding_model_version = ? "
-        "WHERE id = ? AND tenant_id = ? AND embedding IS NULL",
-        (vector, get_embedding_model_name() or "", eid, tenant_id),
+        "WHERE id = ? AND tenant_id = ? AND embedding IS NULL AND (? IS NULL OR name = ?)",
+        (vector, get_embedding_model_name() or "", eid, tenant_id, expected_name, expected_name),
     )
     if began and conn.in_transaction:
         conn.commit()
+    return changed.rowcount == 1
 
 
 def repair_entity_name_vectors(conn: sqlite3.Connection, *, limit: int = 200) -> int:
@@ -305,8 +308,7 @@ def repair_entity_name_vectors(conn: sqlite3.Connection, *, limit: int = 200) ->
         vec = encode_text_to_blob(str(name).replace("_", " "))
         if vec is None:
             break  # the embedder is down: the next pass tries again
-        _store_name_vector(conn, str(eid), space_of_record(tenant), vec)
-        stored += 1
+        stored += _store_name_vector(conn, str(eid), space_of_record(tenant), vec, expected_name=name)
     return stored
 
 

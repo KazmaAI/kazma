@@ -104,7 +104,7 @@ DECLARED: dict[tuple[str, str], tuple[int, str]] = {
     (f"{_MEMORY}list_reopen.py", "reopen_entries"): (1, _OPERATOR),
     (f"{_MEMORY}macro_sleep.py", "<module>"): (1, _KAZMA_SWEEP),
     (f"{_MEMORY}macro_sleep.py", "_propagate_episode_moves"): (1, _KAZMA_SWEEP),
-    (f"{_MEMORY}macro_sleep.py", "run_macro_sleep"): (3, _KAZMA_SWEEP),
+    (f"{_MEMORY}macro_sleep.py", "run_macro_sleep"): (2, _KAZMA_SWEEP),
     (f"{_MEMORY}procedural.py", "record_procedural_outcome"): (1, _CHOSEN_BY_TENANT),
     (f"{_MEMORY}procedural.py", "strip_argument_values"): (1, _KAZMA_SWEEP),
     (f"{_MEMORY}recall.py", "_apply_session_bias"): (1, _RECALL_OWN),
@@ -126,7 +126,6 @@ DECLARED: dict[tuple[str, str], tuple[int, str]] = {
         (1, "the memory this bridge has just written, under its task's tenant (its id carries its space)"),
     (f"{_MEMORY}topic_summaries.py", "_live_turn_ids"):
         (1, "the turns a summary was written from, its own tenant's (memory_summary_sources)"),
-    (f"{_MEMORY}topic_summaries.py", "_reembed"): (1, _KAZMA_SWEEP),
     (f"{_MEMORY}topic_summaries.py", "_retire"): (1, _ROW_NAMED),
     (f"{_MEMORY}topic_summaries.py", "_retire_older"): (1, _CHOSEN_BY_TENANT),
     (f"{_MEMORY}topic_summaries.py", "_store"):
