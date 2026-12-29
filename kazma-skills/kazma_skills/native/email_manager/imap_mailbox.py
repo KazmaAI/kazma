@@ -230,7 +230,7 @@ async def change_mail(sign_in: SignIn, req: CategorizeRequest) -> None:
 def _keep_draft(sign_in: SignIn, mail: bytes) -> str:
     with _to_change(sign_in) as (box, begun):
         begun.set()
-        for folder in ("[Gmail]/Drafts", "Drafts", "INBOX"):
+        for folder in ("[Gmail]/Drafts", "Drafts", "INBOX.Drafts", "INBOX"):
             try:
                 _took("keep the draft", box.append, quoted(folder), "\\Draft", None, mail)
                 return folder
