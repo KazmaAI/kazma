@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
-from textual.events import Key
+from textual.events import Key, Paste
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, RichLog, Static, TextArea
 
@@ -70,6 +70,24 @@ class PromptScreen(ModalScreen[str]):
             self.dismiss(value)
         else:
             self.dismiss("")
+
+
+class _EditorText(TextArea):
+    def _refuse_paste(self, text: str) -> bool:
+        # Textual splits on these characters too, then joins with ordinary line ends.
+        if self.read_only or not any(mark in text for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+            return False
+        self.screen._set_status(word("editor.paste_marks"), _WARN)
+        return True
+
+    def on_paste(self, event: Paste) -> None:
+        if self._refuse_paste(event.text):
+            event.prevent_default()
+            event.stop()
+
+    def action_paste(self) -> None:
+        if not self._refuse_paste(self.app.clipboard):
+            super().action_paste()
 
 
 class EditorScreen(Screen[None]):
@@ -146,7 +164,7 @@ class EditorScreen(Screen[None]):
         yield Static(Content.assemble(("Editing:", "bold"), f" {self.rel_path or '(workspace root)'}  ", (abs_path, "dim")),
                      classes="editor-header")
         # Locked until the file is in it: one that could not be read was an empty box, and Save emptied it.
-        yield TextArea(id="editor-text", read_only=True)
+        yield _EditorText(id="editor-text", read_only=True)
         with Horizontal(classes="editor-toolbar"):
             yield Button("Save (^S)", id="btn-save", variant="primary")
             yield Button("Run (^R)", id="btn-run")

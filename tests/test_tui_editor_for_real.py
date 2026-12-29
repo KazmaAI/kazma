@@ -16,7 +16,7 @@ from kazma_tui.app import KazmaTUI
 from kazma_tui.editor import EditorScreen, PromptScreen
 from kazma_tui.files import FilesPanel
 from textual.app import App
-from textual.events import Key
+from textual.events import Key, Paste
 from textual.widgets import RichLog, Static, TextArea
 
 pytestmark = pytest.mark.asyncio
@@ -284,6 +284,39 @@ async def test_a_file_another_program_holds_is_not_called_changed(folder, person
     assert file.read_bytes() == b"old"
     await person.press("ctrl+s")
     assert file.read_bytes() == b"aold" and "Saved" in person.said, person.said
+
+
+@pytest.mark.parametrize("clipboard", [False, True])
+@pytest.mark.parametrize("language", ["ar", "en"])
+async def test_paste_keeps_the_selection_if_it_would_change_a_character(folder, person, monkeypatch, clipboard, language):
+    file = folder / "note.txt"
+    original = "note\nرسالة"
+    file.write_bytes(original.encode())
+    person.app.theme_manager = Mock(language=language)
+    await person.open(folder, file.name)
+    area = person.app.screen.query_one(TextArea)
+    area.focus()
+    area.select_all()
+    await person.settle()
+
+    async def paste(value):
+        if clipboard:
+            monkeypatch.setattr(App, "clipboard", property(lambda self: value))
+            await person.press("ctrl+v")
+        else:
+            person.app.post_message(Paste(value))
+            await person.settle()
+
+    for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        await paste("a" + mark + "b")
+        assert person.text == area.selected_text == original
+        assert ("لم يُلصق" if language == "ar" else "Not pasted") in person.said
+    assert file.read_bytes() == original.encode()
+
+    await paste("hello\nأهلاً")
+    assert person.text == "hello\nأهلاً"
+    await person.press("ctrl+s")
+    assert file.read_bytes() == person.text.encode()
 
 
 async def test_the_refusal_of_an_old_encoding_is_in_the_terminals_language(folder, person) -> None:
