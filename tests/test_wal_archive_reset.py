@@ -23,11 +23,13 @@ import asyncio
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
 from kazma_core.backup import wal_archive
 from kazma_core.data_folder import Layout
+from kazma_core.observability import outage_pages
 from kazma_core.postgres_service import PG_MAJOR
 
 REPO = Path(__file__).resolve().parents[1]
@@ -135,6 +137,8 @@ def _sweep(monkeypatch, record, status, pages, *, data_folder=None, seen=None) -
     monkeypatch.setattr(postgres_service, "read_record", lambda path=None: {"postgres": record})
     monkeypatch.setattr(backend, "get_database_url", lambda: "postgresql://kazma@127.0.0.1/kazma")
     monkeypatch.setattr(wal_archive, "archiver_status", lambda dsn: status)
+    monkeypatch.setattr(wal_archive, "_pending_stale", None)
+    monkeypatch.setattr(outage_pages, "_file", lambda: Path(record["base_backup_dir"]).parent / "outage_pages.json")
     monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "")
     monkeypatch.setattr(data_folder_mod, "chosen", lambda path=None: data_folder)
 
@@ -158,17 +162,20 @@ def _sweep(monkeypatch, record, status, pages, *, data_folder=None, seen=None) -
     monkeypatch.setattr(ops_alerts, "alert", fake_alert)
 
 
-def _assert_page(pages: list[dict], *needles: str, absent: tuple[str, ...] = ()) -> None:
+def _assert_page(pages: list[dict], last_at: float | None, cause: str = "") -> None:
     assert len(pages) == 1, pages
     page = pages[0]
     assert page["key"] == "backup.wal_archive_stale"
-    assert page["title"] == "The database's WAL archive is not current"
+    assert page["title"] == "The database archive is behind"
     assert page["kw"]["severity"] == "warn"
-    assert "Point-in-time restore covers only up to the last archived segment." in page["detail"]
-    for needle in needles:
-        assert needle in page["detail"], page["detail"]
-    for needle in absent:
-        assert needle not in page["detail"], page["detail"]
+    assert STATS not in page["detail"] and FOLDER not in page["detail"]
+    assert "pg_stat_archiver" not in page["detail"]
+    assert page["detail"].startswith(cause)
+    if last_at is None:
+        assert "latest restore time is unknown" in page["detail"]
+    else:
+        when = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last_at))
+        assert f"restore the database only up to {when}" in page["detail"]
 
 
 # -- the 28 Nov case and its control --------------------------------------------------------------
@@ -207,15 +214,117 @@ def test_emptied_statistics_and_a_stale_segment_page_from_the_folder(tmp_path):
     assert STATS not in got
 
 
-def test_the_sweep_pages_a_stale_segment_from_the_folder(tmp_path, monkeypatch):
+def test_first_sweep_after_thirteen_hours_then_a_new_segment(tmp_path, monkeypatch):
+    status = {"mode": "on", "last_archived_at": NOW - 13 * 3600}
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    wal_archive.wal_sweep(now=NOW)
+    assert pages == []
+    status["last_archived_at"] = NOW + 5 * 60
+    assert wal_archive.wal_sweep(now=NOW + 15 * 60) == "current"
+    assert pages == []
+
+
+def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monkeypatch):
+    last = NOW - 13 * 3600
+    status = {"mode": "on", "last_archived_at": last, "wal_position": "0/100"}
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    key = "backup.wal_archive_stale"
+    wal_archive.wal_sweep(now=NOW)
+    assert pages == [] and outage_pages.outage_page_owed(key) is None
+    status["wal_position"] = "0/200"
+    wal_archive.wal_sweep(now=NOW + 15 * 60)
+    _assert_page(pages, last)
+    assert outage_pages.outage_page_owed(key) is not None
+    # Lose the sweep's entire in-process state. Only the real ledger in tmp_path survives.
+    monkeypatch.setattr(wal_archive, "_pending_stale", None)
+    for minute in (30, 45, 60):
+        status["wal_position"] = f"1/{minute}"
+        wal_archive.wal_sweep(now=NOW + minute * 60)
+    _assert_page(pages, last)
+    for minute in (75, 90):
+        status["last_archived_at"] = NOW + (minute - 1) * 60
+        assert wal_archive.wal_sweep(now=NOW + minute * 60) == "current"
+    assert [p["key"] for p in pages] == [key, key + ".resolved"]
+    assert pages[-1]["title"] == "The database archive is current again"
+    assert pages[-1]["kw"]["severity"] == "info"
+    assert outage_pages.outage_page_owed(key) is None
+
+
+def test_continuous_writes_warn_by_the_third_sweep_after_the_last_copy(tmp_path, monkeypatch):
+    status = {"mode": "on", "last_archived_at": NOW}
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    for minute in (15, 30, 45):
+        status["wal_position"] = f"0/{minute}"
+        wal_archive.wal_sweep(now=NOW + minute * 60)
+        if minute < 45:
+            assert pages == []
+    _assert_page(pages, NOW)
+
+
+@pytest.mark.parametrize("interruption", ["sleep", "database restart", "quiet", "early"])
+def test_control_two_old_readings_alone_do_not_prove_a_stall(tmp_path, monkeypatch, interruption):
+    status = {"mode": "on", "last_archived_at": _stale_at(), "started_at": "first", "wal_position": "0/1"}
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    wal_archive.wal_sweep(now=NOW)
+    second = NOW + {"sleep": 13 * 3600, "early": 60}.get(interruption, 15 * 60)
+    if interruption == "database restart":
+        status["started_at"] = "second"
+    if interruption != "quiet":
+        status["wal_position"] = "0/2"
+    wal_archive.wal_sweep(now=second)
+    assert pages == []
+    status["wal_position"] = "0/3"
+    wal_archive.wal_sweep(now=second + 15 * 60)
+    _assert_page(pages, _stale_at())
+
+
+def test_no_solved_message_for_a_refused_alert(tmp_path, monkeypatch):
+    from kazma_core.observability import ops_alerts
+
+    status = {"mode": "off"}
+    attempted = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, [])
+    monkeypatch.setattr(ops_alerts, "alert", lambda key, *a, **kw: attempted.append(key) or False)
+    wal_archive.wal_sweep(now=NOW)
+    status.update(mode="on", last_archived_at=NOW + 600)
+    wal_archive.wal_sweep(now=NOW + 900)
+    assert attempted == ["backup.wal_archive_stale"]
+
+
+def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch):
+    from kazma_core.observability import ops_alerts
+
+    status = _failing()
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    wal_archive.wal_sweep(now=NOW)
+    key = "backup.wal_archive_stale"
+    status.update(archived_count=1, last_archived_at=NOW + 900)
+    with monkeypatch.context() as held:
+        held.setattr(ops_alerts, "alert", lambda *a, **kw: False)
+        wal_archive.wal_sweep(now=NOW + 900)
+    assert outage_pages.outage_page_owed(key) is not None
+    wal_archive.wal_sweep(now=NOW + 1800)
+    assert [p["key"] for p in pages] == [key, key + ".resolved"]
+    assert outage_pages.outage_page_owed(key) is None
+
+
+def test_the_sweep_pages_a_stale_segment_from_the_folder(tmp_path, monkeypatch, caplog):
     folder = tmp_path / "wal"
     planted = _plant(folder, _stale_at())
-    age = NOW - planted.stat().st_mtime
+    age = NOW + 900 - planted.stat().st_mtime
     pages: list[dict] = []
     _sweep(monkeypatch, _record(tmp_path, folder), _emptied(), pages)
-    result = wal_archive.wal_sweep(now=NOW)
-    _assert_page(pages, f"no segment archived for {int(age // 60)} minutes", FOLDER, absent=(STATS,))
-    assert pages[0]["detail"].startswith(result)
+    wal_archive.wal_sweep(now=NOW)
+    assert pages == []
+    result = wal_archive.wal_sweep(now=NOW + 900)
+    _assert_page(pages, planted.stat().st_mtime)
+    assert f"no segment archived for {int(age // 60)} minutes" in result
+    assert FOLDER in result and STATS not in result and result in caplog.text
 
 
 @pytest.mark.parametrize("kind", ["missing", "empty", "partial"])
@@ -235,15 +344,15 @@ def test_emptied_statistics_and_no_finished_segment_say_nothing_archived(tmp_pat
         assert "the archive folder has no finished segment" in got
 
 
-def test_the_sweep_pages_nothing_archived_when_the_folder_is_empty(tmp_path, monkeypatch):
+def test_the_sweep_pages_nothing_archived_when_the_folder_is_empty(tmp_path, monkeypatch, caplog):
     folder = tmp_path / "wal"
     folder.mkdir()
     pages: list[dict] = []
     _sweep(monkeypatch, _record(tmp_path, folder), _emptied(), pages)
     result = wal_archive.wal_sweep(now=NOW)
-    _assert_page(pages, "nothing has been archived", "the archive folder has no finished segment", STATS,
-                 absent=(FOLDER,))
-    assert pages[0]["detail"].startswith(result)
+    _assert_page(pages, None, "No archived copy was found.")
+    assert "nothing has been archived" in result and "the archive folder has no finished segment" in result
+    assert STATS in result and FOLDER not in result and result in caplog.text
 
 
 def test_a_failing_archiver_pages_while_a_segment_is_fresh(tmp_path):
@@ -255,14 +364,22 @@ def test_a_failing_archiver_pages_while_a_segment_is_fresh(tmp_path):
     assert STATS in got and FOLDER not in got
 
 
-def test_the_sweep_pages_a_failing_archiver_while_a_segment_is_fresh(tmp_path, monkeypatch):
+def test_the_sweep_pages_a_failing_archiver_while_a_segment_is_fresh(tmp_path, monkeypatch, caplog):
     folder = tmp_path / "wal"
     _plant(folder, NOW - 30.0)
     pages: list[dict] = []
     _sweep(monkeypatch, _record(tmp_path, folder), _failing(), pages)
     result = wal_archive.wal_sweep(now=NOW)
-    _assert_page(pages, "the last copy failed", STATS, absent=(FOLDER,))
-    assert pages[0]["detail"].startswith(result)
+    _assert_page(pages, _failing()["last_archived_at"], "The last copy failed.")
+    assert "the last copy failed" in result and STATS in result and FOLDER not in result
+    assert result in caplog.text
+
+
+def test_mode_off_pages_at_the_first_sweep(tmp_path, monkeypatch):
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), {"mode": "off"}, pages)
+    assert "archive_mode is off" in wal_archive.wal_sweep(now=NOW)
+    _assert_page(pages, None, "Database archiving is off.")
 
 
 # -- siblings of the same judge -----------------------------------------------------------------------
@@ -490,6 +607,34 @@ def _decision_homes(text: str) -> set[str]:
     return homes
 
 
+def test_status_reads_the_server_start_and_write_position_on_the_archive_connection(monkeypatch):
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from kazma_core.db.availability import SERVER_START_SQL
+
+    def execute(sql):
+        if sql == "SHOW archive_mode":
+            row = ("on",)
+        elif sql == SERVER_START_SQL:
+            row = ("20261229080203000001",)
+        else:
+            assert "pg_stat_archiver" in sql and "pg_current_wal_insert_lsn()" in sql
+            row = (1, SEGMENT, NOW - 300, 0, None, None, NOW - 900, "0/123")
+        return SimpleNamespace(fetchone=lambda: row)
+
+    def connect(dsn, **kwargs):
+        return nullcontext(SimpleNamespace(execute=execute))
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=connect))
+    status = wal_archive.archiver_status("unused")
+    assert status["started_at"] == "20261229080203000001"
+    assert status["wal_position"] == "0/123"
+    assert status["stats_reset_at"] == NOW - 900
+    assert status["last_archived_at"] == NOW - 300
+
+
 def test_the_archiver_query_reads_the_reset_time():
     text = (REPO / "kazma-core/kazma_core/backup/wal_archive.py").read_text(encoding="utf-8")
     tree = ast.parse(text)
@@ -498,6 +643,7 @@ def test_the_archiver_query_reads_the_reset_time():
         node.value for node in ast.walk(fn) if isinstance(node, ast.Constant) and isinstance(node.value, str)
     )
     assert "pg_stat_archiver" in sql and "stats_reset" in sql
+    assert "pg_current_wal_insert_lsn()" in sql
 
 
 def test_every_judge_call_passes_the_archive_folder():
