@@ -561,7 +561,7 @@ def test_an_idle_stop_pauses(monkeypatch) -> None:
     monkeypatch.setattr(guard, "time", type("T", (), {"monotonic": staticmethod(lambda: 0.0), "sleep": staticmethod(lambda s: None)}))
     monkeypatch.setattr(guard, "write_pause", lambda reason, ttl: written.append(reason) or {"reason": reason, "until": 0})
     monkeypatch.setattr(guard, "_guard_alive", lambda: True)
-    monkeypatch.setattr(guard, "_wait_until_down", lambda url, timeout: True)
+    monkeypatch.setattr(guard, "_wait_until_held", lambda pause, url, timeout: True)
     assert guard._cmd_pause("package update", 60, stop_now=True, when_idle=True, idle_timeout_s=60) == 0
     assert written == ["package update"]
 
@@ -574,7 +574,7 @@ def test_without_when_idle_the_stop_does_not_wait(monkeypatch) -> None:
     monkeypatch.setattr(guard, "_activity", lambda url: asked.append(url) or {"active_turns": 3})
     monkeypatch.setattr(guard, "write_pause", lambda reason, ttl: {"reason": reason, "until": 0})
     monkeypatch.setattr(guard, "_guard_alive", lambda: True)
-    monkeypatch.setattr(guard, "_wait_until_down", lambda url, timeout: True)
+    monkeypatch.setattr(guard, "_wait_until_held", lambda pause, url, timeout: True)
     assert guard._cmd_pause("diagnosis", 60, stop_now=True) == 0
     assert asked == []
 

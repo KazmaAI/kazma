@@ -58,7 +58,7 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
         )
     if kind == ActKind.RESEARCH:
         return (
-            "INTENT ENGINE: Use at least 2 `web_search` calls plus `read_url_to_file` "
+            "INTENT ENGINE: Use at least 2 `web_search` calls plus `read_url` "
             "for depth. Do not claim thorough research from snippets."
         )
     if kind == ActKind.DOCUMENT_GENERATE:
@@ -129,7 +129,7 @@ def _multi_act_plan_note(acts: tuple[IntentAct, ...]) -> str:
         if a.kind == ActKind.RESEARCH_DEEP:
             parts.append(f"{i}) Run research (`run_research_pipeline` if deep)")
         elif a.kind == ActKind.RESEARCH:
-            parts.append(f"{i}) Use `web_search` + `read_url_to_file` for research")
+            parts.append(f"{i}) Use `web_search` + `read_url` for research")
         elif a.kind == ActKind.DOCUMENT_GENERATE:
             fmt = a.slots.get("format", "pdf")
             parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")

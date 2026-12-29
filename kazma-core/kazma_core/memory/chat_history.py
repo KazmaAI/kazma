@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "STORE_ERRORS",
+    "auto_title",
     "chat_ids",
     "checkpoint_message_versions",
     "conversations_for",
@@ -50,6 +51,7 @@ __all__ = [
     "normalize_message",
     "said_since",
     "search_sessions",
+    "session_score",
     "sessions_changed_since",
     "threads_containing",
 ]
@@ -62,6 +64,32 @@ STORE_ERRORS = store_errors()
 _DECODE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, ImportError)
 
 _ROLES = {"human": "user", "ai": "assistant", "system": "system", "tool": "tool"}
+
+
+def auto_title(messages: Iterable[dict[str, Any]]) -> str:
+    """The first user message that can name a chat, as saved by the web writer."""
+    from kazma_core.agent.command_catalog import command_name
+    from kazma_core.agent.steer import opens_turn
+
+    for msg in messages:
+        if not opens_turn(msg):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+        text = str(content or "").strip().replace("\n", " ")
+        # Skip Soul / inject fences that were ever stored as role=user
+        if "<kazma:data" in text and "untrusted" in text:
+            continue
+        if "[SelfImprovement]" in text and "BEGIN OBSERVATION" in text:
+            continue
+        if not text or command_name(text):
+            continue
+        return text[:60] + ("\u2026" if len(text) > 60 else "")
+    return ""
 
 
 def normalize_message(m: Any) -> dict[str, Any]:
@@ -617,6 +645,11 @@ def _points(title: str, messages: str, asked: list[list[_Word]]) -> list[int]:
     return [sum((5 if w.count(title, lt) else 0) + w.count(messages, lm) for w in words) for words in asked]
 
 
+def session_score(title: str, messages: str, terms: Iterable[Iterable[str]]) -> int:
+    """Score a chat again after removing text the search may not use."""
+    return sum(_points(title, messages, _asked(terms)))
+
+
 def _has_folded_otherwise(*texts: str) -> bool:
     """Whether a text holds a letter only the fold reads
     (``documents.arabic.folded_otherwise``)."""
@@ -650,8 +683,8 @@ def search_sessions(
     ranked when it holds any term: *confirm* reads it with the fold.
 
     *confirm* is asked about each session in rank order and answers what to
-    return for it, or None to pass it over: the search goes on until *limit*
-    are confirmed or none are left. Rows cut off before they were checked hid
+    return for it, or None to pass it over. A lower confirmed score keeps
+    the search going while another row can beat it. Cutting off early hid
     the chat that held the answer behind 15 that only shared its letters (25
     Nov 2026). It reads :data:`_TEXTS_READ` of them at most. Rows:
     ``session_id, thread_id, title, created_at, messages`` (text) and
@@ -716,23 +749,31 @@ def _confirmed(
     limit: int,
 ) -> list[Any]:
     """What *confirm* answers for the sessions in rank order, *limit* at most."""
-    found: list[Any] = []
+    found: list[tuple[int, str, Any]] = []
     for start in range(0, min(len(ranked), _TEXTS_READ), _TEXTS_AT_ONCE):
         part = ranked[start: min(start + _TEXTS_AT_ONCE, _TEXTS_READ)]
         texts = _texts_of([str(r["session_id"]) for r in part if "messages" not in r], tenant_id, sqlite_path)
         for row in part:
+            # The stored score is an upper bound. A title or turn withheld
+            # at confirmation cannot push a better readable chat off the list.
+            rank = int(row["score"]), str(row.get("created_at") or "")
+            if len(found) == limit and rank <= found[-1][:2]:
+                return [answer for _, _, answer in found]
             text = row.get("messages", texts.get(str(row["session_id"])))
             if text is None:
                 continue  # deleted since it was ranked
             answer = confirm({**row, "messages": text})
             if answer is not None:
-                found.append(answer)
-                if len(found) >= limit:
-                    return found
+                score = int(answer.get("score", rank[0])) if isinstance(answer, dict) else rank[0]
+                found.append((score, rank[1], answer))
+                found.sort(key=lambda hit: hit[:2], reverse=True)
+                del found[limit:]
+                if len(found) == limit and found[-1][:2] >= rank:
+                    return [hit[2] for hit in found]
     if len(ranked) > _TEXTS_READ:
         logger.info("[chat_history] a search read the %d best of %d past chats that may hold its words",
                     _TEXTS_READ, len(ranked))
-    return found
+    return [answer for _, _, answer in found]
 
 
 def _texts_of(session_ids: list[str], tenant_id: str, sqlite_path: Path | None) -> dict[str, str]:

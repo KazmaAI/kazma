@@ -116,6 +116,7 @@ async def test_a_pdf_sent_as_nameless_bytes_is_known_by_its_header(target):
 async def test_other_binary_answers_are_still_refused(target):
     target(_serve(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "image/png"))
     result = await fetch_text("https://journal.example/figure.png")
+    assert "ask for the file as an upload" in result.error
     assert not result.ok and result.error_code == FetchErrorCode.UNSUPPORTED_CONTENT
     target(_serve(b"PK\x03\x04" + b"\x00" * 64, "application/octet-stream"))
     result = await fetch_text("https://journal.example/data.zip")

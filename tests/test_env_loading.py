@@ -176,6 +176,7 @@ def test_reading_the_folder_lets_its_env_override_the_shell(hostile_cwd):
 
 @pytest.mark.parametrize(("argv", "include_cwd"), [
     (["kazma", "mcp"], False),
+    (["kazma", "acp", "--yolo"], False),
     (["kazma", "--no-banner", "ask", "hi"], False),
     (["kazma", "doctor"], True),
     (["kazma", "serve"], True),

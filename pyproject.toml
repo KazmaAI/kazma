@@ -372,6 +372,7 @@ source = [
     "kazma-cli/kazma_cli",
     "kazma-tui/kazma_tui",
     "kazma-skills/kazma_skills",
+    "scripts/service",
 ]
 omit = ["*/tests/*", "*/migrations/*"]
 

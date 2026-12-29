@@ -83,6 +83,12 @@ def run(argv: list[str]) -> int:
     if opts.help:
         print(ask_help_text())
         return 0
+    if opts.yolo:
+        from kazma_core.safety.yolo import yolo_allowed, yolo_block_reason
+
+        if not yolo_allowed():
+            print(f"Error: {yolo_block_reason()}", file=sys.stderr)
+            return 2
     if opts.acp:
         return asyncio.run(run_acp_stdio(yolo=opts.yolo, workspace=opts.workspace, space=opts.space))
 

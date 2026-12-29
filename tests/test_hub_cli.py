@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
 from pathlib import Path
 
@@ -90,9 +91,31 @@ class TestCliValidate:
     def test_validate_invalid_skill(self, runner: CliRunner, invalid_skill_dir: Path) -> None:
         """Validate an invalid skill directory shows errors."""
         result = runner.invoke(hub, ["validate", str(invalid_skill_dir)])
-        # Should still exit 0 (validation is informational)
+        assert result.exit_code == 1
+        assert "[FAIL]" in result.output
+        assert "Security Score" in result.output
+
+    def test_validate_json(self, runner: CliRunner, sample_skill_dir: Path, invalid_skill_dir: Path) -> None:
+        for path, passed in ((sample_skill_dir, True), (invalid_skill_dir, False)):
+            result = runner.invoke(hub, ["validate", str(path), "--json"])
+            report = json.loads(result.output)
+            assert report["passed"] is passed
+            assert bool(report["errors"]) is not passed
+            assert result.exit_code == (0 if passed else 1)
+
+    @pytest.mark.parametrize("options", [[], ["--json"]])
+    def test_validate_warning(self, runner: CliRunner, sample_skill_dir: Path, options: list[str]) -> None:
+        manifest = sample_skill_dir / "skill_manifest.yaml"
+        with manifest.open("a", encoding="utf-8") as stream:
+            stream.write("permissions: [unrecognized_permission]\n")
+
+        result = runner.invoke(hub, ["validate", str(sample_skill_dir), *options])
         assert result.exit_code == 0
-        assert "FAIL" in result.output or "Security Score" in result.output
+        if options:
+            report = json.loads(result.output)
+            assert report["passed"] and report["warnings"]
+        else:
+            assert "[WARN]" in result.output
 
 
 # ─── Tests: register command ──────────────────────────────────────────────

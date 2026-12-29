@@ -218,29 +218,33 @@ def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str,
     if cmd == "/yolo off":
         disable_yolo(thread_id, actor=actor)
         return "🛡️ YOLO deactivated. Safety gates and tool grants are cleared."
+    from kazma_ui.i18n import current_language, t, t_plural
+
+    lang = current_language()
     try:
         st = enable_yolo(thread_id, actor=actor)
         from kazma_ui.routes_direct.misc import answer_yolo_workers, yolo_note
 
         if not st.get("active"):
-            return "🛡️ YOLO stays **OFF**: Kazma can't tell who is asking. Sign in and try again."
+            return t("chat.yolo_sign_in", lang)
         workers = answer_yolo_workers(thread_id)
         if answered is not None:
             answered.extend(workers)
-        rem = st.get("remaining_seconds")
-        ttl_note = (
-            f"Auto-expires in ~{rem // 60} minutes "
-            f"(set KAZMA_YOLO_TTL_SECONDS to change; 0 = no expiry)."
-            if rem is not None
-            else "No auto-expiry (KAZMA_YOLO_TTL_SECONDS=0)."
-        )
-        return (
-            "🚀 **YOLO ON** for this session only.\n"
-            "All danger tools run **without** approval until you `/yolo off` "
-            f"or TTL ends.\n{ttl_note}\n"
-            f"⚠️ Use only when you fully trust this session. {yolo_note(workers)}".rstrip()
-        )
-    except YoloDisabledError as yde:
-        from kazma_core.errors import validation_error
+        window = st.get("ttl_seconds") if st.get("remaining_seconds") is not None else None
+        from kazma_core.agent.capacity_commands import _yolo_window_words
 
-        return f"🛡️ {validation_error(yde, max_chars=600)}"
+        if window is None:
+            length = t("chat.yolo_no_end", lang)
+        elif int(window) % 60:
+            length = t("chat.yolo_time", lang, length=t_plural("task.turn_seconds", int(window), lang))
+        else:
+            length = t("chat.yolo_time", lang, length=_yolo_window_words(int(window))[lang == "ar"])
+        return f"{t('chat.yolo_on_reply', lang, time=length)} {yolo_note(workers)}".rstrip()
+    except YoloDisabledError as yde:
+        if yde.reason_code == "disabled":
+            return t("chat.yolo_disabled", lang)
+        if yde.reason_code == "production":
+            return t("chat.yolo_production", lang)
+        if yde.reason_code == "approvers_decide":
+            return t("chat.yolo_approvers", lang)
+        return t("chat.yolo_unavailable", lang)

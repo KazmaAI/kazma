@@ -294,17 +294,30 @@ inside one:
 kazma maintenance begin --reason "machine updates" --hours 2
 ```
 
-It waits until no chat turn runs and pauses the guard under a maintenance
-reason. Kazma keeps running; the guard restarts and pages nothing, and the
-outside watch is told it is planned. The window closes by itself after
-`--hours`, so a forgotten one cannot become a silent outage. When the
+The command waits up to 15 minutes until no chat turn, reminder or scheduled
+task runs, then stops Kazma. Press Ctrl+C to stop waiting. If Kazma stays
+busy, the command changes nothing. Try again later.
+
+The wait excludes Swarm tasks and councils started from their pages,
+background research, document processing and backups. The guard proceeds
+without waiting if the activity route is missing or neither the activity
+nor the health check answers.
+
+The guard suspends restarts and sends pause notices and hourly reminders.
+The outside watch treats a fresh maintenance heartbeat as planned downtime.
+After `--hours` (default 2), the guard starts Kazma again. Without a guard,
+the command tries to stop the recorded server. Start Kazma by hand after
+the updates.
+
+If the stop fails, postpone updates. The pause stays in place until it
+expires or you lift it with `kazma maintenance end`. When the
 updates are done:
 
 ```bash
 kazma maintenance end
 ```
 
-It resumes the guard and waits up to five minutes for Kazma to be healthy
+It resumes the guard and waits up to 15 minutes for Kazma to be healthy
 (`/health/deep`); if it is not, it pages you.
 
 **topgrade** can open and close the window itself. In `topgrade.toml`:
