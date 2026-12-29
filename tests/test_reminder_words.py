@@ -83,6 +83,62 @@ def test_calendar_and_duration(text, hours):
         assert result.fire_at == NOW + timedelta(hours=hours)
 
 
+# Minutes from 10:00, or ? when the request needs a time.
+REQUESTS = """
+?|remind me an hour before the meeting|remind me half an hour before the match|remind me two days before the exam
+?|remind me an hour after the meeting|remind me to ask my boss for two days off|remind me to walk for thirty minutes
+?|remind me to buy a one week pass|remind me that the meeting takes two hours
+?|remind me to take the pill an hour before breakfast|remind me to take the medicine two hours after eating
+?|remind me in one hundred and twenty minutes to stretch|remind me on Friday to ask for two days off
+?|remind me at 5pm to walk for thirty minutes|remind me on Thursday to take the pill an hour before breakfast
+?|remind me tonight to sleep eight hours|ذكرني بعد الدوام بعشر دقايق|ذكرني أطلب إجازة ثلاث أيام|ذكرني أمشي عشر دقايق
+?|ذكرني إن الاجتماع مدته ثلاث ساعات|ذكرني بعد الدوام أطلب إجازة ثلاث أيام|ذكرني بعد الصلاة أمشي عشر دقايق
+?|ذكرني الأحد الساعة 9 الصبح أطلب إجازة أربعة أيام|ذكرني الساعة 5 العصر أمشي عشر دقايق|ذكرني بعد كم يوم أكلم البنك
+?|ذكرني بعد الاجتماع بنص ساعة|ذكرني يوم الجمعة أطلب إجازة ثلاث أيام|ذكرني الليلة أنام ثمان ساعات
+?|remind me to ask for 2 days off|ذكرني أطلب إجازة 3 أيام
+?|the exam is in two weeks, remind me to study|remind me that the exam is in two weeks
+?|الاجتماع بعد ساعة، ذكرني أجهز|ذكرني إن الامتحان بعد ثلاث أيام
+1440|remind me tomorrow to take the pill an hour before breakfast
+1440|remind me tomorrow to take the pill half an hour before breakfast
+1440|remind me tomorrow to take the medicine two hours after eating
+1440|remind me tomorrow to be at the airport three hours before the flight|remind me tomorrow to cancel within two days
+1440|remind me tomorrow to book the hotel a week ahead|remind me tomorrow that the meeting was moved two days later
+1440|remind me tomorrow that the exam is in two weeks|the exam is in two weeks, remind me tomorrow to study
+1440|remind me tomorrow to take the pill 1 hour before breakfast|ذكرني بكرة بعد الدوام أطلب إجازة ثلاث أيام
+1440|ذكرني باچر بعد الصلاة أمشي عشر دقايق|ذكرني بكرة إن الامتحان بعد ثلاث أيام
+1440|ذكرني بكرة قبل النوم أشحن الجوال ثلاث ساعات|ذكرني غداً قبل النوم أن أقرأ عشر دقائق
+1440|ذكرني بكرة أكون بالمطار قبل الرحلة بثلاث ساعات|ذكرني بكرة بعد الدوام أطلب إجازة يومين
+1440|ذكرني بكرة إن الامتحان بعد أسبوعين|ذكرني بكرة آخذ الدوا قبل الأكل بنص ساعة
+1440|ذكريني باچر بعد الدوام أطلب إجازة ثلاث أيام|ذكرني بكرة بعد الصلاة أمشي عشر دقايق
+1440|ذكرني بكرة قبل النوم أقرأ عشر دقايق
+1320|remind me tomorrow at 8am to take the medicine half an hour after eating
+1380|remind me tomorrow at 9am that the visa expires in two weeks
+10080|remind me next week to arrive two hours before the flight|ذكرني الأسبوع الجاي أجدد الإقامة قبل ما تخلص بعشر أيام
+150|remind me in two hours and thirty minutes to call the bank|remind me in two and a half hours to pick up the kids
+150|remind me in two hours and thirty minutes|remind me in 2 hours and 30 minutes
+75|remind me in an hour and fifteen minutes to call the bank|ذكرني بعد ساعة وربع أجيب العيال
+10|the meeting is in an hour, remind me in ten minutes|الاجتماع بعد ساعة، ذكرني بعد عشر دقايق
+1680|remind me an hour before the meeting tomorrow at 3pm|ذكرني قبل الاجتماع بساعة بكرة الساعة 3 العصر
+20|ذكرني بعد ثلث ساعة أطلع
+70|ذكرني بعد ساعة وعشر دقايق أجيب العيال
+45|ذكرني بعد ساعة إلا ربع
+2880|ذكرني عقب باچر أكلم دانا
+129600|ذكرني بعد ثلاث شهور أغير الزيت
+21600|ذكرني بعد خمسة عشر يوما أن أدفع الفاتورة
+"""
+
+
+@pytest.mark.parametrize("minutes,text", [(delay, text) for row in REQUESTS.strip().splitlines()
+                                          for delay, *texts in [row.split("|")] for text in texts])
+def test_reminder_time(minutes, text):
+    for beliefs in ([], _memory(NOW)):
+        result = resolve_remind(text, request_at=NOW, memory_beliefs=beliefs, zone=timezone.utc)
+        if minutes == "?":
+            assert result.decision == "clarify" and result.fire_at is None, result.fire_at
+        else:
+            assert result.fire_at == NOW + timedelta(minutes=int(minutes)), result.reason
+
+
 @pytest.mark.parametrize("prefix", ["ب", "بـ"])
 @pytest.mark.parametrize("words,digits", [("ثلاث ساعات", "3 ساعات"), ("خمس وأربعين دقيقة", "45 دقيقة")])
 def test_before_event_with_attached_count(prefix, words, digits):
@@ -111,16 +167,18 @@ def test_non_times():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text,prompt", [("remind me in two days to call Dana", "call Dana"),
-                                         ("ذكرني بعد يومين أكلم دانا", "أكلم دانا")])
-async def test_stored_reminder(text, prompt, monkeypatch, tmp_path):
+@pytest.mark.parametrize("text,prompt,days", [
+    ("remind me in two days to call Dana", "call Dana", 2), ("ذكرني بعد يومين أكلم دانا", "أكلم دانا", 2),
+    ("remind me tomorrow to take the pill an hour before breakfast", "take the pill", 1),
+    ("ذكريني باچر بعد الدوام أطلب إجازة ثلاث أيام", "أطلب إجازة", 1)])
+async def test_stored_reminder(text, prompt, days, monkeypatch, tmp_path):
     from kazma_core.cron import scheduler
     from kazma_skills.native.task_scheduler_cron.tools import schedule_task
 
     monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    due = now + timedelta(days=2)
-    model = Mock(return_value={"timing": due.isoformat(), "prompt": prompt})
+    due = now + timedelta(days=days)
+    model = Mock(return_value={"timing": "1d" if days == 1 else due.isoformat(), "prompt": prompt})
     args = model(text)
     decision = await asyncio.to_thread(authorize_effect, "schedule_task", args, user_text=text,
                                        request_at=now, memory_beliefs=_memory(now), thread_id="t", turn_id="1")
