@@ -5,13 +5,10 @@ import pytest
 from playwright.sync_api import sync_playwright
 from tests.e2e._waits import expect
 pytestmark = pytest.mark.e2e
-
 @pytest.mark.parametrize("case", ["approval", "prior", "beside", "repeat", "ordinary"])
-@pytest.mark.parametrize("words", [["Looking.", "Mercury.", "Distance.", "Saved."],
-                                   ["أبحث.", "عطارد.", "المسافة.", "حُفظ."]])
-def test_checked_answer(case, words):
+@pytest.mark.parametrize("lead,first,more,saved", [("Looking.", "Mercury.", "Distance.", "Saved."), ("أبحث.", "عطارد.", "المسافة.", "حُفظ.")])
+def test_checked_answer(case, lead, first, more, saved):
     from kazma_ui.turn_document import merge_parts
-    lead, first, more, saved = words
     if case == "beside":
         first, more = first + "\n\n" + more, saved
     more = first + " " + more if case == "ordinary" else more
@@ -28,8 +25,8 @@ def test_checked_answer(case, words):
             if not live:
                 page.reload()
                 parts = merge_parts(parts, [dict(type="text", text=final)])
-            page.add_script_tag(path=str(script))
-            page.add_script_tag(path=str(script.with_name("turn_view.js")))
+            for path in (script, script.with_name("turn_view.js")):
+                page.add_script_tag(path=str(path))
             page.evaluate("""([parts, content, live]) => {
                 const td = window.KazmaTurnDocument;
                 const doc = live ? td.applyEvent({...td.empty('t'), parts}, {type:'done',content})
@@ -37,9 +34,7 @@ def test_checked_answer(case, words):
                 document.body.innerHTML = '<div class="message-assistant"><div class="message-content"></div></div>';
                 window.KazmaTurnView.create({document, turnDocument:td}).render(document.body.firstElementChild, doc, {
                     build: entry => document.createElement(['text','narration'].includes(entry.kind) ? 'p' : 'div'),
-                    paint(entry, node) {
-                        if (node.tagName === 'P') node.textContent = entry.kind === 'text' ? td.textOf(doc.parts) : entry.part.text;
-                    }
+                    paint(e, node) { if (node.tagName === 'P') node.textContent = e.kind === 'text' ? td.textOf(doc.parts) : e.part.text; }
                 });
             }""", [parts, final, live])
             expect(page.locator("p")).to_have_text(texts)

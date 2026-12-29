@@ -1108,6 +1108,8 @@ async def _run_resume(
     finally:
         reset_plan_listener(_plan_tokens)
     if isinstance(result_state, dict):
+        if (getattr(before, "values", None) or {}).get("checked_answer") and not result_state.get("checked_answer"):
+            said_before = []  # The card went out alone. The checked answer is now final.
         result_state = {**result_state, _SAID_BEFORE: said_before}
 
     # Re-surface a chained interrupt (a second danger tool paused in

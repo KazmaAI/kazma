@@ -1,5 +1,5 @@
 ## Chat keeps the first answer when a missing part needs a tool (2026-12-28)
 
-**Chat** · Chat apps and saved replies keep the first answer and the missing part, including text sent with later tool calls.
+**Chat** · Chat apps and saved replies keep the first answer when the missing part needs a tool, an approval decision or a new plan.
 
-If a follow-up fails, the first answer stays above the notice. A timeout can preserve it only when the turn's checkpoint is available.
+The reply includes text sent with later tool calls. If a follow-up fails, the first answer stays above the notice. A timeout keeps only an answer saved in the current turn’s checkpoint.

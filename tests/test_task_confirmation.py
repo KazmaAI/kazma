@@ -42,26 +42,22 @@ class Model:
 
     async def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        i = len(self.calls)
+        search = SimpleNamespace(id=str(i), name="web_search", arguments={"query": str(i)})
         if self.second in ("later", "prior"):
-            prior, i = self.second == "prior", len(self.calls)
-            assert i <= 4
+            prior = self.second == "prior"
             words = ["Looking.", self.first, "", "58 km."] if prior else [self.first, "58 km", "No moons.", "DONE"]
-            return _FakeResp(content=words[i-1], tool_calls=[SimpleNamespace(id=str(i), name="web_search", arguments={})]
-                             if i in (1 if prior else 2, 3) else [])
+            return _FakeResp(words[i-1], [search] if i in (1 if prior else 2, 3) else [])
         if isinstance(self.second, tuple):
             ordinary, final = self.second
-            step = len(self.calls) + ordinary
-            if step == 3 and final == "overflow":
-                raise LLMError("long", transient=False, kind="context_overflow")
-            if step == 3 and final in ("error", "cut", "failure"):
-                raise ValueError("failed") if final == "error" else ConnectionError()
+            step = i + ordinary - (i >= 3 and getattr(self, "twice", False))
+            errors = dict(error=ValueError("failed"), cut=ConnectionError(), failure=ConnectionError(),
+                          overflow=LLMError("long", transient=False, kind="context_overflow"))
+            if step == 3 and final in errors:
+                raise errors[final]
             if step == 4 and final in ("", "Let me check that.", "overflow"):
                 return _FakeResp(content="58 km.")
-            assert step <= 3
-            if step == 2:
-                return _FakeResp(content="Let me check." if ordinary else "", tool_calls=[
-                    SimpleNamespace(id="a", name="web_search", arguments={})])
-            return _FakeResp(content=self.first if step == 1 else final)
+            return [_FakeResp(self.first), _FakeResp("Let me check." if ordinary else "", [search]), _FakeResp(final)][step-1]
         recovering = self.second in ("retry", "backup", "other", "overflow")
         assert len(self.calls) <= 2 + (recovering or self.second in BESIDE)
         if len(self.calls) == 2:
@@ -74,7 +70,7 @@ class Model:
             if self.second == "cut":
                 return _FakeResp(content="partial")
             if self.second in BESIDE:
-                return _FakeResp(content=BESIDE[self.second], tool_calls=[SimpleNamespace(id="a", name="web_search", arguments={})])
+                return _FakeResp(BESIDE[self.second], [search])
         if recovering and len(self.calls) == 3:
             assert (kwargs.get("model") == "fake-backup") == (self.second in ("backup", "other"))
             reply = ("تم ✅", "DONE") if self.second in ("other", "overflow") else ("٥٨", "58")
@@ -126,13 +122,10 @@ async def test_terminal_answer(runtime, prompt, second, addition, monkeypatch):
     assert ("تم" if prompt == AR else "DONE") in model.calls[1][-1]["content"]
 
 delivery = pytest.mark.parametrize("prompt,second", [
-    (EN, (False, "failure")), (AR, (False, "failure")), (EN, "later"), (AR, "later"), (EN, (False, "Yes.")), (AR, (False, "\u0646\u0639\u0645.")),
-    (EN, (False, "Yes. Ice.")), (AR, (False, "\u0646\u0639\u0645. \u062c\u0644\u064a\u062f.")),
+    *((prompt, case) for prompt in (EN, AR) for case in ("later", "tool", "prior", (False, "failure"))),
+    *((EN, (False, s)) for s in ("Yes.", "Yes. Ice.", "58 million km.", "DONE", "Done ✅", "Mercury. 58 million km.")),
+    *((AR, (False, s)) for s in ("نعم.", "نعم. جليد.", "٥٨ مليون كم.", "تم", "", "عطارد. ٥٨ مليون كم.")),
     (EN, "yes"), (AR, "نعم"), (EN, "ice"), (AR, "جليد"),
-    (EN, "tool"), (AR, "tool"), (EN, "prior"), (AR, "prior"),
-    (EN, (False, "58 million km.")), (AR, (False, "٥٨ مليون كم.")),
-    (EN, (False, "DONE")), (AR, (False, "تم")), (EN, (False, "Done ✅")), (AR, (False, "")),
-    (EN, (False, "Mercury. 58 million km.")), (AR, (False, "عطارد. ٥٨ مليون كم.")),
     ("Distance?", (True, "58 million km.")),
     (EN, "DONE"), (AR, "تم"), (EN, "58 million km."), (AR, "٥٨ مليون كم."),
     (EN, "retry"), (AR, "retry"), (EN, "backup"), (AR, "backup"),
@@ -155,8 +148,8 @@ def delivery_model(prompt, second, monkeypatch):
 
 def expected_reply(model, second):
     if second in (*BESIDE, "prior", "later"):
-        assert len(model.calls) == (4 if second in ("prior", "later") else 3)
         notes = {"later": "58 km\n\nNo moons.", "prior": "58 km."}
+        assert len(model.calls) == 3 + (second in notes)
         return model.first + "\n\n" + (notes[second] if second in notes else BESIDE[second] + "\n\nSaved.")
     if isinstance(second, tuple):
         ordinary, final = second
@@ -180,11 +173,14 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
     from kazma_ui.session_manager import get_session_manager, reset_session_manager
     from kazma_ui.sse_chat import create_sse_chat_router
     model = delivery_model(prompt, second, monkeypatch)
-    monkeypatch.setattr("kazma_ui.sse_chat._streaming.DURABLE_TEXT_INTERVAL_S", 0)
+    from kazma_ui.sse_chat import _streaming
+    ordinary = isinstance(second, tuple) and second[0]
+    if not ordinary:
+        monkeypatch.setattr(_streaming, "DURABLE_TEXT_INTERVAL_S", 0)
+    assert not ordinary or _streaming.DURABLE_TEXT_INTERVAL_S > 0
     if second == "prior":
-        from kazma_ui.sse_chat._streaming import DurablePresentation
-        commits = AsyncMock(wraps=DurablePresentation.commit)
-        monkeypatch.setattr(DurablePresentation, "commit", lambda *a, **kw: commits(*a, **kw))
+        commits = AsyncMock(wraps=_streaming.DurablePresentation.commit)
+        monkeypatch.setattr(_streaming.DurablePresentation, "commit", lambda *a, **kw: commits(*a, **kw))
         monkeypatch.setattr("kazma_ui.sse_chat._streaming._task_plan_frame", AsyncMock(return_value=dict(steps=[], waiting=False)))
     app = FastAPI()
     app.include_router(create_sse_chat_router(graph=_build_real_graph(model, checkpointer=MemorySaver()), system_prompt="You are Kazma."))
@@ -206,8 +202,7 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
                     assert _number_failure(saved, [warning]) == [dict(type="text", text=texts[1], notice=True, placed=True, stretch=1)]
                 assert rows[-1]["content"] == "\n\n".join(texts) and model.first not in texts[1]
                 return
-            if second == "prior":
-                assert commits.await_args.args[1].startswith("Looking.")
+            assert second != "prior" or commits.await_args.args[1].startswith("Looking.")
             expected = expected_reply(model, second)
             assert rows[-1]["content"] == expected
             assert "private-check" not in body + str(rows)
@@ -218,8 +213,7 @@ def test_stream_and_row(runtime, prompt, second, monkeypatch):
                 assert tokens.count(model.first) == 1
             elif isinstance(second, tuple):
                 assert " ".join(texts) == ("Let me check. " if second[0] else "") + expected.replace("\n\n", " ")
-                if not second[0]:
-                    assert tokens == expected.replace(model.first, model.first + ("\n\n" if expected != model.first else ""), 1)
+                assert ordinary or tokens == expected.replace(model.first, model.first + ("\n\n" if expected != model.first else ""), 1)
             else:
                 assert tokens == expected
     finally:
@@ -239,26 +233,31 @@ async def test_app(runtime, prompt, second, monkeypatch):
     assert [call.args[0].text for call in manager.send.call_args_list] == [expected_reply(model, second)]
 
 @pytest.mark.parametrize("prompt", [EN, AR])
-async def test_checked_tool_resumes(runtime, prompt, monkeypatch):
+@pytest.mark.parametrize("case", ["distance", "approve", "twice", "deny"])
+async def test_checked_tool_resumes(runtime, prompt, monkeypatch, case, tmp_path):
     from langgraph.types import Command
-    from kazma_core.agent.state import NodeName
+    from kazma_gateway.agent_handler.hitl import _run_resume, _deliver_resume
     gate = {"enabled": True, "require_approval_for": ["web_search"]}
     monkeypatch.setattr("kazma_core.safety.hitl.get_hitl_config", lambda *_: gate)
     from functools import partial
     from kazma_core.agent import graph_builder
     monkeypatch.setattr(graph_builder, "build_supervisor_graph", partial(graph_builder.build_supervisor_graph, hitl_config=gate))
-    saver, cfg = MemorySaver(), config(14)
-    final = "58 million km." if prompt == EN else "٥٨ مليون كم."
-    model = Model(prompt, (False, final), complete=False)
+    saver, cfg, manager = MemorySaver(), config(14), AsyncMock()
+    extra = ("58 million km." if prompt == EN else "٥٨ مليون كم.") if case == "distance" else ""
+    model = Model(prompt, (False, extra or ("DONE" if prompt == EN else "تم")), complete=False)
+    model.twice = case == "twice"
     graph = _build_real_graph(model, checkpointer=saver)
-    paused = await graph.ainvoke(question(prompt), cfg)
-    assert paused["__interrupt__"][0].value["type"] == "hitl_approval"
-    assert (await graph.aget_state(cfg)).next == (NodeName.TOOL_WORKER,)
-    result = await _build_real_graph(model, checkpointer=saver).ainvoke(Command(resume={"approved": True}), cfg)
-    assert result["checked_answer"] == ""
-    assert extract_assistant_text(result) == model.first + "\n\n" + final
-    history = str(result["messages"])
-    assert history.count(model.first) == 1 and "[KAZMA_TASK_CHECK]" not in history
+    paused = await graph.ainvoke(dict(question(prompt), workspace_root=str(tmp_path)), cfg)
+    assert paused["__interrupt__"][0].value["type"] == "hitl_approval" and (await graph.aget_state(cfg)).next == ("tool_worker",)
+    for remaining in reversed(range(1 + model.twice)):
+        result, card = await _run_resume(_build_real_graph(model, checkpointer=saver), Command(resume={"approved": case != "deny"}), cfg, "check")
+        assert bool(card) == bool(remaining)
+        await _deliver_resume(manager, platform="telegram", target_id="telegram:1", ctx={}, thread_id="check",
+                              result_state=result, chained=card, fallback_text="Continuing.")
+    expected = model.first + ("\n\n" + extra if extra else "")
+    assert result["checked_answer"] == "" and extract_assistant_text(result) == expected
+    assert (manager.send.call_count, manager.send.call_args.args[0].text) == (1 + model.twice, expected)
+    assert (history := str(result["messages"])).count(model.first) == 1 and "[KAZMA_TASK_CHECK]" not in history
 
 @pytest.mark.parametrize("prompt", [EN, AR])
 async def test_missing_part_may_use_a_tool(runtime, monkeypatch, prompt):
@@ -348,30 +347,23 @@ async def test_picture_budget(runtime, monkeypatch):
         "messages": [{"role": "user", "content": [{"type": "text", "text": AR}]}],
         "thread_id": "check", "task_check_nudge": True, "no_plan_bounce": 1})
     assert result["messages"][-1]["role"] == "assistant"
-
-
 @pytest.mark.parametrize("last", ["Let me check that.", "error", "cut", "cost", "tokens", "limit", "overflow"])
 async def test_after_checked_tool(runtime, monkeypatch, last):
     from kazma_core.agent import turn_token_budget
     model = Model(EN, (False, "The step limit was reached." if last == "limit" else last), complete=False)
     if last == "overflow":
         monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=2, min_wait=0, max_wait=0))
-    monkeypatch.setattr("kazma_core.agent.semantic_compact.semantic_compact_messages",
-                        AsyncMock(side_effect=lambda messages, **_: messages[-2:]))
+    monkeypatch.setattr("kazma_core.agent.semantic_compact.semantic_compact_messages", AsyncMock(side_effect=lambda messages, **_: messages[-2:]))
     monkeypatch.setattr(_NoopControls, "should_halt", lambda self: last == "cost" and len(model.calls) >= 2)
     monkeypatch.setattr(turn_token_budget, "effective_limit", lambda *_: 160 if last == "tokens" else None)
     sent = []
     monkeypatch.setattr("kazma_core.llm_stream.emit_token_delta", lambda t, **_: sent.append(t))
     state = dict(question(EN), max_iterations=2) if last == "limit" else question(EN)
     result = await _build_real_graph(model).ainvoke(state, config(15))
-    if last == "limit":
-        assert "".join(sent).count("The step limit was reached.") == 1
+    assert last != "limit" or "".join(sent).count("The step limit was reached.") == 1
     text = extract_assistant_text(result)
     assert text.startswith("Mercury.\n\n") and text.count("Mercury.") == 1
-    if last in ("Let me check that.", "overflow"):
-        assert text.endswith("58 km.")
-    else:
-        assert text.split("\n\n", 1)[1] not in ("", last)
+    assert text.endswith("58 km.") if last in ("Let me check that.", "overflow") else text.split("\n\n", 1)[1] not in ("", last)
 @pytest.mark.parametrize("first,last,whole", [
     ("Mercury.", "Complete:\nMercury.\n58 km.", True),
     ('{"name":"Mercury"}', '{"name":"Mercury","km":58}', True), ('[{"p":1}]', '[{"p":1,"d":2}]', True),
@@ -388,18 +380,19 @@ async def test_checked_replacement(runtime, first, last, whole):
     model.first = first
     result = await _build_real_graph(model).ainvoke(question(EN), config(14))
     assert result["messages"][-1]["content"] == (last if whole else first + "\n\n" + last)
+@pytest.mark.parametrize("prompt", [EN, AR])
 @pytest.mark.parametrize("change", ["plan", "steer"])
-async def test_checked_answer_yields_to_new_work(runtime, monkeypatch, change):
+async def test_checked_answer_yields_to_new_work(runtime, monkeypatch, change, prompt):
     from kazma_core.agent import steer, task_ledger
-    model = Model(EN, (False, "Updated."), complete=False)
+    last = "Updated." if prompt == EN else "حُدّثت."
+    model = Model(prompt, (False, last), complete=False)
     if change == "plan":
         active = task_ledger.TaskLedger(thread_id="check", task_id="live", task_state="running")
-        monkeypatch.setattr(task_ledger.TaskLedgerStore, "active_for",
-                            lambda *_: active if len(model.calls) == 2 else None)
+        monkeypatch.setattr(task_ledger.TaskLedgerStore, "active_for", lambda *_: active if len(model.calls) == 2 else None)
     else:
         monkeypatch.setattr(steer, "drain_soft_steers", lambda _: [{"text": "Change it."}] if len(model.calls) == 2 else [])
-    result = await _build_real_graph(model).ainvoke(question(EN), config(14))
-    assert result["messages"][-1]["content"] == "Updated."
+    result = await _build_real_graph(model).ainvoke(question(prompt), config(14))
+    assert result["messages"][-1]["content"] == (model.first + "\n\n" + last if change == "plan" else last)
 @pytest.mark.parametrize("first,more", [("Mercury.", "Distance."), ("عطارد.", "المسافة.")])
 @pytest.mark.parametrize("separator", [" ", "\n\n", ""])
 async def test_checked_resume_parts(chat_of, first, more, separator):
@@ -408,7 +401,6 @@ async def test_checked_resume_parts(chat_of, first, more, separator):
         if not ran or separator:
             await say(more if ran else first)
         return _says(first + (separator + more if separator else "")) if ran else _asks(first, "gated")
-
     chat, tasks = chat_of(play)
     tasks.append(chat.ask())
     tasks.append(await chat.approve())
@@ -416,7 +408,7 @@ async def test_checked_resume_parts(chat_of, first, more, separator):
     assert chat.texts() == ([first, more] if separator else [first])
     assert chat.row()["content"] == separator.join(chat.texts())
 @pytest.mark.parametrize("prompt", [EN, AR])
-async def test_new_question(runtime, prompt, monkeypatch):
+async def test_new_question(runtime, prompt):
     from kazma_core.cli.ask import _still_to_say
     from kazma_core.agent.graph_respond import _finish_checked_answer
     model = Model(prompt, "DONE")
@@ -425,13 +417,25 @@ async def test_new_question(runtime, prompt, monkeypatch):
     msgs = [{"role":"assistant", "content":model.first}, *question(prompt)["messages"], {"role":"assistant","content":"DONE"}]
     _finish_checked_answer(msgs, model.first, "check")
     assert len(msgs) == 3
-    from kazma_core.agent import turn_budget as tb
-    graph = AsyncMock(nodes={})
-    graph.aget_state.return_value = SimpleNamespace(values={**question(prompt), "checked_answer":model.first})
-    monkeypatch.setattr(tb, "_report_turn_timeout", lambda *_: None)
-    text, end = await tb._end_timed_out_segment(graph, {}, thread_id="check", input_state=None, budget=tb.TurnBudget(1, "env"))
-    assert text.startswith(model.first + "\n\n") and not end["checked_answer"]
     assert not await _still_to_say(prompt, [model.first, "\n\n58 km."], 1, model.first + "\n\n58 km.")
+@pytest.mark.parametrize("prompt", [EN, AR])
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_stop_then_timeout(runtime, prompt, monkeypatch, fresh):
+    from kazma_core.agent import turn_budget as tb
+    monkeypatch.setattr(tb, "_report_turn_timeout", lambda *_: None)
+    model, cfg, stop = Model(prompt, (False, "DONE"), complete=False), config(12), asyncio.current_task().cancel
+    graph = _build_real_graph(model, checkpointer=MemorySaver(), executor=AsyncMock(execute=AsyncMock(side_effect=lambda *_: stop())))
+    with pytest.raises(asyncio.CancelledError):
+        await graph.ainvoke(question(prompt), cfg)
+    saved = (await graph.aget_state(cfg)).values
+    assert saved["checked_answer"] == model.first
+    asked = ("What is the weather today?" if prompt == EN else "كيف الطقس اليوم؟") if fresh else prompt
+    if fresh:
+        await graph.aupdate_state(cfg, {"messages": saved["messages"] + question(asked)["messages"]}, as_node="respond")
+    budget = tb.TurnBudget(1, "env")
+    text, end = await tb._end_timed_out_segment(graph, cfg, thread_id="check", input_state=None, budget=budget)
+    assert not end["checked_answer"]
+    assert text == end["messages"][-1]["content"] == ("" if fresh else model.first + "\n\n") + tb._timed_out_text(budget, asked)
 def test_unstored_draft_is_not_the_answer():
     from kazma_ui.sse_chat._streaming import DurablePresentation
     assert DurablePresentation("s", "r", "t").presented("Draft. Answer.", "Answer.", False) == "Answer."

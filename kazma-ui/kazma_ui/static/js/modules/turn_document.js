@@ -752,7 +752,7 @@
       seen[key] = 1;
       // A late tool closes the narration just before a provisional final.
       if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
-          && (stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
+          && (out[out.length - 1].notice || stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
         out.splice(out.length - 1, 0, part);
         return;
       }

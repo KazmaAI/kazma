@@ -1961,9 +1961,8 @@ async def supervisor_node(
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
     checked = state.get("checked_answer") if iteration else ""
-    if checked and (_active_task_ledger is not None or any(m.get("role") == "user" for m in messages[before_steer:])):
-        checked = ""
-        breaker_reset["checked_answer"] = ""
+    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+        checked = breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
@@ -2453,15 +2452,12 @@ async def supervisor_node(
     # Keep the receipt above, but never publish the check's thinking or a
     # partial acknowledgement. Restore the original answer before empty
     # recovery and before any consumer reads the terminal assistant message.
-    if checking_answer:
-        response.content = answer_addition(response.content or "", tail["content"], after_tool=bool(response.tool_calls))
+    if checking_answer or (checked and response.tool_calls):
+        first = tail["content"] if checking_answer else checked
+        response.content = answer_addition(response.content or "", first, after_tool=bool(response.tool_calls))
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
                                 last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
-    elif checked and response.tool_calls:
-        response.content = answer_addition(response.content or "", checked, after_tool=True)
-    if (checking_answer or checked) and response.tool_calls:
-        first = tail["content"] if checking_answer else checked
         if response.content:
             suffix = "\n\n" + response.content
             emit_token_delta(suffix, thread_id=state.get("thread_id"))

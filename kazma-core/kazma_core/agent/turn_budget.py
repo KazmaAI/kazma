@@ -344,6 +344,8 @@ async def _end_timed_out_segment(
         if first:
             from kazma_core.agent.plan_fence import running_turn
             old = next((m for m in running_turn(values.get("messages")) if m.get("role") == "assistant" and m.get("content") == first), None)
+            if old is None:
+                return _timed_out_text(budget, asked)
             values["messages"] = [m for m in values.get("messages", []) if m is not old]
         return (first + "\n\n" if first else "") + _timed_out_text(budget, asked)
 

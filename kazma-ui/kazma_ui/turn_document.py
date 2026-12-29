@@ -374,10 +374,9 @@ def text_of(parts: list[dict[str, Any]] | None, *, answer: str = "", closed: str
             t = str(p.get("text") or "").strip()
             if t:
                 texts.append(t)
-    if not texts:
-        return ""
+    last = texts[-1] if texts else ""
     answer = answer.strip() or closed.strip()
-    return answer if answer and _spans_texts(texts[:-1], texts[-1], answer) else texts[-1]
+    return answer if answer and _spans_texts(texts[:-1], last, answer) else last
 
 
 def _stale_running_twin(parts: list[dict[str, Any]], i: int) -> bool:
@@ -889,8 +888,7 @@ def _same_stretch(a: Any, b: Any) -> bool:
 
 
 def _spans_texts(earlier: list[str], last: str, answer: str) -> bool:
-    prefix = "\n\n" + "\n\n".join(earlier)
-    return any((prefix + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
+    return any(("\n\n" + "\n\n".join(earlier) + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
 
 
 def _merge_ordered(
@@ -987,7 +985,7 @@ def _merge_ordered(
             return
         seen.add(key)
         if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
-                and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
+                and (out[-1].get("notice") or _stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
             out.insert(-1, dict(part))
             return
         out.append(dict(part))
