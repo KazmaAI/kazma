@@ -71,7 +71,7 @@ SNAPSHOT = {
         "refuses a non-empty target unless --allow-nonempty is given, and that flag lets the operator "
         "mix into a folder of their choosing, which no running Kazma may be using (the restore takes "
         "no lock against one)",
-    "kazma-core/kazma_core/memory/backup.py::_is_memory_backup":
+    "kazma-core/kazma_core/memory/backup.py::_memory_backup_bytes":
         "the backup file a memory restore was pointed at, checked before it is copied",
     "kazma-core/kazma_core/memory/rehydrate.py::_from_backups":
         "earlier backups of the memory database, read for the text an old rule erased",
