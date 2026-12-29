@@ -31,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from xml.sax.saxutils import escape
 
 import pytest
@@ -507,8 +508,13 @@ def test_nothing_wanted_asks_docker_nothing(monkeypatch):
 
 def test_without_a_docker_cli_it_says_so_once(monkeypatch):
     h = _Harness(monkeypatch)
+    monkeypatch.setattr(guard, "_apply_docker_engine", lambda engine: None)
+    refusals = Mock(return_value=[])
+    monkeypatch.setattr(guard, "_refused_docker_clis", refusals)
+    monkeypatch.setattr(guard, "_docker_cli_module", lambda: pytest.fail("Unexpected Docker discovery"))
     monkeypatch.setattr(guard, "_docker_cli", lambda: None)
     h.run(600)
+    assert refusals.called
     assert h.deps.state == "no_docker_cli"
     assert h.events().count("deps.no_docker_cli") == 1
     assert h.launches == []

@@ -10,6 +10,7 @@ import smtplib
 import socket
 import ssl
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from email.message import EmailMessage as WrittenMail
 from email.utils import parseaddr
 from typing import Any
@@ -102,6 +103,8 @@ def _hand_over(account: Any, mail: WrittenMail, to: list[str], plain: Any, secur
     """The server's answer to the mail decides. A goodbye that fails after it
     took the mail does not unsend it (told as an error, the mail was sent
     again), and whom it refused while it took it for the others is named."""
+    if "Date" not in mail:
+        mail["Date"] = datetime.now(UTC)
     context = ssl.create_default_context()
     host, port = account.smtp_host, int(account.smtp_port)
     refused: list[str] | None = None

@@ -73,6 +73,8 @@ class CuttingProxy:
             if state["dead"]:
                 return
             if message.get("type") == "http.response.start":
+                if not submission and message["status"] >= 400:
+                    self.stream_error = f"{path}: HTTP {message['status']}"
                 started.set_result(None)
                 state["start"] = time.monotonic()
                 await send(message)
@@ -124,6 +126,27 @@ class CuttingProxy:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
                 return
         await run
+
+
+@pytest.mark.parametrize("status", [200, 399, 400, 503])
+async def test_stream_reports_http_errors_before_forwarding_headers(status):
+    path = "/api/swarm/tasks/example/stream"
+    observed = []
+
+    async def respond(scope, receive, send):
+        await send({"type": "http.response.start", "status": status})
+        await send({"type": "http.response.body", "body": b"example"})
+
+    async def collect(message):
+        observed.append((message, proxy.stream_error))
+
+    proxy = CuttingProxy(respond)
+    scope = {"type": "http", "method": "GET", "path": path}
+    await asyncio.wait_for(proxy(scope, None, collect), 1)
+    headers, error = observed[0]
+    assert headers["status"] == status
+    assert error == (f"{path}: HTTP {status}" if status >= 400 else "")
+    assert b"".join(msg["body"] for msg, _ in observed[1:]) == b"example"
 
 
 async def test_stream_ending_before_headers():

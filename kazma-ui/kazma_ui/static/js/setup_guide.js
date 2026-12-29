@@ -65,6 +65,7 @@
       apiKey: '',
       servers: [],
       localLoading: false,
+      _localSearch: 0,
       lanAddress: '',
       models: [],
       modelsLoaded: false,
@@ -101,6 +102,7 @@
       },
 
       go(n) {
+        this.stopLocalSearch();
         this.step = n;
         this.error = '';
         this.errorLead = '';
@@ -156,6 +158,7 @@
 
       // What was asked before this is waited for no more: its answer is dropped.
       resetModel() {
+        this.stopLocalSearch();
         this._picked += 1;
         this.busy = false;
         this.status = '';
@@ -185,11 +188,21 @@
         return text ? tr('settings.provider_check.' + text, detail || text) : detail;
       },
 
+      stopLocalSearch() {
+        this._localSearch += 1;
+        this.localLoading = false;
+      },
+
       async findLocal() {
+        if (this.busy || this.where !== 'local') return;
+        var search = ++this._localSearch;
         this.localLoading = true;
+        this.error = '';
+        this.errorLead = '';
         this.servers = [];
         var getJson = window.kazmaGetJson;
         var found = getJson ? await getJson('/api/setup/local') : null;
+        if (search !== this._localSearch) return;
         this.servers = found && Array.isArray(found.servers) ? found.servers : [];
         this.localLoading = false;
         if (!found) this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
@@ -291,6 +304,7 @@
       async useModel() {
         var model = String(this.model || '').trim();
         if (!model || !this.provider || this.busy) return;
+        this.stopLocalSearch();
         this.tested = false;
         this.error = '';
         this.errorLead = '';

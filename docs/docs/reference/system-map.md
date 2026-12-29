@@ -51,7 +51,7 @@ Two rules follow:
 ## Critical runtime rules
 
 1. Model + provider always switch together (`model_registry.py`).  
-2. Platform IDs never enter LangGraph state.  
+2. The gateway keeps platform IDs out of top-level graph fields. `_gateway.delivery_target` carries the address for later replies.
 3. Three HITL gates: graph interrupt, swarm bus, pipeline checkpoints.  
 4. IDE mutations go through `LocalToolRegistry` (shared HITL).  
 5. ConfigStore via `get_config_store()` only.  

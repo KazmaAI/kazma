@@ -26,37 +26,10 @@ __all__: list[str] = []
 
 
 def _extract_swarm_task(text: str) -> str:
-    """Extract the task description from a bare 'swarm' mention.
+    """Use the same reading as a work request sent through the graph."""
+    from kazma_core.agent.slash_turns import bare_swarm_task
 
-    Strips common filler phrases:
-        "use the swarm to <task>"  → "<task>"
-        "swarm: <task>"            → "<task>"
-        "swarm <task>"             → "<task>"
-        "use swarm to <task>"      → "<task>"
-        "ask the swarm to <task>"  → "<task>"
-        "tell the swarm to <task>" → "<task>"
-        "let the swarm <task>"     → "<task>"
-    """
-    import re
-
-    # Normalize: try various patterns (case-insensitive)
-    patterns = [
-        r'(?:use|ask|tell)\s+(?:the\s+)?swarm\s+(?:to\s+)?(.+)',
-        r'let\s+(?:the\s+)?swarm\s+(.+)',
-        r'swarm\s*:\s*(.+)',  # "swarm: task"
-        r'swarm\s+(.+)',      # "swarm task"
-    ]
-
-    for pattern in patterns:
-        match = re.match(pattern, text, re.IGNORECASE)
-        if match:
-            extracted = match.group(1).strip()
-            # Strip leading "to " if present (e.g. "use the swarm to research X")
-            if extracted.lower().startswith("to "):
-                extracted = extracted[3:].strip()
-            return extracted
-
-    return ""
+    return bare_swarm_task(text)
 
 
 async def _dispatch_auto_route(
