@@ -21,6 +21,7 @@ from kazma_core.agent.plan_fence import (
 from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
 from kazma_core.llm_stream import invoke_llm_chat
+from kazma_core.memory.local_model import saw_turn, turn_route
 from kazma_core.summarizer import _normalize_msg
 
 
@@ -288,6 +289,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                for backward compat (the synthesis step is skipped if None).
     """
     messages = [_normalize_msg(m) for m in state.get("messages", [])]
+    route = turn_route(state)
     iteration = state.get("iteration", 0) + 1
     from kazma_core.spaces.daily_limits import hold_to_own_keys
 
@@ -440,6 +442,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                     ),
                 }
                 _synth_started = time.monotonic()
+                saw_turn(route, _llm)
                 _resp = await invoke_llm_chat(
                     _llm, with_source_grounding(pruned_for_synth + [_wrap_msg]), tools=None,
                     thread_id=str(state.get("thread_id") or ""),
@@ -531,6 +534,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     from kazma_core.agent.answer_format import format_terminal_answer
 
     async def _record_format_call(client: Any, response: Any, duration: float) -> None:
+        saw_turn(route, client)
         await _ledger_synthesis_call(state, client, response, duration)
 
     messages = await format_terminal_answer(
@@ -576,6 +580,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
         "tool_calls_done": [],
         "next_node": "end",
         "_post_turn_memory": {
+            **({"previous_local": True} if (state.get("_post_turn_memory") or {}).get("local_model") else {}),
+            **({"local_model": route["local_model"]} if route.get("local_model") else {}),
             "session_id": state.get("thread_id"),
             "turn": user_turn_index(messages),
             # Which turn it is, whatever the lists count: every memory

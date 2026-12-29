@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.background import spawn_background
+from kazma_core.memory.local_model import WaitForLocal
 from kazma_core.memory.task_queue import failed_because
 from kazma_core.spaces.scope import space_of_record
 
@@ -119,12 +120,14 @@ def register_v2_handlers() -> None:
     if _registered:
         return
     from kazma_core.memory.task_queue import register_handler
+    from kazma_core.skills.self_improvement import resume_lesson
 
     register_handler("macro_sleep", _handle_macro_sleep)
     register_handler("entity_merge", _handle_entity_merge)
     # micro_consolidation awaits an LLM call, so it cannot be offloaded
     # wholesale: its SQLite halves (prepare, apply) run in threads inside it.
     register_handler("micro_consolidation", _handle_micro_consolidation)
+    register_handler("turn_lesson", resume_lesson)
     register_handler("global_reconsolidation", _handle_global_reconsolidation)
     # A turn the post-turn pool could not take (Stage 2, W2).
     register_handler("post_turn_memory", _handle_post_turn_memory)
@@ -329,14 +332,14 @@ def _micro_consolidation_prepare(episode_id: str) -> dict[str, Any] | None:
         ensure_ops_schema(ops)
         row = primary.execute(
             "SELECT user_text, assistant_text, session_id, turn_number, tenant_id, created_at, "
-            "embedding, embedding_model_version, "
+            "embedding, embedding_model_version, local_model, "
             "json_extract(metadata_json, '$.deep_pass.version') AS deep_pass, "
             "json_extract(metadata_json, '$.said_by') AS said_by, "
             "json_extract(metadata_json, '$.outside') AS outside, "
             # The turn's id (2026-12): its facts carry it, and a forget of
             # the turn takes them by it.
             "COALESCE(json_extract(metadata_json, '$.turn_uid'), '') AS turn_uid "
-            "FROM episodes WHERE id=?",
+            "FROM episodes WHERE id=? AND tier != 'forgotten'",
             (episode_id,),
         ).fetchone()
         if not row:
@@ -432,12 +435,14 @@ def _turn_context(primary: sqlite3.Connection, row: sqlite3.Row) -> dict[str, An
     before = None
     if row["session_id"] and row["turn_number"] is not None:
         before = primary.execute(
-            "SELECT user_text, assistant_text, metadata_json FROM episodes WHERE tenant_id = ? AND session_id = ? "
+            "SELECT user_text, assistant_text, metadata_json, local_model FROM episodes WHERE tenant_id=? AND session_id=? "
             "AND turn_number < ? AND tier != 'forgotten' "
             "AND (COALESCE(user_text, '') != '' OR COALESCE(assistant_text, '') != '') "
             "ORDER BY turn_number DESC, created_at DESC LIMIT 1",
             (space, row["session_id"], int(row["turn_number"])),
         ).fetchone()
+    if before and before[3] and not row["local_model"]:
+        before = None  # An ordinary pass must not carry a local turn as context.
     previous = (before[0] or "", before[1] or "") if before else None
     from kazma_core.memory.outside_source import episode_sources
 
@@ -538,6 +543,7 @@ async def _handle_micro_consolidation(payload: dict[str, Any]) -> bool:
                 row["user_text"] or "", row["assistant_text"] or "", use_llm=prep["use_llm"],
                 vocabulary=prep.get("vocabulary"), entities=prep.get("entities"),
                 said_on=prep.get("said_on"), previous=prep.get("previous"), held=prep.get("held"),
+                **({"local_model": row["local_model"]} if row.get("local_model") else {}),
             )
             if prep["use_llm"]:
                 # Every deep pass the model was asked for is one outcome of
@@ -587,6 +593,8 @@ async def _handle_micro_consolidation(payload: dict[str, Any]) -> bool:
             return True
         finally:
             await asyncio.to_thread(lambda: (primary.close(), ops.close()))
+    except WaitForLocal:
+        raise
     except Exception as exc:
         logger.warning("[memory_worker] micro_consolidation handler failed", exc_info=True)
         return failed_because(f"The deep pass failed ({type(exc).__name__}); the details are in kazma.log.")

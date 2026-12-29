@@ -944,6 +944,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "{active} نشطة · {quarantined} معزولة",
         "en": "{active} active · {quarantined} quarantined",
     },
+    "memory.console.local_wait": {
+        "en": "Waiting for a local model ({n} tasks). Their text stays local.",
+        "ar": "عدد المهام التي تنتظر نموذجًا محليًا هو {n}. تبقى نصوصها على جهازك أو شبكتك.",
+    },
     "memory.console.queue_meta.zero": {
         "ar": "{failed} فاشلة · لا تدقيقات/24 ساعة",
         "en": "{failed} failed · {n} audits/24h",

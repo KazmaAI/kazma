@@ -232,6 +232,12 @@ def _llm_extract_beliefs_from_memories(
 
     # Gather memory contents (skip obvious noise to save LLM tokens)
     rows = legacy.execute("SELECT * FROM memories").fetchall()
+    from kazma_core.memory.belief_extractor import is_filler_turn
+    from kazma_core.memory.local_model import memory_client
+    from kazma_core.memory.task_queue import enqueue_task
+
+    restricted = {eid: (tenant, tier) for eid, tenant, tier in primary.execute(
+        "SELECT id, tenant_id, tier FROM episodes WHERE local_model IS NOT NULL OR tier='forgotten'")}
     candidates: list[str] = []
     for r in rows:
         content = (r["content"] if "content" in cols else "").strip()
@@ -243,6 +249,13 @@ def _llm_extract_beliefs_from_memories(
             "#", "```", "you are", "def ", "class ", "import ",
             "http", "user:", "assistant:", "tool:", "---",
         )):
+            continue
+        eid = memory_row_id(str(r["id"]))
+        if eid in restricted:
+            tenant, tier = restricted[eid]
+            if tier != "forgotten" and not is_filler_turn(content):
+                if not enqueue_task("micro_consolidation", {"episode_id": eid}, space=tenant):
+                    logger.warning("[backfill] local extraction could not be queued")
             continue
         candidates.append(content)
 
@@ -265,19 +278,6 @@ def _llm_extract_beliefs_from_memories(
         ensure_ops_schema(ops)
     except Exception:
         ops = None
-
-    try:
-        client = _backfill_client()
-    except Exception:
-        # Said, never at DEBUG: the backfill then skips belief extraction.
-        logger.warning("[backfill] the model registry could not give a client", exc_info=True)
-        client = None
-
-    if client is None:
-        logger.warning("[backfill] no LLM client — skipping belief extraction")
-        if ops:
-            ops.close()
-        return 0
 
     for i in range(0, len(candidates), BATCH):
         batch = candidates[i : i + BATCH]
@@ -309,6 +309,7 @@ def _llm_extract_beliefs_from_memories(
 
             from kazma_core.observability.llm_ledger import ledgered_chat
 
+            client = memory_client("", _backfill_client)
             res = ledgered_chat(client, [
                 {"role": "system", "content": "You are a memory extraction engine. Return only JSON."},
                 {"role": "user", "content": prompt},
@@ -367,7 +368,7 @@ def _llm_extract_beliefs_from_memories(
                 if action["action"] != "noop":
                     total_beliefs += 1
         except Exception:
-            logger.debug("[backfill] LLM batch %d failed", i // BATCH, exc_info=True)
+            logger.warning("[backfill] LLM batch %d failed", i // BATCH, exc_info=True)
 
     if ops:
         try:

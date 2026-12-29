@@ -418,6 +418,7 @@ class SupervisorState(TypedDict, total=False):
     replaced the answer of every later turn (2026-12). Codes and counts
     only. Must be declared: LangGraph drops undeclared keys."""
 
+    memory_route: dict[str, str]  # turn id and local model, empty once a cloud client sees it
     _post_turn_memory: dict[str, Any]
     """Signal that post-turn memory work is pending for this thread.
 

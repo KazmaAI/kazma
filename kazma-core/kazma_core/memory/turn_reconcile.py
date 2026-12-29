@@ -288,6 +288,7 @@ def _reconcile_session(
     fallback = epoch_of(row["updated_at"]) or epoch_of(row["created_at"])
     copied_at = copied.get(thread)
     written = young = 0
+    models = None
     from kazma_core.memory.consolidator import _stamped
     from kazma_core.memory.forget import TURN_UID, question_shas
     from kazma_core.memory.speakers import episode_metadata
@@ -323,6 +324,10 @@ def _reconcile_session(
             continue
         if not memory_config.memory_rule(or_last=not leaving):
             return written, young + 1  # a later pass reads the session again
+        if uid and models is None:
+            from kazma_core.memory.chat_history import checkpoint_models
+
+            models = checkpoint_models(thread, tenant)
         if mirror_episode(
             session_id=thread,
             turn_number=index,
@@ -336,7 +341,7 @@ def _reconcile_session(
             # pass below reads it back; none in a shared space files no
             # first-person fact. Its id, as the live write keeps it.
             metadata={**_stamped(episode_metadata(row["tenant_id"], author), outside),
-                      **({TURN_UID: uid} if uid else {})},
+                      "local_model": (models or {}).get(uid), **({TURN_UID: uid} if uid else {})},
             asked=None if uid else asked[shas[0]],
         ):
             written += 1
