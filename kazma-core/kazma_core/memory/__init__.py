@@ -6,14 +6,12 @@ helpers remain re-exported here for convenience.
 """
 
 from kazma_core.memory.config import (
-    memory_auto_store_enabled,
     memory_enabled,
     memory_per_turn_enabled,
     read_memory_cfg,
 )
 
 __all__ = [
-    "memory_auto_store_enabled",
     "memory_enabled",
     "memory_per_turn_enabled",
     "read_memory_cfg",

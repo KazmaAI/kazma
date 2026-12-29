@@ -80,7 +80,6 @@
             a.watch = data.watch || null;
             a.watchEmail = String((data.watch && data.watch.email_to) || '');
             this._watchEmailSaved = a.watchEmail;
-            if (!this.watchPair.url) this.watchPair.url = 'https://status.kazma.ai';
             a.loaded = true;
             this.alertsSnapshot = JSON.stringify(this._alertsDiffable());
             if (edits) {
@@ -361,6 +360,7 @@
 
         _watchError(code) {
             const words = {
+                missing_url: ['settings.alerts.watch_err_missing_url', "Enter your outside watch's address."],
                 bad_token: ['settings.alerts.watch_err_bad_token', 'Kazma Watch refused the pairing token. Paste its PAIRING_TOKEN again.'],
                 bad_url: ['settings.alerts.watch_err_bad_url', 'The observer\'s address must start with https://.'],
                 unreachable: ['settings.alerts.watch_err_unreachable', 'Kazma Watch did not answer. Check the address and try again.'],
@@ -377,6 +377,10 @@
 
         async pairWatch() {
             if (this.watchBusy) return;
+            if (!this.watchPair.url.trim()) {
+                this.watchResult = { note: this._watchError('missing_url'), tone: 'tone-danger' };
+                return;
+            }
             this.watchBusy = 'pair';
             this.watchResult = { note: '', tone: '' };
             const token = this.watchPair.token;

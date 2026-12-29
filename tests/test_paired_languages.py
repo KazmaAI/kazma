@@ -290,6 +290,12 @@ def _footer_in_question_language(text: str) -> bool:
     return detect_user_language(knowledge_footer(["Kuwait"], text)) == detect_user_language(text)
 
 
+def _swarm_request(text: str) -> bool:
+    from kazma_core.agent.slash_turns import bare_swarm_task
+
+    return bool(bare_swarm_task(text))
+
+
 def _continuation(text: str) -> bool:
     from kazma_core.agent.turn_input import is_short_continuation
 
@@ -1159,7 +1165,17 @@ def _pipeline_steps(case: tuple[str, str, str]) -> bool:
     return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
 
 
+def _short_time(text: str) -> bool:
+    from kazma_core.agent.tool_builtins.system import _names_a_short_time
+
+    return _names_a_short_time(text)
+
+
 PAIRS: list[Pair] = [
+    Pair("swarm_short_time", (M + "agent/tool_builtins/system.py",),
+         "within two minutes", "خلال دقيقتين", _short_time, True),
+    Pair("swarm_no_short_time", (M + "agent/tool_builtins/system.py",),
+         "the second time", "مرة ثانية", _short_time, False),
     Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
          ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
          ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
@@ -1712,6 +1728,12 @@ PAIRS: list[Pair] = [
     Pair("knowledge_footer", (M + "stores/knowledge_index.py",),
          "What was Kuwait's population in 1957?", "كم كان عدد سكان الكويت في 1957؟",
          _footer_in_question_language, True),
+    Pair("swarm_request", (M + "agent/slash_turns.py",),
+         "swarm: review the report", "swarm: راجع التقرير", _swarm_request, True),
+    Pair("swarm_question", (M + "agent/slash_turns.py",),
+         "swarm: review the report?", "swarm: راجع التقرير؟", _swarm_request, False),
+    Pair("swarm_quote", (M + "agent/slash_turns.py",),
+         "swarm: review it, she said", "swarm: راجعه، قالت", _swarm_request, False),
     Pair("continuation", (M + "agent/turn_input.py",), "keep going", "كمّل", _continuation, True),
     Pair("not_continuation", (M + "agent/turn_input.py",),
          "write me a poem", "اكتب لي قصيدة", _continuation, False),

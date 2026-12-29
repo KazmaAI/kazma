@@ -105,10 +105,10 @@ async def _try_swarm_command(
         /swarm list                          — list workers
         /swarm <natural language task>       — auto-route via CapabilityRouter
 
-        Also accepts bare mentions:
+        Also accepts direct requests:
         "use the swarm to research X"
         "swarm: implement Y"
-        "swarm analyze Z"
+        "let the swarm analyze Z"
 
     Returns ``True`` if the message was handled (swarm intent detected),
     ``False`` to continue with normal graph processing.
@@ -117,29 +117,9 @@ async def _try_swarm_command(
     if not text:
         return False
 
-    # ── Detect swarm intent ─────────────────────────────────────
-    # Accept both "/swarm ..." and bare "swarm" mentions.
-    is_slash = text.lower().split()[0] == "/swarm"
-    # Bare-word detection: only trigger on explicit intent patterns,
-    # not just any message containing the word "swarm".
-    # E.g. "use the swarm to X" → yes, "I saw a swarm of bees" → no.
-    text_lower = text.lower()
-    bare_swarm = False
-    if not is_slash:
-        import re
-        # Only match specific command patterns, not arbitrary word usage
-        bare_patterns = [
-            r'(?:use|ask|tell)\s+(?:the\s+)?swarm\s+(?:to\s+)?',
-            r'let\s+(?:the\s+)?swarm\s+',
-            r'^swarm\s*:\s*',  # "swarm: task" (must be at start)
-            r'^swarm\s+\S',    # "swarm <task>" (must be at start)
-        ]
-        for pat in bare_patterns:
-            if re.match(pat, text_lower):
-                bare_swarm = True
-                break
-
-    claimed = await _command_claimed(msg, store, manager, thread_id, "swarm", mine=is_slash or bare_swarm)
+    is_slash = text.split(None, 1)[0].lower() == "/swarm"
+    task_body = "" if is_slash else _extract_swarm_task(text)
+    claimed = await _command_claimed(msg, store, manager, thread_id, "swarm", mine=is_slash or bool(task_body))
     if claimed is not None:
         return claimed
 
@@ -155,8 +135,7 @@ async def _try_swarm_command(
     if is_slash:
         # "/swarm ..." → take everything after "/swarm "
         parts = text.split(None, 2)  # ["/swarm", subcommand, rest]
-        if len(parts) < 2:
-            # Just "/swarm" with nothing else → show help
+        if len(parts) < 2 or parts[1].lower() == "help":
             await _send_swarm_reply(msg, store, manager, thread_id,
                 "🐝 **Swarm Commands**\n\n"
                 "/swarm `<worker>` `<task>` — dispatch to one worker\n"
@@ -175,14 +154,10 @@ async def _try_swarm_command(
             )
             return True
         sub = parts[1].lower()
+        if sub == "ls":
+            sub = "list"
         task_body = parts[2] if len(parts) > 2 else ""
-    else:
-        # Bare mention: strip the trigger phrase, keep the rest as the task
-        sub = ""
-        task_body = _extract_swarm_task(text)
 
-    # ── Known subcommands (only for /swarm prefix) ──────────────
-    if is_slash:
         from kazma_core.swarm.registry import saved_workers, worker_refusal
         from kazma_core.swarm.single_operator import swarm_refusal
 
@@ -287,11 +262,11 @@ async def _try_swarm_command(
     # If we reach here, the message triggered swarm intent but didn't
     # match any known subcommand. Treat the full body as a task and
     # auto-route to the best-matching workers via CapabilityRouter.
-    if not task_body:
+    if is_slash and not task_body:
         task_body = text  # fallback: use the full message
 
     # Skip if the extracted task is too short to be meaningful
-    if len(task_body.strip()) < 3:
+    if is_slash and len(task_body.strip()) < 3:
         await _send_swarm_reply(msg, store, manager, thread_id,
             "🐝 What would you like the swarm to do?\n\n"
             "Examples:\n"

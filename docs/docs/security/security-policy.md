@@ -77,9 +77,9 @@ reaches the model in the first place.
 | **Where code runs** (`python_exec`) | With E2B (opt-in): a microVM with its own kernel. With Docker (the default when Docker is present): no network unless the admin grants a Spaces member filtered internet access, a read-only root, no Linux capabilities, an unprivileged user, and caps on memory, CPU and processes. | A kernel exploit: Docker shares your kernel. With neither, code runs as you on the host; production refuses that unless `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`. |
 | **`shell_exec`** | Shells, `env`, unknown binaries, paths outside the workspace, and an allowed binary asked to run another program. In production it is off unless `KAZMA_HOST_SHELL=1`. | What the allowed binaries can do: `git` can commit, `uv` can install a prebuilt package, `pytest` runs a repository's `conftest.py`. It runs on the host. |
 | **The prompt fence** | Untrusted text forging the fence's delimiters, and forged role tokens of five known chat-template patterns. | A model choosing to follow a polite request inside the fence. |
-| **Secrets** | Secrets at rest on disk (the vault, keyed by `KAZMA_VAULT_KEY`). The processes tools start get no `KAZMA_*` variable, no credential-named variable and no URL carrying a password; MCP servers get none of Kazma's secrets. | A process that can read the vault key from the environment. |
+| **Secrets** | The vault uses `KAZMA_VAULT_KEY` for encryption at rest. Kazma filters the environment passed to tool processes and applies a separate environment policy to MCP servers. | A process that can read the vault key from the environment. |
 | **Ways in** | Kazma listens on `127.0.0.1` by default, a network bind needs `KAZMA_SECRET`, and another machine must sign in. A chat app with an empty allowlist answers only its owner (since 2026-11-11); once Spaces is on, a chat app answers only accounts linked to a person's Kazma account. Agent-to-agent (A2A) is off by default and has read tools only. `kazma mcp` refuses a dangerous tool when no Kazma is running to ask you. | Anyone the operator lets in, who acts with the operator's authority when Spaces is off. |
-| **What you add** (skills, MCP servers, packages) | Their tool calls pass the same approval gate. An MCP tool runs without a card only when you listed it in `KAZMA_MCP_SAFE_ALLOWLIST`, approved that call, gave a standing approval that covers it, or marked its server `trust: trusted` (ordinary reads only, and ignored in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`). With Spaces on, the list and the mark count only in the admin's own space. A tool's name is never an approval. | What a skill, server or package does with the rights you give it. A stdio MCP server runs with Kazma's rights. |
+| **What you add** (skills, MCP servers, packages) | Their tool calls pass the same approval gate. With approvals on, a chat asks before calling an MCP tool unless `KAZMA_MCP_SAFE_ALLOWLIST` or an existing approval covers the call. `trust: trusted` applies to the executor’s separate check for ordinary reads. In production that mark requires `KAZMA_MCP_TRUSTED_IN_PROD=1`. With Spaces on, the list and the mark count only in the admin's own space. A tool's name is never an approval. | What a skill, server or package does with the rights you give it. A stdio MCP server runs with Kazma's rights. |
 
 For code you do not trust, the strongest option puts the boundary around
 Kazma, not inside it: run Kazma itself in a virtual machine.
@@ -210,8 +210,9 @@ earlier numbering scheme: it is not a release and gets no fixes.
 
 A release is published by the repository's release workflow, which signs each
 file with Sigstore (keyless, so there is no private key to leak), attaches
-SLSA build provenance, and adds a CycloneDX 1.6 SBOM of the locked
-dependencies and a `SHA256SUMS` file. v0.21.2 is the first release since
+SLSA build provenance, and adds a `SHA256SUMS` file and a CycloneDX 1.6
+SBOM for the locked base dependencies. The export excludes the development
+group and does not request optional extras. v0.21.2 is the first release since
 v0.11.0 published that way; v0.12.0 to v0.21.1 were uploaded by hand and carry
 no signatures. The check that matters most is one command:
 

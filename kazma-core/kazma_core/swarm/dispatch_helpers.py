@@ -229,13 +229,14 @@ def step_findings() -> Iterator[DeadlineFindings]:
 
 
 def step_timeout_result(
-    task: SwarmTask, worker_name: str, effects: Any, *, label: str = "Worker",
+    task: SwarmTask, worker_name: str, effects: Any, *, label: str = "Worker", seconds: float | None = None,
 ) -> WorkerResult:
     """A pattern step that ran out of time. Safe to retry only when it had
     invoked no tool that changes things (Swarm audit SW-E04: it was always
     labelled safe, so a write that ran before the deadline could be repeated).
     *effects* is the step's ``DispatchEffects``."""
-    error = f"{label} '{worker_name}' timed out after {task.timeout:g}s."
+    limit = task.timeout if seconds is None else seconds
+    error = f"{label} '{worker_name}' timed out after {limit:g}s."
     if effects.invoked:
         error += (f" It had run tools that change things ({', '.join(effects.tools)}): "
                   "not retried; inspect their effects.")
