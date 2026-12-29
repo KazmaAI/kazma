@@ -149,20 +149,20 @@ _FRACTION = r"(?:\s++and\s++(?:a\s++half|a\s++quarter|three\s++quarters)\b)?"
 _NEAR = r"(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$"
 _RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)" + _NEAR)
 _RE_ASKED = re.compile(r"\bremind|(?:ذك\u0651?ر|نب\u0651?ه)ي?ني|تذكيري|تنس", re.I)
-_RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|[يت](?:نتهي|وصل|بد[أاإ]|طلع|جي|سكر|فتح)(?:ون)?|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|closes|opens|be(?! (?:sure|great|nice|good))|have|has)\b", re.I)
+_RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|(?:[بس][يتن]|[يت])(?:نتهي|و?صل|بد[أاإ]|طلع|جي|سكر|فتح|سافر|رجع|تجدد|خلص|مطر|نخصم|روح|مشي|زور)(?:ون|وني)?|بسافر|(?:مسافر|راجع|واصل|رايح)\w{0,2}|جاي(?:ين|\w)?|عيد ميلاد(?:ه|ها|هم)|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|renews|travels|flies|comes?|closes|opens|be(?! (?:sure|great|nice|good))|have|has)\b", re.I)
 #: "The baby is asleep so in an hour remind me", «عندي شغل وبعد ساعة ذكرني»: the time opens its own clause.
 _RE_AND_THEN = re.compile(r"(?:\b(?:so|and|but)|\s[-–—]|\sبس|\sو(?=[بع]))\s*(?=(?:please\s+)?(?:in|after|tomorrow|بعد|عقب|باچر|باجر|بكرة|بكره)\b[^,،]{0,40}$)", re.I)
 #: "أن آخذ", "ان ادفع", "أن نروح": my errand after «أن». Not a name ("ان احمد مسافر"), a noun ("ان امتحاني") or kin ("أن أمي").
 _MY_ERRAND = r"(?!(?:[أا](?:حمد|سامه|براهيم|مل|سماء|نور|ياد|يام|يمان|(?:م|بو?|خو?|خت|هل|سرت)(?:ك|ه|ها|هم|نا|كم)?|بو\w+|ستاذ\w*|ول|خر|حد|هم|ذان|نس|شرف|كرم|سعد|مجد|يمن|دهم|يهم|سيل|ريج|يوب|دم|سيا|مال|مير|ميره|مينه|سلام|روى|روي|نوار|منه|سبوع|لمانيا)|آ(?:خر|لاء|دم|سيا|مال|يات))\b)(?:آ\w*[^\Wة]|ألـ*\w+|[أا](?:(?!ل|\w{2,}ا\w(?:نا)?\b)\w*[^\Wية]|شتري|صلي|سوي|ودي|عطي|سقي|مشي|طفي|رمي|نهي|جري|عبي|خلي|كوي|غلي|نادي|رتاح|ختار)|ن(?:أخذ|اخذ|ذهب|روح|دفع|شتري|تصل|حجز|زور|طلع|جدد|سوي|راجع|رسل|كلم))\b"
-_RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:(?:that\b|(?<=remind me )(?=(?:i|we|he|she|they)\b))(?!\s*(?:i|we)(?:['’]ve|\s+have)?\s+(?:(?:need|have|got) to|gotta|(?:must|should)(?! be))\b)|ب?[أاإ]ن(?:ن?ي|نا)?(?!\s+(?:شا|لازم|عليّ|(?:لا|ما)\s+[أاآ]|" + _MY_ERRAND + r")))\b.*", re.I | re.S)
+_RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:(?:that\b|(?<=remind me )(?=(?:i|we|he|she|they)\b))(?!\s*(?:i|we)(?:['’]ve|\s+have)?\s+(?:(?:need|have|got) to|gotta|(?:must|should)(?! be))\b)|(?<![أا]كد )(?<!شيك )(?<!شوف )ب?[أاإ]ن(?:ن?ي|نا)?(?!\s+(?:شا|لازم|عليّ|(?:لا|ما)\s+[أاآ]|" + _MY_ERRAND + r")))\b.*", re.I | re.S)
 #: Around a time and its request: "in an hour or so can you remind me". Other words there tell an event: "in an hour we fly, remind me to pack".
 _RE_TO_ASK = re.compile(r"(?:\W*+(?:or so|(?:from|right) now|today|tonight|at \d[\d:]*+(?: ?[ap]\.?m)?|(?:on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:in the )?(?:morning|afternoon|evening)|(?:i|you|it)['’](?:d|ll|s)"
                         r"|time|exactly|later|then|and|so|please|pls|kindly|just|quick|can|could|will|would|should|must|you|u|i|it|we|want|need|have|like|love|mind|good|great|to|a|make|be|sure|set|give|send|me|also|ok|okay|yes|sure|thanks|thank|kazma|hey|hi|hello"
                         r"|من (?:الان|الحين|اليوم|فضلك)|الحين|اليوم|الساعه \w+|الصبح|المساء?|بالليل|صباحا|مساء|تقريبا|بال[ضظ]بط|ان ?شا(?:ء? ?ا)?لله|لو سمحتي?|رجاء|ارجوك?|ممكن|ابيك|ابيج|ابي|منك|ابغاك|ابغيك|ابغي|اريدك?|احتاجك?|ودي|يا ?ريت|يا|كاظمه|بس|ان|طيب|هل|يمكنك?|يلا|بعدين|شكرا|هلا|مرحبا|السلام عليكم|سلام|(?:صباح|مساء) الخير|حبيبت?ي)\b)*+\W*+"
                         r"(?:(?:if|when|once|unless|اذا|لما|لو)\b[^.;؛!؟?\n]{0,80}?)?(?:remind|[وف]?ت?(?:ذكر|نبه)ي?ني|تذكيري|(?:لا )?تنس)")
-#: "remind me to pack, flight in 3 hours", «ذكرني أجهز، الضيوف بعد ساعتين»: a clause of its own after the request, with no verb.
-_RE_NOUN_EVENT = re.compile(r"[,،.;؛!?؟]\s*+(?:(?:(?:my|our|the) )?(?:flight|exam|test|meeting|appointment|interview|party|wedding|match|game|dinner|lunch|class|train|concert|deadline|\w+['’]s birthday)|ال(?!يوم|حين|ليل|ساع|صبح|مسا|ان\b)\w+|عيد|عرس|موعد\w*|رحله|مباراه|امتحان|اختبار|اجتماع|حفله)\b[^,،.;؛!?؟]*+$")
-_RE_ANSWER = re.compile(r"(?:(?:yes|no|ok|okay|please|make it|let's say|snooze|set an? (?:timer|alarm)|wait|remind me|reminder|for"
+#: "remind me to pack, flight in 3 hours", "cancel it before it renews in 3 days", «ذكرني أجهز، الضيوف بعد ساعتين»: a clause of its own after the request.
+_RE_NOUN_EVENT = re.compile(r"(?:\b(?:because|cuz|since|before|until|till) (?:i|we|he|she|it|they|my|our|the|his|her|their)\b|(?<!\w)(?:قبل (?:ما|لا|ال(?!نوم))|لان(?:ي|ه|ها|هم|نا)?\b)|[,،.;؛!?؟]\s*+(?:(?:i|we|he|she|it|they)\b|(?:my|our|the|his|her|their) \w+ (?:\w+s|will)\b|(?:(?:(?:my|our|the) )?(?:flight|exam|test|meeting|appointment|interview|party|wedding|match|game|dinner|lunch|class|train|concert|deadline|\w+['’]s birthday)|ال(?!يوم|حين|ليل|ساع|صبح|مسا|ان\b)\w+|عيد|عرس|زفاف|زواج|\w?خر (?:يوم|موعد)|موعد\w*|رحله|مباراه|امتحان|اختبار|اجتماع|حفله)\b))(?:(?!remind|ذكر|نبه)[^,،.;؛!?؟])*+$")
+_RE_ANSWER = re.compile(r"(?:(?:yes|no|ok|okay|please|make it|let's say|snooze|(?:set )?(?:an? )?(?:timer|alarm)|wait|remind me|reminder|for"
                         r"|اي|لا|نعم|طيب|تمام|زين|بس|مو الحين|لو سمحتي?|خلها|خليها|اجلها|حطي? منبه|ذكريني|ذكرني)\b\W*+)*")
 _RE_N_UNITS_EN = re.compile(
     rf"(?<!\d)(\d++|\b(?a:{_alternatives(_COUNTS_EN)})(?={_FRACTION}\s++{_UNIT_PATTERN}\b))"
@@ -808,7 +808,7 @@ def _delays(norm: str):
                   or re.search(r"\b(?:بكره|باچر|باجر|غدا) قبل\b", left) and (left.endswith("ب") or phrase.startswith("ب")))
         # A reported event or a deadline for the errand gives no reminder time.
         clause = re.split(r"[,،.;؛!?؟]", prefix)[-1].strip()
-        reported = (_RE_EVENT.search(re.sub(r"(?<=\b(?:me|us) )to \w+|\b(?:have (?:got )?to|to|must|should) (?!leave|be )\w+", "", clause))
+        reported = (_RE_EVENT.search(re.sub(r"\b(?:to )?(?:(?:check|see) (?:if|whether|that)|make sure|ensure)\b.*|(?<=\b(?:me|us) )to \w+|\b(?:have (?:got )?to|to|must|should) (?!leave|be )\w+", "", clause))
                     or asked >= end and (clause and not (_RE_ANSWER.fullmatch(clause) or _RE_TO_ASK.fullmatch(clause + " remind")) or not _RE_TO_ASK.match(folded, end))
                     or 0 <= asked < m.start() and _RE_NOUN_EVENT.search(prefix)
                     or cue and cue[1] in ("within", "خلال", "في غضون"))
