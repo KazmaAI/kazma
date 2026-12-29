@@ -62,7 +62,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kazma_core.backup.copy_window import SWEEP_MINUTES
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
 
 logger = logging.getLogger(__name__)
@@ -82,6 +81,7 @@ STALE_AFTER_S = 15 * 60.0
 #: A base backup is taken this often; two are kept.
 BASE_EVERY_S = 7 * 86400.0
 BASE_KEEP = 2
+_OFF = "Database archiving is off."
 _SEGMENT = re.compile(r"^[0-9A-F]{24}$")
 _START = re.compile(r"START WAL LOCATION: [0-9A-F/]+ \(file ([0-9A-F]{24})\)")
 
@@ -163,19 +163,17 @@ def prepare_steps(platform: Any, archive_dir: Path) -> list[Any]:
 
 
 def archiver_status(dsn: str) -> dict[str, Any]:
-    """Read archive health, the server start and its current write position in one visit."""
+    """Read archive health and the last segment the server finished writing."""
     import psycopg
-
-    from kazma_core.db.availability import SERVER_START_SQL
 
     with psycopg.connect(dsn, connect_timeout=5, autocommit=True) as conn:
         mode = conn.execute("SHOW archive_mode").fetchone()[0]
-        started = conn.execute(SERVER_START_SQL).fetchone()[0]
         row = conn.execute(
             "SELECT archived_count, last_archived_wal, extract(epoch FROM last_archived_time), "
             "failed_count, last_failed_wal, extract(epoch FROM last_failed_time), "
             "extract(epoch FROM stats_reset), "
-            "CASE WHEN NOT pg_is_in_recovery() THEN pg_current_wal_insert_lsn()::text END "
+            "CASE WHEN NOT pg_is_in_recovery() THEN pg_walfile_name(pg_current_wal_insert_lsn() "
+            "- pg_size_bytes(current_setting('wal_segment_size'))) END "
             "FROM pg_stat_archiver"
         ).fetchone()
     return {
@@ -184,7 +182,7 @@ def archiver_status(dsn: str) -> dict[str, Any]:
         "failed_count": int(row[3] or 0), "last_failed_wal": row[4],
         "last_failed_at": float(row[5]) if row[5] is not None else None,
         "stats_reset_at": float(row[6]) if row[6] is not None else None,
-        "started_at": started, "wal_position": row[7],
+        "finished_wal": row[7],
     }
 
 
@@ -352,7 +350,7 @@ def archive_problem(
     stats = "judged from the server's archive statistics (pg_stat_archiver)"
     folder_src = "judged from the newest segment in the archive folder"
     if status.get("mode") != "on":
-        evidence.cause = "Database archiving is off."
+        evidence.cause = _OFF
         return f"archive_mode is off: the server keeps no WAL; {stats}"
     if _archiver_failing(status):
         evidence.cause = "The last copy failed."
@@ -367,6 +365,7 @@ def archive_problem(
             source = f"{note}; {stats}"
     if evidence.last_at is None:
         evidence.cause = "No archived copy was found."
+        evidence.age_only = True  # a new server copies its first segment within minutes
         return f"nothing has been archived yet; {source}"
     if now - evidence.last_at > STALE_AFTER_S:
         evidence.age_only = True
@@ -681,56 +680,76 @@ def _superuser_password() -> str:
         return ""
 
 
-@dataclass(frozen=True)
-class _StaleSample:
-    folder: Path
-    started: str | None
-    at: float
-    position: str | None
+#: An open alert is told again this often, and at once when its cause changes.
+REMIND_S = 12 * 3600.0
+#: The last archived segment at a sweep that saw a later, finished one wait.
+_waiting_after: str | None = None
+#: No chat app took the open alert: the next sweep sends it again.
+_undelivered = False
 
 
-_pending_stale: _StaleSample | None = None
+def _delivered(result: bool | None) -> None:
+    global _undelivered
+    _undelivered = result is False
+
+
+def _segment_waits(status: dict[str, Any], archive_dir: Path) -> str | None:
+    """The last archived segment when the server finished a later one, else None."""
+    last = str(status.get("last_archived_wal") or "")[:24]
+    if not last and archive_dir.is_dir():
+        last = max((p.name for p in archive_dir.iterdir() if _SEGMENT.fullmatch(p.name)), default="")
+    return last if str(status.get("finished_wal") or "") > last else None
 
 
 def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict[str, Any],
-                   archive_dir: Path, now: float) -> None:
+                   archive_dir: Path, now: float) -> bool:
+    """Say what changed. True when archiving is on again after it was off: what was written meanwhile was never
+    copied, so a restore to a later time needs a new base backup."""
     from kazma_core.observability.ops_alerts import alert
     from kazma_core.observability.outage_pages import note_outage_page, outage_page_owed, settle_outage_page
 
-    global _pending_stale
+    global _waiting_after
     key = "backup.wal_archive_stale"
-    previous, _pending_stale = _pending_stale, None
     owed = outage_page_owed(key)
-    if not problem:
-        if owed and alert("backup.wal_archive_stale.resolved", "The database archive is current again",
-                          severity="info", cooldown_s=0):
-            settle_outage_page(key)
-        return
-    if owed:
-        return
+    previous, _waiting_after = _waiting_after, None
     if evidence.age_only:
-        # Warn on age only after two successive stale sweeps of the same database run with new WAL between them.
-        sample = _StaleSample(archive_dir, status.get("started_at"), now, status.get("wal_position"))
-        _pending_stale = sample
-        if not previous or previous.folder != sample.folder or previous.started != sample.started:
-            return
-        elapsed = now - previous.at
-        interval = SWEEP_MINUTES * 60
-        if 0 <= elapsed < interval:
-            _pending_stale = previous
-            return
-        if elapsed < 0 or elapsed >= 2 * interval:
-            return
-        if sample.position is not None and sample.position == previous.position:
-            return
+        # Age alone counts only when a finished segment waits for its copy at two sweeps in a row: a server that
+        # just started, slept or has nothing to write has none waiting.
+        _waiting_after = _segment_waits(status, archive_dir)
+        if _waiting_after is None:
+            problem = None
+        elif not owed and previous != _waiting_after:
+            return False
+    if not problem:
+        if not owed:
+            return False
+        gap = owed.get("cause") == _OFF
+        since = _at(owed["since"])
+        detail = (f"Archiving is on again. You cannot restore to a time between {since} and the next base backup; "
+                  "Kazma makes one now." if gap else
+                  f"It was behind from {since}. You can restore the database up to now again.")
+        if _undelivered or alert("backup.wal_archive_stale.resolved", "The database archive is current again",
+                                 detail, severity="info", cooldown_s=0):
+            settle_outage_page(key)
+            return gap
+        return False
+    if owed and not _undelivered and owed.get("cause") == evidence.cause and \
+            now - float(owed.get("paged_at") or 0) < REMIND_S:
+        return False
     detail = "The latest restore time is unknown."
     if evidence.last_at is not None:
-        when = time.strftime("%H:%M on %Y-%m-%d (%z)", time.localtime(evidence.last_at))
-        detail = f"You can restore the database only up to {when}."
+        detail = f"You can restore the database only up to {_at(evidence.last_at)}."
     logger.warning("[backup] WAL archive: %s", problem)
-    if alert(key, "The database archive is behind", f"{evidence.cause} {detail}".strip(),
-             severity="warn", cooldown_s=0):
-        note_outage_page(key, since=now)
+    if alert(key, "The database archive is behind",
+             f"{evidence.cause} {detail} What to do: check that the disk is not full, then run kazma setup postgres "
+             "on this computer. Kazma tells you when it is solved.".strip(),
+             severity="warn", cooldown_s=0, on_delivery=_delivered):
+        note_outage_page(key, since=owed["since"] if owed else now, cause=evidence.cause)
+    return False
+
+
+def _at(when: float) -> str:
+    return time.strftime("%H:%M on %Y-%m-%d", time.localtime(when))
 
 
 def wal_sweep(now: float | None = None) -> str:
@@ -738,12 +757,10 @@ def wal_sweep(now: float | None = None) -> str:
     from kazma_core.db.backend import get_database_url
     from kazma_core.postgres_service import read_record
 
-    global _pending_stale
     record = read_record().get("postgres") or {}
     archive_dir = archive_dir_for(record)
     dsn = get_database_url() or ""
     if archive_dir is None or not dsn.startswith(("postgres://", "postgresql://")):
-        _pending_stale = None
         return "not set up"
     now = time.time() if now is None else now
     import psycopg
@@ -753,14 +770,13 @@ def wal_sweep(now: float | None = None) -> str:
     try:
         status = archiver_status(dsn)
     except (psycopg.Error, OSError) as exc:
-        _pending_stale = None
         return f"not read ({type(exc).__name__})"
     evidence = _ArchiveEvidence()
     problem = archive_problem(status, now, archive_dir=archive_dir, evidence=evidence)
-    _archive_alert(problem, evidence, status, archive_dir, now)
+    gap = _archive_alert(problem, evidence, status, archive_dir, now)
     root = _base_root(record)
     newest = _base_backups(root)
-    if not newest or now - int(newest[0].name) >= BASE_EVERY_S:
+    if gap or not newest or now - int(newest[0].name) >= BASE_EVERY_S:
         password = _superuser_password()
         if password:
             try:

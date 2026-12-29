@@ -328,8 +328,8 @@ def _same_identity(theirs: tuple[str, str, str], mine: tuple[str, str, str], *,
 #: When a running server started, to the microsecond, as text no session
 #: setting changes. Any login may read it, and no two servers share one: a
 #: copy of the cluster, which has its identifier, was started on its own.
-SERVER_START_SQL = ("SELECT pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC', "
-                    "'YYYYMMDDHH24MISSUS')")
+_STARTED_SQL = ("SELECT pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC', "
+                "'YYYYMMDDHH24MISSUS')")
 
 
 def same_server_now(dsn: str, ask: Callable[[str], str], *, timeout: float = 10.0) -> bool:
@@ -340,8 +340,8 @@ def same_server_now(dsn: str, ask: Callable[[str], str], *, timeout: float = 10.
     import psycopg
 
     with psycopg.connect(dsn, autocommit=True, connect_timeout=max(1, int(timeout))) as conn, conn.cursor() as cur:
-        ours = str(_first(cur, SERVER_START_SQL) or "")
-    return bool(ours) and ask(SERVER_START_SQL).strip() == ours
+        ours = str(_first(cur, _STARTED_SQL) or "")
+    return bool(ours) and ask(_STARTED_SQL).strip() == ours
 
 
 def kazma_database(dsn: str | None, *, or_its_server: bool = False, by_identity: bool | None = None,

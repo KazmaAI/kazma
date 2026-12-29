@@ -2,6 +2,7 @@
 
 **Install** · Kazma tells you how far you can restore the database and lets you know when the archive catches up.
 
-After a restart or wake, Kazma gives the database 15 minutes to archive new
-changes. If archiving is off or a copy failed, it warns you on the first check.
-The recovery message still arrives if Kazma restarts in between.
+Kazma warns only when changes wait to be archived at two checks in a row, so a
+restart, a sleeping PC or a quiet database causes no warning. If archiving is off
+or a copy failed, it warns you on the first check. It reminds you every 12 hours
+and says when it is solved, even if Kazma restarted in between.

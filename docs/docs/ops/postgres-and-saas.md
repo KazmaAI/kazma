@@ -487,12 +487,14 @@ before it calls the archive stale (15 minutes). The folder is the data
 folder's `postgres-<major>/wal_archive` when one is chosen, otherwise the
 absolute archive path from setup. The log says which source it used.
 
-If the last copy is over 15 minutes old, Kazma checks again at the next
-15-minute sweep. It warns you if the database has written more changes
-and the archive is still behind. A restart or a missed sweep starts the
-check over. Archiving turned off, a failed copy or no copy at all triggers
-an immediate warning. The warning gives the latest known restore time.
-Kazma tells you once when the archive catches up, even after a restart.
+If the last copy is over 15 minutes old, Kazma warns you only when a full
+log file still waits to be copied at two sweeps in a row. A database that
+just started, slept or wrote nothing causes no warning. Archiving turned
+off or a failed copy triggers an immediate warning. The warning gives the
+latest known restore time and repeats every 12 hours until it is solved, or
+at once when the cause changes. Kazma tells you once when the archive catches
+up, even after a restart. If archiving had been off, Kazma makes a new base
+backup then, because the time in between cannot be restored.
 
 With the saved superuser password, it takes a base backup every week
 (`pg_basebackup` into `kazma-data/backups/pg/base-18/`, two kept; `base/`
