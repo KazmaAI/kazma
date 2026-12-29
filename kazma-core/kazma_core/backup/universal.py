@@ -239,10 +239,10 @@ async def _prune_offsite(
     deleted), ``prune_error`` (why one or all could not be), ``prune_left``
     (copies the time budget left for the next run).
     """
-    if not complete:
-        return {"prune_skipped": "incomplete backup"}
     if keep <= 0:
         return {}
+    if not complete:
+        return {"prune_skipped": "incomplete backup"}
     try:
         return await _prune_offsite_steps(list_names, delete_one, pattern, current, keep)
     except _prune_errors() as exc:  # a prune must never fail the backup
@@ -1577,6 +1577,8 @@ def _alert_on_backup_gaps(
     try:
         from kazma_core.observability.ops_alerts import alert
 
+        growing = (" Old copies on the other server are deleted only after a complete backup: until then every "
+                   "run adds one.") if offsite.get("prune_skipped") else ""
         if db_fail:
             alert(
                 "backup.databases_failed",
@@ -1584,7 +1586,7 @@ def _alert_on_backup_gaps(
                 (
                     "The local backup is incomplete. A database written "
                     "continuously can starve the copy — check for a long-held "
-                    "write lock on the named store, then disk space."
+                    "write lock on the named store, then disk space." + growing
                 ),
                 severity="critical",
             )
@@ -1603,7 +1605,7 @@ def _alert_on_backup_gaps(
                 details.append(
                     "The copy could not read them (a lock held by another "
                     "program, or permissions). The backup is incomplete until "
-                    "they copy; the newest complete backup is kept meanwhile."
+                    "they copy; the newest complete backup is kept meanwhile." + growing
                 )
             if links_out:
                 titles.append(f"The backup leaves out {len(links_out)} link(s): {named(links_out, most=3)}.")

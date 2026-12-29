@@ -684,8 +684,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Keep cloud copies",
     },
     "settings.offsite_keep_hint": {
-        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد كل رفع ناجح تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
-        "en": "How many copies Kazma keeps in the cloud. After every upload that succeeds it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
+        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد رفع كل نسخة احتياطية مكتملة تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
+        "en": "How many copies Kazma keeps in the cloud. After every complete backup it uploads, it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
     },
     # The backup folder on this computer (backup.folder_copy).
     "settings.bkf.heading": {

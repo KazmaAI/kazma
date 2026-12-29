@@ -98,7 +98,7 @@ class _BackupResult(list[Path]):
 
 
 def _restorable(path: Path) -> bool:
-    return is_memory_backup_name(path.name) and not path.is_symlink() and bool(_memory_backup_bytes(path))
+    return is_memory_backup_name(path.name) and not path.is_symlink() and bool(_memory_backup_bytes(path, whole=True))
 
 
 def saved_memory_available(name: str) -> bool:
@@ -279,8 +279,9 @@ def memory_backup_path(name: str) -> Path | None:
     return Path(backups_dir()) / f"{_memory_backup_prefix()}_{stamp}.db"
 
 
-def _memory_backup_bytes(path: Path) -> int:
-    """Size of the SQLite pages to copy, or zero for an unreadable or unrelated file."""
+def _memory_backup_bytes(path: Path, *, whole: bool = False) -> int:
+    """Size of the SQLite pages to copy, or zero for an unreadable or unrelated file.
+    With *whole*, zero for a damaged page too (every page is read)."""
     import sqlite3
     from contextlib import closing
     from kazma_core.db.sqlite_session import connect_read_only
@@ -288,7 +289,7 @@ def _memory_backup_bytes(path: Path) -> int:
     try:
         with closing(connect_read_only(path, snapshot=True)) as conn:
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if _MEMORY_TABLES <= names:
+            if _MEMORY_TABLES <= names and (not whole or conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"):
                 return conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
     except (OSError, ValueError, sqlite3.Error):
         return 0

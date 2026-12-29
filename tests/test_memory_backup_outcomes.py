@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -145,9 +146,37 @@ def test_last_restorable_memory(mem, same_second):
     assert backup._memory_backup_bytes(state) > 0
     assert len(list(queue.parent.glob("memory_ops_*.db"))) == 7
     if not same_second:
-        mem.mp.setattr(backup, "_memory_backup_bytes", lambda path: 1)
+        mem.mp.setattr(backup, "_memory_backup_bytes", lambda path, **_: 1)
         backup.prune_old_backups(retention=6)
         assert not state.exists()
+
+
+def test_damaged_pages_never_push_out_the_last_good_memory(mem, tmp_path):
+    mem.db.execute("CREATE TABLE more AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99) "
+                   "SELECT randomblob(3000) FROM n")
+    mem.db.commit()
+    good, _ = backup.perform_native_backups()
+    os.utime(good, (1, 1))
+    live = tmp_path / "live" / "memory_state.db"
+    live.parent.mkdir()
+    live.write_bytes(good.read_bytes()[:-40 * 4096] + b"\xff" * 40 * 4096)
+    mem.mp.setattr(paths, "primary_memory_db", lambda: str(live))
+    ticks = iter(range(1000, 1008))
+    mem.mp.setattr(backup, "time", SimpleNamespace(time=lambda: next(ticks)))
+    for _ in range(8):
+        assert backup.perform_native_backups(retention=7).failed == [STATE]
+    assert good.is_file()
+
+
+@pytest.mark.parametrize("gap", [{"db_fail": 1}, {"db_fail": 0, "files_failed": 1}], ids=["database", "file"])
+def test_the_alert_says_that_offsite_copies_add_up(monkeypatch, gap):
+    alarm = Mock()
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", alarm)
+    for offsite in ({"ok": True}, {"ok": True, "prune_skipped": "incomplete backup"}):
+        universal._alert_on_backup_gaps(offsite, **gap)
+        assert ("every run adds one" in alarm.call_args.args[2]) == ("prune_skipped" in offsite)
+    keep_all = universal._prune_offsite(None, None, pattern=universal._NATIVE_COPY, current="1.zip", keep=0, complete=False)
+    assert asyncio.run(keep_all) == {}
 
 
 @pytest.mark.parametrize(("result", "expected"), [
