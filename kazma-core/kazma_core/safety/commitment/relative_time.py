@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search
 from kazma_core.number_words import AR, EN
 
 logger = logging.getLogger(__name__)
@@ -97,32 +98,18 @@ _AR_FORM_TO_SECS: dict[str, tuple[int, int | None]] = {
 }
 
 
-def _lead_seconds(count: float, unit: str) -> float | None:
-    """Resolve (count, unit) → seconds, checking EN then AR tables."""
-    u = unit.strip().lower()
-    if u in _UNIT_SECONDS_EN:
-        return count * _UNIT_SECONDS_EN[u]
-    # AR keys are case-sensitive. _UNIT_SECONDS_AR never existed (only
-    # _UNIT_SECONDS_EN and _AR_FORM_TO_SECS do), so this branch was a latent
-    # NameError — unreachable today only because EN regexes don't emit AR
-    # tokens. Use the real AR table (value is a (seconds, _) tuple) (audit).
-    if unit in _AR_FORM_TO_SECS:
-        per, _ = _AR_FORM_TO_SECS[unit]
-        return count * per
-    return None
-
-
 # ──────────────────────────────────────────────────────────────────────────
 # Regexes — relative time phrases (compiled once)
 # ──────────────────────────────────────────────────────────────────────────
 
 _COUNTS_EN: dict[str, float] = {word: n for word, n in EN.items() if 0 < n <= 90}
 _COUNTS_EN.update({"a": 1, "an": 1, "a couple of": 2, "half an": .5, "half a": .5,
+                   "a quarter of an": .25, "three quarters of an": .75, "a hundred": 100,
                    **{f"{tens}{sep}{one}": n + m for tens, n in EN.items() if 20 <= n <= 90
                       for one, m in EN.items() if 1 <= m <= 9 for sep in ("-", " ")}})
 _COUNTS_AR: dict[str, float] = {word: n for word, n in AR.items() if 0 < n <= 90}
 _COUNTS_AR.update({"ست": 6, "نص": .5, "نصف": .5, "ربع": .25, "ثلث": 1 / 3,
-                   "حدعش": 11, "احدعشر": 11, "اثنعش": 12, "اثنعشر": 12})
+                   "ميه": 100, "حدعش": 11, "احدعشر": 11, "اثنعش": 12, "اثنعشر": 12})
 _TENS_AR = {word: n for word, n in _COUNTS_AR.items() if 20 <= n <= 80}
 _AND_TENS_AR = {"و" + word: n for word, n in _TENS_AR.items()}
 _ONE_STEMS = {"احد": 1, "احدي": 1}
@@ -132,7 +119,7 @@ _TEEN_STEMS = {**_ONE_STEMS, "اثنا": 2, "اثني": 2, "اثنتا": 2, "ا�
 def _arabic_count(raw: str) -> float:
     if raw.isdigit():
         return int(raw)
-    first, *rest = raw.replace("ة", "ه").split()
+    first, *rest = raw.split()
     if not rest:
         return _COUNTS_AR[first]
     if rest[0] in ("عشر", "عشره"):
@@ -141,7 +128,7 @@ def _arabic_count(raw: str) -> float:
 
 
 def _alternatives(words) -> str:
-    return "|".join(re.escape(w).replace(r"\ ", r"\s++").replace("ه", "[هة]") for w in words)
+    return "|".join(re.escape(w).replace(r"\ ", r"\s++") for w in words)
 
 
 def _arabic_counts() -> str:
@@ -150,7 +137,7 @@ def _arabic_counts() -> str:
         if _COUNTS_AR[word] >= 3:
             for suffix in ("طعش", "طعشر", "تعش", "تعشر"):
                 _COUNTS_AR[word + suffix] = _COUNTS_AR[word] + 10
-    return (rf"(?:{_alternatives(_TEEN_STEMS)}|{_alternatives(ones)})\s++عشر[هة]?"
+    return (rf"(?:{_alternatives(_TEEN_STEMS)}|{_alternatives(ones)})\s++عشره?"
             rf"|(?:{_alternatives(_ONE_STEMS)}|{_alternatives(ones)})\s++و\s*+(?:{_alternatives(_TENS_AR)})"
             rf"|{_alternatives(_COUNTS_AR)}")
 
@@ -158,11 +145,16 @@ def _arabic_counts() -> str:
 # Keep the two captures (count, unit) and the existing digit grammar.
 # Words need a complete unit: "one daytime trip" is not a delay.
 _UNIT_PATTERN = r"(?:min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?)"
-_HALF = r"(?:\s++and\s++a\s++half\b)?"
-_RE_IN_N_EN = re.compile(r"\b(?:in|after|within)$")
+_FRACTION = r"(?:\s++and\s++(?:a\s++half|a\s++quarter|three\s++quarters)\b)?"
+_NEAR = r"(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$"
+_RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)" + _NEAR)
+_RE_ASKED = re.compile(r"\bremind|(?:ذكر|نبه)ي?ني|تذكيري|تنس", re.I)
+_RE_EVENT = re.compile(r"\b(?:that|ان|عندي|موعدي|رحلتي|ينتهي|يوصلون|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|have|has)\b", re.I)
+_RE_ANSWER = re.compile(r"(?:(?:yes|no|ok|okay|please|make it|let's say|snooze|set an? (?:timer|alarm)|wait|remind me|reminder|for"
+                        r"|اي|لا|نعم|طيب|لو سمحتي?|خلها|خليها|اجلها|حطي? منبه|ذكريني|ذكرني)\b\W*+)*")
 _RE_N_UNITS_EN = re.compile(
-    rf"(?<!\d)(\d++|\b(?a:{_alternatives(_COUNTS_EN)})(?={_HALF}\s++{_UNIT_PATTERN}\b))"
-    rf"{_HALF}\s++({_UNIT_PATTERN}){_HALF}", re.IGNORECASE)
+    rf"(?<!\d)(\d++|\b(?a:{_alternatives(_COUNTS_EN)})(?={_FRACTION}\s++{_UNIT_PATTERN}\b))"
+    rf"{_FRACTION}\s++({_UNIT_PATTERN}){_FRACTION}", re.IGNORECASE)
 # bare calendar relatives
 _RE_CALENDAR_EN = re.compile(
     r"\b((?:the\s+)?day\s+after\s+tomorrow|tomorrow|next\s+week|next\s+month)\b",
@@ -202,12 +194,12 @@ _RE_AR_UNIT = re.compile(
     # Only words take a leading ب. Digits can directly follow a unit.
     r"(?:(?:(?=\d)|(?<=\bو)|(?<!\w)(?:بـ*+(?=[ء-ي]))?)"
     rf"(?P<num>(?<!\d)\d++|(?:{_arabic_counts()})(?=\s)))?(?<!\s)\s*+"
-    r"(?:(?<=\bب)|(?<![\u0621-\u063a\u0641-\u064a]))(?P<unit>شهرين|يومين|ساعتين|أسبوعين|اسبوعين|دقيقتين|يوما|شهور|"
-    r"يوم|ايام|أيام|ساعة|ساعه|ساعات|أسبوع|اسبوع|أسابيع|اسابيع|دقيقة|دقيقه|دقائق|دقايق|شهر|أشهر|اشهر)"
+    r"(?:(?<=\bب)|(?<=\bو)|(?<![\u0621-\u063a\u0641-\u064a]))(?P<unit>شهرين|يومين|ساعتين|اسبوعين|دقيقتين|يوما|شهور|"
+    r"يوم|ايام|ساعة|ساعه|ساعات|اسبوع|اسابيع|دقيقه|دقايق|شهر|اشهر)"
     r"(?![\u0621-\u063a\u0641-\u064a])"
-    r"(?:\s++(?:و\s*+(?:نصف?|ربع)|[اإ]لا\s++ربع)\b)?"
+    r"(?:\s++(?:و\s*+(?:نصف?|ربع|ثلث)|الا\s++(?:ربع|ثلث))\b)?"
 )
-_RE_AR_DIR = re.compile(r"(?<!\w)[وف]?(بعد|قبل|لمد[ةه])(?![ء-ي])")
+_RE_AR_DIR = re.compile(r"(?<!\w)[وف]?قبل(?![ء-ي])")
 # Direction cue (before/after the event) — English
 _RE_BEFORE_EVENT_EN = re.compile(
     r"\b(before|prior\s+to|ahead\s+of)\b", re.IGNORECASE
@@ -486,12 +478,15 @@ def is_recurring_request(text: str | None) -> bool:
 
 
 _RE_CLOCK_EN = re.compile(
-    r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?![\d:])", re.IGNORECASE)
+    r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
+_RE_CLOCK_NAMED = re.compile(
+    r"\bat\s+(?:noon|midday|midnight|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:am|pm|o'clock|in the|at night)\b)"
+    r"|(?<!\w)(?:الساعة|الساعه)", re.IGNORECASE)
 _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة)\s*(\d{1,2})(?::(\d{2}))?\s*"
-    r"(الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|الليل|بالليل|ليلا|ليلاً)?"
+    r"(الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
-_AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "الليل", "بالليل", "ليلا", "ليلاً")
+_AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
 
 
 def _clock_in_text(text: str | None) -> tuple[int, int] | None:
@@ -504,7 +499,7 @@ def _clock_in_text(text: str | None) -> tuple[int, int] | None:
         if ampm:
             if not 1 <= hour <= 12:
                 return None
-            hour = hour % 12 + (12 if ampm == "pm" else 0)
+            hour = hour % 12 + (12 if ampm in ("pm", "in the afternoon", "in the evening", "at night") else 0)
     else:
         m = _RE_CLOCK_AR.search(norm)
         if not m:
@@ -747,31 +742,32 @@ _RE_MONTH_NAME_DATE = re.compile(
 
 def _durations(text: str):
     """Read each amount once, joining adjacent parts of a single delay."""
-    folded = re.sub(r"[\u064b-\u065f\u0670]", "", text).translate(str.maketrans("أإآى", "اااي"))
     forms = {"ساعه": "ساعة", "دقيقه": "دقيقة", "دقايق": "دقائق", "يوما": "يوم", "شهور": "اشهر"}
-    for pattern, norm in ((_RE_AR_UNIT, folded), (_RE_N_UNITS_EN, text)):
-        previous, end, seconds = None, 0, 0.0
-        for m in pattern.finditer(norm):
+    for pattern in (_RE_AR_UNIT, _RE_N_UNITS_EN):
+        previous, end, seconds, last = None, 0, 0.0, 0.0
+        for m in pattern.finditer(text):
             num, unit = m.groups()
             if pattern is _RE_AR_UNIT:
-                unit = forms.get(unit, unit)
-                count = _arabic_count(num) if num else _AR_FORM_TO_SECS[unit][1]
+                size, count = _AR_FORM_TO_SECS[forms.get(unit, unit)]
+                if num:
+                    count = _arabic_count(num)
                 if count is None:
                     continue
-                tail = norm[m.end(2):m.end()]
+                tail = text[m.end(2):m.end()]
                 if tail:
-                    count += -.25 if "الا" in tail else .25 if "ربع" in tail else .5
+                    count += (-1 if "الا" in tail else 1) * (.25 if "ربع" in tail else 1 / 3 if "ثلث" in tail else .5)
             else:
-                if unit.lower() == "day" and _RE_CALENDAR_EN.match(norm, m.start(2)):
+                if unit == "day" and _RE_CALENDAR_EN.match(text, m.start(2)):
                     continue
-                count = int(num) if num.isdigit() else _COUNTS_EN[" ".join(num.lower().split())]
-                if m.end() > m.end(2) or norm[m.end(1):m.start(2)].strip():
-                    count += .5
-            part = _lead_seconds(count, unit)
-            if part is None:
-                continue
-            if previous and norm[end:m.start()].strip().lower() in ("and", "و"):
-                seconds += part
+                size = _UNIT_SECONDS_EN[unit]
+                count = int(num) if num.isdigit() else _COUNTS_EN[num]
+                extra = text[m.end(1):m.start(2)] + text[m.end(2):m.end()]
+                count += .75 if "three" in extra else .25 if "quarter" in extra else .5 if extra.strip() else 0
+            part = count * size
+            joint = text[end:m.start()].strip() if previous and size < last else None
+            last = size
+            if joint in ("and", "و", "الا"):
+                seconds += -part if joint == "الا" else part
             else:
                 if previous:
                     yield previous, end, seconds
@@ -779,6 +775,45 @@ def _durations(text: str):
             end = m.end()
         if previous:
             yield previous, end, seconds
+
+
+def _delays(norm: str):
+    """Keep explicit reminder delays ahead of calendar days, and errand lengths behind them."""
+    exprs: list[TimeExpression] = []
+    delays: list[TimeExpression] = []
+    lengths: list[TimeExpression] = []
+    bare_day = re.fullmatch(r"يوم\s++ال\w++", norm.strip())
+    folded = fold_for_search(norm)
+    asked = max((a.start() for a in _RE_ASKED.finditer(folded)), default=-1)
+    for m, end, seconds in _durations(folded):
+        phrase = folded[m.start():end]
+        left = folded[max(0, m.start() - 64):m.start()].rstrip()
+        right = folded[end:end + 32].lstrip()
+        cue = _RE_CUE.search(left)
+        prefix = left[:cue.start()].rstrip() if cue else left
+        direct = re.search(r"\b(?:(?:remind|ping|wake) (?:me|us)(?: up)?|ت?(?:ذكر|نبه)ي?ني)$", prefix)
+        before = ((direct or prefix.endswith(("tomorrow", "next week", "next month"))) and _RE_BEFORE_EVENT_EN.match(right)
+                  or re.search(r"\b(?:ذكر|نبه)ي?ني قبل\b", left)
+                  or re.search(r"\b(?:بكره|باچر|باجر|غدا) قبل\b", left) and (left.endswith("ب") or phrase.startswith("ب")))
+        # A reported event or a deadline for the errand gives no reminder time.
+        clause = re.split(r"[,،.;؛!?؟]", prefix)[-1].strip()
+        reported = (_RE_EVENT.search(clause) or (asked >= end and clause and not _RE_ANSWER.fullmatch(clause))
+                    or cue and cue[1] in ("within", "خلال", "في غضون"))
+        answer = (_RE_ANSWER.fullmatch(left) and (left or right.strip(" .,!?،؟") in ("", "please", "لو سمحت", "لو سمحتي"))
+                  and not re.match(r"(?:before|after|of|and(?! remind)|بعد|قبل|من)\b|ال", right))
+        delay = (cue or re.match(r"(?:later|from now)\b", right) or answer or bare_day
+                 or left.endswith((",", "،")) and not right and _RE_ASKED.search(left))
+        if re.search(r"\b(?:not|but|مو|لكن)\b", prefix) or cue and cue[1] in ("in less than", "باقل من") and not (m[1] or "").isdigit():
+            delay = False
+        if before:
+            target, kind = exprs, "relative_before_event"
+        elif delay and (direct or not reported):
+            target, kind = exprs if direct else delays, "relative_from_now"
+        else:
+            target, kind = lengths, "duration"
+        target.append(TimeExpression(phrase, kind, timedelta(seconds=seconds), direction="before" if before else "after"))
+
+    return exprs, delays, lengths
 
 
 def parse_time_expressions(
@@ -789,34 +824,7 @@ def parse_time_expressions(
     A date and time the user typed without an offset is in *zone* (the
     operator's), UTC when it is None."""
     norm = normalize_digits(text or "")
-    exprs: list[TimeExpression] = []
-    delays: list[TimeExpression] = []
-    lengths: list[TimeExpression] = []
-    standalone = norm.strip()
-    # Keep the bare timing argument "يوم <weekday>" separate from a sentence.
-    bare_day = re.fullmatch(r"يوم\s++ال\w++", standalone)
-    # Only a delay attached to the request outranks a named day. A length
-    # in the errand ("take two days off") cannot fire a reminder by itself.
-    for m, end, seconds in _durations(norm):
-        phrase = m.string[m.start():end]
-        left = m.string[max(0, m.start() - 64):m.start()].lower().rstrip()
-        right = m.string[end:end + 32].lower().lstrip()
-        cue = _RE_IN_N_EN.search(left) or re.search(r"\b(?:و?بعد|و?عقب|خلال|كمان)$", left)
-        prefix = left[:cue.start()].rstrip() if cue else left
-        direct = re.search(r"\b(?:(?:remind|ping|wake) (?:me|us)(?: up)?|ت?(?:ذكر|نبه)ي?ني)$", prefix)
-        before = (direct and _RE_BEFORE_EVENT_EN.match(right)) or re.search(r"\b(?:ذكر|نبه)ي?ني قبل\b", left)
-        # "The exam is in two weeks, remind me ..." reports the exam date.
-        reported = prefix and (re.search(r"\b(?:that|ان)\b", prefix)
-                               or re.match(r"[,،]\s*+(?:remind|ذكر|نبه)", right))
-        delay = cue or re.match(r"(?:later|from now)\b", right) or phrase.strip() == standalone or bare_day
-        if before:
-            target, kind = exprs, "relative_before_event"
-        elif delay and (direct or not reported):
-            target, kind = exprs if direct else delays, "relative_from_now"
-        else:
-            target, kind = lengths, "duration"
-        target.append(TimeExpression(phrase, kind, timedelta(seconds=seconds), direction="before" if before else "after"))
-
+    exprs, delays, lengths = _delays(norm)
     seen = set()
 
     # --- Compact scheduler shorthand ("5m", "24h", "1386m") ---
@@ -985,7 +993,7 @@ def _has_before_cue(text: str) -> bool:
     norm = normalize_digits(text or "")
     if _RE_BEFORE_EVENT_EN.search(norm):
         return True
-    return any(m[1] == "قبل" for m in _RE_AR_DIR.finditer(_RE_CALENDAR_AR.sub(" ", norm)))
+    return bool(_RE_AR_DIR.search(norm))
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -1029,7 +1037,12 @@ def resolve_remind(
     """
     memory_beliefs = memory_beliefs or []
     res = RemindResolution(anchor="none", overwrite_belief=False)
-    res.time_expressions = parse_time_expressions(text, request_at=request_at, zone=zone)
+    # An event described before the request may also have its own day and clock.
+    request = _RE_ASKED.search(text or "")
+    timing_text = text[request.start():] if request and _RE_EVENT.search(text, 0, request.start()) else text
+    if request:
+        timing_text = re.split(r"\b(?:that|إن|ان)\b", timing_text, maxsplit=1, flags=re.I)[0]
+    res.time_expressions = parse_time_expressions(timing_text, request_at=request_at, zone=zone)
     matched = _match_events(text, memory_beliefs)
     res.matched_events = [p for p, _, _ in matched]
     before_cue = _has_before_cue(text)
@@ -1095,14 +1108,17 @@ def resolve_remind(
         # "An hour before the meeting tomorrow at 3pm" needs both day and clock.
         offset = timedelta()
         if expr.kind == "relative_before_event" and len(exprs) > 1 and exprs[1].kind == "calendar":
-            if zone is not None and _clock_in_text(text):
+            if zone is not None and _clock_in_text(timing_text):
                 offset, expr = expr.lead, exprs[1]
         # from-now fire candidate
         if expr.kind in ("relative_from_now", "calendar") and expr.lead is not None:
             fire_at = request_at + expr.lead
             # A whole-day lead with a named time of day: that day, at that time.
             whole_days = expr.lead.total_seconds() % 86400 == 0
-            clock = _clock_in_text(text) if whole_days and zone is not None else None
+            clock = _clock_in_text(timing_text) if whole_days and zone is not None else None
+            if clock is None and whole_days and zone is not None and _RE_CLOCK_NAMED.search(timing_text):
+                res.decision, res.reason = "clarify", "a time of day was named but not understood - ask"
+                return res
             if clock is not None:
                 day = (request_at.astimezone(zone) + expr.lead).date()
                 fire_at = _to_utc(datetime.combine(day, time(*clock), tzinfo=zone)) - offset

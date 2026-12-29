@@ -33,6 +33,9 @@ _WORD = re.compile("[\u0621-\u0652\u0670-\u06d3]+")
 
 #: (file, words that are not folded): why they may stand as they are written.
 DECLARED = {
+    ("commitment/relative_time.py", frozenset({"ساعة"})): "_clock_in_text reads the original words beside normalized digits",
+    ("commitment/relative_time.py", frozenset({"أاإ"})): "_RE_CALENDAR_AR reads the original spelling after digit conversion",
+    ("commitment/relative_time.py", frozenset({"جمعة", "ليلة"})): "is_recurring_request only normalizes digits",
     ("memory/arabic_facts.py", frozenset({"يٱ"})): "a range of letters",
     ("memory/arabic_facts.py", frozenset({"أ"})): "_says_i asks the word as written (w.text): folded, أ is no 'I'",
     ("memory/clause_subject.py", frozenset({"أ"})): "the word as written: folded, أ is no 'I'",
