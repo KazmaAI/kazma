@@ -65,6 +65,7 @@ __all__ = [
     "mention_too_short",
     "mentions_inventory",
     "forgotten_in_chat",
+    "forgotten_in_copy",
     "forgotten_turns",
     "held_question",
     "TURN_COPY",
@@ -236,9 +237,15 @@ def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any]) -> l
     try:
         return conn.execute(sql, tuple(params)).fetchall()
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
+        if "no such table" in str(exc) and not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'memory_forget_applied'").fetchone():
             return []
         raise
+
+
+def _turn_barred(rows: Iterable[Any], uid: str) -> bool:
+    """Whole-chat decisions and permanent turn identities, for readers and writers."""
+    return any((int(r[0]) == 0 and not r[1]) or (uid and r[2] == uid) for r in rows)
 
 
 def refuses_write(
@@ -294,10 +301,9 @@ def refuses_write(
         f"AND (session_key IN ({marks}) OR (? != '' AND turn_uid = ?))",
         (*ledger_reach(tenant_id), *names, turn_uid, turn_uid),
     )
-    if any(int(r[0]) == 0 and not r[1] for r in rows):
-        return True
-    if turn_uid:
-        return any(str(r[2] or "") == str(turn_uid) for r in rows)
+    barred = _turn_barred(rows, turn_uid)
+    if barred or turn_uid:
+        return barred
     if int(turn_number or 0) <= 0:
         return False
     shas = question_shas(user_text)
@@ -334,12 +340,74 @@ def forgotten_turns(
     marks = ",".join("?" for _ in keys)
     rows = _ledger_rows(
         conn,
-        f"SELECT turn_number, question_sha FROM memory_forgotten "
+        f"SELECT turn_number, question_sha, turn_uid FROM memory_forgotten "
         f"WHERE tenant_id IN (?, ?) AND session_key IN ({marks})",
         (*ledger_reach(tenant_id), *keys),
     )
-    whole = any(int(r[0]) == 0 and not r[1] for r in rows)
+    whole = _turn_barred(rows, "")
     return whole, {(int(r[0]), str(r[1])) for r in rows if r[1]}
+
+
+def forgotten_in_copy(conn: sqlite3.Connection, rows: list[tuple[str, dict[str, Any]]], *,
+                      tenant_id: str, facts: bool) -> set[str]:
+    """Check a batch from one space. A failed ledger read fails the search."""
+    from kazma_core.memory import forget_journal
+
+    reach = ledger_reach(tenant_id)
+    gone: set[str] = set()
+    sources = []
+    for rid, row in rows:
+        raw = row.get("metadata_json") or {}
+        meta = json.loads(raw) if isinstance(raw, str) else raw
+        if "forgotten" in meta:
+            gone.add(rid)
+        chat = str(meta.get("chat") or row.get("source_session") or row.get("session_id") or "")
+        sources.append((chat, turn_uid_of(meta), meta, rid, row))
+    chats = sorted({s[0] for s in sources})
+    uids = sorted({s[1] for s in sources if s[1]})
+    where = f"session_key IN ({','.join('?' * len(chats))})"
+    if uids:
+        where += f" OR turn_uid IN ({','.join('?' * len(uids))})"
+    where = f"tenant_id IN (?, ?) AND ({where})"
+    params = (*reach, *chats, *uids)
+    by_chat: dict[str, list[Any]] = {}
+    by_uid: dict[str, list[Any]] = {}
+    for r in conn.execute("SELECT turn_number, question_sha, turn_uid, session_key, forgotten_at "
+                          f"FROM memory_forgotten WHERE {where}", params):
+        by_chat.setdefault(r[3], []).append(r)
+        if r[2]:
+            by_uid.setdefault(r[2], []).append(r)
+    marks: dict[tuple[str, int] | str, list[Any]] = {}
+    if facts:
+        for entry in forget_journal.entries_of("mentions"):
+            if entry.tenant_id in reach:
+                detail = json.loads(entry.detail or "{}")
+                gone.update((*detail.get("facts", []), *detail.get("archived", [])))
+        for key, sha, uid, turn, chat in conn.execute(
+                "SELECT fact_key, question_sha, turn_uid, turn_number, session_key "
+                f"FROM memory_fact_keepouts WHERE {where}", params):
+            mark = (key, sha, uid, turn)
+            marks.setdefault((chat, turn), []).append(mark)
+            if uid:
+                marks.setdefault(uid, []).append(mark)
+    for chat, uid, meta, rid, row in sources:
+        held = by_chat.get(chat, [])
+        if _turn_barred(held, uid) or _turn_barred(by_uid.get(uid, []), uid):
+            gone.add(rid)
+        elif not facts:
+            if not uid and held_question(((r[0], r[1]) for r in held), row.get("user_text")):
+                gone.add(rid)
+        else:
+            sha = meta.get(TURN_SHA)
+            at = float(row.get("ingested_at") or meta.get("ingested_at") or 0)
+            if not uid and sha and any(not r[2] and r[1] == sha and r[4] >= at for r in held):
+                gone.add(rid)
+            turn = int(row.get("source_turn") or meta.get("chat_turn") or 0)
+            chosen = marks.get((chat, turn), []) + marks.get(uid, [])
+            if _matches_keepout(conn, chosen, tenant_id, chat, turn, uid, sha,
+                                row.get("subject"), row.get("predicate"), row.get("object")):
+                gone.add(rid)
+    return gone.intersection(rid for rid, _ in rows)
 
 
 def forgotten_turn_uids(conn: sqlite3.Connection, *, tenant_id: str, keys: Iterable[str]) -> set[str]:
@@ -2188,6 +2256,12 @@ def fact_kept_out(conn: sqlite3.Connection, *, tenant_id: str, session: str | No
         "WHERE tenant_id IN (?, ?) AND ((session_key = ? AND turn_number = ?) OR (? != '' AND turn_uid = ?))",
         (*ledger_reach(tenant_id), str(session), int(turn), uid, uid),
     )
+    return _matches_keepout(conn, rows, tenant_id, session, turn, uid, turn_sha, subject, predicate, obj)
+
+
+def _matches_keepout(conn: sqlite3.Connection, rows: list[Any], tenant_id: str, session: str,
+                     turn: int, uid: str, turn_sha: str | None, subject: str | None,
+                     predicate: str | None, obj: str | None) -> bool:
     if not rows:
         return False
     from kazma_core.memory.forget_by_text import fact_marks

@@ -515,11 +515,18 @@ class PostgresStateBackend:
                   valid_from, valid_until, invalidated_at, metadata_json
                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT (id) DO UPDATE SET
+                  subject = EXCLUDED.subject,
+                  predicate = EXCLUDED.predicate,
+                  predicate_type = EXCLUDED.predicate_type,
                   object = EXCLUDED.object,
                   confidence = EXCLUDED.confidence,
+                  structural_importance = EXCLUDED.structural_importance,
+                  source_trust_weight = EXCLUDED.source_trust_weight,
+                  valid_from = EXCLUDED.valid_from,
                   valid_until = EXCLUDED.valid_until,
                   invalidated_at = EXCLUDED.invalidated_at,
                   metadata_json = EXCLUDED.metadata_json
+                WHERE kazma_beliefs.tenant_id = EXCLUDED.tenant_id
                 """,
                 (
                     row.get("id"),
@@ -528,18 +535,19 @@ class PostgresStateBackend:
                     _pg_text(row.get("predicate")),
                     row.get("predicate_type") or "functional",
                     _pg_text(row.get("object")),
-                    float(row.get("confidence") or 0.5),
-                    int(row.get("structural_importance") or 1),
-                    float(row.get("source_trust_weight") or 1.0),
+                    float(row["confidence"]) if row.get("confidence") is not None else 0.5,
+                    int(row["structural_importance"]) if row.get("structural_importance") is not None else 1,
+                    float(row["source_trust_weight"]) if row.get("source_trust_weight") is not None else 1.0,
                     row.get("valid_from"),
                     row.get("valid_until"),
                     row.get("invalidated_at"),
                     _stamp_region_meta(row),
                 ),
             )
+            applied = getattr(cur, "rowcount", None) != 0
             conn.commit()
             cur.close()
-            return True
+            return applied
         finally:
             conn.close()
 
@@ -624,7 +632,7 @@ class PostgresStateBackend:
             logger.debug("[state_backend] snapshot failed", exc_info=True)
             return {}
 
-    def _digest(self, sql: str) -> dict[str, tuple[Any, str]]:
+    def _digest(self, sql: str, *, facts: bool = False) -> dict[str, tuple[Any, str]]:
         if not self._dsn:
             return {}
         self._ensure()
@@ -632,7 +640,11 @@ class PostgresStateBackend:
         try:
             cur = conn.cursor()
             cur.execute(sql)
-            out = {str(r[0]): (r[1], str(r[2])) for r in cur.fetchall()}
+            if facts:
+                out = {str(r[0]): _belief_digest(dict(zip(_FACT_FIELDS, r, strict=True)), hashed=True)
+                       for r in cur.fetchall()}
+            else:
+                out = {str(r[0]): (r[1], str(r[2])) for r in cur.fetchall()}
             cur.close()
             return out
         finally:
@@ -649,15 +661,9 @@ class PostgresStateBackend:
         )
 
     def belief_digest(self) -> dict[str, tuple[bool, str]]:
-        """id -> (alive, digest of the value) of every mirrored fact. Raises
-        like :meth:`episode_digest`."""
-        return {
-            k: (bool(alive), h)
-            for k, (alive, h) in self._digest(
-                "SELECT id, invalidated_at IS NULL AND valid_until IS NULL, "
-                "md5(COALESCE(object, '')) FROM kazma_beliefs"
-            ).items()
-        }
+        """Compare the complete fact, including edits and history in metadata."""
+        fields = [f"md5({k})" if k in _FACT_TEXT else k for k in _FACT_FIELDS]
+        return self._digest(f"SELECT {', '.join(fields)} FROM kazma_beliefs", facts=True)
 
     def present_ids(self, table: str, ids: list[str]) -> set[str]:
         """Which of *ids* the mirror's *table* holds (primary-key reads).
@@ -1196,8 +1202,15 @@ def _parse_meta(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _stamp_region_meta(row: dict[str, Any]) -> str:
+def _copy_meta(row: dict[str, Any]) -> dict[str, Any]:
     meta = _parse_meta(row.get("metadata_json") or row.get("metadata"))
+    if row.get("source_session"):
+        meta.update(chat=row["source_session"], chat_turn=row.get("source_turn"), ingested_at=row.get("ingested_at"))
+    return meta
+
+
+def _stamp_region_meta(row: dict[str, Any]) -> str:
+    meta = _copy_meta(row)
     region = state_region()
     if region:
         meta["region"] = region
@@ -1513,6 +1526,30 @@ _FULL_VERIFY_KEY = "memory.v2.mirror_full_verify"
 _OUTBOX_MAX_ATTEMPTS = 5
 
 
+_FACT_FIELDS = ("id", "tenant_id", "subject", "predicate", "predicate_type", "object", "confidence",
+                "structural_importance", "source_trust_weight", "valid_from", "valid_until", "invalidated_at",
+                "metadata_json")
+
+
+_FACT_TEXT = ("subject", "predicate", "object")
+
+
+def _belief_digest(row: dict[str, Any], *, hashed: bool = False) -> tuple[bool, str]:
+    meta = _copy_meta(row)
+    for stamp in ("region", "install", "updated_at", "conflict_policy"):
+        meta.pop(stamp, None)
+    fields = {k: row.get(k) for k in _FACT_FIELDS[1:-1]}
+    if not hashed:
+        for k in _FACT_TEXT:
+            if fields[k] is not None:
+                fields[k] = hashlib.md5(_pg_text(fields[k]).encode(), usedforsecurity=False).hexdigest()
+        if fields["structural_importance"] is None:
+            fields["structural_importance"] = 1
+    payload = json.dumps([fields, meta], sort_keys=True).encode()
+    return (row.get("valid_until") is None and row.get("invalidated_at") is None,
+            hashlib.md5(payload, usedforsecurity=False).hexdigest())
+
+
 def _episode_digest(tier: Any, user: Any, assistant: Any, summary: Any) -> tuple[str, str]:
     """The (tier, texts digest) :meth:`PostgresStateBackend.episode_digest`
     computes, from a local row: the texts as the mirror stores them."""
@@ -1782,7 +1819,7 @@ def _compare_in_full(conn: sqlite3.Connection, backend: Any, *, limit: int) -> d
     left the copy behind for good: live that day 116 turns were still
     "working" in the mirror and 17 facts had never reached it. A pass compares
     the whole mirror with the local store -- id, tier and a digest of the
-    texts; for a fact, whether it is current and its value -- and pushes what
+    texts; for a fact, its fields and stable metadata -- and pushes what
     differs, newest first, at most *limit* rows. A row only the mirror holds
     is counted and left alone, never deleted and never copied back: another
     install may have written it, and recall's top-up already leaves this
@@ -1828,12 +1865,12 @@ def _compare_in_full(conn: sqlite3.Connection, backend: Any, *, limit: int) -> d
     owners_bel = backend.row_regions("kazma_beliefs") if guarded else {}
     local_bel: set[str] = set()
     behind_bel: list[tuple[float, str]] = []
-    for bid, obj, until, invalidated, ingested in conn.execute(
-        "SELECT id, object, valid_until, invalidated_at, ingested_at FROM beliefs"
-    ):
+    columns = (*_FACT_FIELDS, "source_session", "source_turn", "ingested_at")
+    for record in conn.execute(f"SELECT {', '.join(columns)} FROM beliefs"):
+        row = dict(zip(columns, record, strict=True))
+        bid, ingested = row["id"], row["ingested_at"]
         local_bel.add(bid)
-        mine = (until is None and invalidated is None,
-                hashlib.md5(str(_pg_text(obj) or "").encode("utf-8"), usedforsecurity=False).hexdigest())
+        mine = _belief_digest(row)
         if remote_bel.get(bid) != mine:
             if _theirs(owners_bel, bid):
                 conflicts.append(bid)
@@ -2062,7 +2099,7 @@ def backfill_state_mirror(*, tenant_id: str) -> dict[str, Any]:
             """
             SELECT id, tenant_id, subject, predicate, predicate_type, object,
                    confidence, structural_importance, source_trust_weight,
-                   valid_from, valid_until, invalidated_at, metadata_json
+                   valid_from, valid_until, invalidated_at, metadata_json, source_session, source_turn, ingested_at
             FROM beliefs WHERE tenant_id = ?
             """,
             (tenant_id,),
