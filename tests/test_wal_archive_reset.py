@@ -260,9 +260,8 @@ def test_an_old_copy_alone_never_warns(tmp_path, monkeypatch):
 
 
 def test_an_open_alert_is_told_again_when_it_worsens_or_lasts(tmp_path, monkeypatch):
-    status = {"mode": "on", "last_archived_at": _stale_at(), "last_archived_wal": SEGMENT, "finished_wal": LATER}
+    clock, status = time.time(), {"mode": "on", "last_archived_at": _stale_at(), "last_archived_wal": SEGMENT, "finished_wal": LATER}
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
-    clock = time.time()
     for minute in (0, 15, 30):
         wal_archive.wal_sweep(now=clock + minute * 60)
     assert len(pages) == 1
@@ -291,8 +290,8 @@ def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path
         wal_archive.wal_sweep(now=NOW + minute * 60)
     solved = [p for p in pages if p["key"].endswith(".resolved")]
     since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW - 60))
-    assert len(solved) == 1 and f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
-    assert base.call_count == 2
+    assert (len(solved), base.call_count) == (1, 2)
+    assert f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
 
 
 @pytest.mark.parametrize("fixed", [False, True])
@@ -362,10 +361,9 @@ def test_chat_apps_that_refuse_are_not_asked_at_every_sweep_and_get_no_solved_me
     assert len(asked) == 3 and not alerts.AlertDispatcher.get_recent_alerts()
 
 
-def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch):
+def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch, key="backup.wal_archive_stale"):
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     wal_archive.wal_sweep(now=NOW)
-    key = "backup.wal_archive_stale"
     status.update(archived_count=1, last_archived_at=NOW + 900)
     with monkeypatch.context() as held:
         held.setattr(ops_alerts, "alert", lambda *a, **kw: False)
@@ -418,6 +416,8 @@ def test_the_sweep_pages_nothing_archived_when_the_folder_is_empty(tmp_path, mon
     _assert_page(pages, None, "No archived copy was found.")
     assert "nothing has been archived" in result and "the archive folder has no finished segment" in result
     assert STATS in result and FOLDER not in result and result in caplog.text
+    monkeypatch.setattr(os, "scandir", Mock(side_effect=PermissionError))  # it can't be read: the segment waits too
+    assert wal_archive._segment_waits({"finished_wal": LATER}, folder) == ""
 
 
 def test_a_failing_archiver_pages_while_a_segment_is_fresh(tmp_path):

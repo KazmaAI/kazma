@@ -718,8 +718,8 @@ def _keep_receipt(owed: dict[str, Any] | None) -> Any:
 def _segment_waits(status: dict[str, Any], archive_dir: Path) -> str | None:
     """The last archived segment when the server finished a later one, else None."""
     last = str(status.get("last_archived_wal") or "")[:24]
-    if not last and archive_dir.is_dir():
-        last = max((p.name for p in archive_dir.iterdir() if _SEGMENT.fullmatch(p.name)), default="")
+    if not last:  # os.walk: a missing or unreadable folder holds no segment
+        last = max(filter(_SEGMENT.fullmatch, next(os.walk(archive_dir), ("", [], []))[2]), default="")
     return last if str(status.get("finished_wal") or "") > last else None
 
 
