@@ -65,7 +65,7 @@ DECLARED: dict[tuple[str, str], str] = {
     (_M + "event_text.py", "_says_one_of"): _AND + " (the words asked for)",
     (_M + "event_text.py", "_denies_value"): _AND + " (the denials)",
     (_M + "event_text.py", "_and_then"): _AND + " (a value's own words, 'and' joining two)",
-    (_M + "own_words.py", "_speaks_in_first_person"): _AND + " (the first-person words)",
+    (_M + "own_words.py", "speaks_in_first_person"): _AND + " (the first-person words)",
     (_M + "forget_request.py", "_without_and"):
         _AND + " (the word classes of a forget request: the imperative, a request, 'stop', 'not'); "
         "an erasing imperative's shape needs a memory word in the same sentence",
