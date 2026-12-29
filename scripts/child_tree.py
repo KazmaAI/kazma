@@ -226,7 +226,7 @@ class ChildTree:
         out = []
         for proc in list(self.known.values()):
             try:
-                if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                if proc.is_running() and proc.status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                     out.append(proc)
             except psutil.Error:
                 pass

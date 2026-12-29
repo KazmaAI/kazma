@@ -652,12 +652,9 @@ def _dead_writer() -> dict:
     this host that is not running: a run that died."""
     import socket
 
-    import psutil
-
-    pid = max(psutil.pids()) + 7919
-    while psutil.pid_exists(pid):
-        pid += 7919
-    return {"host": socket.gethostname(), "pid": pid, "started": "1700000000.000"}
+    # Above the highest number Linux gives out (2**22). A free number below it can
+    # belong to a new process, or to a thread of one, before the matrix ends.
+    return {"host": socket.gethostname(), "pid": 2**22 + 7919, "started": "1700000000.000"}
 
 
 class Retention(_ServiceOp):

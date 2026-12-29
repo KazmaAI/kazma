@@ -197,12 +197,7 @@ def _running_row(job_id: str, owner, *, age: float = 0.0) -> dict:
 
 
 def _dead_pid() -> int:
-    import psutil
-
-    pid = 4_000_000
-    while psutil.pid_exists(pid):
-        pid += 4
-    return pid
+    return 2**22 + 7919  # above the highest number Linux gives out
 
 
 def _put(row: dict) -> None:
