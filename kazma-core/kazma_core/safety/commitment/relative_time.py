@@ -149,10 +149,14 @@ _FRACTION = r"(?:\s++and\s++(?:a\s++half|a\s++quarter|three\s++quarters)\b)?"
 _NEAR = r"(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$"
 _RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)" + _NEAR)
 _RE_ASKED = re.compile(r"\bremind|(?:ذكر|نبه)ي?ني|تذكيري|تنس", re.I)
-_RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|[يت](?:نتهي|وصل|بد[أاإ]|طلع|جي)(?:ون)?|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|have|has)\b", re.I)
-_RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:that(?!\s+(?:i|we)\s+(?:need|have to|must|should))|[أاإ]ن(?!\s+(?:شا|لازم|[أاإ](?!ل|\w{2,}ا\w(?:نا)?\b)(?:\w*[^\Wي]|شتري|صلي|سوي|ودي)\b)))\b.*", re.I | re.S)
+_RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|[يت](?:نتهي|وصل|بد[أاإ]|طلع|جي|سكر|فتح)(?:ون)?|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|closes|opens|be|have|has)\b", re.I)
+#: "The baby is asleep so in an hour remind me", «عندي شغل وبعد ساعة ذكرني»: the time opens its own clause.
+_RE_AND_THEN = re.compile(r"(?:\b(?:so|and|but)|\s[-–—]|\sبس|\sو(?=[بع]))\s*(?=(?:please\s+)?(?:in|after|tomorrow|بعد|عقب|باچر|باجر|بكرة|بكره)\b[^,،]{0,40}$)", re.I)
+#: "أن آخذ", "ان ادفع", "أن نروح": my errand after «أن». Not a name ("ان احمد مسافر"), a noun ("ان امتحاني") or kin ("أن أمي").
+_MY_ERRAND = r"(?!(?:[أا](?:حمد|سامة|سامه|براهيم|مل|سماء|نور|ياد|يام|يمان|م|ب|بو(?:نا)?|خونا|هلنا|ستاذ\w*|ول|نس|شرف|كرم|سعد|يوب|دم|مير|ميرة|ميره|سلام|روى|روي|نوار|منة|منه|سبوع|لمانيا)|آخر|آمنة|آلاء)\b)(?:آ\w+|ألـ*\w+|[أا](?:(?!ل|\w{2,}ا\w(?:نا)?\b)\w*[^\Wي]|شتري|صلي|سوي|ودي|عطي|سقي|مشي|طفي|رمي|نهي|جري|عبي|خلي|كوي|غلي|نادي|رتاح|ختار)|ن(?:أخذ|اخذ|ذهب|روح|دفع|شتري|تصل|حجز|زور|طلع|جدد|سوي|راجع|رسل|كلم))\b"
+_RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:that(?!\s+(?:i|we)(?:['’]ve|\s+have)?\s+(?:(?:need|have|got) to|gotta|(?:must|should)(?! be))\b)|[أاإ]ن(?!\s+(?:شا|لازم|عليّ|(?:لا|ما)\s+[أاآ]|" + _MY_ERRAND + r")))\b.*", re.I | re.S)
 _RE_ANSWER = re.compile(r"(?:(?:yes|no|ok|okay|please|make it|let's say|snooze|set an? (?:timer|alarm)|wait|remind me|reminder|for"
-                        r"|اي|لا|نعم|طيب|لو سمحتي?|خلها|خليها|اجلها|حطي? منبه|ذكريني|ذكرني)\b\W*+)*")
+                        r"|اي|لا|نعم|طيب|تمام|زين|بس|مو الحين|لو سمحتي?|خلها|خليها|اجلها|حطي? منبه|ذكريني|ذكرني)\b\W*+)*")
 _RE_N_UNITS_EN = re.compile(
     rf"(?<!\d)(\d++|\b(?a:{_alternatives(_COUNTS_EN)})(?={_FRACTION}\s++{_UNIT_PATTERN}\b))"
     rf"{_FRACTION}\s++({_UNIT_PATTERN}){_FRACTION}", re.IGNORECASE)
@@ -797,13 +801,13 @@ def _delays(norm: str):
                   or re.search(r"\b(?:بكره|باچر|باجر|غدا) قبل\b", left) and (left.endswith("ب") or phrase.startswith("ب")))
         # A reported event or a deadline for the errand gives no reminder time.
         clause = re.split(r"[,،.;؛!?؟]", prefix)[-1].strip()
-        reported = (_RE_EVENT.search(re.sub(r"\b(?:have )?to \w+", "", clause)) or (asked >= end and clause and not _RE_ANSWER.fullmatch(clause))
+        reported = (_RE_EVENT.search(re.sub(r"\b(?:have (?:got )?to|to|must|should) " + ("" if _RE_ASKED.search(clause) else "(?!leave|be )") + r"\w+", "", clause)) or (asked >= end and clause and not _RE_ANSWER.fullmatch(clause))
                     or cue and cue[1] in ("within", "خلال", "في غضون"))
         answer = (_RE_ANSWER.fullmatch(left) and (left or right.strip(" .,!?،؟") in ("", "please", "لو سمحت", "لو سمحتي"))
                   and not re.match(r"(?:before|after|of|and(?! remind)|بعد|قبل|من)\b|ال", right))
         delay = (cue or re.match(r"(?:later|from now)\b", right) or answer or bare_day
                  or left.endswith((",", "،")) and not right and _RE_ASKED.search(left))
-        if re.search(r"\b(?:not|مو)$", prefix) or cue and cue[1] in ("in less than", "باقل من") and not (m[1] or "").isdigit():
+        if re.search(r"\b(?:not|مو|don['’]?t remind me|لا ت(?:ذكر|نبه)ي?ني)$", prefix) or cue and cue[1] in ("in less than", "باقل من") and not (m[1] or "").isdigit():
             delay = False
         if before:
             target, kind = exprs, "relative_before_event"
@@ -1040,7 +1044,7 @@ def resolve_remind(
     request = _RE_ASKED.search(text or "")
     timing_text = text
     if request:
-        told, asked = text[:request.start()], text[request.start():]
+        told, asked = _RE_AND_THEN.split(text[:request.start()])[-1], text[request.start():]
         if _RE_EVENT.search(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
             told = re.split(r"[,،;؛!?؟\n]|(?<!\.m)\.\s", told)[-1]
         timing_text = ("" if _RE_EVENT.search(told) else told) + _RE_THAT.sub(r"\1", asked)
