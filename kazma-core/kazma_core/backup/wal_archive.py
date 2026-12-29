@@ -325,7 +325,6 @@ def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
 @dataclass
 class _ArchiveEvidence:
     """The same restore time for the age check and the message, even after a reset."""
-
     last_at: float | None = None
     cause: str = ""
     age_only: bool = False
