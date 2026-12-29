@@ -32,12 +32,9 @@ world = spaces.world
 CONFIG = {"configurable": {"thread_id": THREAD, "checkpoint_ns": ""}}
 LATEST = [{"role": "user", "content": "What time is dinner?"}, {"role": "assistant", "content": "At six."}]
 SMALL = {"en": "There is no earlier context I can shorten.", "ar": "لا يوجد سياق سابق يمكنني اختصاره."}
-DONE = {"en": "I shortened the earlier context and kept the latest exchange.",
-        "ar": "اختصرتُ السياق السابق وأبقيتُ آخر سؤال وجوابه."}
-FAILED = {"en": "I couldn't confirm that the saved context was shortened.",
-          "ar": "لم أتمكن من التأكد من اختصار السياق المحفوظ."}
-BUSY = {"en": "This chat has work in progress. Try again when it finishes.",
-        "ar": "هناك عمل جارٍ في هذه المحادثة. حاول مجددًا بعد انتهائه."}
+DONE = {"en": "I shortened the earlier context and kept the latest exchange.", "ar": "اختصرتُ السياق السابق وأبقيتُ آخر سؤال وجوابه."}
+FAILED = {"en": "I couldn't confirm that the saved context was shortened.", "ar": "لم أتمكن من التأكد من اختصار السياق المحفوظ."}
+BUSY = {"en": "This chat has work in progress. Try again when it finishes.", "ar": "هناك عمل جارٍ في هذه المحادثة. حاول مجددًا بعد انتهائه."}
 LONG = [
     {"role": "system", "content": "Keep this instruction."},
     {"role": "user", "content": "Earlier question " + "word " * 2100},
@@ -54,12 +51,10 @@ def chat(request, monkeypatch, tmp_path):
     i18n.set_install_language(request.param)
     monkeypatch.setattr(directory, "find_mouth_thread", lambda *a, **kw: THREAD)
     monkeypatch.setattr(directory, "remember_sender_thread", lambda *a: None)
-    model = SimpleNamespace(chat=AsyncMock(side_effect=LLMError("provider refused", transient=False)))
-    executor = SimpleNamespace(execute=AsyncMock())
+    model, executor = SimpleNamespace(chat=AsyncMock(side_effect=LLMError("provider refused", transient=False))), SimpleNamespace(execute=AsyncMock())
     graph = build_supervisor_graph(
         llm=model, system_prompt="sys", tool_definitions=[], tool_executor=executor,
-        cost_breaker=quiet._OpenBreaker(), authority=quiet._QuietAuthority(),
-        tracer=quiet._QuietTracer(), checkpointer=InMemorySaver(),
+        cost_breaker=quiet._OpenBreaker(), authority=quiet._QuietAuthority(), tracer=quiet._QuietTracer(), checkpointer=InMemorySaver(),
     )
     send = AsyncMock(return_value=True)
     handler = create_graph_handler(graph, SimpleNamespace(send=send), store=_InMemoryStore())
@@ -83,9 +78,8 @@ def chat(request, monkeypatch, tmp_path):
 
 @pytest.fixture
 def eight(chat):
-    hotel = "Hotel" if chat.lang == "en" else "الفندق"
     return [m for n in range(1, 9) for m in (
-        {"role": "user", "content": f"{hotel} {n}"}, {"role": "assistant", "content": "OK " * 500})]
+        {"role": "user", "content": f"{'Hotel' if chat.lang == 'en' else 'الفندق'} {n}"}, {"role": "assistant", "content": "OK " * 500})]
 
 
 @pytest.mark.parametrize("added", [False, True])
@@ -104,8 +98,7 @@ async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command, added):
         await apply_snapshot_to_thread(chat.graph, {"messages": saved}, THREAD)
     else:
         assert ("aborted" if command == "/stop" else "forgot") in await chat.say(command)
-    query = "SELECT count(*) FROM episodes WHERE session_id=? AND tier!='forgotten'"
-    assert mem.db.execute(query, (THREAD,)).fetchone()[0] == 8
+    assert mem.db.execute("SELECT count(*) FROM episodes WHERE session_id=? AND tier!='forgotten'", (THREAD,)).fetchone()[0] == 8
 
 
 async def test_newest_dropped_question(chat, eight):

@@ -147,8 +147,7 @@ def describe_dropped(dropped: list[dict[str, Any]]) -> str:
 
 
 def heuristic_dropped_summary(dropped: list[dict[str, Any]], heads: int = 6) -> str:
-    """Name what was dropped and excerpt the most recent messages locally:
-    questions and answers first, tool results in the room that is left.
+    """Name what was dropped and excerpt the newest questions and answers, then tool results, locally.
 
     Used under ~2K dropped tokens so the common trim costs zero extra LLM
     calls, and as the fallback when no LLM is available. Includes short
