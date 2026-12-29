@@ -14,7 +14,13 @@ from tests.test_github_read import _patch_fetch
 
 
 @pytest.mark.asyncio
-async def test_no_partial_or_organization_suggestion(monkeypatch):
+@pytest.mark.parametrize("broken", [
+    {"name": "missing login"},
+    {"type": "Bot"},
+    {"login": "[bot]"},
+    {"login": "bad name[bot]", "type": "Bot"},
+])
+async def test_no_partial_or_organization_suggestion(monkeypatch, broken):
     mode = "complete"
 
     async def fake(method, url, **kwargs):
@@ -22,7 +28,7 @@ async def test_no_partial_or_organization_suggestion(monkeypatch):
         if urlsplit(url).path.endswith("/following"):
             return httpx.Response(200, json=[{"login": "Club", "type": "Organization"}, {"login": "Ada"}])
         if mode == "broken":
-            return httpx.Response(200, json=[{"name": "missing login"}])
+            return httpx.Response(200, json=[broken])
         return httpx.Response(200, json=[])
 
     _patch_fetch(monkeypatch, fake, "local-test-only")
@@ -31,6 +37,25 @@ async def test_no_partial_or_organization_suggestion(monkeypatch):
     mode = "broken"
     incomplete = await tools.github_follow_back("example")
     assert '"complete":false' in incomplete and "Ada" not in incomplete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bot", [
+    {"type": "Bot", "login": "helper[bot]"},
+    {"login": "helper[bot]"},
+    {"type": "Bot", "login": "helper"},
+])
+async def test_bot_rows_do_not_interrupt_the_comparison(monkeypatch, bot):
+    async def fake(method, url, **kwargs):
+        name = "Ada" if urlsplit(url).path.endswith("/following") else "Bea"
+        return httpx.Response(200, json=[bot, {"login": name}])
+
+    _patch_fetch(monkeypatch, fake, "local-test-only")
+    result = await tools.github_follow_back("example")
+    assert '"complete":true' in result
+    assert '"following_count":1' in result and '"followers_count":1' in result
+    assert '"not_following_back":["Ada"]' in result
+    assert '"not_followed_back":["Bea"]' in result
 
 
 @pytest.mark.asyncio
@@ -47,7 +72,8 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture):
             return httpx.Response(200, json=[{"login": "Club", "type": "Organization"}, {"login": "Ada"}])
         if failure:
             return httpx.Response(200, json=[None])
-        return httpx.Response(200, json=[{"login": name} for name in people])
+        rows = [{"login": name} for name in people]
+        return httpx.Response(200, json=[*rows, {"login": "helper[bot]", "type": "Bot"}])
 
     class Read(_ReplyGraph):
         async def ainvoke(self, state, config=None):

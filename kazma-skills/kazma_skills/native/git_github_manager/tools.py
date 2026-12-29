@@ -1718,8 +1718,10 @@ async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[lis
             continue
         for row in parsed:
             login = row.get("login") if isinstance(row, dict) else None
-            if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+            if not isinstance(login, str) or not _LOGIN.fullmatch(login.removesuffix("[bot]")):
                 complete = False
+                continue
+            if row.get("type") == "Bot" or login.endswith("[bot]"):
                 continue
             if row.get("type") == "Organization":
                 organizations.add(login.casefold())
