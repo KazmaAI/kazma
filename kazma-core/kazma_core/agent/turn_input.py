@@ -858,14 +858,18 @@ _SEND_REPORT = re.compile(
 )
 _SEND_OR = re.compile(r"(?<!لا )\b(?:[أات]رسل|تدز|تطرش|تبعث|تبعت)[^.!؟?]*$")
 _SEND_QUESTION = re.compile(r"[^.!؟?\n]{0,200}[؟?]")
-_SEND_DEFERRED = re.compile(r"\b(?:when|once|(?<!even )if|until|unless|after|[إا]ذا|لما|بعد ما|عقب ما|إلا)\b")
+_SEND_DEFERRED = re.compile(r"\b(?:when|once|(?<!even )if|until|unless|after|[إا]ذا|لما|بعد ما|عقب ما|إلا|later|بعدين)\b")
+#: How a request opens; "the first email", "why would you send" and "إي أرسلها علي" (he sent it) are none.
+_SEND_LEAD = (
+    r"(?:^|[,،] ?)(?:(?:please|kindly|also|first|ok|okay|yes|yeah|sure|thanks|hey|hi|kazma|let's|so|now|and|then|عادي|ثم|بس|من فضلك|رجاء"
+    r"|لو سمحتي?|يلا|هلا|كاظم[ةه]?|[أا]ول شي|(?:نعم|[إا]يه?|[أا]يوه|تمام|زين|طيب|خلاص)(?= ت| \S+ي| \S+ (?:ل|ال|[إا]لى))) )*"
+)
 _SEND_ORDER = re.compile(
-    r"(?:^|[,،] ?|\b(?:please|kindly|then|and|now|but|just|so|also|first|ok|okay|yes|yeah|sure|thanks|kazma|let's"
-    r"|(?:can|could|will|would) you|you (?:can|may)|i(?: want| need|'d like) you to) )"
-    r"(?:send|forward|e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
-    r"|(?:(?:^|[,،] ?|\b(?:عادي|ثم|بس|من فضلك|رجاء|لو سمحتي?|نعم|[إا]ي|[إا]يه|[أا]يوه|تمام|زين|طيب|يلا|خلاص|كاظم[ةه]?|[أا]ول شي) |\b[وف])"
-    r"(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)"
-    r"|(?<!ما )(?<!لا )\b(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?|لازم) ت(?:رسل|دز|طرش|بعث|بعت))"
+    r"(?:(?:\b(?:please|then|and|now|but|just|so) |" + _SEND_LEAD
+    + r"(?:(?:(?:can|could|will|would) you|you (?:can|may)|i(?: want| need|'d like) you to) (?:please |kindly |also |just )?)?)"
+    r"(?:send|forward|(?<!first )e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
+    r"|(?:\b(?:عادي|ثم|بس|من فضلك|لو سمحتي?) |\b[وف]|" + _SEND_LEAD + r")(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)"
+    r"|" + _SEND_LEAD + r"(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?) ت(?:رسل|دز|طرش|بعث|بعت))"
     r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
 )
 #: Where what a stop is about ends.
@@ -885,10 +889,13 @@ _SEND_THE_MESSAGE = re.compile(
 _SEND_TO_THEM = frozenset("him her them له لها لهم إليه اليه إليها اليها إليهم اليهم".split())
 #: A label a list or a remark opens with; any other colon hands over a text.
 _SEND_LABEL = re.compile(
-    r"\b(?:notes?|ps|to[- ]?do|tasks?|(?:two|three|a few|\d) things|reminder|important|update|next|steps?|https?"
-    r"|ملاحظة|مهم|المطلوب|شيئين|شغلتين|أمرين|المهام|تذكير|تحديث)[ \t]?[:：]"
+    r"(?:\b(?:(?:two|three|a few|\d) things|https?|شيئين|شغلتين|أمرين)|(?:^|(?<=[.!?؟\n]))[ \t]*(?:notes?|ps|to[- ]?do|tasks?|reminder"
+    r"|important|update|next|steps?|ملاحظة|مهم|المطلوب|المهام|تذكير|تحديث))[ \t]?[:：]"
 )
-_SEND_ASKED = re.compile(r"(?:^|[ ,،])(?:can|could|would|will) you\b|\bممكن ت|\b(?:تقدر|تقدرين) ")
+_SEND_ASKED = re.compile(
+    _SEND_LEAD + r"(?:(?:can|could|will) you|would you (?:please|kindly|(?:send|e-?mail) me))\b(?! send e-?mails?\b)"
+    r"|" + _SEND_LEAD + r"(?:ممكن|تقدر(?:ين)?) ت\w+(?! [إا]يميلات)"
+)
 
 
 def _bare(words: str) -> set[str]:
@@ -911,7 +918,7 @@ def _requests_delivery(text: str) -> tuple[bool, set[str], int]:
     for part in re.finditer(r"[^.!?؟;؛\n]+[?؟]?", text):
         sentence = " ".join(part[0].split())
         order = _SEND_ORDER.search(sentence)
-        if not order or re.match(r"(?:dear|hi|hello|السلام عليكم)\b", sentence):
+        if not order or re.match(r"(?:dear|hi|hello|السلام عليكم)\b(?! (?:kazma|كاظم))", sentence):
             continue
         limit = _NO_SEND_RE.search(sentence, order.end())
         end = limit.start() if limit else len(sentence)
