@@ -83,14 +83,12 @@ def test_forget_worker_card(client, monkeypatch, word):
         assert (result := forget.forget_mentions(word, tenant_id="alpha"))["ok"], result
         assert (key, lesson) in items and get_commitment(replacement).status == "aborted"
         assert client.post(f"/api/commitment/soul/{cid}/confirm").status_code == 409
-        assert not get_commitment(cid).slots and not get_commitment(cid).goal_text
-        assert not si.worker_lessons("writer")
+        assert not (get_commitment(cid).slots or get_commitment(cid).goal_text or si.worker_lessons("writer"))
 
 
 @pytest.mark.parametrize("remove", "turn chat keep legacy replace two absent prior word overlap merged_word draft_word".split())
 def test_confirmation_follows_the_turn(client, remove):
-    old = "Include the date in reports."
-    agent = "reports-" + remove
+    old, agent = "Include the date in reports.", "reports-" + remove
     lesson = "Use headings. " * 42 + "End clearly."
     assert len(lesson) == 600 and si._lesson_fits(lesson)
     earlier = lesson[:-1] + "!" if remove in ("overlap", "merged_word") else old
@@ -99,8 +97,8 @@ def test_confirmation_follows_the_turn(client, remove):
         assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
         if remove == "word":
             with _connect() as db:
-                slots = '{"agent_id":"reports-word","delta":"Include the date in reports."}'
-                db.execute("UPDATE commitments SET goal_text=?, slots_json=? WHERE commitment_id=?", (old, slots, first))
+                db.execute("UPDATE commitments SET goal_text=?, slots_json=? WHERE commitment_id=?",
+                           (old, '{"agent_id":"reports-word","delta":"Include the date in reports."}', first))
     source = {"chat": "brief", "turn": 3, **({} if remove == "legacy" else {"turn_uid": "brief-3"})}
     assert not apply_agent_mutation(agent, lesson, source=source, replaces=old, question="private-question")
     pending, = list_pending_soul()
@@ -110,8 +108,7 @@ def test_confirmation_follows_the_turn(client, remove):
         cid = mint_soul_commitment(other, agent_id=agent, replaces=old, source={"chat": "other", "turn": 1})
         assert client.post(f"/api/commitment/soul/{cid}/confirm").is_success
     elif remove == "legacy":
-        assert forget.keep_turn_out("brief", 9, "private-question", tenant_id="default")
-        assert list_pending_soul()
+        assert forget.keep_turn_out("brief", 9, "private-question", tenant_id="default") and list_pending_soul()
     elif remove == "keep":
         assert forget.keep_turn_out("brief", 3, "question", tenant_id="default", turn_uid="brief-3")
     elif remove in ("turn", "chat"):
@@ -127,12 +124,10 @@ def test_confirmation_follows_the_turn(client, remove):
     ended = get_commitment(pending.commitment_id)
     assert not ended.slots and not ended.goal_text
     if remove == "two":
-        assert response.status_code == 200, response.json()
-        assert si._held_lessons(agent, None) == [other, lesson]
+        assert response.is_success and si._held_lessons(agent, None) == [other, lesson], response.json()
         assert si.forget_lessons_from(["earlier"]) == 2
     elif remove not in ("replace", "absent"):
-        assert response.status_code == 409 and response.json()["code"] == "turn_forgotten"
-        assert not si._held_lessons(agent, None)
+        assert response.status_code == 409 and response.json()["code"] == "turn_forgotten" and not si._held_lessons(agent, None)
         if remove == "word":
             assert not get_commitment(first).goal_text
     else:
@@ -140,13 +135,18 @@ def test_confirmation_follows_the_turn(client, remove):
         assert si.forget_lessons_from(["brief"], 3, turn_uid="brief-3") == 1
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("changed", [False, True, "gone"])
 @pytest.mark.parametrize("text", ["Write dates with the day first.", "اكتب التاريخ مبتدئًا باليوم."])
 def test_a_second_chat_that_taught_the_same_keeps_its_lesson(client, text, changed):
     def confirm(cid):
         assert client.post(f"/api/commitment/soul/{cid}/confirm").is_success
     confirm(mint_soul_commitment(text, agent_id="dates", source={"chat": "first", "turn": 1}))
+    if changed == "gone":
+        si.forget_lessons_from(["first"])
     assert not apply_agent_mutation("dates", text, source={"chat": "second", "turn": 1}, replaces=text)
+    if changed == "gone":  # forgotten while the refiner was repeating it
+        assert not list_pending_soul() and not si._held_lessons("dates", None)
+        return
     card, = list_pending_soul()
     if changed:
         confirm(mint_soul_commitment("Use headings.", agent_id="dates", replaces=text, source={"chat": "third", "turn": 1}))

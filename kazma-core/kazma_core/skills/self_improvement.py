@@ -1263,9 +1263,8 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
                 return None
             if agent_id:
                 entry = _load_agent_evolution(c.tenant_id).get("agents", {}).get(agent_id) or {}
-                if prior is None:
-                    prior = _contributors(entry, replaces, _lesson_of(delta))
-                if not _contributors_kept(entry, prior, space or c.tenant_id):
+                prior = _contributors(entry, replaces, _lesson_of(delta)) if prior is None else prior
+                if _taken_back(entry, replaces, delta) or not _contributors_kept(entry, prior, space or c.tenant_id):
                     return None
                 c.slots["also_from"] = prior
                 c.slots["merged_ids"] = [_lesson_id(c.tenant_id, agent_id, "soul", text) for text in
@@ -1371,7 +1370,8 @@ def apply_agent_mutation(
         new_soul = _cap_evolution_prompt(old or "You are Kazma, the main supervisor agent.", delta,
                                          replaces=replaces)
         hist = [h for h in entry.get("history") or [] if isinstance(h, dict)]
-        if not _contributors_kept(entry, prior, tenant or space, refusal):
+        forgotten = not commitment_id and _taken_back(entry, replaces, delta)  # a waiting card has its own check
+        if forgotten or not _contributors_kept(entry, prior, tenant or space, refusal):
             return False
         # A competing rewrite can displace the original while this lesson waits.
         inherited = {_source_key(s): s for h in hist if str(h.get("delta")) in merged for s in _sources(h)}
@@ -1499,6 +1499,13 @@ def _contributors(entry, lesson, new):
             and h["delta"] in matched for s in _sources(h)]
 
 
+def _taken_back(entry, replaces, delta):
+    """A lesson the refiner was shown and repeated, forgotten while it was answering."""
+    new = _lesson_of(delta)
+    return replaces == new and new not in _lessons(str(entry.get("soul") or ""))[1] and not any(
+        isinstance(h, dict) and h.get("delta") == new for h in entry.get("history") or [])
+
+
 def _contributors_kept(entry, prior, tenant, refusal=None):
     if not prior:
         return True
@@ -1580,7 +1587,7 @@ async def analyze_and_apply_chat_turn(
     if analysis.get("action") != "mutate":
         return analysis
     delta = analysis.get("delta") or ""
-    replaced = analysis.get("replaces")
+    replaced = analysis.get("replaces") or (_lesson_of(delta) if _lesson_of(delta) in lessons else None)
     prior = _contributors(snapshot, replaced, _lesson_of(delta))
     ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, source=source, space=space,
                                  replaces=replaced, question=user_message, prior=prior)

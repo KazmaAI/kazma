@@ -161,7 +161,7 @@ def test_negative_control_the_old_forget_kept_the_lesson(soul, monkeypatch):
 @pytest.mark.parametrize("kind", ["episode", "chat", "mention"])
 @pytest.mark.parametrize("uid", ["", "unique-turn"])
 @pytest.mark.parametrize("question", ["Remember saffron please", "تذكر الزعفران من فضلك"])
-@pytest.mark.parametrize("during", [True, False, "rewrite", "combined"])
+@pytest.mark.parametrize("during", [True, False, "rewrite", "combined", "same", "again"])
 def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, during):
     from kazma_core.memory import forget
     from kazma_core.memory.dual_write import mirror_episode
@@ -171,12 +171,10 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
                                   assistant_text="Done", metadata={"turn_uid": uid}))
     results = []
     def remove():
-        gone = {"episode": lambda: forget.forget_episode(eid, tenant_id="default", by="user"),
-                "chat": lambda: forget.forget_chat("tea", tenant_id="default"),
-                "mention": lambda: forget.forget_mentions(question.split()[1], tenant_id="default")}
-        results.append(gone[kind]()["ok"])
-    rewrite = during in ("combined", "rewrite")
-    second = SECOND
+        results.append({"episode": lambda: forget.forget_episode(eid, tenant_id="default", by="user"),
+                        "chat": lambda: forget.forget_chat("tea", tenant_id="default"),
+                        "mention": lambda: forget.forget_mentions(question.split()[1], tenant_id="default")}[kind]()["ok"])
+    rewrite, second = isinstance(during, str), SECOND
     if during == "combined":
         _teach("Put the date on letters.", "date", 1)
         second = f"Always include recipients, subjects and {question.split()[1]} in printed letter headers."
@@ -186,7 +184,8 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
         if during:
             await asyncio.to_thread(remove)
         text = second.replace("include", "include dates,") if during == "combined" else FIRST
-        return SimpleNamespace(content=("REPLACE 1: " if rewrite else "NEW: ") + text)
+        repeated = {"same": "SAME 1", "again": "NEW: " + second}.get(during)
+        return SimpleNamespace(content=repeated or ("REPLACE 1: " if rewrite else "NEW: ") + text)
 
     monkeypatch.setattr(si, "_llm_for_delta", lambda: SimpleNamespace(chat=chat))
     outcome = asyncio.run(si._learn_from_turn(question, "Done", session="new" if rewrite else "tea", turn=1,
@@ -194,17 +193,13 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
     if not during:
         assert _lessons() == [FIRST]
         remove()
-    assert results == [True]
+    assert results == [True] and outcome["applied"] is (not during)
     assert _lessons() == (["Put the date on letters."] if during == "combined" else [])
-    assert outcome["applied"] is (not during)
 
 
 def test_independent_lesson_and_old_history(soul):
     assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, FIRST)
-    def old(data):
-        data["agents"][si._DEFAULT_AGENT_ID]["history"].extend([None, "old", []])
-        return True
-    si._update_soul(si.soul_space(None), old)
+    si._update_soul(si.soul_space(None), lambda data: data["agents"][si._DEFAULT_AGENT_ID]["history"].extend([None, "old", []]) is None)
     assert not si.forget_lessons_from(["other"])
     for turn in range(1, 42):
         _teach(FIRST, "later", turn)
@@ -217,11 +212,9 @@ def test_standing_lessons_keep_their_sources(soul):
     for turn in [*range(1, 61), 60]:
         _teach(SECOND, "later", turn)
     history = si._load_agent_evolution()["agents"]["supervisor"]["history"]
-    assert len(history) <= 40
-    assert len([s for h in history for s in [h["source"], *h.get("also_from", [])]]) == 61
+    assert len(history) <= 40 and len([s for h in history for s in [h["source"], *h.get("also_from", [])]]) == 61
     assert [si.forget_lessons_from(["first"], 1), si.forget_lessons_from(["later"], 1)] == [1, 0]
-    assert _lessons() == [SECOND]
-    assert si.forget_lessons_from(["later"]) == 1
+    assert _lessons() == [SECOND] and si.forget_lessons_from(["later"]) == 1
 
 
 def test_unreadable_ledger_declines_quietly(soul, tmp_path, caplog):
