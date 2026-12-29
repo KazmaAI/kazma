@@ -3,7 +3,7 @@
 const assert = require('assert');
 const path = require('path');
 global.window = globalThis;
-global.t = key => key;
+global.t = key => key.endsWith('_error') ? key + ' {line}' : key;
 global.showToast = () => {};
 require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integrations.js'));
 (async () => {
@@ -30,6 +30,78 @@ require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integra
       assert.strictEqual(form.xReplyHasChanges(), n === 11);
     }
     assert(form.xReplyProblems.length && form.xReply.settings_revision === 2);
+  }
+  const card = {id:'harbor', fixed_rules:{no_prices:true}};
+  const rules = Object.assign({xReplyLoaded:true, xReply:{subjects:[card], ai:{}, settings_revision:4,
+    fixed_rules:{no_contacts:true}, can_edit_subjects:true}}, KazmaSettingsMixins.integrations());
+  const all = rules.xReply;
+  rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+  let payload;
+  global.fetch = async (_, request) => {
+    payload = JSON.parse(request.body);
+    return {ok:false, status:422, json:async () => ({fixed_error:{field:'words', line:2, card:null}})};
+  };
+  rules.xFixedSet(all, 'words', 'offer\ntwo words');
+  assert(rules.xSectionDirty('limits'));
+  await rules.saveXReply();
+  assert.deepStrictEqual(payload.fixed_rules, {no_contacts:true, words:['offer','two words']});
+  assert(!('fixed_rules' in payload.subjects[0]));
+  assert.strictEqual(payload.expected_revision, 4);
+  assert.strictEqual(rules.xFixedText(all, 'words'), 'offer\ntwo words');
+  assert(all._fixedError.message.includes('2') && rules.xReplyHasChanges());
+  rules.xFixedSet(all, 'words', false);
+  assert(!rules.xSectionDirty('limits'));
+  all.fixed_rules = {allowed_sites:['wrong/site']};
+  rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+  all.invalid_rules = [null];
+  assert(rules.xFixedInvalid(all));
+  rules.xFixedSet(card, 'no_links', true);
+  await rules.saveXReply();
+  assert(!('fixed_rules' in payload));
+  assert.deepStrictEqual(payload.subjects[0].fixed_rules, {no_prices:true, no_links:true});
+  assert(rules.xSectionDirty('subjects'));
+  rules.xFixedSet(card, 'allowed_sites', 'example.org\nwrong/site');
+  rules.xFixedSet(card, 'no_links', false);
+  assert(!rules.xSectionDirty('subjects'));
+  rules.xFixedSet(card, 'no_links', true);
+  assert.strictEqual(rules.xFixedText(card, 'allowed_sites'), 'example.org\nwrong/site');
+  rules.xFixedSet(all);
+  assert(!rules.xFixedInvalid(all));
+  rules.xFixedSet(all, 'no_links', true);
+  rules.xFixedSet(all, 'no_links', false);
+  assert.strictEqual(JSON.stringify(rules.xFixedChanges([]).fixed_rules), "{}");
+  all.fixed_rules = {no_prices:true, words:['offer'], no_contacts:true};
+  rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+  for (const key of ['no_prices', 'words']) {
+    rules.xFixedSet(all, key, false);
+    rules.xFixedSet(all, key, true);
+    assert(!rules.xSectionDirty('limits'));
+  }
+  for (const row of [all, card]) {
+    row.fixed_rules = {no_links:true, allowed_sites:['before.example.org']};
+    rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+    rules.xFixedSet(row, 'allowed_sites', '');
+    rules.xFixedSet(row, 'no_links', false);
+    rules.xFixedSet(row, 'no_links', true);
+    assert.strictEqual(rules.xFixedText(row, 'allowed_sites'), '');
+    assert(rules.xSectionDirty(row === all ? 'limits' : 'subjects'));
+  }
+  for (const explicit of [false, true]) for (const saved of [null, {no_prices:true}]) {
+    all.subjects = [{id:'harbor', fixed_rules:saved}];
+    rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
+    const subjects = [{id:'Harbor', ...(explicit ? {fixed_rules:{}} : {})}, {id:'other'}];
+    global.fetch = async (_, request) => {
+      assert(JSON.parse(request.body).editor_ids.includes('harbor'));
+      return {ok:true, json:async () => ({ok:true, subjects, matches:['harbor', null]})};
+    };
+    const file = {text:async () => JSON.stringify({subjects})};
+    await rules.xReplyImportPolicy({target:{files:[file]}});
+    assert.strictEqual(all.subjects[0].id, 'harbor');
+    assert.deepStrictEqual(all.subjects[0].fixed_rules, explicit ? {} : saved);
+    assert.deepStrictEqual(all.subjects[1].fixed_rules || {}, {});
+    const staged = rules.xFixedChanges(all.subjects).subjects;
+    assert.strictEqual(Object.hasOwn(staged[0], 'fixed_rules'), explicit);
+    assert(!Object.hasOwn(staged[1], 'fixed_rules'));
   }
   const page = Object.assign({ xReply: { subjects: [], trigger: 'first', reply_style: { slang: 'none' },
     ai: { selection: 'global' } }, xReplySummonersText: '', xReplyOpen: null },
