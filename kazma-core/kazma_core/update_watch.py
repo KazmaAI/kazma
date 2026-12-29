@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
 
 from kazma_core import config_store, paths, version
 from kazma_core.install_requirements import _install_python
@@ -151,10 +152,16 @@ _PARTS = (
 def _sound(part):
     if not isinstance(part, dict) or type(part.get("next", 0)) not in (int, float):
         return False
-    try:
-        return bool(Version(part.get("latest") or "0"))
-    except (InvalidVersion, TypeError):
+    deadline = part.get("next")
+    if isinstance(deadline, float) and not math.isfinite(deadline):
         return False
+    if "latest" not in part:
+        return True  # a failed first check has only a retry time
+    try:
+        Version(part["latest"])
+    except (ValueError, TypeError):
+        return False
+    return True
 
 
 def _saved(state):
@@ -184,8 +191,10 @@ def last_check(store=None):
             items.append(dict(name=name, current=current, latest=latest))
         if part.get("ended") == current.split(".")[0]:
             items.append(dict(name=name, ended=part["ended"]))
+    # A date without a Kazma result would tell Settings the install is current.
+    checked = _date(state.get("checked")) if state.get("failed") or state.get("Kazma", {}).get("latest") else ""
     return {"items": items, "failed": state.get("failed"),
-            "checked": _date(state.get("checked")), "pg_checked": _date(state.get("PostgreSQL", {}).get("checked"))}
+            "checked": checked, "pg_checked": _date(state.get("PostgreSQL", {}).get("checked"))}
 
 
 def update_sweep(*, now=None):
