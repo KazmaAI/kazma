@@ -83,9 +83,9 @@ async def test_daily_page_and_untrusted_orders(store, capture, gate_on, monkeypa
 
 @pytest.mark.parametrize("tool,again", [("memory_search", True), ("read_url", False)])
 def test_only_outside_text_not_own_memory_explains_a_refusal(tool, again):
-    found = {"role": "tool", "tool_call_id": "a", "content": fence_untrusted("The site is school.test", source=tool)}
+    found = {"role": "tool", "tool_call_id": "a", "content": fence_untrusted("The site was auto-denied", source=tool)}
     assert _refused_for_the_old_answer([{"role": "assistant", "tool_calls": [{"id": "a", "name": tool}]}, found,
-                                        {"role": "tool", "content": "Tool 'read_url' was auto-denied"}]) is again
+                                        {"role": "tool", "content": "Tool 'read_url' is a danger tool and was auto-denied (x)"}]) is again
 
 
 @pytest.mark.parametrize("change", ["edited", "edited during", "forgotten during"])

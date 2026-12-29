@@ -390,8 +390,8 @@ _STORED_INSTRUCTION_NOTE = (
 def _refused_for_the_old_answer(messages: list[Any]) -> bool:
     """Refused before this run read anything itself. A later refusal comes without the old answer too."""
     from kazma_core.safety.outside_text_fetch import _messages_hold_outside_text
-
-    refused = (i for i, m in enumerate(messages) if m.get("role") == "tool" and "was auto-denied" in str(m.get("content")))
+    refused = (i for i, m in enumerate(messages) if m.get("role") == "tool"
+               and re.match(r"Tool '[^'\n]{1,200}' is a danger tool and was auto-denied ", str(m.get("content"))))
     return (first := next(refused, None)) is not None and not _messages_hold_outside_text(messages[:first])
 
 
