@@ -1539,10 +1539,12 @@ def _belief_digest(row: dict[str, Any], *, hashed: bool = False) -> tuple[bool, 
     for stamp in ("region", "install", "updated_at", "conflict_policy"):
         meta.pop(stamp, None)
     fields = {k: row.get(k) for k in _FACT_FIELDS[1:-1]}
-    if not hashed:
+    if not hashed:  # as _write_belief stores them
+        fields.update(tenant_id=space_of_record(row.get("tenant_id")),
+                      predicate_type=row.get("predicate_type") or "functional")
         for k in _FACT_TEXT:
             if fields[k] is not None:
-                fields[k] = hashlib.md5(_pg_text(fields[k]).encode(), usedforsecurity=False).hexdigest()
+                fields[k] = hashlib.md5(str(_pg_text(fields[k])).encode(), usedforsecurity=False).hexdigest()
         if fields["structural_importance"] is None:
             fields["structural_importance"] = 1
     payload = json.dumps([fields, meta], sort_keys=True).encode()

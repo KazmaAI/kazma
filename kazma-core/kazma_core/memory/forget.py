@@ -358,22 +358,28 @@ def forgotten_in_copy(conn: sqlite3.Connection, rows: list[tuple[str, dict[str, 
     sources = []
     for rid, row in rows:
         raw = row.get("metadata_json") or {}
-        meta = json.loads(raw) if isinstance(raw, str) else raw
+        try:
+            meta = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            meta = None
+        if not isinstance(meta, dict):  # which turn it is from cannot be told: this row stays out
+            gone.add(rid)
+            continue
         if "forgotten" in meta:
             gone.add(rid)
         chat = str(meta.get("chat") or row.get("source_session") or row.get("session_id") or "")
         sources.append((chat, turn_uid_of(meta), meta, rid, row))
     chats = sorted({s[0] for s in sources})
     uids = sorted({s[1] for s in sources if s[1]})
-    where = f"session_key IN ({','.join('?' * len(chats))})"
-    if uids:
-        where += f" OR turn_uid IN ({','.join('?' * len(uids))})"
-    where = f"tenant_id IN (?, ?) AND ({where})"
-    params = (*reach, *chats, *uids)
+
+    def read(select: str) -> Iterable[Any]:
+        for column, values in (("session_key", chats), ("turn_uid", uids)):  # each by its index, OR reads it all
+            marked = f"tenant_id IN (?, ?) AND {column} IN ({','.join('?' * len(values))})"
+            yield from conn.execute(f"{select} WHERE {marked}", (*reach, *values))
+
     by_chat: dict[str, list[Any]] = {}
     by_uid: dict[str, list[Any]] = {}
-    for r in conn.execute("SELECT turn_number, question_sha, turn_uid, session_key, forgotten_at "
-                          f"FROM memory_forgotten WHERE {where}", params):
+    for r in read("SELECT turn_number, question_sha, turn_uid, session_key, forgotten_at FROM memory_forgotten"):
         by_chat.setdefault(r[3], []).append(r)
         if r[2]:
             by_uid.setdefault(r[2], []).append(r)
@@ -383,9 +389,8 @@ def forgotten_in_copy(conn: sqlite3.Connection, rows: list[tuple[str, dict[str, 
             if entry.tenant_id in reach:
                 detail = json.loads(entry.detail or "{}")
                 gone.update((*detail.get("facts", []), *detail.get("archived", [])))
-        for key, sha, uid, turn, chat in conn.execute(
-                "SELECT fact_key, question_sha, turn_uid, turn_number, session_key "
-                f"FROM memory_fact_keepouts WHERE {where}", params):
+        for key, sha, uid, turn, chat in read(
+                "SELECT fact_key, question_sha, turn_uid, turn_number, session_key FROM memory_fact_keepouts"):
             mark = (key, sha, uid, turn)
             marks.setdefault((chat, turn), []).append(mark)
             if uid:

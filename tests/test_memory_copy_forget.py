@@ -74,11 +74,14 @@ def test_shared_list(mem, monkeypatch, primary, query, said, name):
 @pytest.mark.parametrize(("query", "said", "name"), LANG)
 def test_one_incomplete_note(mem, monkeypatch, primary, query, said, name, caplog):
     _copy(mem, monkeypatch, primary, said)
+    mem.db.execute("INSERT INTO episodes(id, tenant_id, session_id, turn_number, user_text, tier, created_at) "
+                   "VALUES ('own', 'default', 'mine', 1, ?, 'episodic', 1)", (said + " trips رحلاتنا",))
     mem.db.execute("DROP TABLE memory_forgotten")
     mem.db.commit()
     result = recall.recall(query, conn=mem.db)
-    assert result.empty and result.failed
-    assert recall.recall_incomplete_note(result).count("## Memory search was incomplete") == 1
+    assert result.failed is primary and result.mirror_unread is not primary
+    assert [h.id for h in result.episodes] == ([] if primary else ["own"]) and not result.beliefs
+    assert recall.recall_incomplete_note(result).count("## Memory search was incomplete") == int(primary)
     assert len([r for r in caplog.records if r.name == recall.__name__ and r.levelno >= 30]) == 1
 
 
@@ -92,6 +95,18 @@ def test_same_words_in_a_later_turn(mem, query, said, name):
                       source_turn=2, metadata_json={"turn_uid": uid}) for uid in ("first", "later")}
     assert recall._facts_forgotten_here(rows, tenant_id="default", local_conn=mem.db) == {"first"}
     assert not recall._facts_forgotten_here(rows, tenant_id="other", local_conn=mem.db)
+
+
+def test_one_unreadable_row_stays_out_alone(mem):
+    rows = {"good": {"metadata_json": "{}"}, "cut": {"metadata_json": "{"}, "null": {"metadata_json": "null"}}
+    for facts in (False, True):
+        assert recall._locally_forgotten(rows, tenant_id="default", local_conn=mem.db, facts=facts) == {"cut", "null"}
+
+
+@pytest.mark.parametrize("local", [{"tenant_id": ""}, {"tenant_id": " default "}, {"predicate_type": ""}])
+def test_a_copied_fact_compares_equal(local):
+    copied = {"id": "b", "tenant_id": "default", "predicate_type": "functional", "structural_importance": 1}
+    assert sb._belief_digest({**copied, **local}) == sb._belief_digest(copied, hashed=True)
 
 
 def test_local_reader_distinguishes_a_fresh_store(mem):

@@ -1309,8 +1309,10 @@ def _recall(
             except Exception as exc:
                 from kazma_core.db.pg_helpers import is_space_refusal
 
-                if isinstance(exc, _ForgetCheckError) or is_space_refusal(exc):
+                if is_space_refusal(exc):
                     raise  # refused, not away: this recall fails and says so (S4-01 0b delta L-a)
+                if isinstance(exc, _ForgetCheckError):
+                    logger.warning("[recall] shared copy left out: forget ledger unreadable", exc_info=True)
                 # Away (§44: the mirror's connect said the outage once): this
                 # install's memories stand, and the answer says what it lacks.
                 logger.debug("[recall] remote state merge skipped", exc_info=True)
@@ -1565,10 +1567,7 @@ class _ForgetCheckError(Exception):
 
 def _locally_forgotten(rows: dict[str, dict[str, Any]], *, tenant_id: str,
                        local_conn: sqlite3.Connection | None = None, facts: bool = False) -> set[str]:
-    """Check local tombstones and the ledger before ranking or displaying shared rows.
-
-    Top-ups pass their connection and also exclude rows already judged there.
-    """
+    """Shared rows forgotten here. Top-ups pass their connection and also exclude rows already judged there."""
     from kazma_core.memory import forget
 
     if not rows:
