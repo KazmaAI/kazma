@@ -396,7 +396,38 @@ class TestVoicePipeline:
         assert adapter._http.post.await_args.args[0] == "/sendMessage"
         payload = adapter._http.post.await_args.kwargs["json"]
         assert payload["chat_id"] == 12345
-        assert "Voice received but transcription is unavailable" in payload["text"]
+        assert "I couldn't turn this recording into text" in payload["text"]
+        assert "type your message" in payload["text"]
+
+    @pytest.mark.parametrize("caption,chosen,want", [
+        ("", "en", "en"), ("", "ar", "ar"), ("", "", "both"),
+        ("اسمع هذا", "en", "ar"), ("Listen to this", "ar", "en"),
+    ])
+    @pytest.mark.parametrize("audio", [None, b"recording"])
+    async def test_voice_failure_words(self, caption, chosen, want, audio) -> None:
+        adapter = TelegramAdapter(token="demo:bot", voice_enabled=True)
+        adapter._http = AsyncMock()
+        msg = _make_voice_update()["message"]
+        msg["caption"] = caption
+        with (
+            patch.object(adapter, "_live_voice_settings", return_value={"enabled": True}),
+            patch.object(adapter, "download_voice_file", return_value=audio),
+            patch.object(adapter, "transcribe_voice", return_value=None) as transcribe,
+            patch("kazma_core.spaces.chat_links.language_of_sender", return_value=chosen) as language,
+        ):
+            assert await adapter._handle_voice_message(msg) is None
+        assert transcribe.await_count == int(bool(audio))
+        if not caption:
+            language.assert_called_once_with("telegram", 999)
+        adapter._http.post.assert_awaited_once()
+        payload = adapter._http.post.await_args.kwargs["json"]
+        assert payload["chat_id"] == 12345
+        en = "I couldn't turn this recording into text." if audio else "I couldn't download this recording."
+        ar = "تعذّر تحويل التسجيل إلى نص." if audio else "تعذّر تنزيل التسجيل."
+        arabic = ar + " اكتب رسالتك من فضلك."
+        english = en + " Please type your message."
+        expected = {"ar": [arabic], "en": [english], "both": [arabic, english]}
+        assert payload["text"].splitlines() == expected[want]
 
     @pytest.mark.asyncio
     async def test_voice_to_text_pipeline_full(self) -> None:
