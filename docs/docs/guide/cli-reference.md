@@ -387,18 +387,18 @@ away (setting it up on Cloudflare: `deploy/observer/README.md`).
 | `setup --no-telegram` | Skip the watch bot. Nobody will receive pages. |
 | `setup --new-bot` | Ask for the watch bot again. |
 | `setup -y`, `setup --yes` | Accept the setup defaults. |
-| `kazma observer pair [--url URL]` | Pair this install with the observer: the guard then sends it a signed heartbeat every minute. The key is kept in a file only the guard's account can read; it is never printed. |
+| `kazma observer pair [--url URL]` | Pair this install with the observer at that address; without `--url` it uses the paired one, or asks for it: the guard then sends it a signed heartbeat every minute. The key is kept in a file only the guard's account can read; it is never printed. |
 | `kazma observer status [--json]` | What the observer sees now: its last heartbeat, its own check of the public address, any open incident. |
-| `kazma observer unpair [--forget]` | Stop the heartbeat and remove the key. `--forget` also deletes what the observer kept for this install. |
+| `kazma observer unpair [--forget] [--url URL]` | Stop the heartbeat and remove the key. `--url` is needed when the pairing file is damaged. `--forget` also deletes what the observer kept for this install. |
 
 ### 2.15 `kazma maintenance` {#kazma-maintenance}
 
-An update window, so planned work restarts nothing and pages nobody.
+During an update window the guard suspends restarts, announces the pause, sends hourly reminders and announces when supervision resumes.
 
 | Subcommand | Description |
 |---|---|
-| `kazma maintenance begin [--reason TEXT] [--hours N]` | Waits until no chat turn runs, then pauses the guard under a maintenance reason. The window ends by itself after `--hours` (2). |
-| `kazma maintenance end` | Resumes the guard, waits up to five minutes for Kazma's deep health check, and pages if Kazma is not healthy. |
+| `kazma maintenance begin [--reason TEXT] [--hours N]` | Waits up to 15 minutes for chats, scheduled tasks and reminders to finish, then stops Kazma and pauses automatic restarts until `end` or expiry (`--hours`, default 2). |
+| `kazma maintenance end` | Resumes the guard, waits up to 15 minutes for Kazma's deep health check, and pages if Kazma is not healthy. |
 
 ```bash
 kazma maintenance begin --reason "Windows updates"

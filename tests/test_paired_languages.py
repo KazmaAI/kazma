@@ -61,6 +61,17 @@ class Pair:
 # ── the paths ─────────────────────────────────────────────────────────────
 
 
+def _fork_name(case: tuple[str, str]) -> bool:
+    from kazma_core.memory.transcript_recall import _FORK, _readable_title
+    from kazma_ui.i18n import t
+
+    lang, question = case
+    title = t("replay.fork_title", lang, title=question, turn=42)
+    rows = [{"role": "user", "content": question}]
+    return bool(_FORK.fullmatch(title) and _readable_title(title, rows, True) == title
+                and not _readable_title(title, [], True))
+
+
 def _memory_model_answer(text: str) -> str:
     """The memory model setup keeps for a typed answer (no store, no machine read)."""
     from kazma_cli.memory_model_setup import choose_for_install
@@ -277,6 +288,12 @@ def _footer_in_question_language(text: str) -> bool:
     from kazma_core.stores.knowledge_index import knowledge_footer
 
     return detect_user_language(knowledge_footer(["Kuwait"], text)) == detect_user_language(text)
+
+
+def _swarm_request(text: str) -> bool:
+    from kazma_core.agent.slash_turns import bare_swarm_task
+
+    return bool(bare_swarm_task(text))
 
 
 def _continuation(text: str) -> bool:
@@ -1148,12 +1165,24 @@ def _pipeline_steps(case: tuple[str, str, str]) -> bool:
     return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
 
 
+def _short_time(text: str) -> bool:
+    from kazma_core.agent.tool_builtins.system import _names_a_short_time
+
+    return _names_a_short_time(text)
+
+
 PAIRS: list[Pair] = [
+    Pair("swarm_short_time", (M + "agent/tool_builtins/system.py",),
+         "within two minutes", "خلال دقيقتين", _short_time, True),
+    Pair("swarm_no_short_time", (M + "agent/tool_builtins/system.py",),
+         "the second time", "مرة ثانية", _short_time, False),
     Pair("pipeline_steps", (M + "swarm/pipeline_steps.py",),
          ("en", "Step 1 has no worker", "Step 2 is assigned to unregistered worker 'ghost'"),
          ("ar", "المرحلة 1 بلا عامل", "العامل «ghost» في المرحلة 2 غير مسجّل"), _pipeline_steps, True),
     Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
+    Pair("fork_name", (M + "memory/transcript_recall.py",),
+         ("en", "orchard"), ("ar", "بستان"), _fork_name, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),
@@ -1699,6 +1728,12 @@ PAIRS: list[Pair] = [
     Pair("knowledge_footer", (M + "stores/knowledge_index.py",),
          "What was Kuwait's population in 1957?", "كم كان عدد سكان الكويت في 1957؟",
          _footer_in_question_language, True),
+    Pair("swarm_request", (M + "agent/slash_turns.py",),
+         "swarm: review the report", "swarm: راجع التقرير", _swarm_request, True),
+    Pair("swarm_question", (M + "agent/slash_turns.py",),
+         "swarm: review the report?", "swarm: راجع التقرير؟", _swarm_request, False),
+    Pair("swarm_quote", (M + "agent/slash_turns.py",),
+         "swarm: review it, she said", "swarm: راجعه، قالت", _swarm_request, False),
     Pair("continuation", (M + "agent/turn_input.py",), "keep going", "كمّل", _continuation, True),
     Pair("not_continuation", (M + "agent/turn_input.py",),
          "write me a poem", "اكتب لي قصيدة", _continuation, False),

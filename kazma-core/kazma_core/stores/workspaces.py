@@ -113,6 +113,12 @@ def _first_root() -> Path:
         return default_sandbox_root()
 
 
+def ensure_table(conn: sqlite3.Connection) -> None:
+    """The ``workspaces`` table with every column of today; an older one gets what it lacks."""
+    conn.executescript(_SCHEMA)
+    WorkspaceStore._migrate_repo_columns(conn)
+
+
 class WorkspaceStore:
     """SQLite-backed store for multi-project workspaces.
 
@@ -145,8 +151,7 @@ class WorkspaceStore:
     def _init_db(self) -> None:
         with self._lock:
             conn = self._get_conn()
-            conn.executescript(_SCHEMA)
-            self._migrate_repo_columns(conn)
+            ensure_table(conn)
 
             # Boot-time: a fresh store seeds its first active row
             # (:func:`_first_root`): the operator's KAZMA_WORKSPACE, else the
@@ -342,6 +347,15 @@ class WorkspaceStore:
             conn = self._get_conn()
             rows = conn.execute("SELECT space_id, root_path FROM workspaces").fetchall()
         return [(str(row["space_id"] or ""), str(row["root_path"] or "")) for row in rows]
+
+    def rows_of_every_space(self) -> list[dict[str, Any]]:
+        """Every workspace with its ``space_id``: for a move of the whole install, where no space is bound."""
+        with self._lock:
+            rows = self._get_conn().execute(
+                f"SELECT id, name, root_path, created_at, is_active, {_REPO_COLS}, space_id "
+                "FROM workspaces ORDER BY created_at"
+            ).fetchall()
+        return [{**self._row_to_dict(row), "space_id": row["space_id"]} for row in rows]
 
     def drop_rows_of_unknown_spaces(self, known: set[str]) -> int:
         """Delete every row of a space *known* does not hold -- a shared

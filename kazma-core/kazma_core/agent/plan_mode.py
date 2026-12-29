@@ -286,8 +286,21 @@ def apply_plan_command(
     if not thread_id or not is_plan_command(text, require_slash=require_slash):
         return PlanCommandResult(handled=False, reply="")
 
+    from kazma_core.agent.command_catalog import command_ending
+
     parts = (text or "").strip().split(None, 2)
     sub = parts[1].lower() if len(parts) > 1 else ""
+    if parts[0].startswith("/"):
+        word, extra = command_ending(parts, 1)
+        # "go.mod", "0.9" and "run/debug" are longer words that begin a task.
+        longer = any(c.isalnum() for c in parts[1][len(word):]) if len(parts) > 1 else False
+        if word.lower() in _OFF | _EXECUTE and not longer:
+            sub = word.lower()
+            if extra:
+                return PlanCommandResult(
+                    handled=True, action="refused", plan_active=is_plan_mode(thread_id),
+                    reply=f"Nothing changed. Send only `/plan {sub}`, or `/plan on <task>` if this was a task to plan.",
+                )
     rest = parts[2].strip() if len(parts) > 2 else ""
     # "/plan on fix the login" → rest after "on"
     if sub in _ON and rest:

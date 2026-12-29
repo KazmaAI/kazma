@@ -43,8 +43,9 @@ def test_yolo_reaches_another_device(monkeypatch, lang):
             expect(other.locator(pill)).to_be_enabled()
             expect(other.locator(pill)).to_have_attribute("aria-pressed", "false")
             page.locator(pill).click(timeout=8000)
-            notice = page.locator("#yolo-notice").filter(has_text="YOLO ON")
-            expect(notice).to_contain_text("fully trust this session")
+            ar = lang == "ar"
+            notice = page.locator("#yolo-notice").filter(has_text="وضع YOLO مفعّل" if ar else "YOLO ON")
+            expect(notice).to_contain_text("تثق بهذه المحادثة تمامًا" if ar else "fully trust this chat")
             expect(notice).not_to_contain_text("**")
             for width in (1280, 390):
                 page.set_viewport_size({"width": width, "height": 844})
@@ -54,7 +55,11 @@ def test_yolo_reaches_another_device(monkeypatch, lang):
                 for control in ("#chat-input", "#send-btn"):
                     eventually(notice, lambda n: n.evaluate(
                         "(n,c)=>n.getBoundingClientRect().bottom<=document.querySelector(c).getBoundingClientRect().top", control))
-            expect(notice).to_contain_text("only. All danger")
+            expect(notice).to_contain_text("لهذه المحادثة فقط" if ar else "for this chat only")
+            expect(notice).to_contain_text("الأدوات الخطرة بلا موافقة" if ar else "Danger tools can run without approval")
+            expect(notice).to_contain_text("في كل مرة تطلبها منك" if ar else "still ask each time")
+            expect(notice).to_contain_text("/yolo off")
+            expect(notice).to_contain_text("KAZMA_YOLO_TTL_SECONDS")
             for tab in (page, other):
                 expect(tab.locator(pill)).to_have_attribute("aria-pressed", "true", timeout=8000)
             expect(page.locator("#send-btn.stop-mode")).to_be_visible()
@@ -68,13 +73,15 @@ def test_yolo_reaches_another_device(monkeypatch, lang):
             browser.close()
 
 
-def test_card_reload(tmp_path, monkeypatch):
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_card_reload(tmp_path, monkeypatch, lang):
     step = Step(tool="file_write", args={"path": str(tmp_path / "out.txt"), "content": "x"}, narration="Part zero.")
     monkeypatch.setenv("KAZMA_ALLOW_YOLO", "0")
     with unified_turn_server(Script(steps=[step], final="The note is ready.")) as h, sync_playwright() as p:
         browser = p.chromium.launch()
         try:
             page = browser.new_page()
+            page.context.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             page.goto(h.base + "/chat")
             for text in ("Write the note", "/yolo", "/yolo status"):
                 page.fill("#chat-input", text)
@@ -82,8 +89,14 @@ def test_card_reload(tmp_path, monkeypatch):
                     page.press("#chat-input", "Enter")
                 page.locator(".hitl-approve").last.wait_for()
                 if text.startswith("/"):
-                    expect(page.locator("#yolo-notice")).to_contain_text(
-                        "KAZMA_ALLOW_YOLO=0" if text == "/yolo" else "YOLO is OFF")
+                    notice = page.locator("#yolo-notice")
+                    if text == "/yolo":
+                        expect(notice).to_contain_text("معطّل عبر KAZMA_ALLOW_YOLO" if lang == "ar"
+                                                       else "turned off by KAZMA_ALLOW_YOLO")
+                        expect(notice).to_contain_text("الموافقة على طلب واحد" if lang == "ar"
+                                                       else "still approve a single call")
+                    else:
+                        expect(notice).to_contain_text("YOLO is OFF")
             eventually(page.locator("#yolo-notice"), lambda n: n.evaluate(
                 "n=>[...document.querySelectorAll('.hitl-approval-card button')].every(b=>"
                 "b.getBoundingClientRect().bottom<=n.getBoundingClientRect().top)"))

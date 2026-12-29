@@ -38,7 +38,7 @@ Durable Job Queue  ◄── CAS transitions, leases, retries, dead-letter
     │
     ▼
 DocumentService  ◄── single *execution* boundary (sniff / parse / OCR / render)
-    │                 every step below runs in an isolated worker
+    │                 sniff, parse, OCR, render and mutation run in isolated workers
     │                 (process or container profile)
     ├─ Sniff (MIME, OOXML defenses, PDF active-content policy)
     ├─ Parse (one parser per format)
@@ -74,7 +74,8 @@ Outside-workspace paths are **denied by default**. To open a folder with permiss
 
 1. **Chat (smooth):** when a file tool fails, the agent calls `request_path_access`
    (HITL approval card; it asks every time, even under YOLO). On approve, a **session grant** is created for that
-   folder and the agent retries the tool.
+   folder and the agent retries the tool. A card whose `scope` is `durable`, `permanent` or `always`
+   puts the folder on the durable list (2) instead.
 2. **Workspace page / API:** Workspace → **Folders outside the workspace**
    lists, adds (read only, or read and write) and removes the durable list
    `workspace.extra_roots` (`GET/PUT /api/workspace/extra-roots`: `path`,
@@ -95,15 +96,15 @@ do not allow writes. See `kazma_core.workspace.path_policy`.
 
 ### Secure intake
 
-- **Document platform limits (defaults):** 50 MiB per file, 10 files per request
+- **Document platform limits (defaults):** 50 MiB per file, one file per Web upload, up to 10 PDF inputs totaling 50 MiB per merge
   (`documents.intake.max_bytes`, `documents.intake.max_files`).
   Aliases `documents.intake_max_bytes` / `documents.intake_max_files` are accepted.
 - **Chat gateway attachments (separate surface):** 20 MiB per file, 10 files,
   50 MiB aggregate — keeps prompt payloads bounded.
-- **Admission before the body:** the Web upload is answered before a byte of
+- **Admission before the body:** Kazma checks the Web upload before a byte of
   its body is read (declared length, writes disabled, free-space floor counting
   the incoming file, queue, tenant caps, rate window); see
-  [Backpressure](#backpressure). The ten JSON routes (generate, convert, index,
+  [Backpressure](#backpressure). The twelve JSON routes (generate, convert, index,
   search, …) read their body through a 2 MiB bounded reader: a larger body is a
   413, malformed JSON a 422.
 - **Content-addressed immutable storage:** SHA-256 deduplication; the upload
@@ -127,8 +128,9 @@ do not allow writes. See `kazma_core.workspace.path_policy`.
 ### Isolated parsing
 
 Every parse, OCR, mutation and render runs in a worker outside the Kazma
-process. `KAZMA_DOCUMENT_WORKER_ISOLATION` selects the profile
-(`documents/worker_container.py`):
+process. Settings → Documents selects the profile
+(`security.execution.document_worker_isolation`); `KAZMA_DOCUMENT_WORKER_ISOLATION`
+wins when it is set (`documents/worker_container.py`):
 
 - **`process` (default):** a host subprocess (`python -I`) with a scrubbed
   environment (parent secrets stripped), the worker timeout
@@ -284,7 +286,7 @@ citations. In the `container` profile there is no Docling tier.
     ruled tables on one core (the document worker's limit), against 2–8 s with
     Tesseract; about 800 MB of memory in the worker (inside its 1 GiB). Near
     the worker's time limit (`documents.workers.timeout_seconds`, 300 s) the
-    remaining pages are read by Tesseract and the document says from which
+    remaining pages switch to Tesseract if it can run, and the document says from which
     page; raise the limit to keep long scans on the neural engine.
 - **Language selection:** Configurable language pack list (default includes
   English + Arabic when installed). Auto order is **`ara+eng`** when both are
@@ -316,9 +318,11 @@ citations. In the `container` profile there is no Docling tier.
 - **Qualified with the neural engine:** Arabic OCR of a clean page (`ar-ocr`:
   every word and number, CER 0). With Tesseract Arabic OCR is not qualified:
   `ara` does not read Arabic-Indic digits in any font or model measured and
-  skips some lines. Not qualified with either: the Arabic page with a ruled
-  table (one word misread by the neural engine), numbers read from degraded
-  scans, Arabic decimals and dates written with the Arabic separators (the
+  skips some lines. The Arabic page with a ruled table meets the release
+  targets with the neural engine only (one word misread). Not qualified with
+  either: numbers read from degraded scans in general (the neural engine reads
+  the corpus's one such page right, Tesseract does not), and
+  Arabic decimals and dates written with the Arabic separators (the
   recognizer has no `٫` and rarely reads `/` between Arabic-Indic digits). See
   [What is not qualified](#not-qualified).
 
@@ -357,10 +361,11 @@ citations. In the `container` profile there is no Docling tier.
   (`index_sequence` on `documents`, `document_chunks` and `knowledge_chunks`,
   with each library's latest unindex in `withdrawn_sequence`): a restore of
   either store from an older copy is decided by it.
-- **The index is reconciled at every worker start**
-  (`DocumentIngestionService.reconcile_index`): each version the store records
-  as indexed but no library holds is re-published from its own manifest. Each
-  one is decided inside the document's hold from what both stores hold then
+- **When the Knowledge Library is connected, starting the workers schedules a background index check**
+  (`DocumentIngestionService.reconcile_index`). For a missing publication, the
+  check looks at the library’s unindex history before deciding whether to
+  republish the version from its manifest. It reads both stores while
+  holding the document’s lock
   (`ingestion._index_repair`), so a concurrent unindex, delete or publication
   of any process is never undone. A missing library, a superseded version or
   a missing manifest is reported, not invented. This is what brings the
@@ -659,8 +664,8 @@ Intake is refused with truthful HTTP status codes when limits hit:
 | Too many uploads being received (per process) | 503 `uploads_busy` | yes | `documents.capacity.max_concurrent_uploads` (default 4) |
 | Upload outlived its lease and was taken over | 409 `intake_taken_over` | no (retry the upload) | `documents.intake.lease_seconds` (default 300) |
 
-The Web upload is answered before its body is read: a refusal never waits for
-the file to arrive. The budgets are durable reservations in the job database,
+Kazma checks the upload before reading the body and checks again after the file
+arrives. The budgets are durable reservations in the job database,
 so they hold across processes; a body with no declared length counts as the
 intake limit until its real size is known. A measurement that cannot be read
 (storage, queue, tenant counts, the admission store) refuses with 503 rather
@@ -806,13 +811,16 @@ backup (the `native_backup` task).
   of anything being deleted; look into the backups folder, and reprocess any
   document the Documents page lists as needing it.
 - **Postgres store** (`documents/backup_pg.py`, taken automatically when the
-  installed metadata or jobs are on Postgres): one exported `REPEATABLE READ`
+  installed metadata and jobs are both on Postgres; SQLite metadata beside
+  Postgres jobs is backed up as a SQLite store, and Postgres metadata beside
+  SQLite jobs is refused, with the reason in the log): one exported `REPEATABLE READ`
   snapshot serves both the `pg_dump --snapshot` of the document tables and the
   list of files they reference; those files are pinned against garbage
-  collection and copied with checksums. A restore goes only into an **empty**
-  database and storage root, re-checks every table's row count against the
-  snapshot, expires the dead source's leases and rolls back intakes it had not
-  finished. The backup records the snapshot's ready versions and their
+  collection and copied with checksums. A restore goes only into a database with
+  **none of the document tables** yet (`--replace-document-tables`, below, is the
+  one exception) and an **empty** storage root, re-checks every table's row count against the
+  snapshot, expires the dead source's leases and marks unfinished intakes for rollback
+  at the next start. The backup records the snapshot's ready versions and their
   recorded digests (`jobs_backend`, `ready_versions`, `ready_count`), bound
   to the dump's checksum by `queue_inventory_sha256`; verification requires
   each ready version's manifest in the backup's required list and checksums
@@ -841,7 +849,12 @@ backup (the `native_backup` task).
   root that cannot be read is refused, never taken for absent. The files go
   into a folder of the restore's own inside the root and are published last,
   only while the root holds nothing else; the database restore drops
-  nothing (an object already there fails it, and it changes nothing). What
+  nothing (an object already there fails it, and it changes nothing), except
+  with `--replace-document-tables`. That is for a database into which you have
+  just restored the whole-database dump: it first drops the document tables the
+  dump put there, and **a restore that fails after that does not bring them
+  back** (the order of the two restores is in
+  [Document processing ops](../ops/document-processing.md)). What
   the restore makes is written, as it makes it, to a journal beside the root
   (`.<root>.restore-journal.json`): before any file moves, each file it
   wrote with its digest and identity (device, file id, size), and each move
@@ -862,8 +875,8 @@ backup (the `native_backup` task).
   promise that a restore will pass these checks. Operator commands:
   `scripts/document_pg_backup.py` (`backup`, `verify`, `restore`, `index`).
 - **Knowledge index:** library chunks and vectors are a separate store and are
-  not in either backup. After a restore the service re-publishes every
-  document the store records as indexed, at the next worker start (see
+  not in either backup. After a restore, start the workers with the Knowledge Library connected.
+  The background check looks for missing index entries to republish (see
   [Knowledge indexing](#knowledge-indexing)).
 
 Every multi-step operation above -- a publication and its guard, a
@@ -897,7 +910,9 @@ operation interleaving at an arbitrary point (the restore's own cases
 cover the ones that matter), and steps a run with no failure never takes
 on paths the matrix does not lead to.
 
-Migration bundles via `kazma migrate` carry `documents.db` + the content tree
+Migration bundles via `kazma migrate` carry `documents.db` + the content tree;
+with the metadata on Postgres the catalog travels in `data/postgres.dump`
+instead, so check that the export wrote it before you move
 (see [Migration](../ops/migration.md) and
 [Document processing ops](../ops/document-processing.md)). Recovery-point and
 recovery-time figures for a given deployment come from running the restore
@@ -958,7 +973,7 @@ python scripts/certify_documents.py --output report.json
 | `runtime_capabilities` | parser, OCR, renderer and mutator readiness | CONDITIONAL when an optional engine is missing, FAIL when no parser is ready |
 | `safe_rollout` | the live rollout mode | CONDITIONAL in authoritative or disabled mode |
 | `worker_isolation` | the configured isolation profile | `process` is always CONDITIONAL; `container` is PASS when the broker is ready and its image was not built from other document code, else FAIL; an invalid profile is FAIL |
-| `extraction_fidelity` | the fidelity corpus against its release targets | CONDITIONAL while any case is below target or cannot be measured (today: three cases below) |
+| `extraction_fidelity` | the fidelity corpus against its release targets | PASS when all meet target, CONDITIONAL while any case is below target or cannot be measured (three below with Tesseract) |
 | `backup_restore_sqlite` | one ready document backed up, verified, restored and read back | PASS / FAIL |
 | `postgres_multi_replica`, `metadata_multi_replica`, `multi_day_soak`, `external_security_review` | not done by a local run | always NOT RUN |
 
@@ -1049,11 +1064,11 @@ pip install -e ".[all]"
 | Package | Purpose |
 |---|---|
 | **Tesseract** + language packs (`eng`, `ara`, …) | OCR (scanned / bad text layer; `ara` required for Arabic scans; `eng` also serves the digits-only pass of table cells); also the third reader of the neural engine's letter vote |
-| **ClamAV** (`clamscan` / `clamdscan` on PATH) | Malware scan on intake |
+| **ClamAV** on the Kazma host (the `clamd` daemon or `clamscan`) | Malware scan on intake |
 | **LibreOffice** | Legacy `.doc` / `.xls` / `.ppt` parsing, some format conversions, and the PDF *generation* route for documents containing Arabic |
 | OS fonts | WeasyPrint HTML→PDF (IBM Plex Sans Arabic and Amiri ship with Kazma for generated documents) |
 
-In the `container` profile these come from the worker image
+In the `container` profile Tesseract, LibreOffice and fonts come from the worker image
 (`deploy/document-worker/Dockerfile`), not from the host -- the neural OCR
 engine and its models included (an `ocr-models` build stage downloads and
 converts them; the worker has no network).
@@ -1114,7 +1129,7 @@ Intake scans quarantined bytes via `documents.security.malware_scan`:
 
 | Mode | Behavior |
 |---|---|
-| `auto` (default) | Scan if ClamAV on PATH; otherwise skip (unless fail-closed). A scanner error is treated as a skip unless fail-closed |
+| `auto` (default) | Scan when a `clamd` answers or `clamscan` is found; otherwise skip (unless fail-closed). A scanner error is treated as a skip unless fail-closed |
 | `on` | Require a working scanner |
 | `off` | Never scan |
 
@@ -1152,7 +1167,7 @@ More ops detail: [Document processing](../ops/document-processing.md).
 | Resource | Default | Primary ConfigStore key |
 |---|---|---|
 | Max file size | 50 MiB | `documents.intake.max_bytes` |
-| Max files per request | 10 | `documents.intake.max_files` |
+| Max files per PDF merge | 10 | `documents.intake.max_files` |
 | Max pages | 500 | `documents.limits.max_pages` |
 | Max rows per sheet | 100,000 | `documents.limits.max_rows_per_sheet` |
 | Max cells | 2,000,000 | `documents.limits.max_cells` |
@@ -1173,7 +1188,7 @@ More ops detail: [Document processing](../ops/document-processing.md).
 | Generation payload | 1 MiB | fixed (`ingestion.py`) |
 | Remote-parse answer | 32 MiB | fixed (`extract_salvage.py`) |
 
-Full field list: `kazma_core.documents.config.DocumentConfig` (75 fields).
+Full field list: `kazma_core.documents.config.DocumentConfig` (67 fields).
 
 ## What is not qualified {#not-qualified}
 

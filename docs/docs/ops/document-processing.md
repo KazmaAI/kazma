@@ -713,9 +713,9 @@ Kazma starts on the image for its code; a reload first runs on the old image
 and raises a "worker image outdated" alert until the build. Built later, the
 guard's broker switches to the new image within a minute, no restart.
 `kazma update` restarts Kazma itself, so with it build right after (one
-alert). The image is named after every file of `kazma_core` the build
-sends, so any change there needs a build, not only a change to the document
-code. To rotate the token, delete `.kazma/document_broker.token` and reload
+alert). The image name depends on the Dockerfile, its ignore file, both
+locked package lists, the OCR installer and every file of `kazma_core` sent
+to the build. To rotate the token, delete `.kazma/document_broker.token` and reload
 Kazma: the guard makes a new one and restarts the broker. Compose: the broker
 pins the worker image by id at start, so after rebuilding the worker image,
 restart `document-broker`; the token file is read per run on the Kazma side
