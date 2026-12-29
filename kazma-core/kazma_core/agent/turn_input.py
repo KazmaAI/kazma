@@ -860,30 +860,54 @@ _SEND_OR = re.compile(r"(?<!لا )\b(?:[أات]رسل|تدز|تطرش|تبعث|�
 _SEND_QUESTION = re.compile(r"[^.!؟?\n]{0,200}[؟?]")
 _SEND_DEFERRED = re.compile(r"\b(?:when|once|(?<!even )if|until|unless|after|[إا]ذا|لما|بعد ما|عقب ما|إلا)\b")
 _SEND_ORDER = re.compile(
-    r"(?:^|[,،] ?|\b(?:please|then|and|now|but|just|so|(?:can|could|will|would) you) )"
+    r"(?:^|[,،] ?|\b(?:please|kindly|then|and|now|but|just|so|also|first|ok|okay|yes|yeah|sure|thanks|kazma|let's"
+    r"|(?:can|could|will|would) you|you (?:can|may)|i(?: want| need|'d like) you to) )"
     r"(?:send|forward|e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
-    r"|(?:(?:^|[,،] ?|\b(?:عادي|ثم|بس|من فضلك|لو سمحتي?) |\b[وف])"
-    r"(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)|\bممكن ت(?:رسل|دز|طرش|بعث|بعت))"
+    r"|(?:(?:^|[,،] ?|\b(?:عادي|ثم|بس|من فضلك|رجاء|لو سمحتي?|نعم|[إا]ي|[إا]يه|[أا]يوه|تمام|زين|طيب|يلا|خلاص|كاظم[ةه]?|[أا]ول شي) |\b[وف])"
+    r"(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)"
+    r"|(?<!ما )(?<!لا )\b(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?|لازم) ت(?:رسل|دز|طرش|بعث|بعت))"
     r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
 )
-_SEND_END = (
-    r"(?:\s+(?:yet|now|today|out|at all|for now|please|to any(?:one|body)|الحين|الآن|الان|اليوم|لأحد|لاحد|[أا]بدا|رجاء|لو سمحتي?))*"
-    r"\s*(?:$|[.,،!?؟:;؛…)\n]|\b(?:until|before|because|and|but|قبل|لين|لأن|بس)\b)"
+#: Where what a stop is about ends.
+_SEND_STOP = re.compile(
+    r"[.,،!?؟:;؛…()\n]|\s[-–—]|\b(?:until|unless|before|because|since|and|but|قبل|لين|حتى|لأن|لان|بس|إلا إذا|الا اذا)\b"
 )
-_SEND_PLAIN = re.compile(
-    r"(?:\s+(?:it|this|that|them|these|anything|the (?:e-?mail|message|reply|draft|letter)"
-    r"|شي|شيء|شيئا|[أا]ي شيء?|ال[إا]يميل|الرسالة|المسودة|الرد))?" + _SEND_END
+#: Words that add nothing to "don't send it": what is left names something more.
+_SEND_NOTHING_MORE = frozenset(
+    "it this that them these those anything any out yet now today tonight just right still anymore after all at for the "
+    "moment please thanks actually ok okay to my your anyone anybody "
+    "شي شيء شيئا أي اي لي الحين هالحين هاللحين الآن الان اليوم الليلة أبدا ابدا خلاص رجاء لو سمحت سمحتي من فضلك إلى الى "
+    "أحد احد لأحد لاحد شخص لأي لاي هذا هذه هذي ذلك الإيميل الايميل هالإيميل هالايميل الرسالة هالرسالة رسالتي المسودة الرد".split()
 )
-_SEND_NAMED = re.compile(r"\s+((?:\w+\s+){0,4}?\w+)" + _SEND_END)
+_SEND_THE_MESSAGE = re.compile(
+    r"\b(?:(?:the|this|that|my|your) (?:e-?mail|message|mail|reply|draft|letter)|(?:it|this|that|them) any more)\b"
+)
+_SEND_TO_THEM = frozenset("him her them له لها لهم إليه اليه إليها اليها إليهم اليهم".split())
+#: A label a list or a remark opens with; any other colon hands over a text.
+_SEND_LABEL = re.compile(
+    r"\b(?:notes?|ps|to[- ]?do|tasks?|(?:two|three|a few|\d) things|reminder|important|update|next|steps?|https?"
+    r"|ملاحظة|مهم|المطلوب|شيئين|شغلتين|أمرين|المهام|تذكير|تحديث)[ \t]?[:：]"
+)
+_SEND_ASKED = re.compile(r"(?:^|[ ,،])(?:can|could|would|will) you\b|\bممكن ت|\b(?:تقدر|تقدرين) ")
+
+
+def _bare(words: str) -> set[str]:
+    """The words of *words*, an Arabic "to" and "the" written onto them left out."""
+    return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
+
+
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
 _SEND_BY_MAIL = re.compile(r"\be-?mail|[إا]يميل|بريد")
 
 
-def _requests_delivery(text: str) -> tuple[bool, set[str]]:
-    """Chat delivery and the words of external orders, indexed once for all retractions."""
+def _requests_delivery(text: str) -> tuple[bool, set[str], int]:
+    """Chat delivery, the words of external orders and where the first one stands, read once for all stops."""
     here = False
     ordered: set[str] = set()
-    text = re.split(r"[:：](?!\d)", re.sub(_SEND_QUOTE, " … ", text), maxsplit=1)[0]
+    first = len(text)
+    text = re.sub(_SEND_QUOTE, lambda m: "…" * len(m[0]), text)
+    text = _SEND_LABEL.sub(lambda m: " " * (len(m[0]) - 1) + ".", text)
+    text = re.split(r"[:：](?!\d)", text, maxsplit=1)[0]
     for part in re.finditer(r"[^.!?؟;؛\n]+[?؟]?", text):
         sentence = " ".join(part[0].split())
         order = _SEND_ORDER.search(sentence)
@@ -894,12 +918,13 @@ def _requests_delivery(text: str) -> tuple[bool, set[str]]:
         if _SEND_DEFERRED.search(sentence, 0, end):
             continue
         wanted = sentence[order.start():end]
-        question = sentence.endswith(("?", "؟"))
+        question = sentence.endswith(("?", "؟")) and not _SEND_ASKED.search(sentence)
         if _SEND_HERE.search(wanted) and not _SEND_BY_MAIL.search(wanted):
             here |= not question or limit is not None
         elif not question:
-            ordered.update(re.findall(r"\w+", wanted))
-    return here, ordered
+            ordered |= _bare(wanted)
+            first = min(first, part.start())
+    return here, ordered, first
 
 
 def _send_limit(text: str) -> str:
@@ -911,6 +936,7 @@ def _send_limit(text: str) -> str:
     text = _SEND_EXAMPLE.sub(" … ", text)
     ordered = None
     here = False
+    first = 0
     for match in _NO_SEND_RE.finditer(text):
         # Bound the context per match even in a long list of examples.
         before = text[max(0, match.start() - 96):match.start()]
@@ -924,15 +950,17 @@ def _send_limit(text: str) -> str:
         if match[0].startswith("ولا") and _SEND_OR.search(prefix) and _SEND_QUESTION.match(text, match.end()):
             continue
         if ordered is None:
-            here, ordered = _requests_delivery(text)
+            here, ordered, first = _requests_delivery(text)
         # A plain stop also retracts an earlier order. An outward-only stop
         # still permits a file explicitly requested in this chat.
-        plain = _SEND_PLAIN.match(text, match.end())
-        if plain and "telegram" not in match[0]:
-            if ordered or not re.search(r"e-?mail|out\b|to any|[إا]يميل|لأحد|لاحد", match[0] + plain[0]):
-                return "no_send"
-        named = _SEND_NAMED.match(text, match.end())
-        if named and ordered and set(named[1].split()) - {"it", "this", "that", "the", "my", "to", "إلى"} <= ordered:
+        if "telegram" in match[0]:
+            continue
+        rest = _SEND_STOP.split(text[match.end():match.end() + 200], maxsplit=1)[0]
+        words = set(re.findall(r"\w+", _SEND_THE_MESSAGE.sub("it", rest)))
+        if first < match.start() and not (ordered & _SEND_TO_THEM) - words:
+            words -= _SEND_TO_THEM  # "Send it to Ali. No, don't send it to him."
+        if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
+                ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
             return "no_send"
     if ordered is None or ordered:
         return ""
