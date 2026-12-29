@@ -584,9 +584,15 @@ def perform_document_backup(
             # there (or copied stale leftover tables).
             metadata, jobs = installed_document_backends()
             if metadata == "postgres":
+                from kazma_core.db.pg_backup import get_pg_backup_config
+
                 if jobs != "postgres":
                     return {"ok": False, "error": UNSUPPORTED_SHAPE}
-                return _perform_installed_pg_backup(dest_dir, retention=retention)
+                report = _perform_installed_pg_backup(dest_dir, retention=retention)
+                if report.get("error_kind") == "PgToolNotFound" and not get_pg_backup_config()["enabled"]:
+                    # Without pg_dump, and the owner switched the dumps off: no news every night.
+                    return {"ok": True, "skipped": "no pg_dump, and Postgres dumps are switched off"}
+                return report
             if jobs == "postgres":
                 from kazma_core.db.backend import get_database_url
 
@@ -761,7 +767,8 @@ def perform_document_backup(
         logger.warning("[documents.backup] backup failed: %s", exc, exc_info=True)
         if out is not None and out.name.endswith(".partial"):
             discard_partial(out, "documents.backup")
-        return {"ok": False, "error": str(exc)[:200]}
+        published = str(out) if out is not None and not out.name.endswith(".partial") else None
+        return {"ok": False, "path": published, "error": str(exc)[:200], "error_kind": type(exc).__name__}
 
 
 def discard_partial(out: Path, where: str) -> None:

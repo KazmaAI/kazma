@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import threading
+from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,7 @@ __all__ = [
     "LOCAL_CONFIG_NAME",
     "SHIPPED_CONFIG_NAME",
     "deep_merge",
+    "install_yaml_now",
     "install_yaml_section",
     "load_merged_yaml",
     "resolve_config_paths",
@@ -152,3 +156,42 @@ def install_yaml_section(*keys: str) -> dict[str, Any]:
     for key in keys:
         node = node.get(key) if isinstance(node, dict) else None
     return copy.deepcopy(node) if isinstance(node, dict) else {}
+
+
+@lru_cache(maxsize=2)
+def _block_in(key: str, *files: bytes) -> dict[str, Any]:
+    """The *key* block of *files*, a later one over an earlier one. An empty file or block says nothing."""
+    block: dict[str, Any] = {}
+    for file in files:
+        try:
+            loaded = yaml.safe_load(file.decode("utf-8"))
+        except (yaml.YAMLError, ArithmeticError, AttributeError, LookupError, TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(type(exc).__name__) from None  # PyYAML has no error of its own for some values
+        found = loaded.get(key) if isinstance(loaded, dict) else loaded
+        if not isinstance(found, dict | None):
+            raise ValueError(f"a file, or its {key}, is no settings")
+        block |= found or {}
+    return block
+
+
+def _bytes_now(path: Path) -> bytes:
+    """No bytes for a file that is not there, in a folder that is. Every other trouble raises."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        os.lstat(path.parent)
+        return b""
+    return path.read_bytes()
+
+
+def install_yaml_now(key: str) -> dict[str, Any]:
+    """A block of both files as they are now. Raises when one that is there, or their folder, can't be read as settings."""
+    paths, before = resolve_config_paths(_install_config_path()), None
+    for _ in range(3):
+        with suppress(FileNotFoundError):  # replaced just now, or away: look again
+            if (files := tuple(map(_bytes_now, paths))) == before:
+                return dict(_block_in(key, *files))
+            before = files
+        with suppress(ValueError):  # raised above, when the files stay as they are
+            _block_in(key, *before or ())
+    raise OSError(f"{paths[0]} is away, or changes while it is read")

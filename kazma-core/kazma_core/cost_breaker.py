@@ -274,8 +274,10 @@ def create_cost_breaker(
     """Factory to create a CostCircuitBreaker with configured thresholds.
 
     Args:
-        max_cost: Maximum cost in USD. Defaults to KAZMA_MAX_COST env or 0.50.
-        silence_window: Silence window in seconds. Defaults to KAZMA_SILENCE_WINDOW env or 300.
+        max_cost: Maximum cost in USD. Checks KAZMA_MAX_COST, then
+            safety.max_cost, then DEFAULT_MAX_COST.
+        silence_window: Silence window in seconds. Checks KAZMA_SILENCE_WINDOW,
+            then safety.silence_window, then DEFAULT_SILENCE_WINDOW_SECONDS.
     """
     kwargs: dict[str, float] = {}
     if max_cost is not None:

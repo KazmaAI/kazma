@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         report = perform_pg_document_backup(dsn=dsn, storage_root=root, dest_dir=args.dest)
         report.pop("checksums", None)
         print(json.dumps(report, indent=2, sort_keys=True, default=str))
-        return 0 if report.get("ok") else 1
+        return 0 if report.get("ok") and report.get("path") else 1  # nothing to save is no backup
     try:
         report = restore_pg_document_backup(
             args.backup, target_dsn=args.target_url, storage_root=args.storage_root,

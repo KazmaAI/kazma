@@ -639,7 +639,6 @@ def build_memory_health() -> dict[str, Any]:
         meta={
             "use_llm": use_llm,
             "every_n_turns": every_n,
-            "skip_llm_in_demo": bool(cons.get("skip_llm_in_demo", True)),
         },
     ))
 

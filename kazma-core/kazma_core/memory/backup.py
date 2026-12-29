@@ -63,12 +63,20 @@ def _backup_one(src_path: Path, dest_path: Path) -> bool:
         return False
 
 
-def perform_native_backups(*, retention: int = _DEFAULT_RETENTION) -> list[Path]:
+class _BackupResult(list[Path]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed: list[str] = []
+
+
+def perform_native_backups(*, retention: int = _DEFAULT_RETENTION,
+                           pending: list[str] | None = None) -> _BackupResult:
     """Back up both V2 memory databases to the backups directory.
 
     Args:
         retention: Keep at most this many most-recent backups per DB.
             Older copies beyond the cap are pruned after a successful run.
+        pending: On retry, only copy the database names in the last result's failed list.
 
     Returns:
         List of backup file paths actually written (empty if a DB file
@@ -78,9 +86,11 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION) -> list[Path]
 
     out_dir = backups_dir()
     timestamp = int(time.time())
-    written: list[Path] = []
+    written = _BackupResult()
 
-    for db_path_str in (primary_memory_db(), memory_ops_db()):
+    for name, db_path_str in (("memory_state", primary_memory_db()), ("memory_ops", memory_ops_db())):
+        if pending is not None and name not in pending:
+            continue
         db_path = Path(db_path_str)
         if not db_path.exists():
             logger.debug("[backup] skip %s (does not exist yet)", db_path.name)
@@ -89,6 +99,8 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION) -> list[Path]
         if _backup_one(db_path, dest):
             written.append(dest)
             logger.info("[backup] %s → %s", db_path.name, dest.name)
+        else:
+            written.failed.append(name)
 
     if written:
         prune_old_backups(retention=retention)
