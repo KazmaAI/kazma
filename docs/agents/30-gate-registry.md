@@ -16,6 +16,7 @@
 
 **B2. Card identity**
 
+- A card is known by all its calls and LangGraph's id; another pause is never its twin (`tests/test_approve_runs_what_was_shown.py`).
 - Check `/api/approve` interrupt IDs before claiming. Refuse unnamed approvals across graph, bridge, sampling and typed commands. Allow unnamed denials (`tests/test_no_card_no_approve.py`).
 - Return localized 409 `names_no_card`. Resolve only the specified bridge gate through `_decide_bridge_gate`. Carry sampling IDs through `spec_client.resolve_sampling_hitl` (`hitl._approves_no_named_card`).
 - Reject foreign and nonpending rows with actual 409 views via `_gate_not_pending`. Translate claimed/resuming to inflight (`tests/e2e/test_unified_turn_concurrency.py`).
@@ -40,7 +41,7 @@
 **C2. Credential-free records**
 
 - Pass complete real arguments to `register_gate`. Mask before bounding via `_record_view`, `security.approval_args`, `redacted_gate_payload` and `redact_text` (`tests/test_gate_records_keep_no_credentials.py`).
-- Compute `arguments_digest` over real arguments. Display on swarm cards and page. Match graph twins only by digest. Never execute from registry rows (`tests/test_gate_records_keep_no_credentials.py`).
+- Compute `arguments_digest` over real arguments. Display on swarm cards and page. Match graph twins by digest, never by stored text. Never execute from registry rows (`tests/test_gate_records_keep_no_credentials.py`).
 - Mask legacy rows once on schema open through `_redact_stored_rows`, digesting original stored arguments (`tests/test_gate_records_keep_no_credentials.py`).
 
 **D. Presentation**

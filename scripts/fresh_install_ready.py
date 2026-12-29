@@ -17,15 +17,11 @@ import sys
 
 def verdict(status: int, body: dict) -> str | None:
     """None when the install is fine, else why it is not."""
-    if status == 200:
+    need, down = body.get("needs_setup") or [], body.get("unavailable_capabilities")
+    owners = ["llm_provider"]  # all that a fresh install may lack: health.check_llm_provider
+    if (status, need, down) in ((200, [], []), (503, owners, owners)):
         return None
-    need = set(body.get("needs_setup") or ())
-    down = set(body.get("unavailable_capabilities") or ())
-    if not need:
-        return f"not ready (HTTP {status}), and not for setup: {sorted(down) or body.get('status')}"
-    if not down <= need:
-        return f"not ready for more than setup: {sorted(down - need)}"
-    return None
+    return f"HTTP {status}, and not for setup of its owner's model alone: needs {need}, lacks {down}, {body.get('status')}"
 
 
 def main(argv: list[str]) -> int:
