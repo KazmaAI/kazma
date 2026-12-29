@@ -125,6 +125,12 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int, tools: set[
 
     if len(text) <= limit:
         return text
+    if name == "shell_exec":
+        code = re.search(r"\n\[exit code: -?\d+\]\Z", text[start:stop])
+        if code:
+            if start + code.start() <= limit:
+                return text  # only its last line is over the limit
+            tail = code[0] + tail
     if name in SEARCH_TOOLS:
         hint = "\n[truncated; narrow the search query]"
         limit -= len(hint) + len(tail)
@@ -169,7 +175,8 @@ class ToolHistory:
             header = _WINDOW.match(text, start)
             end = (header.end() if header else start) + 500
             hint = (f"To read again, repeat {name} with the same arguments as call {old['tool_call_id']} for the cached result."
-                    if read else "shortened; do not make this call again")
+                    if read else "shortened; it ended with an error; do not make this call again" if wrong
+                    else "shortened; do not make this call again")
             head = text[:end] + tail + f"\n[{hint}]"
             if len(head) < len(text):
                 old["content"], self.size = head, self.size - len(text) + len(head)

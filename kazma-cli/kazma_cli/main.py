@@ -83,7 +83,7 @@ def main() -> None:
 
     shell_port = configured_port([]) if _sub == "setup" else None
     with _diag:
-        loaded = load_env_files(include_cwd=_sub not in ("mcp", "ask"))
+        loaded = load_env_files(include_cwd=_sub not in ("mcp", "ask", "acp"))
 
     # An install whose data is in PostgreSQL, with no database address for
     # this command: it would read empty local stores, Spaces off. Stop first.

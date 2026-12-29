@@ -51,7 +51,7 @@ from kazma_core.atomic_files import read_shared_text
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "DEFAULT_OBSERVER_URL",
+    "require_observer_url",
     "PairingError",
     "outside_digest_line",
     "EMAIL_TO_KEY",
@@ -64,7 +64,6 @@ __all__ = [
     "watch_test_page",
 ]
 
-DEFAULT_OBSERVER_URL = "https://status.kazma.ai"
 _TIMEOUT_S = 10.0
 _SUMMARY_TTL_S = 60.0
 _KEY_MIN_CHARS = 32
@@ -99,7 +98,7 @@ _cache: dict[str, Any] = {"at": 0.0, "key": None, "value": None}
 
 class PairingError(RuntimeError):
     """Pairing or unpairing did not happen; the message says why, ``code``
-    in a word a page can say in its own language (``bad_url``, ``bad_token``,
+    in a word a page can say in its own language (``missing_url``, ``bad_url``, ``bad_token``,
     ``unreachable``, ``refused``, ``not_restricted``)."""
 
     def __init__(self, message: str, code: str = "failed") -> None:
@@ -131,7 +130,7 @@ def _read_pairing() -> dict[str, str] | None:
     paired, or a file the guard would refuse)."""
     try:
         text = _pairing_path().read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     if not text.startswith("{"):
         return None
@@ -143,7 +142,7 @@ def _read_pairing() -> dict[str, str] | None:
         return None
     key = str(data.get("key") or "")
     install = data.get("install")
-    url = str(data.get("url") or DEFAULT_OBSERVER_URL).rstrip("/")
+    url = str(data.get("url") or "").strip().rstrip("/")
     if len(key) < _KEY_MIN_CHARS or not _valid_install(install) or not _allowed_url(url):
         return None
     return {"install": install, "key": key, "url": url}
@@ -158,6 +157,19 @@ def _allowed_url(url: str) -> bool:
     if parsed.scheme == "https" and parsed.hostname:
         return True
     return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def require_observer_url(url: str | None) -> str:
+    target = (url or "").strip().rstrip("/")
+    if not target:
+        raise PairingError("Give your outside watch's address with --url.", "missing_url")
+    try:
+        httpx.URL(target)
+    except httpx.InvalidURL:
+        raise PairingError("The observer's address isn't a web address.", "bad_url") from None
+    if not _allowed_url(target):
+        raise PairingError("The observer's address must be https.", "bad_url")
+    return target
 
 
 def _sign(key: str, ts: int, method: str, url: str, body: bytes) -> str:
@@ -216,8 +228,6 @@ def _write_pairing(data: dict[str, Any]) -> Path:
 
 
 def _post_pairing(url: str, token: str, route: str, body: dict[str, Any]) -> dict[str, Any]:
-    if not _allowed_url(url):
-        raise PairingError(f"the observer's address must be https: {url}", "bad_url")
     try:
         with httpx.Client(timeout=_TIMEOUT_S, follow_redirects=False, trust_env=False) as client:
             res = client.post(f"{url}{route}", json=body, headers={"Authorization": f"Bearer {token}"})
@@ -237,7 +247,7 @@ def _post_pairing(url: str, token: str, route: str, body: dict[str, Any]) -> dic
 def pair_with_observer(url: str, token: str) -> dict[str, str]:
     """Register this install with the observer at *url* (its PAIRING_TOKEN)
     and write the pairing file. Returns ``{"install", "url", "path"}``."""
-    url = (url or DEFAULT_OBSERVER_URL).rstrip("/")
+    url = require_observer_url(url)
     if not token or len(token.strip()) < 32:
         raise PairingError("the pairing token is missing or too short (the observer's PAIRING_TOKEN)",
                            "bad_token")
@@ -254,7 +264,7 @@ def unpair_from_observer(token: str, *, forget: bool = False, url: str | None = 
     """Stop the observer watching this install (and, with *forget*, delete
     what it kept), then remove the pairing file."""
     pairing = _read_pairing()
-    target = (url or (pairing or {}).get("url") or DEFAULT_OBSERVER_URL).rstrip("/")
+    target = require_observer_url(url or (pairing or {}).get("url"))
     install = (pairing or {}).get("install") or _install_hash()
     _post_pairing(target, (token or "").strip(), "/v1/unpair", {"install": install, "forget": forget})
     _pairing_path().unlink(missing_ok=True)

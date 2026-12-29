@@ -12,6 +12,7 @@ R4 routing:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ __all__ = [
     "should_nudge_more_sources",
     "deep_research_route_hint",
     "should_prefer_pipeline",
+    "turn_sources",
     "extract_topic_hint",
     "has_extractable_topic",
     "research_on_here",
@@ -34,8 +36,8 @@ RESEARCH_PROTOCOL = """
 ### Research protocol (follow when the user asks to research / investigate / report)
 1. Open with a short ```plan (3–7 steps) when you will use tools. Close the fence on its own line; never glue the answer onto ```.
 2. Run **≥2 distinct** `web_search` queries (different angles), not one query only.
-3. Acquire **≥2 full sources** via `read_url_to_file` (preferred) or multi-window `read_url`.
-4. For long pages: `digest_research_file` before writing conclusions.
+3. Read **≥2 full sources** via `read_url`. Follow the next offset for long pages.
+4. Use `read_url_to_file` only when asked for a saved file, and `digest_research_file` on a saved page before writing conclusions.
 5. For documentation roots: `crawl_site` or `knowledge_ingest_site` / `knowledge_search`.
 6. For comprehensive papers / "deep research": call `run_research_pipeline` (or `/research deep …`).
 7. Final answer: structured sections + **URL citations**. Never claim thorough research from titles/snippets alone.
@@ -102,7 +104,6 @@ _ACQUIRE_TOOLS = frozenset(
         "summarize_research_file",
         "run_research_pipeline",
         "synthesize_from_digests",
-        "knowledge_search",
         "knowledge_ingest_url",
         "knowledge_ingest_site",
     }
@@ -289,6 +290,32 @@ def _last_user_text(messages: list[dict[str, Any]]) -> str:
     return latest_person_text(messages)
 
 
+def turn_sources(turn: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[str]:
+    """The tools of this turn's calls. A page counts once, however many windows of it were read or which tool read
+    it, its saved copy too; a failed read is no source."""
+    failed = {result.get("tool_call_id") for result in results if result.get("is_error")}
+    texts = {result.get("tool_call_id"): str(result.get("content") or "") for result in results}
+    copies: dict[str, str] = {}  # saved file -> the page it came from
+    sources: dict[tuple[bool, str], str] = {}
+    for call in (call for message in turn for call in message.get("tool_calls") or []):
+        function = call.get("function") or {}
+        name, page = str(function.get("name") or ""), call.get("id")
+        if page in failed and (name in _ACQUIRE_TOOLS or name == "knowledge_search"):
+            continue
+        if name in _ACQUIRE_TOOLS:
+            try:
+                args = json.loads(function.get("arguments") or "{}")
+                page = args.get("url") or args.get("start_url") or args.get("path") or page
+            except (AttributeError, TypeError, ValueError):
+                pass  # it counts as a call of its own
+        page = str(page).partition("#")[0].rstrip("/")
+        page = copies.get(page, page)
+        if name == "read_url_to_file" and (copy := re.search(r"→ `([^`]+)`", texts.get(call.get("id"), ""))):
+            copies[copy[1]] = page
+        sources[name == "crawl_site", page] = name
+    return list(sources.values())
+
+
 def should_nudge_more_sources(
     messages: list[dict[str, Any]],
     tool_names_this_turn: list[str],
@@ -318,7 +345,8 @@ def should_nudge_more_sources(
     if any(n in _PIPELINE_TOOLS for n in names):
         return None
     acquire = sum(1 for n in names if n in _ACQUIRE_TOOLS)
-    searches = sum(1 for n in names if n in ("web_search", "web_search_duckduckgo"))
+    # Knowledge returns matching passages, not a full source per lookup.
+    searches = sum(1 for n in names if n in ("web_search", "web_search_duckduckgo", "knowledge_search"))
     min_src = soft_min_sources()
 
     if acquire >= min_src:
@@ -329,9 +357,9 @@ def should_nudge_more_sources(
     if acquire < min_src:
         return (
             "RESEARCH DEPTH: You have not acquired enough full sources yet "
-            f"(need ≥{min_src} of read_url_to_file / read_url / crawl / digests). "
+            f"(need ≥{min_src} full sources via read_url or a crawl). "
             "Do **not** write the final comprehensive answer from search snippets alone. "
-            "Prefer `run_research_pipeline` for deep requests, or fetch/digest primary "
+            "Prefer `run_research_pipeline` for deep requests, or use `read_url` on primary "
             "pages now, then answer with citations."
         )
     return None

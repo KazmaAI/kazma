@@ -120,7 +120,8 @@ class FilesPanel(VerticalScroll):
             logger.warning("Editor path unavailable (%s)", type(exc).__name__)
             self.notify(handoff("files.unavailable"), severity="warning")
             return
-        if self._selected_path == path:
+        # Another Edit can already have opened the editor while the path was resolving.
+        if self._selected_path == path and self.app.screen is self.screen:
             self.app.push_screen(EditorScreen(rel_path=rel, workspace_root=root))
 
     @staticmethod

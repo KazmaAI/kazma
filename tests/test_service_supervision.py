@@ -23,6 +23,7 @@ import sys
 import time
 from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -728,7 +729,11 @@ def test_ready_is_rejected_when_the_server_predates_our_child(monkeypatch, tmp_p
     monkeypatch.setattr(guard, "probe", lambda url, t: (True, "ready"))
     # server booted BEFORE we spawned -> not ours
     monkeypatch.setattr(guard, "server_started_at", lambda url, t: spawned_at - 60)
+    reap = Mock(return_value=False)
+    monkeypatch.setattr(guard, "reap_port_holder", reap)
+    monkeypatch.setattr(guard, "_port_holder_pid", lambda port: pytest.fail("Unexpected port lookup"))
     assert guard.Guard._wait_ready(g, spawned_at) is False
+    reap.assert_called_once_with(g.health_url, g.log)
 
 
 def test_ready_is_accepted_when_the_server_is_our_child(monkeypatch, tmp_path):

@@ -289,7 +289,8 @@ async def test_the_start_pass_holds_a_task_it_waits_to_continue(tmp_path, monkey
     cs_mod, tl = _setup_env(tmp_path, monkeypatch, enabled=True)
     seen: list[bool] = []
 
-    async def _wait(kind: str, cid: str, timeout_s: float) -> str:
+    async def _wait(kind: str, cid: str, timeout_s: float, *, reattaching: bool) -> str:
+        assert reattaching
         from kazma_ui.active_turns import running_turn_count
 
         assert running_turn_count() >= 1

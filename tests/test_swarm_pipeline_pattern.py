@@ -237,6 +237,61 @@ async def test_engine_pipeline_enforces_timeout_per_step(empty_config):
     gamma_dispatch.assert_not_awaited()
 
 
+@pytest.fixture
+def deadlines(monkeypatch):
+    from kazma_core.swarm import patterns
+
+    deadlines = []
+    original = patterns.step_deadline
+
+    def deadline(limit):
+        deadlines.append(limit)
+        return original(limit)
+
+    monkeypatch.setattr(patterns, "step_deadline", deadline)
+    return deadlines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_pipeline_uses_the_original_step_number_for_a_shorter_timeout(resumed, deadlines):
+    from kazma_core.swarm import patterns
+    from kazma_core.swarm.task import WorkerResult
+
+    task = SwarmTask(prompt="Work", type=TaskType.PIPELINE, workers=["alpha", "beta", "gamma"],
+                     timeout=3, metadata={"step_timeouts": [8, 1, 2]})
+
+    async def work(name, *args, **kwargs):
+        if name == "beta":
+            await asyncio.sleep(2)
+        return WorkerResult(name, task.id, "success", name)
+
+    if resumed:
+        result = await patterns.resume_pipeline(
+            task, starting_step=2, worker_results=[await work("alpha")], blackboard_data={},
+            dispatch_worker_by_name=work,
+        )
+    else:
+        result = await patterns.execute_pipeline(task, dispatch_worker_by_name=work)
+    assert deadlines == ([1] if resumed else [3, 1])
+    assert [(w.worker, w.status) for w in result.worker_results] == [("alpha", "success"), ("beta", "timeout")]
+    assert "timed out after 1s" in result.worker_results[-1].error
+    assert task.timeout == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("values", [None, "1", [], [True], [0], [-1], [0.5], [float("nan")], ["1"], [{}]])
+async def test_invalid_step_limit_keeps_the_task_limit(values, deadlines):
+    from kazma_core.swarm import patterns
+    from kazma_core.swarm.task import WorkerResult
+
+    task = SwarmTask(prompt="Work", type=TaskType.PIPELINE, workers=["alpha"],
+                     timeout=4, metadata={"step_timeouts": values})
+    work = AsyncMock(return_value=WorkerResult("alpha", task.id, "success", "done"))
+    await patterns.execute_pipeline(task, dispatch_worker_by_name=work)
+    assert deadlines == [4]
+
+
 def test_pipeline_dispatch_endpoint_rejects_empty_workers_with_clear_error():
     client = _build_client()
 
