@@ -13,6 +13,7 @@ from kazma_core.agent.dispatch_effects import DispatchEffects, track_effects
 from kazma_core.swarm.aggregator import ResultAggregator
 from kazma_core.swarm.blackboard import BlackboardStore
 from kazma_core.swarm.dispatch_helpers import keep_findings, pattern_dispatch_context, step_findings, step_timeout_result, wait_timeout
+from kazma_core.swarm.limits import MAX_TIMEOUT_S, MIN_TIMEOUT_S
 from kazma_core.swarm.reliability import BoundedConcurrency
 from kazma_core.swarm.task import SwarmTask, WorkerResult
 from kazma_core.swarm.wait_clock import current_clock, step_deadline
@@ -420,6 +421,19 @@ async def _build_pipeline_context_text(
     return "\n\n".join(sections)
 
 
+def _pipeline_step_timeout(task: SwarmTask, step: int) -> float:
+    """A step may shorten the task's limit, never extend it. Steps are numbered from one."""
+    values = task.metadata.get("step_timeouts")
+    if not isinstance(values, list) or not 1 <= step <= len(values):
+        return task.timeout
+    seconds = values[step - 1]
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not MIN_TIMEOUT_S <= seconds <= MAX_TIMEOUT_S):
+        return task.timeout
+    cap = wait_timeout(task.timeout)
+    return min(cap, seconds) if cap is not None else seconds
+
+
 async def execute_pipeline(
     task: SwarmTask,
     *,
@@ -468,10 +482,11 @@ async def execute_pipeline(
 
         if on_step is not None:
             await on_step(task, step_index, "begun")
+        seconds = _pipeline_step_timeout(task, step_index)
         step_effects = DispatchEffects()
         try:
             with track_effects(step_effects), step_findings() as findings:
-                async with step_deadline(wait_timeout(task.timeout)):
+                async with step_deadline(wait_timeout(seconds)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
                         task.prompt,
@@ -482,9 +497,9 @@ async def execute_pipeline(
             logger.warning(
                 "[SwarmPatterns] pipeline worker '%s' timed out after %.2fs",
                 worker_name,
-                task.timeout,
+                seconds,
             )
-            worker_result = step_timeout_result(task, worker_name, step_effects)
+            worker_result = step_timeout_result(task, worker_name, step_effects, seconds=seconds)
 
         keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
@@ -600,10 +615,11 @@ async def resume_pipeline(
 
         if on_step is not None:
             await on_step(task, step_index, "begun")
+        seconds = _pipeline_step_timeout(task, step_index)
         step_effects = DispatchEffects()
         try:
             with track_effects(step_effects), step_findings() as findings:
-                async with step_deadline(wait_timeout(task.timeout)):
+                async with step_deadline(wait_timeout(seconds)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
                         task.prompt,
@@ -614,9 +630,9 @@ async def resume_pipeline(
             logger.warning(
                 "[SwarmPatterns] resumed pipeline worker '%s' timed out after %.2fs",
                 worker_name,
-                task.timeout,
+                seconds,
             )
-            worker_result = step_timeout_result(task, worker_name, step_effects)
+            worker_result = step_timeout_result(task, worker_name, step_effects, seconds=seconds)
 
         keep_findings(task, worker_result, findings)
         if not worker_result.task_id:
