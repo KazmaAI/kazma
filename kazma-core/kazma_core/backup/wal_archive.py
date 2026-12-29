@@ -692,10 +692,14 @@ _GAP = "backup.wal_archive_gap"
 
 def _keep_receipt(owed: dict[str, Any] | None) -> Any:
     """The alert's delivery receipt. One no chat app took is sent again at the next sweep, also after a restart:
-    the first leaves no mark (nobody heard of it), a repeat a mark without its cause."""
+    the first leaves no mark (nobody heard of it), a repeat a mark without its cause. Without a chat app the bell
+    has it, and the mark stays."""
+    from kazma_core.observability.ops_alerts import _has_any_sink
     from kazma_core.observability.outage_pages import note_outage_page, settle_outage_page
 
     def write() -> None:
+        if not _has_any_sink():
+            return
         note_outage_page(_STALE, since=owed["since"], cause="not sent") if owed else settle_outage_page(_STALE)
 
     def receipt(result: bool | None) -> None:
@@ -725,7 +729,7 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     """Say what changed. True when the archive is current but archiving was off before: a restore to a later time
     needs a new base backup."""
     from kazma_core.observability.alerts import AlertDispatcher
-    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX, alert
+    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX, _has_any_sink, alert
     from kazma_core.observability.outage_pages import note_outage_page, outage_page_owed, settle_outage_page
 
     global _waiting_after
@@ -746,11 +750,10 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
             detail = (f"Archiving is on again, but you cannot restore to a time after {_at(gap['since'])} until a new "
                       "base backup is made." if gap else
                       f"It was behind from {_at(owed['since'])}. You can restore the database up to now again.")
-            if alert("backup.wal_archive_stale.resolved", "The database archive is current again", detail,
-                     severity="info", cooldown_s=0):
+            if not _has_any_sink() or alert("backup.wal_archive_stale.resolved", "The database archive is current again",
+                                            detail, severity="info", cooldown_s=0):
                 settle_outage_page(_STALE)
-        else:  # nobody heard of it: nor does the bell keep "Not sent"
-            AlertDispatcher.resolve_alerts_for_subsystem(f"{UNDELIVERED_PREFIX}{_STALE}")
+        AlertDispatcher.resolve_alerts_for_subsystem(f"{UNDELIVERED_PREFIX}{_STALE}")  # solved: no "Not sent" stays
         return bool(gap)
     if owed and owed.get("cause") == evidence.cause and \
             now - float(owed.get("paged_at") or 0) < REMIND_S:

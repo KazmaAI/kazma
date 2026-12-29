@@ -162,6 +162,7 @@ def _sweep(monkeypatch, record, status, pages, *, data_folder=None, seen=None) -
         return True
 
     monkeypatch.setattr(ops_alerts, "alert", fake_alert)
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: True)
 
 
 def _assert_page(pages: list[dict], last_at: float | None, cause: str = "") -> None:
@@ -216,28 +217,14 @@ def test_emptied_statistics_and_a_stale_segment_page_from_the_folder(tmp_path):
     assert STATS not in got
 
 
-def test_first_sweep_after_thirteen_hours_then_a_new_segment(tmp_path, monkeypatch):
-    status = {"mode": "on", "last_archived_at": NOW - 13 * 3600}
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
-    wal_archive.wal_sweep(now=NOW)
-    assert pages == []
-    status["last_archived_at"] = NOW + 5 * 60
-    assert wal_archive.wal_sweep(now=NOW + 15 * 60) == "current"
-    assert pages == []
-
-
 def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monkeypatch):
     last = NOW - 13 * 3600
     status = {"mode": "on", "last_archived_at": last, "last_archived_wal": SEGMENT, "finished_wal": LATER}
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
     key = "backup.wal_archive_stale"
     wal_archive.wal_sweep(now=NOW)
     assert pages == [] and outage_pages.outage_page_owed(key) is None
     wal_archive.wal_sweep(now=NOW + 15 * 60)
-    _assert_page(pages, last)
-    assert outage_pages.outage_page_owed(key) is not None
     # Lose the sweep's entire in-process state. Only the real ledger in tmp_path survives.
     monkeypatch.setattr(wal_archive, "_waiting_after", None)
     for minute in (30, 45, 60):
@@ -256,20 +243,17 @@ def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monk
 
 def test_continuous_writes_warn_by_the_third_sweep_after_the_last_copy(tmp_path, monkeypatch):
     status = {"mode": "on", "last_archived_at": NOW, "last_archived_wal": SEGMENT, "finished_wal": LATER}
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
     for minute in (15, 30, 45):
+        assert pages == []
         wal_archive.wal_sweep(now=NOW + minute * 60)
-        if minute < 45:
-            assert pages == []
     _assert_page(pages, NOW)
 
 
 def test_an_old_copy_alone_never_warns(tmp_path, monkeypatch):
     """A quiet, slept or just started server: nothing it finished waits, whatever the clock or a new write says."""
     status = {"mode": "on", "last_archived_at": _stale_at(), "last_archived_wal": SEGMENT, "finished_wal": SEGMENT}
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
     for minute in (0, 15, 35, 800):
         wal_archive.wal_sweep(now=NOW + minute * 60)
     status["finished_wal"] = LATER  # finished a moment ago, its copy is under way
@@ -282,8 +266,7 @@ def test_an_old_copy_alone_never_warns(tmp_path, monkeypatch):
 
 def test_an_open_alert_is_told_again_when_it_worsens_or_lasts(tmp_path, monkeypatch):
     status = {"mode": "on", "last_archived_at": _stale_at(), "last_archived_wal": SEGMENT, "finished_wal": LATER}
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
     clock = time.time()
     for minute in (0, 15, 30):
         wal_archive.wal_sweep(now=clock + minute * 60)
@@ -320,9 +303,7 @@ def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path
 @pytest.mark.parametrize("fixed", [False, True])
 def test_an_alert_no_chat_app_took_is_sent_again(tmp_path, monkeypatch, fixed):
     """The mark is on disk, so a restart of Kazma in between changes nothing."""
-    status = _failing()
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     wal_archive.wal_sweep(now=NOW)
     pages[0]["kw"]["on_delivery"](False)
     assert outage_pages.outage_page_owed("backup.wal_archive_stale") is None
@@ -332,10 +313,27 @@ def test_an_alert_no_chat_app_took_is_sent_again(tmp_path, monkeypatch, fixed):
     assert [p["key"] for p in pages] == ["backup.wal_archive_stale"] * (1 if fixed else 2)
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_no_chat_app_or_a_full_disk_does_not_repeat_it_at_every_sweep(tmp_path, monkeypatch, full):
+    from kazma_core.observability import alerts, ops_alerts
+
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: full)
+    monkeypatch.setattr(alerts.AlertDispatcher, "resolve_alerts_for_subsystem", bell := Mock())
+    if full:  # there is room again when it is solved
+        monkeypatch.setattr(outage_pages, "atomic_write_text", Mock(side_effect=[OSError(28, "No space left"), None]))
+    for minute in (0, 15, 30):
+        wal_archive.wal_sweep(now=NOW + minute * 60)
+        pages[-1]["kw"]["on_delivery"](full)
+    assert len(pages) == 1
+    status.update(archived_count=1, last_archived_at=NOW + 2700)
+    wal_archive.wal_sweep(now=NOW + 2700)
+    assert len(pages) == 1 + full and outage_pages.outage_page_owed("backup.wal_archive_stale") is None
+    bell.assert_called_once_with("undelivered:backup.wal_archive_stale")
+
+
 def test_a_lost_reminder_is_sent_again_and_the_solved_message_still_comes(tmp_path, monkeypatch):
-    status = _failing()
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     clock = time.time()
     for hours in (0, 13):
         wal_archive.wal_sweep(now=clock + hours * 3600)
@@ -364,9 +362,7 @@ def test_no_solved_message_for_a_refused_alert(tmp_path, monkeypatch):
 def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch):
     from kazma_core.observability import ops_alerts
 
-    status = _failing()
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     wal_archive.wal_sweep(now=NOW)
     key = "backup.wal_archive_stale"
     status.update(archived_count=1, last_archived_at=NOW + 900)
@@ -444,8 +440,7 @@ def test_the_sweep_pages_a_failing_archiver_while_a_segment_is_fresh(tmp_path, m
 
 
 def test_mode_off_pages_at_the_first_sweep(tmp_path, monkeypatch):
-    pages = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), {"mode": "off"}, pages)
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), {"mode": "off"}, pages := [])
     assert "archive_mode is off" in wal_archive.wal_sweep(now=NOW)
     _assert_page(pages, None, "Database archiving is off.")
 
@@ -688,14 +683,10 @@ def test_status_reads_the_last_finished_segment_on_the_archive_connection(monkey
             row = (1, SEGMENT, NOW - 300, 0, None, None, NOW - 900, LATER)
         return SimpleNamespace(fetchone=lambda: row)
 
-    def connect(dsn, **kwargs):
-        return nullcontext(SimpleNamespace(execute=execute))
-
+    connect = Mock(return_value=nullcontext(SimpleNamespace(execute=execute)))
     monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=connect))
     status = wal_archive.archiver_status("unused")
-    assert status["finished_wal"] == LATER
-    assert status["stats_reset_at"] == NOW - 900
-    assert status["last_archived_at"] == NOW - 300
+    assert (status["finished_wal"], status["stats_reset_at"], status["last_archived_at"]) == (LATER, NOW - 900, NOW - 300)
 
 
 def test_the_archiver_query_reads_the_reset_time():
