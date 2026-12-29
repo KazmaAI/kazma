@@ -659,10 +659,6 @@ def _split(counts: Counter) -> str:
     return ", ".join(f"{name} {n}" for name, n in ranked)
 
 
-#: Open advisories named one by one; past this, the rest are counted.
-_ADVISORIES_SHOWN = 10
-
-
 def _package_lines() -> list[str]:
     """Every unmet requirement and open dependency advisory, in every digest
     until it is fixed (roadmap theme 12). The boot check alerts once per boot
@@ -694,10 +690,11 @@ def _package_lines() -> list[str]:
         lines.append("  the last dependency advisory check could not be read")
     if advisories:
         lines.append(f"  {count_noun(len(advisories), 'dependency advisory', 'dependency advisories')} still open:")
-        for item in advisories[:_ADVISORIES_SHOWN]:
-            lines.append(f"    {item.get('package')} {item.get('version')}: {item.get('id')} -- {item.get('fix', '')}")
-        if len(advisories) > _ADVISORIES_SHOWN:
-            lines.append(f"    and {len(advisories) - _ADVISORIES_SHOWN} more (the security report lists them)")
+        from kazma_ui.advisory_words import advisory_words, first_five
+        from kazma_ui.i18n import install_language
+
+        lang = install_language()
+        lines.extend(first_five([advisory_words(a, lang)["text"] for a in advisories], lang))
     return lines
 
 

@@ -23,10 +23,12 @@ host, and the installed versions of a skill's ``requirements.txt``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib.metadata
 import importlib.util
 import logging
 import re
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +80,8 @@ class Vulnerability:
     summary: str = ""
     fixed_version: str | None = None
     aliases: tuple[str, ...] = ()
+    checked_pin: str = ""
+    safe: str = ""
 
 
 @dataclass(frozen=True)
@@ -289,8 +293,35 @@ async def _details(client: httpx.AsyncClient, vuln_ids: list[str]) -> dict[str, 
     return {vuln_id: record for vuln_id, record in pairs if record}
 
 
+@functools.lru_cache(maxsize=2)
+def _pins(path: Path, mtime: int) -> dict[str, str]:
+    from packaging.markers import Marker
+    from packaging.version import Version
+
+    pins = {}
+    for row in tomllib.loads(path.read_text(encoding="utf8"))["package"]:
+        markers = row.get("resolution-markers")
+        if not markers or any(Marker(m).evaluate() for m in markers):
+            pins[_canonical_name(row["name"])] = str(Version(row["version"]))
+    return pins
+
+
+def locked_versions() -> dict[str, str] | None:
+    from kazma_core.paths import installed_project_root
+
+    try:
+        root = installed_project_root()
+        if root:
+            path = root / "uv.lock"
+            return _pins(path, path.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.debug("[advisories] lock read failed", exc_info=True)
+    logger.warning("[advisories] cannot read uv.lock")
+    return None
+
+
 async def _audit_packages(
-    packages: list[tuple[str, str]], *, client: httpx.AsyncClient | None = None,
+    packages: list[tuple[str, str]], *, client: httpx.AsyncClient | None = None, pins: dict[str, str] | None = None,
 ) -> DependencyReport:
     """The OSV advisories affecting exactly these ``(name, version)`` pairs.
 
@@ -302,7 +333,10 @@ async def _audit_packages(
     own = client is None
     http = client or _client()
     try:
-        ids = await _advisory_ids(http, packages)
+        pins = pins or {}
+        candidates = [(n, pins[n]) for n, v in packages if n in pins and pins[n] != v]
+        answers = await _advisory_ids(http, packages + candidates)
+        ids = {pkg: answers[pkg] for pkg in packages}
         unique = sorted({i for found in ids.values() for i in found})
         records = await _details(http, unique) if unique else {}
     finally:
@@ -314,7 +348,11 @@ async def _audit_packages(
             vuln_id = min(group, key=_id_preference)
             record = records.get(vuln_id) or next((records[i] for i in group if i in records), {})
             fixes = [f for f in (_fixed_version(records.get(i) or {}, name) for i in group) if f]
+            pin = pins.get(name, "")
+            aliases = {alias for i in group for alias in records.get(i, {}).get("aliases") or ()}
+            clear = pin and not (set(group) | aliases).intersection(answers[name, pin])
             vulns.append(Vulnerability(
+                checked_pin=pin, safe=pin if clear else "",
                 package=name,
                 version=version,
                 vuln_id=vuln_id,
@@ -359,7 +397,7 @@ def _version_key(version: str) -> tuple[tuple[int, int | str], ...]:
 async def audit_installed(*, client: httpx.AsyncClient | None = None) -> DependencyReport:
     """:func:`_audit_packages` over every installed distribution."""
     packages = await asyncio.to_thread(_installed_packages)
-    return await _audit_packages(packages, client=client)
+    return await _audit_packages(packages, client=client, pins=await asyncio.to_thread(locked_versions))
 
 
 # ---------------------------------------------------------------------------

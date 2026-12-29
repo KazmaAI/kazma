@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DAY = 24 * 3600.0
 T0 = 1_800_000_000.0
 #: What the old words said to an advisory with no fix.
-WRONG = re.compile(r"version that fixes it|fixed in None|الإصدار الذي يصلحها", re.I)
+WRONG = re.compile(r"uv pip install|[<>]=|version that fixes it|fixed in None|الإصدار الذي يصلحها", re.I)
 NO_FIX_EN = "no fixed version released yet"
 NO_FIX_AR = "لم يصدر إصدار يصلحها بعد"
 
@@ -112,7 +112,7 @@ def test_an_advisory_stored_with_the_old_words_is_reworded(monkeypatch):
         {"package": PKG, "version": VERSION, "id": "PYSEC-2026-0001", "fixed": None, "fix": "no fixed release yet"}]})
     monkeypatch.setattr(advisory_watch, "_brought_by", lambda package: (False, ("chromadb",)))
     [adv] = advisory_watch.open_advisories()
-    _says_no_fix(adv["fix"])
+    assert adv["case"] == "no_fix" and "fix" not in adv
     assert adv["brought_by"] == ["chromadb"] and adv["direct"] is False
 
 
@@ -136,15 +136,16 @@ def test_settings_packages_lists_it_and_says_so(stored, lang):
 
     [row] = advisory_rows(lang)
     assert row["package"] == PKG and row["fixed"] == "" and row["id"] == "PYSEC-2026-0001"
-    _says_no_fix(row["state"], lang=lang)
+    _says_no_fix(row["meanwhile"], lang=lang)
     assert VERSION in row["state"] and "chromadb, langsmith" in row["meanwhile"]
 
 
-def test_the_security_report_says_so():
+def test_the_security_report_says_so(monkeypatch):
     from kazma_core.security.hardening import _upgrade_note
 
-    _says_no_fix(_upgrade_note(f"{PKG} {VERSION}", None, 1))
-    assert "fixed in 3.13.1" in _upgrade_note(f"{PKG} {VERSION}", "3.13.1", 0)
+    monkeypatch.setattr(advisory_watch, "_brought_by", lambda p: (True, ()))
+    _says_no_fix(_upgrade_note(DependencyReport(1, [_vuln(None)])))
+    assert "Wait for" in _upgrade_note(DependencyReport(1, [_vuln("999.0")]))
 
 
 def test_the_problem_report_lists_it_with_its_state(stored):
@@ -179,8 +180,9 @@ def test_the_guides_open_problems_check_says_so(stored, monkeypatch, lang):
 def test_a_fixed_version_is_worded_as_one(monkeypatch):
     from kazma_ui.advisory_words import advisory_words
 
-    words = advisory_words({"package": PKG, "version": VERSION, "fixed": "3.13.1"}, "en")
-    assert "3.13.1" in words["state"] and words["meanwhile"] == ""
+    [adv] = advisory_watch.notices([{"package": PKG, "version": VERSION, "fixed": "3.13.1"}])
+    words = advisory_words(adv, "en")
+    assert "fixed in 3.13.1" in words["state"] and "Wait for" in words["text"] and NO_FIX_EN not in words["text"].lower()
 
 
 # ── watching: the day a fix is released ──────────────────────────────────
@@ -190,7 +192,7 @@ def test_the_day_a_fix_is_released_the_check_names_it(stored):
     sweep = advisory_watch.advisory_sweep(
         now=T0 + DAY + 1, audit=lambda: DependencyReport(total=1, vulnerabilities=[_vuln("999.0")]))
     assert sweep == "told" and len(stored) == 2
-    assert "a fixed version is released" in stored[1] and "999.0" in stored[1]
+    assert "a fixed version is released" in stored[1].lower() and "999.0" in stored[1]
     [adv] = advisory_watch.open_advisories()
     assert adv["fixed"] == "999.0" and adv["fix_released_at"] == T0 + DAY + 1
     # The next day: quiet, the release already named.

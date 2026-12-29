@@ -168,13 +168,12 @@ def _reviewed_note(report: DependencyReport) -> str:
     return f" ({len(notes)} reviewed as out of Kazma's reach: " + "; ".join(notes) + ")"
 
 
-def _upgrade_note(package: str, fixed_in: str | None, unfixed: int) -> str:
-    """``pyjwt 2.13.0 (fixed in 2.15.0)``, saying what an upgrade leaves open."""
-    if fixed_in is None:
-        return f"{package} (no fixed version released yet)"
-    if unfixed:
-        return f"{package} (fixed in {fixed_in}; {unfixed} advisory with no fixed version released yet)"
-    return f"{package} (fixed in {fixed_in})"
+def _upgrade_note(report: DependencyReport) -> str:
+    from kazma_core.security.advisory_watch import notices, report_items
+    from kazma_ui.advisory_words import advisory_words
+    from kazma_ui.i18n import current_language
+
+    return "\n\n".join(advisory_words(a, current_language())["text"] for a in notices(report_items(report)))
 
 
 def _qualified_names(tree: ast.AST) -> dict[str, str]:
@@ -593,7 +592,6 @@ class SecurityHardeningRunner:
         asked = " OSV was asked about the installed versions."
         open_vulns = report.open_vulnerabilities
         if open_vulns:
-            upgrades = report.upgrades()
             packages = report.vulnerable_packages
             return HardeningCheck(
                 name="check_dependency_vulnerabilities",
@@ -603,9 +601,7 @@ class SecurityHardeningRunner:
                     f"{len(packages)} of {report.total} installed packages have "
                     f"{len(open_vulns)} known advisories" + reviewed + asked
                 ),
-                recommendation=behind + update + "Fixed releases: " + ", ".join(
-                    _upgrade_note(pkg, *upgrades[pkg]) for pkg in packages
-                ),
+                recommendation=await asyncio.to_thread(_upgrade_note, report),
             )
         if unmet:
             return HardeningCheck(

@@ -179,6 +179,7 @@ def test_the_report_names_the_upgrades(monkeypatch: pytest.MonkeyPatch) -> None:
     from kazma_core.security.hardening import SecurityHardeningRunner
 
     monkeypatch.setattr("kazma_core.install_requirements.unmet_requirements", lambda root=None: [])
+    monkeypatch.setattr("kazma_core.security.advisory_watch._brought_by", lambda p: (True, ()))
     async def found() -> ds.DependencyReport:
         return ds.DependencyReport(total=3, vulnerabilities=[
             ds.Vulnerability("pyjwt", "2.13.0", "GHSA-1", fixed_version="2.14.0"),
@@ -192,8 +193,8 @@ def test_the_report_names_the_upgrades(monkeypatch: pytest.MonkeyPatch) -> None:
     assert check.message == (
         "2 of 3 installed packages have 3 known advisories OSV was asked about the installed versions."
     )
-    assert "pyjwt 2.13.0 (fixed in 2.15.0)" in check.recommendation
-    assert "chromadb 1.5.9 (no fixed version released yet)" in check.recommendation
+    assert check.recommendation.count("pyjwt 2.13.0 (fixed in 2.15.0)") == 1 and "Wait for" in check.recommendation
+    assert "chromadb 1.5.9" in check.recommendation and "No fixed version released yet" in check.recommendation
 
 
 # ── installed hub skills ────────────────────────────────────────────────
@@ -352,3 +353,75 @@ def test_no_reviewed_advisory_is_reachable_from_product_code() -> None:
         ds.REVIEWED_ADVISORIES["GHSA-4j2p-28q2-5m79"].reachable_if,
         "model = load_checkpoint_and_dispatch(model, checkpoint)",
     )
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("pin,used,fixed,hits,en,ar", [
+    ("3", False, "3", [], "Nothing.", "لا شيء."),
+    ("3", True, "3", [], "Update Kazma", "حدّث كاظمه"),
+    ("1", True, None, [], "Update Kazma", "حدّث كاظمه"),
+    ("2", True, "3", [], "Wait for", "انتظر"),
+    ("2", True, None, [], "No fixed version", "لم يصدر"),
+    (None, True, None, [], "Wait for", "انتظر"),
+    ("3", True, "3", ["B"], "Wait for", "انتظر"),
+])
+def test_package_notice(monkeypatch, tmp_path, caplog, lang, pin, used, fixed, hits, en, ar):
+    from kazma_core.observability import daily_digest, digest_chat, open_problems, ops_alerts
+    from kazma_core.security import advisory_watch as aw
+    from kazma_core.security.hardening import SecurityHardeningRunner
+    from kazma_ui import i18n
+    from kazma_ui.advisory_words import advisory_rows
+    from kazma_ui.problems_api import word_problem
+
+    monkeypatch.setattr("kazma_core.paths.installed_project_root", lambda: tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project.optional-dependencies]\nocr = ["parent"]')
+    if pin:
+        (tmp_path / "uv.lock").write_text(f'[[package]]\nname="part"\nversion="{pin}"')
+    monkeypatch.setattr(ds, "_installed_packages", lambda: [("part", "2")])
+    monkeypatch.setattr(aw, "_brought_by", lambda p: (False, ("parent",) if used else ()))
+    monkeypatch.setattr(aw.metadata, "version", lambda p: "2")
+    monkeypatch.setattr(i18n, "install_language", lambda: lang)
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    _no_unmet(monkeypatch)
+    state, sent = {}, []
+    monkeypatch.setattr(aw, "_read_state", lambda: dict(state))
+    monkeypatch.setattr(aw, "_write_state", state.update)
+    monkeypatch.setattr(ops_alerts, "alert", lambda k, t, d, **kw: sent.append(t + "\n" + d) or True)
+    affected = {("part", "2"): ["A", *hits]}
+    if pin and pin != "2":
+        affected["part", pin] = hits
+    osv = FakeOSV(affected, {"A": _advisory("A", "part", fixed), "B": _advisory("B", "part", "4")})
+    monkeypatch.setattr(ds, "_client", osv.client)
+    assert aw.advisory_sweep(now=1_798_027_200) == "told"
+    step = ar if lang == "ar" else en
+    assert step in sent[0] and sent[0].count("part 2") == 1
+    assert {q["version"] for q in osv.queries} == {v for _, v in affected}
+    if not pin:
+        assert "uv.lock" in caplog.text
+    if not used:
+        assert ("منخفض" if lang == "ar" else "low") in sent[0]
+    if pin == "2" and not fixed:
+        assert "ocr" in sent[0]
+    [row] = advisory_rows(lang)
+    [problem] = open_problems._advisories(lang)
+    shown = vars(problem).copy()
+    word_problem(shown, lang)
+    [chat] = digest_chat.actions(lang, {"problems": [vars(problem)], "unreadable": []}, {})
+    check = asyncio.run(SecurityHardeningRunner(tmp_path).run_check("check_dependency_vulnerabilities"))
+    for text in (sent[0], str(row), str(shown), chat, check.recommendation, str(daily_digest._package_lines())):
+        assert step in text and "uv pip install" not in text and ">=" not in text
+        assert ("مفتوح منذ" if lang == "ar" else "Open since") in text
+        assert ("--reinstall" in text) == (en == "Update Kazma")
+
+
+def test_real_lock(monkeypatch):
+    import tomllib
+
+    lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf8"))
+    pin = next(p["version"] for p in lock["package"] if p["name"] == "httpx")
+    monkeypatch.setattr(ds, "_installed_packages", lambda: [("httpx", "0"), ("absent-package", "1")])
+    osv = FakeOSV({}, {})
+    report = asyncio.run(ds.audit_installed(client=osv.client()))
+    assert report.total == 2
+    assert sorted((q["package"]["name"], q["version"]) for q in osv.queries) == [
+        ("absent-package", "1"), ("httpx", "0"), ("httpx", pin)]

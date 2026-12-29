@@ -11,7 +11,7 @@ def test_actions_first_and_all_problems(lang):
 
     partial = dict(source="acquisition", title="Partial", severity="warn", reason="partial")
     rows = [dict(partial, id=str(i)) for i in range(6)]
-    rows.append(dict(id="7", source="advisory", title="lib: GHSA-abc", version="2", fix="3"))
+    rows.append(dict(id="7", source="advisory", title="lib: GHSA-abc", version="2", fix="", detail="lib 2 · repair"))
     items = actions(lang, {"problems": rows + rows, "unreadable": ["observer"]}, Counter())
     assert len(items) == 3 and "6" in " ".join(items)
     assert "lib 2" in " ".join(items) and "GHSA" not in " ".join(items)
