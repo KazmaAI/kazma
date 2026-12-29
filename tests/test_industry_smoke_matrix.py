@@ -40,57 +40,33 @@ def test_research_readiness_structure():
     assert format_readiness_message(r)
 
 
-def test_research_readiness_fails_without_search_path(monkeypatch):
-    from kazma_core.tools import research_readiness as rr
+def test_research_readiness_with_builtin_search(monkeypatch):
+    import sys
+    from kazma_core.tools.research_readiness import research_readiness
+    from kazma_core.web_acquire import search_http
 
     monkeypatch.delenv("KAZMA_SEARXNG_URL", raising=False)
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "duckduckgo_search",
-        None,
-    )
-    # Force import failure path by patching the check
-    real = rr.research_readiness
+    monkeypatch.setitem(sys.modules, "duckduckgo_search", None)
+    with patch.object(search_http, "run_http_search") as search:
+        report = research_readiness(probe_search=False)
+    search.assert_not_called()
+    checks = {c["id"]: c for c in report["checks"]}
+    assert not checks["searxng_configured"]["ok"]
+    assert report["ready"] and report["ok"]
+    assert checks["search_path"]["ok"]
+    assert "duckduckgo" not in str(report).lower()
 
-    def _patched(*, probe_search=False):
-        report = real(probe_search=False)
-        # Simulate no searx and no ddg
-        report["checks"] = [
-            c
-            for c in report["checks"]
-            if c["id"] not in ("searxng_configured", "duckduckgo_pkg", "search_path")
-        ]
-        report["checks"].append(
-            {
-                "id": "searxng_configured",
-                "ok": False,
-                "level": "warn",
-                "message": "none",
-            }
-        )
-        report["checks"].append(
-            {
-                "id": "duckduckgo_pkg",
-                "ok": False,
-                "level": "warn",
-                "message": "none",
-            }
-        )
-        report["checks"].append(
-            {
-                "id": "search_path",
-                "ok": False,
-                "level": "error",
-                "message": "No search path",
-            }
-        )
-        report["ok"] = False
-        report["ready"] = False
-        return report
 
-    monkeypatch.setattr(rr, "research_readiness", _patched)
-    r = rr.research_readiness()
-    assert r["ready"] is False
+def test_research_readiness_fails_without_search_path(monkeypatch):
+    from kazma_core.tools.research_readiness import research_readiness
+    from kazma_core.web_acquire import search_http
+
+    monkeypatch.setattr(search_http, "run_http_search", None)
+    report = research_readiness(probe_search=False)
+    assert report["ready"] is False and report["ok"] is False
+    check = next(c for c in report["checks"] if c["id"] == "search_path")
+    assert check["level"] == "error" and check["ok"] is False
+    assert "duckduckgo" not in str(report).lower()
 
 
 def test_explain_default_on():

@@ -490,8 +490,7 @@ async def _pipeline_preflight(progress_cb, log):
             await _emit(progress_cb, "error", msg)
             return (
                 "Error: research stack not ready — "
-                f"{msg}. Configure SearXNG (KAZMA_SEARXNG_URL) or install "
-                "duckduckgo_search; see GET /api/research/ready."
+                f"{msg} See GET /api/research/ready for details."
             )
         await _emit(progress_cb, "preflight", format_readiness_message(ready))
     except Exception as exc:

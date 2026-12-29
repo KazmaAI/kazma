@@ -41,6 +41,9 @@ the Knowledge Library. Automated research source saves refuse it;
 JSON is refused. Observed password forms with explicit login page titles fail
 with `login_required`; this does not detect every SSO screen or paywall.
 
+When a page shows little text, Kazma also reads the data that the page carries for search engines and its own scripts
+(JSON-LD, product tags, Next.js data): up to 60 entries with their price, date or place, below the page's own text.
+
 ### Origin limits and cooldowns
 
 HTTPX acquisition, brokered Chromium requests and hosted readers share origin
@@ -56,6 +59,10 @@ be cleared by an older in-flight success. Redirect delays also apply to the
 destination. A pending call during cooldown returns `origin_throttled` with
 retry guidance; changing client/proxy or choosing a hosted reader cannot bypass
 it. Missing/invalid Retry-After on HTTP 429/503 uses bounded exponential backoff.
+
+After a pause, search skips guessed addresses and tries only other configured
+SearXNG addresses before the next permitted service. Notes show known waits in
+seconds or as more than an hour. If nothing answers, search reports the pause.
 
 Readiness shows aggregate origin reservations, queued calls and cooling
 origins. Origin scheduling persists across processes/restarts through the shared settings
@@ -243,7 +250,7 @@ read_url(url, offset=0)
 read_url(url, offset=16000)   # next window; full text cached in-process ~15 min
 ```
 
-Full-page research:
+When you ask for a saved copy:
 
 ```text
 read_url_to_file(url) → digest_research_file(path) → read_research_chunk for details
@@ -522,8 +529,8 @@ The supervisor also has a **soft depth gate**: deep-worded requests that only ra
 ### Single topic
 
 1. `web_search` (≥2 queries for thorough work)  
-2. `read_url_to_file` on top results (≥2 sources)  
-3. `digest_research_file` then `synthesize_from_digests`  
+2. Read at least two top results with `read_url`. Follow the next offset to finish long pages.
+3. If you need a file, use `read_url_to_file`. You can then use `digest_research_file` on saved pages.
 4. Answer with citations  
 
 ### Docs site

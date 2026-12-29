@@ -18,8 +18,11 @@ Fix by running ``python scripts/generate_tools_catalog.py``.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "docs" / "docs" / "reference" / "tools-catalog.md"
@@ -162,3 +165,95 @@ def test_the_danger_label_matches_the_approval_gate():
         "Danger labels that disagree with the approval gate — run "
         "python scripts/generate_tools_catalog.py:\n  " + "\n  ".join(sorted(wrong))
     )
+
+
+def test_research_reads_before_saving():
+    from types import SimpleNamespace
+
+    from kazma_core.agent.intent import policy
+    from kazma_core.agent.research_policy import RESEARCH_PROTOCOL
+
+    rows = {row["name"]: row["description"] for row in _generator().extract_builtin()}
+    assert "read_url_to_file" not in rows["web_search"]
+    assert "fetch full pages with read_url" in rows["web_search"]
+    for name in ("read_url", "read_url_to_file"):
+        assert "only when asked for a saved file" in rows[name]
+    assert "many pages of one site" in rows["crawl_site"], "a manual is still crawled"
+    assert "For reading use read_url" in rows["read_url_to_file"]
+    assert "via `read_url`" in RESEARCH_PROTOCOL
+    assert "Follow the next offset" in RESEARCH_PROTOCOL
+    assert "Use with at least two already saved sources." in rows["synthesize_from_digests"]
+    assert "`read_url_to_file` only when asked for a saved file" in RESEARCH_PROTOCOL
+    note = policy._plan_note_for(policy.ActKind.RESEARCH, {}, None)
+    notes = policy._multi_act_plan_note((SimpleNamespace(kind=policy.ActKind.RESEARCH, confidence=1.0, slots={}),))
+    for text in (note, notes):
+        assert "`read_url`" in text and "read_url_to_file" not in text
+
+
+def test_research_guide_reads_long_pages():
+    from kazma_core.product_knowledge import _all_product_knowledge
+
+    assert "read ≥2 full sources, long pages to the end, cite URLs" in _all_product_knowledge()
+
+
+@pytest.mark.parametrize(("name", "args", "count"), [
+    ("read_url_to_file", {"url": "https://example.com/a"}, 1),
+    ("digest_research_file", {"path": "research/a.md"}, 1),
+    ("read_url", {"url": "https://example.com/a/#install"}, 1),
+    ("read_url", {"url": "https://example.com/b"}, 2),
+    ("crawl_site", {"start_url": "https://example.com/a"}, 2),
+])
+def test_a_page_and_its_copy_are_one_source(name, args, count):
+    from kazma_core.agent.research_policy import turn_sources
+
+    def call(i, tool, given):
+        return {"tool_calls": [{"id": i, "function": {"name": tool, "arguments": json.dumps(given)}}]}
+
+    page = {"url": "https://example.com/a"}
+    turn = [call("1", "read_url", page), call("2", "read_url_to_file", page), call("3", name, args)]
+    saved = {"tool_call_id": "2", "content": "Saved the whole extract (9 chars) → `research/a.md`\n"}
+    assert len(turn_sources(turn, [saved])) == count
+
+
+@pytest.mark.parametrize("asked", ["Research Kuwait", "ابحث عن الكويت"])
+def test_research_turn(monkeypatch, asked):
+    import asyncio
+
+    from tests.test_circuit_breaker_hardening import (
+        DummyToolExecutor, DummyTracer, initial_supervisor_state, tool_worker_node,
+    )
+
+    monkeypatch.setenv("KAZMA_RESEARCH_ROUTE", "off")
+    monkeypatch.setenv("KAZMA_RESEARCH_SOFT_NUDGE", "always")
+    monkeypatch.setattr("kazma_core.agent.research_policy.research_on_here", lambda: True)
+
+    async def execute(name, args):
+        return {"content": "source", "is_error": False}
+
+    def call(name, i, page="old"):
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"id": str(i), "type": "function", "function": {
+                "name": name, "arguments": json.dumps({"url": "https://example.com/" + page, "offset": i})}}]}
+
+    async def rounds():
+        for previous, current, page, error in (
+            ("web_search", "web_search", "b", False), ("web_search", "read_url", "b", False),
+            ("read_url", "read_url", "a", False),  # the next window of the same page
+            ("read_url", "read_url", "b", True),  # a page that couldn't be read
+            ("read_url", "read_url", "b", False)):
+            state = initial_supervisor_state()
+            state["messages"] = [call("read_url", 0), {"role": "user", "content": asked},
+                                 call(previous, 1, "a"), {"role": "tool", "tool_call_id": "1", "content": "first"},
+                                 call(current, 2, page)]
+            state["tool_results"] = {"1": {"tool_call_id": "1", "name": previous, "is_error": error}}
+            state["tool_calls_pending"] = [{"id": "2", "name": current, "arguments": {}}]
+            out = await tool_worker_node(state, tool_executor=DummyToolExecutor(execute),
+                                         tracer=DummyTracer(), hitl_config=None)
+            note = " ".join(m["content"] for m in out["messages"] if m["role"] == "system")
+            if previous == "read_url" and page == "b" and not error:
+                assert "RESEARCH DEPTH" not in note
+            else:
+                assert "full sources via read_url or a crawl" in note
+                assert "use `read_url` on primary pages now" in note
+
+    asyncio.run(rounds())

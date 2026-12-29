@@ -6899,14 +6899,18 @@ class Guard:
                 return True
             if time.monotonic() >= next_nag:
                 next_nag += PAUSE_NAG_EVERY_S
-                mins = int((time.time() - float(pause.get("since") or 0)) / 60)
+                now, since = time.time(), float(pause.get("since") or 0)
+                # An unreadable pause stays in force, but its zero start is not a date.
+                mins = int((now - since) / 60) if 0 < since <= now else None
+                hour = mins // 60 if mins is not None else int(now // 3600)
                 self.log("warn", "maintenance.still_paused", minutes=mins)
                 self._page(
                     "warn",
                     "Kazma is still paused",
-                    f"Paused for {mins} min and is not being supervised.",
+                    (f"Paused for {mins} min and is not being supervised." if mins is not None
+                     else "The pause start time is unknown. Kazma is not being supervised."),
                     kind="maintenance.still_paused",
-                    fingerprint=f"pause-nag:{mins // 60}",
+                    fingerprint=f"pause-nag:{hour}",
                 )
         return True
 
