@@ -649,15 +649,13 @@ class Backup(_ServiceOp):
 
 def _dead_writer() -> dict:
     """A backup writer's mark (``migration.bundle``'s) naming a process of
-    this host that is not running: a run that died."""
+    this host that is not running: a run that died. No system gives a process
+    this number: Linux stops below 2**22, Windows gives multiples of four. A
+    free one lower down went to a process that started while the matrix ran,
+    and the dead run's folder then read as in use (CI, 2026-12-29)."""
     import socket
 
-    import psutil
-
-    pid = max(psutil.pids()) + 7919
-    while psutil.pid_exists(pid):
-        pid += 7919
-    return {"host": socket.gethostname(), "pid": pid, "started": "1700000000.000"}
+    return {"host": socket.gethostname(), "pid": (1 << 22) + 7919, "started": "1700000000.000"}
 
 
 class Retention(_ServiceOp):
@@ -1692,6 +1690,8 @@ def _crash_child(op_name: str, backend: str, base: str, admin_dsn: str, dsn: str
                 queue.put(("case", pickle.dumps((state, {k: v for k, v in vars(case).items() if k != "svc"},
                                                  f"{key[0]} {key[1]} @ {key[2]} #{nth}", _tree_state(Path(base)),
                                                  str(note)))))
+                queue.close()
+                queue.join_thread()  # sent before the run, which ends with nothing flushed
                 plan = points.Plan(faults=[points.Fault("run", key, nth, "crash")], root=root, crash_code=70,
                                    crash_note=str(note), crash_counts=_durable)
                 with points.running(plan):
