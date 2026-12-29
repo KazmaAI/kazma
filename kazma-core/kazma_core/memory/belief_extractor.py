@@ -1520,15 +1520,21 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
+def _users_home(subject: object, predicate: str) -> bool:
+    from kazma_core.memory.fact_names import users_names
+
+    owner, kind = users_names(subject, predicate)
+    return owner == "user" and kind == "lives_in"
+
+
 def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
     """A first-person home on a turn with outside material needs a statement of residence.
 
     Keep the existing checks for the person's own words and for every other relation.
     """
-    from kazma_core.memory.fact_names import users_names
     from kazma_core.memory.remember_request import asks_to_remember
 
-    if users_names(subject, predicate) != ("user", "lives_in"):
+    if not _users_home(subject, predicate):
         return True
     if outside is None:
         from kazma_core.memory.outside_source import holds_outside
@@ -1563,7 +1569,8 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
                 continue
             return _same_value_text(place, value)
         return False
-    return any(f["predicate"] == "lives_in" and not _kazmas_reading(f) and _same_value_text(f["object"], value)
+    return any(_users_home(f["subject"], f["predicate"])
+               and not _kazmas_reading(f) and _same_value_text(f["object"], value)
                for f in extract_beliefs_heuristic(words))
 
 

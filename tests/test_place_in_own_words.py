@@ -93,3 +93,12 @@ def test_an_attachment_cannot_supply_the_relation(mem, route, said, quote, city)
     else:
         _deep_pass(mem, message, _users(city, "home_city"), None)
     assert not _current(mem.db)
+
+
+@pytest.mark.parametrize("subject,expected", [("User", True), ("other", False)])
+def test_residence_evidence_uses_the_speakers_fact_kind(monkeypatch, subject, expected):
+    from kazma_core.memory import belief_extractor
+
+    evidence = {"subject": subject, "predicate": "home_city", "object": "Doha"}
+    monkeypatch.setattr(belief_extractor, "extract_beliefs_heuristic", lambda words: [evidence])
+    assert belief_extractor.supports_home("user", "lives_in", "Doha", "أنا ساكن في Doha.", outside=True) is expected
