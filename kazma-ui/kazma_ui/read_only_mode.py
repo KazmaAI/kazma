@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -89,8 +90,6 @@ def _inbox_path():
 
 
 def _inbox():
-    import sqlite3
-
     conn = sqlite3.connect(_inbox_path(), timeout=10, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, "
@@ -265,7 +264,7 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
                 state["lang"] = language
             try:
                 state["gateway"] = await _start_gateway(snapshot, state)
-            except (OSError, RuntimeError, ValueError, ImportError):
+            except (OSError, RuntimeError, ValueError, ImportError, sqlite3.Error):
                 # The page and health still serve; the chat apps stay silent.
                 logger.exception("[read-only] the chat apps could not start from the settings' copy")
         await asyncio.to_thread(availability.wrong_notice)
@@ -341,6 +340,8 @@ async def _start_gateway(snapshot: SnapshotSettings, state: dict[str, Any]) -> A
             if not sent:
                 logger.warning("[read-only] the notice did not reach %s", msg.platform)
 
+    # Finish switching the new inbox to WAL before two first arrivals can race.
+    await asyncio.to_thread(lambda: _inbox().close())
     gateway.on_message(_keep)
     await asyncio.to_thread(ChatAdapters(gateway, snapshot).build)
     await gateway.start()

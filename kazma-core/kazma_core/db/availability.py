@@ -97,6 +97,7 @@ class _State:
         self.watching = False
         self.on_wrong: Callable[[], None] | None = None
         self.unknown_said = False
+        self.no_position_said = False
         self.next_sample = 0.0
         self.away_since: float | None = None
         self.away_wall: float | None = None
@@ -129,7 +130,7 @@ def witness_sql(permission: Any) -> str:
     allowed, tells = permission.values() if isinstance(permission, dict) else permission
     position = "pg_catalog.pg_current_wal_lsn()" if tells else "NULL::pg_catalog.pg_lsn"
     identifier = "(pg_catalog.pg_control_system()).system_identifier::text" if allowed else "NULL"
-    return f"""SELECT {identifier} AS system_id, pg_catalog.current_database() AS name, pg_catalog.left(pg_catalog.pg_walfile_name(pos), 8) AS timeline,
+    return f"""SELECT {identifier} AS system_id, pg_catalog.current_database() AS name, NULL::text AS timeline,
       pg_catalog.pg_wal_lsn_diff(pos, '0/0') AS lsn FROM (SELECT {position} AS pos) AS wal"""
 
 def sample(conn: Any) -> Any:
@@ -163,6 +164,10 @@ def renew_witness(row: Any = ..., *, accept: bool = False, dsn: str = "") -> boo
                 path.unlink(missing_ok=True)
             return True
         system, name, timeline, position = row.values() if isinstance(row, dict) else row
+        # Timeline is unused. Do not require pg_walfile_name to read the position.
+        if position is None and not _state.no_position_said:
+            logger.warning("[database] WAL position unavailable. Kazma cannot detect an older copy of the same database.")
+            _state.no_position_said = True
         lsn = int(position or 0)
         if old and not accept:
             if (old["name"] != name or system and old["system_id"] and old["system_id"] != system

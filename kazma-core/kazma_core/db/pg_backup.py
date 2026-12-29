@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kazma_core.db import availability
 from kazma_core.spaces.row_work import install_statements
 
 logger = logging.getLogger(__name__)
@@ -369,12 +370,22 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
             logger.debug("[pg_backup] no KAZMA_DATABASE_URL — skipping")
             return None
 
+        if not availability._elsewhere.get():
+            entered, reason = (False, availability.cached_reason()) if availability.is_away() else availability._sign_in()
+            if not entered:  # The driver's explanation can include the address and role.
+                from kazma_core.observability.alert_catalog import entry_for
+                if reason == availability.WRONG:
+                    availability.note_failure("backup", reason=reason)
+                    raise RuntimeError(entry_for("database.wrong").title)
+                raise RuntimeError("Postgres is not answering" if not reason or reason.startswith("nothing answered") else "Postgres sign-in failed")
         out_dir = pg_backup_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
         dest = out_dir / f"pg_shared_{int(time.time())}.dump"
         tmp = out_dir / f".{dest.name}.tmp"
 
         dump_database(dsn, tmp, tables=KAZMA_PG_TABLES)
+        if availability.is_away():
+            raise RuntimeError("Database unavailable during pg_dump")
         if not _is_valid_dump(tmp):
             tmp.unlink(missing_ok=True)
             logger.warning("[pg_backup] dump failed validation (bad magic) — discarded")
@@ -458,6 +469,8 @@ def prune_pg_backups(*, retention: int | None = None, just_written: Path | None 
     Matches ``pg_shared_*.dump`` in the PG backup dir. Returns the number of
     files deleted.
     """
+    if availability.is_away():
+        return 0
     keep = get_pg_backup_config()["retention"]
     if keep is None:
         return 0

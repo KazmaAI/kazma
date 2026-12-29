@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 from kazma_core.background import spawn_background
+from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +82,6 @@ def _database_away(exc: BaseException | None = None) -> bool:
     """Did this failure come from Postgres being away? An outage error says so
     itself (and starts the database watch); any failure while the watch says
     Postgres is away counts too: handlers catch their errors and return False."""
-    from kazma_core.db import availability
-
     if exc is not None and availability.note_failure("memory_queue", exc):
         return True
     return availability.is_away()
@@ -581,6 +580,8 @@ class _MemoryWorker:
         dead-letters at ``max_attempts``, so a crash-looping handler that
         never acks terminates instead of being re-claimed forever.
         """
+        if availability.cached_reason() == availability.WRONG:
+            return []
         try:
             from kazma_core.config_store import apply_sqlite_pragmas
             from kazma_core.memory.schema_v2 import ensure_ops_schema

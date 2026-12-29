@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
+from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,7 @@ def archiver_status(dsn: str) -> dict[str, Any]:
     import psycopg
 
     with psycopg.connect(dsn, connect_timeout=5, autocommit=True) as conn:
+        availability.check_connection(conn, dsn)
         mode = conn.execute("SHOW archive_mode").fetchone()[0]
         row = conn.execute(
             "SELECT archived_count, last_archived_wal, extract(epoch FROM last_archived_time), "
@@ -660,6 +662,8 @@ def _superuser_password() -> str:
 
 def wal_sweep(now: float | None = None) -> str:
     """The maintenance sweep "WAL archive" (see the module docstring)."""
+    if availability.is_away():
+        return "database_away_read_only"
     from kazma_core.db.backend import get_database_url
     from kazma_core.postgres_service import read_record
 
@@ -673,8 +677,12 @@ def wal_sweep(now: float | None = None) -> str:
 
     from kazma_core.observability.ops_alerts import alert
 
+    from kazma_core.db.postgres_pool import PostgresUnreachable
+
     try:
         status = archiver_status(dsn)
+    except PostgresUnreachable:
+        return "database_away_read_only"
     except (psycopg.Error, OSError) as exc:
         return f"not read ({type(exc).__name__})"
     problem = archive_problem(status, now, archive_dir=archive_dir)
