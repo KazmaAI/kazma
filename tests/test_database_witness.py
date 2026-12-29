@@ -124,8 +124,8 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     row.update(lsn=2**37)
     db._probe_once()
     assert not db.is_away()
-
 def test_the_question_is_no_step_of_a_document_operation(server, monkeypatch):
+    pytest.importorskip("psycopg")
     with points.installed(monkeypatch, admin_dsn="unused"), points.running(points.Plan()) as plan, server[0].connection() as conn:
         assert server[2].exists() and not plan.seen["run"]
         assert db.renew_witness.__wrapped__(db.sample.__wrapped__(conn), accept=True)
