@@ -94,9 +94,8 @@ class _State:
 
     def __init__(self) -> None:
         self.wrong: dict[str, str] = {}
-        self.watching = False
+        self.watching = self.unknown_said = False
         self.on_wrong: Callable[[], None] | None = None
-        self.unknown_said = False
         self.no_position_said = False
         self.next_sample = 0.0
         self.away_since: float | None = None
@@ -206,7 +205,8 @@ def check_connection(conn: Any, dsn: str = "", *, borrowed: bool = False) -> Non
     try:
         if needs_check(conn, dsn):
             with conn.transaction():
-                checked(conn, sample(conn))
+                row = sample(conn)
+            checked(conn, row)  # its file is written once the transaction has ended
         borrowed = False
     finally:
         if borrowed:

@@ -96,6 +96,7 @@ from typing import Any
 
 import kazma_core
 import pytest
+from kazma_core.db import availability
 
 _KAZMA = os.path.normcase(str(Path(kazma_core.__file__).resolve().parent)) + os.sep
 _OWN_MODULES = (os.path.normcase(os.path.join("documents", "")), os.path.normcase(os.path.join("migration", "")))
@@ -886,6 +887,8 @@ def _psycopg_hooks() -> list[tuple[Any, str, Any]]:
         (psycopg.Cursor, "execute", execute), (psycopg.Connection, "commit", commit),
         (psycopg.Connection, "rollback", rollback), (psycopg.Connection, "connect", classmethod(connect)),
         (psycopg, "connect", module_connect),
+        # Whether this is still the right database is asked by the clock and the server's log position: no operation's step.
+        *((availability, ask, checking()(getattr(availability, ask))) for ask in ("sample", "renew_witness")),
     ]
     try:
         import psycopg_pool
