@@ -104,7 +104,6 @@ _ACQUIRE_TOOLS = frozenset(
         "summarize_research_file",
         "run_research_pipeline",
         "synthesize_from_digests",
-        "knowledge_search",
         "knowledge_ingest_url",
         "knowledge_ingest_site",
     }
@@ -301,9 +300,9 @@ def turn_sources(turn: list[dict[str, Any]], results: list[dict[str, Any]]) -> l
     for call in (call for message in turn for call in message.get("tool_calls") or []):
         function = call.get("function") or {}
         name, page = str(function.get("name") or ""), call.get("id")
+        if page in failed and (name in _ACQUIRE_TOOLS or name == "knowledge_search"):
+            continue
         if name in _ACQUIRE_TOOLS:
-            if page in failed:
-                continue
             try:
                 args = json.loads(function.get("arguments") or "{}")
                 page = args.get("url") or args.get("start_url") or args.get("path") or page
@@ -346,7 +345,8 @@ def should_nudge_more_sources(
     if any(n in _PIPELINE_TOOLS for n in names):
         return None
     acquire = sum(1 for n in names if n in _ACQUIRE_TOOLS)
-    searches = sum(1 for n in names if n in ("web_search", "web_search_duckduckgo"))
+    # Knowledge returns matching passages, not a full source per lookup.
+    searches = sum(1 for n in names if n in ("web_search", "web_search_duckduckgo", "knowledge_search"))
     min_src = soft_min_sources()
 
     if acquire >= min_src:

@@ -47,6 +47,7 @@ __all__ = [
     "tell_voice_off",
     "transcribe_audio",
     "transcribe_inbound_message",
+    "voice_failure_words",
     "voice_refusal",
     "voice_refused",
     "voice_reply_refused",
@@ -154,6 +155,16 @@ def _their_language(platform: str, user_id: Any, user_text: str | None) -> str:
         return found
     chosen = chat_links.language_of_sender(platform, user_id)
     return chosen if chosen in LANGS else BOTH
+
+
+def voice_failure_words(platform: str, user_id: Any, caption: str | None, *, downloaded: bool) -> str:
+    """Describe the step that failed in the sender's language."""
+    from kazma_gateway.approval_words import say_key
+
+    lang = _their_language(platform, user_id, caption)
+    if downloaded:
+        return say_key("chat.voice_transcription_failed", lang)
+    return say_key("chat.voice_download_failed", lang)
 
 
 def voice_refusal(platform: str, user_id: Any, user_text: str | None = None) -> str:

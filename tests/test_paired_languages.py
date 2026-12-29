@@ -290,6 +290,12 @@ def _footer_in_question_language(text: str) -> bool:
     return detect_user_language(knowledge_footer(["Kuwait"], text)) == detect_user_language(text)
 
 
+def _swarm_request(text: str) -> bool:
+    from kazma_core.agent.slash_turns import bare_swarm_task
+
+    return bool(bare_swarm_task(text))
+
+
 def _continuation(text: str) -> bool:
     from kazma_core.agent.turn_input import is_short_continuation
 
@@ -1732,6 +1738,12 @@ PAIRS: list[Pair] = [
     Pair("knowledge_footer", (M + "stores/knowledge_index.py",),
          "What was Kuwait's population in 1957?", "كم كان عدد سكان الكويت في 1957؟",
          _footer_in_question_language, True),
+    Pair("swarm_request", (M + "agent/slash_turns.py",),
+         "swarm: review the report", "swarm: راجع التقرير", _swarm_request, True),
+    Pair("swarm_question", (M + "agent/slash_turns.py",),
+         "swarm: review the report?", "swarm: راجع التقرير؟", _swarm_request, False),
+    Pair("swarm_quote", (M + "agent/slash_turns.py",),
+         "swarm: review it, she said", "swarm: راجعه، قالت", _swarm_request, False),
     Pair("continuation", (M + "agent/turn_input.py",), "keep going", "كمّل", _continuation, True),
     Pair("not_continuation", (M + "agent/turn_input.py",),
          "write me a poem", "اكتب لي قصيدة", _continuation, False),
