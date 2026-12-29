@@ -387,6 +387,14 @@ _STORED_INSTRUCTION_NOTE = (
 )
 
 
+def _refused_for_the_old_answer(messages: list[Any]) -> bool:
+    """Refused before this run read anything itself. A later refusal comes without the old answer too."""
+    from kazma_core.safety.outside_text_fetch import _result_is_outside_text
+
+    results = (str(m.get("content")) for m in messages if m.get("role") == "tool")
+    return "was auto-denied" in next((r for r in results if "was auto-denied" in r or _result_is_outside_text(r)), "")
+
+
 def _fire_turn_state(
     job_id: str,
     *,
@@ -1242,7 +1250,8 @@ class CronScheduler:
         # The lease covers the whole fire: the task budget (up to an hour)
         # plus the time around the turn. It was a fixed 600 s, so a healthy
         # 15-minute task fire outlived its own lease (audit 2026-10-26 AUD-019).
-        lease = max(_FIRE_LEASE_MIN_S, float(settings.task_budget_seconds) + _FIRE_LEASE_MARGIN_S)
+        # A run that starts again without its last answer has the budget twice.
+        lease = max(_FIRE_LEASE_MIN_S, 2 * float(settings.task_budget_seconds) + _FIRE_LEASE_MARGIN_S)
         claimed = await self._store.claim_job(job.job_id, owner=self._owner, lease_seconds=lease,
                                               expected_version=job.version,
                                               default_catchup_s=settings.catchup_seconds, queued_at=job.queued_at)
@@ -1369,19 +1378,18 @@ class CronScheduler:
             # ``asyncio.wait_for`` ran it in a task of its own, which a second
             # cancel of the fire left running after the fire had ended
             # (tests/test_work_deadlines_stay_in_the_task.py).
-            async with asyncio.timeout(settings.task_budget_seconds):
-                # Only read tasks get history. On refusal start fresh, keeping the booking's restrictions.
+            async with asyncio.timeout(settings.task_budget_seconds) as limit:
+                # Only read tasks get history. On refusal start fresh with the whole time, under the booking's restrictions.
                 for answer in (previous, ""):
                     state = _fire_turn_state(job.job_id, system=system, prompt=job.prompt, previous_answer=answer,
                                              outside=_outside_text_state(job.outside_text), due=due,
                                              created_at=now.isoformat())
                     turn = await run_agent_turn(graph=graph, thread_id=state["thread_id"], state=state,
                                                 config=config, persist=False)
-                    if not answer or turn.error or turn.turn_failed or turn.interrupted:
+                    if (not answer or turn.error or turn.turn_failed or turn.interrupted
+                            or not _refused_for_the_old_answer(turn.state.get("messages", []))):
                         break
-                    if not any(m.get("role") == "tool" and "was auto-denied" in str(m.get("content"))
-                               for m in turn.state.get("messages", [])):
-                        break
+                    limit.reschedule(asyncio.get_running_loop().time() + settings.task_budget_seconds)
         except TimeoutError:
             logger.warning("[CronScheduler] %s timed out", job.job_id)
             return FireResult(success=False, outcome="timed_out",
