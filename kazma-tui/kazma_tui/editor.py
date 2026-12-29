@@ -173,7 +173,7 @@ class EditorScreen(Screen[None]):
             yield Button("Git diff (^D)", id="btn-gitdiff")
             yield Button("Status (^T)", id="btn-status")
             yield Button("Grep (^F)", id="btn-grep")
-            yield Button("Swarm (^W)", id="btn-swarm", variant="success")
+            yield Button(word("ui.swarm"), id="btn-swarm", variant="success")
             yield Button("Close", id="btn-close")
         yield Static("Ready", id="editor-status", classes="editor-status")
         yield RichLog(id="editor-output", markup=False, highlight=True, max_lines=2000)
