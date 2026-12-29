@@ -174,7 +174,8 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
         return re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", normal)
     parts = tokens(judged)
     # A code, a size or a number counts only whole; an ordinary word is judged as above.
-    if len(parts) == 1 and (not content_terms(judged) or len(parts[0]) < 3 or re.search(r"[\d+#]|-$", parts[0])):
+    if len(parts) == 1 and (not content_terms(judged) or len(parts[0]) < 3 or parts[0].endswith("-")
+                            or re.search(r"[\d+#]", parts[0])):
         mine = own_words(latest)
         words = tokens(mine)
         if not is_plain(latest) or parts[0].casefold() not in {word.casefold() for word in words}:
