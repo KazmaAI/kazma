@@ -751,7 +751,7 @@ def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str
     relearn = _relearn_on()
     queued = 0
     for done_before, (eid, own) in enumerate(found.items()):
-        if not memory_rule():
+        if relearn and not memory_rule():
             report["waiting"] += len(found) - done_before
             return  # a later pass does the rest
         facts = own.facts

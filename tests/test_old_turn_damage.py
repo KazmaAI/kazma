@@ -544,6 +544,13 @@ def test_relearning_waits_while_memory_is_off(mem, monkeypatch, lang):
     assert queued == [0, 0, 1, 2, 2]
 
 
+def test_nothing_waits_where_relearning_is_off(mem, monkeypatch):
+    turns = _shared_number(mem, "en")
+    monkeypatch.setattr("kazma_core.memory.config.memory_rule", lambda: False)
+    report = _pass()
+    assert not report["waiting"] and _meta(mem, turns["second"])["facts_emptied_by_number"]["relearn"] == "off"
+
+
 @pytest.mark.parametrize("lang", LANGS)
 def test_relearning_waits_where_a_forget_by_text_came_after_the_turn(mem, monkeypatch, lang):
     """A forget by text after the turn: before 3 December it left no keep-out
