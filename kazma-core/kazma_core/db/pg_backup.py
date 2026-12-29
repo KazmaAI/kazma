@@ -403,13 +403,16 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
     except Exception as exc:
         from kazma_core.errors import validation_error
 
+        why = validation_error(exc)
+        if any(words in why for words in ("connection to server", "could not connect to server", "could not translate host")):
+            why = "pg_dump could not connect to Postgres"  # its own words name the address and the role
         if getattr(exc, "interrupted", False):
             # A reload during the dump: the guard's stop reached pg_dump too.
             logger.info("[pg_backup] the dump was stopped by Kazma's own stop; the next pass dumps again")
-            _record_failure(f"{type(exc).__name__}: {validation_error(exc)}", interrupted=True)
+            _record_failure(f"{type(exc).__name__}: {why}", interrupted=True)
         else:
             logger.warning("[pg_backup] pg_dump failed", exc_info=True)
-            _record_failure(f"{type(exc).__name__}: {validation_error(exc)}")
+            _record_failure(f"{type(exc).__name__}: {why}")
         # Never leave a half-written dump behind.
         try:
             if "tmp" in locals():

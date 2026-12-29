@@ -3,9 +3,11 @@ import asyncio
 import inspect
 import json
 import sys
+import time
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kazma_cli import postgres_upgrade, setup
 from kazma_core import checkpoints_pg, paths, postgres_compose_upgrade, postgres_service, runtime_ownership, settings_snapshot
@@ -175,8 +177,32 @@ def test_no_background_work(server, monkeypatch, tmp_path, caplog):
         patch.setattr(pg, "refusal_reason", lambda *a, **kw: "nothing answered at private:6543 role private password private")
         failed("not answering")
     db.reset()
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_sign_in", lambda: (True, None))
+        patch.setattr("kazma_core.migration.pg_bridge.dump_database", Mock(side_effect=RuntimeError(
+            'pg_dump: error: connection to server at "private", port 6543 failed: FATAL:  password authentication failed for user "private"')))
+        failed("could not connect")
     failed("older")
     assert db.cached_reason() == db.WRONG and len(list(tmp_path.glob("*.dump"))) == 2
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_backup_by_hand_says_it_did_not_run(server, monkeypatch, lang):
+    from kazma_ui import i18n
+    from kazma_ui.routes_direct import backup as routes
+    monkeypatch.setattr(universal, "_backup_progress", {"phase": "done", "result": {"ok": True}})
+    monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: False)
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    page = FastAPI()
+    routes.register_backup_routes(Mock(app=page))
+    db.note_failure("pool", reason=db.WRONG)
+    db.wrong_notice()
+    with TestClient(page) as client:
+        client.post("/api/backup/now")
+        for _ in range(100):
+            if (seen := client.get("/api/backup/status").json())["phase"] != "done":
+                break
+            time.sleep(0.02)
+    assert seen["phase"] == "error" and seen["error"] == db._state.wrong[lang] and "result" not in seen
 
 def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     assert db._sign_in()[0]
