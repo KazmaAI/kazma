@@ -409,8 +409,6 @@ def _base_backup(record: dict[str, Any], superuser_password: str, *, run=subproc
             raise StoppedByKazma(f"pg_basebackup was stopped by Kazma's own stop: {said}")
         raise RuntimeError(f"pg_basebackup exited {done.returncode}: {said}")
     partial.rename(target)
-    if availability.is_away():
-        return target
     for old in _base_backups(root)[BASE_KEEP:]:
         shutil.rmtree(old, ignore_errors=True)
     return target
@@ -418,8 +416,6 @@ def _base_backup(record: dict[str, Any], superuser_password: str, *, run=subproc
 
 def prune(archive_dir: Path, root: Path | None = None) -> int:
     """Remove archived segments older than the oldest kept base backup needs."""
-    if availability.is_away():
-        return 0
     kept = _base_backups(root)
     if len(kept) < 1:
         return 0

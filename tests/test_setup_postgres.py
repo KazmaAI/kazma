@@ -218,12 +218,17 @@ def test_check_and_dry_run_change_nothing(install, capsys):
 def test_a_second_run_repairs_and_never_reinstalls(install):
     from kazma_cli.setup import _setup_postgres
 
+    witness = install / "kazma-data" / "pg_witness.json"
+    witness.touch()
     assert _setup_postgres(_options(), run=_Runner(installed=False)) == 0
+    assert not witness.exists()
+    witness.touch()
     first_env = (install / ".env").read_text(encoding="utf-8")
     runner = _Runner(installed=True)
     assert _setup_postgres(_options(), run=runner) == 0
     assert not any(c["argv"][:1] == ["winget"] for c in runner.calls)
     assert any(c["argv"][:2] == ["sc", "failure"] for c in runner.calls)
+    assert witness.exists()
     # The role keeps the password Kazma already signs in with.
     assert (install / ".env").read_text(encoding="utf-8") == first_env
 

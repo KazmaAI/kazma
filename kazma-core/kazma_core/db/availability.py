@@ -38,19 +38,18 @@ scratch database), their reports are not taken.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
 import threading
 import time
-import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any
 
-from kazma_core import paths
-from kazma_core.atomic_files import atomic_write_text
+from kazma_core import atomic_files, paths, postgres_service
+from kazma_core.db import backend
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +93,7 @@ class _State:
     """Everything this module knows, guarded by ``_lock``."""
 
     def __init__(self) -> None:
+        self.wrong: dict[str, str] = {}
         self.watching = False
         self.on_wrong: Callable[[], None] | None = None
         self.unknown_said = False
@@ -122,48 +122,28 @@ _state = _State()
 
 WRONG = "wrong_database"
 _witness_lock = threading.Lock()
-_WITNESS = "pg_witness.json"
-CAN_IDENTIFY = "SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')"
-
+CAN_IDENTIFY = """SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS id,
+ pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_current_wal_lsn()')::oid,'EXECUTE') AS wal"""
 
 def witness_sql(permission: Any) -> str:
-    """A restricted role must never plan the call, even in an untaken CASE branch."""
-    allowed, = permission.values() if isinstance(permission, dict) else permission
+    allowed, tells = permission.values() if isinstance(permission, dict) else permission
+    position = "pg_catalog.pg_current_wal_lsn()" if tells else "NULL::pg_catalog.pg_lsn"
     identifier = "(pg_catalog.pg_control_system()).system_identifier::text" if allowed else "NULL"
-    return f"""SELECT {identifier} AS system_id,
-       pg_catalog.current_database() AS name,
-       pg_catalog.left(pg_catalog.pg_walfile_name(pos), 8) AS timeline,
-       pg_catalog.pg_wal_lsn_diff(pos, '0/0') AS lsn,
-       pg_catalog.current_setting('kazma.restore_id', true) AS restored
-FROM (SELECT pg_catalog.pg_current_wal_lsn() AS pos) AS wal
-"""
-
+    return f"""SELECT {identifier} AS system_id, pg_catalog.current_database() AS name, pg_catalog.left(pg_catalog.pg_walfile_name(pos), 8) AS timeline,
+      pg_catalog.pg_wal_lsn_diff(pos, '0/0') AS lsn FROM (SELECT {position} AS pos) AS wal"""
 
 def sample(conn: Any) -> Any:
     return conn.execute(witness_sql(conn.execute(CAN_IDENTIFY).fetchone())).fetchone()
 
-
-def renew_witness(restore: Path | None = None) -> None:
-    """Verified switch with Kazma stopped, or arm only the prepared PITR copy."""
-    path = paths.data_dir() / _WITNESS
-    if restore is None:
+def renew_witness(row: Any = ..., *, accept: bool = False) -> bool:
+    path = paths.data_dir() / "pg_witness.json"
+    if row is ...:
         path.unlink(missing_ok=True)
-    elif path.exists():
-        token = uuid.uuid4().hex
-        with (restore / "postgresql.auto.conf").open("a", encoding="utf-8") as conf:
-            conf.write(f"\nkazma.restore_id = '{token}'\n")
-        with _witness_lock:
-            old = json.loads(path.read_text(encoding="utf-8"))
-            atomic_write_text(path, json.dumps(dict(old, pending=token)))
-
-
-def matches(row: Any) -> bool:
-    """Compare fresh observations without consulting the address cache."""
-    system, name, timeline, position, restored = row.values() if isinstance(row, dict) else row
-    lsn = int(position)
+        return True
+    system, name, timeline, position = row.values() if isinstance(row, dict) else row
+    where = hashlib.sha256(repr(_database_of(backend.get_database_url() or "")).encode()).hexdigest()
+    lsn = int(position or 0)
     with _witness_lock:
-        path = paths.data_dir() / _WITNESS
-        pending = None
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
             if not (type(old["lsn"]) is int and 0 <= old["lsn"] < 2**64 and isinstance(old["name"], str)
@@ -175,56 +155,47 @@ def matches(row: Any) -> bool:
                 logger.warning("[database] missing or damaged witness: cannot tell whether this is the same database")
                 _state.unknown_said = True
         else:
-            pending = old.get("pending")
-            if not restored or restored != pending:
-                # Allow one standard WAL segment of replication lag. Never move the high-water mark back.
-                if (old["name"] != name or (system and old["system_id"] and old["system_id"] != system)
-                        or old["lsn"] - lsn > 16 * 1024**2):
+            if not accept and old.get("where", where) == where:
+                if (old["name"] != name or system and old["system_id"] and old["system_id"] != system
+                        or position is not None and old["lsn"] - lsn > 16 * 1024**2):
                     return False
                 system = system or old["system_id"]
-                if lsn <= old["lsn"] and system == old["system_id"]:
+                if lsn <= old["lsn"] and system == old["system_id"] and "where" in old:
                     return True
                 lsn = max(lsn, old["lsn"])
-            else:
-                pending = None
         try:
-            atomic_write_text(path, json.dumps(dict(system_id=system, name=name, timeline=timeline, lsn=lsn,
-                                                    at=_wall(), pending=pending)))
+            record = dict(system_id=system, name=name, timeline=timeline or "", lsn=lsn, where=where, at=_wall())
+            atomic_files.atomic_write_text(path, json.dumps(record))
         except OSError as exc:
+            if accept:
+                raise
             logger.warning("[database] witness write failed (%s)", type(exc).__name__)
         return True
 
-
-def needs_check(conn: Any) -> bool:
-    if not _state.watching or _elsewhere.get():
+def needs_check(conn: Any, dsn: str = "") -> bool:
+    if not _state.watching or _elsewhere.get() or dsn and not kazma_database(dsn, by_identity=False):
         return False
     if _state.reason == WRONG:
         checked(conn, None)
     return not getattr(conn, "_kazma_checked", False) or is_away() or _clock() >= _state.next_sample
 
-
 def checked(conn: Any, row: Any) -> None:
-    if row is None or not matches(row):
+    if row is None or not renew_witness(row):
         from kazma_core.db.postgres_pool import PostgresUnreachable
-
         note_failure("witness", reason=WRONG)
         raise PostgresUnreachable(0, WRONG, away=True)
-    conn._kazma_checked = True
+    getattr(conn, "_conn", conn)._kazma_checked = True
     _state.next_sample = _clock() + 60
 
-
-def check_connection(conn: Any, *, borrowed: bool = False) -> None:
-    """Before any write. Return a refused memory connection to its pool."""
-    accepted = False
+def check_connection(conn: Any, dsn: str = "", *, borrowed: bool = False) -> None:
     try:
-        if needs_check(conn):
+        if needs_check(conn, dsn):
             with conn.transaction():
                 checked(conn, sample(conn))
-        accepted = True
+        borrowed = False
     finally:
-        if borrowed and not accepted:
+        if borrowed:
             conn.close()
-
 
 # ── classification ───────────────────────────────────────────────────────
 
@@ -616,7 +587,7 @@ def is_away() -> bool:
     A prober that stopped probing is replaced here: the outage it was
     watching would otherwise never end.
     """
-    if _state.away_since is None:
+    if _state.away_since is None or _elsewhere.get():
         return False
     respawn = None
     with _lock:
@@ -719,7 +690,7 @@ def _sign_in() -> tuple[bool | None, str | None]:
         require_postgres_driver()
     except ImportError:
         return None, None
-    reason = refusal_reason(dsn, verify=True)
+    reason = refusal_reason(dsn, check=lambda conn: renew_witness(sample(conn)))
     return (reason is None), reason
 
 
@@ -783,16 +754,11 @@ def _probe_once(outage_id: int | None = None) -> None:
         if reason and s.reason != WRONG:
             s.reason = reason
             s.cause = reason
-        wrong = s.reason == WRONG
-        reload = s.on_wrong if wrong else None
-        if reload:
-            s.on_wrong = None
         if not s.confirmed:
             s.confirmed = True
             announce = (s.cause or "no answer", sorted(s.kinds))
-    if wrong:
-        if reload:
-            reload()
+    if s.reason == WRONG:
+        wrong_notice()
         return
     if announce is not None:
         logger.warning(
@@ -802,6 +768,18 @@ def _probe_once(outage_id: int | None = None) -> None:
         )
     _maybe_page(outage_id)
 
+
+def wrong_notice() -> None:
+    from kazma_core.observability.alert_catalog import database_advice, entry_for
+    if not _state.wrong and cached_reason() == WRONG and (entry := entry_for("database.wrong")):
+        rec = postgres_service.read_record().get("postgres") or {}
+        local = rec.get("os") == "windows" and rec.get("service") and _server_of(backend.get_database_url() or "") == ("localhost", str(rec.get("port")))
+        _state.wrong = database_advice(entry, local)
+        logger.warning("[database] %s", entry.title)
+        missing = f" Missing folder: {folder}" if local and (folder := rec.get("data_dir")) and not os.path.isdir(folder) else ""
+        _alert("database.wrong", _state.wrong["en"], _state.wrong["ar"] + missing, severity="critical")
+        if _state.on_wrong:
+            _state.on_wrong()
 
 def _maybe_page(outage_id: int) -> None:
     with _lock:
@@ -869,6 +847,7 @@ def _mark_back_locked(*, via: str) -> tuple[int, float, bool, bool] | None:
     s.last_probe = None
     s.cause = ""
     s.reason = None
+    s.wrong = {}
     s.confirmed = False
     s.kinds = set()
     s.page_requested = False

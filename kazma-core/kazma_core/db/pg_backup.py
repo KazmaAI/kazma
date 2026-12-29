@@ -360,7 +360,7 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
     ``asyncio.to_thread``).
     """
     try:
-        if availability.is_away() or not pg_backup_enabled():
+        if availability.is_away() or not pg_backup_enabled() or (not availability._elsewhere.get() and not availability._sign_in()[0]):
             return None
         from kazma_core.db.backend import get_database_url
         from kazma_core.migration.pg_bridge import dump_database
@@ -377,8 +377,7 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
 
         dump_database(dsn, tmp, tables=KAZMA_PG_TABLES)
         if availability.is_away():
-            tmp.unlink(missing_ok=True)
-            return None
+            raise RuntimeError("Database unavailable during pg_dump")
         if not _is_valid_dump(tmp):
             tmp.unlink(missing_ok=True)
             logger.warning("[pg_backup] dump failed validation (bad magic) — discarded")

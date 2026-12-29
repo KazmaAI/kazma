@@ -71,6 +71,7 @@ out of order under the other. With Kazma stopped, dump the whole database
 from the old container (`pg_dump -Fc`), restore it with `pg_restore` into a
 pgvector container on a **new** volume, point `KAZMA_DATABASE_URL` at it and
 start Kazma. Keep the old volume until the new one has run for a while.
+At the same address, verify the restored copy and run `kazma setup postgres --keep-this-database`.
 (`scripts/pg_backup.py` dumps only Kazma's own tables — right for a shared
 database, not for moving a whole one.)
 
@@ -355,7 +356,7 @@ the new database; once it is seen signed in there, the container is stopped
 and kept (it does not start again by itself). If Kazma is not seen signed in,
 the container is left running and the command says so. If Kazma was not
 running, the container is stopped at once and you start Kazma yourself. The container is the
-way back (start it, put the old address back); remove it with `docker rm`
+way back (start it, put the old address back). A new host, port or database name starts a new history. Remove it with `docker rm`
 once you are sure. A Kazma running with no guard to stop it is refused before
 anything is done: stop it yourself, then run the command.
 
