@@ -37,7 +37,11 @@ _DEFAULT_TTL_SECONDS = 3600  # 1 hour — was 4h; a stale YOLO window let a
 
 
 class YoloDisabledError(PermissionError):
-    """Raised when YOLO is blocked by production policy."""
+    """A refusal with a stable reason for translated replies."""
+
+    def __init__(self, message: str, *, reason_code: str = "disabled") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 def _truthy(raw: str | None) -> bool:
@@ -63,15 +67,19 @@ def yolo_allowed() -> bool:
 
 def yolo_block_reason() -> str:
     """Operator-facing reason when ``yolo_allowed()`` is False."""
+    return str(_policy_refusal())
+
+
+def _policy_refusal() -> YoloDisabledError:
     raw = os.environ.get("KAZMA_ALLOW_YOLO")
     if raw is not None and str(raw).strip() != "" and not _truthy(str(raw)):
-        return (
+        return YoloDisabledError(
             "YOLO is turned off (KAZMA_ALLOW_YOLO=0). "
             "This tool can still be approved once."
         )
-    return (
+    return YoloDisabledError(
         "YOLO is disabled in production. "
-        "Set KAZMA_ALLOW_YOLO=1 to opt in."
+        "Set KAZMA_ALLOW_YOLO=1 to opt in.", reason_code="production",
     )
 
 
@@ -142,14 +150,14 @@ def enable_yolo(
             *force* (HITL card click).
     """
     if not force and not yolo_allowed():
-        reason = yolo_block_reason()
+        reason = _policy_refusal()
         logger.warning(
             "[SECURITY] YOLO blocked thread=%s actor=%s reason=%s",
             thread_id,
             actor,
             reason,
         )
-        raise YoloDisabledError(reason)
+        raise reason
 
     from kazma_core.spaces.approvals import standing_grant_refusal
 
@@ -158,7 +166,7 @@ def enable_yolo(
         # A person whose cards go to approvers does not skip them (Spaces
         # S2-05, N4), card click or not.
         logger.warning("[SECURITY] YOLO refused thread=%s actor=%s: %s", thread_id, actor, refused)
-        raise YoloDisabledError(standing_grant_reason(refused))
+        raise YoloDisabledError(standing_grant_reason(refused), reason_code=refused)
     key = _yolo_key(thread_id, person)
     if not key:
         return {"active": False, "thread_id": thread_id, "error": "no person to grant it to"}

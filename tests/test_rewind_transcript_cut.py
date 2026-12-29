@@ -113,6 +113,13 @@ def test_rows_with_no_time_are_told_apart_by_what_was_said(rows, state, stays):
     assert _transcript_cut(rows, state) == stays
 
 
+@pytest.mark.parametrize("extra", ["/steer By train", AUTO_CONTINUE_PROMPT])
+def test_a_turn_with_added_words_is_cut_like_any_other(extra):
+    one, two = ({"role": "user", "content": "continue", "turn_uid": uid} for uid in ("u1", "u2"))
+    added, done = {"role": "user", "content": extra}, {"role": "assistant", "content": "Done."}
+    assert _transcript_cut([one, added, done, two, done], [one, added, done]) == 3
+
+
 def test_an_instant_command_as_the_first_row():
     rows = _rows("/yolo on", "yes", "two", "yes", timed=False)
     for m in rows:

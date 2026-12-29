@@ -77,6 +77,12 @@ function component(source, extra = {}) {
   // Save: only what changed.
   let { app, sent } = component(SOURCE);
   await app.loadAlerts();
+  ok("watch address starts empty", app.watchPair.url === "");
+  app.watchPair.url = " ";
+  app.watchPair.token = "test";
+  await app.pairWatch();
+  ok("ask for the watch address before sending", !sent.length &&
+    app.watchResult.note === "Enter your outside watch's address." && app.watchResult.tone === "tone-danger");
   ok("loaded from the server", app.alerts.loaded && app.alerts.guardChat === "111" && !app.alertsDirty);
   app.toggleAlertList("routes", "slack", true);
   ok("a change is unsaved", app.alertsDirty);

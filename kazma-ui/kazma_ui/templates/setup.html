@@ -126,7 +126,7 @@
       <p class="setup-muted" x-show="!localLoading">{{ t('setup.local_hint') }}</p>
       <code class="setup-command" dir="ltr" translate="no" x-show="!localLoading">ollama pull llama3.2</code>
       <div class="setup-row">
-        <button type="button" class="btn btn-secondary" @click="findLocal()" :disabled="localLoading">
+        <button type="button" class="btn btn-secondary" @click="findLocal()" :disabled="localLoading || busy">
           {{ t('setup.look_again') }}
         </button>
       </div>

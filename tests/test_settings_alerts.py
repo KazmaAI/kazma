@@ -31,6 +31,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -275,6 +276,102 @@ def test_writes_are_same_origin_only(client):
 
 
 # -- Kazma Watch from the page --------------------------------------------------------------------
+
+
+@pytest.fixture
+def watch_posts(monkeypatch):
+    posts = []
+
+    def record(url, *, headers, json):
+        posts.append((url, headers["Authorization"], json))
+        return outside_watch.httpx.Response(200, json={"ok": True})
+
+    client = MagicMock()
+    client.return_value.__enter__.return_value.post.side_effect = record
+    monkeypatch.setattr(outside_watch.httpx, "Client", client)
+    monkeypatch.setattr(outside_watch, "push_watch_settings", lambda *args: {"ok": True})
+    monkeypatch.setattr(outside_watch, "_install_hash", lambda: "a" * 16)
+    return posts
+
+
+@pytest.mark.parametrize("stdin", ["a pipe", "closed", "at its end"])
+@pytest.mark.parametrize("args", [["pair"], ["unpair"], ["unpair", "--forget"]])
+def test_watch_address_required(args, stdin, watch_posts, monkeypatch, capsys):
+    import sys
+
+    from kazma_cli import observer
+
+    token = MagicMock(return_value=TOKEN)
+    monkeypatch.setattr(observer, "_token", token)
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+    monkeypatch.setattr(sys, "stdin", None if stdin == "closed" else SimpleNamespace(isatty=lambda: stdin != "a pipe"))
+    result = observer.run(args)
+    with pytest.raises(outside_watch.PairingError):
+        outside_watch.unpair_from_observer(TOKEN, url=None)
+    assert not watch_posts, "expected no watch requests"
+    token.assert_not_called()
+    assert result != 0 and "--url" in capsys.readouterr().out
+
+
+def test_watch_address_settings(client, watch_posts):
+    from kazma_ui.i18n.catalog.alerts import TRANSLATIONS
+
+    route = "/api/settings/alerts/watch/pair"
+    url = "https://watch.example.com"
+    for bad in ("https://watch.example.com:abc", "https://watch.example.com\u200f", "http://watch.example.com"):
+        response = client.post(route, json={"url": bad, "token": TOKEN})
+        assert response.status_code == 400 and response.json()["code"] == "bad_url" and not watch_posts
+    for address in (" ", url, "", url):
+        response = client.post(route, json={"url": address, "token": TOKEN})
+        if address.strip():
+            assert response.status_code == 200
+            assert outside_watch._read_pairing()["url"] == url
+        else:
+            assert not watch_posts, "expected no watch requests"
+            assert response.status_code == 400 and response.json()["code"] == "missing_url"
+            words = TRANSLATIONS["settings.alerts.watch_err_missing_url"]
+            assert "address" in words["en"] and "عنوان" in words["ar"]
+            continue
+        assert [(u, auth) for u, auth, _ in watch_posts] == [(url + "/v1/pair", f"Bearer {TOKEN}")]
+        watch_posts.clear()
+
+
+def test_watch_address_prompt_and_reuse(watch_posts, monkeypatch, capsys):
+    import sys
+
+    from kazma_cli import observer
+
+    url = "https://mine.example.com"
+    prompt = MagicMock(return_value=url)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", prompt)
+
+    def token():
+        assert "mine.example.com" in capsys.readouterr().out
+        return TOKEN
+
+    monkeypatch.setattr(observer, "_token", token)
+    for action in ("pair", "pair", "unpair"):
+        assert observer.run([action]) == 0
+        assert watch_posts.pop(0)[:2] == (url + "/v1/" + action, f"Bearer {TOKEN}")
+    prompt.assert_called_once()
+    assert observer.run(["pair"]) == 0 and observer.run(["pair", "--url", other := "https://other.example.com"]) == 0
+    assert [at for at, *_ in watch_posts] == [url + "/v1/pair", other + "/v1/pair"]  # the one that is typed now wins
+
+
+@pytest.mark.parametrize("contents", [b'{"install":"aaaaaaaaaaaaaaaa","key":"' + b"k" * 40 + b'"}', b"\xff"])
+def test_watch_address_recovery(contents, watch_posts, monkeypatch):
+    from kazma_cli import observer
+
+    path = outside_watch._pairing_path()
+    path.write_bytes(contents)
+    monkeypatch.setattr(observer, "_token", lambda: TOKEN)
+    assert observer.run(["unpair", "--forget"]) != 0
+    assert not watch_posts and path.exists()
+    url = "https://mine.example.com"
+    assert observer.run(["unpair", "--forget", "--url", url]) == 0
+    assert watch_posts == [(url + "/v1/unpair", f"Bearer {TOKEN}", {"install": "a" * 16, "forget": True})]
+    assert not path.exists()
 
 
 def test_pairing_from_the_page_uses_the_token_once_and_tells_the_zone(client, watch, caplog):

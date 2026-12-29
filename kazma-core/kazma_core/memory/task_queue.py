@@ -187,8 +187,11 @@ def _task_binding(task_type: str, payload: Any) -> TaskBinding:
     holds, R6) -- or runs as the install's work: a space with no asker is
     half a scope, and ``require_scope`` refused every queued deep pass.
     """
+    from kazma_core.memory.config import memory_rule
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
+    if task_type in _PERSON_TASKS and not memory_rule():
+        return TaskBinding(wait="memory is off")
     data = payload if isinstance(payload, dict) else {}
     tenant = str(data.get("tenant_id") or "").strip()
     if not spaces_enforced():
@@ -613,7 +616,7 @@ class _MemoryWorker:
                     # max_attempts (crash-looping handlers that never ack).
                     dead = [r[0] for r in conn.execute(
                         """UPDATE memory_task_queue
-                           SET status = 'failed', attempts = attempts + 1,
+                           SET status = 'failed', attempts = attempts + 1, lease_token = NULL,
                                updated_at = ?,
                                error_log = 'lease expired: max attempts exceeded'
                            WHERE status = 'processing' AND updated_at < ?
@@ -723,6 +726,8 @@ class _MemoryWorker:
                 try:
                     with _task_space(binding):
                         success = await handler(payload)
+                        if not success and task_type == "native_backup":
+                            task["retry_payload"] = payload
                 finally:
                     _FAILURE_REASONS.reset(reasons_token)
                 await asyncio.to_thread(
@@ -792,14 +797,21 @@ class _MemoryWorker:
                 apply_sqlite_pragmas(conn)
                 now = time.time()
                 token = task.get("lease_token")
-                if not success and outage:
+                # Persist partial results only on the installation backup row itself.
+                retry = task.get("retry_payload") if task.get("task_type") == "native_backup" else None
+                progress = json.dumps(retry) if retry else None
+                incomplete = retry and retry.get("documents_incomplete")
+                terminal = incomplete and retry["pending_parts"] == ["documents"]
+                if not success and outage and not terminal:
                     conn.execute(
                         """UPDATE memory_task_queue
                            SET status='pending', updated_at=?, error_log=?, lease_token=NULL,
-                               next_attempt_at=?
+                               next_attempt_at=?,
+                               payload_json=CASE WHEN task_type='native_backup'
+                                   THEN COALESCE(?,payload_json) ELSE payload_json END
                            WHERE id=? AND lease_token=?""",
                         (now, ("waits for the database: " + (error or ""))[:1000],
-                         now + _OUTAGE_RETRY_S, task["id"], token),
+                         now + _OUTAGE_RETRY_S, progress, task["id"], token),
                     )
                     logger.debug("[task_queue] %s waits for the database", task.get("task_type"))
                 elif success:
@@ -818,10 +830,12 @@ class _MemoryWorker:
                     # increment opens this ack's transaction, so the status
                     # write below decides on the count it made.
                     rows = conn.execute(
-                        """UPDATE memory_task_queue SET attempts = attempts + 1
+                        """UPDATE memory_task_queue SET attempts = attempts + 1,
+                               payload_json=CASE WHEN task_type='native_backup'
+                                   THEN COALESCE(?,payload_json) ELSE payload_json END
                            WHERE id=? AND lease_token=?
-                           RETURNING attempts, max_attempts""",
-                        (task["id"], token),
+                           RETURNING attempts, max_attempts, task_type""",
+                        (progress, task["id"], token),
                     ).fetchall()  # all: a RETURNING statement left unstepped blocks the commit
                     counted = rows[0] if rows else None
                     if counted is None:
@@ -830,7 +844,7 @@ class _MemoryWorker:
                         conn.rollback()
                         return
                     attempts, max_attempts = int(counted[0]), int(counted[1] or 3)
-                    if attempts >= max_attempts:
+                    if attempts >= max_attempts or (terminal and counted[2] == "native_backup"):
                         cur = conn.execute(
                             """UPDATE memory_task_queue
                                SET status='failed', attempts=?, updated_at=?, error_log=?, lease_token=NULL
@@ -940,7 +954,9 @@ def retry_failed_task(task_id: str) -> bool:
         cur = conn.execute(
             """
             UPDATE memory_task_queue
-            SET status='pending', attempts=0, error_log=NULL, updated_at=?, next_attempt_at=NULL
+            SET status='pending', attempts=0, error_log=NULL, updated_at=?, next_attempt_at=NULL,
+                payload_json=CASE WHEN task_type='native_backup' AND json_valid(payload_json)
+                    THEN json_remove(payload_json, '$.documents_incomplete') ELSE payload_json END
             WHERE id=? AND status IN ('failed', 'pending')
             """,
             (time.time(), task_id),

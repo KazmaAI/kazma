@@ -222,7 +222,7 @@ CHECKOUTS: dict[str, tuple[str, ...]] = {
     ),
     "kazma-ui/kazma_ui/session_manager.py": (
         "SessionManager._delete_row", "SessionManager._evict_if_needed", "SessionManager._load_all_from_primary",
-        "SessionManager._load_one_from_primary", "SessionManager._upsert_db", "SessionManager.another_chat_on",
+        "SessionManager._load_one_from_primary", "SessionManager._upsert_db", "SessionManager._thread_rows",
         "SessionManager.clear", "SessionManager.get_by_thread_id", "SessionManager.space_erased",
         "SessionManager.thread_is_exclusive", "_PgChats.batch", "_PgChats.write",
     ),

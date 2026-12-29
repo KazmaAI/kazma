@@ -33,6 +33,7 @@ from kazma_core.eventloop import run_coroutine_sync
 
 # The masker is kazma_core's, shared with the agent's config_read tool.
 from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
+from kazma_core.security.url_credentials import display_address
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
 from kazma_core.settings_validation import SettingRejected, validate_setting
@@ -73,6 +74,26 @@ __all__ = [
     "MASK",
 ]
 
+_OFFSITE_ADDRESSES = {f"backups.offsite.{suffix}" for suffix in (
+    "webdav.url", "ftp.host", "s3.endpoint", "rclone_remote",
+)}
+
+
+def _offsite_address(key: str, value: str) -> str:
+    from kazma_core.config_store import get_config_store, is_masked_secret_placeholder
+    from kazma_core.security.url_credentials import restore_masked_url
+    from kazma_ui.i18n import current_language, t
+
+    stored = str(get_config_store().get(key) or "")
+    restored = restore_masked_url(value, stored.strip())
+    # Remote displays also hide the username (which can itself be a token).
+    if restored == stored.strip() or value == display_address(stored.strip(), remote=key.endswith(".rclone_remote")):
+        restored = stored
+    if is_masked_secret_placeholder(restored):
+        raise SettingRejected(t("settings.bk.address_password", lang=current_language()))
+    return restored
+
+
 def offsite_message(message: str) -> str:
     """Translate configuration failures shared by Save, Test and backup history."""
     from kazma_ui.i18n import current_language, t
@@ -99,6 +120,10 @@ def _mask_sensitive_values(data: dict[str, dict[str, Any]]) -> None:
         if not isinstance(settings_dict, dict):
             continue
         data[category] = mask_deep(settings_dict)
+        for key in _OFFSITE_ADDRESSES.intersection(data[category]):
+            value = data[category][key]
+            if isinstance(value, str):
+                data[category][key] = display_address(value, remote=key.endswith(".rclone_remote"))
 
 
 def _ocr_engine_health(cfg: Any) -> dict[str, Any]:
@@ -765,12 +790,12 @@ class SettingsRouterBuilder:
                 "keep": offsite_keep(store.get(OFFSITE_KEEP_KEY)),
                 "providers": providers_status,
                 "webdav": {
-                    "url": str(store.get("backups.offsite.webdav.url") or ""),
+                    "url": display_address(str(store.get("backups.offsite.webdav.url") or "")),
                     "username": str(store.get("backups.offsite.webdav.username") or ""),
                     "password_set": _vault_has("backups.offsite.webdav.password"),
                 },
                 "ftp": {
-                    "host": str(store.get("backups.offsite.ftp.host") or ""),
+                    "host": display_address(str(store.get("backups.offsite.ftp.host") or "")),
                     "port": str(store.get("backups.offsite.ftp.port") or "21"),
                     "username": str(store.get("backups.offsite.ftp.username") or ""),
                     "path": str(store.get("backups.offsite.ftp.path") or ""),
@@ -781,12 +806,12 @@ class SettingsRouterBuilder:
                     # was answered in the clear.
                     "access_key": "***" if store.get("backups.offsite.s3.access_key") else "",
                     "bucket": str(store.get("backups.offsite.s3.bucket") or ""),
-                    "endpoint": str(store.get("backups.offsite.s3.endpoint") or ""),
+                    "endpoint": display_address(str(store.get("backups.offsite.s3.endpoint") or "")),
                     "region": str(store.get("backups.offsite.s3.region") or "us-east-1"),
                     "secret_key_set": _vault_has("backups.offsite.s3.secret_key"),
                 },
                 # Legacy rclone fields kept for backward compat
-                "rclone_remote": remote,
+                "rclone_remote": display_address(remote, remote=True),
             }
 
         def _store_vault_global(key: str, value: str, category: str = "backups") -> None:
@@ -828,7 +853,7 @@ class SettingsRouterBuilder:
             finally:
                 reset_current_tenant_id(token)
 
-        def _apply_offsite_payload(req: dict[str, Any]) -> None:
+        def _apply_offsite_payload(req: dict[str, Any], *, testing: bool = False) -> None:
             """Persist provider + credentials from the offsite settings form: all of it, or nothing.
 
             Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma cannot use (left out when the
@@ -858,23 +883,32 @@ class SettingsRouterBuilder:
             else:
                 items.append(("backups.offsite.provider", provider, "backups"))
 
+            left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
+                ("backups.offsite.s3.endpoint", "s3_endpoint"),
                 ("backups.offsite.webdav.url", "webdav_url"), ("backups.offsite.webdav.username", "webdav_username"),
                 ("backups.offsite.ftp.host", "ftp_host"), ("backups.offsite.ftp.port", "ftp_port"),
                 ("backups.offsite.ftp.username", "ftp_username"), ("backups.offsite.ftp.path", "ftp_path"),
                 ("backups.offsite.s3.access_key", "s3_access_key"), ("backups.offsite.s3.bucket", "s3_bucket"),
-                ("backups.offsite.s3.endpoint", "s3_endpoint"), ("backups.offsite.s3.region", "s3_region"),
+                ("backups.offsite.s3.region", "s3_region"),
                 ("backups.offsite.rclone_remote", "rclone_remote"),
             ):
                 value = str(req.get(field) or "").strip()
-                if value and not is_masked_secret_placeholder(value):
+                if value and key in _OFFSITE_ADDRESSES:
+                    try:
+                        value = _offsite_address(key, value)
+                    except SettingRejected:
+                        if enabled is not False or testing:
+                            raise
+                        left_out.add(key.split(".")[2])
+                if value and key.split(".")[2] not in left_out and not is_masked_secret_placeholder(value):
                     items.append((key, value, "backups"))
             with _OFFSITE_SAVE, secrets_follow_the_row() as row:
                 for key, field in (("backups.offsite.webdav.password", "webdav_password"),
                                    ("backups.offsite.ftp.password", "ftp_password"),
                                    ("backups.offsite.s3.secret_key", "s3_secret_key")):
-                    if req.get(field):
+                    if req.get(field) and key.split(".")[2] not in left_out:
                         _store_vault_global(key, str(req[field]))
                 store.batch_set(items)
                 row.kept()
@@ -904,7 +938,10 @@ class SettingsRouterBuilder:
                 from kazma_core.backup import rclone_policy
 
                 try:
+                    remote = await asyncio.to_thread(_offsite_address, "backups.offsite.rclone_remote", remote)
                     remote = rclone_policy.validate_remote(remote)
+                except SettingRejected as exc:
+                    return {"ok": False, "error": refusal_message(exc)}
                 except rclone_policy.RemoteRefused as exc:
                     return {"ok": False, "error": refusal_message(exc)}
                 import asyncio as _aio
@@ -933,7 +970,7 @@ class SettingsRouterBuilder:
                 from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
-                    _apply_offsite_payload(req)
+                    _apply_offsite_payload(req, testing=True)
                     return get_sync_provider(provider_name)
 
                 # Settings writes, then the provider built from them, with

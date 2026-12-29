@@ -26,6 +26,7 @@ __all__ = ["KAZMA_KEYS", "REQUEST_KEYS", "kazma_keys_in"]
 REQUEST_KEYS: dict[str, str] = {
     "routes": "a conditional task's routes (the page's Conditional form)",
     "default": "a conditional task's route when none of its routes matches",
+    "step_timeouts": "the pipeline form’s shorter time limits for individual steps, bounded by the task limit",
     "max_concurrent": "a fan-out's concurrency (the request's own field too)",
     "max_retries": "a worker's retries (the request's own field too)",
     "hitl_checkpoints": "the pipeline steps that wait for the operator (the page's pipeline form)",

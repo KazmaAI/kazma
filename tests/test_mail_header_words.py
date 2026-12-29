@@ -8,7 +8,10 @@ import base64
 import json
 import quopri
 import re
+from datetime import UTC, datetime
+from email import message_from_string
 from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -80,6 +83,32 @@ async def test_a_long_arabic_subject_and_names_leave_whole(send) -> None:
         assert [re.sub(r'^"|"$', "", one.strip()).replace("\\", "") for one in named] == [*names, names[0], ""]
         assert re.findall(r"<(p\d@[^>]*)>", raw) == [f"p{i}@example.com" for i in (0, 1, 2, 0)]
         assert max(map(len, raw.splitlines())) <= 78
+
+
+@pytest.mark.parametrize("send", [
+    _by_smtp("imap_smtp", ImapSmtpBackend(name="imap", imap_host="i.example.com", **WHO)),
+    _by_smtp("pop_smtp", PopSmtpBackend(name="pop", pop_host="p.example.com", **WHO)),
+], ids=["imap", "pop"])
+@pytest.mark.parametrize("subject", ["Meeting", "موعد الاجتماع"])
+async def test_smtp_mail_has_one_date(send, subject: str) -> None:
+    when = datetime(2026, 12, 29, 6, 10, 30, tzinfo=UTC)
+    with patch("kazma_skills.native.email_manager.outgoing.datetime", create=True) as clock:
+        clock.now.side_effect = when.astimezone
+        raw = await send(SendRequest(action="send", to=["p@example.com"], subject=subject, body="x"))
+
+    dates = message_from_string(raw).get_all("Date", [])
+    assert len(dates) == 1
+    assert parsedate_to_datetime(dates[0]) == when
+    assert _read(raw, "Subject") == subject
+
+
+async def test_smtp_preserves_an_existing_date() -> None:
+    written = EmailMessage()
+    written["Date"] = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    send = _by_smtp("imap_smtp", ImapSmtpBackend(name="imap", imap_host="i.example.com", **WHO))
+    with patch("kazma_skills.native.email_manager.outgoing.new_mail", return_value=written):
+        raw = await send(SendRequest(action="send", to=["p@example.com"], subject="Meeting", body="x"))
+    assert message_from_string(raw).get_all("Date") == ["Fri, 02 Jan 2026 03:04:05 +0000"]
 
 
 async def test_a_header_in_english_is_written_as_before() -> None:
