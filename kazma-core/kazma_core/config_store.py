@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 import yaml
 
+from kazma_core import mcp_servers_store as mcp
 from kazma_core.config_availability import (
     ConfigStoreUnavailableError,
     _storage_failures,
@@ -3329,7 +3330,8 @@ class ConfigStore(_ChangeNotices):
             cat = row["category"]
             if cat not in result:
                 result[cat] = {}
-            result[cat][row["key"]] = json.loads(row["value"])
+            decode = _parsed if base_key(row["key"]) in ("mcp.servers", "mcp.removed_servers") else json.loads
+            result[cat][row["key"]] = decode(row["value"])
         return result
 
     def _collect_prefixed_pg(self, pool: Any, key: str) -> dict[str, Any] | None:
@@ -3357,7 +3359,6 @@ class ConfigStore(_ChangeNotices):
         return merged or None
 
     def mcp_rows(self) -> dict[str, Any]:
-        """Read server lists, markers and the space registry in one statement."""
         where = (" WHERE key IN ('identity.registry','mcp.servers','mcp.removed_servers') "
                  "OR key LIKE 'tenant.%.mcp.servers' OR key LIKE 'tenant.%.mcp.removed_servers'")
         with self._statement_lock(write=False):
@@ -3374,22 +3375,17 @@ class ConfigStore(_ChangeNotices):
 
     def _mcp_names(self, updates: dict[str, Any]) -> set[str]:
         edits = {k: v for k, v in updates.items() if base_key(k) in ("mcp.servers", "mcp.removed_servers")}
-        if not edits:
+        if not edits or mcp._editing_servers.get():
             return set()
-        from kazma_core.mcp_servers_store import _editing_servers, _used_names, forget_unused_logins
-        if _editing_servers.get():  # The page reports its own cleanup result after saving.
-            return set()
-        before = _used_names(self, None)
-        after = _used_names(self, None, edits)
-        if after - before and not forget_unused_logins(after - before, self):
+        before = mcp._used_names(self, None)
+        after = mcp._used_names(self, None, edits)
+        if after - before and not mcp.forget_unused_logins(after - before, self):
             raise ValueError(_said("settings.mcp_previous_login", "The previous sign-in could not be cleared."))
         return before - after
 
     def _forget_mcp_logins(self, names: set[str]) -> None:
-        if names:
-            from kazma_core.mcp_servers_store import forget_unused_logins
-            if not forget_unused_logins(names, self):
-                logger.warning("An MCP sign-in could not be cleared")
+        if names and not mcp.forget_unused_logins(names, self):
+            logger.warning("An MCP sign-in could not be cleared")
 
     @_ONE_KEY_IF_WRITTEN
     def delete(self, key: str) -> bool:
@@ -3430,8 +3426,7 @@ class ConfigStore(_ChangeNotices):
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
-        if deleted:
-            self._forget_mcp_logins(dropped)
+        self._forget_mcp_logins(dropped if deleted else set())
         names: list[str] = []
         if is_sensitive_config_key(key):
             names.append(_vault_entry_name(key))
@@ -3440,7 +3435,6 @@ class ConfigStore(_ChangeNotices):
             # A URL password moved out of the row: under ``cfg-url:<key>``,
             # or a space's setting's own name (``cfg:tenant.<id>.<key>``).
             names.append(str(raw)[len(_VAULT_REF_PREFIX):])
-        # An offline import owns its settings rows, never the active installation's MCP vault.
         if deleted and names and not (key.startswith("mcp.oauth.") and self is not peek_config_store()):
             vault = _try_get_vault()
             if vault is not None:
@@ -3554,7 +3548,8 @@ class ConfigStore(_ChangeNotices):
                 len(new_items),
                 backend_label,
             )
-            seeded = self.batch_set(new_items)
+            with mcp.editing_servers():  # YAML names are already in use.
+                seeded = self.batch_set(new_items)
         self.scrub_nested_hitl_fossils()
         self.move_renamed_keys()
         self.fold_retired_model_prices()

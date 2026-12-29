@@ -693,7 +693,7 @@ class KazmaAgent:
         """
         from kazma_core.mcp_servers_store import list_mcp_servers
 
-        yaml_servers = list(self.config.raw.get("mcp", {}).get("servers", []))
+        yaml_servers = (self.config.raw.get("mcp") or {}).get("servers")
         return list_mcp_servers(
             yaml_servers=yaml_servers,
             yaml_path=self._mcp_yaml_path(),
@@ -818,7 +818,7 @@ class KazmaAgent:
 
         # Duplicate check against the merged view (not just config.raw).
         existing = list_mcp_servers(
-            yaml_servers=self.config.raw.get("mcp", {}).get("servers", []),
+            yaml_servers=(self.config.raw.get("mcp") or {}).get("servers"),
             yaml_path=self._mcp_yaml_path(),
         )
         if any(s.get("name") == name for s in existing):
