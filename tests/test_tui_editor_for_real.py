@@ -16,8 +16,8 @@ from kazma_tui.app import KazmaTUI
 from kazma_tui.editor import EditorScreen, PromptScreen
 from kazma_tui.files import FilesPanel
 from textual.app import App
-from textual.events import Key
-from textual.widgets import RichLog, Static, TextArea
+from textual.events import Key, Paste
+from textual.widgets import Button, RichLog, Static, TextArea
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,6 +75,24 @@ class _Person:
 async def person(folder, answer):
     async with App().run_test(size=(120, 40)) as pilot:
         yield _Person(pilot)
+
+
+@pytest.mark.parametrize("body,letter", [(LETTER, "أ"), ("a\ufeffb\n", "x"), ("", "x"), ("\ufefftext", "أ")])
+async def test_edit_starts_after_the_utf8_mark(folder, person, body, letter) -> None:
+    file = folder / "note.txt"
+    file.write_bytes(body.encode("utf-8-sig"))
+    await person.open(folder, file.name)
+    await person.press(letter, "ctrl+s")
+    assert file.read_bytes() == (letter + body).encode("utf-8-sig")
+    assert person.text == letter + body
+    await person.press("ctrl+s", "escape")
+    assert not person.editing
+    assert file.read_bytes() == (letter + body).encode("utf-8-sig")
+
+    await person.open(folder, file.name)
+    assert person.text == letter + body
+    await person.press("escape")
+    assert not person.editing
 
 
 async def test_what_is_typed_is_in_the_file_and_the_rest_is_as_it_was(folder, person) -> None:
@@ -190,11 +208,14 @@ async def test_the_preview_of_an_arabic_file_is_readable(folder, monkeypatch) ->
     assert FilesPanel._read_preview_text(folder / "رسالة.txt", 13) == (LETTER[:13], True)
 
 
-async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, monkeypatch) -> None:
+@pytest.mark.parametrize(("language", "label"), [("en", "Swarm"), ("ar", "السرب")])
+async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, monkeypatch, language, label) -> None:
     """^D is named on a button, and in the text it deleted a letter."""
+    person.app.theme_manager = Mock(language=language)
     file = folder / "key.txt"
     file.write_bytes(b"one two three\n")
     await person.open(folder, file.name)
+    assert str(person.app.screen.query_one("#btn-swarm", Button).label) == label
     await person.press("ctrl+right", "ctrl+d")
     assert person.text == "one two three\n", "^D is \"Git diff\""
     sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
@@ -268,6 +289,39 @@ async def test_a_file_another_program_holds_is_not_called_changed(folder, person
     assert file.read_bytes() == b"aold" and "Saved" in person.said, person.said
 
 
+@pytest.mark.parametrize("clipboard", [False, True])
+@pytest.mark.parametrize("language", ["ar", "en"])
+async def test_paste_keeps_the_selection_if_it_would_change_a_character(folder, person, monkeypatch, clipboard, language):
+    file = folder / "note.txt"
+    original = "note\nرسالة"
+    file.write_bytes(original.encode())
+    person.app.theme_manager = Mock(language=language)
+    await person.open(folder, file.name)
+    area = person.app.screen.query_one(TextArea)
+    area.focus()
+    area.select_all()
+    await person.settle()
+
+    async def paste(value):
+        if clipboard:
+            monkeypatch.setattr(App, "clipboard", property(lambda self: value))
+            await person.press("ctrl+v")
+        else:
+            person.app.post_message(Paste(value))
+            await person.settle()
+
+    for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        await paste("a" + mark + "b")
+        assert person.text == area.selected_text == original
+        assert ("لم يُلصق" if language == "ar" else "Not pasted") in person.said
+    assert file.read_bytes() == original.encode()
+
+    await paste("hello\nأهلاً")
+    assert person.text == "hello\nأهلاً"
+    await person.press("ctrl+s")
+    assert file.read_bytes() == person.text.encode()
+
+
 async def test_the_refusal_of_an_old_encoding_is_in_the_terminals_language(folder, person) -> None:
     (folder / "old.txt").write_bytes("قديم".encode("cp1256"))
     person.app.theme_manager = Mock(language="ar")
@@ -330,6 +384,25 @@ async def test_a_second_save_asks_nothing_and_keeps_every_line_end(folder, perso
     await person.press("x", "ctrl+s")
     await person.press("y", "ctrl+s")
     assert "Saved" in person.said and file.read_bytes() == f"xya{end}b{end}c{end}".encode(), person.said
+
+
+@pytest.mark.parametrize(("width", "height"), [(120, 40), (80, 24), (160, 40)])
+async def test_editor_toolbar_fits_and_close_can_be_clicked(folder, person, width, height):
+    (folder / "note.txt").write_text("unchanged", encoding="utf-8")
+    await person.open(folder, "note.txt")
+    await person.pilot.resize_terminal(width, height)
+    await person.settle()
+    screen = person.app.screen
+    toolbar = screen.query_one(".editor-toolbar")
+    buttons = list(toolbar.query(Button))
+    assert len(buttons) == 9
+    for button in buttons:
+        assert toolbar.content_region.contains_region(button.region), (button.id, button.region, toolbar.content_region)
+        assert button.content_region.width >= len(str(button.label)) + 2 * button.styles.line_pad, button.id
+    assert screen.query_one(TextArea).content_region.height >= 1
+    assert await person.pilot.click("#btn-close")
+    await person.settle()
+    assert not person.editing
 
 
 async def test_a_file_only_looked_at_closes_with_no_question(folder, person) -> None:

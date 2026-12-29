@@ -128,8 +128,9 @@ checkpoints) is deleted and the Web UI's copy of the season is emptied.
 
 **Response:**
 ```
-🔄 Conversation cleared and reset to default. Starting fresh!
+🔄 Conversation cleared. Starting fresh.
 ```
+When a part could not be cleared: "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again."
 
 **Side effects:**
 - What Kazma learned is not forgotten: memory keeps it (`/memory off confirm` keeps

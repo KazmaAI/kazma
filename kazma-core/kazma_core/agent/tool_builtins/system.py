@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,38 @@ _DISPATCH_TIMEOUT_UNRESTRICTED_MAX_S = 6 * 3600.0
 _DISPATCH_TIMEOUT_UNRESTRICTED_MIN_S = 3600.0
 
 
+#: Seconds and minutes as a person writes them, folded, with a space between a digit and a letter.
+#: "Second" and «ثانية» need a number before them, «دقيقة» a number or a word of time: alone they
+#: also mean "the other one", "again" and "accurate". So do "sec", "min", "s" and "m".
+_SHORT_TIME_RE = re.compile(
+    r"\b(?:seconds|secs|minutes?|mins)\b|(?<!\d)\d{1,3} (?:s|m|sec|min)\b|\b(?:a|one|two|five|ten) (?:sec|min)\b"
+    r"|(?:\d|\b(?:five|ten|fifteen|twenty|thirty|forty|fifty|sixty|ninety))[ -]second\b(?! hand)"
+    r"|(?:\d|\bو?(?:عشر|عشره|(?:عشر|ثلاث|اربع|خمس|ست|سبع|ثمان|تسع)(?:ين|ون)|ميه|مايه)) ثانيه\b"
+    r"|\b(?:ال|بال|لل|ب|ل)?(?:دقيقتين|دقيقتان|دقايق|ثانيتين|ثوان|ثواني)\b"
+    r"|(?:\d|\b(?:خلال|غضون|في|من|نص|نصف|ربع|لمده|(?:ال|ب)?مهله|تتجاوزي?|تتعدي|اقصي|اقصاه|عندك|معك)) (?:ال)?دقيقه\b"
+    r"|\b(?:ب|ل)دقيقه\b|\bدقيقه (?:واحده|وحده|بالكثير)\b"
+)
+
+
+def _names_a_short_time(text: str) -> bool:
+    """Whether a person's message speaks of seconds or minutes at all."""
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.own_words import message_words
+
+    folded = fold_for_search(message_words(text).lower())
+    return _SHORT_TIME_RE.search(re.sub(r"(\d)(?=[^\W\d])", r"\1 ", folded)) is not None
+
+
+def _person_named_a_time() -> bool:
+    """Only then a limit under five minutes counts. The model has read the sentence and picks
+    the number; this keeps out a short limit that nobody spoke of. The text of a scheduled task,
+    a worker's or a sub-agent's order and what stands in a fence are not the person's message."""
+    from kazma_core.cron.scheduler import get_cron_parent
+    from kazma_core.safety.outside_text_fetch import own_message
+
+    return not get_cron_parent() and _names_a_short_time(own_message())
+
+
 def _dispatch_timeout(value: Any, *, unrestricted: bool = False) -> float:
     """The time limit a dispatched task runs under: the model's value, kept
     within the bounds; a value that is not a number is the default. Under
@@ -71,6 +104,8 @@ def _dispatch_timeout(value: Any, *, unrestricted: bool = False) -> float:
         seconds = 300.0
     if unrestricted:
         return min(max(seconds, _DISPATCH_TIMEOUT_UNRESTRICTED_MIN_S), _DISPATCH_TIMEOUT_UNRESTRICTED_MAX_S)
+    if seconds < 300 and not _person_named_a_time():
+        return 300.0
     return min(max(seconds, _DISPATCH_TIMEOUT_MIN_S), _DISPATCH_TIMEOUT_MAX_S)
 
 
@@ -109,7 +144,6 @@ def _code_reads_saved_page(code: str, output: str) -> bool:
     in the active workspace; ``/workspace/...`` is the workspace as the
     container sees it). Blocking."""
     import glob
-    import re
 
     from kazma_core.tools.research_files import any_saved_from_web, text_names_saved_page
     from kazma_core.workspace.binding import resolve_active_root
@@ -792,8 +826,8 @@ def register_system_tools(registry: Any) -> None:
             err_output = result.stderr.decode("utf-8", errors="replace")
             if err_output:
                 output += f"\n[stderr]\n{err_output}"
-            if result.returncode != 0:
-                output += f"\n[exit code: {result.returncode}]"
+            end = f"\n[exit code: {result.returncode}]" if result.returncode else ""
+            shown = output[:10_000 - len(end)] + end
             # A page Kazma saved from the web holds the page's text, whichever
             # tool reads it back: fenced here as file_read fences it, so the
             # turn has read outside text (safety.outside_text_fetch).
@@ -802,8 +836,8 @@ def register_system_tools(registry: Any) -> None:
             ):
                 from kazma_core.safety.prompt_fence import fence_untrusted
 
-                return fence_untrusted(output[:10_000], source="shell_exec:saved_web_extract")
-            return output[:10_000]  # cap output
+                return fence_untrusted(shown, source="shell_exec:saved_web_extract")
+            return shown
         except RefusedBeforeEffect:
             raise
         except FileNotFoundError:
@@ -916,7 +950,7 @@ def register_system_tools(registry: Any) -> None:
             "ready. Use this instead of spawn_agent when you want the work "
             "to be visible and traceable in the panel. timeout_seconds "
             "bounds the task (default 300, from 5 to 1800): pass it when the "
-            "user asks for a time limit."
+            "user asks for a time limit; under 300 counts only when their message names a time."
         ),
         category="swarm",
     )
@@ -1019,9 +1053,12 @@ def register_system_tools(registry: Any) -> None:
         tells = (" When it finishes, its result is sent to this chat by itself, so you "
                  "may end your turn instead of waiting."
                  if chat_target(task.metadata) else "")
+        limit = f"Time limit: {task.timeout:g} seconds."
+        if task.timeout == 300 and timeout_seconds != 300:
+            limit += " A shorter one counts only when the user's own message names a time."
         return (
             f"Swarm task dispatched to {to} "
-            f"(id: {task.id}). Time limit: {task.timeout / 60:.0f} min. It's visible in the "
+            f"(id: {task.id}). {limit} It's visible in the "
             f"Swarm panel. Use check_swarm_task('{task.id}') to wait for the result.{tells}"
         )
     @registry.register(

@@ -34,7 +34,7 @@ Use this before exposing Kazma beyond loopback. Aligns with
 - [ ] NullBus denies danger tools (no headless auto-approve)
 - [ ] YOLO disabled unless `KAZMA_ALLOW_YOLO=1` (avoid in real prod)
 - [ ] Circuit breaker half-open probe semantics intact (`_probe_in_flight`)
-- [ ] Deploy via **`kazma_guard.py --reload`** — never hand-kill python/uvicorn (the guard respawns the old port holder)
+- [ ] Deploy via **`kazma_guard.py --reload --when-idle`** — never hand-kill python/uvicorn (the guard respawns the old port holder)
 - [ ] Behind nginx/Caddy/Docker: **`KAZMA_TRUSTED_PROXIES`** set; peer `127.0.0.1` is not a credential
 - [ ] CSRF on: mismatched Origin/Referer host → 403 on non-GET `/api/*`
 
@@ -122,8 +122,8 @@ answer it generates.
 - [ ] Migration plan includes the SQLite catalog (`documents.db`) or Postgres catalog + content tree ([Migration](./migration)); a Postgres catalog travels in the bundle's `data/postgres.dump`. Use `scripts/document_pg_backup.py` for a coordinated copy
 - [ ] Optional engines understood (fitz / WeasyPrint / LibreOffice may be CONDITIONAL)
 - [ ] PDF Arabic / electronic text: `pip install -e ".[document-platform]"` (PyMuPDF + pypdfium2); parser readiness (`GET /api/documents/health`) should be **ready**, not text-only degraded
-- [ ] Scanned Arabic PDFs: system Tesseract on PATH with `ara` (and `eng`) traineddata; Arabic OCR is not qualified for release (Arabic-Indic digits are not read)
-- [ ] Malware: install ClamAV (`clamscan`/`clamdscan` on PATH) and check readiness `malware.available`. With `KAZMA_PRODUCTION=1` the scan is fail-closed by default: without a scanner every upload is refused
+- [ ] Scanned Arabic PDFs: put Tesseract on PATH and install `ara` and `eng` in its language data directory. Check Arabic-Indic digits carefully when using Tesseract alone
+- [ ] Malware: install ClamAV (a responding `clamd` or a `clamscan` executable Kazma can find) and check readiness `malware.available`. With `KAZMA_PRODUCTION=1` the scan is fail-closed by default: without a scanner every upload is refused
 - [ ] Remote parsing (`documents.security.remote_parse`) left off unless sending original documents to a third party is intended
 - [ ] Cert smoke: `python scripts/certify_documents.py` exits non-FAIL; record report if promoting canary
 

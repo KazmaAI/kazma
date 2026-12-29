@@ -644,7 +644,9 @@ class TestRestart:
         with monkeypatch.context() as patch:
             patch.setattr(tl.TaskLedgerStore, "save", lambda *a, **kw: False)
             failed = await _drive_supervisor("t", "done")
-            assert "before the effect answer could be saved" in caplog.text and failed["messages"][-1]["role"] == "user"
+            assert "before the effect answer could be saved" in caplog.text
+            led = self.store.active_for("t")
+            assert failed["messages"][-1] == {"role": "assistant", "content": question(led, tool_name=led.waiting_on["tool"])}
             assert self.store.active_for("t").waiting_on["ref"] == first
         await _drive_supervisor("t", "done", "same")
         answered = await _drive_supervisor("t", "done", "same")

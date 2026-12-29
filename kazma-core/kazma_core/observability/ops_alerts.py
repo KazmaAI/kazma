@@ -538,7 +538,10 @@ def _send_telegram(token: str, chat: str, text: str) -> bool:
     from kazma_core.x_api.review_card import notice_markup
 
     buttons, how = notice_markup("telegram", text), {"text": text[:4000]}
-    if len(card_parts(text)) > 1:  # it holds a draft, shown as it is
+    from kazma_core.observability.digest_chat import Digest, draw
+    if isinstance(text, Digest):
+        how = {"text": draw("telegram", text), "parse_mode": "HTML"}
+    elif len(card_parts(text)) > 1:  # it holds a draft, shown as it is
         from kazma_gateway.adapters.markup import drawn
 
         how = {"text": drawn("telegram", text, links=True), "parse_mode": "HTML"}
@@ -774,7 +777,7 @@ async def _deliver(text: str, outcome: dict[str, list[str]] | None = None) -> bo
             msg = BusMessage(
                 worker_name="Kazma",
                 worker_role="ops",
-                content=text[:4000],
+                content=text if len(text) <= 4000 else text[:4000],
                 level="warn",
             )
             # Bounded on the cancel too (audit 2026-10-26 AUD-071, §26E):
