@@ -698,9 +698,8 @@ def _keep_receipt(owed: dict[str, Any] | None) -> Any:
     from kazma_core.observability.outage_pages import note_outage_page, settle_outage_page
 
     def write() -> None:
-        if not _has_any_sink():
-            return
-        note_outage_page(_STALE, since=owed["since"], cause="not sent") if owed else settle_outage_page(_STALE)
+        if _has_any_sink():
+            note_outage_page(_STALE, since=owed["since"], cause="not sent") if owed else settle_outage_page(_STALE)
 
     def receipt(result: bool | None) -> None:
         if result is not False:
@@ -733,7 +732,7 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     from kazma_core.observability.outage_pages import note_outage_page, outage_page_owed, settle_outage_page
 
     global _waiting_after
-    owed, gap = outage_page_owed(_STALE), outage_page_owed(_GAP)
+    owed, gap, bell = outage_page_owed(_STALE), outage_page_owed(_GAP), f"{UNDELIVERED_PREFIX}{_STALE}"
     if evidence.cause == _OFF and not gap:
         note_outage_page(_GAP, since=evidence.last_at or now)
     previous, _waiting_after = _waiting_after, None
@@ -753,14 +752,14 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
             if not _has_any_sink() or alert("backup.wal_archive_stale.resolved", "The database archive is current again",
                                             detail, severity="info", cooldown_s=0):
                 settle_outage_page(_STALE)
-        AlertDispatcher.resolve_alerts_for_subsystem(f"{UNDELIVERED_PREFIX}{_STALE}")  # solved: no "Not sent" stays
+        AlertDispatcher.resolve_alerts_for_subsystem(bell)  # solved: no "Not sent" stays
         return bool(gap)
-    if owed and owed.get("cause") == evidence.cause and \
-            now - float(owed.get("paged_at") or 0) < REMIND_S:
+    # Told means: a chat app took it or, without one, the bell still has it (a restart empties the bell).
+    told = _has_any_sink() != any(a.subsystem == bell for a in AlertDispatcher.get_recent_alerts())
+    if told and owed and owed.get("cause") == evidence.cause and now - float(owed.get("paged_at") or 0) < REMIND_S:
         return False
-    detail = "The latest restore time is unknown."
-    if evidence.last_at is not None:
-        detail = f"You can restore the database only up to {_at(evidence.last_at)}."
+    detail = "The latest restore time is unknown." if evidence.last_at is None else \
+        f"You can restore the database only up to {_at(evidence.last_at)}."
     logger.warning("[backup] WAL archive: %s", problem)
     receipt = _keep_receipt(owed)
     note_outage_page(_STALE, since=owed["since"] if owed else evidence.last_at or now, cause=evidence.cause)

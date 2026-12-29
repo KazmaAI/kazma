@@ -254,7 +254,8 @@ def test_an_old_copy_alone_never_warns(tmp_path, monkeypatch):
     """A quiet, slept or just started server: nothing it finished waits, whatever the clock or a new write says."""
     status = {"mode": "on", "last_archived_at": _stale_at(), "last_archived_wal": SEGMENT, "finished_wal": SEGMENT}
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages := [])
-    for minute in (0, 15, 35, 800):
+    for minute, last in ((0, None), (15, SEGMENT), (35, SEGMENT), (800, SEGMENT)):  # at first there is no folder yet
+        status["last_archived_wal"] = last
         wal_archive.wal_sweep(now=NOW + minute * 60)
     status["finished_wal"] = LATER  # finished a moment ago, its copy is under way
     wal_archive.wal_sweep(now=NOW + 815 * 60)
@@ -313,22 +314,27 @@ def test_an_alert_no_chat_app_took_is_sent_again(tmp_path, monkeypatch, fixed):
     assert [p["key"] for p in pages] == ["backup.wal_archive_stale"] * (1 if fixed else 2)
 
 
-@pytest.mark.parametrize("full", [False, True])
-def test_no_chat_app_or_a_full_disk_does_not_repeat_it_at_every_sweep(tmp_path, monkeypatch, full):
+@pytest.mark.parametrize(("full", "added"), [(False, False), (False, True), (True, False)])
+def test_no_chat_app_or_a_full_disk_does_not_repeat_it_at_every_sweep(tmp_path, monkeypatch, full, added):
     from kazma_core.observability import alerts, ops_alerts
 
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
-    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: full)
+    sink, held = [full], [] if full else [Mock(subsystem="undelivered:backup.wal_archive_stale")]
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: sink[0])
     monkeypatch.setattr(alerts.AlertDispatcher, "resolve_alerts_for_subsystem", bell := Mock())
+    monkeypatch.setattr(alerts.AlertDispatcher, "get_recent_alerts", lambda: held)
     if full:  # there is room again when it is solved
         monkeypatch.setattr(outage_pages, "atomic_write_text", Mock(side_effect=[OSError(28, "No space left"), None]))
     for minute in (0, 15, 30):
         wal_archive.wal_sweep(now=NOW + minute * 60)
         pages[-1]["kw"]["on_delivery"](full)
     assert len(pages) == 1
+    sink[0], held[:] = full or added, held if added else []  # a chat app is new, or a restart emptied the bell
+    wal_archive.wal_sweep(now=NOW + 2000)
+    assert len(pages) == 2 - full
     status.update(archived_count=1, last_archived_at=NOW + 2700)
     wal_archive.wal_sweep(now=NOW + 2700)
-    assert len(pages) == 1 + full and outage_pages.outage_page_owed("backup.wal_archive_stale") is None
+    assert len(pages) == 2 + added and outage_pages.outage_page_owed("backup.wal_archive_stale") is None
     bell.assert_called_once_with("undelivered:backup.wal_archive_stale")
 
 
@@ -349,9 +355,7 @@ def test_a_lost_reminder_is_sent_again_and_the_solved_message_still_comes(tmp_pa
 def test_no_solved_message_for_a_refused_alert(tmp_path, monkeypatch):
     from kazma_core.observability import ops_alerts
 
-    status = {"mode": "off"}
-    attempted = []
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, [])
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := {"mode": "off"}, attempted := [])
     monkeypatch.setattr(ops_alerts, "alert", lambda key, *a, **kw: attempted.append(key) or False)
     wal_archive.wal_sweep(now=NOW)
     status.update(mode="on", last_archived_at=NOW + 600)
@@ -435,8 +439,7 @@ def test_the_sweep_pages_a_failing_archiver_while_a_segment_is_fresh(tmp_path, m
     _sweep(monkeypatch, _record(tmp_path, folder), _failing(), pages)
     result = wal_archive.wal_sweep(now=NOW)
     _assert_page(pages, _failing()["last_archived_at"], "The last copy failed.")
-    assert "the last copy failed" in result and STATS in result and FOLDER not in result
-    assert result in caplog.text
+    assert "the last copy failed" in result and STATS in result and FOLDER not in result and result in caplog.text
 
 
 def test_mode_off_pages_at_the_first_sweep(tmp_path, monkeypatch):
@@ -676,11 +679,9 @@ def test_status_reads_the_last_finished_segment_on_the_archive_connection(monkey
     from types import SimpleNamespace
 
     def execute(sql):
-        if sql == "SHOW archive_mode":
-            row = ("on",)
-        else:
-            assert "pg_stat_archiver" in sql and "pg_current_wal_insert_lsn()" in sql
-            row = (1, SEGMENT, NOW - 300, 0, None, None, NOW - 900, LATER)
+        mode = sql == "SHOW archive_mode"
+        assert mode or ("pg_stat_archiver" in sql and "pg_current_wal_insert_lsn()" in sql)
+        row = ("on",) if mode else (1, SEGMENT, NOW - 300, 0, None, None, NOW - 900, LATER)
         return SimpleNamespace(fetchone=lambda: row)
 
     connect = Mock(return_value=nullcontext(SimpleNamespace(execute=execute)))
