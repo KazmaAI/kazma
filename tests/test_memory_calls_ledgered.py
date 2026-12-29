@@ -389,7 +389,7 @@ def test_the_lesson_refiner_writes_its_row(ledger, monkeypatch, language) -> Non
     client = _Client("NOTHING")
     monkeypatch.setattr(self_improvement, "self_improvement_enabled", lambda: True)
     monkeypatch.setattr(self_improvement, "_llm_for_delta", lambda: client)
-    monkeypatch.setattr(self_improvement, "_held_lessons", lambda agent_id, space: [])
+    monkeypatch.setattr(self_improvement, "_held_lessons", lambda agent_id, space, snapshot: [])
     monkeypatch.setattr(self_improvement.get_self_improvement(), "_enabled", True)
     message = {"en": "From now on, keep your answers short.", "ar": "من الحين ورايح، اختصر ردودك."}[language]
 
