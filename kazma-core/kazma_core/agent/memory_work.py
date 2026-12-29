@@ -18,6 +18,14 @@ _ACCESS_CONTEXT = re.compile(
     r"^(?:i have (?:a |the )?(?:github )?(?:token|pat)|"
     r"(?:زين )?(?:انا )?(?:حافظ|عندي) (?:ال )?(?:pat |توكن )?(?:توكن |pat )?(?:لل)?(?:جيت هب|غيت هب|github))[.,،]? "
 )
+#: A job on a text, then a save that names memory: own_words takes all after the job for the text.
+_TEXT_JOB = re.compile(
+    r"^((?:please|can you|could you|ممكن|من فضلك|لو سمحتي?)[,،]? )?"
+    r"(?![^:\n]{0,60}\b(?:code|function|script|program|كود|برنامج)\b)"
+    r"(?:summari[sz]e|translate|proofread|rewrite|shorten|correct|fix|reply|respond|answer|write|draft|"
+    r"ت?(?:لخص|ترجم|صحح|دقق|كتب)(?:ي|ين)?|اكتبي?|ردي?) (?:[^:\n\"“«']|(?<=\w)'(?=\w)){1,200}?"
+    r"(?:[.!,،]? (?:and then|and|then|also|ثم|وبعدين|بعدين) |[.!] | و)(?=(?:also |then )?"
+    r"(?:save|store|add|put|(?:احفظ|تحفظ|خزن|تخزن|سجل|تسجل|\wضف|تضيف|ضيف|حط|تحط)(?:ي|ين)?(?:ه|ها)?)\b[^:\n]{0,80}(?:memory|ذاكر))", re.I)
 _NEXT_STEP = re.compile(r" (?:and then|and|then|ثم|وبعدها|بعدين|وبعدين) | و(?=احفظ|تحفظ|خزن|قارن|تقارن|ادمج|نظف)")
 _SAVE = re.compile(r"(?:save|store|put|add|write|ingest|persist|(?:احفظ|سجل|خزن|ضع|حط|اضي?ف|ضيف|اكتب)ي?(?:ها|هم|ه)?) ")
 _PLACE = re.compile(
@@ -135,14 +143,14 @@ def memory_work(text: str, *, bulk: bool) -> tuple[str, bool]:
         return "store", True
 
     # A coordinated command has no summary payload between its verbs.
-    head = re.sub(r"^(?:summari[sz]e this and |لخص هذا و)(?=save |احفظ)", "", head, flags=re.I)
+    head = _TEXT_JOB.sub(lambda job: job[1] or "", head)
     passage = own_words(re.split(r"(?<=:)\n", head, 1)[0], questions=True)
     # Mask titles before splitting sentences or coordinated requests.
     words = re.sub(
         r"(?<!\w)(?:'[^']+'|\"[^\"]+\"|«[^«»]+»|“[^“”]+”|‘[^‘’]+’|`[^`]+`)", "quoted",
         fold_for_search(passage.replace("\n", "; ")),
     ).replace("’", "'")
-    if re.search(r"[,،.!] (?:(?:oh|actually|sorry|no|wait|لحظه|لا)[,،.]? )*(?:just kidding|don't|never ?mind|forget it|actually no|لا[,،]? خلاص|امزح|انساه|انسي الموضوع)[.!]*$", words):
+    if re.search(r"[,،.!] (?!لا امزح)(?:(?:oh|actually|sorry|no|wait|لحظه|لا)[,،.]? )*(?:just kidding|don't|never ?mind|forget it|actually no|لا[,،]? خلاص|امزح|انساه|انسي الموضوع)[.!]*$", words):
         return "", False
     words = _ACCESS_CONTEXT.sub("", words)
     graph_context = words.startswith(("entities ", "the graph ", "the entities "))
