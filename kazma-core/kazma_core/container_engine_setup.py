@@ -923,8 +923,12 @@ def _upgrade(run, say, confirm, refusal, plan, force):
         if back and updated:
             say("Docker updated and answering. All five packages held and previously running containers back.")
             return 0
-        say("Docker was updated, but not everything is back. See the lines above." if updated else
-            "The containers are back. " * bool(back and before) + (
+        if updated:
+            say("Docker was updated, but not everything is back. See the lines above.")
+        elif not back and "Updates are available." in look:
+            say("Follow the repair steps above first. Once those checks pass, run kazma setup engine --upgrade.")
+        else:
+            say("The containers are back. " * bool(back and before) + (
                 "To finish an update named above, run kazma setup engine --upgrade." if "Updates are available." in look
                 else "The lines above name the next step, if there is one."))
     except KeyboardInterrupt:
