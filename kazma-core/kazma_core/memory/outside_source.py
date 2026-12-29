@@ -760,7 +760,7 @@ def _compact(text: str) -> str:
     return "".join(ch for ch in _folded(text) if ch.isalnum())
 
 
-HOME_AFTER_PLACE = re.compile(r" (?:is (?:my|our) home|بيتي|بيتنا)(?=$|[.!،,;؛\n])", re.I)
+HOME_AFTER_PLACE = re.compile(r"(?: (?:is (?:my|our) home|and (?:i|we) live there|بيتي|بيتنا)|,? (?:that|it|which)(?:'s| is) where (?:i|we) live)(?=$|[.!،,;؛\n])", re.I)
 
 
 def users_words_hold(value: str | None, text: str | None, *, names: object = ()) -> bool:

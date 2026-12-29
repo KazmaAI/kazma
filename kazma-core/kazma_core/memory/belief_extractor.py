@@ -1540,12 +1540,13 @@ _RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر �
 _HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده الحالي الحاليه الحين حاليا الان هو هي")
 _MOVED_FILL = _home_terms("to the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
 _WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
-_BEFORE_A_MOVE = _home_terms("بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
+_BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
                         "yes no finally just now recently currently btw also and hi thanks still")
 _HOME_TERMS = _LIVES | _MOVED | _RENT | _HOME_IS
 _NOT_MY_VERB = _home_terms("my our your his her their the is was were he she they who that almost nearly never")
 _NEW_CLAUSE = _home_terms("and but or i i'm we because since so when where while that for after before than if او ثم لكن وان وانه واني")
 _NOT_HOME = _home_terms("office branch team hotel airport visit visited visiting it up مكتب فرع فندق مطار زرت ازور")
+_ADDRESS = _home_terms("address عنواني عنواننا")
 _ANSWER = _home_terms("yes no yeah نعم اي ايه لا ايوه")
 _OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
 _UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل")
@@ -1576,9 +1577,9 @@ def _home_sentence(sentence: str) -> str:
         # A correction starts afresh after a denial. A separate question can follow a move.
         first = words[i + 1]
         if words[-1] in {"?", "؟"}:
-            if i + 3 >= len(words) or first in {"isn't", "don't", "aren't"} or words[i + 1:i + 3] in (["is", "that"], ["is", "this"]):
+            if i + 3 >= len(words) or first == "aren't" or (first in {"is", "isn't"} and "what" in words[i + 1:i + 4]) or words[i + 1:i + 3] in (["don't", "i"], ["don't", "we"]):
                 continue
-            if words[-2] not in {"right", "correct", "true", "صح", "صحيح", "لا"}:
+            if words[-2] not in {"right", "correct", "true", "so", "صح", "صحيح", "لا"}:
                 kept[tokens[i].start()] = "."
         elif first in {"i", "we", "my", "انا", "احنا", "اسكن", "ساكن", "ساكنه"}:
             kept[tokens[i].start()] = "."
@@ -1591,6 +1592,9 @@ def _home_words(text: str) -> str:
     from kazma_core.memory.remember_request import asks_to_remember
 
     words = own_words(text).replace("’", "'")
+    words = re.sub(r"\b(home|house|flat|place|apartment|address|city)'s(?= (?:in|at|now)\b)", r"\1 is", words, flags=re.I)
+    # "The page says Hawalli but I live in Bayan": the user's own statement starts at "but".
+    words = re.sub(r"(?<=\w) (?=(?:but (?:i|we|my|our)|(?:بس|ولكن|لكن) (?:أنا|انا|إحنا|احنا|نحن)) )", ". ", words, flags=re.I)
     # A message introduced by another speaker can span several sentences.
     tokens = list(_TOKEN_RE.finditer(words))
     named = subjects([t[0] for t in tokens])
@@ -1605,9 +1609,11 @@ def _home_words(text: str) -> str:
 
 def _users_verb(verb: str, before: list[str], person: str | None) -> bool:
     """Check the verb, not a relative between it and the place ("I live with my parents")."""
-    from kazma_core.memory.clause_subject import OTHER, SPEAKER
+    from kazma_core.memory.clause_subject import OTHER, SPEAKER, names_a_person
 
-    if verb in _WE:
+    me = max((k for k, w in enumerate(before) if w in {"انا", "احنا"}), default=len(before))
+    with_me = before[me + 1:]  # "أنا وزوجي ساكنين", "me and my brother live"
+    if verb in _WE or (before[:2] == ["me", "and"] and len(before) < 6 and not {"who", "people"} & set(before)) or (with_me and all(w[0] == "و" and names_a_person(w) for w in with_me)):
         return True
     if person == OTHER:
         return False
@@ -1630,6 +1636,13 @@ def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
         verb = _plain_word(word, _HOME_TERMS)
         between = words[j + 1:at]
         before = words[max(0, j - 9):j]
+        if verb in _ADDRESS and named[j] != OTHER and not {"was", "book", "كان", "القديم"} & set(between):
+            # "My address is Block 4, Street 12, Salwa": each part up to the place holds a number.
+            owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
+            line = " ".join(w for w in between if w not in _HOME_FILL | {"changed"})
+            if (owner in {"my", "our"} or not word.isascii() or (owner in {"", ".", "!", "\n"} and between[:1] == [":"])) and all(
+                    not part.strip() or re.search(r"\d", part) for part in re.split(r"[,،]", line)):
+                return True
         if verb in _HOME_IS and all(t in _HOME_FILL for t in between):
             owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
             if named[j] != OTHER and (not word.isascii() and owner != "من"
@@ -1641,13 +1654,16 @@ def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
                 return False
             if between[:1] in (["from"], ["من"]) and len(between) >= 3:
                 between = between[2:]
+            who = 2 if word.isascii() else 1  # "I moved with my family to Doha"
+            if between[:1] in (["with"], ["مع"]) and (between[who:who + 1] == ["family"] or names_a_person(" ".join(between[who:who + 1]))):
+                between = between[who + 1:]
             if any(t not in _MOVED_FILL for t in between):
                 return False
         elif verb in _RENT:
             if not {"apartment", "flat", "house", "home", "شقه", "بيت", "منزل"} & set(between):
                 return False
         elif verb not in _LIVES and not (word == "lived" and {"have", "i've", "we've", "always"} & set(before[-2:])):
-            if word in ".!?؟،,;؛\n()" or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
+            if word in (".!?؟;؛\n()" if _ADDRESS.intersection(before) else ".!?؟،,;؛\n()") or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
                 return False
             if word == "for" and between[:1] in (["me"], ["us"]) and before[-1:] == ["home"]:
                 return named[j] != OTHER and "is" in between and all(w in _HOME_FILL for w in between[1:])
