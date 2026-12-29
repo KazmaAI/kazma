@@ -890,7 +890,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
     },
     "settings.restore_offsite": {
-        "en": "The saved password belongs to a different off-site backup server. Save that address with its password here first, then restore again.",
+        "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
     "settings.migrate.failed": {

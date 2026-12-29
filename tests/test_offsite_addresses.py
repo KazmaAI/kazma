@@ -357,8 +357,7 @@ def test_same_check_for_settings_and_import(saved):
 def test_move_offsite(saved, tmp_path, monkeypatch):
     client, data = saved
     monkeypatch.setattr("kazma_core.paths.data_dir", lambda **kw: tmp_path)
-    config_store.get_config_store().snapshot = lambda *_: {}
-    config_store.get_config_store().export_yaml = lambda: json.dumps(data)
+    vars(config_store.get_config_store()).update(snapshot=lambda *_: {}, export_yaml=lambda: json.dumps(data))
     form = dict(webdav_url="https://second.test", ftp_host="files.test", ftp_port=2121,
                 s3_endpoint="https://bucket.test", webdav_password="a", ftp_password="b", s3_secret_key="c")
     monkeypatch.setattr("kazma_core.spaces.scope._enforced", True)
@@ -366,11 +365,14 @@ def test_move_offsite(saved, tmp_path, monkeypatch):
     for name in ("good", "changed", "older"):
         if name == "older":
             vault.get_vault()._conn.execute("UPDATE secrets SET metadata = '{}'")
+            del data["backups.offsite.ftp.port"], data["backups.offsite.s3.endpoint"]
         export_bundle(tmp_path / (name + ".zip"), include_assets=False)
         result = _run(f"""
             import json
             from kazma_core.migration.importer import import_bundle
             from kazma_core.backup.cloud_sync import _read_config, _read_vault
+            from kazma_core.config_store import get_config_store
+            get_config_store().batch_set([("backups.offsite." + k, "9", "backups") for k in ("ftp.port", "s3.endpoint")])
             r = import_bundle("{name}.zip", server_stopped=True)
             print(json.dumps([r.ok, r.errors, r.ok and
                 [_read_config("backups.offsite." + k, "") for k in ("webdav.url","ftp.host","ftp.port","s3.endpoint")] +
@@ -380,7 +382,7 @@ def test_move_offsite(saved, tmp_path, monkeypatch):
         if name == "changed":
             assert not result[0] and KEY in str(result[1])
         else:
-            assert result == [True, [], [data[KEY], "files.test", "2121", "https://bucket.test", "a", "b", "c"]]
+            assert result == [True, [], [data[KEY], "files.test", *(("2121", "https://bucket.test") if name == "good" else ("21", "")), "a", "b", "c"]]
         data[KEY] = "https://elsewhere.test"
 
 
@@ -392,19 +394,17 @@ def saved(kept):
 
 def test_legacy_move(saved, tmp_path, monkeypatch):
     _, data = saved
-    other = "https://other.test"
-    pointer = "vault://cfg:" + KEY
+    other, pointer = "https://other.test", "vault://cfg:" + KEY
     for own, address in [(True, URL), (False, URL), (False, other), (True, other), (True, pointer), (True, None)]:
-        data.clear()
+        data.pop(KEY, None)
         if address is None:
             monkeypatch.setattr("kazma_core.settings_validation._offsite_rows", Mock(side_effect=OSError))
         (tmp_path / "config.yaml").write_text(json.dumps({KEY: address or URL}))
         report = ImportReport()
         _restore_settings(tmp_path, SimpleNamespace(has_file=lambda f: own and f == "data/vault.db"), report, print)
         ok = own and address in (URL, pointer)
-        assert bool(report.errors) != ok and data.get(KEY) == (address if ok else None)
-        if not own or not address:
-            assert ("then import again" if not own else "could not check") in str(report.errors)
+        assert bool(report.errors) != ok and data.get(KEY) == (address if ok else None) and data["backups.offsite.s3.endpoint"] == URL
+        assert ok or ("then import again" if not own else KEY if address else "could not check") in str(report.errors)
 
 
 @pytest.mark.parametrize("state", ["none", "wrong", "locked"])

@@ -1013,7 +1013,7 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
                 value, _ = validate_setting(key, value, _moving=moving)
             except SettingRejected as exc:
                 if with_passwords is False and exc.message == OFFSITE_NEW_SERVER:  # bundle without a vault
-                    raise SettingRejected(operator_message("settings.migrate.offsite")) from None
+                    raise SettingRejected(f"{operator_message('settings.migrate.offsite')} ({key})") from None
                 refused(key)
                 continue
         accepted.append((key, value, category))
