@@ -20,7 +20,7 @@ from tests.test_github_read import _patch_fetch
     {"name": "missing login"},
     {"type": "Bot"},
     {"login": "[bot]"},
-    {"login": "ab cd"},
+    {"login": "ab cd"}, {"login": "a](b"},
     {"login": "bad name[bot]", "type": "Bot"},
 ])
 async def test_no_partial_or_organization_suggestion(monkeypatch, broken):
@@ -64,20 +64,20 @@ async def test_bot_rows_do_not_interrupt_the_comparison(monkeypatch, bot):
 @pytest.mark.parametrize("side", ["following", "followers"])
 async def test_listed_logins(monkeypatch, side):
     async def fake(method, url, **kwargs):
-        names = ["Ada", "Qix-", "ab--cd", "ada_acme"] if urlsplit(url).path.endswith(side) else ["Ada"]
+        names = ["Ada", "zed-", "ab--cd", "ada_acme"] if urlsplit(url).path.endswith(side) else ["Ada"]
         return httpx.Response(200, json=[{"login": name, "type": "User"} for name in names])
 
     _patch_fetch(monkeypatch, fake, "local-test-only")
     result = await tools.github_follow_back("example")
     assert '"complete":true' in result
     key = "not_following_back" if side == "following" else "not_followed_back"
-    assert f'"{key}":["ab--cd","ada_acme","Qix-"]' in result
+    assert f'"{key}":["ab--cd","ada_acme","zed-"]' in result
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named_language", [None, "en", "ar"])
 async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture, named_language):
-    people = ["Ada", "Bea"] if named_language else ["Ada", "Bea", "Qix-"]
+    people = ["Ada", "Bea"] if named_language else ["Ada", "Bea", "zed-"]
     failure = False
 
     async def fake(method, url, **kwargs):
@@ -94,7 +94,8 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture, nam
 
     class Read(_ReplyGraph):
         async def ainvoke(self, state, config=None):
-            await tools.github_follow_back("Owner" if named_language else "")
+            for user in ["Owner"] if named_language else ["", "Owner"]:
+                await tools.github_follow_back(user)
             return await super().ainvoke(state, config)
 
     _patch_fetch(monkeypatch, fake, "local-test-only")
@@ -124,7 +125,7 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture, nam
         assert "Club" not in body and "https://github.com/Ada" in body
         assert "🆕[Cora]" in body and "🆕[bea]" not in body
         assert "Ada" in body.split("📊")[0]
-        assert "https://github.com/Qix-" in body.split("📊")[0]
+        assert "https://github.com/zed-" in body.split("📊")[0]
         await _fire(scheduler, store, "cron-week2")
         assert "Ada" not in capture["sent"][-1][1].split("📊")[0]
     finally:
