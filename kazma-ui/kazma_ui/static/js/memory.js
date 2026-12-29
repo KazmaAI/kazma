@@ -76,15 +76,12 @@ function memoryPage() {
           method: 'POST',
         });
         if (r?.ok || r?.code === 'undo_changed') {
-          if (kind === 'invalidate' && r.result) {
-            toast(tx('memory.page.undo_counts', 'Restored {restored}.', r.result) +
-              (r.result.skipped ? ' ' + tx('memory.page.undo_skipped', 'Changed and left as they are: {skipped}.', r.result) : ''),
-              r.ok ? 'success' : 'warning');
-          } else if (!r.ok) {
-            toast(tx('memory.page.undo_changed', 'Memory changed. The fact was not restored.'), 'warning');
-          } else {
-            toast(tx('memory.console.change_undone', 'Change undone'), 'success');
-          }
+          const message = kind === 'invalidate' && r.result
+            ? tx('memory.page.undo_counts', 'Restored {restored}.', r.result) +
+              (r.result.skipped ? ' ' + tx('memory.page.undo_skipped', 'Skipped {skipped}.', r.result) : '')
+            : r.ok ? tx('memory.console.change_undone', 'Change undone')
+              : tx('memory.page.undo_changed', 'Memory changed. The fact was not restored.');
+          toast(message, r.ok ? 'success' : 'warning');
           // Trigger the standard post-ops refresh so lists/graph update.
           try { window.dispatchEvent(new CustomEvent('kazma:memory-ops-done', { detail: { op: 'undo', kind } })); } catch (_) { /* */ }
         } else {
@@ -580,7 +577,7 @@ function memoryPage() {
       });
       if (d.code === "fact_changed") {
         window.openBeliefDrawer?.(d.current_id || id);
-        toast(tx("memory.page.fact_changed", "This fact changed. Review it before removing it."), "warning");
+        toast(tx(...ERR.fact_changed), "warning");
         await this.loadBeliefs();
       } else if (d.ok) {
         toast(tx("memory.page.invalidated_one", "Invalidated {id}", { id: String(id).slice(0, 16) }), "success");
@@ -624,9 +621,7 @@ function memoryPage() {
           }
         });
         // Another member's own facts were left as they are (2026-12): said.
-        if (d.results?.some(r => r.code === "fact_changed")) {
-          toast(tx("memory.page.fact_changed", "This fact changed. Review it before removing it."), "warning");
-        }
+        if (d.results?.some(r => r.code === "fact_changed")) toast(tx(...ERR.fact_changed), "warning");
         if (d.refused) {
           toast(tx("memory.page.some_refused",
             "Some were kept: another member's facts, which only they or the space's owner can forget"), "warning");

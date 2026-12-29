@@ -18,6 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from kazma_core.db.sqlite_session import committed_and_closed
 from kazma_core.errors import safe_error
 from kazma_core.memory.hygiene import belief_version
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
@@ -1655,12 +1656,21 @@ def _current_fact(conn: sqlite3.Connection, bid: str, only: str | None) -> sqlit
     return conn.execute(sql, (bid, only, only)).fetchone()
 
 
-def _occupied(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+def _beside(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, sqlite3.Row]:
     from kazma_core.memory.belief_mutation import _classify_predicate
-    return _classify_predicate(row["predicate"], row["predicate_type"]) == "functional" and bool(conn.execute(
-        "SELECT 1 FROM beliefs WHERE tenant_id IS ? AND subject=? AND predicate=? AND id<>? "
-        "AND valid_until IS NULL AND invalidated_at IS NULL LIMIT 1",
-        (row["tenant_id"], row["subject"], row["predicate"], row["id"])).fetchone())
+    if _classify_predicate(row["predicate"], row["predicate_type"]) != "functional":
+        return {}
+    return {r["id"]: r for r in conn.execute(
+        "SELECT id, predicate_type, extraction_method FROM beliefs WHERE tenant_id IS ? AND subject=? "
+        "AND predicate=? AND id<>? AND valid_until IS NULL AND invalidated_at IS NULL",
+        (row["tenant_id"], row["subject"], row["predicate"], row["id"]))}
+
+
+def _occupied(conn: sqlite3.Connection, row: sqlite3.Row, known: set[str]) -> bool:
+    from kazma_core.memory.belief_mutation import _users_list_entry
+    pred = row["predicate"]
+    return any(bid not in known and not (_users_list_entry(pred, row) and _users_list_entry(pred, other))
+               for bid, other in _beside(conn, row).items())
 
 
 def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
@@ -1778,6 +1788,7 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
             conn.rollback()
             conn.close()
             return {"ok": False, "error": "fact_changed", "code": "fact_changed"}
+        known = set(_beside(conn, row))
         # Null embedding when payload text changes so stale vectors don't rank.
         if object_changed:
             conn.execute(
@@ -1850,12 +1861,10 @@ def _edit_belief_sync(belief_id: str, payload: Any) -> dict[str, Any]:
             logger.debug("[memory_api] neo4j edge cleanup after an edit skipped", exc_info=True)
 
         def _restore_edit_sync() -> dict[str, Any]:
-            from contextlib import closing
-
-            with closing(_conn()) as c, c:
+            with committed_and_closed(_conn()) as c:
                 c.execute("BEGIN IMMEDIATE")
                 live = _current_fact(c, bid, only)
-                if (not live or belief_version(live) != written or _occupied(c, row)
+                if (not live or belief_version(live) != written or _occupied(c, row, known)
                         or c.execute("SELECT COUNT(*) FROM memory_forget_applied").fetchone()[0] != forget_count):
                     return {"restored": 0, "skipped": 1}
                 restored = c.execute(
@@ -1988,9 +1997,10 @@ async def invalidate_batch(request: Request) -> dict[str, Any]:
 
 def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> dict[str, Any]:
     """Blocking half of :func:`invalidate_batch` -- runs off the event loop."""
+    from kazma_core.memory.entity_counts import entity_ids_named, recompute_entity_counts
     from kazma_core.memory.forget import notes_for_forgotten_facts
     from kazma_core.memory.hygiene import invalidate_belief
-    from kazma_core.spaces.scope import bound_asker
+    from kazma_core.spaces.scope import bound_asker, space_of_record
 
     tid = _memory_tenant_id()
     conn = _conn()
@@ -2006,6 +2016,8 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
         # are soft-deleted the "which endpoints would be stranded" query can
         # no longer see them as active.
         warn_orphaned = _would_orphan(conn, [b for b in wanted if b in owned], tenant_id=tid)
+        only = narrowed_to(tid)
+        known = {b: set(_beside(conn, row)) for b in owned if (row := _current_fact(conn, b, only))}
     finally:
         conn.close()
 
@@ -2019,7 +2031,7 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
             results.append({"ok": False, "updated": 0, "error": refused[bid], "code": refused[bid],
                             "belief_id": bid})
             continue
-        if bid not in owned:
+        if bid not in known:
             results.append({"ok": False, "updated": 0, "error": "not_found", "belief_id": bid})
             continue
         version = None if versions is None else str(versions.get(bid, ""))
@@ -2035,21 +2047,14 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
         # Undo = clear the soft-invalidate timestamps so the rows are active
         # again. Re-adds the Neo4j edge best-effort via re-link is omitted
         # (edge re-sync happens on the next dual-write / reconsolidation).
-        # The tenant the invalidation ran in: an undo runs in a later request.
-        only = narrowed_to(tid)
-
         def _reactivate() -> dict[str, Any]:
-            conn = _conn()
-            try:
-                from kazma_core.memory.entity_counts import entity_ids_named, recompute_entity_counts
-                from kazma_core.spaces.scope import space_of_record
-
+            with committed_and_closed(_conn()) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 restored = 0
                 endpoints: dict[str, list[str]] = {}
                 for bid, written in invalidated_ids.items():
                     row = _current_fact(conn, bid, only)
-                    if row and belief_version(row) == written and not _occupied(conn, row):
+                    if row and belief_version(row) == written and not _occupied(conn, row, known[bid]):
                         restored += conn.execute(
                             "UPDATE beliefs SET valid_until=NULL, invalidated_at=NULL "
                             "WHERE id=? AND (? IS NULL OR tenant_id = ?)", (bid, only, only),
@@ -2058,14 +2063,7 @@ def _invalidate_batch_sync(wanted: list[str], versions: dict | None = None) -> d
                         endpoints.setdefault(owner, []).extend([row["subject"], row["object"]])
                 for owner, names in endpoints.items():
                     recompute_entity_counts(conn, entity_ids_named(conn, names, tenant_id=owner), tenant_id=owner)
-                conn.commit()
                 return {"restored": restored, "skipped": len(invalidated_ids) - restored}
-            finally:
-                try:
-                    if conn.in_transaction:
-                        conn.rollback()
-                finally:
-                    conn.close()
 
         async def _restore() -> dict[str, Any]:
             return await asyncio.to_thread(_reactivate)

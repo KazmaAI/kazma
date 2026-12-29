@@ -158,68 +158,53 @@ for (const [name, from, to, element, load, body] of LISTS) {
   });
 }
 
-for (const words of [["Sara", "likes", "tea"], ["سارة", "تحب", "الشاي"]]) {
-  test("drawer confirms the displayed fact " + words[0], async () => {
-    const { waiting, fetch } = answers(), sent = [], body = {}, drawer = { style: {} };
-    const button = { addEventListener(_, fn) { this.click = fn; } }, close = { ...button };
-    const elements = { "v2-belief-drawer-close": close, "v2-belief-invalidate": button, "v2-belief-drawer-body": body, "v2-belief-drawer": drawer };
-    let question;
-    const window = {
-      kazmaCount: String, kazmaConfirm: (opts) => { question = opts; return true; },
-      kazmaSave: async (url) => { sent.push(url); throw { body: { code: "fact_changed", current_id: "D" } }; },
-      kazmaAlert() {},
-    };
-    const ctx = { document: { getElementById: id => elements[id] }, fetch, window,
-      _mt: (_, en) => en, _esc: String, _errText: String, loadV2Beliefs() {} };
-    const js = read("memory_console.js"), [subject, predicate, object] = words;
-    vm.runInNewContext(js.slice(js.indexOf("  var _openBelief"), js.indexOf("  async function loadV2Queue")), ctx);
-    async function draw(id, value) {
-      const done = ctx.openBeliefDrawer(id);
-      waiting.at(-1).answer({ ok: true, belief: { id, subject, predicate, object: value, version: "v1" } });
-      await new Promise(setImmediate);
-      waiting.at(-1).answer({ ok: true, origin: { session: id } });
-      await done;
-    }
-    const slow = ctx.openBeliefDrawer("slow");
-    waiting[0].answer({ ok: true, belief: { id: "slow", subject, predicate, object, version: "v0" } });
+for (const words of [["Sara", "likes", "tea"], ["سارة", "تحب", "الشاي"]]) test("drawer confirms the displayed fact " + words[0], async () => {
+  const sent = [], body = {}, drawer = { style: {} }, [subject, predicate, object] = words;
+  const button = { addEventListener(_, fn) { this.click = fn; } }, close = { ...button };
+  const elements = { "v2-belief-drawer-close": close, "v2-belief-invalidate": button, "v2-belief-drawer-body": body, "v2-belief-drawer": drawer };
+  let question;
+  const window = { kazmaCount: String, kazmaAlert() {}, kazmaConfirm(opts) { question = opts; return true; },
+    async kazmaSave(url) { sent.push(url); throw { body: { code: "fact_changed", current_id: "D" } }; } };
+  const {waiting, context: ctx} = list(read("memory_console.js"), "  var _openBelief", "  async function loadV2Queue", null,
+    { document: { getElementById: id => elements[id] }, window, _errText: String, loadV2Beliefs() {} });
+  const last = () => waiting.at(-1), open = ctx.openBeliefDrawer;
+  async function answer(id, value, version = "v1") {
+    last().answer({ ok: true, belief: { id, subject, predicate, object: value, version } });
     await new Promise(setImmediate);
-    const trail = waiting.at(-1), first = ctx.openBeliefDrawer("A"), late = waiting.at(-1);
-    await button.click(); assert.equal(sent.length, 0);
-    assert.ok(button.disabled);
-    await draw("B", object); const text = body.textContent;
-    trail.answer({ ok: true, origin: { session: "old" } }); await slow;
-    late.answer({ ok: true, belief: { id: "A", object: "first" } }); await first;
-    assert.equal(body.textContent, text);
-    assert.ok(body.innerHTML.includes(object) && body.innerHTML.includes(">B<"));
-    await button.click();
-    for (const word of words) assert.ok(question.item.includes(word));
-    assert.deepEqual(sent, ["/api/memory/v2/beliefs/B/invalidate?version=v1"]);
-    assert.equal(waiting.at(-1).url, "/api/memory/v2/beliefs/D");
-    waiting.at(-1).answer({ ok: true, belief: { id: "D", subject, predicate, object: "updated", version: "v2" } });
-    await new Promise(setImmediate);
-    waiting.at(-1).answer({}); await new Promise(setImmediate);
-    assert.ok(body.innerHTML.includes("updated"));
-    const confirming = button.click(); await draw("C", "third"); await confirming;
-    assert.equal(sent.length, 1);
-    const closing = ctx.openBeliefDrawer("E"); close.click(); waiting.at(-1).refuse(); await closing;
-    assert.equal(body.textContent, text);
-  });
-}
-
+  }
+  async function draw(id, value) {
+    const done = open(id); await answer(id, value);
+    last().answer({ ok: true, origin: { session: id } }); await done;
+  }
+  const slow = open("slow"); await answer("slow", object, "v0");
+  const trail = last(), first = open("A"), late = last();
+  await button.click(); assert.equal(sent.length, 0); assert.ok(button.disabled);
+  await draw("B", object); const text = body.textContent;
+  trail.answer({ ok: true, origin: { session: "old" } }); await slow;
+  late.answer({ ok: true, belief: { id: "A", object: "first" } }); await first;
+  assert.equal(body.textContent, text); assert.ok(body.innerHTML.includes(object) && body.innerHTML.includes(">B<"));
+  await button.click();
+  for (const word of words) assert.ok(question.item.includes(word));
+  assert.deepEqual(sent, ["/api/memory/v2/beliefs/B/invalidate?version=v1"]);
+  assert.equal(last().url, "/api/memory/v2/beliefs/D");
+  await answer("D", "updated", "v2"); last().answer({}); await new Promise(setImmediate);
+  assert.ok(body.innerHTML.includes("updated"));
+  const confirming = button.click(); await draw("C", "third"); await confirming;
+  assert.equal(sent.length, 1);
+  const closing = open("E"); close.click(); last().refuse(); await closing;
+  assert.equal(body.textContent, text);
+});
 test("fact rows open with Enter and Space", async () => {
   const [, from, to, element] = LISTS[1], opened = [];
-  const row = { getAttribute: () => "B", classList: { add() {}, remove() {} },
-    addEventListener(k, f) { this[k] = f; } };
+  const row = { getAttribute: () => "B", classList: { add() {}, remove() {} }, addEventListener(k, f) { this[k] = f; } };
   const { drawn, waiting, context } = list(read("memory_console.js"), from, to, element,
     { _beliefsAsked: 0, openBeliefDrawer: id => opened.push(id), _v2gSelectByBelief() {} });
   drawn.querySelectorAll = () => [row];
-  const done = context.loadV2Beliefs("");
-  waiting[0].answer({ beliefs: [{ id: "B" }] }); await done;
+  const done = context.loadV2Beliefs(""); waiting[0].answer({ beliefs: [{ id: "B" }] }); await done;
   assert.match(drawn.innerHTML, /tabindex="0"/);
   for (const key of ["Enter", " "]) row.keydown({ key, preventDefault() {} });
   assert.deepEqual(opened, ["B", "B"]);
 });
-
 test("list confirms and submits displayed versions", async () => {
   const { page, waiting, window } = tables(read("memory.js"));
   let item, opened;
@@ -230,8 +215,7 @@ test("list confirms and submits displayed versions", async () => {
   const one = page.invalidateOne("a"); await new Promise(setImmediate);
   assert.equal(item, "Omar · lives in · مسقط");
   assert.equal(waiting[0].url, "/api/memory/v2/beliefs/a/invalidate?version=x");
-  waiting[0].answer({code:"fact_changed", current_id:"c"}); await one;
-  assert.equal(opened, "c");
+  waiting[0].answer({code:"fact_changed", current_id:"c"}); await one; assert.equal(opened, "c");
   page.selectedBeliefs = ["a","b"];
   const group = page.invalidateSelected(); await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(waiting[1].init.body).versions, {a:"x", b:"y"});
