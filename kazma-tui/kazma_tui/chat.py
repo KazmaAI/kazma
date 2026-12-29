@@ -801,13 +801,21 @@ class ChatPanel(Vertical):
         return hits[0] if len(hits) == 1 else ""
 
     async def _cmd_replay(self, text: str) -> None:
+        from kazma_core.agent.command_catalog import command_ending
+
         args = text.strip().split()[1:]
         if not args:
             self.write("system", word("session.step")
                        + "\n/replay list · /replay show <id> · /replay <id> · /replay clear")
             return
         sub = args[0].lower()
-        if len(args) != (2 if sub == "show" else 1):
+        action, extra = command_ending(args, 0)
+        if action.lower() == "clear":
+            if extra:
+                self.write("system", word("replay.complete_clear"))
+                return
+            sub = "clear"
+        elif len(args) != (2 if sub == "show" else 1):
             self.write("system", handoff("session.web"))
             return
         thread = self._replay_thread_id()

@@ -563,6 +563,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Memory is back to that copy. The conversations since it are being read again.",
         "ar": "عادت الذاكرة إلى تلك النسخة. وتُقرأ المحادثات التي تلتها من جديد.",
     },
+    "memory.page.restore_refused": {
+        "en": "Memory is unchanged. Requests to forget that still wait ({count}) stopped the restore. Try again. "
+              "If it stops again, check Kazma's log for the failed request.",
+        "ar": "لم تتغير الذاكرة. تعذّرت الاستعادة لوجود طلبات نسيان معلّقة ({count}). يمكنك إعادة المحاولة. "
+              "وإن تعذّرت مرة أخرى، راجع سجل كاظمه لمعرفة الطلب الذي تعذّر تنفيذه.",
+    },
+    "memory.page.restore_pending": {
+        "en": "Memory was restored. New requests to forget are still waiting ({count}).",
+        "ar": "استُعيدت الذاكرة. لا تزال هناك طلبات نسيان جديدة معلّقة ({count}).",
+    },
     "memory.page.restore_not_memory": {
         "en": "That file is not a backup of memory, so nothing was restored.",
         "ar": "هذا الملف ليس نسخة احتياطية من الذاكرة، لذلك لم يُستعد شيء.",

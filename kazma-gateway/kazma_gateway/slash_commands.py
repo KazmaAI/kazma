@@ -638,7 +638,10 @@ def _cmd_replay(text: str, ctx: dict[str, Any]) -> str | None:
         return _replay_list(recorder, thread_id)
     if sub == "compare":
         return _replay_compare(recorder, engine, parts, thread_id)
-    if sub == "clear":
+    word, extra = command_ending(parts, 1)
+    if word.lower() == "clear":
+        if extra:
+            return "Nothing changed. To delete this chat's saved steps, send only `/replay clear`."
         return _replay_clear(recorder, thread_id, ctx)
     if len(parts) > 2:
         return "⚠️ Usage: `/replay <step>` — one step id from `/replay list`."

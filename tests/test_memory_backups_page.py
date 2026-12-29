@@ -86,6 +86,17 @@ def test_the_list_shows_only_the_memory_databases_backups(mem):
     assert ops.name in old
 
 
+def test_only_regular_copies_are_offered_and_restored(mem, monkeypatch):
+    state, _ops = _backups(mem)
+    (state.parent / "memory_state_123.db").mkdir()
+    real = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == state or real(path))
+    client = _client()
+    assert client.get("/api/system/memory/backups").json()["backups"] == []
+    assert client.post("/api/system/memory/restore", json={"backup_name": state.name}).status_code == 404
+    assert _beliefs(mem) == 1
+
+
 def test_restoring_the_operations_copy_is_refused_and_memory_stays(mem):
     _state, ops = _backups(mem)
     resp = _client().post("/api/system/memory/restore", json={"backup_name": ops.name})
@@ -95,12 +106,12 @@ def test_restoring_the_operations_copy_is_refused_and_memory_stays(mem):
 
 
 def test_a_copy_renamed_like_a_memory_backup_is_refused_by_its_tables(mem):
-    from kazma_core.memory.backup import NotAMemoryBackup, _is_memory_backup, restore_memory_backup
+    from kazma_core.memory.backup import NotAMemoryBackup, _memory_backup_bytes, restore_memory_backup
 
     state, ops = _backups(mem)
     disguised = ops.with_name("memory_state_1.db")
     shutil.copy2(ops, disguised)
-    assert _is_memory_backup(state) and not _is_memory_backup(disguised)
+    assert _memory_backup_bytes(state) == state.stat().st_size > 0 and not _memory_backup_bytes(disguised)
     with pytest.raises(NotAMemoryBackup):
         restore_memory_backup(disguised)
     resp = _client().post("/api/system/memory/restore", json={"backup_name": disguised.name})
@@ -155,3 +166,43 @@ def test_optimise_says_which_database_failed(mem, monkeypatch):
 def test_optimise_succeeds_when_both_do(mem):
     body = _client().post("/api/system/memory/maintenance").json()
     assert body["status"] == "success" and body["failed"] == []
+
+
+@pytest.mark.parametrize("stem", ["memory_state", "notes", "ذاكرة العمل"])
+def test_restore_pending_words_and_counts(mem, monkeypatch, stem):
+    from kazma_core.memory import forget_journal, graph_sync, topic_summaries
+    from kazma_core.memory.backup import perform_native_backups
+    from kazma_ui.i18n.catalog.memory_page import TRANSLATIONS
+
+    if stem != "memory_state":
+        shutil.copyfile(mem / "memory_state.db", mem / f"{stem}.db")
+        monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(mem / f"{stem}.db"))
+    state = next(p for p in perform_native_backups() if p.name.startswith(stem + "_"))
+    client = _client()
+    assert [b["name"] for b in client.get("/api/system/memory/backups").json()["backups"]] == [state.name]
+
+    request = {"backup_name": state.name}
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    forget_journal.append("summary", tenant_id="default", summary_id="first")
+    with monkeypatch.context() as patch:
+        patch.setattr(topic_summaries, "forget_summary", unavailable)
+        response = client.post("/api/system/memory/restore", json=request)
+        assert response.status_code == 409
+        assert response.json() == {"detail": "forgets_pending", "forgets_pending": 1}
+
+    def late(why):
+        forget_journal.append("summary", tenant_id="default", summary_id="late")
+        monkeypatch.setattr(topic_summaries, "forget_summary", unavailable)
+
+    monkeypatch.setattr(graph_sync, "mark_full_due", late)
+    result = client.post("/api/system/memory/restore", json=request).json()
+    assert result["status"] == "success" and result["forgets_pending"] == 1
+    js = (Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui/static/js/memory_console.js").read_text("utf-8")
+    for key, words in (("restore_refused", ("Try again", "المحاولة")), ("restore_pending", ("restored", "استُعيدت"))):
+        name = "memory.page." + key
+        assert name in js
+        for lang, word in zip(("en", "ar"), words):
+            sentence = TRANSLATIONS[name][lang].format(count=7)
+            assert "7" in sentence and word in sentence

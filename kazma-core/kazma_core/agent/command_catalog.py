@@ -218,19 +218,26 @@ BY_NAME = {command.name: command for command in COMMANDS}
 INTERNAL_COMMANDS = frozenset({"_models_provider", "_models_select"})
 
 
-def command_ending(parts: list[str], index: int) -> tuple[str, bool]:
+def command_ending(parts: list[str], index: int, *, identifier: bool = False) -> tuple[str, bool]:
     """Return the final control word or memory id and whether anything follows.
 
     Only presentation marks may follow a complete form. Both question marks
-    count as extra text. Never apply this to a free-form task or name.
+    count as extra text. A library or card identifier can include separators
+    such as a dot or tilde. The caller checks its identity as usual.
+    Never apply this to a free-form task or name.
     """
     if len(parts) <= index:
         return "", False
     token = parts[index]
-    match = re.match(r"[\w-]+", token)
-    word = match[0] if match else ""
-    tail = token[len(word):] + " ".join(parts[index + 1:])
     marks = ".!`\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    if identifier:
+        word = token.rstrip(marks)
+        if not word or "?" in word or "؟" in word:
+            return word, True
+    else:
+        match = re.match(r"[\w-]+", token)
+        word = match[0] if match else ""
+    tail = token[len(word):] + " ".join(parts[index + 1:])
     return word, any(not c.isspace() and c not in marks for c in tail)
 
 
