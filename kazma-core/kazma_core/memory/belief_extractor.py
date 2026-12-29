@@ -1549,7 +1549,7 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
         words = words[:label.start()]
     opening = words.split(maxsplit=2)
     if len(opening) == 3 and opening[1] in {"أني", "اني", "أنني", "انني"} and asks_to_remember(opening[0]):
-        words = "أنا " + opening[2]
+        words = "انا " + opening[2]
     # Read a complete place, including abbreviations such as St. Louis.
     # Use the quick pass's clause endings, plus a semicolon or contrast.
     stated = _said_now(words)
