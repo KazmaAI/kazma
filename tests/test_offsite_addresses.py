@@ -4,14 +4,14 @@ from __future__ import annotations
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kazma_core import config_store
-from kazma_core.backup import cloud_sync, universal
+from kazma_core import config_store, settings_restore
+from kazma_core.backup import cloud_sync, restic_repo as restic, universal
 from kazma_core.security import vault
 from kazma_ui import i18n, settings
 from kazma_ui.routes_direct.backup import register_backup_routes
@@ -24,6 +24,7 @@ KEY = "backups.offsite.webdav.url"
 
 @pytest.fixture
 def site(monkeypatch, tmp_path):
+    monkeypatch.setattr("kazma_core.paths.vault_db_path", lambda: str(tmp_path / "vault.db"))
     data = {KEY: URL, "backups.offsite.provider": "webdav", "backups.offsite.rclone_remote": OLD,
             "backups.offsite.s3.endpoint": URL, "backups.offsite.ftp.host": "ftp://alice@nas.test"}
     store = SimpleNamespace(get=data.get, batch_set=lambda items: data.update((k, v) for k, v, _ in items))
@@ -240,9 +241,6 @@ def test_prune_errors(monkeypatch):
 
 @pytest.mark.parametrize("remote", ["rclone:" + OLD, "s3:" + URL, "rclone:webdav:سالم:١٢٣@nas.test/folder"])
 def test_repository_labels(remote, monkeypatch):
-    from unittest.mock import Mock
-
-    from kazma_core.backup import restic_repo as restic
     from kazma_core.observability import ops_alerts
 
     error = f"cannot open {remote} ({remote.removeprefix('rclone:')})"
@@ -263,16 +261,14 @@ def test_repository_labels(remote, monkeypatch):
 
 
 @pytest.fixture
-def kept(site, monkeypatch, tmp_path):
-    monkeypatch.setenv("KAZMA_VAULT_KEY", "temporary-offsite-test-key")
+def kept(site, monkeypatch, tmp_path, request):
+    monkeypatch.setenv("KAZMA_VAULT_KEY", "test-only-not-a-secret")
     box = vault.SecretVault(db_path=str(tmp_path / "vault.db"))
+    request.addfinalizer(box.close)
     monkeypatch.setattr(vault, "get_vault", lambda: box)
     connect = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(cloud_sync, "get_sync_provider", lambda name: SimpleNamespace(test_connection=connect))
-    try:
-        yield site[0], site[1], connect
-    finally:
-        box.close()
+    return site[0], site[1], connect
 
 
 @pytest.mark.parametrize("lang,word", [("en", "password"), ("ar", "كلمة المرور")])
@@ -313,13 +309,10 @@ def test_server_and_password(kept, monkeypatch, lang, word, provider, initial, s
     assert all(data[f"backups.offsite.{provider}.{k}"] == str(v) for k, v in other.items())
 
 
-def test_same_check_for_settings_and_import(kept):
-    from kazma_core import settings_restore
+def test_same_check_for_settings_and_import(saved):
     from kazma_core.settings_validation import SettingRejected, validate_import_rows, validate_setting
 
-    client, data, _ = kept
-    form = dict(provider="webdav", webdav_url="https://nas.test", webdav_password="sample")
-    assert client.put(API, json=form).status_code == 200
+    client, data = saved
     other = "https://elsewhere.test"
     with pytest.raises(SettingRejected, match="password"):
         validate_setting("backups", {"offsite": {"webdav": {"url": other}}})
@@ -347,12 +340,8 @@ def test_unavailable_vault_keeps_current_server(site, monkeypatch):
 
 
 @pytest.mark.parametrize("before,keep", [(None, True), ("https://other.test", True), ("https://NAS.test:443/d", False)])
-def test_restore_undo_keeps_server_with_its_password(kept, before, keep):
-    from kazma_core import settings_restore
-
-    client, data, _ = kept
-    form = dict(provider="webdav", webdav_url="https://nas.test", webdav_password="sample")
-    assert client.put(API, json=form).status_code == 200
+def test_restore_undo_keeps_server_with_its_password(saved, before, keep):
+    _, data = saved
     entry = {"existed": before is not None, "before": before, "after": data[KEY]}
     data[settings_restore.UNDO_KEY] = json.dumps({"keys": {KEY: entry}})
     plan = settings_restore.undo(config_store.get_config_store(), dry_run=True)["plan"]
@@ -361,12 +350,86 @@ def test_restore_undo_keeps_server_with_its_password(kept, before, keep):
 
 
 def test_repository_message_in_json():
-    from kazma_core.backup.restic_repo import ResticResult, _meaningful_error
-
     sign_in = "alice:" + "p" * 600 + "@nas.test/folder"
     repo = "rclone:webdav:" + sign_in
     text = json.dumps({"message": f"Fatal: {sign_in}"})
-    message = _meaningful_error(text, None, repo)
+    message = restic._meaningful_error(text, None, repo)
     assert "****@nas.test" in message and "alice" not in message
-    record = ResticResult(repo=repo, error=repo, skipped=repo).as_dict()
+    record = restic.ResticResult(repo=repo, error=repo, skipped=repo).as_dict()
     assert {record[key] for key in ("repo", "error", "skipped")} == {"rclone:webdav:****@nas.test/folder"}
+    folder = r"D:\me@work\restic"
+    assert restic.ResticResult(repo=folder, error=folder).as_dict() == dict(ok=False, action="", repo=folder, error=folder)
+
+
+def test_move_offsite(kept, tmp_path, monkeypatch):
+    from kazma_core.migration.exporter import export_bundle
+    from tests.test_migration_carries_no_revoked_state import _run
+
+    client, data, _ = kept
+    monkeypatch.setattr("kazma_core.paths.data_dir", lambda **kw: tmp_path)
+    config_store.get_config_store().snapshot = lambda *_: {}
+    config_store.get_config_store().export_yaml = lambda: json.dumps(data)
+    form = dict(webdav_url="https://nas.test", ftp_host="files.test", ftp_port=2121,
+                s3_endpoint="https://bucket.test", webdav_password="a", ftp_password="b", s3_secret_key="c")
+    assert client.put(API, json=form).status_code == 200
+    for name in ("good", "changed"):
+        export_bundle(tmp_path / (name + ".zip"), include_assets=False)
+        data[KEY] = "https://elsewhere.test"
+        result = _run(f"""
+            import json
+            from kazma_core.migration.importer import import_bundle
+            from kazma_core.backup.cloud_sync import _read_config, _read_vault
+            from kazma_core.paths import vault_db_path
+            from pathlib import Path
+            r = import_bundle("{name}.zip", server_stopped=True)
+            print(json.dumps([r.ok, r.errors, Path(vault_db_path()).exists(), r.ok and
+                [_read_config("backups.offsite." + k, "") for k in ("webdav.url","ftp.host","ftp.port","s3.endpoint")] +
+                [_read_vault("backups.offsite." + k) for k in ("webdav.password","ftp.password","s3.secret_key")]]))
+        """, tmp_path / name, tmp_path)
+        if name == "good":
+            assert result == [True, [], True, ["https://nas.test", "files.test", "2121", "https://bucket.test", "a", "b", "c"]]
+        else:
+            assert not result[0] and KEY in str(result[1]) and not result[2]
+
+
+@pytest.fixture
+def saved(kept):
+    form = dict(provider="webdav", webdav_url="https://nas.test", webdav_password="sample")
+    assert kept[0].put(API, json=form).status_code == 200
+    return kept[:2]
+
+
+def test_legacy_move(saved, tmp_path):
+    from kazma_core.migration.importer import ImportReport, _restore_settings
+
+    _, data = saved
+    for own, address in [(True, URL), (False, URL), (False, "https://other.test"), (True, "https://other.test")]:
+        data.clear()
+        (tmp_path / "config.yaml").write_text(json.dumps({KEY: address}))
+        report = ImportReport()
+        _restore_settings(tmp_path, SimpleNamespace(has_file=lambda f: own and f == "data/vault.db"), report, print)
+        assert bool(report.errors) == (not own or address != URL), report.errors
+        assert data.get(KEY) == (URL if own and address == URL else None)
+
+
+@pytest.mark.parametrize("state", ["none", "wrong", "locked"])
+def test_inaccessible_password(saved, tmp_path, monkeypatch, state, request):
+    client, data = saved
+    monkeypatch.setenv("KAZMA_VAULT_KEY", "different" if state == "wrong" else "")
+    box = vault.SecretVault(str(tmp_path / "vault.db")) if state == "wrong" else None
+    monkeypatch.setattr(vault, "get_vault", lambda: box)
+    monkeypatch.setattr(vault, "vault_disabled", lambda: state == "none")
+    if box:
+        request.addfinalizer(box.close)
+    reply = client.put(API, json=dict(webdav_url="https://other.test"))
+    assert reply.status_code == 400 and reply.json()["detail"] and data[KEY] == "https://nas.test"
+
+
+def test_restore_address_pointer(saved):
+    _, data = saved
+    store = config_store.get_config_store()
+    store._stored_raw = data.get
+    data[KEY] = "vault://cfg:" + KEY
+    store.get = lambda key: URL if key == KEY else data.get(key)
+    plan = settings_restore._plan_restore(json.dumps({settings_restore.BACKUP_MARKER: 1, "settings": data}), store, vault_has=lambda _: True)
+    assert KEY not in plan.refused and not plan.writes

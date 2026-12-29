@@ -363,8 +363,6 @@ VAULT_RESOLVERS: dict[str, Resolver] = {
     "kazma-skills/kazma_skills/native/email_manager/credentials.py::_raw_retrieve": Resolver(
         "named", "mail and calendar names the mail code builds, per space (space_secret_name)"),
     # Whether a secret is there; its value never leaves.
-    "kazma-core/kazma_core/settings_validation.py::_offsite_password_set": Resolver(
-        "presence", "whether the offsite provider has a saved password on this server"),
     "kazma-core/kazma_core/settings_restore.py::_vault_has": Resolver(
         "presence", "whether a settings backup's pointer opens in this vault"),
     "kazma-ui/kazma_ui/settings.py::SettingsRouterBuilder._build_general_routes.api_get_offsite_config._vault_has":

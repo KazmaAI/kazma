@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+
+from kazma_core.security.url_credentials import offsite_server_key
 
 __all__ = ["SettingRejected", "base_key", "import_leaves", "validate_import_rows", "validate_setting"]
 
@@ -581,9 +584,9 @@ def _backups_kept(value: Any) -> int:
     return number
 
 
-OFFSITE_NEW_SERVER = "Nothing was saved. This is a new server. Enter its password or S3 secret key again."
-OFFSITE_CHECK_FAILED = "Nothing was saved. Kazma could not check the saved off-site password."
-_OFFSITE_SECRETS = {
+OFFSITE_NEW_SERVER = "This is a new server. Enter its password or S3 secret key again."
+OFFSITE_CHECK_FAILED = "Kazma could not check the saved off-site password."
+OFFSITE_SECRETS = {
     "backups.offsite.ftp.host": "backups.offsite.ftp.password",
     "backups.offsite.ftp.port": "backups.offsite.ftp.password",
     "backups.offsite.webdav.url": "backups.offsite.webdav.password",
@@ -591,42 +594,46 @@ _OFFSITE_SECRETS = {
 }
 
 
-def _same_offsite_server(key: str, value: Any, stored: Any) -> bool:
-    from kazma_core.security.url_credentials import same_server
+def offsite_servers(secret, values):
+    from kazma_core.config_store import get_config_store
 
-    if key.endswith(".host"):
-        return str(value or "").strip().lower() == str(stored or "").strip().lower()
-    if key.endswith(".port"):
-        try:
-            return (int(str(value or "").strip() or 21) or 21) == (int(str(stored or "").strip() or 21) or 21)
-        except ValueError:
-            return value == stored
-    return same_server(value, stored)
+    return {k: offsite_server_key(k, values[k] if k in values else get_config_store().get(k))
+            for k, name in OFFSITE_SECRETS.items() if name == secret}
 
 
-def _offsite_password_set(secret: str) -> bool:
-    from kazma_core.security.vault import get_vault, retrieve_scoped, vault_disabled
+def _offsite_rows(secret):
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.paths import vault_db_path
+    from kazma_core.security.vault import _metadata
 
-    vault = get_vault()
-    if vault is None:
-        if vault_disabled():
-            return False
-        raise RuntimeError(OFFSITE_CHECK_FAILED)
-    return bool(retrieve_scoped(secret, vault, strict=True))
+    with closing(connect_read_only(vault_db_path())) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='secrets'").fetchone():
+            return []
+        return [_metadata(m) for m, in db.execute("SELECT metadata FROM secrets WHERE name = ?", (secret,))]
 
 
 def check_offsite_server(key: str, value: Any, replacements: dict[str, str] | None = None) -> None:
     """A saved password follows path changes on its own server only."""
-    secret = _OFFSITE_SECRETS.get(key)
+    secret = OFFSITE_SECRETS.get(key)
     if not secret or (replacements and secret in replacements):
         return
-    from kazma_core.config_store import get_config_store
+    from kazma_core.config_store import get_config_store, is_vault_ref
     from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.paths import vault_db_path
+    from kazma_core.security.vault import get_vault, vault_disabled
 
     try:
-        # Removing an explicit address or port can activate a different default.
-        changed = value is None or not _same_offsite_server(key, value, get_config_store().get(key))
-        needs_password = changed and _offsite_password_set(secret)
+        store = get_config_store()
+        if is_vault_ref(value) and value == store._stored_raw(key):
+            return
+        if value is not None and offsite_server_key(key, value) == offsite_server_key(key, store.get(key)):
+            return
+        vault = get_vault()
+        if vault is None:
+            if vault_disabled() and (not Path(vault_db_path()).exists() or not _offsite_rows(secret)):
+                return
+            raise RuntimeError(OFFSITE_CHECK_FAILED)
+        needs_password = vault.describe_secret(secret)
     except store_errors() as exc:
         raise SettingRejected(OFFSITE_CHECK_FAILED) from exc
     if needs_password:
@@ -972,12 +979,26 @@ def _invalid_mapping(key: str, value: Any, leaves: set[str], longest: int) -> st
     return None
 
 
-def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object]):
+def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *, with_passwords=False):
     """Apply the Settings rules before the single import write. Retain
     migration rows of other classes intact and never report their values."""
     from kazma_core.settings_restore import SETTING, classify
 
     accepted = []
+    moving = None
+    if with_passwords:
+        from kazma_core.db.pg_helpers import store_errors
+
+        moving = {k: v for k, v, _ in items if k in OFFSITE_SECRETS}
+        try:
+            for secret in set(OFFSITE_SECRETS.values()):
+                for saved in _offsite_rows(secret):
+                    for k, digest in offsite_servers(secret, moving).items():
+                        if saved.get(k) != digest:
+                            refused(k)
+                            return []
+        except store_errors() as exc:
+            raise SettingRejected(OFFSITE_CHECK_FAILED) from exc
     leaves = _import_leaf_keys()
     longest = max(map(len, leaves), default=0)
     for key, value, category in items:
@@ -987,7 +1008,7 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
                 refused(parent)
                 continue
             try:
-                value, _ = validate_setting(key, value)
+                value, _ = validate_setting(key, value, _moving=moving)
             except SettingRejected:
                 refused(key)
                 continue
@@ -995,7 +1016,7 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
     return accepted
 
 
-def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
+def validate_setting(key: str, value: Any, *, _moving=None) -> tuple[Any, str | None]:
     """``(value to store, category to store it under or None)``.
 
     Raises :class:`SettingRejected` for a value the setting cannot hold. A
@@ -1015,7 +1036,8 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
     # Its fields too: a row under the key is read back as part of it.
     if name.startswith(X_OWNER_OVERRIDE_KEY + "."):
         _x_owner_override(value)
-    check_offsite_server(name, value)
+    if not _moving or key not in _moving or value != _moving[key]:
+        check_offsite_server(name, value)
     try:
         if name == WORKSPACE_ROOTS_KEY:
             return normalize_workspace_roots(value), "security"

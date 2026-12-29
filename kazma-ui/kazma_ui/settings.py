@@ -37,7 +37,8 @@ from kazma_core.security.url_credentials import display_address
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
 from kazma_core.settings_validation import (
-    OFFSITE_CHECK_FAILED, OFFSITE_NEW_SERVER, SettingRejected, check_offsite_server, validate_setting,
+    OFFSITE_CHECK_FAILED, OFFSITE_NEW_SERVER, OFFSITE_SECRETS, SettingRejected, check_offsite_server,
+    offsite_servers, validate_setting,
 )
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
@@ -820,7 +821,7 @@ class SettingsRouterBuilder:
                 "rclone_remote": display_address(remote, remote=True),
             }
 
-        def _store_vault_global(key: str, value: str, category: str = "backups") -> None:
+        def _store_vault_global(key: str, value: str, values: dict) -> None:
             """Store a NAS password in the vault's GLOBAL scope.
 
             The backup sync path (server background) reads the global scope,
@@ -849,22 +850,17 @@ class SettingsRouterBuilder:
             try:
                 before = _held_value(_v, key) or ""  # a failed read is a refusal, not "none"
                 if value:
-                    _v.store(key, value, category=category)
+                    _v.store(key, value, category="backups", metadata=offsite_servers(key, values))
                 else:
                     _v.delete(key)
-                note_secret_written(key, lambda: _store_vault_global(key, before, category))
+                note_secret_written(key, lambda: _store_vault_global(key, before, {}))
             except store_errors() as exc:
                 raise SettingRejected(
                     f"The password was not kept, so nothing was saved: {safe_error(exc)}") from None
             finally:
                 reset_current_tenant_id(token)
 
-        def _save_offsite_payload(req: dict[str, Any], *, testing: bool = False) -> None:
-            # Compare against the same settings and passwords that this save replaces.
-            with _OFFSITE_SAVE:
-                _apply_offsite_payload(req, testing=testing)
-
-        def _apply_offsite_payload(req: dict[str, Any], *, testing: bool) -> None:
+        def _apply_offsite_payload(req: dict[str, Any], *, testing: bool = False) -> None:
             """Persist provider + credentials from the offsite settings form: all of it, or nothing.
 
             Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma cannot use (left out when the
@@ -896,12 +892,8 @@ class SettingsRouterBuilder:
 
             left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
             passwords = {}
-            for key, field in (
-                ("backups.offsite.webdav.password", "webdav_password"),
-                ("backups.offsite.ftp.password", "ftp_password"),
-                ("backups.offsite.s3.secret_key", "s3_secret_key"),
-            ):
-                password = req.get(field)
+            for key in dict.fromkeys(OFFSITE_SECRETS.values()):
+                password = req.get(key.removeprefix("backups.offsite.").replace(".", "_"))
                 if isinstance(password, str) and password.strip() and not is_masked_secret_placeholder(password.strip()):
                     passwords[key] = password
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
@@ -929,7 +921,7 @@ class SettingsRouterBuilder:
             with secrets_follow_the_row() as row:
                 for key, password in passwords.items():
                     if key.split(".")[2] not in left_out:
-                        _store_vault_global(key, password)
+                        _store_vault_global(key, password, {k: v for k, v, _ in items})
                 store.batch_set([item for item in items if item[0].split(".")[2] not in left_out])
                 row.kept()
 
@@ -939,7 +931,8 @@ class SettingsRouterBuilder:
             if (refused := check_switches(req, "enabled")) is not None:
                 return refused
             try:
-                _save_offsite_payload(req)
+                with _OFFSITE_SAVE:
+                    _apply_offsite_payload(req)
             except SettingRejected as exc:
                 raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             return {"status": "ok"}
@@ -990,7 +983,8 @@ class SettingsRouterBuilder:
                 from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
-                    _save_offsite_payload(req, testing=True)
+                    with _OFFSITE_SAVE:
+                        _apply_offsite_payload(req, testing=True)
                     return get_sync_provider(provider_name)
 
                 # Settings writes, then the provider built from them, with
