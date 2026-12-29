@@ -1529,8 +1529,6 @@ _OUTBOX_MAX_ATTEMPTS = 5
 _FACT_FIELDS = ("id", "tenant_id", "subject", "predicate", "predicate_type", "object", "confidence",
                 "structural_importance", "source_trust_weight", "valid_from", "valid_until", "invalidated_at",
                 "metadata_json")
-
-
 _FACT_TEXT = ("subject", "predicate", "object")
 
 
