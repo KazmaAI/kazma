@@ -469,6 +469,11 @@ class SQLiteCronStore:
         for statement in _EXTRA_SCHEMA:
             await self._db.execute(statement)
         await add_missing_columns_async(self._db, "cron_deliveries", [("answer_journal", "TEXT NOT NULL DEFAULT ''")])
+        await self._db.execute("""CREATE TRIGGER IF NOT EXISTS cron_prompt_changed AFTER UPDATE OF prompt
+            ON cron_jobs WHEN NEW.prompt != OLD.prompt BEGIN
+            UPDATE cron_jobs SET last_result_journal = '' WHERE job_id = NEW.job_id;
+            UPDATE cron_deliveries SET answer_journal = '' WHERE job_id = NEW.job_id;
+            END""")
         await self._normalize_next_runs()
         await self._queue_unalerted_deliveries()
         logger.info("[CronStore] Initialized at %s", self._db_path)
@@ -1191,27 +1196,19 @@ class SQLiteCronStore:
         return int(rows[0]["n"]) if rows else 0
 
     async def prior_task_answer(self, job: ScheduledJob) -> str:
-        """The latest result for this job in its own space, never a missed-run notice.
-
-        A failure can replace last_result with an error. In that case the last
-        successful body may still be in the outbox. It expires normally.
-        """
-        if job.kind != "task" or not _looks_recurring(job.timing):
+        """A missed or failed run may still have a previous result in the outbox."""
+        if not job.last_outcome or job.kind != "task" or not _looks_recurring(job.timing):
             return ""
         if job.last_outcome in {"delivering", "delivered"} and job.last_result:
             from kazma_core.agent.plan_fence import prose_for_user
 
             return await _checked_answer(job.tenant_id, prose_for_user(job.last_result).strip(),
                                          job.last_result_due, job.last_result_journal)
-        if not job.last_outcome:
-            return ""
         rows = await self._conn().execute_fetchall(
             "SELECT body, due_at, answer_journal FROM cron_deliveries WHERE job_id = ? AND tenant_id = ? "
             "AND purpose = 'result' AND state NOT IN ('cancelled', 'dropped') ORDER BY id DESC LIMIT 1",
             (job.job_id, job.tenant_id))
-        if not rows:
-            return ""
-        return await _checked_answer(job.tenant_id, str(rows[0]["body"]), rows[0]["due_at"], rows[0]["answer_journal"])
+        return await _checked_answer(job.tenant_id, *rows[0]) if rows else ""
 
     async def deliveries_for(self, job_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """A job's deliveries, newest first (the retry history)."""

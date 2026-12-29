@@ -1,5 +1,7 @@
-## Repeating tasks can compare answers (2026-12-28)
+## Repeating read-only tasks can compare answers (2026-12-28)
 
-**Chat apps** · A repeating scheduled task can use its own last answer as reference material.
+**Chat apps** · A repeating task with read-only tools can compare its findings with its last answer.
 
-The previous answer stays separate from the booked instruction. A missed run or failure can fall back to the last result still in the task’s delivery history. A long answer is marked as partial. Reminders and one-time tasks get no history. After a forget request, Kazma leaves out older answers from the same space, even for unrelated requests. With Spaces off, this also covers the owner’s answers about older accounts. Kazma also leaves it out if the answer lacks a date or a journal identifier, or if the original forget journal is unavailable. The first run after an upgrade starts without a previous answer.
+Kazma keeps the answer separate from the instruction and marks it as partial if it exceeds 16,000 characters. If a tool is automatically denied, Kazma can try once more without the answer within the same time limit. Only one result goes to the chat. Changing the instruction starts a fresh comparison. Reminders, one-time tasks and tasks with write access get no previous answer.
+
+After a missed or failed run, Kazma can use the last result still in the task’s delivery history. A forget request rules out older answers in the same space, even for unrelated requests. With Spaces off, this also covers the owner’s answers about older accounts. Kazma omits answers without a date or a matching forget journal, including on the first run after upgrading.
