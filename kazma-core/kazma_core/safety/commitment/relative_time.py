@@ -489,15 +489,15 @@ def is_recurring_request(text: str | None) -> bool:
 
 
 _RE_CLOCK_EN = re.compile(
-    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
+    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?::(\d{2}))?\s*(?:o['’]clock\s*)?([ap]\.?m\b\.?|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
 _RE_CLOCK_NAMED = re.compile(
     r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
 #: "tomorrow evening", «باچر العصر»: the hour of asking may lie outside that part of the day.
-_RE_DAY_PART = re.compile(r"\b(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين) (?:in the )?(?:(morning|الصبح|صباحا?)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل))\b")
+_RE_DAY_PART = re.compile(r"\b(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين) (?:in the |early )?(?:(morning|الصبح|صباحا?|الفجر|فجرا)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل))\b")
 _RE_CLOCK_AR = re.compile(
-    r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*"
-    r"(الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
+    r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
+    r"((?:ال)?فجر|ص(?!\w)|الصباح|الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
 
@@ -520,7 +520,12 @@ def _clock_in_text(text: str | None) -> tuple[int, int] | None:
         hour, minute = int(m.group(1)), int(m.group(2) or 0)
         if m.group(3) in _AR_PM and hour < 12:
             hour += 12
-    if not (0 <= hour <= 23 and 0 <= minute <= 59) or not m[3] and m[1] in list("123456"):  # "at 5" may be in the afternoon
+    part = None if m[3] else _RE_DAY_PART.search(fold_for_search(norm))
+    if part and part.lastindex > 1 and hour in (range(1, 7), range(7, 12))[part.lastindex - 2]:  # "tomorrow night at 8"
+        hour += 12
+    elif not (m[3] or part and part[1]) and m[1] in list("123456"):  # "at 5" may be in the afternoon
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
     return hour, minute
 
