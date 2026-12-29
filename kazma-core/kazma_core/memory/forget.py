@@ -3139,13 +3139,14 @@ def _forget_rewound_turns(
     from kazma_core.agent.turn_identity import uid_of
 
     questions: dict[int, list[str]] = {}
-    seen = 0
+    seen, uid = 0, ""
     for i, m in enumerate(old_messages or []):
         r = m.get("role") if isinstance(m, dict) else getattr(m, "type", "")
         if r in ("user", "human"):
             seen += 1
+            uid = uid_of(m) or uid  # a line added in a turn (a steer, "continue") has none of its own
             if seen >= from_turn:
-                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), uid_of(m)]
+                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), uid]
     # Journaled BEFORE the memory database is opened (FA-102): it opened the
     # database first, so a locked one journaled nothing, the maintenance pass
     # had nothing to apply, and /undo said memory was cleared. Raises when

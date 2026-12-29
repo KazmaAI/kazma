@@ -10,6 +10,7 @@ from kazma_core.agent import semantic_compact
 from kazma_core.agent.graph_builder import build_supervisor_graph
 from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
 from kazma_core.agent.state import initial_supervisor_state
+from kazma_core.agent.steer import hard_steer_note, soft_steer_note
 from kazma_core.agent.turn_identity import stamp
 from kazma_core.llm_provider import LLMError
 from kazma_core.sessions import directory
@@ -87,8 +88,9 @@ def eight(chat):
         {"role": "user", "content": f"{hotel} {n}"}, {"role": "assistant", "content": "OK " * 500})]
 
 
+@pytest.mark.parametrize("added", [False, True])
 @pytest.mark.parametrize("command", ["/undo", "/stop", "/edit Seven", "restore"])
-async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command):
+async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command, added):
     from kazma_core.memory.dual_write import mirror_episode
 
     for n, q in enumerate(eight[::2], 1):
@@ -96,7 +98,8 @@ async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command):
     await chat.seed(eight)
     assert await chat.say() == DONE[chat.lang]
     saved = (await chat.graph.aget_state(CONFIG)).values["messages"]
-    await chat.seed([*saved, stamp(LATEST[0].copy(), "a" * 32), LATEST[1]])
+    line = [{"role": "user", "content": soft_steer_note("make it short")}, LATEST[1]] if added else []
+    await chat.seed([*saved, stamp(LATEST[0].copy(), "a" * 32), LATEST[1], *line])
     if command == "restore":
         await apply_snapshot_to_thread(chat.graph, {"messages": saved}, THREAD)
     else:
@@ -115,6 +118,9 @@ async def test_newest_dropped_question(chat, eight):
 def test_default_excerpt_order(eight):
     note = semantic_compact.heuristic_dropped_summary(eight)
     assert eight[0]["content"] not in note and note.index("older dropped") < note.index(eight[-6]["content"])
+    tools = [{"role": "tool", "name": "t", "content": f"result {n}"} for n in range(9)]
+    note = semantic_compact.heuristic_dropped_summary([*eight[:4], *tools])
+    assert all(m["content"][:20] in note for m in eight[:4]) and "result 7" in note and "result 6" not in note
 
 
 async def test_compact_after_stop(chat, mem):
@@ -176,7 +182,6 @@ async def test_tool_results_stay_with_the_latest_question(chat):
 @pytest.mark.parametrize("prompt", ["continue", "check", "steer", "steer!"])
 @pytest.mark.parametrize("older", [False, True])
 async def test_added_prompt_keeps_the_whole_exchange(chat, monkeypatch, prompt, older):
-    from kazma_core.agent.steer import hard_steer_note, soft_steer_note
     from kazma_core.agent.task_check import TASK_CHECK_CONTINUE
 
     added = {"continue": AUTO_CONTINUE_PROMPT, "check": TASK_CHECK_CONTINUE,

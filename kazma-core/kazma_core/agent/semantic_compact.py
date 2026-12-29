@@ -147,7 +147,8 @@ def describe_dropped(dropped: list[dict[str, Any]]) -> str:
 
 
 def heuristic_dropped_summary(dropped: list[dict[str, Any]], heads: int = 6) -> str:
-    """Name what was dropped and excerpt the most recent messages locally.
+    """Name what was dropped and excerpt the most recent messages locally:
+    questions and answers first, tool results in the room that is left.
 
     Used under ~2K dropped tokens so the common trim costs zero extra LLM
     calls, and as the fallback when no LLM is available. Includes short
@@ -157,10 +158,10 @@ def heuristic_dropped_summary(dropped: list[dict[str, Any]], heads: int = 6) -> 
     lines = [f"Earlier context was compacted — dropped {describe_dropped(dropped)}:"]
     excerpts = [m for m in dropped if m.get("role") in ("user", "assistant", "tool")
                 and str(m.get("content") or "").strip()]
-    start = max(0, len(excerpts) - heads)
-    if start:
+    newest = sorted(range(len(excerpts)), key=lambda i: (excerpts[i].get("role") != "tool", i))[-heads:]
+    if len(newest) < len(excerpts):
         lines.append("(older dropped turns omitted from this note)")
-    for m in excerpts[start:]:
+    for m in (excerpts[i] for i in sorted(newest)):
         text = " ".join(str(m.get("content") or "").split())
         if m.get("role") == "tool":
             name = str(m.get("name") or "tool")

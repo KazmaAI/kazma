@@ -144,9 +144,9 @@ When a part could not be cleared: "I couldn't clear the chat completely. I may s
 ### `/compact`
 
 In a chat app, Kazma can shorten the context it uses for your next message.
-It keeps the latest exchange and makes a local note from up to 40 of the
-most recent messages before it. The note contains excerpts, so details can
-be lost. The command makes no model or tool calls.
+It keeps the latest exchange and makes a local note from up to 40 messages
+before it, your newest messages and Kazma's answers first. The note contains
+excerpts, so details can be lost. The command makes no model or tool calls.
 
 **Usage:**
 ```
