@@ -683,6 +683,7 @@ def _superuser_password() -> str:
 
 #: An open alert is told again this often, and at once when its cause changes.
 REMIND_S = 12 * 3600.0
+RETRY_S = 6 * 3600.0  # while chat apps refuse it, the bell has it: they are asked again this often
 #: The last archived segment at a sweep that saw a later, finished one wait.
 _waiting_after: str | None = None
 _STALE = "backup.wal_archive_stale"
@@ -691,7 +692,7 @@ _GAP = "backup.wal_archive_gap"
 
 
 def _keep_receipt(owed: dict[str, Any] | None) -> Any:
-    """The alert's delivery receipt. One no chat app took is sent again at the next sweep, also after a restart:
+    """The alert's delivery receipt. One no chat app took is sent again (:data:`RETRY_S`), also after a restart:
     the first leaves no mark (nobody heard of it), a repeat a mark without its cause. Without a chat app the bell
     has it, and the mark stays."""
     from kazma_core.observability.ops_alerts import _has_any_sink
@@ -755,9 +756,11 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
         AlertDispatcher.resolve_alerts_for_subsystem(bell)  # solved: no "Not sent" stays
         return bool(gap)
     # Told means: a chat app took it or, without one, the bell still has it (a restart empties the bell).
-    told = _has_any_sink() != any(a.subsystem == bell for a in AlertDispatcher.get_recent_alerts())
-    if told and owed and owed.get("cause") == evidence.cause and now - float(owed.get("paged_at") or 0) < REMIND_S:
+    held = [a.reason for a in AlertDispatcher.get_recent_alerts() if a.subsystem == bell]
+    told, same = _has_any_sink() != bool(held), bool(owed) and owed.get("cause") == evidence.cause
+    if told and same and now - float(owed.get("paged_at") or 0) < REMIND_S:
         return False
+    refused = held and not same and held[0].startswith(evidence.cause)
     detail = "The latest restore time is unknown." if evidence.last_at is None else \
         f"You can restore the database only up to {_at(evidence.last_at)}."
     logger.warning("[backup] WAL archive: %s", problem)
@@ -766,7 +769,7 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     if not alert("backup.wal_archive_stale", "The database archive is behind",
                  f"{evidence.cause} {detail} What to do: check that the disk is not full, then run kazma setup "
                  "postgres on this computer. Kazma tells you when it is solved.".strip(),
-                 severity="warn", cooldown_s=0, on_delivery=receipt):
+                 severity="warn", cooldown_s=RETRY_S if refused else 0, on_delivery=receipt):
         receipt(False)
     return False
 

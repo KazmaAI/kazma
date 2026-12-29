@@ -30,7 +30,7 @@ from unittest.mock import Mock
 import pytest
 from kazma_core.backup import wal_archive
 from kazma_core.data_folder import Layout
-from kazma_core.observability import outage_pages
+from kazma_core.observability import alerts, ops_alerts, outage_pages
 from kazma_core.postgres_service import PG_MAJOR
 
 REPO = Path(__file__).resolve().parents[1]
@@ -171,14 +171,11 @@ def _assert_page(pages: list[dict], last_at: float | None, cause: str = "") -> N
     assert page["key"] == "backup.wal_archive_stale"
     assert page["title"] == "The database archive is behind"
     assert page["kw"]["severity"] == "warn"
-    assert STATS not in page["detail"] and FOLDER not in page["detail"]
-    assert "pg_stat_archiver" not in page["detail"]
+    assert not any(words in page["detail"] for words in (STATS, FOLDER, "pg_stat_archiver"))
     assert page["detail"].startswith(cause)
-    if last_at is None:
-        assert "latest restore time is unknown" in page["detail"]
-    else:
-        when = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last_at))
-        assert f"restore the database only up to {when}" in page["detail"]
+    when = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last_at))
+    until = "latest restore time is unknown" if last_at is None else f"restore the database only up to {when}"
+    assert until in page["detail"]
 
 
 # -- the 28 Nov case and its control --------------------------------------------------------------
@@ -225,8 +222,7 @@ def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monk
     wal_archive.wal_sweep(now=NOW)
     assert pages == [] and outage_pages.outage_page_owed(key) is None
     wal_archive.wal_sweep(now=NOW + 15 * 60)
-    # Lose the sweep's entire in-process state. Only the real ledger in tmp_path survives.
-    monkeypatch.setattr(wal_archive, "_waiting_after", None)
+    monkeypatch.setattr(wal_archive, "_waiting_after", None)  # a restart: only the marks file in tmp_path survives
     for minute in (30, 45, 60):
         wal_archive.wal_sweep(now=NOW + minute * 60)
     _assert_page(pages, last)
@@ -234,10 +230,9 @@ def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monk
         status["last_archived_at"] = NOW + (minute - 1) * 60
         assert wal_archive.wal_sweep(now=NOW + minute * 60) == "current"
     assert [p["key"] for p in pages] == [key, key + ".resolved"]
-    assert pages[-1]["title"] == "The database archive is current again"
+    assert (pages[-1]["title"], pages[-1]["kw"]["severity"]) == ("The database archive is current again", "info")
     since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last))
     assert f"behind from {since}" in pages[-1]["detail"]
-    assert pages[-1]["kw"]["severity"] == "info"
     assert outage_pages.outage_page_owed(key) is None
 
 
@@ -259,7 +254,6 @@ def test_an_old_copy_alone_never_warns(tmp_path, monkeypatch):
         wal_archive.wal_sweep(now=NOW + minute * 60)
     status["finished_wal"] = LATER  # finished a moment ago, its copy is under way
     wal_archive.wal_sweep(now=NOW + 815 * 60)
-    assert pages == []
     status["last_archived_wal"] = SEGMENT[:-1] + "C"  # it moves, and is behind again
     wal_archive.wal_sweep(now=NOW + 830 * 60)
     assert pages == []
@@ -316,8 +310,6 @@ def test_an_alert_no_chat_app_took_is_sent_again(tmp_path, monkeypatch, fixed):
 
 @pytest.mark.parametrize(("full", "added"), [(False, False), (False, True), (True, False)])
 def test_no_chat_app_or_a_full_disk_does_not_repeat_it_at_every_sweep(tmp_path, monkeypatch, full, added):
-    from kazma_core.observability import alerts, ops_alerts
-
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     sink, held = [full], [] if full else [Mock(subsystem="undelivered:backup.wal_archive_stale")]
     monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: sink[0])
@@ -331,7 +323,7 @@ def test_no_chat_app_or_a_full_disk_does_not_repeat_it_at_every_sweep(tmp_path, 
     assert len(pages) == 1
     sink[0], held[:] = full or added, held if added else []  # a chat app is new, or a restart emptied the bell
     wal_archive.wal_sweep(now=NOW + 2000)
-    assert len(pages) == 2 - full
+    assert len(pages) == 2 - full and pages[-1]["kw"]["cooldown_s"] == 0  # at once
     status.update(archived_count=1, last_archived_at=NOW + 2700)
     wal_archive.wal_sweep(now=NOW + 2700)
     assert len(pages) == 2 + added and outage_pages.outage_page_owed("backup.wal_archive_stale") is None
@@ -352,20 +344,25 @@ def test_a_lost_reminder_is_sent_again_and_the_solved_message_still_comes(tmp_pa
     assert pages[-1]["key"] == "backup.wal_archive_stale.resolved"
 
 
-def test_no_solved_message_for_a_refused_alert(tmp_path, monkeypatch):
-    from kazma_core.observability import ops_alerts
-
-    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := {"mode": "off"}, attempted := [])
-    monkeypatch.setattr(ops_alerts, "alert", lambda key, *a, **kw: attempted.append(key) or False)
-    wal_archive.wal_sweep(now=NOW)
-    status.update(mode="on", last_archived_at=NOW + 600)
-    wal_archive.wal_sweep(now=NOW + 900)
-    assert attempted == ["backup.wal_archive_stale"]
+def test_chat_apps_that_refuse_are_not_asked_at_every_sweep_and_get_no_solved_message(tmp_path, monkeypatch):
+    real, clock = ops_alerts.alert, time.time()
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := {"mode": "off"}, asked := [])
+    monkeypatch.setenv("KAZMA_OPS_ALERTS", "1")
+    monkeypatch.setattr(ops_alerts, "alert", real)
+    monkeypatch.setattr(ops_alerts, "_dispatch", lambda text, receipt: asked.append(receipt.key) or receipt(False))
+    monkeypatch.setattr(alerts.AlertDispatcher, "_recent_alerts", [])
+    for hour, times in ((0, 1), (0.25, 1), (0.5, 2), (0.75, 2), (7, 3)):
+        monkeypatch.setattr(ops_alerts, "time", Mock(time=lambda now=clock + hour * 3600: now))
+        if hour == 0.5:  # another cause is told at once
+            status.update(_failing() | {"last_archived_at": clock, "last_failed_at": clock + 1})
+        wal_archive.wal_sweep(now=clock + hour * 3600)
+        assert asked == ["backup.wal_archive_stale"] * times
+    status.update(archived_count=1, last_archived_at=clock + 7.25 * 3600)
+    wal_archive.wal_sweep(now=clock + 7.25 * 3600)
+    assert len(asked) == 3 and not alerts.AlertDispatcher.get_recent_alerts()
 
 
 def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch):
-    from kazma_core.observability import ops_alerts
-
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status := _failing(), pages := [])
     wal_archive.wal_sweep(now=NOW)
     key = "backup.wal_archive_stale"
