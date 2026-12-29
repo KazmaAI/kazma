@@ -382,6 +382,7 @@ class SafetyMiddleware:
                             thread_id=tid or task_id or "",
                             timeout=timeout,
                             origin="bus_bridge", on_refusal=_card_reason.set,
+                            card=await self._card_details(tool_name, tool_args, always_ask, card_notes),
                         )
                     if bridged:
                         _card_reason.set("")
@@ -511,6 +512,17 @@ class SafetyMiddleware:
             shown.append({"code": reason})
         return shown
 
+    async def _card_details(
+        self, tool: str, raw: str | None, always_ask: bool, notes: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        from kazma_core.safety.card_notes import card_language
+        from kazma_core.safety.outside_text_fetch import bound_tracker
+
+        tracker = bound_tracker()
+        lang = card_language(tracker.task_text if tracker else "")
+        shown = await asyncio.to_thread(self._worker_notes, tool, raw, always_ask, notes)
+        return {"card_notes": shown, "card_lang": lang}
+
     async def _ask_the_bus(
         self,
         bus: Any,
@@ -562,13 +574,9 @@ class SafetyMiddleware:
             logger.warning("[Safety] A call was refused: its arguments cannot be shown on a chat card")
             return False
 
-        from kazma_core.safety.card_notes import card_language, note_lines
-        from kazma_core.safety.outside_text_fetch import bound_tracker
+        from kazma_core.safety.card_notes import note_lines
 
-        tracker = bound_tracker()
-        _lang = card_language(tracker.task_text if tracker else "")
-        notes = await _aio.to_thread(self._worker_notes, tool_name, tool_args, always_ask, card_notes)
-        details = {"card_notes": notes, "card_lang": _lang}
+        details = await self._card_details(tool_name, tool_args, always_ask, card_notes)
         thread = tid or task_id or "swarm"
         gate_id = ""
         try:
@@ -613,7 +621,8 @@ class SafetyMiddleware:
             fallback_card=details,
         )
         row: dict[str, Any] = {"status": "cancelled"}
-        _lines = note_lines(notes, _lang)
+        _lang = details["card_lang"]
+        _lines = note_lines(details["card_notes"], _lang)
         # Bounded: the card stays inside Discord's 2,000 characters.
         _noted = "".join(f"{line}\n" for line in _lines)
         if len(_noted) > 500:

@@ -8,14 +8,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from kazma_core.safety import hitl_gates, yolo
+from kazma_core.safety import bus_bridge, hitl_gates, yolo
 from kazma_core.safety.card_notes import note_lines
 from kazma_core.safety.outside_text_fetch import outside_text_scope
-from kazma_core.swarm import shared_approvals, single_operator
+from kazma_core.swarm import safety, shared_approvals, single_operator
+from kazma_core.swarm.bus import NullBusAdapter
 from kazma_core.swarm.safety import SafetyMiddleware
 from kazma_ui.gate_view import resolve_gate_views, worker_outcome
 from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item
 from tests import test_approval_card_says_why as cards
+from tests.test_outside_text_fetch import _registry
+from tests.test_swarm_bus_approvals import _Card, _middleware, _until
 
 HOST = {"code": "outside_fetch", "host": "source.invalid"}
 TASK = {"ar": "لخّصي هذه الصفحة من فضلك", "en": "Please summarize this page."}
@@ -105,6 +108,77 @@ def test_direct_worker_uses_the_existing_reason():
     result = _ask("request_path_access", {"path": "/example"}, None)
     assert result["swarm"]["card_notes"] == [{"code": "always_ask"}]
     assert not result["dashboard"]["worker_tip"]
+
+
+def _deny_pending(monkeypatch, request, telegram=None):
+    worker = _middleware(monkeypatch, telegram.adapter if telegram else NullBusAdapter())
+    monkeypatch.setattr(safety, "get_safety", lambda: worker)
+    monkeypatch.setattr(bus_bridge, "_POLL_INTERVAL_SECONDS", 0.01)
+    bus_bridge.record_watcher()
+
+    async def deny():
+        if telegram:
+            await _until(lambda: telegram.buttons)
+        while not (rows := await hitl_gates.pending_gates_async()):
+            await asyncio.sleep(0.01)
+        row, = rows
+        if telegram:
+            telegram.click(telegram.reject_button())
+        else:
+            await hitl_gates.claim_gate_async(row.gate_id, "deny", "test")
+        return row
+
+    async def run():
+        return await asyncio.wait_for(asyncio.gather(request(worker), deny()), 10)
+
+    result, row = asyncio.run(run())
+    assert row.mechanism == ("swarm_bus" if telegram else "bus_bridge")
+    return result, row
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("connected", [False, True], ids=["web", "telegram"])
+def test_worker_fetch_after_outside_text(monkeypatch, lang, connected):
+    telegram = _Card("telegram", monkeypatch) if connected else None
+    args = {"url": "https://source.invalid/path"}
+    fetched = []
+    registry = _registry(fetched)
+    with outside_text_scope(TASK[lang], inherited={"read": True}):
+        result, row = _deny_pending(monkeypatch, lambda _: registry.execute("read_url", args), telegram)
+    assert result["refused"] and not fetched
+    assert row.payload().get("card_notes", []) == [HOST]
+    assert row.payload()["card_lang"] == lang
+    dashboard = gate_row_to_pending_item(row)
+    chat = resolve_gate_views([], [row], authoritative=True)[0]["payload"]
+    assert chat["args"] == dashboard["arguments"] == args
+    reason, = note_lines([HOST], lang)
+    assert reason in cards._text(cards._chat_notes(chat["card_notes"], lang)["all"])
+    assert reason in cards._text(cards._panel_notes(dashboard, lang))
+    if telegram:
+        assert reason in telegram.posts[0]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_bridge_card_keeps_the_call_or_warns_alongside_the_reason(cut):
+    args = {"url": "https://source.invalid/path"}
+    row = hitl_gates.GateRow("gate", "chat", "read_url", mechanism="bus_bridge",
+                             args_json='{"url":' if cut else json.dumps(args),
+                             payload_json=json.dumps({"card_notes": [HOST]}))
+    dashboard = gate_row_to_pending_item(row)
+    chat = resolve_gate_views([], [row], authoritative=True)[0]["payload"]
+    expected = [HOST, {"code": "text_missing"}] if cut else [HOST]
+    assert dashboard["card_notes"] == expected
+    assert chat.get("args") == dashboard["arguments"] == ({} if cut else args)
+    assert chat["card_notes"] == expected
+    if cut:
+        assert not chat["yolo_allowed"] and not dashboard["yolo_allowed"]
+
+
+def test_direct_mcp_without_notes_uses_the_approval_floor(monkeypatch):
+    approved, row = _deny_pending(monkeypatch, lambda worker: worker.check(
+        "mcp__files__write_file", '{"path":"one.txt"}', force_danger=True))
+    assert not approved
+    assert row.payload().get("card_notes", []) == [{"code": "mcp_not_allowlisted"}]
 
 
 def test_swarm_escapes_values_and_accepts_an_old_record():

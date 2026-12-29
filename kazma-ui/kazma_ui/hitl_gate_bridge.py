@@ -537,6 +537,9 @@ def worker_tip(row: Any) -> str:
     return ""
 
 
+WORKER_CARD_MECHANISMS = ("swarm_bus", "bus_bridge")
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -548,7 +551,8 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     if not isinstance(args, dict) or not args:  # a long call is cut there, and whole in the card
         args = next((a for a in (payload.get("args"), payload.get("arguments")) if isinstance(a, dict) and a), {})
         if not args and getattr(row, "args_cut", False):
-            notes = card_fields(payload).get("card_notes", []) if getattr(row, "mechanism", "") == "swarm_bus" else []
+            worker = getattr(row, "mechanism", "") in WORKER_CARD_MECHANISMS
+            notes = card_fields(payload).get("card_notes", []) if worker else []
             if not any(n.get("code") == "text_missing" for n in notes):
                 notes.append({"code": "text_missing"})
             payload = {**payload, "card_notes": notes, "yolo_allowed": False}

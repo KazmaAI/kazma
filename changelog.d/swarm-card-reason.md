@@ -1,5 +1,5 @@
 ## Swarm workers explain why they ask for approval (2026-12-28)
 
-**Swarm** · Web chat, the Dashboard and the Swarm page show the worker’s reason in English or Arabic.
+**Swarm** · Web chat and the Dashboard show why a worker asks for approval in English or Arabic, even when no chat app is connected.
 
-When the approval registry is on, the Swarm page keeps the reason with the decision. For example, a request to open an address from outside text names the host.
+If a worker asks to open an address it found in outside text, the card names the host and shows the requested call. The Swarm page also shows the reason for requests it handles and keeps it with the decision when the approval registry is on.
