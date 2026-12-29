@@ -384,6 +384,7 @@ _OWN_LABELS = frozenset({
     "profession", "occupation", "employer", "birthday", "nationality", "language", "languages", "pronouns",
     "school", "university", "degree", "skills", "username", "website", "timezone", "warning", "heads",
     "انا", "اسمي", "ملاحظه", "تصحيح", "تحديث", "تذكير", "تذكر", "مهم", "للعلم", "سؤال", "سوال", "جواب", "نعم", "لا",
+    "للاجابه", "عنواني", "عنواننا", "بيتي", "بيتنا", "مدينتي", "مدينتنا",
     "الاسم", "العمر", "المدينه", "العمل", "الوظيفه", "الهاتف", "العنوان", "خبر", "اخبار", "معلومه",
     "معلومات", "فكره", "المهم", "سالفه", "قصه", "نبذه", "عني", "اليوم", "امس", "البارحه", "بكره", "الحين",
     "حاليا", "اخيرا", "بالمناسبه", "ترى", "تري", "يعني", "بس", "صراحه", "توضيح", "للتوضيح", "تنبيه", "مثال",
@@ -1170,7 +1171,7 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
         lead = _LABEL_LEAD_RE.match(line.lstrip(" \t"))
         bare = line.lstrip(" \t")[lead.end():] if lead else line
         bare = _LABEL_TIME_RE.sub("", bare, count=1)
-        match = _SPEAKER_LINE_RE.match(bare)
+        match = None if _URL_RE.match(bare) else _SPEAKER_LINE_RE.match(bare)
         angle = _ANGLE_LINE_RE.match(line)
         spoken = (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
             angle is not None and _names_a_speaker(angle.group(1)))

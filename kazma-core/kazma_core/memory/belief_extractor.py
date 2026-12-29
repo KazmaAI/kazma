@@ -1527,71 +1527,170 @@ def is_users_home(subject: object, predicate: str) -> bool:
     return owner == "user" and kind == "lives_in"
 
 
-_HOME_HEADING = re.compile(
-    r"fyi|about me|(?:quick )?question|update(?: your memory)?|للعلم|(?:سؤال|سوال)(?: سريع)?|حدثي? ذاكرتك", re.I)
-_HOME_LEAD = re.compile(
-    r"\b(?:(?:i|we)(?:'ve| have) (?:lived|been living) in"
-    r"|(?:i|we)(?:'m|'re| am| are)?(?: (?:now|currently|actually|just|recently))? "
-    r"(?:(?:live|living|reside|based)(?: alone)? (?:in|at|near)|a resident of|(?:moved|relocated) to)"
-    r"|(?:my|our) (?:home(?: city)?|house|flat|apartment|address|city)(?: is(?: in| at)?|:)"
-    r"|(?:بيتي|بيتنا|سكني|شقتي|عنواني|مدينتي):?(?: في)?|نقلنا"
-    r"|(?:نعيش|نسكن|أعيش|أسكن|(?:أنا|انا) (?:اعيش|اسكن))(?: (?:الحين|حاليا|الآن|الان))? في"
-    r"|(?:أنا|انا) (?:ساكن|ساكنة|ساكنه) (?:الحين|حاليا|الآن|الان) في"
-    r"|(?:^|(?:أنا|انا|توني) )(?:انتقلت|استقريت)(?: (?:إلى|الى|الي|في))?) +", re.I)
+def _home_terms(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_LIVES = _home_terms("live living reside residing resident based settled ساكن ساكنه ساكنين اسكن نسكن سكنت سكنا عايش عايشه عايشين "
+                "اعيش نعيش مقيم مقيمه مقيمين مقيمون اقيم نقيم قاطن قاطنه اقطن نقطن استقريت استقرينا سكان سكنه")
+_HOME_IS = _home_terms("home house flat apartment place address city residence "
+                       "بيتي بيتنا سكني سكننا شقتي شقتنا منزلي منزلنا عنواني عنواننا مدينتي مدينتنا")
+_MOVED = _home_terms("moved relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
+_RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر مستاجره")
+_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده الحالي الحاليه الحين حاليا الان هو هي")
+_MOVED_FILL = _home_terms("to the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
+_WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
+_BEFORE_A_MOVE = _home_terms("بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
+                        "yes no finally just now recently currently btw also and hi thanks still")
+_HOME_TERMS = _LIVES | _MOVED | _RENT | _HOME_IS
+_NOT_MY_VERB = _home_terms("my our your his her their the is was were he she they who that almost nearly never")
+_NEW_CLAUSE = _home_terms("and but or i i'm we because since so when where while that for after before than if او ثم لكن وان وانه واني")
+_NOT_HOME = _home_terms("office branch team hotel airport visit visited visiting it up مكتب فرع فندق مطار زرت ازور")
+_ANSWER = _home_terms("yes no yeah نعم اي ايه لا ايوه")
+_OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
+_UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل")
+_ABBREVIATION = re.compile(r"[A-Z]|St|Mt|Ft|Ste", re.I)
+
+
+def _home_sentence(sentence: str) -> str:
+    """Keep a statement before a follow-up, but never detach a questioning tag."""
+    from kazma_core.memory.clause_subject import OTHER, SPEAKER, _fold, _plain_word, _TOKEN_RE, subjects
+    from kazma_core.memory.own_words import _reporting
+
+    tokens = list(_TOKEN_RE.finditer(sentence))
+    raw = [t[0] for t in tokens]
+    named = subjects(raw)
+    words = [_fold(t) for t in raw]
+    kept = list(sentence)
+    for i, word in enumerate(words):
+        if word in _UNCERTAIN or (word in {"when", "اذا", "لو"} and (not i or words[i - 1] == ":")):
+            return "\n"
+        if word in {"saying", "للزياره"} or words[i:i + 3] == ["for", "a", "visit"]:
+            return "\n"
+        if _reporting(word):
+            own = named[i] == SPEAKER and word.isascii() and words[i - 1] not in {"was", "were", "been", "got", "am"}
+            if not own and not (named[i] != OTHER and _plain_word(word, _OWN_REPORT)):
+                return "\n"
+        if word not in {",", "،"} or i + 1 == len(words):
+            continue
+        # A correction starts afresh after a denial. A separate question can follow a move.
+        first = words[i + 1]
+        if words[-1] in {"?", "؟"}:
+            if i + 3 >= len(words) or first in {"isn't", "don't", "aren't"} or words[i + 1:i + 3] in (["is", "that"], ["is", "this"]):
+                continue
+            if words[-2] not in {"right", "correct", "true", "صح", "صحيح", "لا"}:
+                kept[tokens[i].start()] = "."
+        elif first in {"i", "we", "my", "انا", "احنا", "اسكن", "ساكن", "ساكنه"}:
+            kept[tokens[i].start()] = "."
+    return "".join(kept)
 
 
 def _home_words(text: str) -> str:
-    """Keep a personal heading or field, stop before someone else's message."""
-    from kazma_core.memory.own_words import _reports, _sentences
+    from kazma_core.memory.clause_subject import OTHER, _TOKEN_RE, _fold, subjects
+    from kazma_core.memory.own_words import _sentences
     from kazma_core.memory.remember_request import asks_to_remember
 
     words = own_words(text).replace("’", "'")
-    colon = re.search(r"(?<!\d):", words)
-    if colon:
-        head = words[:colon.start()].strip()
-        if _HOME_HEADING.fullmatch(head) or asks_to_remember(head + ":", heading=True):
-            words = own_words(words[colon.end():])
-            colon = re.search(r"(?<!\d):", words)
-        if colon and not re.search(r"\b(?:(?:my|our) (?:address|home|city)|عنواني|مدينتي|بيتي)$",
-                                   words[:colon.start()], re.I):
-            words = words[:colon.start()]
+    # A message introduced by another speaker can span several sentences.
+    tokens = list(_TOKEN_RE.finditer(words))
+    named = subjects([t[0] for t in tokens])
+    stop = next((t.start() for t, person in zip(tokens, named, strict=True) if t[0] == ":" and person == OTHER), len(words))
+    words = words[:stop]
     # In "لا تنسى إني ساكن ..." the negation belongs to the request.
-    me = re.search(r"\b(?:أني|إني|اني|أنني|إنني|انني) ", words)
+    me = next((t for t in tokens if t.start() < stop and _fold(t[0]) in {"اني", "انني"}), None)
     if me and asks_to_remember(words[:me.start()].rstrip() + ":", heading=True):
-        words = "أنا " + words[me.end():]
-    words = "".join("\n" if _reports(s) or re.search(r"\bsaying\b", s, re.I) else s for s in _sentences(words))
-    # A separate question follows the statement. A tag ("right?", "صح؟") still questions it.
-    return re.sub(r"[,،](?=[ \t]*+[^\s,،.!?؟]++[ \t]++[^,،.!?؟\n]*+[?؟])", ".", words)
+        words = "أنا" + words[me.end():]
+    return "".join(_home_sentence(s) for s in _sentences(words))
+
+
+def _users_verb(verb: str, before: list[str], person: str | None) -> bool:
+    """Check the verb, not a relative between it and the place ("I live with my parents")."""
+    from kazma_core.memory.clause_subject import OTHER, SPEAKER
+
+    if verb in _WE:
+        return True
+    if person == OTHER:
+        return False
+    if not verb.isascii():
+        return person == SPEAKER or not before or before[-1] in _BEFORE_A_MOVE
+    for word in reversed(before):
+        if word in {"i", "we", "i'm", "we're", "i've", "we've"}:
+            return True
+        if word in _NOT_MY_VERB:
+            return False
+    return all(w in _BEFORE_A_MOVE for w in before)
+
+
+def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
+    """Walk back from the proposed place to a home or move within the same clause."""
+    from kazma_core.memory.clause_subject import OTHER, _plain_word, names_a_person
+
+    for j in range(at - 1, max(-1, at - 10), -1):
+        word = words[j]
+        verb = _plain_word(word, _HOME_TERMS)
+        between = words[j + 1:at]
+        before = words[max(0, j - 9):j]
+        if verb in _HOME_IS and all(t in _HOME_FILL for t in between):
+            owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
+            if named[j] != OTHER and (not word.isascii() and owner != "من"
+                    or (owner in {"my", "our"} and {"is", ":"} & set(between))
+                    or (between == [":"] and (not before or before[-1] in ".!?\n"))):
+                return True
+        if verb in _MOVED:
+            if word.isascii() and words[at - 1] not in {"to", "the"}:
+                return False
+            if between[:1] in (["from"], ["من"]) and len(between) >= 3:
+                between = between[2:]
+            if any(t not in _MOVED_FILL for t in between):
+                return False
+        elif verb in _RENT:
+            if not {"apartment", "flat", "house", "home", "شقه", "بيت", "منزل"} & set(between):
+                return False
+        elif verb not in _LIVES and not (word == "lived" and {"have", "i've", "we've", "always"} & set(before[-2:])):
+            if word in ".!?؟،,;؛\n()" or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
+                return False
+            if word == "for" and between[:1] in (["me"], ["us"]) and before[-1:] == ["home"]:
+                return named[j] != OTHER and "is" in between and all(w in _HOME_FILL for w in between[1:])
+            together = j and words[j - 1] in _LIVES
+            family = {"with", "مع"} & set(before[-4:]) and words[j + 1] in {"my", "our", "the", "two", "three", "kids", "children"}
+            if word in _NEW_CLAUSE and not (together or family):
+                return False
+            if word.startswith("و") and len(word) > 3 and not (together or names_a_person(word)):
+                return False
+            continue
+        start = next((k + 1 for k in range(len(before) - 1, -1, -1) if before[k] in ".!?؟\n,:،"), 0)
+        return _users_verb(verb or word, before[start:], named[j])
+    return False
 
 
 def _beside_home(words: str, value: str) -> bool:
-    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, asserted, subjects
     from kazma_core.memory.outside_source import HOME_AFTER_PLACE
-    from kazma_core.memory.query_terms import without_prefix
 
-    stated = _said_now(words)
-    value = _users_spelling(value, words)
-    folded = fold_for_search(value)
-    for lead in _HOME_LEAD.finditer(words):
-        if not stated(lead.start()):
+    tokens = list(_TOKEN_RE.finditer(words))
+    raw = [t[0] for t in tokens]
+    folded = [_fold(t) or t for t in raw]
+    place = [_fold(t) for t in _TOKEN_RE.findall(value)]
+    if not place:
+        return False
+    named, stated = subjects(raw), asserted(raw)
+    for i in range(len(raw) - len(place) + 1):
+        if not stated[i] or any(_token_holds(folded[i + k], p) is None for k, p in enumerate(place)):
             continue
-        at = lead.end()
-        if (words[at:at + 4].lower() == "the " and not lead[0].lower().endswith(" to ")
-                and not value.lower().startswith("the ")):
-            at += 4
-        token = _SPELLED_WORD.match(words, at)
-        if token and without_prefix(fold_for_search(token[0]), "بل") == folded:
+        end = i + len(place)
+        if end < len(raw) and (folded[end] in _NOT_HOME or value.isascii() and raw[end][:1].isupper()):
+            continue  # the Dubai office, Kuwait City
+        if (i and folded[i - 1] == "مدينه") or folded[max(0, i - 2):i] == ["city", "of"]:
+            continue
+        if folded[end:end + 1] == ["."] and _ABBREVIATION.fullmatch(value) and end + 1 < len(raw):
+            continue
+        if any(folded[k:k + 3] == ["and", "back", "to"] for k in range(end, min(end + 5, len(raw)))):
+            continue
+        if _lives_there(folded, named, i) or HOME_AFTER_PLACE.match(words, tokens[end - 1].end()):
             return True
-        if not words.startswith(value, at):
-            continue
-        end = at + len(value)
-        if re.match(r"\w| [A-Z]", words[end:end + 2]):
-            continue  # Kuwait City is not Kuwait
-        if words.startswith(". ", end) and re.fullmatch(r"[A-Z]|St|Mt|Ft|Ste", value, re.I):
-            continue
-        return True
-    return any(stated(m.start()) and HOME_AFTER_PLACE.match(words, m.end())
-               for m in re.finditer(r"(?<!\w)" + re.escape(value), words, re.I))
+        if i and folded[0] in _ANSWER and all(t in {",", "،", ".", "!"} for t in folded[1:i] + folded[end:]):
+            return True
+    return False
 
 
 def _with_outside(user_text: str, outside: bool | None) -> bool:
@@ -1617,11 +1716,11 @@ def supports_home(subject: str, predicate: str, value: str, user_text: str, *, o
     if not is_users_home(subject, predicate) or not _with_outside(user_text, outside):
         return True
     words = _home_words(user_text)
-    if value.casefold() in {"slack", "سلاك"}:
+    if not words.strip() or value.casefold() in {"slack", "سلاك"}:
         return False
     for fact in extract_beliefs_heuristic(words):
         if is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
-            if not re.fullmatch(r"[A-Z]|St|Mt|Ft|Ste", value, re.I):
+            if not _ABBREVIATION.fullmatch(value):
                 return True
     return _beside_home(words, value)
 
