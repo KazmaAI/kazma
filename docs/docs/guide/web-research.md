@@ -74,8 +74,8 @@ still describe the current process. Opaque DDGS SDK fanout is skipped visibly.
 Automated crawls, Knowledge Library discovery/ingest and research saves enforce
 `robots.txt` for `KazmaBot` by default. Checks precede page-cache reuse and every
 content redirect or brokered browser asset. HTTP requests identify as KazmaBot.
-A missing file (404 or 410) allows crawling. A failed connection or a clipped
-policy stops it visibly. Disallowed pages report `robots_disallowed`;
+A missing file (404 or 410) allows crawling. A failed request, a server error, or
+a file that is clipped or isn't plain text stops it visibly. Disallowed pages report `robots_disallowed`;
 failed checks report `robots_unavailable`.
 
 Control-file requests are bounded to 500KiB, 15 seconds and five redirects,
@@ -133,11 +133,13 @@ Golden topics / scoring: `kazma_core.tools.research_eval`.
 
 ### Preflight (industry)
 
-`GET /api/research/ready` reports SearXNG config, DDG package, proxy, and
-hard-page backends, the acquisition policy, and whether usage/credit accounting
-is available. Unknown usage and balances are returned as unavailable, not zero.
-The deep pipeline runs the same check at start. It stops if no SearXNG URL is
-configured and the `duckduckgo_search` package is missing. Optional live micro-search:
+`GET /api/research/ready` reports SearXNG config, the built-in search worker,
+proxy, and hard-page backends, the acquisition policy, and whether usage/credit
+accounting is available. Unknown usage and balances are returned as unavailable,
+not zero. The deep pipeline runs the same check at start and stops with the reason
+if a required part isn't ready, for example the built-in search worker. A missing
+SearXNG URL doesn't stop it: search also tries local SearXNG addresses, Bing and
+Wikipedia. Optional live micro-search:
 `?live=1` or an explicit `research_readiness(probe_search=True)` call.
 Cached reads always honor `probe_search=False`; the former
 `KAZMA_RESEARCH_PREFLIGHT_LIVE` override is ignored. SearXNG credentials are
@@ -161,9 +163,10 @@ Deep runs can be started from the **Research** page (`/research`) without chat:
 
 Sessions survive restarts for list/detail. Live SSE is in-process only. The panel reconnects to the stream after a network drop and reads the saved status when you reopen a session.
 
-The results list shows papers and research runs, newest first. Below them,
-**Web searches from chat** shows saved result lists ("web search from chat · 8 results"),
-not research reports. Empty searches add no entry. Repeating a search on the
+The results list shows papers and research runs, newest first. Kazma also
+keeps the results of web searches it makes while answering in a chat. They are below,
+under **Web searches from chat** ("web search from chat · 8 results"), and aren't
+research reports. Empty searches add no entry. Repeating a search on the
 same topic can update its entry and keep the longer result text.
 
 When the agent runs a research in chat and then makes its paper into a PDF or
@@ -329,12 +332,13 @@ Chromium where needed. Public websites still require network access. Search engi
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
 
-For an HTML page blocked with HTTP 403, Kazma tries its own browser once.
+An HTML page that answers HTTP 403 is asked once, then Kazma tries its own browser once.
 If that is refused too, or can't run, Kazma remembers the address for 30 minutes,
 for this space and until a restart. Two different refused pages close the whole site
 for that time; a page that opens before that ends the count. A refusal counts only for
-the name that got it: KazmaBot in saves and research, a browser's name in the chat. A
-hosted reader that you allow can still be asked when robots enforcement is off. Knowledge imports and crawls keep their own rules.
+the name that got it: KazmaBot in saves and research, a browser's name in the chat. In
+the chat, a hosted reader that you allow is still asked. In saves and research it is
+asked only when robots enforcement is off. Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
@@ -514,7 +518,7 @@ are required in addition to the settings below.
 | **Quick** | “look up”, short questions | Free-form tools; 1–2 hops OK |
 | **Deep / paper** | “research thoroughly”, “comprehensive report”, **`/research deep <topic>`**, or tool `run_research_pipeline` | Multi-query search → full-page acquire → digests → **LLM synthesis** → report under `research/reports/` |
 
-The supervisor also has a **soft depth gate**: by default, deep-worded requests that only ran `web_search` get one system nudge to fetch ≥2 full sources before concluding (`KAZMA_RESEARCH_MIN_SOURCES`, `KAZMA_RESEARCH_SOFT_NUDGE`).
+The supervisor also has a **soft depth gate**: by default, deep-worded requests that only ran `web_search` or `knowledge_search` get one system nudge to fetch ≥2 full sources before concluding (`KAZMA_RESEARCH_MIN_SOURCES`, `KAZMA_RESEARCH_SOFT_NUDGE`).
 
 ### Synthesis tools
 

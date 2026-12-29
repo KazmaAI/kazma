@@ -85,7 +85,7 @@ each one stops.
   by another actor answers `idempotency_conflict`. The operations audit trail
   is admin-only. With Spaces enforced, the Web page, chat and the agent’s tools
   act for the member in the current space. On a single-operator install with
-  Spaces off, they act for the owner. Older documents get an audited `owner`
+  Spaces off, they act for the owner, not for each chat user. Older documents get an audited `owner`
   ACL row for that account (`documents.principal`). With platform users and
   Spaces off, the Web page uses the signed-in account. Chat and the agent
   refuse document requests in that mode.
@@ -467,7 +467,7 @@ review NOT RUN.
    readiness `worker_isolation.ready` and `image_code_matches: true`, and set
    `security.execution.container_required` so the `process` profile is refused.
 2. **Install ClamAV** for production. Start the local `clamd` daemon or install
-   `clamscan` for individual scans. Verify
+   `clamscan` (on the PATH or in ClamAV's install folder) for individual scans. Verify
    readiness `malware.available` and set `documents.security.malware_scan=on`
    (or keep `auto` with `documents.security.malware_fail_closed=true`, the
    default under `KAZMA_PRODUCTION=1`).

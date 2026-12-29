@@ -60,8 +60,8 @@ def _tier_label(name: str) -> str:
 _CATALOG_DESCRIPTIONS = {
     "config_save": (
         "Save a configuration setting to the persistent settings store. Kazma checks the key and "
-        "value before saving. Manage Telegram and Discord allowed users and Discord tokens in "
-        "Settings."
+        "value before saving. The tool refuses secrets and keys that decide access, such as a chat "
+        "app's allowed users. Change those in Settings."
     ),
     "read_url_to_file": (
         "Save a URL extract (.md or .txt). Clipped results say partial. Args: url, path "
@@ -219,7 +219,7 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "",
         "> Exhaustive tool list extracted from `LocalToolRegistry` and native skill manifests. "
         "Regenerate with `python scripts/generate_tools_catalog.py`. "
-        "The default tier comes from `TOOL_TIERS` and `CANONICAL_DANGER_TOOLS`. A `write` tier can change data. See "
+        "The default tier comes from `TOOL_TIERS` and `CANONICAL_DANGER_TOOLS`. A `write` tool can change data. A **danger** tool asks for approval by default. See "
         "[Security & Safety](../guide/security-and-safety).",
         "",
         "## How tools run",
@@ -305,7 +305,7 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "- Name patterns containing write/exec/delete → danger",
         "- read/list/get → often safe",
         "- Unknown → danger (fail-closed)",
-        "- Chat asks for approval unless the operator lists the tool in `KAZMA_MCP_SAFE_ALLOWLIST`. With Spaces enforced, calls outside the owner’s personal space always ask.",
+        "- In a chat every MCP tool asks unless the operator listed it in `KAZMA_MCP_SAFE_ALLOWLIST` or you already allowed it in this chat (**Allow tool**, **Approve for task** or YOLO). With Spaces on, the list counts only in the owner's own space.",
         "",
         "See [Skills, MCP & Tools](../guide/skills-mcp-and-tools).",
         "",

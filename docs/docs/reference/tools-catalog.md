@@ -7,7 +7,7 @@ description: Complete catalog of built-in agent tools and native skill tools
 
 > This page is published at [kazma.ai/docs/tools-catalog/](https://kazma.ai/docs/tools-catalog/) ([Arabic](https://kazma.ai/ar/docs/tools-catalog/)).
 
-> Exhaustive tool list extracted from `LocalToolRegistry` and native skill manifests. Regenerate with `python scripts/generate_tools_catalog.py`. The default tier comes from `TOOL_TIERS` and `CANONICAL_DANGER_TOOLS`. A `write` tier can change data. See [Security & Safety](../guide/security-and-safety).
+> Exhaustive tool list extracted from `LocalToolRegistry` and native skill manifests. Regenerate with `python scripts/generate_tools_catalog.py`. The default tier comes from `TOOL_TIERS` and `CANONICAL_DANGER_TOOLS`. A `write` tool can change data. A **danger** tool asks for approval by default. See [Security & Safety](../guide/security-and-safety).
 
 ## How tools run
 
@@ -56,7 +56,7 @@ description: Complete catalog of built-in agent tools and native skill tools
 | `current_datetime` | utility | read | Get the current date, time, and timezone in ISO-8601 format. |
 | `use_tools` | utility | read | Offer a family of tools that is not in your current tool list; they are yours from your next step in this turn, with the family's guide. Only some families are offered on each call, to keep calls small. Call this when the work needs a tool you do not have, instead of telling the person you cannot,… |
 | `mcp_test_server` | system | write | Test a configured MCP server connection: runs the real initialize → tools/list handshake and reports tool count or the exact error (auth failure, spawn error, timeout). Use this when asked to test/check/verify an MCP server — do NOT probe the server URL with curl/python_exec (sandboxed). |
-| `config_save` | system | **danger** | Save a configuration setting to the persistent settings store. Kazma checks the key and value before saving. Manage Telegram and Discord allowed users and Discord tokens in Settings. |
+| `config_save` | system | **danger** | Save a configuration setting to the persistent settings store. Kazma checks the key and value before saving. The tool refuses secrets and keys that decide access, such as a chat app's allowed users. Change those in Settings. |
 | `config_read` | system | read | Read a configuration setting from the persistent settings store. Returns a structured status so you can tell missing vs unset vs set: status=missing (key never stored), unset (key present but empty), set (has a value), or secret (value exists but is hidden). Use for allowed users, agent.personality… |
 | `shell_exec` | system | **danger** | Execute a shell command (allowlisted binaries only) and return stdout+stderr. Prefer native tools first: file_list/file_read/file_search/file_write, git_status/git_*, python_exec/code_exec, install_agent_skill. Do NOT use shell for: cd (not allowed — cwd is already the workspace), cat/ls (use file_… |
 | `spawn_agent` | delegation | write | Spawn a sub-agent to handle a focused task independently. The sub-agent has its own context and tools. Use this for research, code generation, file operations, or any task that benefits from dedicated focus. Returns a summary when done. |
@@ -274,7 +274,7 @@ MCP servers configured under `mcp.servers` in `kazma.yaml` contribute tools at r
 - Name patterns containing write/exec/delete → danger
 - read/list/get → often safe
 - Unknown → danger (fail-closed)
-- Chat asks for approval unless the operator lists the tool in `KAZMA_MCP_SAFE_ALLOWLIST`. With Spaces enforced, calls outside the owner’s personal space always ask.
+- In a chat every MCP tool asks unless the operator listed it in `KAZMA_MCP_SAFE_ALLOWLIST` or you already allowed it in this chat (**Allow tool**, **Approve for task** or YOLO). With Spaces on, the list counts only in the owner's own space.
 
 See [Skills, MCP & Tools](../guide/skills-mcp-and-tools).
 
