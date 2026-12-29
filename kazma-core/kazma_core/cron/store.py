@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1312,6 +1313,9 @@ class SQLiteCronStore:
             self._db = None
 
 
+_JOURNAL_ERRORS = (sqlite3.Error, OSError, RuntimeError, ValueError, OverflowError)
+
+
 async def answer_journal(job: ScheduledJob) -> str:
     """Bind a new answer to the journal present before its run starts."""
     if job.kind != "task" or not _looks_recurring(job.timing):
@@ -1320,7 +1324,7 @@ async def answer_journal(job: ScheduledJob) -> str:
 
     try:
         return await asyncio.to_thread(forget_journal.copy_origin, initialize=not job.last_result_journal)
-    except Exception as exc:
+    except _JOURNAL_ERRORS as exc:
         logger.warning("[cron] cannot date answer against forget journal (%s)", type(exc).__name__)
         return ""
 
@@ -1335,7 +1339,7 @@ async def _checked_answer(tenant_id: str, answer: str, due_at: str, origin: str)
     try:
         invalid = await asyncio.to_thread(
             forget_journal.copy_invalidated_since, tenant_id, since=due.timestamp(), origin=origin)
-    except Exception as exc:
+    except _JOURNAL_ERRORS as exc:
         logger.warning("[cron] omitting previous answer: forget journal unavailable (%s)", type(exc).__name__)
         return ""
     return "" if invalid else answer
