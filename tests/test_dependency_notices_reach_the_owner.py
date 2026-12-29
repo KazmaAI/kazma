@@ -74,7 +74,8 @@ def test_a_new_advisory_is_told_once_with_its_fix(alerts):
     assert len(alerts) == 1
     key, detail = alerts[0]
     assert key == "security.advisories_new"
-    assert "pyjwt 2.10.0" in detail and "GHSA-test-jwt1-0001" in detail and "2.12.0" in detail
+    assert "pyjwt 2.10.0" in detail and "GHSA-test-jwt1-0001" in detail
+    assert "Wait for the next Kazma version" in detail and "uv pip install" not in detail
     # The next day, the same advisory: quiet.
     assert advisory_watch.advisory_sweep(now=T0 + DAY + 1, audit=lambda: _report(PYJWT)) == "quiet"
     assert len(alerts) == 1
@@ -86,7 +87,7 @@ def test_one_alert_per_check_names_only_what_is_new(alerts):
     assert len(alerts) == 2
     detail = alerts[1][1]
     assert "lxml 5.1.0" in detail and "somepkg 1.0.0" in detail and "pyjwt" not in detail
-    assert "no fixed version released yet" in detail
+    assert "Nothing now" in detail and "uv pip install" not in detail
 
 
 def test_the_check_runs_once_a_day(alerts):
@@ -118,9 +119,10 @@ def test_the_fix_names_the_update_only_when_a_floor_covers_it(alerts, monkeypatc
     monkeypatch.setattr(install_requirements, "unmet_requirements", lambda *_a, **_k: [covered])
     advisory_watch.advisory_sweep(now=T0, audit=lambda: _report(PYJWT, LXML))
     detail = alerts[0][1]
-    pyjwt_part, lxml_part = detail.split("; ")[0], detail.split("; ")[1]
-    assert "kazma_cli update" in pyjwt_part and "uv pip install" not in pyjwt_part
-    assert 'uv pip install' in lxml_part and '"lxml>=5.3.1"' in lxml_part
+    pyjwt_at, lxml_at = detail.index("Part: pyjwt"), detail.index("Part: lxml")
+    pyjwt_part, lxml_part = detail[pyjwt_at:lxml_at], detail[lxml_at:]
+    assert "Update Kazma" in pyjwt_part and "uv pip install" not in pyjwt_part
+    assert "Wait for the next Kazma version" in lxml_part and "uv pip install" not in lxml_part
 
 
 def test_negative_control_the_boot_check_alone_says_nothing(alerts):

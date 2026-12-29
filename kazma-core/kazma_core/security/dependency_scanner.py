@@ -78,6 +78,8 @@ class Vulnerability:
     summary: str = ""
     fixed_version: str | None = None
     aliases: tuple[str, ...] = ()
+    #: The notice's own word, or "" when it gives none. Never treated as harmless.
+    severity: str = ""
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,16 @@ async def _advisory_ids(
     return ids
 
 
+def _advisory_rating(record: dict[str, Any]) -> str:
+    """The notice's own rating word, or "" when it gives none. Not rewritten to low."""
+    for bucket in (record.get("database_specific"), record.get("ecosystem_specific")):
+        if isinstance(bucket, dict):
+            word = str(bucket.get("severity") or "").strip().lower()
+            if word:
+                return word
+    return ""
+
+
 def _fixed_version(advisory: dict[str, Any], package: str) -> str | None:
     """The first version that fixes *advisory* for *package*, if OSV says."""
     for affected in advisory.get("affected") or ():
@@ -321,6 +333,7 @@ async def _audit_packages(
                 summary=str(record.get("summary") or "")[:300],
                 fixed_version=max(fixes, key=_version_key) if fixes else None,
                 aliases=tuple(sorted(set(group) - {vuln_id})),
+                severity=_advisory_rating(record),
             ))
     return DependencyReport(total=len(packages), vulnerabilities=vulns)
 

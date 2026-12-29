@@ -11,10 +11,9 @@ saw a notice.
 day it asks OSV about every installed version (the security report's own
 :func:`~kazma_core.security.dependency_scanner.audit_installed`), and an
 advisory it has not told before -- reviewed ones
-(``REVIEWED_ADVISORIES``) never -- is told in ONE ops alert per check,
-naming each package, its installed and fixed versions, and what fixes it:
-the update when this build's floor already requires the fix, the package
-upgrade when no floor reaches it yet. One alert per check, never one per
+(``REVIEWED_ADVISORIES``) never -- is told in ONE ops alert per check.
+The notice names the part, its danger and one step, never a hand install.
+One alert per check, never one per
 advisory: the first check on an install can find a dozen, and a channel
 that sends a dozen messages at once is a channel the owner mutes (§33).
 
@@ -38,6 +37,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import time
 from collections.abc import Callable
 from importlib import metadata
@@ -57,6 +57,11 @@ _RETRY_AFTER_S = 3600.0
 #: Bounds on what is kept: every open advisory a sane install could have.
 _KEEP_OPEN = 50
 _SUMMARY_CHARS = 160
+#: Extra-only requirement for a package, or None when it could not be judged.
+_HIDDEN: dict[str, bool | None] = {}
+_ADVISORY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,64}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_RATINGS = {"low": "low", "medium": "medium", "moderate": "medium", "high": "high", "critical": "critical"}
 
 
 def _key(package: str, vuln_id: str) -> str:
@@ -132,24 +137,65 @@ def _requires(dist: Any, package: str) -> bool:
     return False
 
 
+def _extra_only(dist: Any, package: str) -> bool | None:
+    """An extra of *dist* names *package*. None when a line cannot be judged."""
+    from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    found = False
+    for line in dist.requires or ():
+        try:
+            req = Requirement(line)
+        except InvalidRequirement:
+            if package in str(line).lower().replace("_", "-"):
+                return None
+            continue
+        if canonicalize_name(req.name) != package or req.marker is None:
+            continue
+        try:
+            if req.marker.evaluate({"extra": ""}):
+                continue
+        except (UndefinedComparison, UndefinedEnvironmentName):
+            return None
+        if "extra" in str(req.marker):
+            found = True
+    return found
+
+
 @functools.lru_cache(maxsize=128)
 def _brought_by(package: str) -> tuple[bool, tuple[str, ...]]:
     """What brings *package* into this install, from the installed
     dependency graph: whether one of Kazma's own packages requires it
     directly, and the other installed packages that require it (sorted).
+    An extra-only requirement is noted in :data:`_HIDDEN`.
     Cached: what is installed changes only with an update and a restart."""
     from packaging.utils import canonicalize_name
 
     wanted = canonicalize_name(package)
     direct, parents = False, set()
-    for dist in metadata.distributions():
+    hidden: bool | None = False
+    try:
+        dists = list(metadata.distributions())
+    except (OSError, ValueError):
+        _HIDDEN[wanted] = None
+        return False, ()
+    for dist in dists:
         name = str(dist.metadata["Name"] or "")
-        if not name or canonicalize_name(name) == wanted or not _requires(dist, wanted):
+        if not name or canonicalize_name(name) == wanted:
             continue
-        if canonicalize_name(name).startswith("kazma"):
-            direct = True
-        else:
-            parents.add(name)
+        if _requires(dist, wanted):
+            if canonicalize_name(name).startswith("kazma"):
+                direct = True
+            else:
+                parents.add(name)
+            continue
+        extra = _extra_only(dist, wanted)
+        if extra is None:
+            hidden = None
+        elif extra and hidden is False:
+            hidden = True
+    _HIDDEN[wanted] = hidden
     return direct, tuple(sorted(parents, key=str.lower))
 
 
@@ -194,14 +240,140 @@ def _still_open(item: dict[str, Any]) -> bool:
         return True
 
 
-def _fix_for(package: str, version: str, fixed: str | None, unmet: set[str], python: str, update: str) -> str:
-    """What fixes one advisory, in the owner's words."""
-    if fixed is None:
-        return _no_fix_words(package, version)
-    if package in unmet:
-        return f"fixed in {fixed}, which this build already requires. {update}"
-    return (f'fixed in {fixed}, which no Kazma floor requires yet: upgrade it with Kazma '
-            f'stopped, uv pip install --python {python} "{package}>={fixed}"')
+def _switched_extras() -> set[str] | None:
+    """Extras the owner switched on, or None when that list was not kept."""
+    from kazma_core.config_store import get_config_store
+
+    raw = get_config_store().get("system.installed_extras")
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    if not isinstance(raw, list):
+        return None
+    return {str(item).strip().lower() for item in raw if str(item).strip()}
+
+
+def _declared_use(package: str) -> bool | None:
+    """True when base or a switched-on extra declares *package*. None if unreadable."""
+    from packaging.utils import canonicalize_name
+
+    from kazma_core.install_requirements import declared_packages
+
+    try:
+        groups = declared_packages()
+    except (OSError, ValueError):
+        return None
+    wanted = canonicalize_name(package)
+    extras: list[str] = []
+    for group, names in groups.items():
+        if wanted not in {canonicalize_name(name) for name in names}:
+            continue
+        if group == "base":
+            return True
+        extras.append(str(group).lower())
+    if not extras:
+        return False
+    switched = _switched_extras()
+    if switched is None:
+        return None
+    return any(group in switched for group in extras)
+
+
+def _left_over(package: str) -> bool:
+    """True only when both readers know nothing asks. Unknown is not left over."""
+    from packaging.utils import canonicalize_name
+
+    direct, parents = _brought_by(package)
+    if direct or parents:
+        return False
+    if _HIDDEN.get(canonicalize_name(package)) is not False:
+        return False
+    return _declared_use(package) is False
+
+
+def _choose(package: str, fixed: str | None, unmet: set[str]) -> str:
+    from packaging.utils import canonicalize_name
+
+    if _left_over(package):
+        return "nothing"
+    if not fixed:
+        return "none"
+    if canonicalize_name(package) in unmet:
+        return "update"
+    return "wait"
+
+
+def _data(value: object, limit: int = 80) -> str:
+    """A name from outside, short, with no control character and no address."""
+    text = _CONTROL.sub("", str(value or "")).replace("https://", "").replace("http://", "")
+    text = " ".join(text.split())
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")[:limit]
+
+
+def _notice_url(vuln_id: str) -> str:
+    """The notice's own address, or "" when the id is not one."""
+    if not _ADVISORY_ID.fullmatch(vuln_id or ""):
+        return ""
+    if vuln_id.startswith("GHSA-"):
+        return f"https://github.com/advisories/{vuln_id}"
+    return f"https://osv.dev/vulnerability/{vuln_id}"
+
+
+def _title(lang: str) -> str:
+    from kazma_core.observability.alert_catalog import entry_for
+
+    entry = entry_for("security.advisories_new")
+    return entry.title_ar if lang == "ar" else entry.title
+
+
+def _plain_no_fix(lang: str, package: str, version: str) -> str:
+    """No repair yet, in the words the packages page already uses."""
+    from kazma_ui.i18n import t
+
+    direct, parents = _brought_by(package)
+    name = _data(package)
+    state = t("packages.advisory.no_fix", lang, version=_data(version or "?"))
+    if direct:
+        meanwhile = t("packages.advisory.meanwhile_direct", lang, package=name)
+    elif parents:
+        shown = ", ".join(_data(parent) for parent in parents)
+        meanwhile = t("packages.advisory.meanwhile_through", lang, package=name, parents=shown)
+    else:
+        meanwhile = t("packages.advisory.meanwhile_watch", lang)
+    return f"{state} {meanwhile}"
+
+
+def _step_text(lang: str, step: str, package: str, version: str) -> str:
+    from kazma_ui.i18n import t
+
+    if step == "none":
+        return _plain_no_fix(lang, package, version)
+    return t(f"advisories.step.{step}", lang)
+
+
+def _danger(lang: str, step: str, rating: object) -> str:
+    from kazma_ui.i18n import t
+
+    if step == "nothing":
+        return t("advisories.danger.leftover", lang)
+    word = _RATINGS.get(str(rating or "").strip().lower(), "unknown")
+    return t(f"advisories.danger.{word}", lang)
+
+
+def _block(lang: str, package: str, version: str, vuln_id: str, step: str, rating: object) -> str:
+    from kazma_ui.i18n import t
+
+    part = _data(f"{package} {version}".strip())
+    if lang == "ar" and part:
+        part = "\u200e" + part
+    lines = [
+        t("advisories.part", lang, part=part),
+        t("advisories.danger", lang, danger=_danger(lang, step, rating)),
+        t("advisories.do", lang, step=_step_text(lang, step, package, version)),
+    ]
+    url = _notice_url(vuln_id)
+    if url:
+        lines.append(url)
+    return "\n".join(lines)
 
 
 def _audit() -> Any:
@@ -230,38 +402,39 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
         logger.info("[advisories] OSV could not be asked (%s); asked again in an hour", exc)
         return "osv_unavailable"
 
-    from kazma_core.install_requirements import _install_python, _update_instructions, unmet_requirements
-    from kazma_core.paths import installed_project_root
+    from packaging.utils import canonicalize_name
 
-    root = installed_project_root()
-    unmet = {u.name for u in unmet_requirements(root)}
-    python = _install_python(root)
-    update = _update_instructions(root)
+    from kazma_core.install_requirements import unmet_requirements
+    from kazma_core.paths import installed_project_root
+    from kazma_ui.i18n import install_language, t
+
+    lang = install_language()
+    unmet = {canonicalize_name(u.name) for u in unmet_requirements(installed_project_root())}
     told = set(state.get("told") or ())
     before = {_key(str(o.get("package")), str(o.get("id"))): o
               for o in state.get("open") or () if isinstance(o, dict)}
     open_now: list[dict[str, Any]] = []
-    new_lines: list[str] = []
+    blocks: list[str] = []
     for vuln in report.open_vulnerabilities:
         key = _key(vuln.package, vuln.vuln_id)
+        if any(_key(item["package"], item["id"]) == key for item in open_now):
+            continue
+        step = _choose(vuln.package, vuln.fixed_version, unmet)
+        prior = before.get(key) or {}
+        released = bool(vuln.fixed_version) and key in told and key in before and not prior.get("fixed")
         item = {
             "package": vuln.package, "version": vuln.version, "id": vuln.vuln_id,
             "fixed": vuln.fixed_version, "summary": (vuln.summary or "")[:_SUMMARY_CHARS],
-            "fix": _fix_for(vuln.package, vuln.version, vuln.fixed_version, unmet, python, update),
+            "fix": _step_text("en", step, vuln.package, vuln.version),
         }
-        prior = before.get(key) or {}
-        released = bool(vuln.fixed_version) and key in told and key in before and not prior.get("fixed")
         if released or prior.get("fix_released_at"):
             item["fix_released_at"] = now if released else prior["fix_released_at"]
-        if key not in {_key(o["package"], o["id"]) for o in open_now}:
-            open_now.append(item)
-        if key not in told:
-            new_lines.append(f"{vuln.package} {vuln.version}: {vuln.vuln_id} -- {item['fix']}")
-        elif released:
-            # The day a release fixes what had no fix: said once, in the same
-            # alert. The bump itself is a uv.lock change.
-            new_lines.append(f"{vuln.package} {vuln.version}: {vuln.vuln_id} -- a fixed version is released: "
-                             f"{item['fix']}")
+        open_now.append(item)
+        if key not in told or released:
+            block = _block(lang, vuln.package, vuln.version, vuln.vuln_id, step, getattr(vuln, "severity", ""))
+            if released:
+                block += "\n" + t("advisories.released", lang, version=_data(vuln.fixed_version))
+            blocks.append(block)
     state.update({
         "checked_at": now,
         "open": open_now[:_KEEP_OPEN],
@@ -269,16 +442,14 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
         # (a downgrade) is told again.
         "told": sorted({_key(o["package"], o["id"]) for o in open_now}),
     })
-    if not new_lines:
+    if not blocks:
         _write_state(state)
         return "quiet"
     from kazma_core.observability.ops_alerts import alert  # never raises
 
-    detail = (f"{len(new_lines)} new advisory(ies) against the installed packages: "
-              + "; ".join(new_lines[:_KEEP_OPEN]))
-    alert("security.advisories_new", "A dependency advisory affects this install", detail,
-          severity="warn", cooldown_s=0.0, max_detail=3500)
-    logger.warning("[advisories] %s", detail)
+    detail = "\n\n".join(blocks[:_KEEP_OPEN])
+    alert("security.advisories_new", _title(lang), detail, severity="warn", cooldown_s=0.0, max_detail=3500)
+    logger.warning("[advisories] told %d notice(s)", len(blocks))
     # Told only once the alert was handed on: a crash before it tells again.
     _write_state(state)
     return "told"
