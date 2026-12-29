@@ -289,6 +289,10 @@ def _voices_by_script() -> dict[str, str]:
         return {}
 
 
+def _provider_or_edge(provider: str) -> str:
+    return provider if get_tts_provider(provider) is not None else "edgetts"
+
+
 async def _speaker_for(provider: str, text: str, voice: str) -> tuple[str, str]:
     """The provider and voice that read *text*: a voice of its language when
     none is pinned (:func:`pick_voice_for_text`; an Arabic reply went to the
@@ -296,7 +300,9 @@ async def _speaker_for(provider: str, text: str, voice: str) -> tuple[str, str]:
     hands over to :func:`tts_provider_instead`, with that provider's voice
     (a stopped provider's voice names are its own)."""
     if provider not in stopped_tts_providers():
-        return provider, pick_voice_for_text(text, voice, provider, await asyncio.to_thread(_voices_by_script))
+        # Both the complete clip and the stream use Edge for an unknown service.
+        reader = _provider_or_edge(provider)
+        return provider, pick_voice_for_text(text, voice, reader, await asyncio.to_thread(_voices_by_script))
     instead = await asyncio.to_thread(tts_provider_instead, provider)
     _replaced.set((provider, instead))
     if (provider, instead) not in _said_replaced:
@@ -382,7 +388,7 @@ async def synthesize_stream(
     _replaced.set(None)
     provider, voice = await _speaker_for(provider, reply or text, voice)
     replaced = _replaced.get()
-    name = provider if get_tts_provider(provider) is not None else "edgetts"
+    name = _provider_or_edge(provider)
     if name == "edgetts":
         try:
             import edge_tts  # type: ignore[import-untyped]

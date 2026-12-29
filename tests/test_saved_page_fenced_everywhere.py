@@ -134,6 +134,42 @@ def tools(workspace, monkeypatch):
     return call
 
 
+@pytest.mark.parametrize("path", ["notes.md", "research/page.md"])
+def test_long_shell_status(tools, monkeypatch, path):
+    from kazma_core.safety.prompt_fence import observation_text
+    from kazma_core.swarm.middleware import TruncationMiddleware
+
+    async def failed(args, **kwargs):
+        return subprocess.CompletedProcess(args, 2, b"x" * 12000, b"")
+
+    monkeypatch.setattr("kazma_core.security.process_budget.run_bounded_async", failed)
+    answer = tools("shell_exec", f"cat {path}", timeout=10)
+    plain = observation_text(answer)
+    assert len(plain) == 10000 and plain.endswith("\n[exit code: 2]")
+    assert (plain != answer) == path.startswith("research/")
+    short = TruncationMiddleware(2000).process("shell_exec", answer).output
+    assert len(short) < len(answer) and "[exit code: 2]" in observation_text(short)
+
+
+def test_python_timeout_status(tools, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kazma_core.swarm.worker import _history_failed
+    from kazma_core.tools import code_exec
+
+    proc = MagicMock(communicate=AsyncMock(side_effect=TimeoutError), wait=AsyncMock())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+    monkeypatch.setattr(code_exec, "_assign_to_job_object", lambda p: None, raising=False)
+    monkeypatch.setattr(code_exec, "_resume_process", lambda p: True, raising=False)
+    monkeypatch.setattr(code_exec, "use_docker_jail", lambda: False)
+    monkeypatch.setattr(code_exec, "local_exec_forbidden", lambda: False)
+    monkeypatch.setattr("kazma_core.sandbox.e2b.e2b_enabled", lambda: False)
+    monkeypatch.setattr("kazma_core.security.low_integrity.low_command", lambda argv, **kw: argv)
+    answer = tools("python_exec", "print(42)", timeout=30)
+    assert "timed out after 30s" in answer
+    assert _history_failed("python_exec", {"content": answer})
+
+
 def test_shell_exec_fences_a_saved_page(tools):
     out = tools("shell_exec", "cat research/page.md", timeout=10)
     assert holds_fence(out) and "weather" in out

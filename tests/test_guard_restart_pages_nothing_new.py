@@ -55,6 +55,46 @@ def _hold_until(g, *, then):
 # -- the pause ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("record", "minutes"), [
+    ("broken", None), ("{}", None), ('{"since": 1900000000}', None), ('{"since": 1800000000}', 60),
+])
+def test_pause_reminder_only_counts_from_a_known_start(monkeypatch, tmp_path, record, minutes):
+    pages: list[str] = []
+    g = _guard(monkeypatch, pages)
+    path = tmp_path / "pause"
+    path.write_text(record, encoding="utf-8")
+    monkeypatch.setattr(guard, "_pause_path", lambda: path)
+    elapsed = 0
+    clock = SimpleNamespace(monotonic=lambda: elapsed, time=lambda: 1800000000 + elapsed)
+    monkeypatch.setattr(guard, "time", clock)
+    logged = []
+
+    def log(level, event, **fields):
+        if event == "maintenance.still_paused":
+            logged.append(fields["minutes"])
+
+    g.log = log
+
+    def advance():
+        nonlocal elapsed
+        elapsed += 3600
+        if elapsed >= 10800:
+            g._stop = True
+
+    _hold_until(g, then=advance)
+    assert g._await_resume()
+    reminders = [page for page in pages if "still paused" in page]
+    assert len(reminders) == 2
+    if minutes is None:
+        assert logged == [None, None]
+        assert all("start time is unknown" in page and " min" not in page for page in reminders)
+    else:
+        assert logged == [minutes, minutes + 60]
+        for page, count in zip(reminders, logged, strict=True):
+            assert f"Paused for {count} min" in page
+    assert all("not being supervised" in page for page in reminders)
+
+
 def test_a_guard_restarted_while_paused_does_not_announce_the_pause_again(monkeypatch):
     pages: list[str] = []
     guard.write_pause("guard update", 600)

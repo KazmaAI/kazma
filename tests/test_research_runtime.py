@@ -359,6 +359,9 @@ async def test_preflight_requires_an_explicit_boolean_ready_receipt(controlled, 
     monkeypatch.setattr('kazma_core.tools.research_planner.plan_research_queries', forbidden)
     report = await pipeline.run_research_pipeline('invalid readiness')
     assert report.startswith('Error:') and not (controlled / 'research').exists()
+    if receipt == {'ready': False}:
+        assert 'duckduckgo' not in report.lower()
+        assert '/api/research/ready' in report
 
 
 @pytest.mark.asyncio

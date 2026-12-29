@@ -188,6 +188,9 @@ def apply_repl_line(line: str, thread_id: str) -> tuple[str, str | None]:
 
 def prompt_from_acp_blocks(prompt: Any) -> str:
     """Flatten ACP ``session/prompt`` content blocks to text."""
+    from kazma_core.agent.attached_text import file_label
+    from kazma_core.safety.prompt_fence import format_untrusted_block
+
     if isinstance(prompt, str):
         return prompt.strip()
     if not isinstance(prompt, list):
@@ -202,16 +205,15 @@ def prompt_from_acp_blocks(prompt: Any) -> str:
         kind = str(block.get("type") or "")
         if kind == "text":
             parts.append(str(block.get("text") or ""))
-        elif kind == "resource":
-            res = block.get("resource") if isinstance(block.get("resource"), dict) else {}
+        elif kind in ("resource", "resource_link"):
+            res = block if kind == "resource_link" else block.get("resource")
+            if not isinstance(res, dict):
+                continue
             uri = str(res.get("uri") or "")
-            text = str(res.get("text") or "")
-            if text:
-                parts.append(f"Attached {uri}:\n{text}" if uri else text)
-        elif kind == "resource_link":
-            uri = str(block.get("uri") or "")
-            if uri:
-                parts.append(f"[resource {uri}]")
+            text = str(res.get("text") or "") if kind == "resource" else ""
+            if uri or text:
+                body = f"{file_label(uri)}\n{text}" if uri else text
+                parts.append(format_untrusted_block(body, source="document_attachment"))
     return "\n".join(p for p in parts if p).strip()
 
 
@@ -620,19 +622,27 @@ async def _run_ask_in_scope(
             await asyncio.to_thread(enable_plan_mode, thread_id, actor="cli")  # settings (audit 2026-10-26 AUD-111)
         except Exception:
             logger.debug("[ask] plan mode enable failed", exc_info=True)
+    safety = None
     if opts.yolo:
-        try:
-            from kazma_core.safety.yolo import enable_yolo
+        from kazma_core.safety.yolo import YoloDisabledError, enable_yolo
+        from kazma_core.swarm.safety import get_safety
 
-            await asyncio.to_thread(enable_yolo, thread_id, actor="cli")
-        except Exception:
-            logger.debug("[ask] yolo enable failed", exc_info=True)
         try:
-            from kazma_core.swarm.safety import get_safety
-
-            get_safety().allow_headless_danger = True
+            grant = await asyncio.to_thread(enable_yolo, thread_id, actor="cli")
+            if not grant.get("active"):
+                raise YoloDisabledError(grant.get("error") or "YOLO is not active.")
+            safety = get_safety()
+            previous = safety.allow_headless_danger
+            safety.allow_headless_danger = True
+        except YoloDisabledError as exc:
+            reason = str(exc) or "YOLO is not active."
         except Exception:
-            logger.debug("[ask] allow_headless_danger failed", exc_info=True)
+            reason = "Kazma could not enable YOLO. Check the settings store and try again."
+        else:
+            reason = ""
+        if reason:
+            _emit(on_event, {"event": "error", "text": reason})
+            return AskResult(ok=False, text=reason, thread_id=thread_id, error=reason)
     try:
         reply = await _invoke_supervisor(
             text,
@@ -660,6 +670,9 @@ async def _run_ask_in_scope(
             ok=False, text=msg, thread_id=thread_id, error=str(exc),
             plan=opts.plan, yolo=opts.yolo,
         )
+    finally:
+        if safety is not None:
+            safety.allow_headless_danger = previous
     _emit(on_event, {
         "event": "done",
         "ok": True,
@@ -709,10 +722,15 @@ async def _invoke_supervisor(
     hitl = None
     checkpointer: Any = None
     if not yolo:
-        hitl = await asyncio.to_thread(get_hitl_config, agent.config.raw)
-        if isinstance(hitl, dict) and not hitl.get("enabled", True):
+        # Read the installation settings independently of the caller's YOLO window.
+        caller = set_current_thread_id(None)
+        try:
+            hitl = await asyncio.to_thread(get_hitl_config, agent.config.raw)
+        finally:
+            reset_current_thread_id(caller)
+        if hitl["enabled"] is False:
             hitl = None
-        if hitl:
+        else:
             from langgraph.checkpoint.memory import MemorySaver
 
             from kazma_core.checkpoint_serde import kazma_checkpoint_serde
@@ -772,7 +790,9 @@ async def _invoke_supervisor(
     from kazma_core.background import spawn_background
     from kazma_core.language_lock import detect_user_language
 
-    _plan_lang = "ar" if detect_user_language(prompt) == "ar" else "en"
+    from kazma_core.memory.own_words import message_words
+
+    _plan_lang = "ar" if detect_user_language(message_words(prompt)) == "ar" else "en"
     # The plan also shows a task that finished in this turn.
     _plan_since = time.time()
 

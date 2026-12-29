@@ -88,6 +88,53 @@ test("negative control: listeners bound without the controller stack", () => {
   assert.equal(swarmRoundTrip(old).length, 2);
 });
 
+test("leaving Chat stops reply checks, including a late callback from that visit", () => {
+  const timers = new Set();
+  const document = makeDoc();
+  document.readyState = "loading";
+  document.hidden = true;
+  const window = installLeaveHooks({
+    document, AbortController, console, addEventListener() {},
+    KazmaStream: {}, CHAT_I18N: {}, KAZMA_SLASH_COMMANDS: [],
+    localStorage: { getItem: () => null, setItem() {} },
+    setInterval: () => 1, clearInterval() {},
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  window.window = window;
+  vm.createContext(window);
+  for (const file of ["modules/turn_document.js", "modules/turn_view.js"]) {
+    vm.runInContext(read(file), window);
+  }
+  const chat = read("chat.js").replace("  window.KazmaChat = {", `
+    window.probe = {
+      start() { chatSessionId = "sample"; _startReconciler("dispatch"); },
+      tick: _reconcileTick,
+      calls: 0,
+    };
+    _resyncDelivery = () => { window.probe.calls++; };
+    window.KazmaChat = {`);
+  vm.runInContext(chat, window);
+  const first = window.probe;
+  first.start();
+  assert.ok(timers.delete(first.tick), "a hidden chat still checks for replies");
+  first.tick();
+  assert.equal(first.calls, 1);
+  assert.ok(timers.has(first.tick), "the chat schedules another check");
+
+  leavePage(window);
+  assert.ok(!timers.has(first.tick), "leaving clears the pending check");
+  first.tick();
+  first.start();
+  assert.equal(first.calls, 1);
+  assert.ok(!timers.has(first.tick), "a late start cannot revive this visit");
+
+  vm.runInContext(chat, window);
+  window.probe.start();
+  assert.ok(timers.has(window.probe.tick), "a new visit polls independently");
+  leavePage(window);
+});
+
 test("leaving Chat tears Live voice down; the old closure kept it", () => {
   const voice = read("voice.js");
   assert.match(voice, /teardown: teardown/);

@@ -104,4 +104,5 @@ def test_a_chat_apps_stored_question_keeps_its_turn_id() -> None:
     assert rows[0][KEY] == "u-9" and KEY not in rows[1]
     merged = _merge_transcript([{"role": "user", "content": "older", KEY: "u-8"}],
                                [{"role": "user", "content": "older"}])
-    assert merged[0][KEY] == "u-8"
+    assert KEY not in merged[0]  # equal words cannot name an unidentified question
+    assert _merge_transcript(rows, rows)[0][KEY] == "u-9"

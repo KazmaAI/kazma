@@ -879,6 +879,43 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "أمس",
         "en": "Yesterday",
     },
+    # The whole answer to /yolo on, so that it is in one language.
+    "chat.yolo_on_reply": {
+        "en": "🚀 **YOLO ON** for this chat only.\n"
+              "Danger tools can run **without** approval until you type `/yolo off` or time runs out.\n"
+              "Tools that always require approval still ask each time.\n{time}\n"
+              "(`KAZMA_YOLO_TTL_SECONDS` sets the time in seconds, at least 60 (`0` counts as 60). "
+              "Only `off`, `none` or `infinite` mean no time limit.)\n"
+              "⚠️ Use it only when you fully trust this chat.",
+        "ar": "🚀 **وضع YOLO مفعّل** لهذه المحادثة فقط.\n"
+              "قد تعمل الأدوات الخطرة **بلا** موافقة حتى تكتب `/yolo off` أو ينتهي الوقت.\n"
+              "وتظل الأدوات التي تشترط الموافقة في كل مرة تطلبها منك.\n{time}\n"
+              "(يحدد `KAZMA_YOLO_TTL_SECONDS` المدة بالثواني، وأقلها 60 (القيمة `0` تعني 60). "
+              "ولا تلغي الحد الزمني إلا `off` أو `none` أو `infinite`.)\n"
+              "⚠️ استخدمه فقط حين تثق بهذه المحادثة تمامًا.",
+    },
+    "chat.yolo_time": {"en": "Time: {length}.", "ar": "المدة: {length}."},
+    "chat.yolo_no_end": {"en": "Time: no limit.", "ar": "المدة: بلا حد."},
+    "chat.yolo_disabled": {
+        "en": "🛡️ YOLO is turned off by `KAZMA_ALLOW_YOLO`. You can still approve a single call.",
+        "ar": "🛡️ وضع YOLO معطّل عبر `KAZMA_ALLOW_YOLO`. لا يزال بإمكانك الموافقة على طلب واحد.",
+    },
+    "chat.yolo_production": {
+        "en": "🛡️ YOLO is disabled in production. An administrator can opt in with `KAZMA_ALLOW_YOLO=1`.",
+        "ar": "🛡️ وضع YOLO معطّل في بيئة الإنتاج. يمكن للمسؤول تفعيله عبر `KAZMA_ALLOW_YOLO=1`.",
+    },
+    "chat.yolo_approvers": {
+        "en": "🛡️ Your assigned approvers must decide on your requests. You cannot enable YOLO.",
+        "ar": "🛡️ يبتّ المكلّفون بالموافقة عنك في طلباتك، لذلك لا يمكنك تفعيل وضع YOLO.",
+    },
+    "chat.yolo_unavailable": {
+        "en": "🛡️ Kazma cannot check who approves your requests. Please try again.",
+        "ar": "🛡️ تعذّر على كاظمه التحقق ممن يوافق على طلباتك. حاول مرة أخرى.",
+    },
+    "chat.yolo_sign_in": {
+        "en": "🛡️ YOLO stays **OFF**. Sign in and try again.",
+        "ar": "🛡️ بقي وضع YOLO معطّلًا. سجّل الدخول وحاول مرة أخرى.",
+    },
     "chat.yolo_on": {
         "ar": "YOLO مفعّل ✓",
         "en": "YOLO on ✓",
@@ -1035,6 +1072,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "chat.ws_disconnected": {
         "ar": "غير متصل",
         "en": "disconnected",
+    },
+    "chat.voice_download_failed": {
+        "ar": "تعذّر تنزيل التسجيل. اكتب رسالتك من فضلك.",
+        "en": "I couldn't download this recording. Please type your message.",
+    },
+    "chat.voice_transcription_failed": {
+        "ar": "تعذّر تحويل التسجيل إلى نص. اكتب رسالتك من فضلك.",
+        "en": "I couldn't turn this recording into text. Please type your message.",
     },
     "chat.record_voice": {
         "ar": "تسجيل صوتي",

@@ -324,8 +324,14 @@ def perform_pg_document_backup(
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_export_snapshot() AS id, now() AS at, pg_current_wal_lsn()::text AS lsn")
                 snapshot = cur.fetchone()
-                refs = _snapshot_references(cur)
                 counts = _table_counts(cur)
+                try:
+                    refs = _snapshot_references(cur)
+                except psycopg.errors.UndefinedTable:
+                    if counts.keys() & {"documents", "document_versions", "document_blobs"}:
+                        raise
+                    discard_partial(out, "documents.backup_pg")
+                    return {"ok": True, "skipped": "no document tables yet"}
             needed = sorted(refs["blobs"] | refs["manifests"])
             # Pinned in every place an object can be: the copy is read from
             # whichever holds it.
@@ -411,10 +417,14 @@ def perform_pg_document_backup(
         logger.warning("[documents.backup_pg] backup failed: %s", type(exc).__name__, exc_info=True)
         if made and out != final:
             discard_partial(out, "documents.backup_pg")
-        return {"ok": False, "path": None, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        return {"ok": False, "path": str(final) if out == final else None, "error_kind": type(exc).__name__,
+                "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     finally:
         if pin is not None:
-            pin.unlink(missing_ok=True)
+            try:
+                pin.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("[documents.backup_pg] pin cleanup failed: %s", type(exc).__name__)
 
 
 def _ready_problems(
