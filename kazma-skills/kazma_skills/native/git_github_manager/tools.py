@@ -1702,7 +1702,7 @@ async def _login_of(token: str, user: str) -> tuple[str, str]:
 
 
 async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[list[str], bool, str]:
-    from kazma_core.safety.github_follow import LOGIN_RE
+    from kazma_core.safety.github_follow import LISTED_LOGIN_RE
 
     pages, capped, note = await _collect_pages(
         _github_get_url("GET", path), token=token, max_pages=_FOLLOW_HARD,
@@ -1720,7 +1720,7 @@ async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[lis
             continue
         for row in parsed:
             login = row.get("login") if isinstance(row, dict) else None
-            if not isinstance(login, str) or not LOGIN_RE.fullmatch(login.removesuffix("[bot]")):
+            if not isinstance(login, str) or not LISTED_LOGIN_RE.fullmatch(login.removesuffix("[bot]")):
                 complete = False
                 continue
             if row.get("type") == "Bot" or login.endswith("[bot]"):
@@ -1793,10 +1793,9 @@ async def github_follow_back(user: str = "") -> str:
         "not_following_back": not_back,
         "not_followed_back": not_followed,
     }
-    if not user and complete:
-        from kazma_core.cron.weekly_github import record
+    from kazma_core.cron.weekly_github import record
 
-        record(login, followers, following, payload)
+    record(login, followers, following, payload, named=bool(user))
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     return _join(
         _scrub("\n".join(lines), token),

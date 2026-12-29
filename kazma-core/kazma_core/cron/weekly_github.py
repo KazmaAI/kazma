@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from kazma_core.cron.timing import looks_recurring
-from kazma_core.safety.github_follow import LOGIN_RE
+from kazma_core.safety.github_follow import LISTED_LOGIN_RE
 
 
 @dataclass
@@ -46,17 +46,22 @@ def _previous(check, login):
             return None
         date.fromisoformat(row["day"])
         for key in ("followers", "following", "not_following_back", "not_followed_back"):
-            if not isinstance(row[key], list) or not all(LOGIN_RE.fullmatch(n) for n in row[key]):
+            if not isinstance(row[key], list) or not all(LISTED_LOGIN_RE.fullmatch(n) for n in row[key]):
                 return None
         return row
     except (AttributeError, KeyError, ValueError, TypeError):
         return None
 
 
-def record(login, followers, following, result):
-    """Called by the ordinary read tool on a complete, linked-account read only."""
+def record(login, followers, following, result, *, named=False):
+    """Save only the first complete read of the linked account."""
     check = _current.get()
-    if check is None or check.snapshot or not result["complete"]:
+    if check is None or check.snapshot:
+        return
+    if named:
+        check.body = _word("named")
+        return
+    if not result["complete"]:
         return
     now = dict(login=login, space=check.space, day=check.day, followers=followers, following=following,
                not_following_back=result["not_following_back"], not_followed_back=result["not_followed_back"])

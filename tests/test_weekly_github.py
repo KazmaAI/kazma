@@ -7,7 +7,9 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from kazma_core.cron.scheduler import CronScheduler
+from kazma_core.cron.store import FireResult
 from kazma_skills.native.git_github_manager import tools
+from kazma_ui import i18n
 
 from tests.test_cron_fire_record import _ReplyGraph, _ago, _fire, _insert, _store, capture  # noqa: F401
 from tests.test_github_read import _patch_fetch
@@ -18,7 +20,7 @@ from tests.test_github_read import _patch_fetch
     {"name": "missing login"},
     {"type": "Bot"},
     {"login": "[bot]"},
-    {"login": "ab--cd"},
+    {"login": "ab cd"},
     {"login": "bad name[bot]", "type": "Bot"},
 ])
 async def test_no_partial_or_organization_suggestion(monkeypatch, broken):
@@ -59,9 +61,23 @@ async def test_bot_rows_do_not_interrupt_the_comparison(monkeypatch, bot):
     assert '"not_followed_back":["Bea"]' in result
 
 
+@pytest.mark.parametrize("side", ["following", "followers"])
+async def test_listed_logins(monkeypatch, side):
+    async def fake(method, url, **kwargs):
+        names = ["Ada", "Qix-", "ab--cd", "ada_acme"] if urlsplit(url).path.endswith(side) else ["Ada"]
+        return httpx.Response(200, json=[{"login": name, "type": "User"} for name in names])
+
+    _patch_fetch(monkeypatch, fake, "local-test-only")
+    result = await tools.github_follow_back("example")
+    assert '"complete":true' in result
+    key = "not_following_back" if side == "following" else "not_followed_back"
+    assert f'"{key}":["ab--cd","ada_acme","Qix-"]' in result
+
+
 @pytest.mark.asyncio
-async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture):
-    people = ["Ada", "Bea"]
+@pytest.mark.parametrize("named_language", [None, "en", "ar"])
+async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture, named_language):
+    people = ["Ada", "Bea"] if named_language else ["Ada", "Bea", "Qix-"]
     failure = False
 
     async def fake(method, url, **kwargs):
@@ -78,7 +94,7 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture):
 
     class Read(_ReplyGraph):
         async def ainvoke(self, state, config=None):
-            await tools.github_follow_back()
+            await tools.github_follow_back("Owner" if named_language else "")
             return await super().ainvoke(state, config)
 
     _patch_fetch(monkeypatch, fake, "local-test-only")
@@ -88,10 +104,16 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture):
         for key in ("cron-week1", "cron-week2"):
             await _insert(store, job_id=key, timing="daily at 9am", next_run=_ago(seconds=5),
                           prompt="[github-weekly]\nCall github_follow_back without a user.")
+        if named_language:
+            monkeypatch.setattr(i18n, "install_language", lambda: named_language)
         first = await _fire(scheduler, store, "cron-week1")
         assert "wrong guess" not in capture["sent"][-1][1]
         assert "github_snapshot" not in first.to_dict()
-        assert json.loads(first.github_snapshot)["followers"] == ["Ada", "Bea"]
+        if named_language:
+            assert not first.github_snapshot
+            assert ("اسم مستخدم" if named_language == "ar" else "username") in capture["sent"][-1][1]
+            return
+        assert first.github_snapshot and json.loads(first.github_snapshot)["followers"] == people
         people[:] = ["bea", "Cora"]
         for failure in (True, False):
             await store._db.execute("UPDATE cron_jobs SET next_run = ? WHERE job_id = 'cron-week1'", (_ago(seconds=2),))
@@ -102,8 +124,30 @@ async def test_full_lists_belong_to_one_task(tmp_path, monkeypatch, capture):
         assert "Club" not in body and "https://github.com/Ada" in body
         assert "🆕[Cora]" in body and "🆕[bea]" not in body
         assert "Ada" in body.split("📊")[0]
+        assert "https://github.com/Qix-" in body.split("📊")[0]
         await _fire(scheduler, store, "cron-week2")
         assert "Ada" not in capture["sent"][-1][1].split("📊")[0]
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_snapshot_cleared(tmp_path, running, cancel):
+    store = await _store(tmp_path)
+    try:
+        await _insert(store, job_id="week", timing="daily at 9am", next_run=_ago(seconds=1), github_snapshot="old")
+        assert (await store.get("week")).github_snapshot == "old"
+        if running:
+            assert await store.claim_job("week")
+        if cancel:
+            assert await store.cancel("week") == ("cancel_pending" if running else "cancelled")
+        else:
+            assert await store.update_job("week", prompt="changed") == ("edit_pending" if running else "rescheduled")
+        if running:
+            result = FireResult(True, "delivering", github_snapshot="new")
+            assert await store.finish_fire("week", owner="", result=result, advance=lambda *_: None)
+        assert (await store.get("week")).github_snapshot == ""
     finally:
         await store.close()
 
@@ -113,7 +157,6 @@ def test_every_profile_survives_telegram_splitting(monkeypatch, language):
     from kazma_core.cron.weekly_github import report
     from kazma_gateway.adapters.telegram_send import chunk_message
     from kazma_gateway.telegram_format import md_to_tg_html
-    from kazma_ui import i18n
 
     monkeypatch.setattr(i18n, "install_language", lambda: language)
     names = [f"user-{i}" for i in range(260)]

@@ -17,6 +17,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "weekly_github.ask": {"en": "In a normal chat you can ask for either action. Each needs your approval.", "ar": "يمكنك طلب الإجراء في محادثة عادية. يتطلب كل إجراء موافقتك."},
     "weekly_github.follow": {"en": "“Follow the people I don’t follow back”", "ar": "«تابعي من يتابعونني ولا أتابعهم»"},
     "weekly_github.unfollow": {"en": "“Unfollow the people who don’t follow me”", "ar": "«ألغِي متابعة من لا يتابعونني»"},
+    "weekly_github.named": {"en": "I skipped the weekly comparison because the task supplied a username instead of using the linked GitHub account.", "ar": "تخطّيت المقارنة الأسبوعية لأن المهمة حدّدت اسم مستخدم بدلاً من استخدام حساب GitHub المرتبط."},
     "weekly_github.incomplete": {"en": "🟡 GitHub · I couldn’t get both complete lists. I skipped the comparison and kept the last complete check.", "ar": "🟡 GitHub · لم أحصل على القائمتين كاملتين. لم أُجرِ مقارنة واحتفظت بآخر فحص مكتمل."},
     "chat.reset_done": {
         "en": "🔄 Conversation cleared. Starting fresh.",
