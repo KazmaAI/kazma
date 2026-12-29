@@ -316,7 +316,6 @@ def register_alert_routes(router: APIRouter, config_store: Any) -> None:
         """Pair with Kazma Watch: the observer's pairing token (used once,
         never kept) and its address. Then tell it the time zone."""
         from kazma_core.observability.outside_watch import (
-            DEFAULT_OBSERVER_URL,
             PairingError,
             pair_with_observer,
             push_watch_settings,
@@ -329,7 +328,7 @@ def register_alert_routes(router: APIRouter, config_store: Any) -> None:
         if not isinstance(body, dict):
             return _refused("invalid_body")
         token = str(body.get("token") or "")
-        url = str(body.get("url") or "").strip() or DEFAULT_OBSERVER_URL
+        url = str(body.get("url") or "").strip()
         try:
             done = await asyncio.to_thread(pair_with_observer, url, token)
         except PairingError as exc:

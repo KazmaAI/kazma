@@ -5703,6 +5703,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.address_password": {
+        "en": "Nothing was saved. Enter the whole address again, with its password.",
+        "ar": "لم يُحفظ شيء. أدخل العنوان كاملًا مع كلمة المرور.",
+    },
     "settings.bk.webdav_address": {"ar": "عنوان WebDAV مفقود أو غير صالح", "en": "WebDAV address missing or not usable"},
     "settings.bk.ftp_address": {"ar": "عنوان خادم FTP مفقود أو غير صالح", "en": "FTP host missing or not usable"},
     "settings.bk.invalid_port": {"ar": "رقم منفذ FTP غير صالح", "en": "Invalid FTP port"},

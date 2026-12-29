@@ -116,12 +116,15 @@ def _names_question(sha: str | None, text: str | None) -> bool:
     return bool(sha) and sha in question_shas(text)
 
 
-def held_question(turns: Iterable[tuple[int, str]], text: str | None) -> bool:
+def held_question(turns: Iterable[tuple[int, str]], text: str | None, *,
+                  copies: frozenset[str] = frozenset()) -> bool:
     """Whether the ledger rows *turns* (:func:`forgotten_turns`) hold the
     question *text* under any turn number: a turn's number differs between
     the lists that count it, its question does not."""
     shas = {sha for _turn, sha in turns if sha}
-    return bool(shas) and bool(shas.intersection(question_shas(text)))
+    if not shas and not copies:
+        return False
+    return any(sha in shas or sha in copies for sha in question_shas(text))
 
 
 #: The metadata key a fact, a note and a day's source keep the question hash
@@ -377,12 +380,15 @@ def turn_kept_out(session_key: str, turn: int, question: str | None, *, tenant_i
         conn.close()
 
 
-def forgotten_uids_in_chat(tenant_id: str, keys: Iterable[str]) -> set[str]:
-    """:func:`forgotten_turn_uids` on a connection of its own (the past-chats
-    search)."""
+def forgotten_uids_in_chat(tenant_id: str, keys: Iterable[str]) -> tuple[set[str], frozenset[str], bool]:
+    """Read once per search. Old forks lack turn ids and keep no parent link."""
     conn = _open()
     try:
-        return forgotten_turn_uids(conn, tenant_id=tenant_id, keys=keys)
+        ids = forgotten_turn_uids(conn, tenant_id=tenant_id, keys=keys)
+        legacy = _ledger_rows(
+            conn, "SELECT DISTINCT question_sha FROM memory_forgotten WHERE tenant_id IN (?, ?) AND turn_uid = ''",
+            ledger_reach(tenant_id))
+        return ids, frozenset(str(row[0]) for row in legacy if row[0]), bool(ids or legacy)
     finally:
         conn.close()
 

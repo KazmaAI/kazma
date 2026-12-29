@@ -233,7 +233,10 @@ class TelegramBusAdapter(BusAdapter):
         from kazma_core.security.approval_args import card_parts
 
         raw, how = message.content or "", "MarkdownV2"
-        if len(card_parts(raw)) > 1:  # it holds a draft, shown as it is
+        from kazma_core.observability.digest_chat import Digest, draw
+        if isinstance(raw, Digest):
+            text, how = draw("telegram", raw), "HTML"
+        elif len(card_parts(raw)) > 1:  # it holds a draft, shown as it is
             head, _, rest = drawn("telegram", raw, links=True).partition("\n")
             text, how = f"<b>{head}</b>\n{rest}", "HTML"
         elif is_operator_card(raw):

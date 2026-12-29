@@ -20,7 +20,9 @@ import argparse
 import getpass
 import json
 import os
+import sys
 import time
+from urllib.parse import urlsplit
 
 
 def _token() -> str:
@@ -89,7 +91,7 @@ def run(args: list[str]) -> int:
 
     parser = argparse.ArgumentParser(
         prog="kazma observer",
-        description="Pair this install with the outside observer (status.kazma.ai).")
+        description="Pair this install with your own outside watch.")
     sub = parser.add_subparsers(dest="action", required=True)
     p_setup = sub.add_parser("setup", help="put your own Kazma Watch on your Cloudflare account and pair it")
     p_setup.add_argument("--name", default="kazma-watch", help="the Worker's name (default: %(default)s)")
@@ -102,8 +104,7 @@ def run(args: list[str]) -> int:
     p_setup.add_argument("--account-id", default="", help="the Cloudflare account, when you have several")
     p_setup.add_argument("-y", "--yes", action="store_true", help="take the defaults")
     p_pair = sub.add_parser("pair", help="register this install and write the pairing key")
-    p_pair.add_argument("--url", default=outside_watch.DEFAULT_OBSERVER_URL,
-                        help="the observer's address (default: %(default)s)")
+    p_pair.add_argument("--url", help="the observer's address (default: the paired one)")
     p_un = sub.add_parser("unpair", help="stop the observer watching this install")
     p_un.add_argument("--forget", action="store_true", help="also delete what the observer kept")
     p_un.add_argument("--url", default=None, help="the observer's address (default: the paired one)")
@@ -114,8 +115,17 @@ def run(args: list[str]) -> int:
     if options.action == "setup":
         return _setup(options)
     try:
+        if options.action in ("pair", "unpair"):
+            address = options.url or (outside_watch._read_pairing() or {}).get("url")
+            if not address and options.action == "pair" and sys.stdin and sys.stdin.isatty():
+                try:
+                    address = input("Your outside watch's address (https://…): ")
+                except EOFError:
+                    address = None
+            url = outside_watch.require_observer_url(address)
+            print(f"The pairing token will be sent to {urlsplit(url).hostname}.", flush=True)
         if options.action == "pair":
-            done = outside_watch.pair_with_observer(options.url, _token())
+            done = outside_watch.pair_with_observer(url, _token())
             print(f"Paired as install {done['install']} with {done['url']}.")
             print(f"The key is in {done['path']} (readable by this account only).")
             # Kazma Watch writes its cards' times in the owner's zone once told
@@ -130,7 +140,7 @@ def run(args: list[str]) -> int:
             print("The guard sends its first heartbeat within a minute; check with: kazma observer status")
             return 0
         if options.action == "unpair":
-            done = outside_watch.unpair_from_observer(_token(), forget=options.forget, url=options.url)
+            done = outside_watch.unpair_from_observer(_token(), forget=options.forget, url=url)
             print(f"Unpaired install {done['install']} from {done['url']}"
                   + (" and deleted what it kept." if done["forgotten"] else "."))
             return 0

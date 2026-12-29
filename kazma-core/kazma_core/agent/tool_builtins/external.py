@@ -27,7 +27,7 @@ def register_external_tools(registry: Any) -> None:
                 "Search the public web (SearXNG if it runs, then Tavily if configured, "
                 "Bing, Wikipedia last). Returns markdown titles/URLs/**snippets only**. "
                 "For thorough research: run ≥2 queries, then fetch full pages with "
-                "read_url_to_file / read_url — do not answer from snippets alone. "
+                "read_url — do not answer from snippets alone. "
                 "Prefer KAZMA_SEARXNG_URL. Args: query, max_results=8."
             ),
             category="search",
@@ -51,7 +51,7 @@ def register_external_tools(registry: Any) -> None:
                 "Fetch one public URL; text window (default ~16k, KAZMA_READ_URL_MAX_CHARS). "
                 "Args: url, offset=0, max_chars=None. Hard sites: Firecrawl/Jina recovery. "
                 "A PDF is read as its text layer, page-labelled (no OCR: a scan is refused). "
-                "For research: prefer read_url_to_file then digest_research_file; multi-page: crawl_site."
+                "Use read_url_to_file only when asked for a saved file."
             ),
             category="search",
         )
@@ -60,8 +60,8 @@ def register_external_tools(registry: Any) -> None:
             read_url_to_file,
             description=(
                 "Fetch URL and save FULL extract in the workspace's research/ folder "
-                "(a .md or .txt note; any other path lands under research/). Preferred "
-                "for multi-source research so you can digest later. Args: url, "
+                "(a .md or .txt note; any other path lands under research/). Use only "
+                "when asked for a saved file. For reading use read_url. Args: url, "
                 "path=a file name or a path under research/."
             ),
             category="search",
@@ -114,7 +114,7 @@ def register_external_tools(registry: Any) -> None:
             description=(
                 "LLM multi-source synthesis from saved research files/digests. "
                 "Args: paths (list or comma-separated), question, outline='', max_chars=20000. "
-                "Use after acquiring ≥2 sources via read_url_to_file."
+                "Use with at least two already saved sources."
             ),
             category="search",
         )
@@ -147,6 +147,7 @@ def register_external_tools(registry: Any) -> None:
             crawl_site,
             description=(
                 "Bounded multi-page crawl (same-domain by default). "
+                "For many pages of one site, such as a manual; for one page use read_url. "
                 "Args: start_url, profile=research_brief|research_deep|"
                 "kb_site|single_page (named cap preset), max_pages "
                 "(default from profile; hard max 50; use 12–20 for deep "
