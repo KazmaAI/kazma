@@ -1073,6 +1073,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "غير متصل",
         "en": "disconnected",
     },
+    "chat.voice_download_failed": {
+        "ar": "تعذّر تنزيل التسجيل. اكتب رسالتك من فضلك.",
+        "en": "I couldn't download this recording. Please type your message.",
+    },
+    "chat.voice_transcription_failed": {
+        "ar": "تعذّر تحويل التسجيل إلى نص. اكتب رسالتك من فضلك.",
+        "en": "I couldn't turn this recording into text. Please type your message.",
+    },
     "chat.record_voice": {
         "ar": "تسجيل صوتي",
         "en": "Record voice",
