@@ -1174,8 +1174,8 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
         link = _URL_RE.match(bare)  # "https://x.y Ali: I live in Rome" is still Ali's
         bare = bare[link.end():].lstrip() if link else bare
         match = _SPEAKER_LINE_RE.match(bare)
-        angle = _ANGLE_LINE_RE.match(line)
-        spoken = (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
+        angle = _ANGLE_LINE_RE.match(bare if link else line)
+        spoken = bool(link and _EXPORT_LINE_RE.match(bare)) or (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
             angle is not None and _names_a_speaker(angle.group(1)))
         out.append("" if spoken else line)
         under_a_label = spoken and match is not None and not bare[match.end():].strip()

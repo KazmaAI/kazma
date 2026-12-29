@@ -1520,7 +1520,7 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
-def is_users_home(subject: object, predicate: str) -> bool:
+def _is_users_home(subject: object, predicate: str) -> bool:
     from kazma_core.memory.fact_names import users_names
 
     owner, kind = users_names(subject, predicate)
@@ -1537,8 +1537,9 @@ _HOME_IS = _home_terms("home house flat apartment place address city residence "
                        "بيتي بيتنا سكني سكننا شقتي شقتنا منزلي منزلنا عنواني عنواننا مدينتي مدينتنا")
 _MOVED = _home_terms("moved relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
 _RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر مستاجره")
-_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده الحالي الحاليه الحين حاليا الان هو هي")
-_MOVED_FILL = _home_terms("to the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
+_DWELLING = _home_terms("apartment flat house home place villa شقه بيت منزل فيلا لشقه لبيت لمنزل لفيلا")
+_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده جديد جديده الحالي الحاليه الحين حاليا الان هو هي")
+_MOVED_FILL = _home_terms("to into the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
 _WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
 _BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
                         "yes no finally just now recently currently btw also and hi thanks still")
@@ -1592,9 +1593,10 @@ def _home_words(text: str) -> str:
     from kazma_core.memory.remember_request import asks_to_remember
 
     words = own_words(text).replace("’", "'")
+    words = re.sub(r"\bعنوان (?:بيتي|بيتنا|شقتي|منزلي)\b", "عنواني", words)
     words = re.sub(r"\b(home|house|flat|place|apartment|address|city)'s(?= (?:in|at|now)\b)", r"\1 is", words, flags=re.I)
     # "The page says Hawalli but I live in Bayan": the user's own statement starts at "but".
-    words = re.sub(r"(?<=\w) (?=(?:but (?:i|we|my|our)|(?:بس|ولكن|لكن) (?:أنا|انا|إحنا|احنا|نحن)) )", ". ", words, flags=re.I)
+    words = re.sub(r"(?<=[\w\"'”»])[ ,،]+(?=(?:but (?:i|we|my|our)|(?:بس|ولكن|لكن) (?:أنا|انا|إحنا|احنا|نحن)) )", ". ", words, flags=re.I)
     # A message introduced by another speaker can span several sentences.
     tokens = list(_TOKEN_RE.finditer(words))
     named = subjects([t[0] for t in tokens])
@@ -1627,43 +1629,58 @@ def _users_verb(verb: str, before: list[str], person: str | None) -> bool:
     return all(w in _BEFORE_A_MOVE for w in before)
 
 
+def _is_my_home(verb: str, word: str, before: list[str], between: list[str]) -> bool:
+    """"My home is in Salwa", "My address is Block 4, Street 12, Salwa"."""
+    owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
+    starts = not before or before[-1] in ".!?\n"
+    if verb in _ADDRESS and not {"was", "used", "book", "wrong", "كان", "القديم", "غلط"} & set(between):
+        # Each part up to the place holds a number or a street.
+        line = " ".join(w for w in between if w not in _HOME_FILL | {"changed"})
+        if (owner in {"my", "our"} or not word.isascii() or (owner in {"", ".", "!", "\n"} and between[:1] == [":"])) and all(
+                not part.strip() or re.search(r"\d|\b(?:street|road|avenue)\b", part) for part in re.split(r"[,،]", line)):
+            return True
+    return verb in _HOME_IS and all(t in _HOME_FILL for t in between) and bool(
+        (not word.isascii() and owner != "من") or (owner in {"my", "our"} and {"is", ":"} & set(between))
+        or (starts and (between == [":"] or (word == "home" and between[:1] == ["is"]))))
+
+
+def _moved_there(word: str, between: list[str], last: str) -> bool:
+    from kazma_core.memory.clause_subject import names_a_person
+
+    if between[:1] in (["from"], ["من"]):
+        between = between[next((k for k, w in enumerate(between) if w in {"to", "into", "الي"}), 0):]
+    who = 2 if word.isascii() else 1  # "I moved with my family to Doha"
+    if between[:1] in (["with"], ["مع"]) and (between[who:who + 1] == ["family"] or names_a_person(" ".join(between[who:who + 1]))):
+        between = between[who + 1:]
+    # "I moved into a flat in Salmiya": the place is where that home is.
+    if between[:1] and between[0] in _DWELLING | {"to", "into", "الي"} and any(
+            w in _DWELLING and all(t in _HOME_FILL for t in between[k + 1:]) for k, w in enumerate(between[:5])):
+        return True
+    return (not word.isascii() or last in {"to", "the", "into"}) and all(t in _MOVED_FILL for t in between)
+
+
 def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
     """Walk back from the proposed place to a home or move within the same clause."""
     from kazma_core.memory.clause_subject import OTHER, _plain_word, names_a_person
 
-    for j in range(at - 1, max(-1, at - 10), -1):
+    # Each number of an address brings its word and its comma along.
+    reach = 10 + 3 * sum(w.isdigit() for w in words[max(0, at - 24):at])
+    address = _ADDRESS.intersection(words[max(0, at - reach):at])
+    for j in range(at - 1, max(-1, at - reach), -1):
         word = words[j]
         verb = _plain_word(word, _HOME_TERMS)
         between = words[j + 1:at]
         before = words[max(0, j - 9):j]
-        if verb in _ADDRESS and named[j] != OTHER and not {"was", "book", "كان", "القديم"} & set(between):
-            # "My address is Block 4, Street 12, Salwa": each part up to the place holds a number.
-            owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
-            line = " ".join(w for w in between if w not in _HOME_FILL | {"changed"})
-            if (owner in {"my", "our"} or not word.isascii() or (owner in {"", ".", "!", "\n"} and between[:1] == [":"])) and all(
-                    not part.strip() or re.search(r"\d", part) for part in re.split(r"[,،]", line)):
-                return True
-        if verb in _HOME_IS and all(t in _HOME_FILL for t in between):
-            owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
-            if named[j] != OTHER and (not word.isascii() and owner != "من"
-                    or (owner in {"my", "our"} and {"is", ":"} & set(between))
-                    or (between == [":"] and (not before or before[-1] in ".!?\n"))):
-                return True
+        if named[j] != OTHER and _is_my_home(verb, word, before, between):
+            return True
         if verb in _MOVED:
-            if word.isascii() and words[at - 1] not in {"to", "the"}:
-                return False
-            if between[:1] in (["from"], ["من"]) and len(between) >= 3:
-                between = between[2:]
-            who = 2 if word.isascii() else 1  # "I moved with my family to Doha"
-            if between[:1] in (["with"], ["مع"]) and (between[who:who + 1] == ["family"] or names_a_person(" ".join(between[who:who + 1]))):
-                between = between[who + 1:]
-            if any(t not in _MOVED_FILL for t in between):
+            if not _moved_there(word, between, words[at - 1]):
                 return False
         elif verb in _RENT:
-            if not {"apartment", "flat", "house", "home", "شقه", "بيت", "منزل"} & set(between):
+            if not _DWELLING & set(between):
                 return False
         elif verb not in _LIVES and not (word == "lived" and {"have", "i've", "we've", "always"} & set(before[-2:])):
-            if word in (".!?؟;؛\n()" if _ADDRESS.intersection(before) else ".!?؟،,;؛\n()") or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
+            if word in (".!?؟;؛\n()" if address or words[j - 1].isdigit() else ".!?؟،,;؛\n()") or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
                 return False
             if word == "for" and between[:1] in (["me"], ["us"]) and before[-1:] == ["home"]:
                 return named[j] != OTHER and "is" in between and all(w in _HOME_FILL for w in between[1:])
@@ -1720,22 +1737,22 @@ def _with_outside(user_text: str, outside: bool | None) -> bool:
     return outside or holds_outside(user_text)
 
 
-def home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
+def _home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
     """Use the same statement for filing and for asking about a replacement."""
-    if is_users_home("user", predicate) and _with_outside(user_text, outside):
+    if _is_users_home("user", predicate) and _with_outside(user_text, outside):
         return _home_words(user_text)
     return user_text
 
 
-def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
+def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
     """A home beside outside text needs the user's own statement of residence."""
-    if not is_users_home(subject, predicate) or not _with_outside(user_text, outside):
+    if not _is_users_home(subject, predicate) or not _with_outside(user_text, outside):
         return True
     words = _home_words(user_text)
     if not words.strip() or value.casefold() in {"slack", "سلاك"}:
         return False
     for fact in extract_beliefs_heuristic(words):
-        if is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
+        if _is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
             if not _ABBREVIATION.fullmatch(value):
                 return True
     return _beside_home(words, value)
@@ -1761,7 +1778,7 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names) and supports_home(
+    if users_words_hold(probe, user_text, names=names) and _supports_home(
         str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
     ):
         return method
@@ -2091,7 +2108,7 @@ def _apply_beliefs_to_v2(
         # on the Memory page as the first of its kind ("We moved to
         # Rotterdam"), never a question.
         if clean["subject"] == "user" and user_text and _method == "llm_inferred" and not clean.get("event"):
-            evidence = home_evidence(clean["predicate"], user_text, outside=bool(outside))
+            evidence = _home_evidence(clean["predicate"], user_text, outside=bool(outside))
             _put_to_the_user(primary_conn, action, clean, user_text=evidence, tenant_id=tenant_id,
                              session_id=session_id, turn=turn, now=now, stats=stats, turn_uid=turn_uid)
         if private:
