@@ -1538,11 +1538,11 @@ _HOME_IS = _home_terms("home house flat apartment place address city residence "
 _MOVED = _home_terms("moved relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
 _RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر مستاجره")
 _DWELLING = _home_terms("apartment flat house home place villa شقه بيت منزل فيلا لشقه لبيت لمنزل لفيلا")
-_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده جديد جديده الحالي الحاليه الحين حاليا الان هو هي")
+_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده جديد جديده الحالي الحاليه الحين حاليا الان هو هي اكبر اصغر ثانيه ثاني")
 _MOVED_FILL = _home_terms("to into the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
 _WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
 _BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
-                        "yes no finally just now recently currently btw also and hi thanks still")
+                        "لاني لاننا تراني yes no finally just now recently currently btw also and hi thanks still")
 _HOME_TERMS = _LIVES | _MOVED | _RENT | _HOME_IS
 _NOT_MY_VERB = _home_terms("my our your his her their the is was were he she they who that almost nearly never")
 _NEW_CLAUSE = _home_terms("and but or i i'm we because since so when where while that for after before than if او ثم لكن وان وانه واني")
@@ -1551,6 +1551,8 @@ _ADDRESS = _home_terms("address عنواني عنواننا")
 _ANSWER = _home_terms("yes no yeah نعم اي ايه لا ايوه")
 _OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
 _UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل")
+_ASKS_ON = _home_terms("where what which how is are do does can could will would should any so وين وش شنو شو هل كم شلون كيف ما متي اي فاي")
+_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب قال")
 _ABBREVIATION = re.compile(r"[A-Z]|St|Mt|Ft|Ste", re.I)
 
 
@@ -1595,6 +1597,7 @@ def _home_words(text: str) -> str:
     words = own_words(text).replace("’", "'")
     words = re.sub(r"\bعنوان (?:بيتي|بيتنا|شقتي|منزلي)\b", "عنواني", words)
     words = re.sub(r"\b(home|house|flat|place|apartment|address|city)'s(?= (?:in|at|now)\b)", r"\1 is", words, flags=re.I)
+    words = re.sub(r"\bi(?=(?:m|ve)\b)", "I'", words, flags=re.I)  # "im living in ..."
     # "The page says Hawalli but I live in Bayan": the user's own statement starts at "but".
     words = re.sub(r"(?<=[\w\"'”»])[ ,،]+(?=(?:but (?:i|we|my|our)|(?:بس|ولكن|لكن) (?:أنا|انا|إحنا|احنا|نحن)) )", ". ", words, flags=re.I)
     # A message introduced by another speaker can span several sentences.
@@ -1697,7 +1700,7 @@ def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
 
 
 def _beside_home(words: str, value: str) -> bool:
-    from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, asserted, subjects
+    from kazma_core.memory.clause_subject import _SENTENCE_END, _TOKEN_RE, _fold, _token_holds, asserted, subjects
     from kazma_core.memory.outside_source import HOME_AFTER_PLACE
 
     tokens = list(_TOKEN_RE.finditer(words))
@@ -1706,11 +1709,15 @@ def _beside_home(words: str, value: str) -> bool:
     place = [_fold(t) for t in _TOKEN_RE.findall(value)]
     if not place:
         return False
-    named, stated = subjects(raw), asserted(raw)
+    named, stated, until_asked = subjects(raw), asserted(raw), asserted(["." if t in "?؟" else t for t in raw])
     for i in range(len(raw) - len(place) + 1):
-        if not stated[i] or any(_token_holds(folded[i + k], p) is None for k, p in enumerate(place)):
+        if any(_token_holds(folded[i + k], p) is None for k, p in enumerate(place)):
             continue
         end = i + len(place)
+        # "I live in Salmiya do they deliver?": the home is stated before the question begins.
+        asked = folded[end:next((k for k in range(end, min(end + 40, len(raw))) if raw[k] in _SENTENCE_END), end + 40)] if _ASKS_ON & set(folded[end:end + 1]) else []
+        if not stated[i] and not (until_asked[i] and asked and len(asked) > 1 + asked[0].isascii() and asked[-1] != "that" and not _DOUBTS & set(asked[1:])):
+            continue
         if end < len(raw) and (folded[end] in _NOT_HOME or value.isascii() and raw[end][:1].isupper()):
             continue  # the Dubai office, Kuwait City
         if (i and folded[i - 1] == "مدينه") or folded[max(0, i - 2):i] == ["city", "of"]:

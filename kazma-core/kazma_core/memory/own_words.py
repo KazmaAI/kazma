@@ -395,6 +395,8 @@ _LEAD_INS_EN = frozenset({"hey", "hi", "hello", "ok", "okay", "so", "and", "but"
 _LEAD_INS_AR = frozenset({"يا", *FOLDED_NAME_INPUTS, "هلا", "مرحبا", "طيب", "اوكي", "بس", "يعني"})
 #: An address in a message: its ":" and "?" are no head's end.
 _URL_RE = re.compile(r"https?://[^\s<>\"]{1,2000}+")
+#: Links that open a line: what follows is read as a line of its own ("https://x.y Ali: I live in Rome" is still Ali's).
+_LEADING_LINKS_RE = re.compile(r"^([ \t]{0,8}+(?:https?://[^\s<>\"]{1,2000}+[ \t,;|•–—-]{0,8}+)++)(?=\S)", re.M)
 #: An instruction whose text is an address ("Summarize https://x.y and my
 #: name is Sam"): the address is all it works on.
 _URL_OBJECT_GAP = 40
@@ -1171,11 +1173,9 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
         lead = _LABEL_LEAD_RE.match(line.lstrip(" \t"))
         bare = line.lstrip(" \t")[lead.end():] if lead else line
         bare = _LABEL_TIME_RE.sub("", bare, count=1)
-        link = _URL_RE.match(bare)  # "https://x.y Ali: I live in Rome" is still Ali's
-        bare = bare[link.end():].lstrip() if link else bare
         match = _SPEAKER_LINE_RE.match(bare)
-        angle = _ANGLE_LINE_RE.match(bare if link else line)
-        spoken = bool(link and _EXPORT_LINE_RE.match(bare)) or (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
+        angle = _ANGLE_LINE_RE.match(line)
+        spoken = (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
             angle is not None and _names_a_speaker(angle.group(1)))
         out.append("" if spoken else line)
         under_a_label = spoken and match is not None and not bare[match.end():].strip()
@@ -1736,6 +1736,7 @@ def _read(body: str, *, questions: bool = False) -> tuple[str, bool]:
     questions stay (:func:`own_words`)."""
     body = _strip_code_fences(body)
     body = _STUB_RE.sub(" ", body)
+    body = _LEADING_LINKS_RE.sub(r"\1\n", body)
     forwarded = _without_forwarded(body)
     from_elsewhere = len(forwarded) < len(body)
     body = forwarded
