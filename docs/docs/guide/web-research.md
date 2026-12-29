@@ -9,7 +9,7 @@ description: Search, scrape, crawl, and digest public web content with Kazma too
 
 > This page is published at [kazma.ai/docs/web-research/](https://kazma.ai/docs/web-research/) ([Arabic](https://kazma.ai/ar/docs/web-research/)).
 
-Kazma can search the web, fetch pages, page through long documents, crawl a site within bounds, and digest saved extracts — all from **normal chat**, `/swarm`, the **Research panel** (`/research`), or **`/research deep <topic>`**.
+Kazma can search the web, fetch pages, page through long documents, crawl a site within bounds, and digest saved extracts from **normal chat** or through `/swarm`. Start a research report from the **Research panel** (`/research`) or ask for one with **`/research deep <topic>`**.
 
 **Operator tour of the latest research + proxy + sessions stack:** [Recent features](./recent-features).
 
@@ -74,13 +74,13 @@ still describe the current process. Opaque DDGS SDK fanout is skipped visibly.
 Automated crawls, Knowledge Library discovery/ingest and research saves enforce
 `robots.txt` for `KazmaBot` by default. Checks precede page-cache reuse and every
 content redirect or brokered browser asset. HTTP requests identify as KazmaBot.
-Missing 404/410 rules allow crawling; access denial, failed requests, malformed
-or clipped policies refuse it visibly. Disallowed pages report `robots_disallowed`;
+A missing file (404 or 410) allows crawling. A failed connection or a clipped
+policy stops it visibly. Disallowed pages report `robots_disallowed`;
 failed checks report `robots_unavailable`.
 
-Control-file requests are bounded to 500KiB, 15 seconds and five same-origin
-redirects, with separate bounded admission. Cross-origin robots redirects are
-conservatively refused to retain the metadata scope boundary. Successful policies
+Control-file requests are bounded to 500KiB, 15 seconds and five redirects,
+with separate bounded admission. Kazma checks each redirect destination
+before fetching it. Successful policies
 cache for one hour, denials for ten minutes and failures for thirty seconds;
 route and acquisition policy changes partition the cache. Hosted navigation is
 refused during enforcement because Kazma cannot check each provider request.
@@ -114,7 +114,7 @@ not measure proxy credits; unavailable usage and balances remain unknown.
 
 1. **Adaptive plan** (`research_planner`) — LLM sub-questions + queries (`plan.json`); template fallback  
 2. Multi-query **search** via `web_acquire`  
-3. **Rank** URLs (`rank_urls`) before acquire  
+3. **Rank** URLs by query (`rank_by_coverage`, falling back to `rank_urls`) before fetching pages
 4. Full-page acquire → **`sources.json`** metadata (backend, attempts, coded failures, provenance/limits and unknown usage/credits)
 5. **Fail-closed** in deep mode if fewer than min sources (override: `KAZMA_RESEARCH_ALLOW_THIN=1`)  
 6. Digests + heuristic **evidence claims** (`claims.json` / `claims.md`)  
@@ -136,8 +136,8 @@ Golden topics / scoring: `kazma_core.tools.research_eval`.
 `GET /api/research/ready` reports SearXNG config, DDG package, proxy, and
 hard-page backends, the acquisition policy, and whether usage/credit accounting
 is available. Unknown usage and balances are returned as unavailable, not zero.
-Deep pipeline runs the same check at start and **fails
-fast** if no search path exists. Optional live micro-search:
+The deep pipeline runs the same check at start. It stops if no SearXNG URL is
+configured and the `duckduckgo_search` package is missing. Optional live micro-search:
 `?live=1` or an explicit `research_readiness(probe_search=True)` call.
 Cached reads always honor `probe_search=False`; the former
 `KAZMA_RESEARCH_PREFLIGHT_LIVE` override is ignored. SearXNG credentials are
@@ -159,12 +159,12 @@ Deep runs can be started from the **Research** page (`/research`) without chat:
 3. **SSE** `GET /api/research/sessions/{id}/stream` streams stage/message progress while this process is live  
 4. Finished reports still register as pipeline **papers** under `research/reports/` and appear in the results list  
 
-Sessions survive restarts for list/detail; live SSE is in-process only (reconnect after restart falls back to polling session status).
+Sessions survive restarts for list/detail. Live SSE is in-process only. The panel reconnects to the stream after a network drop and reads the saved status when you reopen a session.
 
-The results list shows papers and research runs, newest first. Every web search
-the agent makes while answering in a chat is kept too, but in its own group
-below them, **Web searches from chat**: each is the result list of one search
-("web search from chat · 8 results"), not a research report.
+The results list shows papers and research runs, newest first. Below them,
+**Web searches from chat** shows saved result lists ("web search from chat · 8 results"),
+not research reports. Empty searches add no entry. Repeating a search on the
+same topic can update its entry and keep the longer result text.
 
 When the agent runs a research in chat and then makes its paper into a PDF or
 Word file (`generate_pdf` / `generate_docx`) in the same reply, that paper is
@@ -184,7 +184,7 @@ ran no research, is not taken for a research paper.
 | **Source depth nudge** | Still fires when search-only without enough acquires (skipped if pipeline already called) |
 | **Structural rubric** | Pipeline writes `rubric.json`; sessions store `rubric_score` / `rubric_ok`; list cards show score |
 | **Eval API** | `GET /api/research/eval?path=research/reports/…/report.md` or `?session_id=rs_…`. Like every research route that reads a report a request names, it reads only a file inside a `research/reports` folder |
-| **Gateway `/research deep`** | Uses durable sessions + stage progress messages (not a silent multi-minute hang) |
+| **Gateway `/research deep`** | Asks the chat agent for a deep report. If the agent starts a background session, follow its progress on the Research page. |
 
 > **Arabic brand:** product name is **Kazma** / **كاظمه**.
 
@@ -329,19 +329,19 @@ Chromium where needed. Public websites still require network access. Search engi
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
 
-A page that answers HTTP 403 is asked once, then Kazma tries its own browser once.
+For an HTML page blocked with HTTP 403, Kazma tries its own browser once.
 If that is refused too, or can't run, Kazma remembers the address for 30 minutes,
 for this space and until a restart. Two different refused pages close the whole site
 for that time; a page that opens before that ends the count. A refusal counts only for
 the name that got it: KazmaBot in saves and research, a browser's name in the chat. A
-hosted reader that you allow is still asked. Knowledge imports and crawls keep their own rules.
+hosted reader that you allow can still be asked when robots enforcement is off. Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
 | Env | Purpose |
 |-----|---------|
 | `KAZMA_ACQUISITION_MODE` | Default `local_only`; opt-in `local_first_with_remote_fallback` |
-| `KAZMA_ACQUISITION_REMOTE_PROVIDERS` | Default empty; comma-separated `jina`, `firecrawl`, `proxy` permissions |
+| `KAZMA_ACQUISITION_REMOTE_PROVIDERS` | Default empty; comma-separated `jina`, `firecrawl`, `proxy`, `tavily` permissions |
 | `KAZMA_FETCH_BACKEND` | Legacy hosted selection: `auto` \| `httpx` \| `jina` \| `firecrawl`; cannot override policy |
 | `KAZMA_FETCH_DEADLINE_SECONDS` | Whole text acquisition deadline, default 90s (1–300s) |
 | `KAZMA_FIRECRAWL_API_KEY` | Optional Firecrawl API key; hosted policy permission is also required |
@@ -464,8 +464,8 @@ are required in addition to the settings below.
 - **anyIP.io** (`proxy/anyip.py`) is the first provider: residential/mobile
   rotation via `portal.anyip.io:1080`, flag-decorated username
   (`type_residential`, `country_US`, per-request `sessid_` for rotation or a
-  sticky session). Each request exits from a different residential IP unless
-  `session_sticky` is set.
+  sticky session). Unless `session_sticky` is set, Kazma requests a new session
+  each time it builds the proxy URL. The provider may reuse an exit IP.
 - **Resilience applied transparently** across research + KB scrape paths:
   | Path | How proxy applies |
   |------|-------------------|
@@ -501,7 +501,7 @@ are required in addition to the settings below.
 ## Safety & honesty
 
 - **SSRF-safe** on all fetches and redirects.  
-- Saves stay **inside the active workspace** (any subpath; default auto-dir `KAZMA_RESEARCH_DIR`).  
+- Saved extracts stay **inside the active workspace** under `research/` or `KAZMA_RESEARCH_DIR`. A relative name like `notes/page.md` goes under the default research folder.
 - **Not** unlimited internet spidering.  
 - **Not** anti-bot invincible.  
 - Digests are **extractive** (no nested LLM inside the tool); the chat model synthesizes the final report.  
@@ -514,7 +514,7 @@ are required in addition to the settings below.
 | **Quick** | “look up”, short questions | Free-form tools; 1–2 hops OK |
 | **Deep / paper** | “research thoroughly”, “comprehensive report”, **`/research deep <topic>`**, or tool `run_research_pipeline` | Multi-query search → full-page acquire → digests → **LLM synthesis** → report under `research/reports/` |
 
-The supervisor also has a **soft depth gate**: deep-worded requests that only ran `web_search` get one system nudge to fetch ≥2 full sources before concluding.
+The supervisor also has a **soft depth gate**: by default, deep-worded requests that only ran `web_search` get one system nudge to fetch ≥2 full sources before concluding (`KAZMA_RESEARCH_MIN_SOURCES`, `KAZMA_RESEARCH_SOFT_NUDGE`).
 
 ### Synthesis tools
 
@@ -545,7 +545,7 @@ The crawl index includes a durable job ID. Inspect its retained status through
 Changed scope, policy or limits refuse resume. Completed and uncertain pages are
 not fetched or published again; uncertainty and capped coverage remain partial.
 Existing files are preserved. Research crawls share the installation's four
-active-job, 24 retained-job and 8MiB journal limits with KB crawls. Deep research
+active-job, 24 retained-job and 16MiB journal limits with KB crawls. Each job can use up to 4MiB. Deep research
 pipelines journal stage ownership separately in that shared store. Explicit
 `resume_job_id` restores verified completed artifacts and continues only safe
 pending stages; uncertain required planning, search, synthesis or publication
@@ -560,13 +560,13 @@ explicit Resume action using the same pipeline contract.
 run_research_pipeline(topic="...", depth="deep", max_sources=8)
 ```
 
-Works on **Web SSE**, **WebSocket**, and **gateway** chat. Pipeline runs
-**parallel** search + acquire (semaphore 4), writes
+Ask in **Web chat** (HTTP/SSE) or **gateway** chat. The pipeline runs searches
+in parallel, then fetches up to four pages at a time (one with `parallel_acquire=False`). It writes
 `research/reports/pipeline-<id>/report.md`, optional DOCX
 (`export_docx=True` or `KAZMA_RESEARCH_EXPORT_DOCX=1`), and registers the run
 for the Research panel (`GET /api/research/papers`).
 
-Stage progress is streamed as tool/status events (WS) or italic stage lines (SSE).
+For a background session, open the run on the **Research** page to follow each stage over SSE.
 
 Each Python process admits at most four active pipelines and four background
 sessions, with no waiting queue. A saturated start returns a visible capacity
@@ -576,8 +576,9 @@ its starting workspace and acquisition/robots policy. Pipelines have a cooperati
 and file-publication cleanup is joined before ownership ends; native I/O still requires its owned worker boundary. Interrupted background
 sessions require explicit operator recovery.
 
-`max_sources` bounds actual published source files, including gap fills. Failed
-candidates may be replaced within the remaining budget. The pipeline records
+`max_sources` limits the initial source files. The pipeline can replace failed
+candidates. A deep run can then add up to half that limit again, rounded down
+with a minimum of two extra slots, to fill gaps. The pipeline records
 every batch in `sources.json`; failed preflight or receipt storage stops the run
 with a visible error. The pipeline returns a durable job ID. Explicitly resume
 an interrupted job with `run_research_pipeline(topic="…", resume_job_id="…")`,
@@ -591,16 +592,17 @@ Research page or `start_deep_research(resume_session_id="…")`. A session stopp
 before its durable job existed did nothing, and its Resume starts the run from the
 beginning. A run or resume refused before any stage ran (a changed scope, a refused
 storage reservation) leaves its job and session interrupted with the reason. A restored
-session whose Word copy is gone keeps its verified Markdown report. History is capped
-at 256 rows/128MiB. Legacy chat-search records count toward this storage bound
-even though they are excluded from completion monitoring. An install already
-over the bound refuses new background sessions with a visible capacity error.
+session whose Word copy is gone keeps its verified Markdown report. Research
+sessions have a limit of 256 rows or 128MiB. Chat searches have a separate limit
+of 1,024 snapshots or 32MiB and do not count toward completion monitoring.
+Each group stops accepting new entries at its row limit or when 2MiB or less
+remains. A full research history returns a visible capacity error.
 Review/export saved results before deliberately deleting settled history;
 archiving alone does not release the row allowance. No automatic deletion is
 performed to admit new work. Pipeline report retention has a separate 3GiB allowance:
 512MiB reserved for each of the four runs research admits at once, plus 1GiB for
-settled reports. A new run is refused at admission (no session row) only when the
-settled reports have outgrown that share, and the refusal says so; deleting a
+settled reports. If settled reports outgrow that share, admission refuses a
+new run before creating a session row and gives the reason. Deleting a
 journal row does not reset it.
 Existing files are never automatically deleted. Explicit-key/local model and
 fallback clients are frozen; ambient AWS/Google ADC routes are refused for
@@ -611,7 +613,7 @@ Reported tokens do not establish charges or an account balance.
 
 ### Swarm
 
-`/swarm research …` / `dispatch_swarm` auto-researcher includes save/digest/pipeline tools.
+`/swarm research …` asks for swarm work. With `dispatch_swarm` set to `worker="auto"`, Kazma routes the task to a matching worker. If none matches, the autoscaler can supply one from a template.
 
 ## Diagnostics & fixes operators should know (2026-08-27)
 
@@ -652,7 +654,7 @@ the warning and produces a recovery notice. Intentional long stages can therefor
 produce a warning; inspect the run before intervening. Failed result-list loads
 and disconnected live streams also show persistent page warnings.
 
-Under **Settings → System → Web acquisition**, **Read alert settings** exposes
+Under **Settings → System → Web acquisition usage and errors**, **Read alert settings** exposes
 monitoring, completion notifications, the stall threshold (30–3600 seconds) and
 the low-credit threshold (default 100). These settings are stored locally.
 Fresh supported provider balances at or below the threshold produce an alert;
@@ -664,8 +666,8 @@ resume interrupted work. An explicit permitted credit refresh is still needed
 to obtain a newer account balance.
 
 The notification bell and global banner read the persistent local ledger.
-External messages reuse the existing ops routes in **Settings → Adapters &
-Routes**. A platform acceptance records **delivered**; **requested** and
+External messages reuse the existing ops routes in **Settings → Alerts**.
+A platform acceptance records **delivered**; **requested** and
 **uncertain** are not delivery proof. Refused delivery remains visible in the
 notification. An uncertain delivery is not automatically replayed after a
 crash. History retains the latest 128 observations for 30 days plus active stall

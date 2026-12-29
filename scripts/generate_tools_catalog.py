@@ -49,8 +49,52 @@ def _danger() -> set[str]:
 DANGER = _danger()
 
 
-def danger_label(name: str) -> str:
-    return "**danger**" if name in DANGER else "safe/read"
+def _tier_label(name: str) -> str:
+    from kazma_core.safety.hitl import get_tool_tier
+
+    return "**danger**" if name in DANGER else get_tool_tier(name)
+
+
+# Reader-facing details for rows where the short model instructions omit
+# a condition or limit. Leave the tools' prompts and registration untouched.
+_CATALOG_DESCRIPTIONS = {
+    "config_save": (
+        "Save a configuration setting to the persistent settings store. Kazma checks the key and "
+        "value before saving. Manage Telegram and Discord allowed users and Discord tokens in "
+        "Settings."
+    ),
+    "read_url_to_file": (
+        "Fetch a URL and save the extract as a .md or .txt note in the workspace’s research folder "
+        "(research/ or KAZMA_RESEARCH_DIR). A clipped extract is marked partial. Use only when "
+        "asked for a saved file. For reading use read_url. Args: url, path (optional)."
+    ),
+    "digest_research_file": (
+        "Return a bounded extractive digest (default ~12k). Read all chunks if they fit, otherwise "
+        "sample across the file and list the chunks read. Use synthesize_from_digests for "
+        "cross-source LLM analysis. Args: path, chunk_size=4000, max_output_chars=12000."
+    ),
+    "web_search_duckduckgo": (
+        "Search the public web through web_search (SearXNG, Tavily when configured and allowed, "
+        "Bing, Wikipedia). Returns Markdown titles, URLs and snippets. May rate-limit without "
+        "SearXNG."
+    ),
+    "generate_image": (
+        "Generate an image from a text prompt. 'auto' uses KAZMA_IMAGE_PROVIDER first. With no "
+        "selection, the first available key chooses 'dall-e' (OpenAI GPT Image) then 'flux' (FAL). "
+        "With neither key, or on own-key-only turns, 'auto' uses 'pollinations' (no key). Returns "
+        "the saved file path."
+    ),
+    "download_image": (
+        "Save a picture from the web (PNG, JPEG, GIF or WebP, at most 20 MiB) as a file in the "
+        "workspace's downloads/images folder, to put in a document. Args: url, name (optional). "
+        "Returns the path: name it as ![caption](path) in generate_pdf/generate_docx, or as a "
+        "slide's image in generate_pptx."
+    ),
+}
+
+
+def _description(tool: dict) -> str:
+    return _cell(_CATALOG_DESCRIPTIONS.get(tool["name"], tool.get("description")))
 
 
 def _one_line(text: object, limit: int = _DESCRIPTION_LIMIT) -> str:
@@ -174,7 +218,7 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "",
         "> Exhaustive tool list extracted from `LocalToolRegistry` and native skill manifests. "
         "Regenerate with `python scripts/generate_tools_catalog.py`. "
-        "Danger classification aligns with `CANONICAL_DANGER_TOOLS` — see "
+        "The default tier comes from `TOOL_TIERS` and `CANONICAL_DANGER_TOOLS`. A `write` tier can change data. See "
         "[Security & Safety](../guide/security-and-safety).",
         "",
         "## How tools run",
@@ -182,24 +226,24 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "| Layer | Module | Notes |",
         "|-------|--------|-------|",
         "| Built-in registry | `kazma_core/agent/tool_registry.py` | Supervisor SoT; HITL in `execute()` |",
-        "| Schema | `kazma_core/agent/tool_schema.py` | Closed JSON Schema (`additionalProperties: false`). `KAZMA_STRICT_TOOLS=1` adds OpenAI `function.strict`. |",
+        "| Schema | `kazma_core/agent/tool_schema.py` | Closed JSON Schema (`additionalProperties: false`). `KAZMA_STRICT_TOOLS=1` adds OpenAI `function.strict` to compatible schemas. |",
         "| Structured JSON | `LLMProvider.chat(..., response_format=)` | Opt-in per call (`json_schema` / `json_object`). Not on every supervisor turn. |",
         "| Hooks | `kazma_core/agent/tool_hooks.py` | PreToolUse (deny/rewrite) + PostToolUse (observe). Not HITL. `KAZMA_TOOL_HOOKS=0`. |",
-        "| Unified executor | MCP + local | MCP non-allowlist tools force danger under production |",
+        "| Unified executor | MCP + local | Chat requests approval for MCP server tools outside the operator’s allowlist, in production and development. |",
         "| IDE path | `IdeService._call_tool` | Same registry — no bypass |",
         "| Native skills | `kazma-skills/kazma_skills/native/*` | Loaded via skill manifests |",
         "| MCP spec (client) | `mcp_list_resources` / `mcp_read_resource` / `mcp_list_prompts` / `mcp_get_prompt` | Resources fenced; prompts user-visible; sampling HITL. Kazma is also an MCP server: `kazma mcp`. |",
-        "| Computer use | `computer_use` | Screenshot→action (Playwright). Native Anthropic CUA / Gemini function when that model is active; else vision-JSON. HITL **danger**. `KAZMA_COMPUTER_USE=0`. `KAZMA_CUA_PLANNER=0`. |",
+        "| Computer use | `computer_use` | Screenshot→action (Playwright). Native Anthropic CUA / Gemini function for Claude / Gemini when the planner is enabled. Otherwise vision-JSON. HITL **danger**. `KAZMA_COMPUTER_USE=0`. `KAZMA_CUA_PLANNER=0`. |",
         "",
         "## Built-in tools (LocalToolRegistry)",
         "",
-        "| Tool | Category | Danger (typical) | Description |",
+        "| Tool | Category | Default tier | Description |",
         "|------|----------|------------------|-------------|",
     ]
     for t in builtin:
-        desc = _cell(t.get("description"))
+        desc = _description(t)
         lines.append(
-            f"| `{t['name']}` | {t.get('category') or '—'} | {danger_label(t['name'])} | {desc} |"
+            f"| `{t['name']}` | {t.get('category') or '—'} | {_tier_label(t['name'])} | {desc} |"
         )
 
     lines += [
@@ -212,12 +256,12 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "keep their own approval rules. See "
         "[Swarm orchestration](../guide/swarm-orchestration).",
         "",
-        "| Tool | Category | Danger (typical) | Description |",
+        "| Tool | Category | Default tier | Description |",
         "|------|----------|------------------|-------------|",
     ]
     for t in worker or []:
         lines.append(
-            f"| `{t['name']}` | {t.get('category') or '—'} | {danger_label(t['name'])} | "
+            f"| `{t['name']}` | {t.get('category') or '—'} | {_tier_label(t['name'])} | "
             f"{_cell(t.get('description'))} |"
         )
 
@@ -235,14 +279,14 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "",
         "## Native skill tools",
         "",
-        "| Tool | Skill | Category | Danger (typical) | Description |",
+        "| Tool | Skill | Category | Default tier | Description |",
         "|------|-------|----------|------------------|-------------|",
     ]
     for t in native:
-        desc = _cell(t.get("description"))
+        desc = _description(t)
         lines.append(
             f"| `{t['name']}` | {t.get('skill') or '—'} | {t.get('category') or '—'} | "
-            f"{danger_label(t['name'])} | {desc} |"
+            f"{_tier_label(t['name'])} | {desc} |"
         )
 
     lines += [
@@ -255,19 +299,19 @@ def render(builtin: list[dict], modules: list[str], native: list[dict],
         "",
         "## MCP tools",
         "",
-        "MCP servers configured under `mcp.servers` in `kazma.yaml` contribute tools at runtime. Classification:",
+        "MCP servers configured under `mcp.servers` in `kazma.yaml` contribute tools at runtime. Kazma classifies their names separately from the approval decision:",
         "",
         "- Name patterns containing write/exec/delete → danger",
         "- read/list/get → often safe",
         "- Unknown → danger (fail-closed)",
-        "- Production may force HITL for non-allowlisted MCP tools",
+        "- Chat asks for approval unless the operator lists the tool in `KAZMA_MCP_SAFE_ALLOWLIST`. With Spaces enforced, calls outside the owner’s personal space always ask.",
         "",
         "See [Skills, MCP & Tools](../guide/skills-mcp-and-tools).",
         "",
         "## Tools that need approval (HITL)",
         "",
         "From `kazma_core/safety/hitl.py`: `CANONICAL_DANGER_TOOLS` plus every `danger` tier in "
-        "`TOOL_TIERS` — the same set the Danger column above is labelled from:",
+        "`TOOL_TIERS` — the same set the default tier column marks as **danger**:",
         "",
     ]
     for name in sorted(DANGER):

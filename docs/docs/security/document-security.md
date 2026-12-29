@@ -52,7 +52,7 @@ each one stops.
 
 ### Layer 1: Intake gate
 
-- **Streamed limits:** the document platform accepts at most 50 MiB per file
+- **Streamed limits:** by default the document platform accepts at most 50 MiB per file
   (`documents.intake.max_bytes`) and at most 10 inputs to one merge
   (`documents.intake.max_files`); the Web upload takes one file per request.
   Chat gateway attachments use 20 MiB per file, 10 files and 50 MiB aggregate
@@ -83,10 +83,12 @@ each one stops.
   retry need write access); a job the caller cannot read is indistinguishable from one
   that does not exist (Web, agent tools, gateway), and an idempotency key used
   by another actor answers `idempotency_conflict`. The operations audit trail
-  is admin-only. On a single-operator install every surface (Web, chat, the
-  agent's tools) acts as the operator, not as each chat user; older documents
-  get an audited `owner` ACL row for it (`documents.principal`). With
-  platform users chat and the agent refuse rather than act for everyone.
+  is admin-only. With Spaces enforced, the Web page, chat and the agent’s tools
+  act for the member in the current space. On a single-operator install with
+  Spaces off, they act for the owner. Older documents get an audited `owner`
+  ACL row for that account (`documents.principal`). With platform users and
+  Spaces off, the Web page uses the signed-in account. Chat and the agent
+  refuse document requests in that mode.
 
 ### Layer 2: Content sniffing
 
@@ -287,8 +289,8 @@ service. A daemon error, timeout or unknown answer is a scanner error, never
 | `auto` (default) | Scan when a `clamd` answers or `clamscan` is found; otherwise, and when the scanner fails, skip with a log line (unless fail-closed) |
 | `on` | Require a working scanner |
 
-When a scan is required (`on`, or `documents.security.malware_fail_closed=true`,
-which is the default under `KAZMA_PRODUCTION=1`) and cannot run, the document
+When a scan is required (`on`, or `auto` with `documents.security.malware_fail_closed=true`,
+the default under `KAZMA_PRODUCTION=1`) and cannot run, the document
 is held, never judged unsafe: an upload is refused with
 `malware_scanner_unavailable`, readiness reports
 `accepting_durable_writes: false`, and a queued job is retried within the queue's
@@ -451,8 +453,8 @@ review NOT RUN.
 | Action | Safe? | Detail |
 |---|---|---|
 | Set `documents.enabled=false` | ✅ | Stops new durable writes; existing blobs, jobs, manifests, metadata preserved |
-| Set `documents.shadow=true` | ✅ | Shadow/canary posture; no data loss on toggle |
-| Set `documents.default_authoritative=true` | ✅ | Routes product path to platform; rollback preserves data |
+| Set `documents.shadow=true` | ✅ | With documents enabled, selects shadow mode unless `documents.default_authoritative` is also true. No data loss on toggle. |
+| Set `documents.default_authoritative=true` | ✅ | With documents enabled, Settings reports authoritative mode. It takes precedence over shadow mode. Rollback preserves data. |
 | Delete `documents.db` (or the Postgres document tables) | ❌ | Destroys metadata, job state, audit trail — backup first |
 | Delete content store directory | ❌ | Destroys all blobs — irrecoverable without backup |
 
@@ -464,7 +466,8 @@ review NOT RUN.
    (Settings → Documents; the guard runs the broker on a native install), confirm
    readiness `worker_isolation.ready` and `image_code_matches: true`, and set
    `security.execution.container_required` so the `process` profile is refused.
-2. **Install ClamAV** (`clamscan`/`clamdscan` on PATH) for production; verify
+2. **Install ClamAV** for production. Start the local `clamd` daemon or install
+   `clamscan` for individual scans. Verify
    readiness `malware.available` and set `documents.security.malware_scan=on`
    (or keep `auto` with `documents.security.malware_fail_closed=true`, the
    default under `KAZMA_PRODUCTION=1`).
