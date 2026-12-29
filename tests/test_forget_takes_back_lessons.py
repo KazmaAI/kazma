@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -181,30 +182,29 @@ def test_only_remembered_turns_teach(soul, monkeypatch, kind, uid, question, dur
             result = forget.forget_mentions(question.split()[1], tenant_id="default")
         results.append(result["ok"])
 
-    combined = during == "combined"
-    if combined:
+    rewrite = during in ("combined", "rewrite")
+    second = SECOND
+    if during == "combined":
         _teach("Put the date on letters.", "date", 1)
         second = f"Always include recipients, subjects and {question.split()[1]} in printed letter headers."
+    if rewrite:
         assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, second, source={"chat": "tea", "turn": 1, "turn_uid": uid})
-    if during == "rewrite":
-        assert si.apply_agent_mutation(si._DEFAULT_AGENT_ID, SECOND, source={"chat": "tea", "turn": 1, "turn_uid": uid})
 
     async def chat(messages):
         if during:
             await asyncio.to_thread(remove)
-        if combined:
-            return SimpleNamespace(content="REPLACE 1: " + second.replace("include", "include dates,"))
-        return SimpleNamespace(content=("REPLACE 1: " if during == "rewrite" else "NEW: ") + FIRST)
+        text = second.replace("include", "include dates,") if during == "combined" else FIRST
+        return SimpleNamespace(content=("REPLACE 1: " if rewrite else "NEW: ") + text)
 
     monkeypatch.setattr(si, "_llm_for_delta", lambda: SimpleNamespace(chat=chat))
     outcome = asyncio.run(si._learn_from_turn(
-        question, "Done", session="new" if combined or during == "rewrite" else "tea", turn=1, tenant_id="default", turn_uid=uid,
+        question, "Done", session="new" if rewrite else "tea", turn=1, tenant_id="default", turn_uid=uid,
         signal=LessonSignal("feedback", question)))
     if not during:
         assert _lessons() == [FIRST]
         remove()
     assert results == [True]
-    assert _lessons() == (["Put the date on letters."] if combined else [])
+    assert _lessons() == (["Put the date on letters."] if during == "combined" else [])
     assert outcome["applied"] is (not during)
 
 
@@ -237,9 +237,8 @@ def test_standing_lessons_keep_their_sources(soul):
 
 
 def test_unreadable_ledger_declines_quietly(soul, tmp_path, caplog):
-    db = sqlite3.connect(str(tmp_path / "memory_state.db"))
-    db.execute("ALTER TABLE memory_forgotten RENAME COLUMN question_sha TO unavailable")
-    db.close()
+    with closing(sqlite3.connect(tmp_path / "memory_state.db")) as db:
+        db.execute("ALTER TABLE memory_forgotten RENAME COLUMN question_sha TO unavailable")
     assert not si.apply_agent_mutation("supervisor", FIRST, source={"chat": "tea", "turn": 1},
                                        question="private-question")
     assert _lessons() == []
@@ -254,11 +253,8 @@ def test_ledger_only_turn_takes_back_its_lesson(soul, tmp_path, replay):
     if replay:
         entry = forget_journal.Entry(1, time.time(), "turn", "default", "brief", 1,
                                      forget.question_sha("please"), "", "", "")
-        conn = sqlite3.connect(str(tmp_path / "memory_state.db"))
-        try:
+        with closing(sqlite3.connect(str(tmp_path / "memory_state.db"))) as conn:
             forget.replay_turn(conn, entry)
-        finally:
-            conn.close()
     else:
         assert forget.keep_turn_out("brief", 1, "please", tenant_id="default")
     assert _lessons() == []

@@ -6,7 +6,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kazma_core.safety.commitment.store import get_commitment
+from kazma_core.memory import forget
+from kazma_core.safety.commitment.store import _connect, get_commitment, list_pending_soul
+from kazma_core.skills import self_improvement as si
 from kazma_core.skills.self_improvement import (
     apply_agent_mutation, mint_soul_commitment,
 )
@@ -15,6 +17,7 @@ from kazma_core.skills.self_improvement import (
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(tmp_path / "memory_state.db"))
     monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
     monkeypatch.setenv("KAZMA_SELF_IMPROVEMENT", "1")
     monkeypatch.setenv("KAZMA_COMMITMENT_SOUL_REQUIRES_CONFIRM", "1")
@@ -67,19 +70,32 @@ def test_confirm_not_found(client):
     assert r.json()["code"] == "not_found"
 
 
-@pytest.mark.parametrize("remove", ["turn", "chat", "keep", "legacy", "replace", "absent", "prior", "word", "overlap", "merged_word", "draft_word"])
-def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
-    from kazma_core.memory import forget
-    from kazma_core.safety.commitment.store import _connect, list_pending_soul
-    from kazma_core.skills import self_improvement as si
+@pytest.mark.parametrize("word", ["Saffron", "زعفران"])
+def test_forget_worker_card(client, monkeypatch, word):
+    from kazma_core.spaces import scope
 
-    monkeypatch.setenv("KAZMA_MEMORY_STATE_DB", str(tmp_path / "memory_state.db"))
+    monkeypatch.setattr(scope, "_enforced", True)
+    with scope.bind_scope("alpha", scope.OWNER_ACCOUNT_ID):
+        lesson = f"Name {word} first in every report."
+        cid = mint_soul_commitment("[SelfImprovement] " + lesson, worker_name="writer")
+        key = si._lesson_id("alpha", "worker:writer", "soul", lesson)
+        replacement = mint_soul_commitment("List dates first.", worker_name="writer", replaces="[SelfImprovement] " + lesson)
+        items = si.lesson_items("alpha")
+        assert (result := forget.forget_mentions(word, tenant_id="alpha"))["ok"], result
+        assert (key, lesson) in items and get_commitment(replacement).status == "aborted"
+        assert client.post(f"/api/commitment/soul/{cid}/confirm").status_code == 409
+        assert not get_commitment(cid).slots and not get_commitment(cid).goal_text
+        assert not si.worker_lessons("writer")
+
+
+@pytest.mark.parametrize("remove", "turn chat keep legacy replace two absent prior word overlap merged_word draft_word".split())
+def test_confirmation_follows_the_turn(client, remove):
     old = "Include the date in reports."
     agent = "reports-" + remove
     lesson = "Use headings. " * 42 + "End clearly."
     assert len(lesson) == 600 and si._lesson_fits(lesson)
     earlier = lesson[:-1] + "!" if remove in ("overlap", "merged_word") else old
-    if remove in ("replace", "prior", "word", "overlap", "merged_word"):
+    if remove in ("replace", "two", "prior", "word", "overlap", "merged_word"):
         first = mint_soul_commitment(earlier, agent_id=agent, source={"chat": "earlier", "turn": 1})
         assert client.post(f"/api/commitment/soul/{first}/confirm").is_success
         if remove == "word":
@@ -90,7 +106,11 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     assert not apply_agent_mutation(agent, lesson, source=source, replaces=old, question="private-question")
     pending, = list_pending_soul()
     assert "private-question" not in str(pending.slots)
-    if remove == "legacy":
+    if remove == "two":
+        other = "Write dates with the day first."
+        cid = mint_soul_commitment(other, agent_id=agent, replaces=old, source={"chat": "other", "turn": 1})
+        assert client.post(f"/api/commitment/soul/{cid}/confirm").is_success
+    elif remove == "legacy":
         assert forget.keep_turn_out("brief", 9, "private-question", tenant_id="default")
         assert list_pending_soul()
     elif remove == "keep":
@@ -107,7 +127,11 @@ def test_confirmation_follows_the_turn(client, tmp_path, monkeypatch, remove):
     response = client.post(f"/api/commitment/soul/{pending.commitment_id}/confirm")
     ended = get_commitment(pending.commitment_id)
     assert not ended.slots and not ended.goal_text
-    if remove not in ("replace", "absent"):
+    if remove == "two":
+        assert response.status_code == 200, response.json()
+        assert si._held_lessons(agent, None) == [other, lesson]
+        assert si.forget_lessons_from(["earlier"]) == 2
+    elif remove not in ("replace", "absent"):
         assert response.status_code == 409 and response.json()["code"] == "turn_forgotten"
         assert not si._held_lessons(agent, None)
         if remove == "word":

@@ -592,8 +592,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The Soul delta could not be confirmed; nothing changed.",
     },
     "settings.soul_turn_forgotten": {
-        "ar": "لم تحفظ كاظمه هذا الدرس لأن مصدره غير متاح للتعلّم.",
-        "en": "Kazma couldn't save this lesson because its source is unavailable for learning.",
+        "ar": "لم يُحفظ هذا الدرس ولم يعد بالإمكان تأكيده من هذه البطاقة.",
+        "en": "This lesson wasn’t saved. You can no longer confirm it from this card.",
     },
     "settings.soul_not_applied": {
         "ar": "أُكِّدت دلتا الروح لكنها لم تُطبَّق (رُفضت عند التطبيق).",

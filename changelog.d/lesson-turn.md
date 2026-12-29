@@ -2,4 +2,4 @@
 
 **Memory** · A lesson is kept only as long as the turn it came from.
 
-Forgetting a message removes the lesson it taught, including a lesson awaiting confirmation. A combined lesson depends on each contributing message. An independent copy taught by another message can still stand.
+Two chats can each revise the same lesson. Forgetting a message removes every revision that depends on it, even while it awaits confirmation. An independent copy taught by another message can still stand. Forgetting a word also clears matching worker lessons awaiting confirmation in that space.

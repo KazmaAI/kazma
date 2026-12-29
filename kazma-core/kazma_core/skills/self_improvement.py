@@ -890,6 +890,11 @@ def _legacy_evolution() -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _card_agent(slots: dict[str, Any]) -> str | None:
+    worker = slots.get("worker_name")
+    return slots.get("agent_id") or (_worker_soul_id(worker) if worker else None)
+
+
 def lesson_items(tenant_id: str | None = None) -> list[tuple[str, str]]:
     """Every main-agent lesson and history entry of *tenant_id*'s Soul
     (:func:`_soul_spaces`), as ``(id, text)``, read only: nothing is migrated
@@ -900,7 +905,7 @@ def lesson_items(tenant_id: str | None = None) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for space in _soul_spaces(tenant_id):
         for card in _list_recorded("", tenant_id=space, lessons=True):
-            if (agent := card.slots.get("agent_id")) and (text := card.slots.get("delta")):
+            if (agent := _card_agent(card.slots)) and (text := _lesson_of(card.slots.get("delta") or "")):
                 out.append((_lesson_id(space, agent, "soul", text), text))
         data = _load_agent_evolution(space)
         if space == _owner_space() and not (data.get("agents") or {}):
@@ -953,9 +958,10 @@ def forget_lessons(ids: Any, tenant_id: str | None = None) -> int:
         for space in _soul_spaces(tenant_id):
             from kazma_core.safety.commitment.store import _list_recorded, forget_lesson_card
             for pending in _list_recorded("", tenant_id=space, lessons=True):
-                agent = pending.slots.get("agent_id")
-                ids = {_lesson_id(space, agent, "soul", pending.slots.get(k) or "") for k in ("delta", "replaces")}
-                if wanted & ids or wanted.intersection(pending.slots.get("merged_ids") or ()):
+                slots, agent = pending.slots, _card_agent(pending.slots)
+                ids = {_lesson_id(space, agent, "soul", _lesson_of(slots[k]))
+                       for k in ("delta", "replaces") if agent and slots.get(k)}
+                if wanted & ids or wanted.intersection(slots.get("merged_ids") or ()):
                     forget_lesson_card(pending)
             # A read first, so a Soul with nothing to forget is not written.
             if not strip(space, copy.deepcopy(_load_agent_evolution(space))):
@@ -978,7 +984,6 @@ def _sources(item: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _source_key(src: dict[str, Any]) -> tuple[str, str, str]:
-    """One turn, by its id where it has one."""
     uid = str(src.get("turn_uid") or "")
     return str(src.get("chat") or ""), uid, "" if uid else str(src.get("turn") or 0)
 
@@ -998,21 +1003,16 @@ def _pack_sources(item: dict[str, Any], groups: list[list[dict[str, Any]]]) -> N
 
 
 def _lesson_history(history: list[dict[str, Any]], standing: list[str]) -> list[dict[str, Any]]:
-    """Reserve space for standing lessons, then keep the newest other entries."""
     for _ in range(len(history) - 40):
-        stale = next((h for h in history if h.get("delta") not in standing), None)
-        if stale is not None:
+        if (stale := next((h for h in history if h.get("delta") not in standing), None)) is not None:
             history.remove(stale)
             continue
-        # Fold the oldest repeat into its next copy, keeping worker entries separate.
-        for i, older in enumerate(history):
-            sourced = bool(_sources(older))
-            target = next((h for h in history[i + 1:] if h["delta"] == older["delta"] and bool(_sources(h)) == sourced), None)
-            if target:
-                if sourced:
-                    _pack_sources(target, _source_groups(target) + _source_groups(older))
-                history.pop(i)
-                break
+        # At most twelve texts, each with or without sources, so a repeat exists.
+        older, target = next((a, b) for i, a in enumerate(history) for b in history[i + 1:]
+                             if a["delta"] == b["delta"] and bool(_sources(a)) == bool(_sources(b)))
+        if _sources(older):
+            _pack_sources(target, _source_groups(target) + _source_groups(older))
+        history.remove(older)
     return history
 
 
@@ -1110,8 +1110,6 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
                 changed, counted[0] = take_back(data)
                 return changed
 
-            # Never a read before it: the step waits for a lesson another process is just
-            # writing, and then sees it.
             _update_soul(space, change)
             removed += counted[0]
     if removed:
@@ -1255,8 +1253,7 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
             goal_text=(delta or "")[:200], tool_name="self_improvement",
             args_digest="", tenant_id=soul_space(space),
             slots={"delta": delta, "source": source, "replaces": replaces,
-                   "question_hashes": question_shas(question) if question else (),
-                   "turn_space": space,
+                   "question_hashes": question_shas(question) if question else (), "turn_space": space,
                    "agent_id": agent_id, "worker_name": worker_name},
         )
         c.status = "needs_confirm"
@@ -1268,7 +1265,7 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
                 entry = _load_agent_evolution(c.tenant_id).get("agents", {}).get(agent_id) or {}
                 if prior is None:
                     prior = _contributors(entry, replaces, _lesson_of(delta))
-                if not _contributors_kept(entry, replaces, _lesson_of(delta), prior, space or c.tenant_id):
+                if not _contributors_kept(entry, prior, space or c.tenant_id):
                     return None
                 c.slots["also_from"] = prior
                 c.slots["merged_ids"] = [_lesson_id(c.tenant_id, agent_id, "soul", text) for text in
@@ -1281,8 +1278,7 @@ def mint_soul_commitment(delta: str, *, agent_id: str | None = None,
 
 def _kept_out(source: dict[str, Any], tenant: str, question: str | None,
               hashes: tuple[str, ...] = (), refusal: list[str] | None = None) -> bool:
-    """Whether the turn of *source* may not teach: it is forgotten, its chat is kept out of
-    memory, or the record of that can't be read. *refusal* learns which of the two it was."""
+    """Fail closed on ledger errors without reporting the turn as forgotten."""
     from kazma_core.memory.forget import turn_kept_out
 
     try:
@@ -1368,24 +1364,22 @@ def apply_agent_mutation(
         new = _lesson_of(delta)
         # What the new lesson takes the place of: the one it replaces and any
         # that says the same. Their sources travel with it.
-        merged = {lesson for lesson in _lessons(old)[1]
+        held = _lessons(old)[1]
+        merged = {lesson for lesson in held
                   if lesson != new and (lesson == replaces or _same_lesson(lesson, new))}
         # Cap treats prior soul as base + existing blocks
         new_soul = _cap_evolution_prompt(old or "You are Kazma, the main supervisor agent.", delta,
                                          replaces=replaces)
         hist = [h for h in entry.get("history") or [] if isinstance(h, dict)]
-        if not _contributors_kept(entry, replaces, new, prior, tenant or space, refusal):
+        if not _contributors_kept(entry, prior, tenant or space, refusal):
             return False
-        also_from: list[dict[str, Any]] = []
-        seen = {_source_key(source)} if source else set()
-        for h in hist:
-            if not isinstance(h, dict) or str(h.get("delta") or "") not in merged:
-                continue
-            for src in _sources(h):
-                if _source_key(src) not in seen:
-                    seen.add(_source_key(src))
-                    also_from.append(dict(src))
-        if source and new in _lessons(old)[1] and any(
+        # A competing rewrite can displace the original while this lesson waits.
+        inherited = {_source_key(s): s for h in hist if str(h.get("delta")) in merged for s in _sources(h)}
+        if prior and new not in held:
+            inherited.update((_source_key(s), s) for s in prior)
+        if source:
+            inherited.pop(_source_key(source), None)
+        if source and new in held and any(
             h.get("delta") == new and any(_source_key(src) == _source_key(source) for src in _sources(h)) for h in hist
         ):
             sizes[:] = [len(old), len(old)]
@@ -1396,7 +1390,7 @@ def apply_agent_mutation(
                 "ts": _time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "delta": new,
                 **({"source": dict(source)} if source else {}),
-                **({"also_from": also_from} if also_from else {}),
+                **({"also_from": list(inherited.values())} if inherited else {}),
             }
         )
         entry["history"] = _lesson_history(hist, _lessons(new_soul)[1])
@@ -1497,17 +1491,17 @@ def _read_refiner_reply(reply: str, lessons: list[str]) -> dict[str, Any]:
             "reason": "merged into a lesson held" if replaces else "a new lesson"}
 
 
-def _contributors(entry, lesson, new=None):
+def _contributors(entry, lesson, new):
     held = _lessons(str(entry.get("soul") or ""))[1]
-    matched = {text for text in held if text == lesson or new and _same_lesson(text, new)}
+    matched = {text for text in held if text == lesson or _same_lesson(text, new)}
     return [s for h in entry.get("history") or [] if isinstance(h, dict) and isinstance(h.get("delta"), str)
             and h["delta"] in matched for s in _sources(h)]
 
 
-def _contributors_kept(entry, lesson, new, prior, tenant, refusal=None):
+def _contributors_kept(entry, prior, tenant, refusal=None):
     if not prior:
         return True
-    current = {_source_key(s) for s in _contributors(entry, lesson, new)}
+    current = {_source_key(s) for h in entry.get("history") or [] if isinstance(h, dict) for s in _sources(h)}
     if any(_source_key(s) not in current for s in prior):
         if refusal is not None:
             refusal.append("turn_forgotten")
@@ -1526,10 +1520,9 @@ def _held_lessons(agent_id: str, space: str | None, snapshot: dict | None = None
     with _agent_evo_lock:
         data = _load_agent_evolution(space)
     entry = (data.get("agents") or {}).get(agent_id) or {}
-    held = _lessons(str(entry.get("soul") or ""))[1]
     if snapshot is not None:
-        snapshot.update({text: _contributors(entry, text) for text in held})
-    return held
+        snapshot.update(entry)
+    return _lessons(str(entry.get("soul") or ""))[1]
 
 
 async def analyze_and_apply_chat_turn(
@@ -1587,7 +1580,7 @@ async def analyze_and_apply_chat_turn(
         return analysis
     delta = analysis.get("delta") or ""
     replaced = analysis.get("replaces")
-    prior = [s for text, sources in snapshot.items() if text == replaced or _same_lesson(text, _lesson_of(delta)) for s in sources]
+    prior = _contributors(snapshot, replaced, _lesson_of(delta))
     ok = await asyncio.to_thread(apply_agent_mutation, agent_id, delta, source=source, space=space,
                                  replaces=replaced, question=user_message, prior=prior)
     analysis["applied"] = ok
