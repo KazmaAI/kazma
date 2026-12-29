@@ -135,9 +135,10 @@ def test_negative_control_the_old_restore_took_every_memory(mem):
 
 
 def test_back_up_now_says_when_nothing_was_copied(mem, monkeypatch):
-    monkeypatch.setattr("kazma_core.memory.backup.perform_native_backups", lambda **_k: [])
+    monkeypatch.setattr("kazma_core.memory.backup._backup_one", lambda *_args: False)
     body = _client().post("/api/system/memory/backup").json()
-    assert body == {"status": "failed", "detail": "nothing_backed_up"}
+    assert body["status"] == "failed" and body["detail"] == "nothing_backed_up"
+    assert body["failed"] == ["memory_state", "memory_ops"] and body["manifest"]["files"] == []
 
 
 def test_back_up_now_names_files_not_server_paths(mem):

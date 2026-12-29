@@ -60,6 +60,8 @@ class _MemoryQueueAdapter:
         "pending": RunState.QUEUED,
         "processing": RunState.RUNNING,
         "completed": RunState.DONE,
+        "skipped": RunState.CANCELLED,
+        "incomplete": RunState.FAILED,
         "failed": RunState.FAILED,
     }
 

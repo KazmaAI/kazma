@@ -1982,6 +1982,15 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
     """
     # Each part on its own: a failure of one never keeps the other away.
     failed: dict[str, str] = {}
+    memory_reason = ""
+    copied = payload.get("copied_databases") or {}
+    if payload.get("pending_parts") and "memory_state" in copied:
+        from kazma_core.memory.backup import saved_memory_available
+
+        if not await asyncio.to_thread(saved_memory_available, copied["memory_state"]):
+            if "memory" not in payload["pending_parts"]:
+                payload["pending_parts"].append("memory")
+            payload["pending_databases"] = ["memory_state", *payload.get("pending_databases", [])]
     for part in ("memory", "documents"):
         if payload.get("pending_parts") and part not in payload["pending_parts"]:
             continue
@@ -1997,11 +2006,17 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                 # loop (a loop-stall dump caught _backup_one on it, 2026-09-13).
                 written = await asyncio.to_thread(
                     perform_native_backups, retention=retention, pending=payload.get("pending_databases"),
+                    copied=copied,
                 )
-                if written.failed:
-                    payload["pending_databases"] = written.failed
+                payload["copied_databases"] = written.copied
+                payload["backup_status"] = written.status
+                payload["pending_databases"] = written.failed
+                if written.status in ("partial", "failed"):
+                    from kazma_core.language_lock import operator_message
+
                     failed[part] = f"not copied: {', '.join(written.failed)}"
-                logger.info("[memory_worker] native_backup done: %d file(s)", len(written))
+                    memory_reason = operator_message(written.message_key)
+                logger.info("[memory_worker] native_backup %s: %d file(s)", written.status, len(written))
             else:
                 from kazma_core.documents.backup import perform_document_backup
 
@@ -2036,6 +2051,8 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
         # would prune an older generation just to replace it with a duplicate.
         payload["pending_parts"] = list(failed)
         parts = " and ".join(f"{part} ({why})" for part, why in failed.items())
+        if memory_reason:
+            return failed_because(f"{memory_reason}\n{parts}")
         return failed_because(f"The nightly backup of {parts} failed; the details are in kazma.log.")
     return True
 
@@ -2054,6 +2071,7 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
 
         result = await _aio.to_thread(perform_universal_backup, trigger="auto")
         if result.get("ok"):
+            payload["backup_status"] = "success"
             logger.info(
                 "[memory_worker] universal_backup done: %d DBs, %.1f MB",
                 result.get("databases_ok", 0),
@@ -2062,11 +2080,14 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
         elif result.get("backup_dir"):
             # It ran and is incomplete (audit 2026-10-26 AUD-021): said, not
             # retried -- the copy and its alert already happened.
+            payload["backup_status"] = "incomplete"
             logger.warning("[memory_worker] universal_backup incomplete: %s", result.get("error", ""))
         else:
+            payload["backup_status"] = "skipped"
             logger.debug("[memory_worker] universal_backup skipped: %s", result.get("error", ""))
         return True
     except Exception:
+        payload["backup_status"] = "incomplete"
         logger.warning("[memory_worker] universal_backup failed", exc_info=True)
         return True  # never fail the queue on backup errors
 
