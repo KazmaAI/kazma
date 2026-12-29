@@ -5,7 +5,7 @@ A test that needs psycopg, restic or Windows skips where it is missing. The unit
 shards have none of them: they show that a plain install works, on Linux. A skip
 is green, so on 2026-12-24 some 350 tests ran in no job, and nobody could see it.
 
-Each :class:`Group` is one such need and the job of ci.yml that meets it. The
+Each :class:`Group` is one such need and the job of CI that meets it. The
 tests are found by reading their skip conditions, so a new test with the same
 condition runs in that job without being named anywhere. One of them that
 skips there too fails the job: it was sent there to run.
@@ -59,6 +59,8 @@ class Group(NamedTuple):
     unless: tuple[re.Pattern[str], ...] = (OPT_IN, WINDOWS)
     #: Other jobs whose named files are left to them.
     beside: tuple[str, ...] = ()
+    #: Its tests whose condition says nothing of the need, by how their id begins. Each is there, or the group fails.
+    named: tuple[str, ...] = ()
 
 
 GROUPS: dict[str, Group] = {
@@ -84,6 +86,17 @@ DAILY: dict[str, Group] = {
     "pywebpush": Group("daily", re.compile("pywebpush"), re.compile(r"importorskip\('pywebpush'")),
     "postgres-upgrade": Group("daily", re.compile("KAZMA_TEST_PG_"), re.compile(r"\bKAZMA_TEST_PG_(?:COMPOSE_UPGRADE|UPGRADE_BIN)\b"),
                               unless=_but_for("TEST_PG_COMPOSE_UPGRADE|TEST_PG_UPGRADE_BIN")),
+    "chromium": Group("daily", re.compile("playwright|chromium"),
+                      re.compile(r"importorskip\('playwright"), beside=("unified-turn-lifecycle",),
+                      named=("tests/test_crawl_canary.py::test_a_real_chromium_",)),
+    "temporal": Group("daily", re.compile("temporal"),
+                      re.compile(r"importorskip\('temporalio'"), beside=("temporal-recovery-drill", "runtime-compatibility"),
+                      named=("tests/test_swarm_chaos.py::test_each_fault_", "tests/test_swarm_chaos.py::test_the_chaos_harness_")),
+    "bandit": Group("daily", re.compile("bandit"), re.compile(r"importorskip\('bandit")),
+    "sandbox-image": Group("daily", re.compile("_docker_with_image"), re.compile(r"\b_docker_with_image\(")),
+    "neural-ocr": Group("daily", re.compile("neural_models|OCR_ENGINES|cv2"),
+                        re.compile(r"\bneural_models\.verify_model_directory\(|importorskip\('cv2'"),
+                        named=("tests/test_document_fidelity.py::test_case_holds_its_floor_",)),
 }
 EVERY = {**GROUPS, **DAILY}
 
@@ -102,16 +115,10 @@ BY_HAND: dict[str, str] = {
     r"\bKAZMA_AUDIT_\w+_DSN\b": "no job names a server for it yet",
     r"\bKAZMA_DB_CONTAINER\b": "the recovery job has the container and does not name the file yet",
     r"\bKAZMA_TEST_(?:RESTORE_DRILL_DOCUMENTS|MEMORY_SCALE)\b": "a measurement at a size that is asked for",
-    r"importorskip\('(?:tree_sitter_\w+|cv2|scipy[\w.]*)'": "in uv.lock; no job installs it yet",
+    r"importorskip\('(?:tree_sitter_\w+|scipy[\w.]*)'": "in uv.lock; no job installs it yet",
     r"no longer exist \(store removed or migrated\)": "what it tested is gone",
     r"\bKAZMA_\w+_PROBES?\b": "a probe: its own file runs it, in a pytest of its own",
-    r"importorskip\('playwright": "drives a real browser; the jobs that have one do not name the file yet",
-    r"^tests/test_crawl_canary\.py::test_a_real_chromium_": "drives a real browser; the jobs that have one do not name the file yet",
-    r"^tests/test_document_fidelity\.py::.*\[neural\]|\bnot status\.ready =>": "reads with the neural OCR; no job installs its models yet",
     r"Impress or Calc is not installed": "CI installs LibreOffice's Writer only",
-    r"\b_docker_with_image\(": "no job builds the sandbox image yet",
-    r"^tests/test_swarm_chaos\.py::|importorskip\('temporalio'": "the Temporal job does not name the file yet",
-    r"importorskip\('bandit": "the security job has bandit and does not name the file yet",
     r"importorskip\('pandas'|importorskip\(module\)|no interpreter that audits": "asks a library or an interpreter that Kazma does not ship",
     r"verified real redaction engine is available": "asks what happens without an engine that CI has",
     r"\balias is None =>": "needs the machine's own administrative share",
@@ -237,7 +244,7 @@ def of_group(group: str, source: str, name: str) -> list[str]:
     if not any("skip" in text and what.word.search(text) for text in near):
         return []
     return [case.id for case in cases_in(source, name)
-            if not case.marks & what.not_marked and any(map(what.needs.search, case.conditions))
+            if not case.marks & what.not_marked and (case.id.startswith(what.named) or any(map(what.needs.search, case.conditions)))
             and not any(there.search(said) for there in what.unless for said in case.conditions)]
 
 
@@ -252,13 +259,25 @@ def tests_of(group: str) -> list[str]:
             for test in of_group(group, files[name].read_text(encoding="utf-8", errors="replace"), name)]
 
 
-def not_run(tests: Iterable[str], results: Iterable) -> list[str]:
-    """Those of *tests* of which no case ran to a pass or a failure."""
+def lost(group: str, tests: Iterable[str]) -> list[str]:
+    """What :attr:`Group.named` names and *tests* does not have: a test that was renamed would leave its group in silence."""
+    return [name for name in EVERY[group].named if not any(test.startswith(name) for test in tests)]
+
+
+def not_run(tests: Iterable[str], results: Iterable, each_case: bool = False) -> list[str]:
+    """Those of *tests* of which no case ran to a pass or a failure, and with *each_case* each case that did
+    not: it skipped, was never called (``xfail(run=False)``), or a mark left it out (``slow``)."""
     import fast_test_results
 
-    ran = {name for seen in results if seen for test, did in seen.calls.items() if did in ("passed", "failed")
+    results = [seen for seen in results if seen]
+    ran = {name for seen in results for test, did in seen.calls.items() if did in ("passed", "failed")
            for name in fast_test_results.names_of(test)}
-    return [test for test in tests if test not in ran]
+    silent = [test for test in tests if test not in ran]
+    if not each_case:
+        return silent
+    cases = {test for seen in results for test in (*seen.skipped, *seen.ended)} - ran - set(tests)
+    return silent + sorted(cases) + [f"a case of {name} that its mark leaves out" for seen in results
+                                     for name, came in seen.outcomes.items() if came["deselected"]]
 
 
 class _Elsewhere:
@@ -339,16 +358,20 @@ def main(argv: list[str] | None = None) -> int:
     if not tests:
         print(f"[ci-reach] no test needs {group}: refusing to report an empty pass")
         return 1
+    gone = lost(group, tests)
+    for name in gone:
+        print(f"::error::no test's id begins with {name}: name the new one in scripts/ci_reach.py")
     with tempfile.TemporaryDirectory(prefix="kazma-reach-") as folder:
         chosen, results = Path(folder) / "tests.txt", Path(folder) / "results"
         chosen.write_text("\n".join(tests) + "\n", encoding="utf-8")
         code = subprocess.call([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(chosen),
                                 "--results-dir", str(results), *options], cwd=str(REPO))
-        silent = not_run(tests, [fast_test_results.read_results(f) for f in results.glob("*.jsonl")])
+        # Once a day every case of a test runs: the unit shards run its other cases, and those hid the one that needs this job.
+        silent = not_run(tests, [fast_test_results.read_results(f) for f in results.glob("*.jsonl")], group in DAILY)
     for test in silent:
         print(f"::error::{test} did not run: this job has {group} so that it does")
-    print(f"[ci-reach] {group}: {len(tests) - len(silent)} of {len(tests)} tests ran")
-    return code or int(bool(silent))
+    print(f"[ci-reach] {group}: {len(set(tests) - set(silent))} of {len(tests)} tests ran")
+    return code or int(bool(silent or gone))
 
 
 if __name__ == "__main__":

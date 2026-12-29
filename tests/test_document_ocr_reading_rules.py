@@ -394,8 +394,7 @@ def _installed() -> Path:
     if problem:
         pytest.skip(problem)
     directory = neural_models.model_directory()
-    status = neural_models.verify_model_directory(directory)
-    if not status.ready:
+    if not (status := neural_models.verify_model_directory(directory)).ready:
         pytest.skip(status.reason)
     return directory
 
