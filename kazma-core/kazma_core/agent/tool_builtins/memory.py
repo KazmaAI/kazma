@@ -191,12 +191,15 @@ def _checked_fact(
     *, note: str = "", note_method: str = "",
 ) -> tuple[str, str, str]:
     """Screen a tool fact and resolve whose entry it names before trusting it."""
+    import re
     import unicodedata
 
+    from kazma_core.documents.arabic import fold_keeping_word_ends
     from kazma_core.memory.belief_extractor import _about_a_person
     from kazma_core.memory.outside_source import _PREFIXES, OUTSIDE_TEXT, _name_words, text_holds, users_words_hold
     from kazma_core.memory.provenance import USER_SOURCES
-    from kazma_core.memory.query_terms import content_terms, fold_for_search
+    from kazma_core.memory.own_words import own_words
+    from kazma_core.memory.query_terms import PREFIX_LEAVES, content_terms, fold_for_search
     from kazma_core.memory.speakers import is_member_entry
 
     def scripts(text: str) -> set[str]:
@@ -220,16 +223,25 @@ def _checked_fact(
             comparable = (terms and not any(c.isdigit() for c in probe)
                           and probe.casefold() not in {"true", "false", "yes", "no"}
                           and scripts(probe) <= scripts(note))
-            said = fold_for_search(f"{note} {question}").split()
+            known = _name_words(names)
 
-            def attached(word: str) -> bool:
-                # "وحمد" holds the short name "حمد" where no outside text could have put it there.
-                return word in said or any(t.endswith(word) and len(t) - len(word) <= 2 and t not in _name_words(names)
-                                           and _PREFIXES.issuperset(t[:-len(word)]) for t in said)
+            def attached(word: str, text: str) -> bool:
+                """Whether *text* holds *word*, also a short one behind a prefix ("وحمد"). A member's name is never cut."""
+                if text_holds(word, text, names=names):
+                    return True
+                for said in re.findall(r"\w+", fold_keeping_word_ends(text)) if len(word) < PREFIX_LEAVES else ():
+                    before = said[:-len(word)]
+                    if (said.endswith(word) and len(before) in (1, 2) and _PREFIXES.issuperset(before)
+                            and not any(fold_for_search(said[n:]) in known for n in range(len(before)))):
+                        return True
+                return False
 
+            # Outside text could have put a short word there, so with it only whole words count.
+            words = [] if outside or scripts(probe) != {"ARABIC"} else fold_keeping_word_ends(probe).split()
             if (outside or comparable) and not (text_holds(probe, note, names=names)
                                                 or users_words_hold(probe, question, names=names)
-                                                or not outside and all(map(attached, fold_for_search(probe).split()))):
+                                                or words and any(all(attached(w, text) for w in words)
+                                                                 for text in (note, own_words(question)))):
                 raise RefusedBeforeEffect(_FROM_OUTSIDE if outside else "not in the note or the user's words")
         if note_method == OUTSIDE_TEXT or method in USER_SOURCES:
             method = note_method
