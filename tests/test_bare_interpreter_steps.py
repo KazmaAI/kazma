@@ -222,6 +222,13 @@ def _verify_metrics(bench: Bench, command: Command) -> list[str]:
     return _ended(bench.run(command, ["--verify", str(bench.repo / "METRICS.md"), "--grace-days", "7"]))
 
 
+def _first_start(bench: Bench, command: Command) -> list[str]:
+    """The answer of a Kazma that lacks only its owner's model."""
+    ready = bench.tmp / "ready.json"
+    ready.write_text('{"needs_setup": ["llm_provider"], "unavailable_capabilities": ["llm_provider"]}', encoding="utf-8")
+    return _ended(bench.run(command, ["503", str(ready)]), says="waiting for its owner")
+
+
 def _started(*args: str, code: int = 0, says: str = "", **env: str) -> Callable[[Bench, Command], list[str]]:
     """A command whose work needs the network or a build: started only, so
     every import of its source is read as well (:func:`foreign_imports`)."""
@@ -238,6 +245,7 @@ CASES: dict[str, Callable[[Bench, Command], list[str]]] = {
     "scripts/ci_shards.py plan": _plans,
     "scripts/check_js_syntax.py": _js_check,
     "scripts/refresh_repository.py": _verify_metrics,
+    "scripts/fresh_install_ready.py": _first_start,
     # Asks GitHub for a check; a queued merge is answered without it.
     "scripts/sonar_merge.py": _started(says="already checked", GITHUB_EVENT_NAME="merge_group"),
     # Builds a package for each name.

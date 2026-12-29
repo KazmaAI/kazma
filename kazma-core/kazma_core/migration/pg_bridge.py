@@ -35,8 +35,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.docker_cli import carry_env
 from kazma_core.language_lock import operator_message
 
@@ -104,14 +105,22 @@ def _parse_dsn(dsn: str) -> _DsnParts:
     invocation (where the DSN's host would be wrong — the container connects
     to localhost, not the host's forwarded port).
     """
-    u = urlparse(dsn)
-    return _DsnParts(
-        host=u.hostname or "localhost",
-        port=str(u.port or 5432),
-        user=u.username or "kazma",
-        password=u.password or "",
-        dbname=(u.path or "/kazma").lstrip("/") or "kazma",
-    )
+    try:
+        try:
+            from psycopg.conninfo import conninfo_to_dict
+        except ImportError:
+            auth, sep, rest = dsn.rpartition("@")
+            u = urlparse(auth.replace("#", "%23").replace("?", "%3F") + sep + rest)
+            return _DsnParts(u.hostname or "localhost", str(u.port or 5432), unquote(u.username or "kazma"),
+                             unquote(u.password or ""), unquote(u.path.lstrip("/") or "kazma"))
+        info = conninfo_to_dict(dsn)
+        port = str(info.get("port") or 5432)
+        if port.strip("0123456789,"):  # two servers have two ports
+            raise ValueError
+        return _DsnParts(info.get("host") or "localhost", port,
+                         info.get("user") or "kazma", info.get("password") or "", info.get("dbname") or "kazma")
+    except store_errors():
+        raise PgBridgeError("Cannot read the Postgres database address") from None
 
 
 # ── Binary discovery ─────────────────────────────────────────────────────
@@ -396,8 +405,6 @@ def restore_database(
         proc.returncode,
         warning_count,
     )
-    from kazma_core.db.pg_helpers import store_errors
-
     try:
         _close_kazma_functions(dsn, progress)
     except store_errors() as exc:

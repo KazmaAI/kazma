@@ -1,12 +1,15 @@
 # The tests whose package or server no pull request's job has: Chroma, a real
-# Neo4j, web push, and Postgres moved from 16 to 18. They skipped in every run
-# until 2026-12-25. scripts/ci_reach.py finds them by their skip conditions
-# (`DAILY`), and one that does not run fails its step.
+# Neo4j, web push, Postgres moved from 16 to 18, a real Chromium, Temporal,
+# the sandbox's container, the neural OCR and bandit. They skipped in every run
+# until December 2026. scripts/ci_reach.py finds them by their skip conditions
+# (`DAILY`), and one that does not run fails its step. A second job builds the
+# main Docker image and starts it, which no pull request does either.
 name: Daily tests
 
 on:
   schedule:
-    - cron: "17 1 * * *"
+    # Night in Kuwait, also when GitHub starts it hours late, and no other workflow's time.
+    - cron: "43 19 * * *"
   workflow_dispatch:
   # A change to the job itself shows here before it is merged.
   pull_request:
@@ -48,7 +51,7 @@ jobs:
         # By uv: Chroma asks for orjson, which Kazma leaves out ([tool.uv] in pyproject.toml), and pip does not know that.
         run: |
           set -euo pipefail
-          uv sync --frozen --no-install-project --no-build --no-binary-package http-ece --python 3.11 --extra test --extra postgres --extra neo4j --extra push --group ci-light --group daily --group build
+          uv sync --frozen --no-install-project --no-build --no-binary-package http-ece --python 3.11 --extra test --extra postgres --extra neo4j --extra push --extra web --extra durable --extra ocr --group ci-light --group daily --group scan --group build
           uv pip install --no-deps --no-build-isolation -e .
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Meaning search on a real Chroma (GATE, no skips)
@@ -63,6 +66,27 @@ jobs:
       - name: Web push (GATE, no skips)
         if: ${{ !cancelled() }}
         run: python scripts/ci_reach.py pywebpush --chunks 1
+      - name: The security scan's characters are bandit's (GATE, no skips)
+        if: ${{ !cancelled() }}
+        run: python scripts/ci_reach.py bandit --chunks 1
+      - name: Swarm faults on a real Temporal (GATE, no skips)
+        if: ${{ !cancelled() }}
+        run: python scripts/ci_reach.py temporal --chunks 1
+      - name: Pages in a real Chromium (GATE, no skips)
+        if: ${{ !cancelled() }}
+        env:
+          KAZMA_BROWSER_CGROUP_ROOT: /sys/fs/cgroup/kazma
+        # Kazma starts Chromium only in a cgroup it may write to (browser_cgroup.py), itself inside the same one,
+        # and with Chromium's own sandbox, whose user namespaces Ubuntu refuses until told otherwise.
+        run: |
+          set -euo pipefail
+          python -m playwright install chromium --with-deps
+          sudo mkdir -p "$KAZMA_BROWSER_CGROUP_ROOT/tests"
+          echo '+cpu +memory +pids' | sudo tee /sys/fs/cgroup/cgroup.subtree_control "$KAZMA_BROWSER_CGROUP_ROOT/cgroup.subtree_control"
+          sudo chown "$(id -u)" "$KAZMA_BROWSER_CGROUP_ROOT" "$KAZMA_BROWSER_CGROUP_ROOT"/cgroup.{procs,threads,subtree_control}
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo $$ | sudo tee "$KAZMA_BROWSER_CGROUP_ROOT/tests/cgroup.procs"
+          python scripts/ci_reach.py chromium --chunks 1
       # Not before Neo4j's step: it restarts Docker, and the service with it.
       - uses: ./.github/actions/docker-hub-mirror
         if: ${{ !cancelled() }}
@@ -75,11 +99,58 @@ jobs:
           KAZMA_TEST_PG_UPGRADE_BIN="$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin | sort -V | tail -n 1)"
           export KAZMA_TEST_PG_UPGRADE_BIN
           python scripts/ci_reach.py postgres-upgrade --chunks 1
+      - name: Member code in a real sandbox container (GATE, no skips)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          docker pull -q python:3.12-slim
+          python scripts/ci_reach.py sandbox-image --chunks 1
+      - name: Neural OCR with its models (GATE, no skips)
+        if: ${{ !cancelled() }}
+        env:
+          KAZMA_OCR_MODEL_DIR: ${{ runner.temp }}/ocr-models
+        # The models come from the document worker's own build stage: hash-locked, and checked there.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer fonts-noto-core fontconfig tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng
+          docker build -f deploy/document-worker/Dockerfile --target ocr-models -t kazma-ocr-models:daily .
+          docker cp "$(docker create kazma-ocr-models:daily)":/models "$KAZMA_OCR_MODEL_DIR"
+          python scripts/ci_reach.py neural-ocr --chunks 1
+
+  image:
+    name: The main image builds, starts and answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/docker-hub-mirror
+      - name: Build the image
+        run: docker build -t kazma:daily .
+      - name: Start it without any key, and ask if it is ready (GATE)
+        run: |
+          set -euo pipefail
+          docker run -d --name kazma-daily -p 127.0.0.1:8000:8000 kazma:daily
+          # At most ten minutes, the last wait and try too: a first start took up to 212 seconds (docker-compose.yml).
+          curl -fsS --max-time 10 --retry 200 --retry-delay 5 --retry-max-time 585 --retry-all-errors http://127.0.0.1:8000/health/live
+          # From inside: only there the answer names what is missing. Ready, or only waiting for its owner to set up a model.
+          code="$(docker exec kazma-daily curl -s --max-time 60 -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:8000/health/ready)"
+          docker exec kazma-daily cat /tmp/ready.json | tee "$RUNNER_TEMP/ready.json"
+          python3 scripts/fresh_install_ready.py "$code" "$RUNNER_TEMP/ready.json"
+      - name: What it said
+        if: failure()
+        run: docker logs --tail 200 kazma-daily
+      - name: Remove it
+        if: always()
+        run: docker rm -f kazma-daily
 
   report:
     # A red nightly run is mailed to one person at most: an issue is seen.
-    needs: [daily]
-    if: always() && github.event_name != 'pull_request'
+    needs: [daily, image]
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -89,7 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.daily.result }}
+          RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: The daily tests are failing
         run: |

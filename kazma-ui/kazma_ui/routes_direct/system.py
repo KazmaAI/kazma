@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from fastapi import Request
@@ -18,6 +19,15 @@ from kazma_core.errors import described_error, safe_error
 logger = logging.getLogger(__name__)
 
 __all__ = ["register_system_routes"]
+
+
+def _memory_backup_files() -> list[Path]:
+    """List and restore only regular copies found directly in the backup directory."""
+    from kazma_core.memory.backup import is_memory_backup_name
+    from kazma_core.paths import backups_dir
+    root = Path(backups_dir()).resolve()
+    return [p for p in root.glob("*_*.db") if is_memory_backup_name(p.name)
+            and not p.is_symlink() and p.is_file() and p.resolve().parent == root]
 
 
 def register_system_routes(self: Any) -> None:
@@ -290,26 +300,13 @@ def register_system_routes(self: Any) -> None:
         }
     @self.app.get("/api/system/memory/backups")
     def _list_memory_backups():
-        """The memory database's backups (memory_state_<ts>.db), the ones
-        Restore takes. The operations database's copies beside them
-        (memory_ops_<ts>.db) are not listed: restoring one replaced every
-        memory with the task queue (2026-11-18)."""
-        from pathlib import Path
-
-        from kazma_core.memory.backup import is_memory_backup_name
-        from kazma_core.paths import backups_dir
+        from contextlib import suppress
 
         try:
-            bdir = Path(backups_dir())
             backups: list[dict[str, Any]] = []
-            if bdir.is_dir():
-                for f in sorted(bdir.glob("memory_*_*.db"), reverse=True):
-                    if not is_memory_backup_name(f.name):
-                        continue
-                    try:
-                        st = f.stat()
-                    except Exception:
-                        continue
+            for f in sorted(_memory_backup_files(), reverse=True):
+                with suppress(OSError):
+                    st = f.stat()
                     backups.append({
                         "name": f.name,
                         "size": st.st_size,
@@ -833,13 +830,8 @@ def register_system_routes(self: Any) -> None:
     def _restore_memory_backup(req: dict):
         """V2 restore — file-swap memory_state.db from a chosen backup.
 
-        Body: ``{"backup_name": "memory_state_<ts>.db"}``. Quiesces the V2
-        worker first (best-effort), then ``memory.backup.restore_memory_backup``:
-        the backup over the live primary DB in one step, the forgets made
-        since applied again and the turns since rebuilt from the chat store,
-        at once (they waited for the next 15-minute pass). Bi-temporal ops
-        DB is NOT restored (it is rebuildable from the primary). Returns the
-        new counts.
+        Body: ``{"backup_name": "memory_state_<ts>.db"}``. Apply forgets
+        privately, restore in one step, then catch up from the chat store.
         """
         backup_name = str(req.get("backup_name", "")).strip()
         if not backup_name:
@@ -853,10 +845,8 @@ def register_system_routes(self: Any) -> None:
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="invalid backup name")
         import sqlite3
-        from pathlib import Path
-
-        from kazma_core.memory.backup import NotAMemoryBackup, memory_backup_path
-        from kazma_core.paths import backups_dir, primary_memory_db
+        from kazma_core.memory.backup import ForgetsPending, NotAMemoryBackup, memory_backup_path
+        from kazma_core.paths import primary_memory_db
 
         # Only a backup of the memory database, never the operations
         # database's copy beside it: restored over the memory database, it
@@ -868,28 +858,18 @@ def register_system_routes(self: Any) -> None:
             raise HTTPException(status_code=400, detail="not_a_memory_backup")
 
         try:
-            _backups_root = Path(backups_dir()).resolve()
-            src = named.resolve()
-            try:
-                src.relative_to(_backups_root)
-            except ValueError:
-                from fastapi import HTTPException
-                raise HTTPException(status_code=400, detail="invalid backup name")
-            if not src.exists() or not src.is_file():
+            src = next((p for p in _memory_backup_files() if p.name == named.name), None)
+            if src is None:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=404, detail=f"backup {backup_name!r} not found")
-            # Quiesce: nudge the durable worker to pause so no write races the swap.
-            try:
-                from kazma_core.memory.task_queue import get_worker
-
-                get_worker()._wake.clear()
-            except Exception:
-                pass
             dest = Path(primary_memory_db())
             from kazma_core.memory.backup import restore_memory_backup
 
             try:
                 caught_up = restore_memory_backup(src)
+            except ForgetsPending as exc:
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "forgets_pending", "forgets_pending": exc.pending}, status_code=409)
             except NotAMemoryBackup:
                 from fastapi import HTTPException
                 raise HTTPException(status_code=400, detail="not_a_memory_backup") from None
