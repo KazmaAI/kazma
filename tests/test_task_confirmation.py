@@ -57,7 +57,7 @@ class Model:
                 raise errors[final]
             if step == 4 and final in ("", "Let me check that.", "overflow"):
                 return _FakeResp(content="58 km.")
-            return [_FakeResp(self.first), _FakeResp("Let me check." if ordinary else "", [search]), _FakeResp(final)][step-1]
+            return [_FakeResp(self.first), _FakeResp("Let me check." if ordinary else getattr(self, "beside", "") * (i >= 3), [search]), _FakeResp(final)][step-1]
         recovering = self.second in ("retry", "backup", "other", "overflow")
         assert len(self.calls) <= 2 + (recovering or self.second in BESIDE)
         if len(self.calls) == 2:
@@ -233,7 +233,7 @@ async def test_app(runtime, prompt, second, monkeypatch):
     assert [call.args[0].text for call in manager.send.call_args_list] == [expected_reply(model, second)]
 
 @pytest.mark.parametrize("prompt", [EN, AR])
-@pytest.mark.parametrize("case", ["distance", "approve", "twice", "deny"])
+@pytest.mark.parametrize("case", ["distance", "approve", "twice", "beside", "deny"])
 async def test_checked_tool_resumes(runtime, prompt, monkeypatch, case, tmp_path):
     from langgraph.types import Command
     from kazma_gateway.agent_handler.hitl import _run_resume, _deliver_resume
@@ -243,9 +243,9 @@ async def test_checked_tool_resumes(runtime, prompt, monkeypatch, case, tmp_path
     from kazma_core.agent import graph_builder
     monkeypatch.setattr(graph_builder, "build_supervisor_graph", partial(graph_builder.build_supervisor_graph, hitl_config=gate))
     saver, cfg, manager = MemorySaver(), config(14), AsyncMock()
-    extra = ("58 million km." if prompt == EN else "٥٨ مليون كم.") if case == "distance" else ""
-    model = Model(prompt, (False, extra or ("DONE" if prompt == EN else "تم")), complete=False)
-    model.twice = case == "twice"
+    extra = ("58 million km." if prompt == EN else "٥٨ مليون كم.") if case in ("distance", "beside") else ""
+    model = Model(prompt, (False, extra if case == "distance" else "DONE" if prompt == EN else "تم"), complete=False)
+    model.twice, model.beside = case in ("twice", "beside"), extra if case == "beside" else ""
     graph = _build_real_graph(model, checkpointer=saver)
     paused = await graph.ainvoke(dict(question(prompt), workspace_root=str(tmp_path)), cfg)
     assert paused["__interrupt__"][0].value["type"] == "hitl_approval" and (await graph.aget_state(cfg)).next == ("tool_worker",)
@@ -256,7 +256,8 @@ async def test_checked_tool_resumes(runtime, prompt, monkeypatch, case, tmp_path
                               result_state=result, chained=card, fallback_text="Continuing.")
     expected = model.first + ("\n\n" + extra if extra else "")
     assert result["checked_answer"] == "" and extract_assistant_text(result) == expected
-    assert (manager.send.call_count, manager.send.call_args.args[0].text) == (1 + model.twice, expected)
+    said = [call.args[0].text for call in manager.send.call_args_list]
+    assert (len(said), said[-1], str(said).count(model.first)) == (1 + model.twice, expected, 1)
     assert (history := str(result["messages"])).count(model.first) == 1 and "[KAZMA_TASK_CHECK]" not in history
 
 @pytest.mark.parametrize("prompt", [EN, AR])
@@ -274,8 +275,7 @@ async def test_stop(runtime, prompt):
     from kazma_ui.sse_chat._helpers import _this_turn_assistant_text
     model = Model(prompt, "STOP")
     model.stop = asyncio.current_task().cancel
-    graph = _build_real_graph(model, checkpointer=MemorySaver())
-    cfg = config(12)
+    graph, cfg = _build_real_graph(model, checkpointer=MemorySaver()), config(12)
     with pytest.raises(asyncio.CancelledError):
         await graph.ainvoke(question(prompt), cfg)
     saved = (await graph.aget_state(cfg)).values

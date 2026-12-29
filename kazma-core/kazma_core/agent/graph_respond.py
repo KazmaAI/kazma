@@ -311,13 +311,11 @@ def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id
         if m.get("role") == "assistant" and not m.get("tool_calls") and m.get("content") == first:
             del messages[-i]
             break
-    first = first.strip()
-    last = str(messages[-1].get("content") or "").strip()
+    first, last = first.strip(), str(messages[-1].get("content") or "").strip()
     if _replacement(first, last):
         suffix = last.removeprefix(first)
     else:
-        extra = answer_addition(last, first, after_tool=True)
-        suffix = "\n\n" + extra if extra else ""
+        suffix = "\n\n" + extra if (extra := answer_addition(last, first, after_tool=True)) else ""
         messages[-1] = {**messages[-1], "content": first + suffix}
     if suffix:
         emit_token_delta(suffix, thread_id=thread_id)
