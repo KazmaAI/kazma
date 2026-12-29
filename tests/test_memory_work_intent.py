@@ -82,6 +82,59 @@ def test_real_request_keeps_its_mode(text, mode):
     assert turn.classify_turn_intent(text, use_embedding_drift=False) == mode
 
 
+_REQUESTS = {
+    "store": [
+        "Can you remember that I don't eat meat?", "Could you remember this address?",
+        "Please remember this address?", "Can you please remember this for me?",
+        "I'd like you to remember that my office is on the 5th floor.",
+        "Hey Kazma, remember that I moved to Salmiya.", "Kazma, save this to memory: I moved to Salmiya.",
+        "Ok remember this for next time: no onions.", "Add my new phone number to memory: 555 0100",
+        "Save what we discussed today to memory", "Save this recipe to memory",
+        "Save my wife's birthday to memory, it's 12 May", "Also remember that he's vegetarian.",
+        "Thanks! Now remember that the invoice is paid.", "Store everything I told you about the trip in memory",
+        "My sister's name is Noura. Remember that.", "My new address is Block 4, Salmiya. Save it to memory.",
+        "I changed jobs, I work at Zain now. Please remember this.", "text\n\nSave this to memory.",
+        "Read this article and save the key points to memory", "Summarize this and save it to memory",
+        "Check my calendar for tomorrow and save it to memory", "Keep in mind I'm vegetarian.",
+        "يا كاظمه احفظي هذا في الذاكرة", "احفظ هذا في ذاكرتك", "احفظي هذا في ذاكرتج", "حط ببالك إني نباتي",
+        "ممكن تحفظ هالعنوان في الذاكرة؟", "ممكن تحفظين هذا في الذاكرة؟", "تقدرين تحفظين رقمي بالذاكرة؟",
+        "هل يمكنك أن تحفظ هذا في الذاكرة؟", "أرجو أن تحفظ هذا في الذاكرة", "أبيج تحفظين هذا في الذاكرة",
+        "لو سمحتي احفظي هذا في الذاكرة", "احفظ هالكلام في الذاكرة", "احفظ هالرقم بالذاكرة",
+        "احفظ المعلومات هذي في الذاكرة", "احفظ رقم سيارتي في الذاكرة: ١٢٣٤٥", "احفظ عيد ميلاد زوجتي في الذاكرة، ١٢ مايو",
+        "احفظ كل اللي قلته لك عن السفرة في الذاكرة", "عنواني الجديد السالمية قطعة ٤. احفظه في الذاكرة",
+        "غيرت شغلي، أشتغل في زين الحين. احفظها بالذاكرة.", "نص\n\nاحفظ هذا في الذاكرة",
+        "اقرأ هذا الملف واحفظه في الذاكرة", "لخص هذا واحفظه في الذاكرة",
+        "Forget the old address. Remember that I moved to Salmiya.",
+    ],
+    "multi_part": ["Read my GitHub repos and save a summary to memory"],
+    "cleanup": ["Clean up your memory graph", "My memory graph is messy, clean it up",
+                "Delete the nodes from memory", "احذف العقد من الذاكرة"],
+    "normal": [
+        "احذف عقد الإيجار القديم من المجلد", "احذف العقد القديم", "رتب عقد العمل في ملف وورد", "نظم العقد على شكل جدول",
+        "احذف الرسم البياني من الصفحة الثالثة", "رتب الرسم البياني في العرض", "Delete the nodes",
+        "Delete the nodes from the cluster", "Remove the graph from page 3 of the report",
+        "Delete the graph on the second slide.", "Put the results in the graph", "Add the new sales to the graph.",
+        "Save this to memory. Actually no, don't save it.", "احفظ هذا في الذاكرة. لا، لا تحفظه.",
+        "Save this to memory and do not save it.", "احفظ هذا في الذاكرة ولا تحفظه.",
+        "Save this to the memory card", "احفظ هذا على بطاقة الذاكرة", "Save this in memory of Dana",
+        "Summarize this:\n\nSave it to memory", "لخص هذا:\n\nاحفظه في الذاكرة",
+        "Hey, remember that film?", "يا كاظمه، تذكر هذا الفيلم؟", "احفظ هذا في ذاكرة الهاتف",
+        "Read the note: remember this address", "Read this note:\n\nSave this to memory",
+    ],
+}
+
+
+@pytest.mark.parametrize("text,mode", [(s, mode) for mode, rows in _REQUESTS.items() for s in rows])
+def test_memory_request(text, mode):
+    assert turn.classify_turn_intent(text, use_embedding_drift=False) == mode
+    assert turn.is_memory_store_intent(text) == (mode in {"store", "multi_part"})
+
+
+@pytest.mark.parametrize("request_line", ["Remember that my office is in Salmiya.", "تذكري أن مكتبي في السالمية."])
+def test_remember_focus(request_line):
+    assert request_line in turn.extract_store_focus_query("Thanks!\n" + request_line)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "mode", "label"),

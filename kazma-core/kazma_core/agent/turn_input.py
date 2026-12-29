@@ -440,13 +440,16 @@ def extract_store_focus_query(text: str) -> str:
         subj = (m.group(1) or "").strip(" .:-")
         if subj and subj.lower() not in ("your", "the", "my", "our"):
             parts.append(subj)
-    # First non-empty line often "Now read this…" or "Overview of ShipX"
-    for line in t.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parts.append(line[:120])
-        break
+    # Keep the heading and include a later request in the user's own spelling.
+    parts.append(t.splitlines()[0][:120])
+    if "\n" in t[:800] and not is_bulk_document_message(t):
+        from kazma_core.memory.own_words import own_words
+        from kazma_core.memory.remember_request import is_remember_request
+
+        for line in own_words(t, questions=True).splitlines():
+            if is_remember_request(line):
+                parts.append(line.strip()[:120])
+                break
     m2 = _NAMED_PROJECT_RE.search(t[:800])
     if m2:
         name = (m2.group(1) or m2.group(2) or "").strip()
