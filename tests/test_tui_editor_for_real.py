@@ -208,11 +208,14 @@ async def test_the_preview_of_an_arabic_file_is_readable(folder, monkeypatch) ->
     assert FilesPanel._read_preview_text(folder / "رسالة.txt", 13) == (LETTER[:13], True)
 
 
-async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, monkeypatch) -> None:
+@pytest.mark.parametrize(("language", "label"), [("en", "Swarm"), ("ar", "السرب")])
+async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, monkeypatch, language, label) -> None:
     """^D is named on a button, and in the text it deleted a letter."""
+    person.app.theme_manager = Mock(language=language)
     file = folder / "key.txt"
     file.write_bytes(b"one two three\n")
     await person.open(folder, file.name)
+    assert str(person.app.screen.query_one("#btn-swarm", Button).label) == label
     await person.press("ctrl+right", "ctrl+d")
     assert person.text == "one two three\n", "^D is \"Git diff\""
     sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
