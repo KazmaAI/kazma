@@ -225,22 +225,22 @@ def _checked_fact(
                           and scripts(probe) <= scripts(note))
             known = _name_words(names)
 
-            def attached(word: str, text: str) -> bool:
-                """Whether *text* holds *word*, also a short one behind a prefix ("وحمد"). A member's name is never cut."""
-                if text_holds(word, text, names=names):
+            def attached(piece: str, text: str) -> bool:
+                """Whether *text* holds *piece*, also a short one behind a prefix ("وحمد"). A member's name is never cut."""
+                if text_holds(piece, text, names=names):
                     return True
-                for said in re.findall(r"\w+", fold_keeping_word_ends(text)) if len(word) < PREFIX_LEAVES else ():
-                    before = said[:-len(word)]
-                    if (said.endswith(word) and len(before) in (1, 2) and _PREFIXES.issuperset(before)
+                for said in re.findall(r"\w+", fold_keeping_word_ends(text)) if len(piece) < PREFIX_LEAVES else ():
+                    before = said[:-len(piece)]
+                    if (said.endswith(piece) and len(before) in (1, 2) and _PREFIXES.issuperset(before)
                             and not any(fold_for_search(said[n:]) in known for n in range(len(before)))):
                         return True
                 return False
 
             # Outside text could have put a short word there, so with it only whole words count.
-            words = [] if outside or scripts(probe) != {"ARABIC"} else fold_keeping_word_ends(probe).split()
+            pieces = [] if outside or scripts(probe) != {"ARABIC"} else fold_keeping_word_ends(probe).split()
             if (outside or comparable) and not (text_holds(probe, note, names=names)
                                                 or users_words_hold(probe, question, names=names)
-                                                or words and any(all(attached(w, text) for w in words)
+                                                or pieces and any(all(attached(w, text) for w in pieces)
                                                                  for text in (note, own_words(question)))):
                 raise RefusedBeforeEffect(_FROM_OUTSIDE if outside else "not in the note or the user's words")
         if note_method == OUTSIDE_TEXT or method in USER_SOURCES:
