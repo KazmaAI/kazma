@@ -77,6 +77,24 @@ async def person(folder, answer):
         yield _Person(pilot)
 
 
+@pytest.mark.parametrize("body,letter", [(LETTER, "أ"), ("a\ufeffb\n", "x"), ("", "x"), ("\ufefftext", "أ")])
+async def test_edit_starts_after_the_utf8_mark(folder, person, body, letter) -> None:
+    file = folder / "note.txt"
+    file.write_bytes(body.encode("utf-8-sig"))
+    await person.open(folder, file.name)
+    await person.press(letter, "ctrl+s")
+    assert file.read_bytes() == (letter + body).encode("utf-8-sig")
+    assert person.text == letter + body
+    await person.press("ctrl+s", "escape")
+    assert not person.editing
+    assert file.read_bytes() == (letter + body).encode("utf-8-sig")
+
+    await person.open(folder, file.name)
+    assert person.text == letter + body
+    await person.press("escape")
+    assert not person.editing
+
+
 async def test_what_is_typed_is_in_the_file_and_the_rest_is_as_it_was(folder, person) -> None:
     file = folder / "رسالة.txt"
     file.write_bytes(LETTER.encode())
