@@ -48,12 +48,15 @@ def _words(lang):
 
 def actions(lang, data, others):
     w = _words(lang)
+    from kazma_ui.advisory_words import first_five
+
+    notices = []
     counted = Counter()
     for row in {r["id"]: r for r in data["problems"]}.values():
         label = row["title"]
         if row["source"] == "advisory":
-            pkg = label.partition(":")[0] + " " + row["version"]
-            label = w("upgrade" if row["fix"] else "nofix", pkg=pkg, fix=row["fix"])
+            notices.append(Digest(row["detail"]))
+            continue
         elif row["source"] == "requirements":
             label = w("pending") + " · " + label
         elif row["source"] == "acquisition" and row.get("reason") == "partial":
@@ -61,6 +64,7 @@ def actions(lang, data, others):
         counted[label] += 1
     items = [w("check", n=n) if not title else title + (f" × {n}" if n > 1 else "")
              for title, n in counted.items()]
+    items.extend(first_five(notices, lang))
     items.extend(w("unread", name=name) for name in data["unreadable"])
     if others:
         items.append(w("others") + " · " + d._split(others))
@@ -164,7 +168,7 @@ def render(hours, since, labels, completed, people, app, approvals, note, pauses
         if lines:
             result.extend(["", f"**{title}**"])
             for i, line in enumerate(lines, 1):
-                result.append((f"{i}. " if numbered else "• ") + " ".join(line.split()))
+                result.append((f"{i}. " if numbered else "• ") + (line if isinstance(line, Digest) else " ".join(line.split())))
 
     block(w("you"), todo, True)
     total = f"{w('answers')} · {sum(completed.values())}"
