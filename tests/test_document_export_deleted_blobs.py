@@ -101,7 +101,7 @@ def test_read_references_skips_deleted_documents_only(tmp_path: Path) -> None:
 
 
 def test_export_ignores_a_missing_deleted_blob_and_rejects_a_missing_live_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
     root = tmp_path / "store"
     _store(root)
@@ -135,5 +135,6 @@ def test_export_ignores_a_missing_deleted_blob_and_rejects_a_missing_live_one(
     staging2 = tmp_path / "staging-live-missing"
     staging2.mkdir()
     manifest2 = Manifest()
-    with pytest.raises(RuntimeError, match="document store is incomplete"):
+    with pytest.raises(RuntimeError, match="document store is incomplete.*1 document.*delete") as missing:
         _export_document_store(staging2, manifest2, lambda _msg: None)
+    assert "live" in missing.value.titles and "live" not in str(missing.value) + caplog.text

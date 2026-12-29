@@ -648,9 +648,17 @@
               });
               const res = await r.json().catch(() => ({}));
               if (r.ok && res.status === 'success') {
-                window.kazmaAlert({ title: _mt('memory.console.restore_complete', 'Restore complete'), message: I18N.restoreSuccess });
+                const message = res.forgets_pending > 0
+                  ? _mt('memory.page.restore_pending', 'Memory was restored. New requests to forget are still waiting ({count}).', { count: res.forgets_pending })
+                  : I18N.restoreSuccess;
+                window.kazmaAlert({ title: _mt('memory.console.restore_complete', 'Restore complete'), message });
                 pollMemoryStatus();
                 loadBackups();
+              } else if (res.detail === 'forgets_pending' && Number.isInteger(res.forgets_pending)) {
+                const message = _mt('memory.page.restore_refused',
+                  'Memory is unchanged. Requests to forget that still wait ({count}) stopped the restore. Try again. If it stops again, check Kazma\'s log for the failed request.',
+                  { count: res.forgets_pending });
+                window.kazmaAlert({ title: _mt('memory.console.error', 'Error'), message, variant: 'btn-danger' });
               } else {
                 const detail = res.detail === 'not_a_memory_backup'
                   ? _mt('memory.page.restore_not_memory', 'That file is not a backup of memory, so nothing was restored.')

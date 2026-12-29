@@ -67,7 +67,7 @@ def rehearsal_targets_live_database(live_dsn: str, rehearsal_dsn: str) -> bool:
     live = _parse_dsn(live_dsn)
     other = _parse_dsn(rehearsal_dsn)
     return (
-        live.host == other.host
+        live.host.lower() == other.host.lower()
         and str(live.port) == str(other.port)
         and live.dbname == other.dbname
     )

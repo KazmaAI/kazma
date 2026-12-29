@@ -167,6 +167,37 @@ def test_the_danger_label_matches_the_approval_gate():
     )
 
 
+def _wrong_write_labels(text: str) -> list[str]:
+    from kazma_core.safety.hitl import get_tool_tier
+
+    return sorted(
+        name for name, rows in _catalog_rows(text).items()
+        if get_tool_tier(name) == "write" and " | write | " not in rows[0]
+    )
+
+
+def test_catalog_identifies_write_tools():
+    assert _wrong_write_labels(CATALOG.read_text(encoding="utf-8")) == []
+
+
+def test_read_label_on_a_write_is_caught():
+    previous = (
+        "| `read_url_to_file` | search | safe/read | Save a page. |\n"
+        "| `generate_pdf` | document-generator | document | safe/read | Generate a PDF. |\n"
+        "| `handoff_to_worker` | swarm | safe/read | Hand off work. |\n"
+        "| `file_read` | filesystem | read | Read a file. |\n"
+    )
+    assert _wrong_write_labels(previous) == ["generate_pdf", "handoff_to_worker", "read_url_to_file"]
+
+
+def test_catalog_describes_partial_research_results():
+    gen = _generator()
+    rows = _catalog_rows(gen.render(gen.extract_builtin(), [], gen.extract_native()))
+    assert "partial" in rows["read_url_to_file"][0]
+    assert "ALL chunks" not in rows["digest_research_file"][0]
+    assert "Tavily" in rows["web_search_duckduckgo"][0]
+
+
 def test_research_reads_before_saving():
     from types import SimpleNamespace
 

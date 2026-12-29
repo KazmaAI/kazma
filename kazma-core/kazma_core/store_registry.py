@@ -353,7 +353,7 @@ RETENTION: dict[str, str] = {
     "chat_sessions.db": "kept: the owner's chats, until the owner deletes one",
     "chat_sessions_spool.db": "an entry leaves with its session's next accepted save",
     "sessions.db": "chat-platform routing; a session expires five minutes after its last message",
-    "cron.db": "finished jobs purged by their finish time (the job retention), hourly",
+    "cron.db": "one complete GitHub snapshot per job, replaced on success, erased with the job or space. Finished jobs purged by finish time, hourly",
     "swarm_tasks.db": "the swarm task retention sweep: swarm.task_retention_days (30; 0 keeps all)",
     "pipeline_logs.db": "the pipeline log retention sweep, with the swarm task retention's days",
     "research_sessions.db": "bounded: 256 runs and 128 MiB of research, 1024 rows and 32 MiB of chat "
@@ -508,6 +508,9 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
         "for the next restore to take out", "machine",
         reason="it names this machine's restore target; anywhere else it undoes nothing (the database "
                "it names is not there)", backed_up=False),
+    ".memory_state.db.restore": DataDirEntry(
+        "the private copy a memory restore prepares; gone when it ends, or at the next start", "machine",
+        reason="a backup's memory before the later forgets are applied to it", backed_up=False),
     "vector_memory": DataDirEntry(
         "the Knowledge Library's vectors", "rebuilt",
         reason="the knowledge vector repair sweep re-embeds every chunk"),
@@ -806,7 +809,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "cron.db": SpaceRule(
         "row",
         content={
-            "cron_jobs": ("prompt", "last_result", "pending_edit", "outside_text"),
+            "cron_jobs": ("prompt", "last_result", "pending_edit", "outside_text", "github_snapshot"),
             "cron_deliveries": ("body",),
             "cron_events": ("detail",),
             "cron_alerts": ("title", "detail"),
@@ -1025,6 +1028,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     ".document-store.restore-lock": _install("the document restore's lock: an empty file"),
     ".document-store.restore-journal.json": _install(
         "what an unfinished document restore made: table names, file paths and the run's id"),
+    ".memory_state.db.restore": _install("private staging for a whole-install memory backup, covering all spaces"),
     "vector_memory": SpaceRule(
         "derived", why="the Knowledge Library's vectors, split as the libraries are",
         today="apart"),

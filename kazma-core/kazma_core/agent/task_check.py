@@ -821,6 +821,9 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     from kazma_core.spaces.daily_limits import hold_to_own_keys
 
     hold_to_own_keys(state)
+    if state.get("exit_cause") == "task_wait_changed":
+        # This turn lost its wait. It cannot judge progress on the replacement.
+        return {"next_node": NodeName.RESPOND, "exit_cause": "", "task_check_nudge": False}
     if not (await asyncio.to_thread(task_runtime_config.task_runtime_enabled)):
         return {"next_node": NodeName.RESPOND}
 

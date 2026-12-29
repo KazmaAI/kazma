@@ -300,6 +300,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
               "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
+    "gateway.hitl.complete_decision": {
+        "en": "Nothing changed. Send only the answer shown on the card or press its button.",
+        "ar": "لم يتغيّر شيء. أرسل الردّ الموضّح على البطاقة وحده أو اضغط زرّها.",
+    },
     # A typed approval that names no card: it answered whatever card was live.
     "gateway.hitl.approve_names_no_card": {
         "en": "Nothing was approved: name the card you approve. "

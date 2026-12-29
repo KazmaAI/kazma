@@ -103,7 +103,7 @@ A failure before the swap leaves the live SQLite databases untouched; a Postgres
 
 ## Postgres migration
 
-When the source is Postgres-backed, the bundle also includes a `data/postgres.dump` produced by `pg_dump -Fc` (custom format — handles `bytea` blobs natively, ~7× smaller than plain text). The export goes on when the dump fails: `kazma migrate verify` lists `_postgres_dump` with its size, or why it is missing.
+A Postgres source requires `data/postgres.dump`. Kazma uses `pg_dump -Fc` to write this file in custom format, which supports `bytea` data. If export reports an incomplete dump, document store or data files, it exits with an error and names the archive it kept for inspection. `kazma migrate verify` and `kazma migrate import` refuse an incomplete bundle. Keep the source installation, check `KAZMA_DATABASE_URL` and the Postgres client tools, then export again.
 
 ### Discovery — `pg_dump` / `pg_restore`
 

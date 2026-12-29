@@ -27,6 +27,7 @@ runs:
             $GITHUB_WORKSPACE/kazma-cli/kazma_cli
             $GITHUB_WORKSPACE/kazma-tui/kazma_tui
             $GITHUB_WORKSPACE/kazma-skills/kazma_skills
+            $GITHUB_WORKSPACE/scripts/service
         omit = */tests/*
         relative_files = True
         EOF

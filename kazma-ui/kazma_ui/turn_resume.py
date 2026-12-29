@@ -778,35 +778,18 @@ async def _resume_runtime_tasks(
                 handled.add(tid)
             with as_the_asker(whose):
                 def refresh_wait(still: Any) -> bool:
-                    from kazma_core.agent.task_parking import _advance_effect, number_effects, queued_effect
+                    from kazma_core.agent.task_parking import refresh_effect_wait
 
                     nonlocal led
                     fresh = store.active_for(tid)
                     if not fresh or fresh.task_id != led.task_id or fresh.waiting_on.get("kind") != "effect_uncertain":
                         return False
-                    led, wait = fresh, fresh.waiting_on
-                    rows = _open_effects(tid, float(led.task_created_at or 0))
-                    changed = "remaining" not in wait and wait.get("ref") == wait.get("tool")
-                    if changed:
-                        matches = [r for r in rows if r["tool"] == wait["ref"]]
-                        if len(matches) != 1:
-                            return False
-                        wait.update(ref=matches[0]["effect_id"], step_id=matches[0].get("step") or "")
-                    queue = wait.setdefault("remaining", [])
-                    number_effects(wait, queue)
-                    known = {wait["ref"], *led.counters.get("effect_answers", []), *(r["ref"] for r in queue)}
-                    for row in rows:
-                        if row["effect_id"] not in known:
-                            wait["total"] += 1
-                            queue.append(queued_effect(row, wait["total"]))
-                            changed = True
-                    if not _advance_effect(led) and not changed:
+                    led = fresh
+                    refreshed = refresh_effect_wait(led, unless=still)
+                    if refreshed is False:
                         # A typed reply took the short path but the check never ran.
                         return "answered_turn" in led.waiting_on and not effect_asked(led.waiting_on) and still()
-                    if store.save(led, unless=still):
-                        return True
-                    logger.warning("[turn_resume] changed plan could not refresh its question")
-                    return False
+                    return bool(refreshed)
 
                 try:
                     if not await asyncio.to_thread(unless_driven, tid, refresh_wait):

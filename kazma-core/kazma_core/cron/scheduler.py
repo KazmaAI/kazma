@@ -1377,18 +1377,22 @@ class CronScheduler:
             # ``asyncio.wait_for`` ran it in a task of its own, which a second
             # cancel of the fire left running after the fire had ended
             # (tests/test_work_deadlines_stay_in_the_task.py).
+            from kazma_core.cron.weekly_github import incomplete, weekly_check
+
             async with asyncio.timeout(settings.task_budget_seconds) as limit:
-                # Only read tasks get history. On refusal start fresh with the whole time, under the booking's restrictions.
-                for answer in (previous, ""):
-                    state = _fire_turn_state(job.job_id, system=system, prompt=job.prompt, previous_answer=answer,
-                                             outside=_outside_text_state(job.outside_text), due=due,
-                                             created_at=now.isoformat())
-                    turn = await run_agent_turn(graph=graph, thread_id=state["thread_id"], state=state,
-                                                config=config, persist=False)
-                    if (not answer or turn.error or turn.turn_failed or turn.interrupted
-                            or not _refused_for_the_old_answer(turn.state.get("messages", []))):
-                        break
-                    limit.reschedule(asyncio.get_running_loop().time() + settings.task_budget_seconds)
+                with weekly_check(job, now.astimezone(zone).date()) as weekly:
+                    # Only read tasks get history. On refusal start fresh with the whole time, under the booking's
+                    # restrictions. The weekly check compares names itself: its model needs no old report.
+                    for answer in (previous if weekly is None else "", ""):
+                        state = _fire_turn_state(job.job_id, system=system, prompt=job.prompt, previous_answer=answer,
+                                                 outside=_outside_text_state(job.outside_text), due=due,
+                                                 created_at=now.isoformat())
+                        turn = await run_agent_turn(graph=graph, thread_id=state["thread_id"], state=state,
+                                                    config=config, persist=False)
+                        if (not answer or turn.error or turn.turn_failed or turn.interrupted
+                                or not _refused_for_the_old_answer(turn.state.get("messages", []))):
+                            break
+                        limit.reschedule(asyncio.get_running_loop().time() + settings.task_budget_seconds)
         except TimeoutError:
             logger.warning("[CronScheduler] %s timed out", job.job_id)
             return FireResult(success=False, outcome="timed_out",
@@ -1407,10 +1411,13 @@ class CronScheduler:
             logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, reason[:200])
             return FireResult(success=False, outcome="turn_failed", result_text=f"Turn failed: {reason[:500]}")
         summary = getattr(turn, "text", "") or ""
+        if weekly is not None:
+            summary = weekly.body or incomplete()
         body = compose_cron_delivery(summary, job.prompt)
         if late:
             body = f"{body}\n\n{late}"
-        return FireResult(success=True, outcome="delivering", result_text=summary, body=body, answer_journal=origin)
+        return FireResult(success=True, outcome="delivering", result_text=summary, body=body, answer_journal=origin,
+                          github_snapshot=weekly.snapshot if weekly else "")
 
     def _build_graph(self, capabilities: str) -> Any:
         builder = self._graph_builder

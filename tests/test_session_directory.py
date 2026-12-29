@@ -163,6 +163,46 @@ def test_session_command_parse():
     assert _parse("/seasons@KazmaBot") == ("list", "")
 
 
+@pytest.mark.parametrize("text", [
+    "New York وينها؟", "New ideas for tomorrow", "Switch my tone to formal",
+    "Seasons in Kuwait?", "sessions for today", "session new draft", "Season the soup.",
+    "new موعد الغد", "switch إلى العربية", "session@KazmaBot 40",
+    "//new notes", "/new@ notes", "/switch@@bot 2",
+])
+async def test_plain_words_pass_through_the_session_handler(text, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from kazma_gateway.agent_handler import session_commands
+    from kazma_gateway.gateway import IncomingMessage
+
+    msg = IncomingMessage("telegram", "telegram:1", text)
+    sessions = {"telegram:1": "original"}
+    manager = AsyncMock()
+    # Fail before any session lookup or change if the message is consumed.
+    lookup = Mock(side_effect=AssertionError(text))
+    monkeypatch.setattr(session_commands, "_mouth_key", lookup)
+    assert not await session_commands.try_session_command(
+        msg, thread_id="original", sender="telegram:1", store=None,
+        manager=manager, sessions_map=sessions, prepare_outbound=Mock(),
+    )
+    lookup.assert_not_called()
+    manager.send.assert_not_awaited()
+    assert sessions == {"telegram:1": "original"} and msg.text == text
+
+
+def test_explicit_session_commands_keep_the_title_and_native_arguments():
+    from kazma_core.agent.command_catalog import native_command_text
+    from kazma_gateway.agent_handler.session_commands import _parse
+
+    assert _parse("/switch all") == ("list_all", "")
+    assert _parse("/switch current") == ("here", "")
+    for title in ("New York", "Start here", "ملاحظات  الغد"):
+        for command in ("  /NEW  ", "/new@KazmaBot ", "/session new ", "/season start "):
+            assert _parse(command + title) == ("new", title)
+        assert _parse(native_command_text("new", title)) == ("new", title)
+        assert _parse(native_command_text("kazma", "switch " + title)) == ("switch", title)
+
+
 def test_find_mouth_thread_prefers_configstore_then_existing_telegram():
     from kazma_core.sessions.directory import find_mouth_thread, remember_sender_thread
 
