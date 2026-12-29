@@ -30,6 +30,58 @@ async function guide(lang) {
 }
 
 for (const lang of ["en", "ar"]) {
+  test(`${lang}: a late local search leaves the current provider alone`, async () => {
+    const { app, last } = await guide(lang);
+    app.choose("local");
+    const local = last();
+    assert.equal(local.url, "/api/setup/local");
+    app.choose("cloud");
+    app.connect();
+    const current = last();
+    assert.ok(app.busy);
+    await local.lose();
+    assert.deepEqual([app.busy, app.error, app.localLoading], [true, "", false]);
+    await current.reply(200, { ok: true, models: ["m1"] });
+    assert.equal(app.models[0], "m1");
+  });
+
+  test(`${lang}: only the current search can change the local server list`, async () => {
+    const page = await guide(lang);
+    const { app, last } = page;
+    app.choose("local");
+    const old = last();
+    app.choose("cloud");
+    app.choose("local");
+    const fresh = last();
+    await old.reply(200, { servers: [{ id: "old" }] });
+    assert.deepEqual([app.localLoading, app.servers.length], [true, 0]);
+    await fresh.lose();
+    assert.deepEqual([app.localLoading, app.error], [false, page.say("setup.err.network")]);
+
+    app.findLocal();
+    await last().reply(200, { servers: [{ id: "new" }] });
+    assert.deepEqual([app.servers[0].id, app.localLoading, app.error], ["new", false, ""]);
+    app.findLocal();
+    app.go(1);
+    await last().lose();
+    assert.deepEqual([app.localLoading, app.error], [false, ""]);
+  });
+
+  test(`${lang}: looking up a server address takes precedence over local discovery`, async () => {
+    const { app, last } = await guide(lang);
+    app.choose("local");
+    const search = last();
+    app.lanAddress = "192.168.1.20:8000";
+    app.useLan();
+    const address = last();
+    await search.lose();
+    assert.deepEqual([app.busy, app.localLoading, app.error], [true, false, ""]);
+    app.findLocal();
+    assert.equal(last(), address);
+    await address.lose();
+    assert.ok(app.error);
+  });
+
   test(`${lang}: nothing is saved until the model answered, nor called ready until it was saved`, async () => {
     const page = await guide(lang);
     const { app } = page;
