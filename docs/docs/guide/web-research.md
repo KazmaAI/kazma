@@ -74,7 +74,7 @@ still describe the current process. Opaque DDGS SDK fanout is skipped visibly.
 Automated crawls, Knowledge Library discovery/ingest and research saves enforce
 `robots.txt` for `KazmaBot` by default. Checks precede page-cache reuse and every
 content redirect or brokered browser asset. HTTP requests identify as KazmaBot.
-A missing file (404 or 410) allows crawling. A failed request, a server error, or
+A missing file (404 or 410) allows crawling. A failed connection, a server error, or
 a file that is clipped or isn't plain text stops it visibly. Disallowed pages report `robots_disallowed`;
 failed checks report `robots_unavailable`.
 
@@ -509,7 +509,7 @@ are required in addition to the settings below.
 - **Not** unlimited internet spidering.  
 - **Not** anti-bot invincible.  
 - Digests are **extractive** (no nested LLM inside the tool); the chat model synthesizes the final report.  
-- HITL still applies to danger tools; research web tools are generally **read/safe** (writes go to workspace files via pathlib).
+- HITL still applies to danger tools. Research web tools are tier **read** or **write** and don't ask by default (files go to the workspace via pathlib).
 
 ## Modes: quick vs deep
 
