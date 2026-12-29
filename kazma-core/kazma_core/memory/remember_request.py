@@ -103,12 +103,14 @@ def is_remember_request(text: str | None) -> bool:
 
 def asks_to_remember(text: str | None, *, heading: bool = False) -> bool:
     """Whether *text*, as it stands, asks Kazma to remember something.
-    With *heading*, allow only the request, optionally “this” or “هذا”, and a colon.
+    With *heading*, allow a greeting and a polite request ending at a colon.
     ``own_words`` asks it of the words before a quote ("remember this:
     "..."": the quote is then the user's own statement); everything else
     asks :func:`is_remember_request`."""
     if not text:
         return False
+    if heading:
+        text = text.replace(",", " ").replace("،", " ")
     lowered = " ".join(text.strip().lower().replace("’", "'").split())
     if _asks(lowered, _ENGLISH_RE, _ENGLISH_OPENERS, _ENGLISH_ASKING, heading):
         return True
@@ -123,7 +125,9 @@ def _asks(text: str, phrases: re.Pattern[str], openers: frozenset[str], asking: 
     there (the module's rule)."""
     for found in phrases.finditer(text):
         starts = [m.end() for m in _CLAUSE_START.finditer(text, 0, found.start())]
-        if heading and (starts or text[found.end():].strip() not in {":", "this:", "هذا:"}):
+        if heading and (starts or text[found.end():].strip() not in {
+            ":", "this:", "this please:", "هذا:", "هذا لو سمحت:", "هذا لو سمحتي:", "هذا من فضلك:",
+        }):
             continue
         lead = text[starts[-1] if starts else 0:found.start()].split()
         asked = _opens(lead, openers, asking)

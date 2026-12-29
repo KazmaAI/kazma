@@ -1520,58 +1520,110 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
-def _users_home(subject: object, predicate: str) -> bool:
+def is_users_home(subject: object, predicate: str) -> bool:
     from kazma_core.memory.fact_names import users_names
 
     owner, kind = users_names(subject, predicate)
     return owner == "user" and kind == "lives_in"
 
 
-def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
-    """A first-person home on a turn with outside material needs a statement of residence.
+_HOME_HEADING = re.compile(
+    r"fyi|about me|(?:quick )?question|update(?: your memory)?|للعلم|(?:سؤال|سوال)(?: سريع)?|حدثي? ذاكرتك", re.I)
+_HOME_LEAD = re.compile(
+    r"\b(?:(?:i|we)(?:'ve| have) (?:lived|been living) in"
+    r"|(?:i|we)(?:'m|'re| am| are)?(?: (?:now|currently|actually|just|recently))? "
+    r"(?:(?:live|living|reside|based)(?: alone)? (?:in|at|near)|a resident of|(?:moved|relocated) to)"
+    r"|(?:my|our) (?:home(?: city)?|house|flat|apartment|address|city)(?: is(?: in| at)?|:)"
+    r"|(?:بيتي|بيتنا|سكني|شقتي|عنواني|مدينتي):?(?: في)?|نقلنا"
+    r"|(?:نعيش|نسكن|أعيش|أسكن|(?:أنا|انا) (?:اعيش|اسكن))(?: (?:الحين|حاليا|الآن|الان))? في"
+    r"|(?:أنا|انا) (?:ساكن|ساكنة|ساكنه) (?:الحين|حاليا|الآن|الان) في"
+    r"|(?:^|(?:أنا|انا|توني) )(?:انتقلت|استقريت)(?: (?:إلى|الى|الي|في))?) +", re.I)
 
-    Keep the existing checks for the person's own words and for every other relation.
-    """
+
+def _home_words(text: str) -> str:
+    """Keep a personal heading or field, stop before someone else's message."""
+    from kazma_core.memory.own_words import _reports, _sentences
     from kazma_core.memory.remember_request import asks_to_remember
 
-    if not _users_home(subject, predicate):
+    words = own_words(text).replace("’", "'")
+    colon = re.search(r"(?<!\d):", words)
+    if colon:
+        head = words[:colon.start()].strip()
+        if _HOME_HEADING.fullmatch(head) or asks_to_remember(head + ":", heading=True):
+            words = own_words(words[colon.end():])
+            colon = re.search(r"(?<!\d):", words)
+        if colon and not re.search(r"\b(?:(?:my|our) (?:address|home|city)|عنواني|مدينتي|بيتي)$",
+                                   words[:colon.start()], re.I):
+            words = words[:colon.start()]
+    # In "لا تنسى إني ساكن ..." the negation belongs to the request.
+    me = re.search(r"\b(?:أني|إني|اني|أنني|إنني|انني) ", words)
+    if me and asks_to_remember(words[:me.start()].rstrip() + ":", heading=True):
+        words = "أنا " + words[me.end():]
+    words = "".join("\n" if _reports(s) or re.search(r"\bsaying\b", s, re.I) else s for s in _sentences(words))
+    # A separate question follows the statement. A tag ("right?", "صح؟") still questions it.
+    return re.sub(r"[,،](?=[ \t]*+[^\s,،.!?؟]++[ \t]++[^,،.!?؟\n]*+[?؟])", ".", words)
+
+
+def _beside_home(words: str, value: str) -> bool:
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.outside_source import HOME_AFTER_PLACE
+    from kazma_core.memory.query_terms import without_prefix
+
+    stated = _said_now(words)
+    value = _users_spelling(value, words)
+    folded = fold_for_search(value)
+    for lead in _HOME_LEAD.finditer(words):
+        if not stated(lead.start()):
+            continue
+        at = lead.end()
+        if (words[at:at + 4].lower() == "the " and not lead[0].lower().endswith(" to ")
+                and not value.lower().startswith("the ")):
+            at += 4
+        token = _SPELLED_WORD.match(words, at)
+        if token and without_prefix(fold_for_search(token[0]), "بل") == folded:
+            return True
+        if not words.startswith(value, at):
+            continue
+        end = at + len(value)
+        if re.match(r"\w| [A-Z]", words[end:end + 2]):
+            continue  # Kuwait City is not Kuwait
+        if words.startswith(". ", end) and re.fullmatch(r"[A-Z]|St|Mt|Ft|Ste", value, re.I):
+            continue
         return True
+    return any(stated(m.start()) and HOME_AFTER_PLACE.match(words, m.end())
+               for m in re.finditer(r"(?<!\w)" + re.escape(value), words, re.I))
+
+
+def _with_outside(user_text: str, outside: bool | None) -> bool:
+    from kazma_core.memory.outside_source import holds_outside
+
     if outside is None:
-        from kazma_core.memory.outside_source import holds_outside
         from kazma_core.safety.outside_text_fetch import current_outside
 
         seen = current_outside()
-        outside = bool(seen and (seen.read or seen.memory)) or holds_outside(user_text)
-    if not outside:
+        outside = bool(seen and (seen.read or seen.memory))
+    return outside or holds_outside(user_text)
+
+
+def home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
+    """Use the same statement for filing and for asking about a replacement."""
+    if is_users_home("user", predicate) and _with_outside(user_text, outside):
+        return _home_words(user_text)
+    return user_text
+
+
+def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
+    """A home beside outside text needs the user's own statement of residence."""
+    if not is_users_home(subject, predicate) or not _with_outside(user_text, outside):
         return True
-    words = own_words(user_text).strip()
-    # A label introducing someone's words may itself be a whole sentence.
-    # Keep the speaker's explicit "Remember:" heading.
-    label = re.search(r"(?<!\d):", words)
-    if label and asks_to_remember(words[:label.end()], heading=True):
-        words = words[label.end():].lstrip()
-        label = re.search(r"(?<!\d):", words)
-    if label:
-        words = words[:label.start()]
-    opening = words.split(maxsplit=2)
-    if len(opening) == 3 and opening[1] in {"أني", "اني", "أنني", "انني"} and asks_to_remember(opening[0]):
-        words = "انا " + opening[2]
-    # Read a complete place, including abbreviations such as St. Louis.
-    # Use the quick pass's clause endings, plus a semicolon or contrast.
-    stated = _said_now(words)
-    for match in re.finditer(r"\b[Ii] live (?:in|at)\s+", words):
-        if not stated(match.start()):
-            continue
-        tail = " ".join(words[match.end():].partition("\n")[0].split())
-        for end in re.finditer(r"[;؛]|\s+but\b|" + _value_end_en(), tail):
-            place = tail[:end.start()].strip()
-            if end[0] == "." and re.search(r"\b(?:[A-Z]|[Ss]t|[Mm]t|[Ff]t|[Ss]te)$", place):
-                continue
-            return _same_value_text(place, value)
+    words = _home_words(user_text)
+    if value.casefold() in {"slack", "سلاك"}:
         return False
-    return any(_users_home(f["subject"], f["predicate"])
-               and not _kazmas_reading(f) and _same_value_text(f["object"], value)
-               for f in extract_beliefs_heuristic(words))
+    for fact in extract_beliefs_heuristic(words):
+        if is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
+            if not re.fullmatch(r"[A-Z]|St|Mt|Ft|Ste", value, re.I):
+                return True
+    return _beside_home(words, value)
 
 
 def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
@@ -1924,7 +1976,8 @@ def _apply_beliefs_to_v2(
         # on the Memory page as the first of its kind ("We moved to
         # Rotterdam"), never a question.
         if clean["subject"] == "user" and user_text and _method == "llm_inferred" and not clean.get("event"):
-            _put_to_the_user(primary_conn, action, clean, user_text=user_text, tenant_id=tenant_id,
+            evidence = home_evidence(clean["predicate"], user_text, outside=bool(outside))
+            _put_to_the_user(primary_conn, action, clean, user_text=evidence, tenant_id=tenant_id,
                              session_id=session_id, turn=turn, now=now, stats=stats, turn_uid=turn_uid)
         if private:
             continue

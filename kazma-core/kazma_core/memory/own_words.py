@@ -1100,7 +1100,7 @@ def _names_a_speaker(label: str) -> bool:
     from kazma_core.memory.remember_request import asks_to_remember
 
     label = "".join(ch for ch in label.strip() if not unicodedata.combining(ch))
-    if asks_to_remember(label + ":"):
+    if asks_to_remember(label + ":") or _fold(label) in {"حدث ذاكرتك", "حدثي ذاكرتك"}:
         return False  # the user asking Kazma to keep what follows
     if _PHONE_RE.fullmatch(label) and sum(ch.isdigit() for ch in label) >= 7:
         return True  # "+965 9999 1234:": a contact an export shows by number

@@ -198,10 +198,8 @@ def _note_stamp(method: str) -> dict[str, Any]:
     return {STAMP_KEY: kinds} if kinds else {}
 
 
-#: What a fact about the user answers when only a page, a file or a
-#: forwarded message in the user's message holds its value.
-_FROM_OUTSIDE = ("Not stored: only the page, file or forwarded message the user shared says this, and what it "
-                 "says about the user is not the user's own statement. Ask the user if it is true.")
+_FROM_OUTSIDE = ("Not stored: the user's own words don't establish this fact. "
+                 "Ask the user to confirm it before storing it.")
 
 
 #: What memory_store answers when the user's own words did not ask to
@@ -240,7 +238,18 @@ _PUT_TO_THE_USER = (
 )
 
 
-def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thread: str, turn: int) -> bool:
+def _unconfirmed_home(subject: str, predicate: str, value: str) -> bool:
+    """A note may be the user's while its metadata supplies a different claim."""
+    from kazma_core.memory.belief_extractor import is_users_home
+    from kazma_core.memory.outside_source import OUTSIDE_TEXT
+
+    if not is_users_home(subject, predicate):
+        return False
+    refusal, source = _agent_write(subject, predicate, value, value=value)
+    return bool(refusal) or source == OUTSIDE_TEXT
+
+
+def _put_to_the_user(primary: Any, result: dict, *, predicate: str, value: str, tenant: str, thread: str, turn: int) -> bool:
     """A memory tool's write that would replace the user's own fact (the
     third review of F1, item 1: the subject and the fact's name are the
     model's, even when the value is the user's): put to the user as a
@@ -249,13 +258,12 @@ def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thr
     import sqlite3
 
     from kazma_core.memory import changes
-    from kazma_core.memory.provenance import latest_user_message
-    from kazma_core.tools.export_session import get_current_session_messages
+    from kazma_core.memory.belief_extractor import home_evidence
 
-    latest = latest_user_message(get_current_session_messages() or [])
+    evidence = home_evidence(predicate, _turn_question())
     try:
         return bool(changes.record_pending(primary, tenant_id=tenant, refused=result, new_value=value,
-                                           user_text=latest, session=thread or None, turn=turn or None,
+                                           user_text=evidence, session=thread or None, turn=turn or None,
                                            turn_uid=_turn_uid() if turn else ""))
     except sqlite3.OperationalError as exc:
         if "memory_changes" not in str(exc):
@@ -931,7 +939,7 @@ def register_memory_tools(registry: Any) -> None:
                 said_by=people.said_by(asker),
             )
             asked = result.get("blocked") == "lower_trust_source" and _put_to_the_user(
-                primary, result, value=object_, tenant=tenant, thread=thread, turn=turn)
+                primary, result, predicate=pred, value=object_, tenant=tenant, thread=thread, turn=turn)
             ops.close()
             primary.close()
             if asked:
@@ -1159,6 +1167,7 @@ def register_memory_tools(registry: Any) -> None:
             )
             current = parse_current_facts(text, meta)
             actions: list[dict] = []
+            ask_home = False
             if current:
                 from kazma_core.memory.fact_names import users_names
                 from kazma_core.memory.outside_source import OUTSIDE_TEXT
@@ -1166,6 +1175,9 @@ def register_memory_tools(registry: Any) -> None:
 
                 for fact in current:
                     subject, predicate = users_names(fact.get("subject") or "user", fact["predicate"])
+                    if _unconfirmed_home(subject, predicate, str(fact["object"])):
+                        ask_home = True
+                        continue
                     if method == OUTSIDE_TEXT and (subject == "user" or is_member_entry(subject)):
                         continue  # outside text's claim about the user is never filed as a fact
                     filed = _filed_for(people, asker, subject, str(fact["object"]))
@@ -1194,7 +1206,7 @@ def register_memory_tools(registry: Any) -> None:
                         )
                     )
                     if actions[-1].get("blocked") == "lower_trust_source" and _put_to_the_user(
-                            primary, actions[-1], value=str(fact["object"]), tenant=_tenant, thread=thread,
+                            primary, actions[-1], predicate=predicate, value=str(fact["object"]), tenant=_tenant, thread=thread,
                             turn=turn):
                         actions[-1]["asked_the_user"] = True
             else:
@@ -1228,6 +1240,8 @@ def register_memory_tools(registry: Any) -> None:
                 if supersedes:
                     detail += f", superseded={supersedes}"
                 note = f" {_PUT_TO_THE_USER}" if asked else (f" {_USER_FACT_STANDS}" if stands else "")
+                if ask_home:
+                    note += " Home not stored. Ask the user to confirm where they live."
                 return f"Stored memory (v2 episode={eid or 'n/a'}, {detail}).{note}"
             return "Error: memory store failed — V2 write returned no ids."
         except Exception as exc:
