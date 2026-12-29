@@ -110,8 +110,10 @@ fails. System notes are moved to the head of the message list, because strict
 local servers refuse a system message after the first user message. Network
 errors, timeouts, rate limits and the provider's own server errors are retried, and a
 chat that is too long for the model is shortened and sent once more; most other errors
-fail fast. If Kazma has to fall back to another model, you are told: in the reply
-itself when the first model's own filter refused the message, otherwise by an alert.
+fail fast. If a second model answers after the first model's filter refused the message,
+Kazma adds a notice to a text answer without tool calls unless it has already
+told you. If the primary model keeps failing and another model answers,
+Kazma limits repeat alerts for that failure to one every 15 minutes.
 
 **Where:** `kazma_core/agent/graph_supervisor.py` (`supervisor_node`),
 `kazma_core/agent/graph_helpers.py`, `kazma_core/memory/recall.py`,

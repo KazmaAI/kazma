@@ -124,22 +124,9 @@ class SwarmConfig(BaseModel):
     """Swarm orchestration configuration."""
     
     enabled: bool = Field(default=True)
-    default_pattern: str = Field(
-        default="dispatch",
-        description="Default dispatch pattern"
-    )
     output_target: TelegramOutputTarget | None = Field(default=None)
-    auto_route: bool = Field(default=True)
     max_concurrent_tasks: int = Field(default=10, ge=1, le=100)
     workers: list[dict[str, Any]] = Field(default_factory=list)
-    
-    @field_validator("default_pattern")
-    @classmethod
-    def validate_pattern(cls, v: str) -> str:
-        valid = {"dispatch", "pipeline", "consult", "fan_out", "broadcast"}
-        if v not in valid:
-            raise ValueError(f"pattern must be one of {valid}")
-        return v
 
 
 class KazmaConfig(BaseModel):

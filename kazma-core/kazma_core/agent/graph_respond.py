@@ -243,7 +243,11 @@ async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> 
         format_unpriced_calls_note,
     )
 
-    if led.task_state == "stopped":
+    if led.task_state == "waiting" and led.waiting_on.get("kind") == "effect_uncertain":
+        from kazma_core.agent.task_check import append_effect_question
+
+        await append_effect_question(led, messages)
+    elif led.task_state == "stopped":
         summary = format_stopped_task_summary(led, user_text=user_txt)
         if declined_tools(led) and messages and messages[-1].get("role") == "assistant" and messages[-1].get("content"):
             _add_line(messages, summary)

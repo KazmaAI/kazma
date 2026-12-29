@@ -244,26 +244,31 @@ def _transcript_cut(rows: list[Any], restored: list[Any], at: float | None = Non
     in the middle of a turn), it keeps the question and drops its answer.
     """
     from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn
+    from kazma_core.agent.turn_identity import uid_of
 
     if not restored:
         return 0
-    users = [i for i, m in enumerate(rows) if _role(m) == "user"]
+    users = [i for i, m in enumerate(rows) if opens_turn(m) and (uid_of(m) or not is_graph_nudge(_said(m)))]
     if not users:
         return len(rows)
     times = [epoch_of(rows[i].get("ts")) for i in users]
     late = next((k for k, t in enumerate(times) if at is not None and t is not None and t > at), len(users))
     asked_by_then = users[:late]
     timed = at is not None and None not in times
-    asked = [i for i, m in enumerate(restored) if _role(m) == "user" and not is_graph_nudge(_text(m.get("content")))]
+    asked = [i for i, m in enumerate(restored) if opens_turn(m) and (uid_of(m) or not is_graph_nudge(_text(m.get("content"))))]
     last = max((i for i, m in enumerate(restored) if _role(m) == "user"), default=-1)
     answers = [_said(m) for m in restored[last + 1:] if _role(m) == "assistant" and _said(m)]
 
-    pos = _place(rows, restored, asked, asked_by_then, answers, timed=timed, users=users)
+    uid = uid_of(restored[asked[-1]]) if asked else ""
+    pos = next((i for i in users if uid and uid_of(rows[i]) == uid), None)
+    if pos is None:
+        pos = _place(rows, restored, asked, asked_by_then, answers, timed=timed, users=users)
     if pos is None:
         return None
     if not answers:
         return pos + 1
-    later = [i for i in users if i > pos and not (timed and i in asked_by_then)]
+    later = [i for i in users if i > pos and ((uid and uid_of(rows[i])) or not (timed and i in asked_by_then))]
     return later[0] if later else len(rows)
 
 
