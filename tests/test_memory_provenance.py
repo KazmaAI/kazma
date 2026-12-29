@@ -338,6 +338,18 @@ def test_a_note_keeps_every_value_of_a_list_and_the_last_home(mem, said, values,
     assert sorted(held) == sorted(facts[:2] + facts[3:])
 
 
+@pytest.mark.parametrize("said,predicate,values", [
+    ("أولادي فهد وحمد", "has_child", ["فهد", "حمد"]), ("إخواني علي وبدر وفهد", "has_brother", ["علي", "بدر", "فهد"]),
+    ("الهدية لريم", "gift_for", ["ريم"]), ("بيتي بصور", "lives_in", ["صور"]), ("أشرب قهوة وشاي أخضر", "drinks", ["شاي أخضر"]),
+    ("My sons are Ali and Sam", "has_child", ["Ali", "Sam"])])
+def test_a_short_name_behind_a_prefix_is_in_the_note(mem, said, predicate, values):
+    ask = "Remember: " if said.isascii() else "تذكر أن "
+    answer = _call("memory_store", user_said=ask + said, text=said,
+                   metadata={"facts": [dict(predicate=f"{predicate}_{i}", object=v) for i, v in enumerate([*values, "Omar" if said.isascii() else "سعد"])]})
+    held = [r[0] for r in mem.db.execute("SELECT object FROM beliefs WHERE valid_until IS NULL ORDER BY predicate")]
+    assert (held, "#" + str(len(values) + 1) in str(answer)) == (values, True), answer
+
+
 @NOTES
 @pytest.mark.parametrize("mode", ["words", "forms", "limits", "room", "outside", "support", "names", "unknown", "short"])
 def test_note_review(mem, monkeypatch, prompt, note, city, other, member, mode):

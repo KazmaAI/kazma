@@ -194,9 +194,9 @@ def _checked_fact(
     import unicodedata
 
     from kazma_core.memory.belief_extractor import _about_a_person
-    from kazma_core.memory.outside_source import OUTSIDE_TEXT, text_holds, users_words_hold
+    from kazma_core.memory.outside_source import _PREFIXES, OUTSIDE_TEXT, _name_words, text_holds, users_words_hold
     from kazma_core.memory.provenance import USER_SOURCES
-    from kazma_core.memory.query_terms import content_terms
+    from kazma_core.memory.query_terms import content_terms, fold_for_search
     from kazma_core.memory.speakers import is_member_entry
 
     def scripts(text: str) -> set[str]:
@@ -220,8 +220,16 @@ def _checked_fact(
             comparable = (terms and not any(c.isdigit() for c in probe)
                           and probe.casefold() not in {"true", "false", "yes", "no"}
                           and scripts(probe) <= scripts(note))
+            said = fold_for_search(f"{note} {question}").split()
+
+            def attached(word: str) -> bool:
+                # "وحمد" holds the short name "حمد" where no outside text could have put it there.
+                return word in said or any(t.endswith(word) and len(t) - len(word) <= 2 and t not in _name_words(names)
+                                           and _PREFIXES.issuperset(t[:-len(word)]) for t in said)
+
             if (outside or comparable) and not (text_holds(probe, note, names=names)
-                                                or users_words_hold(probe, question, names=names)):
+                                                or users_words_hold(probe, question, names=names)
+                                                or not outside and all(map(attached, fold_for_search(probe).split()))):
                 raise RefusedBeforeEffect(_FROM_OUTSIDE if outside else "not in the note or the user's words")
         if note_method == OUTSIDE_TEXT or method in USER_SOURCES:
             method = note_method
