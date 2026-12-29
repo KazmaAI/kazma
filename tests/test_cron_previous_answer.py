@@ -87,7 +87,7 @@ def memory(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("place,prompt", [("Lisbon", "My home city"), ("لشبونة", "مدينة سكني")])
 @pytest.mark.parametrize("missed", [False, True])
-@pytest.mark.parametrize("journal", ["present", "absent", "empty"])
+@pytest.mark.parametrize("journal", ["present", "absent", "empty", "replaced"])
 async def test_forgotten_fact_does_not_return_in_next_report(
     tmp_path, capture, memory, monkeypatch, place, prompt, missed, journal,
 ):
@@ -120,9 +120,12 @@ async def test_forgotten_fact_does_not_return_in_next_report(
             if journal == "empty":
                 path.touch()
             monkeypatch.setattr("kazma_core.paths.memory_forget_journal_db", lambda: path)
+            if journal == "replaced":
+                await _insert(store, job_id="second", timing="daily at 9am", next_run=_ago(seconds=4))
+                await _fire(scheduler, store, "second")
         await store._db.execute("UPDATE cron_jobs SET next_run = ? WHERE job_id = ?", (_ago(seconds=2), key))
         await _fire(scheduler, store, key)
-        assert len(notes) == 2
+        assert len(notes) == (3 if journal == "replaced" else 2)
         assert place not in notes[-1]
         if journal == "absent":
             assert not path.exists()

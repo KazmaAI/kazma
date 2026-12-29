@@ -50,6 +50,7 @@ from kazma_core.cron.store import (
     JobStatus,
     ScheduledJob,
     SQLiteCronStore,
+    answer_journal,
     norm_iso,
 )
 
@@ -1370,6 +1371,7 @@ class CronScheduler:
             from kazma_core.cron.capabilities import describe_capabilities
 
             config = {"configurable": {"thread_id": f"cron-{job.job_id}"}}
+            origin = await answer_journal(job)
             state = _fire_turn_state(
                 job.job_id,
                 system=_STORED_INSTRUCTION_NOTE.format(
@@ -1411,7 +1413,7 @@ class CronScheduler:
         body = compose_cron_delivery(summary, job.prompt)
         if late:
             body = f"{body}\n\n{late}"
-        return FireResult(success=True, outcome="delivering", result_text=summary, body=body)
+        return FireResult(success=True, outcome="delivering", result_text=summary, body=body, answer_journal=origin)
 
     def _build_graph(self, capabilities: str) -> Any:
         builder = self._graph_builder
