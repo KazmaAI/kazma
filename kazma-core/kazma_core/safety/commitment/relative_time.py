@@ -149,7 +149,8 @@ _FRACTION = r"(?:\s++and\s++(?:a\s++half|a\s++quarter|three\s++quarters)\b)?"
 _NEAR = r"(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$"
 _RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)" + _NEAR)
 _RE_ASKED = re.compile(r"\bremind|(?:ذكر|نبه)ي?ني|تذكيري|تنس", re.I)
-_RE_EVENT = re.compile(r"\b(?:that|ان|عندي|موعدي|رحلتي|ينتهي|يوصلون|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|have|has)\b", re.I)
+_RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|[يت](?:نتهي|وصل|بد[أاإ]|طلع|جي)(?:ون)?|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|comes?|have|has)\b", re.I)
+_RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:that(?!\s+(?:i|we)\s+(?:need|have to|must|should))|[أاإ]ن(?!\s+(?:شا|لازم|[أاإ](?!ل|\w{2,}ا\w(?:نا)?\b)(?:\w*[^\Wي]|شتري|صلي|سوي|ودي)\b)))\b.*", re.I | re.S)
 _RE_ANSWER = re.compile(r"(?:(?:yes|no|ok|okay|please|make it|let's say|snooze|set an? (?:timer|alarm)|wait|remind me|reminder|for"
                         r"|اي|لا|نعم|طيب|لو سمحتي?|خلها|خليها|اجلها|حطي? منبه|ذكريني|ذكرني)\b\W*+)*")
 _RE_N_UNITS_EN = re.compile(
@@ -204,7 +205,6 @@ _RE_AR_DIR = re.compile(r"(?<!\w)[وف]?قبل(?![ء-ي])")
 _RE_BEFORE_EVENT_EN = re.compile(
     r"\b(before|prior\s+to|ahead\s+of)\b", re.IGNORECASE
 )
-
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -797,13 +797,13 @@ def _delays(norm: str):
                   or re.search(r"\b(?:بكره|باچر|باجر|غدا) قبل\b", left) and (left.endswith("ب") or phrase.startswith("ب")))
         # A reported event or a deadline for the errand gives no reminder time.
         clause = re.split(r"[,،.;؛!?؟]", prefix)[-1].strip()
-        reported = (_RE_EVENT.search(clause) or (asked >= end and clause and not _RE_ANSWER.fullmatch(clause))
+        reported = (_RE_EVENT.search(re.sub(r"\b(?:have )?to \w+", "", clause)) or (asked >= end and clause and not _RE_ANSWER.fullmatch(clause))
                     or cue and cue[1] in ("within", "خلال", "في غضون"))
         answer = (_RE_ANSWER.fullmatch(left) and (left or right.strip(" .,!?،؟") in ("", "please", "لو سمحت", "لو سمحتي"))
                   and not re.match(r"(?:before|after|of|and(?! remind)|بعد|قبل|من)\b|ال", right))
         delay = (cue or re.match(r"(?:later|from now)\b", right) or answer or bare_day
                  or left.endswith((",", "،")) and not right and _RE_ASKED.search(left))
-        if re.search(r"\b(?:not|but|مو|لكن)\b", prefix) or cue and cue[1] in ("in less than", "باقل من") and not (m[1] or "").isdigit():
+        if re.search(r"\b(?:not|مو)$", prefix) or cue and cue[1] in ("in less than", "باقل من") and not (m[1] or "").isdigit():
             delay = False
         if before:
             target, kind = exprs, "relative_before_event"
@@ -812,7 +812,6 @@ def _delays(norm: str):
         else:
             target, kind = lengths, "duration"
         target.append(TimeExpression(phrase, kind, timedelta(seconds=seconds), direction="before" if before else "after"))
-
     return exprs, delays, lengths
 
 
@@ -1037,11 +1036,14 @@ def resolve_remind(
     """
     memory_beliefs = memory_beliefs or []
     res = RemindResolution(anchor="none", overwrite_belief=False)
-    # An event described before the request may also have its own day and clock.
+    # An event told before the request or after "that" has its own day and clock. "That bill", "ان شاء الله" and "ان ادفع" tell none.
     request = _RE_ASKED.search(text or "")
-    timing_text = text[request.start():] if request and _RE_EVENT.search(text, 0, request.start()) else text
+    timing_text = text
     if request:
-        timing_text = re.split(r"\b(?:that|إن|ان)\b", timing_text, maxsplit=1, flags=re.I)[0]
+        told, asked = text[:request.start()], text[request.start():]
+        if _RE_EVENT.search(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
+            told = re.split(r"[,،;؛!?؟\n]|(?<!\.m)\.\s", told)[-1]
+        timing_text = ("" if _RE_EVENT.search(told) else told) + _RE_THAT.sub(r"\1", asked)
     res.time_expressions = parse_time_expressions(timing_text, request_at=request_at, zone=zone)
     matched = _match_events(text, memory_beliefs)
     res.matched_events = [p for p, _, _ in matched]

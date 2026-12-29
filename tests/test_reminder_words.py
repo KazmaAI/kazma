@@ -69,11 +69,11 @@ REQUESTS = """
 ?|ذكرني بعد الصلاة أمشي عشر دقايق|ذكرني الأحد الساعة 9 الصبح أطلب إجازة أربعة أيام|ذكرني الساعة 5 العصر أمشي عشر دقايق|ذكرني بعد كم يوم أكلم البنك
 ?|ذكرني بعد الاجتماع بنص ساعة|ذكرني يوم الجمعة أطلب إجازة ثلاث أيام|ذكرني الليلة أنام ثمان ساعات|remind me to ask for 2 days off
 ?|ذكرني أطلب إجازة 3 أيام|the exam is in two weeks, remind me to study|remind me that the exam is in two weeks|الاجتماع بعد ساعة، ذكرني أجهز
-?|ذكرني إن الامتحان بعد ثلاث أيام|My flight is in three days, please remind me to check in online
+?|ذكرني إن الامتحان بعد ثلاث أيام|ذكرني ان امتحاني بعد يومين|ذكرني ان اختي توصل بعد ساعتين|My flight is in three days, please remind me to check in online
 ?|I have a meeting in two hours, can you remind me to bring the file?|the rent is due in three days so remind me to pay
 ?|رحلتي بعد ثلاث أيام. ذكرني أسوي تشيك إن|عندي اجتماع بعد ثلاث ساعات، ممكن تذكرني أجيب الملف؟|الضيوف يوصلون بعد أربع ساعات فذكرني أطلع الكيكة
 ?|remind me to return the shoes within two weeks|ذكرني أجدد الجواز خلال ثلاث شهور|remind me in less than an hour to call the bank
-?|remind me not in two days but in three days|remind me tomorrow an hour before the meeting|ذكرني بكرة قبل الاجتماع بساعة
+?|remind me about the dentist, it's in two hours|in two weeks it's mom's birthday, remind me to order a cake|remind me tomorrow an hour before the meeting|ذكرني بكرة قبل الاجتماع بساعة
 ?|remind me in two days at five pm|remind me in two days at noon|ذكرني بعد ثلاث أيام الساعة خمس العصر
 1440|remind me tomorrow to take the pill an hour before breakfast|remind me tomorrow to take the pill half an hour before breakfast
 1440|remind me tomorrow to take the medicine two hours after eating|remind me tomorrow to be at the airport three hours before the flight
@@ -102,7 +102,7 @@ REQUESTS = """
 1980|ذكرني باچر الساعة 7 المسا  120|remind me in about 2 hours|remind me in less than 2 hours  30|yes, 30 minutes|خلها 30 دقيقة
 30|remind me to leave, 30 minutes  180|ذكرني بعد حوالي 3 ساعات|ذكرني في غضون 3 ساعات أكلم دانا|ذكرني بأقل من 3 ساعات أكلم دانا  20160|أسبوعين
 5760|٤ أيام  12960|ذكرني بعد أسبوع ويومين  80|ذكرني بعد ساعة وثلث  40|ذكرني بعد ساعة إلا ثلث  50|ذكرني بعد ساعة إلا عشر دقايق  86400|ذكرني بعد شهرين
-4320|ذكرني بعد ثلاث أيام أحجز للأسبوع القادم
+4320|ذكرني بعد ثلاث أيام أحجز للأسبوع القادم|remind me not in two days but in three days|ذكرني إن شاء الله بعد 3 أيام أدفع|ذكرني ان ادفع الإيجار بعد 3 أيام  120|not now, remind me in 2 hours|remind me to leave in 2 hours|remind me to call that guy in two hours|مو الحين، ذكرني بعد ساعتين|I have a headache, in 2 hours remind me to rest  1440|remind me to pay that bill tomorrow|remind me that I have to pay the rent tomorrow|عندي شغل اليوم، باچر ذكرني أروح البنك  1380|ذكرني بكرة إن شاء الله الساعة 9 الصبح أكلم البنك
 """
 
 
