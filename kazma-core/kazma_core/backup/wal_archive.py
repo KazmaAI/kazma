@@ -49,6 +49,7 @@ setup record names no WAL archive (``kazma setup postgres`` was not run).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -684,13 +685,31 @@ def _superuser_password() -> str:
 REMIND_S = 12 * 3600.0
 #: The last archived segment at a sweep that saw a later, finished one wait.
 _waiting_after: str | None = None
-#: No chat app took the open alert: the next sweep sends it again.
-_undelivered = False
+_STALE = "backup.wal_archive_stale"
+#: Kept until a base backup follows: archiving was off, and what was written meanwhile was never copied.
+_GAP = "backup.wal_archive_gap"
 
 
-def _delivered(result: bool | None) -> None:
-    global _undelivered
-    _undelivered = result is False
+def _keep_receipt(owed: dict[str, Any] | None) -> Any:
+    """The alert's delivery receipt. One no chat app took is sent again at the next sweep, also after a restart:
+    the first leaves no mark (nobody heard of it), a repeat a mark without its cause."""
+    from kazma_core.observability.outage_pages import note_outage_page, settle_outage_page
+
+    def write() -> None:
+        note_outage_page(_STALE, since=owed["since"], cause="not sent") if owed else settle_outage_page(_STALE)
+
+    def receipt(result: bool | None) -> None:
+        if result is not False:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            write()
+        else:
+            from kazma_core.background import spawn_background
+            spawn_background(asyncio.to_thread(write), name="wal-archive-receipt")
+
+    return receipt
 
 
 def _segment_waits(status: dict[str, Any], archive_dir: Path) -> str | None:
@@ -703,14 +722,16 @@ def _segment_waits(status: dict[str, Any], archive_dir: Path) -> str | None:
 
 def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict[str, Any],
                    archive_dir: Path, now: float) -> bool:
-    """Say what changed. True when archiving is on again after it was off: what was written meanwhile was never
-    copied, so a restore to a later time needs a new base backup."""
-    from kazma_core.observability.ops_alerts import alert
+    """Say what changed. True when the archive is current but archiving was off before: a restore to a later time
+    needs a new base backup."""
+    from kazma_core.observability.alerts import AlertDispatcher
+    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX, alert
     from kazma_core.observability.outage_pages import note_outage_page, outage_page_owed, settle_outage_page
 
     global _waiting_after
-    key = "backup.wal_archive_stale"
-    owed = outage_page_owed(key)
+    owed, gap = outage_page_owed(_STALE), outage_page_owed(_GAP)
+    if evidence.cause == _OFF and not gap:
+        note_outage_page(_GAP, since=evidence.last_at or now)
     previous, _waiting_after = _waiting_after, None
     if evidence.age_only:
         # Age alone counts only when a finished segment waits for its copy at two sweeps in a row: a server that
@@ -721,30 +742,30 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
         elif not owed and previous != _waiting_after:
             return False
     if not problem:
-        if not owed:
-            return False
-        gap = owed.get("cause") == _OFF
-        since = _at(owed["since"])
-        detail = (f"Archiving is on again. You cannot restore to a time between {since} and the next base backup; "
-                  "Kazma makes one now." if gap else
-                  f"It was behind from {since}. You can restore the database up to now again.")
-        if _undelivered or alert("backup.wal_archive_stale.resolved", "The database archive is current again",
-                                 detail, severity="info", cooldown_s=0):
-            settle_outage_page(key)
-            return gap
-        return False
-    if owed and not _undelivered and owed.get("cause") == evidence.cause and \
+        if owed:
+            detail = (f"Archiving is on again, but you cannot restore to a time after {_at(gap['since'])} until a new "
+                      "base backup is made." if gap else
+                      f"It was behind from {_at(owed['since'])}. You can restore the database up to now again.")
+            if alert("backup.wal_archive_stale.resolved", "The database archive is current again", detail,
+                     severity="info", cooldown_s=0):
+                settle_outage_page(_STALE)
+        else:  # nobody heard of it: nor does the bell keep "Not sent"
+            AlertDispatcher.resolve_alerts_for_subsystem(f"{UNDELIVERED_PREFIX}{_STALE}")
+        return bool(gap)
+    if owed and owed.get("cause") == evidence.cause and \
             now - float(owed.get("paged_at") or 0) < REMIND_S:
         return False
     detail = "The latest restore time is unknown."
     if evidence.last_at is not None:
         detail = f"You can restore the database only up to {_at(evidence.last_at)}."
     logger.warning("[backup] WAL archive: %s", problem)
-    if alert(key, "The database archive is behind",
-             f"{evidence.cause} {detail} What to do: check that the disk is not full, then run kazma setup postgres "
-             "on this computer. Kazma tells you when it is solved.".strip(),
-             severity="warn", cooldown_s=0, on_delivery=_delivered):
-        note_outage_page(key, since=owed["since"] if owed else now, cause=evidence.cause)
+    receipt = _keep_receipt(owed)
+    note_outage_page(_STALE, since=owed["since"] if owed else evidence.last_at or now, cause=evidence.cause)
+    if not alert("backup.wal_archive_stale", "The database archive is behind",
+                 f"{evidence.cause} {detail} What to do: check that the disk is not full, then run kazma setup "
+                 "postgres on this computer. Kazma tells you when it is solved.".strip(),
+                 severity="warn", cooldown_s=0, on_delivery=receipt):
+        receipt(False)
     return False
 
 
@@ -766,6 +787,7 @@ def wal_sweep(now: float | None = None) -> str:
     import psycopg
 
     from kazma_core.observability.ops_alerts import alert
+    from kazma_core.observability.outage_pages import settle_outage_page
 
     try:
         status = archiver_status(dsn)
@@ -782,6 +804,8 @@ def wal_sweep(now: float | None = None) -> str:
             try:
                 base = _base_backup(record, password, now=now, root=root)
                 logger.info("[backup] base backup taken: %s", base.name)
+                if gap:
+                    settle_outage_page(_GAP)
             except StoppedByKazma as exc:
                 logger.info("[backup] %s; the next sweep takes it", exc)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:

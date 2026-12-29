@@ -25,6 +25,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from kazma_core.backup import wal_archive
@@ -139,7 +140,6 @@ def _sweep(monkeypatch, record, status, pages, *, data_folder=None, seen=None) -
     monkeypatch.setattr(backend, "get_database_url", lambda: "postgresql://kazma@127.0.0.1/kazma")
     monkeypatch.setattr(wal_archive, "archiver_status", lambda dsn: status)
     monkeypatch.setattr(wal_archive, "_waiting_after", None)
-    monkeypatch.setattr(wal_archive, "_undelivered", False)
     monkeypatch.setattr(outage_pages, "_file", lambda: Path(record["base_backup_dir"]).parent / "outage_pages.json")
     monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "")
     monkeypatch.setattr(data_folder_mod, "chosen", lambda path=None: data_folder)
@@ -248,7 +248,7 @@ def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monk
         assert wal_archive.wal_sweep(now=NOW + minute * 60) == "current"
     assert [p["key"] for p in pages] == [key, key + ".resolved"]
     assert pages[-1]["title"] == "The database archive is current again"
-    since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW + 15 * 60))
+    since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last))
     assert f"behind from {since}" in pages[-1]["detail"]
     assert pages[-1]["kw"]["severity"] == "info"
     assert outage_pages.outage_page_owed(key) is None
@@ -296,32 +296,56 @@ def test_an_open_alert_is_told_again_when_it_worsens_or_lasts(tmp_path, monkeypa
     assert len(pages) == 3
 
 
-def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path, monkeypatch):
-    status = {"mode": "off"}
-    pages, bases = [], []
+@pytest.mark.parametrize("then_failed", [False, True])
+def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path, monkeypatch, then_failed):
+    status = {"mode": "off", "last_archived_at": NOW - 60}
+    pages, base = [], Mock(side_effect=[RuntimeError("disk full"), Path("base")])
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
     wal_archive.wal_sweep(now=NOW)
     monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "made-up")
     monkeypatch.setattr(wal_archive, "_base_backups", lambda root: [Path(str(int(NOW)))])
-    monkeypatch.setattr(wal_archive, "_base_backup", lambda *a, **kw: bases.append(1) or Path("base"))
-    status.update(mode="on", last_archived_at=NOW + 900)
-    for minute in (15, 16):
+    monkeypatch.setattr(wal_archive, "_base_backup", base)
+    if then_failed:
+        status.update(_failing())
+        wal_archive.wal_sweep(now=NOW + 450)
+    status.update(mode="on", last_failed_at=None, archived_count=1, last_archived_at=NOW + 900)
+    for minute in (15, 16, 17):  # the first base backup fails, the second is made, a third is not needed
         wal_archive.wal_sweep(now=NOW + minute * 60)
-    assert "cannot restore to a time between" in pages[-1]["detail"] and len(pages) == 2 and bases == [1]
+    solved = [p for p in pages if p["key"].endswith(".resolved")]
+    since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW - 60))
+    assert len(solved) == 1 and f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
+    assert base.call_count == 2
 
 
 @pytest.mark.parametrize("fixed", [False, True])
 def test_an_alert_no_chat_app_took_is_sent_again(tmp_path, monkeypatch, fixed):
+    """The mark is on disk, so a restart of Kazma in between changes nothing."""
     status = _failing()
     pages = []
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
     wal_archive.wal_sweep(now=NOW)
     pages[0]["kw"]["on_delivery"](False)
+    assert outage_pages.outage_page_owed("backup.wal_archive_stale") is None
     if fixed:
         status.update(archived_count=1, last_archived_at=NOW + 900)
     wal_archive.wal_sweep(now=NOW + 900)
     assert [p["key"] for p in pages] == ["backup.wal_archive_stale"] * (1 if fixed else 2)
-    assert (outage_pages.outage_page_owed("backup.wal_archive_stale") is None) == fixed
+
+
+def test_a_lost_reminder_is_sent_again_and_the_solved_message_still_comes(tmp_path, monkeypatch):
+    status = _failing()
+    pages = []
+    _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
+    clock = time.time()
+    for hours in (0, 13):
+        wal_archive.wal_sweep(now=clock + hours * 3600)
+    pages[1]["kw"]["on_delivery"](False)
+    wal_archive.wal_sweep(now=clock + 13.25 * 3600)
+    assert len(pages) == 3
+    pages[2]["kw"]["on_delivery"](False)
+    status.update(archived_count=1, last_failed_at=None, last_archived_at=clock + 14 * 3600)
+    wal_archive.wal_sweep(now=clock + 14 * 3600)
+    assert pages[-1]["key"] == "backup.wal_archive_stale.resolved"
 
 
 def test_no_solved_message_for_a_refused_alert(tmp_path, monkeypatch):
