@@ -489,12 +489,14 @@ def is_recurring_request(text: str | None) -> bool:
 
 
 _RE_CLOCK_EN = re.compile(
-    r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
+    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
 _RE_CLOCK_NAMED = re.compile(
-    r"\bat\s+(?:noon|midday|midnight|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:am|pm|o'clock|in the|at night)\b)"
-    r"|(?<!\w)(?:الساعة|الساعه)", re.IGNORECASE)
+    r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
+    r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
+#: "tomorrow evening", «باچر العصر»: the hour of asking may lie outside that part of the day.
+_RE_DAY_PART = re.compile(r"\b(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين) (?:in the )?(?:(morning|الصبح|صباحا?)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل))\b")
 _RE_CLOCK_AR = re.compile(
-    r"(?:الساعة|الساعه|ساعة)\s*(\d{1,2})(?::(\d{2}))?\s*"
+    r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*"
     r"(الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
@@ -518,7 +520,7 @@ def _clock_in_text(text: str | None) -> tuple[int, int] | None:
         hour, minute = int(m.group(1)), int(m.group(2) or 0)
         if m.group(3) in _AR_PM and hour < 12:
             hour += 12
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+    if not (0 <= hour <= 23 and 0 <= minute <= 59) or not m[3] and m[1] in list("123456"):  # "at 5" may be in the afternoon
         return None
     return hour, minute
 
@@ -1131,7 +1133,9 @@ def resolve_remind(
             # A whole-day lead with a named time of day: that day, at that time.
             whole_days = expr.lead.total_seconds() % 86400 == 0
             clock = _clock_in_text(timing_text) if whole_days and zone is not None else None
-            if clock is None and whole_days and zone is not None and _RE_CLOCK_NAMED.search(timing_text):
+            part = _RE_DAY_PART.search(fold_for_search(timing_text)) if whole_days and zone is not None else None
+            missed = part and fire_at.astimezone(zone).hour not in (range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1]
+            if clock is None and whole_days and zone is not None and (missed or _RE_CLOCK_NAMED.search(timing_text)):
                 res.decision, res.reason = "clarify", "a time of day was named but not understood - ask"
                 return res
             if clock is not None:
