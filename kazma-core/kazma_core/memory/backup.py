@@ -56,11 +56,8 @@ def _backup_one(src_path: Path, dest_path: Path) -> bool:
         return True
     except Exception as exc:
         logger.warning("[backup] failed for %s → %s: %s", src_path, dest_path, exc)
-        # Don't leave a half-written backup lying around.
-        try:
-            dest_path.unlink(missing_ok=True)
-        except Exception:
-            logger.debug("[backup] could not remove the half-written %s", dest_path, exc_info=True)
+        # snapshot_to_new_file owns the temporary file. The destination
+        # can be a complete snapshot made earlier in the same second.
         return False
 
 
@@ -68,16 +65,56 @@ class _BackupResult(list[Path]):
     def __init__(self) -> None:
         super().__init__()
         self.failed: list[str] = []
+        self.absent: list[str] = []
+        self.copied: dict[str, str] = {}
+
+    @property
+    def outcome(self) -> str:
+        if "memory_state" in self.copied and not self.failed:
+            return "complete"
+        return "partial" if self.copied else "nothing"
+
+    @property
+    def status(self) -> str:
+        if self.outcome == "complete":
+            return "success"
+        if not self.failed:
+            return "skipped"
+        return "partial" if "memory_state" in self.copied else "failed"
+
+    @property
+    def message_key(self) -> str:
+        if self.status == "success":
+            return "memory.page.backup_made"
+        if self.status == "skipped":
+            return "memory.page.backup_empty"
+        if self.status == "partial":
+            return "memory.page.backup_state_only"
+        if "memory_ops" in self.copied:
+            return "memory.page.backup_queue_only"
+        if self.absent:
+            return "memory.page.backup_state_failed" if "memory_state" in self.failed else "memory.page.backup_queue_failed"
+        return "memory.page.backup_nothing"
 
 
-def perform_native_backups(*, retention: int = _DEFAULT_RETENTION,
-                           pending: list[str] | None = None) -> _BackupResult:
+def _restorable(path: Path) -> bool:
+    return is_memory_backup_name(path.name) and not path.is_symlink() and bool(_memory_backup_bytes(path))
+
+
+def saved_memory_available(name: str) -> bool:
+    """Check a previous attempt's restore point before finishing the job."""
+    path = memory_backup_path(name)
+    return path is not None and _restorable(path)
+
+
+def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list[str] | None = None,
+                           copied: dict[str, str] | None = None) -> _BackupResult:
     """Back up both V2 memory databases to the backups directory.
 
     Args:
-        retention: Keep at most this many most-recent backups per DB.
-            Older copies beyond the cap are pruned after a successful run.
+        retention: Keep this many recent backups per DB and always the newest restorable memory.
         pending: On retry, only copy the database names in the last result's failed list.
+        copied: Names already saved and checked by this job.
 
     Returns:
         List of backup file paths actually written (empty if a DB file
@@ -88,20 +125,30 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION,
     out_dir = backups_dir()
     timestamp = int(time.time())
     written = _BackupResult()
+    if pending is not None and copied:
+        written.copied.update({name: file for name, file in copied.items() if name not in pending})
 
     for name, db_path_str in (("memory_state", primary_memory_db()), ("memory_ops", memory_ops_db())):
         if pending is not None and name not in pending:
             continue
         db_path = Path(db_path_str)
-        if not db_path.exists():
+        if not db_path.exists() and not db_path.is_symlink():
+            if pending is not None:
+                written.failed.append(name)
+            else:
+                written.absent.append(name)
             logger.debug("[backup] skip %s (does not exist yet)", db_path.name)
             continue
         dest = out_dir / f"{db_path.stem}_{timestamp}.db"
-        if _backup_one(db_path, dest):
-            written.append(dest)
-            logger.info("[backup] %s → %s", db_path.name, dest.name)
-        else:
+        if not _backup_one(db_path, dest):
             written.failed.append(name)
+        elif name == "memory_state" and not _restorable(dest):
+            logger.warning("[backup] memory copy did not pass the restore check")
+            written.failed.append(name)
+        else:
+            written.append(dest)
+            written.copied[name] = dest.name
+            logger.info("[backup] %s → %s", db_path.name, dest.name)
 
     if written:
         prune_old_backups(retention=retention)
@@ -114,14 +161,15 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
     Matches files named ``<stem>_<timestamp>.db`` in the backups dir.
     Returns the number of files deleted.
     """
-    from kazma_core.paths import backups_dir
+    from kazma_core.paths import backups_dir, memory_ops_db
 
     out_dir = backups_dir()
     deleted = 0
     # Only the two memory DBs are backed up here; restrict to their stems so
     # an unrelated *_<digits>.db file in backups_dir() (e.g. an export) isn't
     # grouped and pruned if its "group" exceeded retention (audit finding).
-    _known_prefixes = {"memory_state", "memory_ops"}
+    state = _memory_backup_prefix()
+    _known_prefixes = {state, Path(memory_ops_db()).stem}
     # Group by the prefix before the final _<timestamp>.db
     groups: dict[str, list[Path]] = {}
     for f in out_dir.glob("*_*.db"):
@@ -141,7 +189,10 @@ def prune_old_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
             continue
         # Sort by mtime descending; keep newest `retention`, delete the rest
         files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        protected = next((p for p in files if _restorable(p)), None) if prefix == state else None
         for stale in files[retention:]:
+            if stale == protected:
+                continue
             try:
                 stale.unlink()
                 deleted += 1
