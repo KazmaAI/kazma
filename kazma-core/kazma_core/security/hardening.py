@@ -598,7 +598,7 @@ class SecurityHardeningRunner:
                 passed=False,
                 severity="critical",
                 message=(
-                    f"{len(packages)} of {report.total} installed packages have "
+                    behind + (update if unmet else "") + f"{len(packages)} of {report.total} installed packages have "
                     f"{len(open_vulns)} known advisories" + reviewed + asked
                 ),
                 recommendation=await asyncio.to_thread(_upgrade_note, report),

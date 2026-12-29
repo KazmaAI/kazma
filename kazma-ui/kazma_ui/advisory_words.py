@@ -22,18 +22,14 @@ def advisory_words(adv: dict[str, Any], lang: str) -> dict[str, str]:
         return t("packages.advisory." + key, lang, **values)
 
     case = adv["case"]
-    parents = ", ".join(adv["brought_by"])[:120]
-    risk = "low" if case == "unused" else "through" if parents else "direct" if adv["used"] else "unknown"
-    danger = word("danger", risk=word(risk, via=parents))
+    danger = word("danger", risk=word(adv["risk"], via=", ".join(adv["brought_by"])[:120]))
     if case == "no_fix" and adv["extra"]:
         danger += " " + word("extra", extra=adv["extra"])
     command = f"{_install_python(installed_project_root())} -m kazma_cli update --reinstall -y" if case == "update" else ""
     step = word("todo", step=word(case, command=command))
     part = word("part", part=f"{adv['package']} {adv['version']}")
-    if case == "wait" and adv["fixed"] and not adv["fix_released_at"]:
-        part += " " + word("fixed", fixed=adv["fixed"])
-    if adv["fix_released_at"] and adv["fixed"]:
-        part += " " + word("released", fixed=adv["fixed"])
+    if adv["fixed"] and (case == "wait" or case != "no_fix" and adv["fix_released_at"]):
+        part += " " + word("released" if adv["fix_released_at"] else "fixed", fixed=adv["fixed"])
     since = ""
     if adv["first_seen"]:
         day = datetime.fromtimestamp(adv["first_seen"], resolve_cron_zone()[0])
@@ -46,9 +42,7 @@ def first_five(lines: list[str], lang: str) -> list[str]:
     shown = lines[:5]
     while len("\n\n".join(shown)) > 3400:
         shown.pop()
-    if len(lines) > len(shown):
-        shown.append(t("packages.advisory.more", lang, n=len(lines) - len(shown)))
-    return shown
+    return shown + ([t("packages.advisory.more", lang, n=len(lines) - len(shown))] if len(lines) > len(shown) else [])
 
 
 def advisory_rows(lang: str) -> list[dict[str, Any]]:

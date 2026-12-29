@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import functools
 import logging
+import threading
 import time
 from collections.abc import Callable
 from importlib import metadata
 from typing import Any
 
 from packaging.utils import canonicalize_name
-from packaging.version import InvalidVersion, Version
 
 from kazma_core.security import dependency_scanner as scanner
 
@@ -26,7 +26,8 @@ _CHECK_EVERY_S = 24 * 3600.0
 #: OSV not answering is asked again after this long, not every pass.
 _RETRY_AFTER_S = 3600.0
 #: Bounds on what is kept: every open advisory a sane install could have.
-_KEEP_OPEN = 50
+_KEEP_OPEN = 500
+_SUMMARY_CHARS = 160
 
 
 def _key(package: str, vuln_id: str) -> str:
@@ -47,15 +48,16 @@ def _write_state(state: dict[str, Any]) -> None:
 
 
 def open_advisories() -> list[dict[str, Any]]:
-    """Recheck current installations, including notices stored with old instructions."""
     state = _read_state()
-    items = []
-    for row in state.get("open") or ():
+    found = state.get("open")
+    if not isinstance(found, list):
+        return []
+    out = []
+    for row in found:
         if isinstance(row, dict) and _still_open(item := dict(row)):
-            item.pop("fix", None)
             item.setdefault("first_seen", item.get("at") or state.get("checked_at"))
-            items.append(item)
-    return notices(items)
+            out.append(item)
+    return notices(out) if out else []
 
 
 def _requires(dist: Any, package: str) -> bool:
@@ -106,6 +108,10 @@ def _still_open(item: dict[str, Any]) -> bool:
     longer installed, one past the fixed version, or one a review covers now,
     has not. With no fixed release, or a version that cannot be compared, it
     stays open."""
+    from packaging.version import InvalidVersion, Version
+
+    from kazma_core.security.dependency_scanner import Vulnerability, review_of
+
     package = str(item.get("package") or "")
     try:
         installed = metadata.version(package)
@@ -119,7 +125,7 @@ def _still_open(item: dict[str, Any]) -> bool:
     item["version"] = installed.split("+", 1)[0]
     if item["version"] == item.get("safe"):
         return False
-    if scanner.review_of(scanner.Vulnerability(package, installed, str(item.get("id") or ""))) is not None:
+    if review_of(Vulnerability(package, installed, str(item.get("id") or ""))) is not None:
         return False
     fixed = item.get("fixed")
     if not fixed or item["version"] in (scanned, item.get("checked_pin")):
@@ -130,31 +136,9 @@ def _still_open(item: dict[str, Any]) -> bool:
         return True
 
 
-def report_items(report: scanner.DependencyReport, state=None, now=None) -> list[dict[str, Any]]:
-    from kazma_core.db.pg_helpers import store_errors
-
-    if state is None:
-        try:
-            state = _read_state()
-        except store_errors():
-            logger.warning("[advisories] previous check unavailable")
-            state = {}
-    before = {_key(o["package"], o["id"]): o for o in state.get("open") or () if isinstance(o, dict)}
-    items = []
-    for v in report.open_vulnerabilities:
-        prior = before.get(_key(v.package, v.vuln_id), {})
-        since = prior.get("first_seen") or prior.get("at") or (prior and state.get("checked_at"))
-        items.append(dict(package=v.package, version=v.version, id=v.vuln_id, fixed=v.fixed_version,
-                          checked_pin=v.checked_pin, safe=v.safe, first_seen=since or now or time.time()))
-    return items
-
-
 def notices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A repair must cover every open notice for the part, including previously told ones."""
     from kazma_core.install_requirements import declared_packages
 
-    if not items:
-        return []
     pins = scanner.locked_versions()
     try:
         groups = {k: set(map(canonicalize_name, names)) for k, names in declared_packages().items()}
@@ -168,28 +152,27 @@ def notices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for package, rows in by_package.items():
         direct, parents = _brought_by(package)
         names = {package, *map(canonicalize_name, parents)}
-        extras = [k for k, deps in groups.items() if k not in ("base", "all") and deps & names]
+        required, pending = direct, names - {package}
+        while pending and pins is not None and not (required or pins.keys() & names):
+            required, via = _brought_by(pending.pop())
+            pending.update(set(map(canonicalize_name, via)) - names)
+            names.update(pending)
+        owners = [k for k, deps in groups.items() if k != "all" and deps & names]
         version = rows[0].get("version")
         pin = (pins or {}).get(package)
         fixed = [r["fixed"] for r in rows if r.get("fixed")]
         safe = pin and pin != version and all(
             r.get("safe") == pin if r.get("checked_pin") else r.get("fixed") == pin for r in rows)
-        used = bool(direct or parents or extras)
+        case = "update" if safe else "wait" if len(fixed) == len(rows) else "no_fix"
         if not version:
             logger.warning("[advisories] cannot read installed version")
-        if pins is None or not version:
-            case = "wait"
-        elif not used:
-            case = "unused"
-        elif safe:
-            case = "update"
-        elif len(fixed) == len(rows):
-            case = "wait"
-        else:
-            case = "no_fix"
-        result.append(dict(package=package, version=version or "?", case=case, used=used,
-                           direct=direct, brought_by=list(parents), safe=pin if safe else "",
-                           extra=extras[0] if extras and not groups.get("base", set()) & names else "",
+        risk = "direct" if direct else "through" if parents else "unknown"
+        if pins is None or not version or not groups:
+            case, risk = "wait", "unknown"
+        elif not (required or owners or pins.keys() & names):
+            case, risk = "unused", "low"
+        result.append(dict(package=package, version=version or "?", case=case, risk=risk,
+                           direct=direct, brought_by=list(parents), extra=owners[0] if owners and "base" not in owners else "",
                            fixed=max(fixed, key=scanner._version_key, default=""),
                            id=", ".join(str(r.get("id", "")) for r in rows),
                            first_seen=min((r["first_seen"] for r in rows if r.get("first_seen")), default=None),
@@ -223,38 +206,69 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
         logger.info("[advisories] OSV could not be asked (%s); asked again in an hour", exc)
         return "osv_unavailable"
 
-    from kazma_core.observability.ops_alerts import alert
+    told = set(state.get("told") or ())
+    current = {_key(o["package"], o["id"]): o for o in report_items(report, state, now)}
+    told.difference_update(k for k, o in current.items() if o.get("fix_released_at") == now)
+    pending = {current[k]["package"] for k in current.keys() - told}
+    state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN], told=sorted(told.intersection(current)))
+    return _notify(state, current, pending)
+
+
+def report_items(report: scanner.DependencyReport, state=None, now=None) -> list[dict[str, Any]]:
+    from kazma_core.db.pg_helpers import store_errors
+
+    if state is None:
+        try:
+            state = _read_state()
+        except store_errors():
+            logger.warning("[advisories] previous check unavailable")
+            state = {}
+    told = set(state.get("told") or ())
+    before = {_key(str(o.get("package")), str(o.get("id"))): o
+              for o in state.get("open") or () if isinstance(o, dict)}
+    open_now: list[dict[str, Any]] = []
+    unfixed = {v.package for v in report.open_vulnerabilities if not v.fixed_version}
+    for vuln in report.open_vulnerabilities:
+        key = _key(vuln.package, vuln.vuln_id)
+        item = {
+            "package": vuln.package, "version": vuln.version, "id": vuln.vuln_id,
+            "fixed": vuln.fixed_version, "summary": (vuln.summary or "")[:_SUMMARY_CHARS],
+            "checked_pin": vuln.checked_pin, "safe": vuln.safe,
+        }
+        prior = before.get(key) or {}
+        item["first_seen"] = prior.get("first_seen") or prior.get("at") or (prior and state.get("checked_at")) or now or time.time()
+        released = bool(vuln.fixed_version) and key in told and key in before and not prior.get("fixed")
+        released = released and now and vuln.package not in unfixed
+        if released or prior.get("fix_released_at"):
+            item["fix_released_at"] = now if released else prior["fix_released_at"]
+        open_now.append(item)
+    return open_now
+
+
+def _notify(state, current, pending):
+    if not pending:
+        _write_state(state)
+        return "quiet"
+    from kazma_core.observability.ops_alerts import _has_any_sink, alert
     from kazma_ui.advisory_words import advisory_words, first_five
     from kazma_ui.i18n import install_language, t
 
-    told = set(state.get("told") or ())
-    before = {_key(o["package"], o["id"]): o for o in state.get("open") or () if isinstance(o, dict)}
-    current, pending = {}, set()
-    for item in report_items(report, state, now):
-        key = _key(item["package"], item["id"])
-        prior = before.get(key, {})
-        if prior.get("fix_released_at"):
-            item["fix_released_at"] = prior["fix_released_at"]
-        if key in told and prior and not prior.get("fixed") and item["fixed"]:
-            item["fix_released_at"] = now
-            told.remove(key)
-        if key not in told:
-            pending.add(item["package"])
-        current[key] = item
-    state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN], told=sorted(told.intersection(current)))
-    outcome = "quiet"
-    if pending:
-        lang = install_language()
-        parts = notices([o for o in current.values() if o["package"] in pending])
-        detail = "\n\n".join(first_five([advisory_words(a, lang)["text"] for a in parts], lang))
-        receipts = []
-        queued = alert("security.advisories_new", t("packages.advisory.title", lang), detail,
-                       severity="warn", cooldown_s=0.0, max_detail=3500, on_delivery=receipts.append)
-        if queued and False not in receipts:
-            state["told"] = sorted(current)
-            outcome = "told"
-        else:
-            logger.warning("[advisories] notification failed, retrying at next check")
-            outcome = "failed"
+    lang = install_language()
+    parts = notices([o for o in current.values() if o["package"] in pending])
+    detail = "\n\n".join(first_five([advisory_words(a, lang)["text"] for a in parts], lang))
+    receipts, ready = [], threading.Event()
+
+    def received(result):
+        receipts.append(result)
+        ready.set()
+
+    queued = alert("security.advisories_new", t("packages.advisory.title", lang), detail,
+                   severity="warn", cooldown_s=0.0, max_detail=3500, on_delivery=received)
+    if queued and (not ready.wait(60) or False not in receipts or not _has_any_sink()):
+        state["told"] = sorted(current)
+    else:
+        logger.warning("[advisories] notification failed, retrying at next check")
+        _write_state(state)
+        return "failed"
     _write_state(state)
-    return outcome
+    return "told"

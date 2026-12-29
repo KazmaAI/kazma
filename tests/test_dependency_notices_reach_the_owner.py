@@ -21,10 +21,12 @@ negative controls.
 
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import AsyncMock
 import pytest
 
 from kazma_core import install_requirements
-from kazma_core.observability import daily_digest
+from kazma_core.observability import daily_digest, ops_alerts
 from kazma_core.security import advisory_watch
 from kazma_core.security.dependency_scanner import (
     REVIEWED_ADVISORIES,
@@ -49,10 +51,9 @@ NO_FIX = Vulnerability("somepkg", "1.0.0", "GHSA-test-none-0003", "no fix yet", 
 @pytest.fixture
 def alerts(monkeypatch):
     from kazma_core.config_store import get_config_store
-    from kazma_core.observability import ops_alerts
 
     sent: list[tuple[str, str]] = []
-    monkeypatch.setattr(ops_alerts, "alert", lambda key, title, detail="", **_kw: sent.append((key, detail)) or True)
+    monkeypatch.setattr(ops_alerts, "alert", lambda key, title, detail="", **_kw: sent.append((key, detail)) or _kw.get("on_delivery", bool)(True) or True)
     monkeypatch.setattr(install_requirements, "unmet_requirements", lambda *_a, **_k: [])
     # These advisories are made up (pkg0..., fixed versions this environment
     # is past): every stored one counts as still installed. Closing one once
@@ -75,7 +76,7 @@ def test_a_new_advisory_is_told_once_with_its_fix(alerts):
     assert len(alerts) == 1
     key, detail = alerts[0]
     assert key == "security.advisories_new"
-    assert "pyjwt 2.10.0" in detail and "Wait for" in detail and "GHSA" not in detail
+    assert "pyjwt 2.10.0" in detail and "install the next" in detail and "GHSA" not in detail
     # The next day, the same advisory: quiet.
     assert advisory_watch.advisory_sweep(now=T0 + DAY + 1, audit=lambda: _report(PYJWT)) == "quiet"
     assert len(alerts) == 1
@@ -121,7 +122,7 @@ def test_the_fix_names_the_update_only_when_the_pin_repairs_it(alerts, monkeypat
     advisory_watch.advisory_sweep(now=T0, audit=lambda: _report(PYJWT, LXML))
     detail = alerts[0][1]
     pyjwt_part, lxml_part = detail.split("\n\n")
-    assert "Wait for" in pyjwt_part and "kazma_cli update" not in pyjwt_part
+    assert "install the next" in pyjwt_part and "kazma_cli update" not in pyjwt_part
     assert "kazma_cli update --reinstall" in lxml_part and "uv pip install" not in detail
 
 
@@ -205,15 +206,13 @@ def test_old_command_and_unreadable_version(monkeypatch, lang, caplog):
     monkeypatch.setattr(advisory_watch, "_read_state", lambda: {"open": [item]})
     monkeypatch.setattr(advisory_watch, "_brought_by", lambda p: (False, ()))
     assert "uv pip install" not in str(advisory_watch.open_advisories())
-    assert ("Nothing." if lang == "en" else "لا شيء.") in str(advisory_rows(lang))
+    assert ("Nothing to do" if lang == "en" else "لا شيء عليك") in str(advisory_rows(lang))
     monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "")
-    assert ("Wait for" if lang == "en" else "انتظر") in str(advisory_rows(lang))
+    assert ("install the next" if lang == "en" else "ثبّت أول") in str(advisory_rows(lang))
     assert "installed version" in caplog.text
 
 
 def test_failed_send_is_not_told(alerts, monkeypatch):
-    from kazma_core.observability import ops_alerts
-
     with monkeypatch.context() as patch:
         patch.setattr(ops_alerts, "alert", lambda *a, **kw: False)
         assert advisory_watch.advisory_sweep(now=T0, audit=lambda: _report(PYJWT)) != "told"
@@ -221,9 +220,26 @@ def test_failed_send_is_not_told(alerts, monkeypatch):
     assert len(alerts) == 1 and advisory_watch.open_advisories()[0]["first_seen"] == T0
 
 
+@pytest.mark.parametrize("sink,expected", [(True, ["failed", "failed"]), (False, ["told", "quiet"])])
+async def test_delivery(monkeypatch, sink, expected):
+    monkeypatch.setattr(ops_alerts, "_server_loop", asyncio.get_running_loop())
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: sink)
+    monkeypatch.setattr(ops_alerts, "_deliver", AsyncMock(return_value=False))
+    monkeypatch.setattr(ops_alerts, "ops_alerts_enabled", lambda: True)
+    assert [await asyncio.to_thread(advisory_watch.advisory_sweep, now=t, audit=lambda: _report(PYJWT))
+            for t in (T0, T0 + DAY)] == expected
+
+
 def test_five_complete_notices(alerts, monkeypatch):
     monkeypatch.setattr(advisory_watch, "_brought_by", lambda p: (False, ("parent",)))
-    many = [Vulnerability(f"pkg{i}", "1", "A" * 800) for i in range(8)]
+    many = [Vulnerability(f"pkg{i}", "1", "A" * 800) for i in range(60)]
     advisory_watch.advisory_sweep(now=T0, audit=lambda: _report(*many))
     detail = alerts[0][1]
-    assert len(detail) <= 3500 and detail.count("What to do") == 5 and "and 3 more" in detail
+    assert len(detail) <= 3500 and detail.count("What to do") == 5 and "and 55 more" in detail
+    assert len(advisory_watch.open_advisories()) == 60
+    many.append(Vulnerability("pkg0", "1", "B"))
+    assert advisory_watch.advisory_sweep(now=T0 + DAY, audit=lambda: _report(*many)) == "told"
+    many[-1] = Vulnerability("pkg0", "1", "B", fixed_version="99")
+    assert advisory_watch.advisory_sweep(now=T0 + 2 * DAY, audit=lambda: _report(*many)) == "quiet" and len(alerts) == 2
+    many[55] = Vulnerability("pkg55", "1", "A" * 800, fixed_version="2")
+    assert advisory_watch.advisory_sweep(now=T0 + 3 * DAY, audit=lambda: _report(*many)) == "told"

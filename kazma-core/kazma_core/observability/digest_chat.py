@@ -55,7 +55,7 @@ def actions(lang, data, others):
     for row in {r["id"]: r for r in data["problems"]}.values():
         label = row["title"]
         if row["source"] == "advisory":
-            notices.append(row["detail"])
+            notices.append(Digest(row["detail"]))
             continue
         elif row["source"] == "requirements":
             label = w("pending") + " · " + label
@@ -168,7 +168,7 @@ def render(hours, since, labels, completed, people, app, approvals, note, pauses
         if lines:
             result.extend(["", f"**{title}**"])
             for i, line in enumerate(lines, 1):
-                result.append((f"{i}. " if numbered else "• ") + " ".join(line.split()))
+                result.append((f"{i}. " if numbered else "• ") + (line if isinstance(line, Digest) else " ".join(line.split())))
 
     block(w("you"), todo, True)
     total = f"{w('answers')} · {sum(completed.values())}"

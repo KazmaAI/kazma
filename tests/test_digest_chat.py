@@ -48,6 +48,8 @@ def test_chat_summary(monkeypatch, lang):
     quiet = d.build_digest(chat=True)
     assert "🟢" in quiet and len(quiet.splitlines()) == 3 and "100 %" in quiet
     data["problems"] = [dict(id=str(i), title=f"item{i}", severity="critical", source="incident") for i in range(7)]
+    data["problems"].append(dict(id="a", title="a", severity="warn", source="advisory", detail="part\nrisk\nstep\nday"))
     busy = d.build_digest(chat=True)
+    assert "part\nrisk\nstep\nday" in busy
     assert "🔴" in busy and busy.index("👉") < busy.index("item6") < busy.index("💬")
     assert ("الإجابات" if lang == "ar" else "Answers") in busy

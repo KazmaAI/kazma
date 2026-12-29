@@ -298,26 +298,27 @@ def _pins(path: Path, mtime: int) -> dict[str, str]:
     from packaging.markers import Marker
     from packaging.version import Version
 
-    pins = {}
-    for row in tomllib.loads(path.read_text(encoding="utf8"))["package"]:
-        markers = row.get("resolution-markers")
-        if not markers or any(Marker(m).evaluate() for m in markers):
-            pins[_canonical_name(row["name"])] = str(Version(row["version"]))
-    return pins
+    return {_canonical_name(row["name"]): str(Version(row["version"]))
+            for row in tomllib.loads(path.read_text(encoding="utf8"))["package"]
+            if not (markers := row.get("resolution-markers")) or any(Marker(m).evaluate() for m in markers)}
+
+
+@functools.lru_cache(maxsize=2)
+def _warn_lock(root) -> None:
+    logger.warning("[advisories] cannot read uv.lock")
 
 
 def locked_versions() -> dict[str, str] | None:
     from kazma_core.paths import installed_project_root
 
+    root = installed_project_root()
     try:
-        root = installed_project_root()
         if root:
             path = root / "uv.lock"
             return _pins(path, path.stat().st_mtime_ns)
     except (OSError, ValueError, KeyError, TypeError):
         logger.debug("[advisories] lock read failed", exc_info=True)
-    logger.warning("[advisories] cannot read uv.lock")
-    return None
+    return _warn_lock(root)
 
 
 async def _audit_packages(
