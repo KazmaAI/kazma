@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["is_control_slash", "rewrite_work_slash"]
+__all__ = ["bare_swarm_task", "is_control_slash", "rewrite_work_slash"]
 
 _SWARM_CONTROL: Final[frozenset[str]] = frozenset({
     "", "help", "status", "list", "ls", "config",
@@ -28,13 +28,42 @@ _SKILL_WORK: Final[frozenset[str]] = frozenset({
     "install", "uninstall", "activate",
 })
 
-_BARE_SWARM_RE = re.compile(
-    r"(?:(?:use|ask|tell)\s+(?:the\s+)?swarm\s+(?:to\s+)?|"
-    r"let\s+(?:the\s+)?swarm\s+|"
-    r"^swarm\s*:\s*|"
-    r"^swarm\s+\S)",
+_BARE_SWARM_PREFIX = re.compile(
+    r"(?:(?:use|ask|tell)\s+(?:the\s+)?swarm\s+to\s+|"
+    r"(?P<let>let\s+(?:the\s+)?swarm\s+)(?P<to>to\s+)?|"
+    r"swarm\s*:\s*)",
     re.IGNORECASE,
 )
+
+
+# Without "to", the words after "let the swarm" may describe the swarm.
+# Accept only explicit actions in this form. Other tasks can use "swarm:".
+_LET_ACTIONS = frozenset("""
+    analyse analyze audit build check compare create explain find fix list paint read research
+    review run search show summarise summarize test translate verify write
+    افحص افحصي راجع راجعي اكتب اكتبي ترجم ترجمي اقرأ اقرئي قارن قارني ابحث ابحثي اعرض اعرضي
+    حلل حللي لخص لخصي اختبر اختبري نفذ نفذي
+""".split())
+
+
+def bare_swarm_task(text: str) -> str:
+    """A direct request at the start of the message, with a task in the person's words.
+
+    Leave questions and ambiguous prose to the ordinary conversation.
+    """
+    raw = (text or "").strip()
+    prefix = _BARE_SWARM_PREFIX.match(raw)
+    if not prefix:
+        return ""
+    task = raw[prefix.end():]
+    if not task or not task[0].isalnum() or "?" in task or "؟" in task:
+        return ""
+    # A comma can introduce a speaker after the quoted request.
+    if "," in task or "،" in task:
+        return ""
+    if prefix["let"] and not prefix["to"] and task.split(None, 1)[0].casefold() not in _LET_ACTIONS:
+        return ""
+    return task if not re.fullmatch(r"to[^\w]*", task, re.IGNORECASE) else ""
 
 
 def _first_token(text: str) -> tuple[str, str, str]:
@@ -77,7 +106,7 @@ def _research_topic(text: str) -> str:
 
 
 def rewrite_work_slash(text: str) -> str | None:
-    """Rewrite a work slash (or bare swarm mention) into a graph user turn.
+    """Rewrite a work slash or direct swarm request into a graph user turn.
 
     Returns the new user text, or None if the caller should leave the
     message alone (control slash, or not a slash/work pattern).
@@ -134,25 +163,9 @@ def rewrite_work_slash(text: str) -> str | None:
             "Use the skill install/activate tools. Install requires HITL."
         )
 
-    if not raw.startswith("/") and _BARE_SWARM_RE.search(raw):
-        cleaned = re.sub(
-            r"\b(?:use|ask|tell)\s+(?:the\s+)?swarm\s+(?:to\s+)?",
-            "",
-            raw,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        cleaned = re.sub(
-            r"^\s*swarm\s*:?\s*",
-            "",
-            cleaned,
-            count=1,
-            flags=re.IGNORECASE,
-        ).strip()
-        if not cleaned:
-            cleaned = raw
+    if task := bare_swarm_task(raw):
         return (
-            f"Dispatch the swarm on this task: {cleaned}. "
+            f"Dispatch the swarm on this task: {task}. "
             "Use swarm dispatch tools. Do not invent a dispatch without a clear task."
         )
 

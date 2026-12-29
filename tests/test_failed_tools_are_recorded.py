@@ -155,7 +155,22 @@ async def test_bad_catchup(monkeypatch, minutes):
     else:
         content = await _check(monkeypatch, cron.schedule_task, dict(_BOOK, catchup_minutes=minutes), False)
     assert "catchup_minutes" in content and "whole number" in content
+    assert "0 or more" in content and "0 for the default" in content
     scheduler.schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("minutes,expected", [(0, None), (1, 1), (30, 30)])
+async def test_catchup_default_and_positive_minutes(monkeypatch, minutes, expected):
+    scheduler = AsyncMock()
+    scheduler.schedule.return_value = {"status": "scheduled", "job_id": "demo"}
+    monkeypatch.setattr("kazma_core.cron.scheduler.get_cron_scheduler", lambda: scheduler)
+    monkeypatch.setattr("kazma_core.tools.send_message.resolve_delivery_target", lambda: "telegram:5")
+    monkeypatch.setattr(cron, "_refused", AsyncMock(return_value=None))
+    context = dict(tenant=None, thread="t", zone=None, zone_name="UTC", actor="a", source="chat")
+    monkeypatch.setattr(cron, "_context", lambda: context)
+    await _check(monkeypatch, cron.schedule_task, dict(_BOOK, catchup_minutes=minutes), False, success=True)
+    scheduler.schedule.assert_awaited_once()
+    assert scheduler.schedule.await_args.kwargs["catchup_minutes"] == expected
 
 
 @pytest.mark.parametrize("case", ["error", "refused"])

@@ -247,8 +247,8 @@ in §1.0a.
 
 ### 1.0a Durable execution (Temporal, opt-in)
 
-Swarm **planning** stays in-process. When `KAZMA_TEMPORAL_HOST` is set, an
-admitted task runs through one Temporal workflow per run
+Swarm **planning** stays in-process. Set `KAZMA_TEMPORAL_HOST` (or `TEMPORAL_ADDRESS` if the first is empty) to enable Temporal. With Temporal available and enabled, an
+admitted task uses one workflow per run
 (`kazma_core/swarm/durable.py`): `kazma-swarm-<task id>`, and
 `kazma-swarm-<task id>-g<generation>` for an approved pipeline's resume, which
 takes the durable path too. The Temporal workers run **inside the Kazma
@@ -522,7 +522,7 @@ guard removed and instance-name counting as negative controls) and
 | Shared state | with `KAZMA_SHARED_BREAKERS` on, `persist_shared` writes by compare-and-set on the settings store: a replica's write never replaces a newer generation. A reaped pool worker's keys are deleted (`forget_shared`). |
 | Persistence | `to_dict()` / `from_dict()` (generation included); registry `save_breaker_state`/`load_breaker_state`. |
 
-The breaker is read off the event loop (`ReliabilityRegistry.breaker_for_dispatch`, an RLock around every change).
+`ReliabilityRegistry.breaker_for_dispatch` gets or creates the in-memory breaker. The worker runs `check_or_raise` in a thread to refresh shared state and decide whether to admit the call under the breaker’s lock.
 
 ### 5.2 RetryPolicy (`swarm/reliability.py`)
 
@@ -562,7 +562,7 @@ Sequential fallbacks after primary failure. Each fallback gets a `HandoffRecord`
 
 ### 5.6 BoundedConcurrency (`swarm/reliability.py`)
 
-`asyncio.Semaphore` wrapper, default `max_concurrent=5`; async context manager that always releases on exit. Every task's limit sits under one process-wide cap of 64 parallel worker dispatches (`limits.MAX_PARALLEL_WORKERS`).
+`asyncio.Semaphore` wrapper, default `max_concurrent=5`; async context manager that always releases on exit. Fan-out, consult and broadcast share a cap of 64 parallel worker dispatches per reliability registry (`limits.MAX_PARALLEL_WORKERS`).
 
 ### 5.7 Per-worker configuration (via engine delegates)
 
@@ -582,7 +582,7 @@ Sequential fallbacks after primary failure. Each fallback gets a `HandoffRecord`
 
 ### 6.1 Concurrency
 
-PRAGMAs applied centrally via `apply_sqlite_pragmas()` from `config_store`:
+For SQLite, `apply_sqlite_pragmas()` from `config_store` sets WAL and the busy timeout. The task store then raises `synchronous` to `FULL`.
 
 ```sql
 PRAGMA journal_mode=WAL;
@@ -590,7 +590,7 @@ PRAGMA busy_timeout=5000;
 PRAGMA synchronous=FULL;   -- the task store only: the RUNNING row is crash evidence
 ```
 
-Single shared connection + `threading.Lock` (held by `close()` too). The engine
+SQLite uses a single shared connection and a `threading.Lock` (held by `close()` too). The engine
 writes from threads, one task's writes in order (`SwarmEngine._persist`). On
 Postgres every parameter goes through `_pg_execute` / `_pg_execute_one`, which
 replace a NUL with U+FFFD, so both backends store the same text.
@@ -814,23 +814,21 @@ so the swarm works with zero pre-registered workers.
   that name gets an idle instance of the template, or a new one.
 - **Best model for the task kind.** Template `model`/`provider` are left empty
   by default; the spawned worker then classifies its task
-  (`models/router.py::classify_prompt` → `CODING`/`VISION`/`REASONING`/`GENERAL`)
+  (`models/router.py::classify_prompt` → `CODING`/`VISION`/`REASONING`/`FAST`/`GENERAL`/`DEFAULT`)
   and picks the best **available** model via `models/selection.py`
   (`find_best_model_for_task`). Precedence: user task-default
   (`models.defaults.<kind>` from Settings → Models) → heuristic best-match by
-  model-id patterns → active profile fallback. Env-lock (`KAZMA_MODEL`) always wins.
+  model-id patterns → active profile fallback. If `KAZMA_MODEL` or `KAZMA_PROVIDER` pins the active profile, this selection uses it before checking task defaults.
 - **UI.** Manage templates in the Swarm panel → **Templates** tab
   (REST: `GET /api/swarm/templates`, `POST /api/swarm/templates`, `DELETE /api/swarm/templates/\{name\}`, `POST /api/swarm/autoscaler/reap`).
-- **The autoscaler is template-driven, not LLM-per-task.** Keyword tokens + id
-  heuristics get ~80% of the value at ~0 cost; the dormant `ModelRouter` graph
-  hook (`model_router=None` in `agent_runner.py`) remains available for a future
-  LLM-routing phase. Handoff cycle guards (§4) still apply to spawned instances.
+- **The autoscaler is template-driven, not LLM-per-task.** The worker can classify a prompt and match model IDs without an extra model call.
+  The supervisor’s optional `model_router` argument is separate from this choice. Handoff cycle guards (§4) still apply to spawned instances.
 
 ---
 
 ## Documentation Audit Notes
 
-- **`reliability_registry.py` is config-only.** The half-open `_probe_in_flight` logic and the generations live on the `CircuitBreaker` dataclass in `reliability.py`. Anyone modifying breaker semantics must edit `reliability.py`, not the registry.
+- **`reliability_registry.py` manages per-worker policies and breaker state.** It saves and loads breaker snapshots and calls `persist_shared` after a worker outcome. The half-open `_probe_in_flight` logic and the generations live on the `CircuitBreaker` dataclass in `reliability.py`. Anyone modifying breaker semantics must edit `reliability.py`, not the registry.
 - **No line numbers here.** This page names files and symbols; line numbers drifted (the approve and reject routes moved by about 90 lines) and are not kept.
 - **Symbol `_MAX_VISITS` vs `MAX_VISITS`:** the engine docstring uses the underscored form, but the exported constant is `MAX_VISITS`. Same value (2).
 - **The registry holds only the workers you add and your changes to workers from `kazma.yaml`.** To let the file count again for a worker you edited or removed, stop Kazma and take that worker's row out of `swarm_registry.json`. The registry ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
