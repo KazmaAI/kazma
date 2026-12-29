@@ -1173,7 +1173,9 @@ async def _stream_langgraph_events(
                                             "steps": _pp["steps"],
                                             "waiting": _pp["waiting"],
                                         })
-                        if _resume_task.done():
+                        # Delivery yields while a batch is being written. The graph
+                        # can finish with more events queued during those writes.
+                        if _resume_task.done() and _resume_q.empty():
                             break
                         # Never raises the run's own end: a run that failed or
                         # was stopped has its last words in the queue still,
