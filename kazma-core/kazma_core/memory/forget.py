@@ -3140,6 +3140,8 @@ def _forget_rewound_turns(
     # The questions of the rewound turns, as memory records them, and each
     # turn's id (2026-12): a turn with one is taken back by it, whatever
     # number its memories were written under.
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn, row_role_and_text
     from kazma_core.agent.turn_identity import uid_of
 
     questions: dict[int, list[str]] = {}
@@ -3148,9 +3150,12 @@ def _forget_rewound_turns(
         r = m.get("role") if isinstance(m, dict) else getattr(m, "type", "")
         if r in ("user", "human"):
             seen += 1
-            uid = uid_of(m) or uid  # a line added in a turn (a steer, "continue") has none of its own
+            # A line added in a turn (a steer, "continue") has its turn's id. A command has none.
+            added = not opens_turn(m) or is_graph_nudge(row_role_and_text(m)[1])
+            own = uid_of(m) or (uid if added else "")
+            uid = own or uid
             if seen >= from_turn:
-                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), uid]
+                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), own]
     # Journaled BEFORE the memory database is opened (FA-102): it opened the
     # database first, so a locked one journaled nothing, the maintenance pass
     # had nothing to apply, and /undo said memory was cleared. Raises when

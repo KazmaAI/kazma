@@ -11,8 +11,11 @@ from kazma_core.agent.graph_builder import build_supervisor_graph
 from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
 from kazma_core.agent.state import initial_supervisor_state
 from kazma_core.agent.steer import hard_steer_note, soft_steer_note
+from kazma_core.agent.task_check import TASK_CHECK_CONTINUE
 from kazma_core.agent.turn_identity import stamp
 from kazma_core.llm_provider import LLMError
+from kazma_core.memory.dual_write import mirror_episode
+from kazma_core.safety.prompt_fence import whole_fences
 from kazma_core.sessions import directory
 from kazma_core.summarizer import estimate_tokens
 from kazma_core.time_travel import apply_snapshot_to_thread
@@ -58,12 +61,10 @@ def chat(request, monkeypatch, tmp_path):
     )
     send = AsyncMock(return_value=True)
     handler = create_graph_handler(graph, SimpleNamespace(send=send), store=_InMemoryStore())
-
     async def seed(messages, node="respond"):
         state = {**initial_supervisor_state(thread_id=THREAD, max_iterations=5),
                  "workspace_root": str(tmp_path), "messages": messages}
         await graph.aupdate_state(CONFIG, state, as_node=node)
-
     async def say(command="/compact"):
         send.reset_mock()
         await handler(IncomingMessage("telegram", "telegram:123", command, context_metadata={"chat_id": 123}))
@@ -85,8 +86,6 @@ def eight(chat):
 @pytest.mark.parametrize("added", [False, True])
 @pytest.mark.parametrize("command", ["/undo", "/stop", "/edit Seven", "restore"])
 async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command, added):
-    from kazma_core.memory.dual_write import mirror_episode
-
     for n, q in enumerate(eight[::2], 1):
         assert mirror_episode(session_id=THREAD, turn_number=n, user_text=q["content"], assistant_text="OK")
     await chat.seed(eight)
@@ -99,6 +98,16 @@ async def test_rewind_keeps_legacy_episodes(chat, mem, eight, command, added):
     else:
         assert ("aborted" if command == "/stop" else "forgot") in await chat.say(command)
     assert mem.db.execute("SELECT count(*) FROM episodes WHERE session_id=? AND tier!='forgotten'", (THREAD,)).fetchone()[0] == 8
+
+
+async def test_a_restore_spares_the_turn_before_a_command(chat, mem):
+    words = [("My sister lands on Monday.", "Tell me a joke."), ("أختي توصل يوم الاثنين.", "قل لي نكتة.")][chat.lang == "ar"]
+    first, second = (stamp({"role": "user", "content": w}, c * 32) for w, c in zip(words, "ab", strict=True))
+    for n, (w, c) in enumerate(zip(words, "ab", strict=True), 1):
+        assert mirror_episode(session_id=THREAD, turn_number=n, user_text=w, assistant_text="OK", metadata={"turn_uid": c * 32})
+    await chat.seed([first, LATEST[1], {"role": "user", "content": "/long on"}, LATEST[1], second, LATEST[1]])
+    await apply_snapshot_to_thread(chat.graph, {"messages": [first, LATEST[1]]}, THREAD)
+    assert [r[0] for r in mem.db.execute("SELECT user_text FROM episodes WHERE tier!='forgotten'")] == [words[0]]
 
 
 async def test_newest_dropped_question(chat, eight):
@@ -131,23 +140,18 @@ async def test_no_replay(chat):
 
 
 async def test_shortens_the_checkpoint_once(chat, monkeypatch):
-    from kazma_core.safety.prompt_fence import whole_fences
-
     await chat.seed(LONG)
     initial = (await chat.graph.aget_state(CONFIG)).values
     update = chat.graph.aupdate_state
-
     async def under_lock(*args, **kwargs):
         assert thread_mutation(THREAD).held_by_current_task()
         return await update(*args, **kwargs)
-
     save = AsyncMock(side_effect=under_lock)
     monkeypatch.setattr(chat.graph, "aupdate_state", save)
     assert await chat.say() == DONE[chat.lang]
     state = await chat.graph.aget_state(CONFIG)
     saved = state.values["messages"]
-    assert not state.next and saved[-2:] == LATEST and saved[0] == LONG[0]
-    assert estimate_tokens(saved) < estimate_tokens(LONG)
+    assert not state.next and saved[-2:] == LATEST and saved[0] == LONG[0] and estimate_tokens(saved) < estimate_tokens(LONG)
     assert state.values == {**initial, "messages": saved}
     summary = next(m["content"] for m in saved if whole_fences(m["content"], source="compaction"))
     assert "Earlier question" in summary and "Earlier result" in summary
@@ -159,10 +163,8 @@ async def test_shortens_the_checkpoint_once(chat, monkeypatch):
 
 
 async def test_tool_results_stay_with_the_latest_question(chat):
-    before, ask, answer = {
-        "en": ("The earlier meeting ", "When do we meet?", "At six."),
-        "ar": ("الاجتماع السابق ", "متى نلتقي؟", "الساعة السادسة."),
-    }[chat.lang]
+    before, ask, answer = (("The earlier meeting ", "When do we meet?", "At six.") if chat.lang == "en" else
+                           ("الاجتماع السابق ", "متى نلتقي؟", "الساعة السادسة."))
     latest = [{"role": "user", "content": ask}, LONG[2], LONG[3], {"role": "assistant", "content": answer}]
     history = [{"role": "user", "content": before * 500}, LONG[4], *latest]
     await chat.seed(history)
@@ -175,8 +177,6 @@ async def test_tool_results_stay_with_the_latest_question(chat):
 @pytest.mark.parametrize("prompt", ["continue", "check", "steer", "steer!"])
 @pytest.mark.parametrize("older", [False, True])
 async def test_added_prompt_keeps_the_whole_exchange(chat, monkeypatch, prompt, older):
-    from kazma_core.agent.task_check import TASK_CHECK_CONTINUE
-
     added = {"continue": AUTO_CONTINUE_PROMPT, "check": TASK_CHECK_CONTINUE,
              "steer": soft_steer_note("Check again"), "steer!": hard_steer_note("Check again")}
     ask, answer = ("What time?", "At six.") if chat.lang == "en" else ("في أي ساعة؟", "في السادسة.")
@@ -208,8 +208,7 @@ async def test_an_identical_prompt_can_be_a_named_question(chat, monkeypatch, au
     assert saved[-2:] == history[-2:] if authored else saved == history
 
 
-@pytest.mark.parametrize("fault", ["empty", "small", "active", "paused", "read", "declined", "summary", "disabled", "unfenced",
-                                   "write", "refused", "ignored", "cancel"])
+@pytest.mark.parametrize("fault", "empty small active paused read declined summary disabled unfenced write refused ignored cancel".split())
 async def test_no_false_success(chat, fault, caplog, monkeypatch):
     initial = [] if fault == "empty" else LATEST * 2 if fault == "small" else LONG
     if initial:
@@ -222,19 +221,17 @@ async def test_no_false_success(chat, fault, caplog, monkeypatch):
         monkeypatch.setattr("kazma_ui.active_turns.is_turn_running", lambda _: True)
     if fault == "paused":
         from langgraph.types import Interrupt
-        task = SimpleNamespace(interrupts=(Interrupt(value={"type": "hitl_approval"}, id="waiting"),))
-        waiting = SimpleNamespace(values={"messages": initial}, next=("tool_worker",), tasks=(task,))
+        waiting = SimpleNamespace(values={"messages": initial}, next=("tool_worker",), tasks=(
+            SimpleNamespace(interrupts=(Interrupt(value={"type": "hitl_approval"}, id="waiting"),)),))
         monkeypatch.setattr(chat.graph, "aget_state", AsyncMock(return_value=waiting))
     if fault == "read":
         monkeypatch.setattr(chat.graph, "aget_state", AsyncMock(side_effect=failure))
     if fault == "disabled":
         monkeypatch.setenv("KAZMA_SEMANTIC_COMPACT", "0")
-    if fault == "unfenced":
+    if fault in ("summary", "declined", "unfenced"):
+        made = [{"role": "system", "content": "untrusted text"}] if fault == "unfenced" else None
         monkeypatch.setattr(semantic_compact, "inject_summary_of_dropped",
-                            AsyncMock(return_value=[{"role": "system", "content": "untrusted text"}]))
-    if fault in ("summary", "declined"):
-        monkeypatch.setattr(semantic_compact, "inject_summary_of_dropped",
-                            AsyncMock(side_effect=failure if fault == "summary" else None, return_value=None))
+                            AsyncMock(side_effect=failure if fault == "summary" else None, return_value=made))
     if fault in ("write", "cancel"):
         save.side_effect = failure if fault == "write" else asyncio.CancelledError()
     if fault == "cancel":
@@ -253,8 +250,7 @@ async def test_does_not_queue_behind_another_turn(chat):
     await chat.seed(LONG)
     async with thread_mutation(THREAD):
         # A bare coroutine can run on the lock owner itself with wait_for.
-        replies = await asyncio.wait_for(asyncio.gather(chat.say()), timeout=5)
-        assert replies == [BUSY[chat.lang]]
+        assert await asyncio.wait_for(asyncio.gather(chat.say()), timeout=5) == [BUSY[chat.lang]]
     assert (await chat.graph.aget_state(CONFIG)).values["messages"] == LONG
 
 
@@ -265,8 +261,7 @@ async def test_unconfirmed_write_is_not_repeated(chat, monkeypatch, caplog):
     monkeypatch.setattr(chat.graph, "aupdate_state", save)
     reads = [await read(CONFIG)] * 2 + [OSError("private failure")]
     monkeypatch.setattr(chat.graph, "aget_state", AsyncMock(side_effect=reads))
-    assert await chat.say() == FAILED[chat.lang]
-    assert "private failure" not in caplog.text
+    assert await chat.say() == FAILED[chat.lang] and "private failure" not in caplog.text
     save.assert_awaited_once()
     assert (await read(CONFIG)).values["messages"][-2:] == LATEST
 
