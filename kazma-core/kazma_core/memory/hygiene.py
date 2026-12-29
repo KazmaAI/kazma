@@ -7,6 +7,8 @@ corrupt ``beliefs_fts`` index.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import sqlite3
@@ -176,12 +178,21 @@ def beliefs_write(
         return conn.execute(sql, params)
 
 
+def belief_version(row: sqlite3.Row | dict[str, Any]) -> str:
+    """The stored fact, independent of recall counters."""
+    fields = ("id", "tenant_id", "subject", "predicate", "object", "predicate_type",
+              "extraction_method", "metadata_json", "valid_from", "valid_until", "invalidated_at")
+    return hashlib.sha256(json.dumps([row[k] for k in fields]).encode()).hexdigest()[:32]
+
+
 def invalidate_belief(
     belief_id: str,
     *,
     conn: sqlite3.Connection | None = None,
     now: float | None = None,
     remove_graph: bool = True,
+    version: str | None = None,
+    capture: bool = False,
     tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Soft-invalidate one belief and best-effort remove its Neo4j edge.
@@ -195,6 +206,7 @@ def invalidate_belief(
     Returns ``{"ok": bool, "updated": int, "graph_removed": bool, ...}``.
     """
     own_conn = conn is None
+    started = None
     ts = float(now if now is not None else time.time())
     bid = (belief_id or "").strip()
     if not bid:
@@ -212,13 +224,20 @@ def invalidate_belief(
 
         # The caller's own fact, in each statement (Spaces S1-35).
         only = narrowed_to(tenant_id)
-        row = conn.execute(
+        if version is not None or capture:
+            if conn.in_transaction:
+                return dict(ok=False, updated=0, error="transaction_in_progress")
+            started = conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
             """
-            SELECT id, subject, predicate, object, tenant_id, valid_until, invalidated_at
+            SELECT id, subject, predicate, object, tenant_id, valid_until, invalidated_at,
+                   predicate_type, extraction_method, metadata_json, valid_from
             FROM beliefs WHERE id=? AND (? IS NULL OR tenant_id = ?) LIMIT 1
             """,
             (bid, only, only),
-        ).fetchone()
+        )
+        cursor.row_factory = sqlite3.Row
+        row = cursor.fetchone()
         if not row:
             if own_conn:
                 conn.close()
@@ -237,17 +256,28 @@ def invalidate_belief(
                 conn.close()
             return {"ok": False, "updated": 0, "error": "not_theirs"}
 
+        closed = _col("valid_until", 5) is not None or _col("invalidated_at", 6) is not None
+        if version is not None and version != belief_version(row):
+            newer = closed and conn.execute("""
+                WITH RECURSIVE chain(id) AS (
+                  VALUES (:bid)
+                  UNION SELECT b.id FROM chain c JOIN beliefs b ON b.supersedes_id=c.id WHERE b.tenant_id IS :tenant
+                  UNION SELECT json_extract(b.metadata_json,'$.closed_by.belief_id') FROM chain c
+                    JOIN beliefs b ON b.id=c.id WHERE b.tenant_id IS :tenant AND json_valid(b.metadata_json)
+                )
+                SELECT b.id FROM chain c JOIN beliefs b ON b.id=c.id WHERE b.tenant_id IS :tenant
+                  AND b.valid_until IS NULL AND b.invalidated_at IS NULL ORDER BY b.valid_from DESC LIMIT 1
+            """, {"bid": bid, "tenant": _col("tenant_id", 4)}).fetchone()
+            if not closed or newer:
+                if own_conn:
+                    conn.close()
+                return dict(ok=False, updated=0, error="fact_changed", code="fact_changed", current_id=newer[0] if newer else bid)
+
         # Already soft-deleted → idempotent success (UI unlink must not fail)
-        if _col("valid_until", 5) is not None or _col("invalidated_at", 6) is not None:
+        if closed:
             if own_conn:
                 conn.close()
-            return {
-                "ok": True,
-                "updated": 0,
-                "already": True,
-                "graph_removed": False,
-                "belief_id": bid,
-            }
+            return dict(ok=True, updated=0, already=True, graph_removed=False, belief_id=bid)
 
         cur = beliefs_write(
             conn,
@@ -314,6 +344,7 @@ def invalidate_belief(
         if own_conn:
             conn.close()
         return {
+            **({"version": belief_version(dict(row, valid_until=ts, invalidated_at=ts))} if capture else {}),
             "ok": n > 0,
             "updated": n,
             "graph_removed": graph_removed,
@@ -330,3 +361,6 @@ def invalidate_belief(
             except Exception:
                 pass
         return {"ok": False, "updated": 0, "error": safe_error(exc)}
+    finally:
+        if started is not None and not own_conn and conn.in_transaction:
+            conn.rollback()
