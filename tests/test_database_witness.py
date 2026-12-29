@@ -15,29 +15,26 @@ from kazma_core.memory import backends, state_backend
 from kazma_gateway import chat_adapters, gateway
 from kazma_ui import app, read_only_mode as ro
 from scripts.service import kazma_guard
+from tests import _document_failure_points as points
 KEEP = "--keep-this-database"
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "data_dir", lambda **kw: tmp_path)
-    monkeypatch.setattr(db, "_spawn_prober", Mock())
-    monkeypatch.setattr(db, "_alert", Mock())
-    monkeypatch.setattr(backend, "is_postgres", lambda: True)
+    for owner, name, fake in ((paths, "data_dir", lambda **kw: tmp_path), (backend, "is_postgres", lambda: True), (pg, "driver_missing", lambda: None),
+                              (db, "_spawn_prober", Mock()), (db, "_alert", Mock()), (db, "_probe", db._sign_in)):
+        monkeypatch.setattr(owner, name, fake)
     if db._server_of("postgresql://localhost/kazma") is None:
         monkeypatch.setattr(db, "_server_of", lambda url: ("localhost", "5432"))
         monkeypatch.setattr(db, "_database_of", lambda url: url.split("@")[-1].split("//")[-1])
-    monkeypatch.setattr(db, "_probe", db._sign_in)
     row = dict(system_id="123", name="kazma", timeline="1", lsn=2**36)
     conn = Mock(spec=["transaction", "execute", "close"], transaction=nullcontext)
-    conn.execute.side_effect = lambda sql: Mock(fetchone=lambda: (True, True) if sql == db.CAN_IDENTIFY else
+    conn.execute.side_effect = lambda sql: points._step("statement", "SELECT", pathless=True) or Mock(fetchone=lambda: (True, True) if sql == db.CAN_IDENTIFY else
                                                 ("kazma", "folder") if "pg_settings" in sql else row)
-    monkeypatch.setattr(pg, "driver_missing", lambda: None)
     for module in (backend, pg):
         monkeypatch.setattr(module, "get_database_url", lambda: "postgresql://localhost/kazma")
         monkeypatch.setattr(module, "require_postgres_driver", lambda: (Mock(connect=lambda *a, **k: conn, Error=RuntimeError), None))
     pool = object.__new__(pg.PostgresPool)
-    pool._driver_errors, pool._dsn = (), backend.get_database_url()
-    pool._pool = Mock(connection=lambda **kw: nullcontext(conn))
+    vars(pool).update(_driver_errors=(), _dsn=backend.get_database_url(), _pool=Mock(connection=lambda **kw: nullcontext(conn)))
     monkeypatch.setattr(pg, "_pool", pool)
     assert pg.get_postgres_pool() is pool and db._state.watching
     return pool, row, tmp_path / "pg_witness.json"
@@ -58,13 +55,10 @@ async def test_start_refuses_before_schema(server, monkeypatch, door, change):
     assert not db.needs_check(server[0], "postgresql://localhost/scratch") and db._sign_in()[0]
     server[1].update(change)
     monkeypatch.setitem(sys.modules, "psycopg", driver := pg.require_postgres_driver()[0])
-    mirror = state_backend.PostgresStateBackend(server[0]._dsn)
-    monkeypatch.setattr(mirror, "_open_connection", driver.connect)
+    monkeypatch.setattr(state_backend.PostgresStateBackend, "_open_connection", driver.connect)
     cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
-    class Pool:
-        def connection(self, timeout):
-            return nullcontext(Mock(spec=["execute"], execute=AsyncMock(return_value=cursor)))
-    monkeypatch.setitem(sys.modules, "psycopg_pool", Mock(AsyncConnectionPool=Pool))
+    checkout = nullcontext(Mock(spec=["execute"], execute=AsyncMock(return_value=cursor)))
+    monkeypatch.setitem(sys.modules, "psycopg_pool", Mock(AsyncConnectionPool=type("Pool", (), {"connection": lambda self, timeout: checkout})))
     with pytest.raises(pg.PostgresUnreachable):
         if door == "pool":
             with server[0].connection():
@@ -73,7 +67,7 @@ async def test_start_refuses_before_schema(server, monkeypatch, door, change):
             async with checkpoints_pg._reported_pool_class()().connection():
                 pytest.fail("checkpoint writer reached")
         else:
-            (mirror if door == "mirror" else backends.PgvectorBackend(dsn=server[0]._dsn))._connect()
+            (state_backend.PostgresStateBackend if door == "mirror" else backends.PgvectorBackend)(dsn=server[0]._dsn)._connect()
     assert db.cached_reason() == db.WRONG
     with pytest.raises(ro.ReadOnlyStart):
         ro.read_only_after(0, since=1)
@@ -131,6 +125,12 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     db._probe_once()
     assert not db.is_away()
 
+def test_the_question_is_no_step_of_a_document_operation(server, monkeypatch):
+    with points.installed(monkeypatch, admin_dsn="unused"), points.running(points.Plan()) as plan, server[0].connection() as conn:
+        assert server[2].exists() and not plan.seen["run"]
+        assert db.renew_witness.__wrapped__(db.sample.__wrapped__(conn), accept=True)
+        assert {step[0] for step in plan.seen["run"]} == {"statement", "file", "stream"}  # the control: counted, it takes them
+
 def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     assert db._sign_in()[0]
     monkeypatch.setattr(postgres_service, "read_record", lambda: {"postgres": {"wal_archive_dir": "fake"}})
@@ -152,17 +152,14 @@ def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     assert setup.run(["postgres", KEEP]) and "configured" in capsys.readouterr().out
 
 def test_switches_and_wrong_copy_page_and_alert(server, monkeypatch, tmp_path):
-    missing = str(tmp_path / "gone")
-    fake = Mock(start=AsyncMock(), stop=AsyncMock(), send=AsyncMock(), queue=asyncio.Queue())
-    monkeypatch.setattr(gateway, "GatewayManager", lambda: fake)
-    monkeypatch.setattr(chat_adapters, "ChatAdapters", Mock())
-    monkeypatch.setattr(postgres_service, "read_record", lambda: {"postgres": dict(data_dir=missing, os="windows", port=5432, service="pg")})
-    monkeypatch.setattr(settings_snapshot, "load_snapshot", lambda: settings_snapshot.SnapshotSettings({}, written_at=1))
+    missing, fake = str(tmp_path / "gone"), Mock(start=AsyncMock(), stop=AsyncMock(), send=AsyncMock(), queue=asyncio.Queue())
     db.reset()
     db.note_failure("pool", reason=db.WRONG)
-    monkeypatch.setattr(app.KazmaAppBuilder, "_load_env_files", Mock())
-    monkeypatch.setattr("kazma_core.runtime_ownership.RuntimeOwnership", Mock())
-    monkeypatch.setattr(app.KazmaAppBuilder, "_bootstrap_services", Mock(side_effect=ro.ReadOnlyStart(1)))
+    for owner, name, stand_in in ((gateway, "GatewayManager", lambda: fake), (chat_adapters, "ChatAdapters", Mock()), (runtime_ownership, "RuntimeOwnership", Mock()),
+            (postgres_service, "read_record", lambda: {"postgres": dict(data_dir=missing, os="windows", port=5432, service="pg")}),
+            (settings_snapshot, "load_snapshot", lambda: settings_snapshot.SnapshotSettings({}, written_at=1)),
+            (app.KazmaAppBuilder, "_load_env_files", Mock()), (app.KazmaAppBuilder, "_bootstrap_services", Mock(side_effect=ro.ReadOnlyStart(1)))):
+        monkeypatch.setattr(owner, name, stand_in)
     with TestClient(app.create_app()) as client:
         assert db._state.watching
         for lang, word in (("en", "older"), ("ar", "كاظمه")):
