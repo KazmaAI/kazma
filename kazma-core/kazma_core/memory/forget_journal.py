@@ -797,15 +797,15 @@ def copy_invalidated_since(tenant_id: str, *, since: float, origin: str) -> bool
     source IDs must be withheld as a whole. Propagate read failures to the caller.
     """
     from kazma_core.db.sqlite_session import connect_read_only
-    from kazma_core.memory.tenant_view import ledger_reach
+    from kazma_core.memory.tenant_view import ledger_reach, sees_every_tenant
     from kazma_core.paths import memory_forget_journal_db
 
     conn = connect_read_only(memory_forget_journal_db())
     try:
         return conn.execute(
             "SELECT 1 FROM forget_journal_origin WHERE singleton = 1 AND origin = ? AND NOT EXISTS ("
-            "SELECT 1 FROM forget_journal WHERE tenant_id IN (?, ?) AND at >= ? AND kind != 'remember')",
-            (origin, *ledger_reach(tenant_id), since),
+            "SELECT 1 FROM forget_journal WHERE (? OR tenant_id IN (?, ?)) AND at >= ? AND kind != 'remember')",
+            (origin, sees_every_tenant(tenant_id), *ledger_reach(tenant_id), since),
         ).fetchone() is None
     finally:
         conn.close()

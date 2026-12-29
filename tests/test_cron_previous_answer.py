@@ -87,7 +87,7 @@ def memory(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("place,prompt", [("Lisbon", "My home city"), ("لشبونة", "مدينة سكني")])
 @pytest.mark.parametrize("missed", [False, True])
-@pytest.mark.parametrize("journal", ["present", "absent", "empty", "replaced"])
+@pytest.mark.parametrize("journal", ["present", "legacy", "absent", "empty", "replaced"])
 async def test_forgotten_fact_does_not_return_in_next_report(
     tmp_path, capture, memory, monkeypatch, place, prompt, missed, journal,
 ):
@@ -95,6 +95,7 @@ async def test_forgotten_fact_does_not_return_in_next_report(
     from kazma_core.memory.forget import forget_fact
 
     fact = mutate_belief(memory.db, "user", "home_city", place, ops_conn=memory.ops,
+                         tenant_id="legacy" if journal == "legacy" else "default",
                          predicate_type="state", extraction_method="user_stated")
     memory.db.commit()
     notes = []
@@ -115,7 +116,7 @@ async def test_forgotten_fact_does_not_return_in_next_report(
             await store._db.execute("UPDATE cron_jobs SET last_result = 'Skipped', last_outcome = 'missed' "
                                     "WHERE job_id = ?", (key,))
         assert forget_fact(fact["belief_id"], tenant_id=job.tenant_id)["ok"]
-        if journal != "present":
+        if journal not in {"present", "legacy"}:
             path = tmp_path / "replacement.db"
             if journal == "empty":
                 path.touch()
