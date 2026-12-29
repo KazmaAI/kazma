@@ -366,9 +366,8 @@ def _quoted_words(source):
     safe = {"words_for_log", "args_for_log", "logged_text", "len"}
 
     def quoted(node):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", "") in safe:
-            return False
-        if isinstance(node, ast.Compare):  # a boolean, e.g. prompt is not None
+        # A comparison is a boolean, e.g. prompt is not None.
+        if isinstance(node, ast.Compare) or (isinstance(node, ast.Call) and getattr(node.func, "id", "") in safe):
             return False
         if getattr(node, "id", "") in names or getattr(node, "attr", "") in names:
             return True
