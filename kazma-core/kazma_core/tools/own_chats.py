@@ -11,8 +11,10 @@ here. The messages come back fenced as data.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
+from copy import copy
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -97,9 +99,7 @@ def list_chats(manager: Any | None = None) -> list[dict[str, str]]:
     manager = manager or _manager()
     space = require_space_id()
     out: list[dict[str, str]] = []
-    for session in manager.list_all(include_archived=True, include_empty=True, prune_empty=False):
-        if not _visible(session, space, manager):
-            continue
+    for session in _readable(manager, space):
         summary = session.to_summary()
         last = ""
         messages = list(getattr(session, "messages", None) or [])
@@ -133,46 +133,25 @@ def _match(chats: list[Any], chat: str) -> Any | None:
     return None
 
 
-def _readable(session: Any, space: str) -> list[Any]:
-    """The messages ``transcript_recall`` would keep, as a list.
+def _readable(manager: Any, space: str) -> list[Any]:
+    """Filter before matching or listing, without changing the manager's cached sessions."""
+    from kazma_core.memory.transcript_recall import _Reader
 
-    The same three cuts, in the same order: forgotten turns (unreadable
-    messages become none), words said before this space's copy, then
-    system rows. A ledger or copy-list that cannot be read leaves the
-    messages out.
-    """
-    import json
-
-    from kazma_core.memory.forget import forgotten_in_chat
-    from kazma_core.memory.transcript_recall import _said_here, _without_system, _without_turns
-    from kazma_core.spaces.threads import copied_threads
-
-    blob = json.dumps(list(getattr(session, "messages", None) or []), ensure_ascii=False)
-    try:
-        _whole, forgotten = forgotten_in_chat(
-            space, (str(session.session_id), str(session.thread_id or "")),
-        )
-    except (sqlite3.Error, OSError, RuntimeError):
-        logger.warning("[own-chats] the forget ledger could not be read; the chat's messages are left out")
-        return []
-    if forgotten:
-        blob = _without_turns(blob, forgotten)
-    try:
-        copied = copied_threads()
-    except (sqlite3.Error, OSError, RuntimeError):
-        logger.warning("[own-chats] copied chats could not be read; the chat's messages are left out")
-        return []
-    since = copied.get(str(session.thread_id or "") or str(session.session_id))
-    if since is not None:
-        blob = _said_here(blob, since)
-    blob = _without_system(blob)
-    if not blob:
-        return []
-    try:
-        items = json.loads(blob)
-    except (TypeError, ValueError):
-        return []
-    return items if isinstance(items, list) else []
+    reader = _Reader([], space)
+    out = []
+    for session in manager.list_all(include_archived=True, include_empty=True, prune_empty=False):
+        if not _visible(session, space, manager):
+            continue
+        item = copy(session)
+        try:
+            row = {"session_id": item.session_id, "thread_id": item.thread_id, "title": item.title}
+            _, item.messages, item.title = reader.readable(
+                row, json.dumps(item.messages, ensure_ascii=False, default=str))
+        except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+            logger.warning("[own-chats] skipped unreadable chat %r (%s)", str(item.session_id)[:12], type(exc).__name__)
+            continue
+        out.append(item)
+    return out
 
 
 def read_chat(chat: str, manager: Any | None = None) -> dict[str, Any]:
@@ -180,20 +159,17 @@ def read_chat(chat: str, manager: Any | None = None) -> dict[str, Any]:
     from kazma_core.spaces.scope import require_space_id
 
     if _asker_blocked():
-        return {"ok": False, "error": f"No chat titled or id {chat!r} in this space."}
+        return {"ok": False, "error": "No matching chat in this space."}
     manager = manager or _manager()
     space = require_space_id()
-    visible = [
-        session for session in manager.list_all(include_archived=True, include_empty=True, prune_empty=False)
-        if _visible(session, space, manager)
-    ]
+    visible = _readable(manager, space)
     found = _match(visible, chat)
     if isinstance(found, list):
         names = ", ".join(str(item.title or item.session_id) for item in found[:8])
         return {"ok": False, "error": f"More than one chat matches {chat!r}: {names}"}
     if found is None:
-        return {"ok": False, "error": f"No chat titled or id {chat!r} in this space."}
-    messages = _readable(found, space)
+        return {"ok": False, "error": "No matching chat in this space."}
+    messages = found.messages
     cut_messages = len(messages) > MESSAGE_CAP
     chosen = messages[-MESSAGE_CAP:]
     rendered = [

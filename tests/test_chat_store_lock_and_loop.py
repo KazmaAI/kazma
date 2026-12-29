@@ -91,6 +91,7 @@ def _uses(s: SessionManager) -> dict[str, Callable[[], Any]]:
         "get_by_thread_id": cold(lambda: s.get_by_thread_id("u-t")),
         "thread_is_exclusive": cold(lambda: s.thread_is_exclusive("u-t")),
         "another_chat_on": cold(lambda: s.another_chat_on("u-t", "x")),
+        "session_ids_on_thread": cold(lambda: s.session_ids_on_thread("u-t")),
         "unmark_if_held": cold(lambda: s.unmark_if_held("u-1", "u-t")),
         "add_usage": cold(lambda: s.add_usage("u-1", 1, 0.0)),
         "space_erased": lambda: s.space_erased("sp-another"),

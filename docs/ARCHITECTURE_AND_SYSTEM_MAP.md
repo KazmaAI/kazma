@@ -3,8 +3,7 @@
 > This page is published at [kazma.ai/docs/reference/architecture-system-map/](https://kazma.ai/docs/reference/architecture-system-map/) ([Arabic](https://kazma.ai/ar/docs/reference/architecture-system-map/)).
 
 **Map of production-wired modules** (invariants live in `AGENTS.md`)  
-**Version:** 0.10.x  
-**Date:** 2026-09-02  
+**Original map** (0.10.x, 2026-09-02). For the version of this checkout, see `project.version` in `pyproject.toml`.
 **Binding industrial audit:** `docs/audits/AUDIT_DEEP_2026-09-01_EXEC.md` (waves 0–8 shipped — do **not** follow dump Part 6)  
 **Earlier deep audits:** `docs/audits/AUDIT_DEEP_STRUCTURE_2026-08-19.md`, `docs/audits/AUDIT_INDUSTRY_STACK_2026-08-25.md`  
 **Companion docs:** `docs/docs/ops/diagnosis-map.md`, `docs/docs/guide/architecture.md`, `AGENTS.md`

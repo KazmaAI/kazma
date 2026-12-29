@@ -207,9 +207,9 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `memory.enabled` | bool | `true` | Master switch (per-turn RAG, auto-store, consolidator). ConfigStore overlays yaml. |
+| `memory.enabled` | bool | `true` | Master switch (ConfigStore overlays yaml). Off: the automatic memory search stops (another Kazma process that can read the settings database follows a change made in Settings within 15 seconds), and no chat turn is stored by itself; what was said meanwhile can still be added once it is on again. Swarm results, lessons, weekly summaries and what you ask for by name go on. |
 | `memory.per_turn_retrieval` | bool | `true` | Inject top-k memories on every user turn. |
-| `memory.auto_store` | bool | `true` | Heuristic durable / turn writes after each reply. |
+| `memory.auto_store` | bool | `true` | Stores what a chat says by itself: its turns and their facts, after each reply or later when a turn was missed. Off: this stops, as with `memory.enabled`; recall goes on. |
 | `memory.auto_store_mode` | str | `both` | `durable` \| `turns` \| `both`. |
 | `memory.max_context_tokens` | int | `1000000` | The context window: compaction fires at 80 %, the history trim at 95 %. Which window applies, first match wins: `models.context_window.<model>` (one model's own window), Settings → Agent → Context Window (`context.max_context_tokens`), this key, then 1,000,000; the window chosen is capped at the model's own when it is known (Settings → Providers & Connectors → Models → Model details: `models.details`, yours, or the provider's model list; providers stage 3). `agent.trim.token_budget` (settings store) sets the trim budget instead (kept between 4,000 and 95 % of the window). A chat that still outgrows it keeps your earlier requests and Kazma's plain replies, newest first (up to 16, each cut to 1,500 characters), so the conversation's thread survives the trim. |
 | `memory.retrieval_top_k` | int | `5` | Top-K for per-turn RAG and compaction. |
@@ -217,7 +217,6 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 | `memory.consolidation.enabled` | bool | `true` | Post-turn librarian (facts + graph triples). |
 | `memory.consolidation.use_llm` | bool | `true` | LLM extract; heuristic fallback if fail/off. |
 | `memory.consolidation.every_n_turns` | int | `1` | Run the model pass every N turns. If `memory.v2.extraction_every_n_turns` also limits calls, the turn must satisfy both intervals. |
-| `memory.consolidation.skip_llm_in_demo` | bool | `true` | No LLM under `KAZMA_DEMO_MODE`. |
 | `memory.embedding.provider` | str | `local` | `local` or remote OpenAI-compatible embed API. |
 | `memory.embedding.model` | str | `BAAI/bge-m3` | Embedding model id (multilingual, 1024-dim). |
 | `memory.embedding.revision` | str | unset | Hugging Face revision of the local model named beside it in `kazma.yaml`; it never reaches a model chosen in Settings or by `KAZMA_EMBED_MODEL`. Unset, the two models Kazma ships (`BAAI/bge-m3`, and the Light profile's `ibm-granite/granite-embedding-97m-multilingual-r2`) load at Kazma's pinned commits and any other model follows its main branch. |
@@ -322,12 +321,7 @@ With a separate alerts bot, the Telegram route goes to its chat and Kazma's chat
 
 ### `ui`
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `ui.rtl` | bool | `true` | Nothing reads it: the page's direction follows the language. |
-| `ui.title` | string | `Kazma Dashboard` | Nothing reads it. |
-
-There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`kazma_core/config_defaults.py`, `RETIRED_DEFAULTS`). Kazma listens on `KAZMA_PORT` (default `9090`; `kazma serve N` takes another port for one start) and binds `KAZMA_HOST` (default `127.0.0.1`). `kazma setup port N` sets it the first time; once `KAZMA_PORT` names another port, in the shell or in a `.env` file, change it there. See [Environment variables](../reference/environment-variables).
+The page direction follows the language. Kazma listens on `KAZMA_PORT` (default `9090`) and binds `KAZMA_HOST` (default `127.0.0.1`). Use `kazma serve N` for one start or `kazma setup port N` to save a port in the installation's `.env` file. If the shell sets a different `KAZMA_PORT`, unset it there first. See [Environment variables](../reference/environment-variables).
 
 ### `logging`
 
@@ -355,8 +349,6 @@ There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`k
 |---|---|---|---|
 | `swarm.enabled` | bool | `true` | Master swarm switch. |
 | `swarm.group_chat_id` | int | `0` | Your swarm group's chat id. A number in `SWARM_CHAT_ID` wins over it. |
-| `swarm.default_pattern` | str | `dispatch` | Fallback pattern: `dispatch` \| `pipeline` \| `consult` \| `fan_out` \| `broadcast`. |
-| `swarm.auto_route` | bool | `true` | Enable semantic auto-routing (`UnifiedRouter`) for `workers=["auto"]`. |
 | `swarm.max_concurrent_tasks` | int | `10` (1–100) | Max concurrent swarm tasks. |
 | `swarm.max_concurrent` | int | `5` | Fan-out / broadcast / consult worker concurrency. |
 | `swarm.orchestrator.name` | string | `Kazma Orchestrator` | Orchestrator display name. |
@@ -484,7 +476,6 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
 | `KAZMA_SECRET` | Owner sign-in, API authentication, approvals and skill signing. Required off loopback. `KAZMA_HOST` selects the address. | generated on loopback |
 | `KAZMA_VECTOR_PATH` | Vector memory dir. | `vector_memory` in the data folder (`kazma-data`) |
-| `KAZMA_VECTOR_COLLECTION` | Kazma does not read this variable. The global Chroma store uses `kazma_global` by default. | — |
 | `KAZMA_VECTOR_MODEL` | Embedding model (legacy alias — prefer `KAZMA_EMBED_MODEL`). | `BAAI/bge-m3` |
 
 ### 3.2 Sign-in and other environment variables

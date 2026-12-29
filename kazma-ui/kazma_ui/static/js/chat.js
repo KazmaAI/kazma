@@ -798,7 +798,7 @@
     hover.textContent = detail;
     chip.appendChild(hover);
     messagesEl.appendChild(chip);
-    try { messagesEl.scrollTop = messagesEl.scrollHeight; } catch (e) { /* ignore */ }
+    try { _jump(); } catch (e) { /* ignore */ }
     return chip;
   }
 
@@ -1107,7 +1107,7 @@
   }
 
   function _scheduleReconcile() {
-    if (_reconcileTimer) return;
+    if (_pageListeners.signal.aborted || _reconcileTimer) return;
     var wait = (typeof document !== 'undefined' && document.hidden)
       ? _RECONCILE_HIDDEN_MS : _RECONCILE_MS;
     _reconcileTimer = setTimeout(_reconcileTick, wait);
@@ -1115,6 +1115,7 @@
 
   function _reconcileTick() {
     _reconcileTimer = null;
+    if (_pageListeners.signal.aborted) return;
     if (!chatSessionId) return;   // no session: there is nothing to deliver
     try { _resyncDelivery('reconcile'); } catch (eR) { /* never fatal */ }
     // Counted from the PREVIOUS resync's answer, which is the conservative
@@ -6925,7 +6926,7 @@
       var vh = window.innerHeight || 0;
       if (r.top >= 0 && r.bottom <= vh) return; // already visible
       setTimeout(function () {
-        try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        try { _jump(card); }
         catch (eSv) { try { card.scrollIntoView(); } catch (eSv2) { /* ignore */ } }
       }, 60);
     } catch (eRv) { /* never break the render */ }
@@ -9528,8 +9529,14 @@
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
   var _heightAtEnd = 0, _viewHeight = 0;  // the chat's as _paintTurnEnd left it (nothing new to follow), the view's
+  // At the very end until the reader or the page goes up (pinned: also a little up); until when the reader's hand is on it.
+  var _atVeryEnd = true, _handUntil = 0, _viewWidth = 0;
 
-  function _jumpToEnd() {
+  /** The page's own jump, to the end or to *el*. It says so: else a new size in the same frame undoes it (_viewResized). */
+  function _jump(el) {
+    var at = el && el.getBoundingClientRect(), view = messagesEl.getBoundingClientRect();
+    _atVeryEnd = !el || (_atVeryEnd && at.top + at.bottom >= view.top + view.bottom);  // its middle to the view's
+    if (el) return el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     messagesEl.scrollTop = messagesEl.scrollHeight;
     _lastScrollTop = messagesEl.scrollTop;
   }
@@ -9550,16 +9557,38 @@
       var top = messagesEl.scrollTop;
       if (_isNearBottom()) _userPinnedToBottom = true;
       else if (top < _lastScrollTop) _userPinnedToBottom = false;
+      // In a new size the browser, too, moves the view up: _viewResized comes and tells.
+      var sized = messagesEl.clientHeight !== _viewHeight || messagesEl.clientWidth !== _viewWidth;
+      if (messagesEl.scrollHeight - top - messagesEl.clientHeight <= 1) _atVeryEnd = true;
+      else if (top < _lastScrollTop && !sized) _atVeryEnd = false;
       _lastScrollTop = top;
     }, { passive: true });
+    // On the chat's own scrolling: its scrollbar until it is let go, else a moment after the wheel, the finger or the key.
+    var hand = function(on, type, ms, ours) {
+      on.addEventListener(type, function(e) { if (!ours || ours(e)) _handUntil = performance.now() + ms; }, { passive: true, capture: true, signal: _pageListeners.signal });
+    };
+    hand(messagesEl, 'wheel', 200, function(e) { return e.deltaY < 0 && !e.ctrlKey; });
+    hand(messagesEl, 'touchmove', 200);
+    hand(messagesEl, 'pointerdown', Infinity, function(e) { return e.target === messagesEl && e.pointerType === 'mouse'; });
+    hand(window, 'pointerup', 0);
+    hand(window, 'pointercancel', 0);
+    hand(messagesEl, 'scroll', 0, function(e) { return e.target !== messagesEl; });  // a box inside took it
+    hand(document, 'keydown', 200, function(e) {
+      var ours = e.target === document.body || (messagesEl.contains(e.target) && !e.target.matches('input, textarea, select'));
+      return ours && /^(PageUp|ArrowUp|Home)$/.test(e.key);
+    });
     if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
   }
 
-  /** A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room: away from the end only what is scrolled past. */
+  /** While a turn runs, a chat at its very end stays there in a new size, unless the reader's hand is moving it.
+   *  A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room: away from the end only what is scrolled past. */
   function _viewResized() {
+    if (performance.now() < _handUntil) _atVeryEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight <= 1;
+    else if (_atVeryEnd && _docs[_liveTurnId] && !_turnEnded(_docs[_liveTurnId])) _jump();
     var lost = _viewHeight - messagesEl.clientHeight, top = messagesEl.scrollTop, first = messagesEl.firstElementChild;
     var room = first ? parseFloat(first.style.marginTop) || 0 : 0, atEnd = messagesEl.scrollHeight - top - _viewHeight <= 80;
     _viewHeight = messagesEl.clientHeight;
+    _viewWidth = messagesEl.clientWidth;
     var taken = Math.min(lost, room, atEnd ? lost : top);
     if (!(taken > 0)) return;
     first.style.marginTop = room - taken + 'px';
@@ -9573,7 +9602,7 @@
     _scrollRafPending = true;
     requestAnimationFrame(function() {
       _scrollRafPending = false;
-      if (messagesEl && _userPinnedToBottom && messagesEl.scrollHeight !== _heightAtEnd) _jumpToEnd();
+      if (messagesEl && _userPinnedToBottom && messagesEl.scrollHeight !== _heightAtEnd) _jump();
     });
   }
 
@@ -9587,7 +9616,7 @@
     _scrollRafPending = true;
     requestAnimationFrame(function() {
       _scrollRafPending = false;
-      if (messagesEl) _jumpToEnd();
+      if (messagesEl) _jump();
     });
   }
 
@@ -10805,6 +10834,7 @@
       // The reader's own choice: no event opens or closes this block again.
       el._kzOpen = !el.classList.contains('is-open');
       _foldThinking(el, el._kzOpen);
+      body.scrollTop = 0;  // of a window, its newest line
     });
     return el;
   }
@@ -10836,13 +10866,18 @@
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
     el.classList.toggle('is-live', live);
+    el.classList.toggle('is-whole', _turnEnded(doc));
     var open = el._kzOpen == null ? !_turnEnded(doc) : el._kzOpen;
     if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
     var was = body.textContent;
     if (was === text) return;
+    // Below -1 only a reader brings the window (kazma.css): its own end is 0, in Safari 0 or -1. They keep their lines.
+    var up = body.scrollTop < -1, place = body.scrollHeight + body.scrollTop;
+    if (Math.abs(place - body._kzPlace) < 0.6) place = body._kzPlace;  // not as the browser rounded it, or they drift
     // New words join the text node: what the reader marked stays marked.
     if (was && text.startsWith(was)) body.firstChild.appendData(text.slice(was.length));
     else body.textContent = text;
+    if (up) body.scrollTop = (body._kzPlace = place) - body.scrollHeight;
   }
 
   /** Paints a turn's end, the thinking closing, with the answer's words kept in place. What a
@@ -11445,6 +11480,8 @@
     // next visit runs the file again and binds its own (audit 2026-10-26
     // AUD-030). The desync healer ran every 1.5 s on every later page.
     try { _pageListeners.abort(); } catch (e) {}
+    clearTimeout(_reconcileTimer);
+    _reconcileTimer = null;
     if (_turnSyncTimer) { clearInterval(_turnSyncTimer); _turnSyncTimer = null; }
     if (_turnWatchdogTimer) { clearTimeout(_turnWatchdogTimer); _turnWatchdogTimer = null; }
     try { _stopHeaderTicker(); } catch (e) {}

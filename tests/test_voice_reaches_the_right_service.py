@@ -269,6 +269,21 @@ def edge(monkeypatch) -> list[str]:
     return asked
 
 
+@pytest.mark.parametrize(("reply", "settings", "voice", "expected"), [
+    (ARABIC, {}, "default", "ar-SA-HamedNeural"),
+    (ENGLISH, {}, "auto", "en-US-AriaNeural"),
+    (ARABIC, {"tts_voice_ar": "ar-KW-NouraNeural"}, "auto", "ar-KW-NouraNeural"),
+    (ENGLISH, {"tts_voice_en": "en-GB-SoniaNeural"}, "auto", "en-GB-SoniaNeural"),
+    (ARABIC, {}, "en-GB-SoniaNeural", "en-GB-SoniaNeural"),
+])
+async def test_unknown_service_uses_edge_voice_for_the_reply(services, edge, reply, settings, voice, expected):
+    services.choose(**settings)
+    assert await tts.synthesize(reply, provider="unknown-service", voice=voice) == b"sound"
+    chunks = tts.synthesize_stream("1.", provider="unknown-service", voice=voice, reply=reply)
+    assert [chunk async for chunk in chunks] == [b"sound"]
+    assert edge == [expected, expected]
+
+
 async def _live(text: str) -> bool:
     await routes_voice_ws._speak_reply(None, text, "edgetts")
     return True

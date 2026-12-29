@@ -803,6 +803,19 @@ def _back_to_supervisor(messages: list[dict[str, Any]], **patch: Any) -> dict[st
     return {"messages": out, "next_node": NodeName.SUPERVISOR, **patch}
 
 
+async def append_effect_question(ledger: TaskLedger, messages: list[dict[str, Any]]) -> None:
+    from kazma_core.agent.graph_respond import _add_line
+    from kazma_core.agent.task_parking import _format_effect_uncertain_question, effect_asked, mark_effect_asked
+
+    wait = ledger.waiting_on
+    if effect_asked(wait):
+        return
+    draft = list(messages)
+    _add_line(draft, _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", "")))
+    if await asyncio.to_thread(mark_effect_asked, ledger):
+        messages[:] = draft
+
+
 async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     """``TASK_CHECK`` node: verify claims, enforce budgets, nudge or finish."""
     from kazma_core.spaces.daily_limits import hold_to_own_keys
@@ -837,14 +850,16 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     seen = {_TURN_TASKS: with_live(state, ledger.task_id)}
     wait = ledger.waiting_on
     if wait.get("kind") == "effect_uncertain":
-        from kazma_core.agent.graph_respond import _add_line
-        from kazma_core.agent.task_parking import _format_effect_uncertain_question
+        # A forced summary replaces the draft. Attach the question there instead.
+        from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+        from kazma_core.agent.plan_fence import is_plan_only
 
-        q = _format_effect_uncertain_question(ledger, tool_name=wait.get("tool", ""))
-        shown = any(q in str(m.get("content")).split("\n\n") for m in messages if m.get("role") == "assistant")
-        last = messages and messages[-1].get("role")
-        if last == "user" or (last == "assistant" and wait.get("another_at") and not shown):
-            _add_line(messages, q)
+        last = next((m.get("role") for m in reversed(messages) if m.get("role") != "system"), None)
+        draft = assistant_text if last == "assistant" else ""
+        if not (last in ("tool", "function") or is_plan_only(draft)
+                or state.get("force_synthesis") or state.get("iteration", 0) + 1 >= state.get("max_iterations", 15)
+                or (draft and is_unusable_assistant_content(draft))):
+            await append_effect_question(ledger, messages)
         return {**seen, "messages": messages, "next_node": NodeName.RESPOND, "task_check_nudge": False}
     return {**(await _check_live_task(ledger, state, thread_id, messages, exit_cause)), **seen}
 

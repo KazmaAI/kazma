@@ -449,7 +449,8 @@ def test_private_turn_by_id_across_queue_transcript_and_mirror(mem, lang):
     queued = [json.loads(row[0]) for row in mem.ops.execute(
         "SELECT payload_json FROM memory_task_queue WHERE task_type = 'post_turn_memory'")]
     assert {q[UID]: q["assistant_text"] for q in queued} == {"secret": "", "public": FIRST[lang]}
-    kept = transcript_recall._Reader(["secret"], "default")._kept("fork", "fork", json.dumps(rows))
+    kept, restricted = transcript_recall._Reader(["secret"], "default")._kept("fork", "fork", json.dumps(rows))
+    assert restricted
     assert "SECRET-BRAVO" not in kept and "SECRET-ALPHA" in kept
     mirror = {uid: {"session_id": "fork", "metadata_json": {UID: uid}, "user_text": QUESTION[lang]}
               for uid in ("secret", "public")}
