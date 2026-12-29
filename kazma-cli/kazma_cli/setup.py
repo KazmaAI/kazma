@@ -43,6 +43,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from kazma_core.db.availability import renew_witness
+
 
 def _say(text: str = "") -> None:
     print(text, flush=True)
@@ -1765,6 +1767,7 @@ def _setup_postgres(options, *, run=subprocess.run, hold: _MoveHold | None = Non
         return 1
     _say("-> Kazma signs in as kazma_app (not a superuser).")
     if container and not options.no_env:
+        renew_witness()
         changed, by_hand = _repoint_memory_backends(container, url, run=run)
         for key in changed:
             _say(f"-> {key} pointed at the new server (it named the container)")
@@ -1966,6 +1969,7 @@ def run_restore(args: list[str]) -> int:
         gen = wal_archive.generation_for(options.to, rec)
         steps = wal_archive.restore_to(options.to, Path(options.into), Path(gen["wal_archive_dir"]),
                                        os_name=rec.get("os", ""), base_root=wal_archive._base_root(gen))
+        renew_witness(Path(options.into))
     except (ValueError, OSError, KeyError) as exc:
         _say(f"Nothing was restored: {exc}")
         return 1

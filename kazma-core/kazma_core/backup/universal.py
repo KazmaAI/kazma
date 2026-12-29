@@ -24,6 +24,7 @@ from typing import Any
 from kazma_core.atomic_files import atomic_write_text
 from kazma_core.backup import rclone_policy
 from kazma_core.backup.data_files import copy_asset
+from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -269,7 +270,7 @@ async def _prune_offsite_steps(
     failed: list[str] = []
     deadline = time.monotonic() + _PRUNE_BUDGET_S
     for name in old:
-        if time.monotonic() >= deadline:
+        if availability.is_away() or time.monotonic() >= deadline:
             break
         try:
             answer = await delete_one(name)
@@ -1247,6 +1248,8 @@ def _prune(retention: int) -> int:
     2026-10-26 AUD-021): retention counted partial backups, so seven partial
     runs in a row rotated out the last backup that held everything.
     """
+    if availability.is_away():
+        return 0
     base = _universal_dir()
     backups = sorted(base.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
     keep_complete = _newest_complete(backups)
@@ -1677,6 +1680,8 @@ def perform_universal_backup(
     (env ``KAZMA_BACKUP_RETENTION``), falling back to 7. Returns a summary
     dict. Never raises — the 24h loop depends on this.
     """
+    if availability.is_away():
+        return {"ok": False, "error": "database_away_read_only"}
     started = time.time()
     ts = int(time.time())
     data = _data_dir()

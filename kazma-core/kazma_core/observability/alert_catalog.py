@@ -201,6 +201,8 @@ CATALOG: tuple[_Entry, ...] = (
     _ops("llm.failover_drill_failed", "warn", "The backup-model drill failed",
          "فشل تمرين النموذج الاحتياطي", page=_AGENT),
     # -- the database and the settings store --------------------------------------
+    _ops("database.wrong", "critical", "Kazma is connected to an older or different database. Writes are paused.",
+         "اتصلت كاظمه بنسخة أقدم أو بقاعدة بيانات مختلفة. توقفت الكتابة حتى تُحل المشكلة.", page=_SYSTEM),
     _ops("database.away", "error", "Kazma's database is not answering", "قاعدة بيانات كاظمه لا تستجيب",
          page=_SYSTEM, closed_by="database.back", condition="database_away"),
     _ops("database.back", "success", "Kazma's database answers again", "عادت قاعدة بيانات كاظمه تستجيب",

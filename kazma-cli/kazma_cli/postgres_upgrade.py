@@ -229,6 +229,7 @@ def upgrade_postgres(options, *, run=subprocess.run, hold: _MoveHold | None = No
             _say("The switch could not be undone: Kazma stays stopped. kazma doctor; then run this again.")
         return 1
 
+    _setup.renew_witness()
     pgu.write_journal({**base, "stage": "switched", "new_record": new_record})
     return _finish({**base, "stage": "switched", "new_record": new_record}, hold, run=run,
                    superuser_password=superuser_password)

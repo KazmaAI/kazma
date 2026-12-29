@@ -1740,6 +1740,8 @@ async def _run_sweeps(sweeps: tuple[tuple[str, Callable[[], None]], ...]) -> Non
     from kazma_core.memory.sweep_cursors import SWEEPS as _BUDGETS
 
     for label, sweep in sweeps:
+        if availability.cached_reason() == availability.WRONG:
+            return
         state = _SWEEP_STATE.setdefault(label, {"last_ok_at": None, "last_failed_at": None,
                                                 "consecutive_failures": 0, "last_error": None})
         started = time.monotonic()

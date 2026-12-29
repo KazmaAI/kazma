@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
+from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -408,6 +409,8 @@ def _base_backup(record: dict[str, Any], superuser_password: str, *, run=subproc
             raise StoppedByKazma(f"pg_basebackup was stopped by Kazma's own stop: {said}")
         raise RuntimeError(f"pg_basebackup exited {done.returncode}: {said}")
     partial.rename(target)
+    if availability.is_away():
+        return target
     for old in _base_backups(root)[BASE_KEEP:]:
         shutil.rmtree(old, ignore_errors=True)
     return target
@@ -415,6 +418,8 @@ def _base_backup(record: dict[str, Any], superuser_password: str, *, run=subproc
 
 def prune(archive_dir: Path, root: Path | None = None) -> int:
     """Remove archived segments older than the oldest kept base backup needs."""
+    if availability.is_away():
+        return 0
     kept = _base_backups(root)
     if len(kept) < 1:
         return 0
@@ -660,6 +665,8 @@ def _superuser_password() -> str:
 
 def wal_sweep(now: float | None = None) -> str:
     """The maintenance sweep "WAL archive" (see the module docstring)."""
+    if availability.is_away():
+        return "database_away_read_only"
     from kazma_core.db.backend import get_database_url
     from kazma_core.postgres_service import read_record
 

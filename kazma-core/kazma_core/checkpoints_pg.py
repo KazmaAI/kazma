@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from kazma_core.db import availability
 from kazma_core.spaces.row_work import install_statements
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,13 @@ async def _check_kept_cancel(conn: Any) -> None:
             task.uncancel()
             task.cancel(*exc.args[:1])
         raise
+
+
+async def _verify(conn: Any) -> None:
+    if availability.needs_check(conn):
+        permission = await (await conn.execute(availability.CAN_IDENTIFY, prepare=False)).fetchone()
+        row = await (await conn.execute(availability.witness_sql(permission), prepare=False)).fetchone()
+        await asyncio.to_thread(availability.checked, conn, row)
 
 
 def _reported_pool_class() -> type:
@@ -99,12 +107,14 @@ def _reported_pool_class() -> type:
             space = row_security.checkpoint_door()
             if not space:
                 async with super().connection(timeout=timeout) as conn:
+                    await _verify(conn)
                     yield conn
                 return
             armed = row_security.armed()
             source = (await self._space_half()).connection(timeout=timeout) if armed \
                 else super().connection(timeout=timeout)
             async with source as conn:
+                await _verify(conn)
                 await row_security.begin_space_async(conn, space, role=armed)
                 ok = False
                 try:
@@ -246,8 +256,6 @@ async def open_postgres_checkpointer(dsn: str, *, max_size: int = AGENT_POOL_MAX
         check=_check_kept_cancel,
         open=False,
     )
-    from kazma_core.db import availability
-
     began = availability.now()
     ready = False
     try:

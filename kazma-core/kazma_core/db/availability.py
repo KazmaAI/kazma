@@ -38,13 +38,19 @@ scratch database), their reports are not taken.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 import os
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
+
+from kazma_core import paths
+from kazma_core.atomic_files import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +94,10 @@ class _State:
     """Everything this module knows, guarded by ``_lock``."""
 
     def __init__(self) -> None:
+        self.watching = False
+        self.on_wrong: Callable[[], None] | None = None
+        self.unknown_said = False
+        self.next_sample = 0.0
         self.away_since: float | None = None
         self.away_wall: float | None = None
         self.cause = ""
@@ -109,6 +119,111 @@ class _State:
 
 
 _state = _State()
+
+WRONG = "wrong_database"
+_witness_lock = threading.Lock()
+_WITNESS = "pg_witness.json"
+CAN_IDENTIFY = "SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')"
+
+
+def witness_sql(permission: Any) -> str:
+    """A restricted role must never plan the call, even in an untaken CASE branch."""
+    allowed, = permission.values() if isinstance(permission, dict) else permission
+    identifier = "(pg_catalog.pg_control_system()).system_identifier::text" if allowed else "NULL"
+    return f"""SELECT {identifier} AS system_id,
+       pg_catalog.current_database() AS name,
+       pg_catalog.left(pg_catalog.pg_walfile_name(pos), 8) AS timeline,
+       pg_catalog.pg_wal_lsn_diff(pos, '0/0') AS lsn,
+       pg_catalog.current_setting('kazma.restore_id', true) AS restored
+FROM (SELECT pg_catalog.pg_current_wal_lsn() AS pos) AS wal
+"""
+
+
+def sample(conn: Any) -> Any:
+    return conn.execute(witness_sql(conn.execute(CAN_IDENTIFY).fetchone())).fetchone()
+
+
+def renew_witness(restore: Path | None = None) -> None:
+    """Verified switch with Kazma stopped, or arm only the prepared PITR copy."""
+    path = paths.data_dir() / _WITNESS
+    if restore is None:
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        token = uuid.uuid4().hex
+        with (restore / "postgresql.auto.conf").open("a", encoding="utf-8") as conf:
+            conf.write(f"\nkazma.restore_id = '{token}'\n")
+        with _witness_lock:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            atomic_write_text(path, json.dumps(dict(old, pending=token)))
+
+
+def matches(row: Any) -> bool:
+    """Compare fresh observations without consulting the address cache."""
+    system, name, timeline, position, restored = row.values() if isinstance(row, dict) else row
+    lsn = int(position)
+    with _witness_lock:
+        path = paths.data_dir() / _WITNESS
+        pending = None
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if not (type(old["lsn"]) is int and 0 <= old["lsn"] < 2**64 and isinstance(old["name"], str)
+                    and isinstance(old["timeline"], str) and isinstance(old["at"], (float, int))
+                    and (old["system_id"] is None or isinstance(old["system_id"], str) and old["system_id"].isdigit())):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            if not _state.unknown_said:
+                logger.warning("[database] missing or damaged witness: cannot tell whether this is the same database")
+                _state.unknown_said = True
+        else:
+            pending = old.get("pending")
+            if not restored or restored != pending:
+                # Allow one standard WAL segment of replication lag. Never move the high-water mark back.
+                if (old["name"] != name or (system and old["system_id"] and old["system_id"] != system)
+                        or old["lsn"] - lsn > 16 * 1024**2):
+                    return False
+                system = system or old["system_id"]
+                if lsn <= old["lsn"] and system == old["system_id"]:
+                    return True
+                lsn = max(lsn, old["lsn"])
+            else:
+                pending = None
+        try:
+            atomic_write_text(path, json.dumps(dict(system_id=system, name=name, timeline=timeline, lsn=lsn,
+                                                    at=_wall(), pending=pending)))
+        except OSError as exc:
+            logger.warning("[database] witness write failed (%s)", type(exc).__name__)
+        return True
+
+
+def needs_check(conn: Any) -> bool:
+    if not _state.watching or _elsewhere.get():
+        return False
+    if _state.reason == WRONG:
+        checked(conn, None)
+    return not getattr(conn, "_kazma_checked", False) or is_away() or _clock() >= _state.next_sample
+
+
+def checked(conn: Any, row: Any) -> None:
+    if row is None or not matches(row):
+        from kazma_core.db.postgres_pool import PostgresUnreachable
+
+        note_failure("witness", reason=WRONG)
+        raise PostgresUnreachable(0, WRONG, away=True)
+    conn._kazma_checked = True
+    _state.next_sample = _clock() + 60
+
+
+def check_connection(conn: Any, *, borrowed: bool = False) -> None:
+    """Before any write. Return a refused memory connection to its pool."""
+    accepted = False
+    try:
+        if needs_check(conn):
+            with conn.transaction():
+                checked(conn, sample(conn))
+        accepted = True
+    finally:
+        if borrowed and not accepted:
+            conn.close()
 
 
 # ── classification ───────────────────────────────────────────────────────
@@ -456,7 +571,7 @@ def note_failure(kind: str, exc: BaseException | None = None, *, reason: str | N
     with _lock:
         s = _state
         s.kinds.add(kind)
-        if reason:
+        if reason and s.reason != WRONG:
             s.reason = reason
             s.cause = reason
         elif not s.cause:
@@ -484,7 +599,7 @@ def note_success(kind: str, *, since: float | None = None) -> None:
     started before the outage and finished during it says nothing about the
     database now, and is ignored. So is one inside :func:`elsewhere`.
     """
-    if _state.away_since is None or _elsewhere.get():  # the common case, without the lock
+    if _state.away_since is None or _elsewhere.get() or _state.watching:  # only the verified probe can resume
         return
     with _lock:
         away_since = _state.away_since
@@ -604,7 +719,7 @@ def _sign_in() -> tuple[bool | None, str | None]:
         require_postgres_driver()
     except ImportError:
         return None, None
-    reason = refusal_reason(dsn)
+    reason = refusal_reason(dsn, verify=True)
     return (reason is None), reason
 
 
@@ -650,7 +765,7 @@ def _probe_once(outage_id: int | None = None) -> None:
             return
         outage_id = _state.outage_id
     answers, reason = _probe()
-    if answers or answers is None:
+    if answers or (answers is None and cached_reason() != WRONG):
         # In, or nothing to sign in to (no Postgres configured): either way
         # there is nothing to wait for.
         with _lock:
@@ -665,12 +780,20 @@ def _probe_once(outage_id: int | None = None) -> None:
         if s.outage_id != outage_id or s.away_since is None:
             return
         s.last_probe = _clock()
-        if reason:
+        if reason and s.reason != WRONG:
             s.reason = reason
             s.cause = reason
+        wrong = s.reason == WRONG
+        reload = s.on_wrong if wrong else None
+        if reload:
+            s.on_wrong = None
         if not s.confirmed:
             s.confirmed = True
             announce = (s.cause or "no answer", sorted(s.kinds))
+    if wrong:
+        if reload:
+            reload()
+        return
     if announce is not None:
         logger.warning(
             "[database] Postgres is not answering: %s. Background work waits for it; "
