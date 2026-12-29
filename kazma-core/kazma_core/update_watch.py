@@ -166,8 +166,14 @@ def _sound(part):
 
 def _saved(state):
     """The saved state, without what isn't in the shape this file writes."""
-    state = state if isinstance(state, dict) else {}
-    return {k: v for k, v in state.items() if k not in ("Kazma", "PostgreSQL") or _sound(v)}
+    clean = dict(state) if isinstance(state, dict) else {}
+    for name, *_ in _PARTS:
+        if name not in clean or _sound(clean[name]):
+            continue
+        # A broken result needs a fresh check, not a second copy of the same notice.
+        part = clean[name] if isinstance(clean[name], dict) else {}
+        clean[name] = {k: part[k] for k in ("told", "told_end") if isinstance(part.get(k), str)}
+    return clean
 
 
 def _date(checked):

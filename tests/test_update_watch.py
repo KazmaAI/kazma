@@ -255,6 +255,22 @@ def test_a_bad_deadline_gets_one_fresh_check(machine, pg, name, deadline):
     alert.assert_called_once()
 
 
+@pytest.mark.parametrize("name", ["Kazma", "PostgreSQL"])
+def test_refresh_after_a_bad_deadline_keeps_notices_already_sent(machine, pg, name):
+    store, alert, stream = machine
+    stream.side_effect = [response(), httpx.Response(200, json=[PG])]
+    watch.update_sweep(now=DAY)
+    alert.assert_called_once()
+    state = store.get(watch._STATE)
+    state[name]["next"] = float("nan")
+    store.set(watch._STATE, state)
+    stream.side_effect = [response() if name == "Kazma" else httpx.Response(200, json=[PG])]
+    watch.update_sweep(now=DAY + 1)
+    assert stream.call_count == 3
+    assert store.get(watch._STATE)[name]["next"] == 2 * DAY + 1
+    alert.assert_called_once()
+
+
 def test_pg_together(machine, pg):
     store, alert, stream = machine
     stream.side_effect = [response(), httpx.Response(200, json=[dict(PG, major="19"), PG])]
