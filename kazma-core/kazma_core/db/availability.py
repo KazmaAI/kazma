@@ -795,8 +795,8 @@ def wrong_notice() -> None:
                 return
             _state.wrong = wrong
         logger.warning("[database] %s", entry.title)
-        missing = f" Missing folder: {folder}" if local and (folder := rec.get("data_dir")) and not os.path.isdir(folder) else ""
-        _alert("database.wrong", wrong["en"], wrong["ar"] + missing, severity="critical")
+        original = f" Original data folder: {folder}" if local and (folder := rec.get("data_dir")) else ""
+        _alert("database.wrong", wrong["en"], wrong["ar"] + original, severity="critical")
         if _state.on_wrong:
             _state.on_wrong()
 

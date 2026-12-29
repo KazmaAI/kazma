@@ -59,8 +59,7 @@ def test_doors(door, guard, n):
 async def test_start_refuses_before_schema(server, monkeypatch, door, change):
     assert not db.needs_check(server[0], "postgresql://localhost/scratch") and db._sign_in()[0]
     server[1].update(change)
-    driver, _ = pg.require_postgres_driver()
-    monkeypatch.setitem(sys.modules, "psycopg", driver)
+    monkeypatch.setitem(sys.modules, "psycopg", driver := pg.require_postgres_driver()[0])
     mirror = state_backend.PostgresStateBackend(server[0]._dsn)
     monkeypatch.setattr(mirror, "_open_connection", driver.connect)
     cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
@@ -78,7 +77,8 @@ async def test_start_refuses_before_schema(server, monkeypatch, door, change):
         else:
             (mirror if door == "mirror" else backends.PgvectorBackend(dsn=server[0]._dsn))._connect()
     assert db.cached_reason() == db.WRONG
-    pytest.raises(ro.ReadOnlyStart, ro.read_only_after, 0, since=1)
+    with pytest.raises(ro.ReadOnlyStart):
+        ro.read_only_after(0, since=1)
 
 @pytest.mark.parametrize("bad", [None, "{", '{"lsn": 99}'])
 def test_unknown_then_standby(server, monkeypatch, bad, caplog):
