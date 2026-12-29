@@ -10,7 +10,7 @@ import click
 import yaml
 
 from kazma_core.eventloop import run_coroutine_sync
-from kazma_core.hub.manifest_schema import SkillManifest
+from kazma_core.hub.manifest_schema import SkillManifest, ValidationResult
 from kazma_core.hub.registry import HubInstallNotImplemented, KazmaHub
 from kazma_core.hub.validator import SkillValidator
 
@@ -319,7 +319,7 @@ def info(ctx, skill_id: str) -> None:
 @click.argument("path", type=click.Path(exists=True))
 @click.option("--json", "output_json", is_flag=True, help="Output as JSON.")
 def validate(path: str, output_json: bool = False) -> None:
-    """Validate a skill directory."""
+    """Validate a skill directory. Exit with status 1 if validation fails."""
     skill_dir = Path(path)
     validator = SkillValidator()
     result = _run(validator.validate(skill_dir))
@@ -337,8 +337,14 @@ def validate(path: str, output_json: bool = False) -> None:
                 indent=2,
             )
         )
-        return
+    else:
+        _print_validation(path, result)
 
+    if not result.passed:
+        sys.exit(1)
+
+
+def _print_validation(path: str, result: ValidationResult) -> None:
     click.echo(f"Validation Results for {path}")
     click.echo("=" * 40)
 

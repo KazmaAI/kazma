@@ -128,25 +128,31 @@ def test_outcome(case, words, monkeypatch):
         assert calls[-2:] == ["ps", "ps"] and "versions" in calls
 
 
-@pytest.mark.parametrize("state,before,closing", [
-    ("UPDATE_AVAILABLE", "search Up", "The containers are back. To finish an update named above, run kazma setup engine --upgrade."),
-    ("CURRENT", "search Up", "The containers are back. The lines above name the next step, if there is one."),
-    ("REPAIR_NEEDED", "search Up", "The containers are back. The lines above name the next step, if there is one."),
-    ("UPDATE_AVAILABLE", "", "To finish an update named above, run kazma setup engine --upgrade."),
+@pytest.mark.parametrize("state,before,closing,offline", [
+    ("UPDATE_AVAILABLE", "search Up", "The containers are back. To finish an update named above, run kazma setup engine --upgrade.", False),
+    ("CURRENT", "search Up", "The containers are back. The lines above name the next step, if there is one.", False),
+    ("REPAIR_NEEDED", "search Up", "The containers are back. The lines above name the next step, if there is one.", False),
+    ("UPDATE_AVAILABLE", "", "To finish an update named above, run kazma setup engine --upgrade.", False),
+    ("UPDATE_AVAILABLE", "search Up", "Follow the repair steps above first. Once those checks pass, run kazma setup engine --upgrade.", True),
 ])
-def test_last_line_after_a_failed_install(state, before, closing, monkeypatch):
+def test_last_line_after_a_failed_install(state, before, closing, offline, monkeypatch):
     output = []
     replies = {"preview": "PLAN 1 docker-ce=2", "versions": "row\n" * (2 if state == "REPAIR_NEEDED" else 0) + state,
                "download": "DOWNLOADED", "install": "cut off", "recover": "held", "discard": "done"}
-    monkeypatch.setattr(ces, "_docker", lambda *a, **kw: (0, before))
+    calls = []
+    ticks = iter(range(0, 600, 60))
+    monkeypatch.setattr(ces, "_docker", lambda *a, **kw: (1, "") if offline and "install" in calls else (0, before))
     monkeypatch.setattr(ces, "_stop_helpers_current", lambda: True)
     monkeypatch.setattr(ces, "egress_rules_in_effect", lambda run: True)
-    monkeypatch.setattr(ces, "time", type("Clock", (), {"sleep": lambda n: None, "monotonic": lambda: 0}))
+    monkeypatch.setattr(ces, "time", type("Clock", (), {"sleep": lambda n: None, "monotonic": lambda: next(ticks)}))
 
     def run(argv, **kw):
+        calls.append(argv[9])
         return subprocess.CompletedProcess(argv, 0, ("row\n" * 5 + replies[argv[9]]).encode(), b"")
 
     assert ces.check_engine_versions(run, output.append, confirm=lambda: True, refusal=lambda _: "") == 1
+    if offline:
+        assert "Docker did not answer. Run kazma setup engine --check." in output[:-1]
     assert output[-1] == closing
 
 

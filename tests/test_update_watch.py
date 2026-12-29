@@ -224,6 +224,53 @@ def pg(machine, monkeypatch, tmp_path):
 PG = dict(major="18", latestMinor="18.10", supported=True)
 
 
+@pytest.mark.parametrize("part", [
+    {"latest": "bad"}, {"latest": "9" * 5000}, {"latest": []}, {"latest": "1.9", "next": "soon"}, {},
+], ids=["bad", "oversized", "wrong-type", "broken-deadline", "missing"])
+def test_a_damaged_result_cannot_say_kazma_is_current(machine, pg, part):
+    store, _, _ = machine
+    state = {"checked": DAY, "failed": False, "Kazma": part,
+             "PostgreSQL": {"latest": "18.10", "checked": DAY}}
+    store.set(watch._STATE, state)
+    shown = watch.last_check()
+    assert not shown["checked"]
+    assert shown["pg_checked"] and [item["name"] for item in shown["items"]] == ["PostgreSQL"]
+    store.set(watch._STATE, {**state, "Kazma": {"latest": "1.9.0"}})
+    assert watch.last_check()["checked"] == shown["pg_checked"]
+
+
+@pytest.mark.parametrize("name", ["Kazma", "PostgreSQL"])
+@pytest.mark.parametrize("deadline", [float("nan"), float("inf"), -float("inf")])
+def test_a_bad_deadline_gets_one_fresh_check(machine, pg, name, deadline):
+    store, alert, stream = machine
+    state = {"Kazma": {"next": 2 * DAY, "latest": "1.9.0"}, "PostgreSQL": {"next": 2 * DAY, "latest": "18.9"}}
+    state[name]["next"] = deadline
+    store.set(watch._STATE, state)
+    stream.return_value = response() if name == "Kazma" else httpx.Response(200, json=[PG])
+    watch.update_sweep(now=DAY)
+    watch.update_sweep(now=DAY + 1)
+    assert stream.call_count == 1
+    assert store.get(watch._STATE)[name]["next"] == 2 * DAY
+    assert watch.last_check()["items"][0]["name"] == name
+    alert.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["Kazma", "PostgreSQL"])
+def test_refresh_after_a_bad_deadline_keeps_notices_already_sent(machine, pg, name):
+    store, alert, stream = machine
+    stream.side_effect = [response(), httpx.Response(200, json=[PG])]
+    watch.update_sweep(now=DAY)
+    alert.assert_called_once()
+    state = store.get(watch._STATE)
+    state[name]["next"] = float("nan")
+    store.set(watch._STATE, state)
+    stream.side_effect = [response() if name == "Kazma" else httpx.Response(200, json=[PG])]
+    watch.update_sweep(now=DAY + 1)
+    assert stream.call_count == 3
+    assert store.get(watch._STATE)[name]["next"] == 2 * DAY + 1
+    alert.assert_called_once()
+
+
 def test_pg_together(machine, pg):
     store, alert, stream = machine
     stream.side_effect = [response(), httpx.Response(200, json=[dict(PG, major="19"), PG])]

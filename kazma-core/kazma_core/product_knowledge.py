@@ -218,7 +218,7 @@ Typical list: `file_write`, `file_apply_patch_set`, `file_delete`, `shell_exec`,
 | Arabic name wrong in replies | Model inventing phonetics | Self-correct to {ARABIC_NAME_PRIMARY} |
 """,
     "research": """### Web and research
-**Web / research** — `web_search`; `read_url` (paging); `read_url_to_file`; `crawl_site`; chunk/digest; `synthesize_from_digests`; `run_research_pipeline` for deep/comprehensive papers. Optional Firecrawl/Jina. **Never answer “thorough research” from search snippets alone** — fetch ≥2 full sources, digest long pages, cite URLs. User can run `/research deep <topic>`.
+**Web / research** — `web_search`; `read_url` (paging); `read_url_to_file`; `crawl_site`; chunk/digest; `synthesize_from_digests`; `run_research_pipeline` for deep/comprehensive papers. Optional Firecrawl/Jina. **Never answer “thorough research” from search snippets alone** — read ≥2 full sources, long pages to the end, cite URLs. User can run `/research deep <topic>`.
 
 {RESEARCH_PROTOCOL}
 """,

@@ -13,16 +13,17 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from typing import Any
 
 __all__ = [
     "DEFAULT_MEMORY_CFG",
     "RELEARN_EMPTIED_FACTS_KEY",
-    "memory_auto_store_enabled",
     "memory_auto_store_mode",
     "memory_enabled",
     "memory_per_turn_enabled",
     "memory_retrieval_top_k",
+    "memory_rule",
     "memory_v2_enabled",
     "read_memory_cfg",
     "set_memory_flag",
@@ -44,7 +45,6 @@ DEFAULT_MEMORY_CFG: dict[str, Any] = {
         "use_llm": True,
         "min_user_chars": 24,
         "every_n_turns": 1,
-        "skip_llm_in_demo": True,
     },
     # ── Memory V2 cognitive engine (bi-temporal beliefs + tiers + PPR) ──
     # All keys flow through ConfigStore so the TUI/Settings panel can
@@ -175,7 +175,6 @@ def _read_store_overlay() -> dict[str, Any]:
             "use_llm",
             "min_user_chars",
             "every_n_turns",
-            "skip_llm_in_demo",
         ):
             val = store.get(f"memory.consolidation.{sub}")
             if val is not None:
@@ -244,11 +243,7 @@ def _coerce(cfg: dict[str, Any]) -> dict[str, Any]:
     cons = out.get("consolidation")
     if isinstance(cons, dict):
         c2 = dict(cons)
-        for bk in (
-            "enabled",
-            "use_llm",
-            "skip_llm_in_demo",
-        ):
+        for bk in ("enabled", "use_llm"):
             if bk in c2:
                 v = c2[bk]
                 if isinstance(v, str):
@@ -420,11 +415,45 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
     return bool(c.get("per_turn_retrieval", True))
 
 
-def memory_auto_store_enabled(cfg: dict[str, Any] | None = None) -> bool:
-    c = cfg if cfg is not None else read_memory_cfg()
-    if not memory_enabled(c):
-        return False
-    return bool(c.get("auto_store", True))
+_last_rule: bool | None = None  # what memory_rule read last in this process
+_rule_lock = threading.Lock()  # one reading at a time: an older one never replaces a newer one's answer
+_RULE_WAIT_S = 5.0  # for another caller's reading to end; a reading itself takes as long as the store and the files do
+
+
+def _switch(value: Any) -> bool | None:  # a list or a mapping is neither on nor off
+    return _to_bool(value) if isinstance(value, str | int | float | None) else None
+
+
+def memory_rule(*, or_last: bool = True) -> bool | None:
+    """Whether memory may store what a chat says by itself, now: ``memory.enabled`` and ``memory.auto_store``, the
+    settings store's own rows (read past its cache) over the ``kazma.yaml`` of now. One that decides can't be read:
+    this process's last answer, None before the first; without *or_last* it raises. Never on the event loop."""
+    global _last_rule
+    from kazma_core.config_loader import install_yaml_now
+    from kazma_core.config_store import get_config_store
+    from kazma_core.db.pg_helpers import store_errors
+
+    locked = _rule_lock.acquire(timeout=_RULE_WAIT_S)
+    try:
+        if not locked:
+            raise TimeoutError("another reading goes on")
+        rows, switches = get_config_store().snapshot("memory"), ("enabled", "auto_store")
+        said = {key: value for key in switches if (value := rows.stored(f"memory.{key}")) is not None}
+        if len(said) < len(switches) and False not in map(_switch, said.values()):  # else the file decides nothing
+            said = {**DEFAULT_MEMORY_CFG, **install_yaml_now("memory"), **said}
+        decide = {_switch(said[key]) for key in switches if key in said}
+        if False not in decide and None in decide:
+            raise ValueError("a memory switch is neither on nor off")
+        _last_rule = False not in decide
+    except store_errors() as exc:
+        # The kind of error alone: an error can quote the line it is about, and that line can hold a key.
+        logger.warning("[memory.config] the memory switches can't be read (%s); last known: %s", type(exc).__name__, _last_rule)
+        if not or_last:
+            raise RuntimeError(f"whether memory is on can't be read now ({type(exc).__name__})") from None
+    finally:
+        if locked:
+            _rule_lock.release()
+    return _last_rule
 
 
 def memory_auto_store_mode(cfg: dict[str, Any] | None = None) -> str:

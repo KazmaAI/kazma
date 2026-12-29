@@ -67,6 +67,26 @@ class RetiredDefault:
 
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
     RetiredDefault(
+        key="ui.title", removed=True, old=("Kazma Dashboard",), since="2026-12-28",
+        why="the dashboard never used this title",
+    ),
+    RetiredDefault(
+        key="ui.rtl", removed=True, old=(True,), since="2026-12-28",
+        why="page direction follows the language",
+    ),
+    RetiredDefault(
+        key="swarm.default_pattern", removed=True, old=("dispatch",), since="2026-12-28",
+        why="dispatch never read this schema default",
+    ),
+    RetiredDefault(
+        key="swarm.auto_route", removed=True, old=(True,), since="2026-12-28",
+        why="worker selection never read this flag",
+    ),
+    RetiredDefault(
+        key="memory.consolidation.skip_llm_in_demo", removed=True, old=(True,), since="2026-12-28",
+        why="KAZMA_DEMO_MODE controls demo extraction",
+    ),
+    RetiredDefault(
         key="backups.pg.retention", old=(7,), since="2026-12-27",
         why="keep the three local Postgres dumps previously retained by the writer",
     ),

@@ -3531,15 +3531,15 @@
                     <p class="form-hint" id="alerts-watch-setup-hint">{{ t('settings.alerts.watch_setup_hint') }}
                         <code dir="ltr" translate="no">kazma observer setup</code></p>
                     <div class="form-group">
+                        <label class="form-label" for="alerts-watch-url">{{ t('settings.alerts.watch_url') }}</label>
+                        <input id="alerts-watch-url" type="url" class="form-input" dir="ltr" translate="no" autocomplete="off"
+                               x-model.trim="watchPair.url" placeholder="https://watch.example.com">
+                    </div>
+                    <div class="form-group">
                         <label class="form-label" for="alerts-watch-token">{{ t('settings.alerts.watch_token') }}</label>
                         <input id="alerts-watch-token" type="password" class="form-input" dir="ltr" autocomplete="off"
                                x-model="watchPair.token">
                         <div class="form-hint">{{ t('settings.alerts.watch_token_hint') }}</div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" for="alerts-watch-url">{{ t('settings.alerts.watch_url') }}</label>
-                        <input id="alerts-watch-url" type="url" class="form-input" dir="ltr" translate="no" autocomplete="off"
-                               x-model.trim="watchPair.url" placeholder="https://status.kazma.ai">
                     </div>
                     <div class="alerts-actions">
                         <button class="btn btn-primary" type="button" id="alerts-watch-pair" @click="pairWatch()"

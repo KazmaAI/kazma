@@ -1275,12 +1275,17 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 try:
                     if self._http is not None:
                         from kazma_gateway import outbound_flags
+                        from kazma_gateway.adapters.voice_helpers import voice_failure_words
 
+                        words = voice_failure_words(
+                            "telegram", (message.get("from") or {}).get("id"), message.get("caption"),
+                            downloaded=bool(audio_bytes),
+                        )
                         await self._http.post(
                             "/sendMessage",
                             json=outbound_flags.telegram({
                                 "chat_id": chat_id,
-                                "text": "Voice received but transcription is unavailable. Please configure an STT provider (openai/groq) or type your message.",
+                                "text": words,
                             }),
                         )
                 except Exception:

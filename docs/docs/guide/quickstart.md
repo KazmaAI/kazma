@@ -6,7 +6,7 @@ description: Kazma Quickstart — code-audited reference (unified docs, v0.9+)
 ---
 > This page is published at [kazma.ai/docs/quickstart/](https://kazma.ai/docs/quickstart/) ([Arabic](https://kazma.ai/ar/docs/quickstart/)).
 
-> Get Kazma running and answering messages in under 10 minutes. This guide is the install source of truth — keep it in lockstep with `pyproject.toml`, `setup.cmd` / `setup.ps1` / `setup.sh`, and Settings → Packages.
+> Install Kazma, connect a model and send your first message. This guide is the install source of truth — keep it in lockstep with `pyproject.toml`, `setup.cmd` / `setup.ps1` / `setup.sh`, and Settings → Packages.
 >
 > Once Kazma is running, open **`/` — that is chat**, not the dashboard. On a new install its [setup guide](#the-setup-guide) connects the model first. Inspectors live under **More**.
 
@@ -19,7 +19,7 @@ description: Kazma Quickstart — code-audited reference (unified docs, v0.9+)
 | **Python** | `>=3.11.5, &lt;3.15` (declared in `pyproject.toml`). 3.12 or 3.13 recommended. |
 | **Git** | For cloning / operator upgrades via [`kazma update`](../ops/kazma-update) (git install path). |
 | **An LLM provider key** | At least one of: OpenAI, Anthropic, Google (ADC), DeepSeek, xAI, OpenRouter, NVIDIA NIM, Mistral, Together, Cohere, Fireworks, Perplexity, AI21 — or a local server (Ollama / LM Studio). Azure OpenAI and AWS Bedrock are also supported natively. |
-| **Node.js** (optional) | Only if you want to build/serve the Docusaurus docs site (`docs/`). Not required to run Kazma itself. |
+| **Node.js** (optional) | Express includes Node.js for tools such as MCP servers launched with `npx`. Building the documentation site (`docs/`) also uses it. Kazma itself runs without it. |
 
 > **Note on extras:** A bare `pip install -e .` already includes the agent, Web UI, TUI (`textual` is a core dep), gateways, swarm, and the document-generation libraries. The **`rag` extra** (`chromadb`, `sentence-transformers`, `sqlite-vec`) is what you add for vector memory / dense recall — see [Memory & RAG](memory-and-rag). There is **no `[cli]` extra**; `kazma-cli` ships in the wheel.
 
@@ -167,9 +167,11 @@ the page search (Ctrl+K).
    refused is never saved. Run the guide again to change the model: a key
    saved before can be left empty. Azure OpenAI, AWS Bedrock and endpoints of your own need
    more than a key, and are set up in Settings → Providers.
-3. **Extras**, each optional: chat apps (Telegram, Discord, Slack), Memory →
+3. **Projects folder**. Choose where Kazma creates and clones projects.
+4. **Memory model**. Choose Standard or Light.
+5. **Extras**, each optional: chat apps (Telegram, Discord, Slack), Memory →
    About me, mail and calendar, and what was installed (Settings → Packages).
-4. **Done**: the model in use and a few things to try.
+6. **Done**: the model in use and a few things to try.
 
 The guide's routes are `/api/setup/*`; everything but the status is the
 administrator's, as Settings is.
@@ -262,13 +264,14 @@ source .venv/bin/activate
 ```
 
 ```bash
-# The Python packages of an Express install, by hand:
-uv sync --inexact --extra rag --extra document-platform --extra dev --extra index --extra database --extra push --extra observability --extra ocr
+# Express Python packages on Windows and Linux. On macOS omit neo4j.
+# Setup can continue if the optional Neo4j component fails.
+uv sync --inexact --extra rag --extra document-platform --extra test --extra index --extra database --extra push --extra observability --extra ocr --extra neo4j
 # or:
-pip install -e ".[rag,document-platform,dev,index,database,push,observability,ocr]"
+pip install -e ".[rag,document-platform,test,index,database,push,observability,ocr,neo4j]"
 # Everything:
 # uv sync --all-extras
-# pip install -e ".[all]"
+# pip install -e ".[all,push]"
 ```
 
 `uv sync` here is for a **first install** into a fresh environment. On an
@@ -284,7 +287,7 @@ Optional extras (only install the ones you need; Settings → Packages can add t
 | `[dev]` | `pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-mock`, `ruff`, `mypy`, `pre-commit` | Tests + lint + git hooks |
 | `[test]` | pytest stack + `pytest-timeout` | CI-lighter than `dev` |
 | `[tui]` | `textual`, `python-bidi` | Terminal dashboard (`kazma-tui`; `textual` is also core) |
-| `[observability]` | `prometheus-client` | `/metrics` scrape endpoint |
+| `[observability]` | `prometheus-client` | Adds the core Prometheus counters to `/metrics` |
 | `[web]` | `playwright` | Browser-automation skill (then `playwright install chromium`) |
 | `[push]` | `pywebpush` | Web Push for turn-complete (self-disables if missing) |
 | `[document]` | `reportlab`, `python-docx`, `openpyxl`, `pypdf`, … | Same libs as core; extra kept for explicit installs |
@@ -296,14 +299,14 @@ Optional extras (only install the ones you need; Settings → Packages can add t
 | `[sandbox]` | `e2b-code-interpreter` | Firecracker `python_exec` (`E2B_API_KEY`) |
 | `[durable]` | `temporalio` | Temporal-wrapped swarm (`KAZMA_TEMPORAL_HOST`) |
 | `[database]` | `psycopg`, `pymysql`, `pymongo` | Extra drivers for the database-client skill |
-| `[postgres]` | `psycopg[binary,pool]`, `langgraph-checkpoint-postgres` | Multi-replica shared state |
-| `[all]` | meta — every extra above | Convenience; heavy |
+| `[postgres]` | `psycopg[binary,pool]`, `langgraph-checkpoint-postgres` | Shared Postgres storage and graph checkpoints |
+| `[all]` | meta — all the extras above except `push` | Convenience; heavy |
 
 > Native skills (browser, calendar, document-generator, **document-platform**, database) **always load**. Calling a tool whose backend isn't installed returns an install-hint instead of crashing. Install the extra to activate that backend.
 
-**Document Intelligence first use:** open `/documents` after start (core text parsers work without extras). For convert/redact engines: `pip install -e ".[document-platform]"`; it also brings PyMuPDF, the PDF reader that puts Arabic PDF text, numbers and table cells back in reading order. Optional system packages: Tesseract (OCR; Arabic OCR is not qualified — it does not read Arabic-Indic digits), ClamAV (malware scan), LibreOffice (legacy `.doc`/`.xls`/`.ppt`, some conversions, full-quality Arabic PDFs). Documents are parsed in a separate worker process with memory and CPU limits; that default does not confine files or network, so for documents you do not trust use the container worker profile. Guide: [Document Intelligence](document-intelligence).
+**Document Intelligence first use:** open `/documents` after start (core text parsers work without extras). For convert/redact engines: `pip install -e ".[document-platform]"`; it also brings PyMuPDF, the PDF reader that puts Arabic PDF text, numbers and table cells back in reading order. Optional system packages: Tesseract (OCR; Tesseract alone does not reliably read Arabic-Indic digits. See the neural OCR option above), ClamAV (malware scan), LibreOffice (legacy `.doc`/`.xls`/`.ppt`, some conversions, full-quality Arabic PDFs). Documents are parsed in a separate worker process with memory and CPU limits; that default does not confine files or network, so for documents you do not trust use the container worker profile. Guide: [Document Intelligence](document-intelligence).
 
-**Windows: ClamAV.** Production turns malware fail-closed on, so uploads are rejected until `clamscan` can actually scan. Install Cisco ClamAV, then download the virus database with `freshclam` and schedule `freshclam` to run every day: the package ships the programs and no signatures, and signatures more than 7 days old degrade document readiness. Kazma runs `clamdscan` when that program is on `PATH`, and `clamscan` otherwise. `clamdscan` needs a running `clamd`. The Windows folder contains both executables, so do not add that folder to `PATH` unless the daemon is running. Leave `clamdscan` off `PATH` and put only `clamscan` there. Steps: [How do I enable malware scanning?](./faq#how-do-i-enable-malware-scanning).
+**Windows: ClamAV.** Production requires a working scanner by default. Install Cisco ClamAV, then download the virus database with `freshclam` and schedule `freshclam` to run every day: the package ships the programs and no signatures, and signatures more than 7 days old degrade document readiness. Kazma asks a running `clamd` directly. If there is no daemon or it gives no verdict, Kazma tries `clamscan`. Make sure Kazma can find `clamscan` for that fallback. Steps: [How do I enable malware scanning?](./faq#how-do-i-enable-malware-scanning).
 
 ### Path C — Production Docker Compose
 
@@ -323,7 +326,7 @@ Do **not** start with raw `python -m uvicorn` on Windows — that forces a Proac
 Kazma reads configuration from three layers (in increasing precedence for runtime reads):
 
 1. **`kazma.yaml`** — declarative defaults (the source of truth on first boot).
-2. **ConfigStore (SQLite)** — `kazma-data/settings.db`; overrides `kazma.yaml` after first boot.
+2. **ConfigStore** overrides `kazma.yaml` for saved settings. It uses `kazma-data/settings.db` with SQLite or the `kazma_settings` table with Postgres.
 3. **Environment variables** — win in specific helpers (e.g. `KAZMA_SECRET`, `KAZMA_VECTOR_PATH`).
 
 > Full precedence rules are documented in [Configuration → Override Precedence](configuration#override-precedence).
@@ -372,7 +375,7 @@ agent:
 
 The model is chosen in the setup guide (`/setup`) or Settings → Providers, not
 here. Kazma's port is `KAZMA_PORT` in `.env` (9090 unless you chose another at
-install; `kazma setup port N` changes it).
+install). `kazma setup port N` updates the install’s `.env`. If the command reports a conflict, remove `KAZMA_PORT` from the shell or file it names and try again.
 
 The complete key-by-key reference is in [Configuration](configuration).
 
@@ -389,7 +392,7 @@ install without the service: Path B, or Custom with the service left out.
 ```bash
 kazma serve              # host 127.0.0.1, port KAZMA_PORT (9090 unless you chose another)
 kazma serve 9091         # this once, on another port
-kazma setup port 9191    # for good: written to .env, Kazma reloaded when idle
+kazma setup port 9191    # saves the port and asks a running guard to reload when idle
 ```
 
 The install asks for the port on a first install (Enter keeps 9090), or takes
@@ -400,7 +403,7 @@ a range Windows reserves, or one another program listens on.
 On a watched host (Scheduled Task / systemd / launchd), pick up a `git pull` with the guard — do not kill `python`/`uvicorn` by hand:
 
 ```powershell
-& '.venv\Scripts\python.exe' scripts\service\kazma_guard.py --reload
+& '.venv\Scripts\python.exe' scripts\service\kazma_guard.py --reload --when-idle
 ```
 
 Open the URL printed in the terminal (e.g. `http://127.0.0.1:9090` or `:9091`). Use **http**, not https. Navigate to **Chat** and send a message.
@@ -417,7 +420,7 @@ asleep), the app shows a page that tries again by itself.
 Smoke-test:
 
 ```bash
-curl http://127.0.0.1:9091/health
+curl http://127.0.0.1:9090/health  # replace 9090 with the port Kazma printed
 ```
 
 > **Binding security:** Kazma listens on `127.0.0.1` by default. On first local start, Kazma saves a missing `KAZMA_SECRET` in the installation’s `.env` file. Open the local URL and use that value if prompted to sign in. For a non-loopback address, set a strong secret in that file before starting.
@@ -429,7 +432,7 @@ curl http://127.0.0.1:9091/health
 kazma-tui
 ```
 
-A Textual dashboard with tabs for Dashboard, Chat, Files, Traces, Swarm, Settings. The TUI is primarily a read-only observability view of the core singletons (it initializes `ModelRegistry` and `SwarmEngine` on first launch if they don't exist).
+The Textual tabs are Dashboard, Memory, Chat, Files, Traces, Swarm, Settings and Documents. The TUI initializes the settings store and model registry if needed. Chat and swarm status use the running server.
 
 ### `kazma ask` (no web server)
 
@@ -443,9 +446,9 @@ kazma ask --json "fix the tests"          # NDJSON events (token/tool/done)
 echo "summarize README.md" | kazma ask --json --no-stream -
 ```
 
-On a **TTY**, danger tools prompt `y/N` (or `a` = allow for this session).
+On a **TTY**, answer `y` or `N` at the approval prompt. When offered, `a` allows that tool for the rest of this chat. Tools that ask every time only offer `y/N`.
 Piped stdin / `kazma ask -` **fail closed** (no HITL on a consumed stdin).
-`--yolo` is the explicit headless escape hatch. Workspace is cwd
+`--yolo` cannot grant approval for tools that ask every time. Workspace is cwd
 (`--workspace PATH` to override).
 
 **ACP:** `kazma acp` is Agent Client Protocol JSON-RPC on stdio. Point Zed /
@@ -459,7 +462,7 @@ tool calls, and asks the editor to approve danger tools via
 kazma status
 ```
 
-Probes the running server (`/api/gateway/status`, `/api/swarm/status`) and prints Python/Kazma versions, config path, and key package versions.
+Prints the Python and Kazma versions, config path and key package versions. With `httpx` installed, it requests `/api/gateway/status`. If the server answers, it also requests `/api/swarm/status`.
 
 ---
 
@@ -469,8 +472,8 @@ Once `kazma serve` is running, the fastest loop is the Web UI chat. Behind the s
 
 1. Your text is `POST`ed to `/api/chat/stream` (SSE).
 2. The supervisor node calls the active LLM with the registered tools.
-3. If the LLM invokes a **danger tool** (e.g. `file_write`, `shell_exec`), execution **pauses** and an `approval_required` SSE event is emitted.
-4. Approve via the Web UI button → `POST /api/approve/\{thread_id\}` → the graph resumes with `Command(resume=\{"approved": true\})`.
+3. When a tool call needs your approval, the graph pauses and the stream sends `approval_required`.
+4. Use the approval card in chat. The Web UI sends your decision to `POST /api/approve/\{thread_id\}` to resume the paused turn.
 
 You can watch tool calls, token usage, and cost stream back as SSE events. See [API & Extension Points → SSE event contract](api-and-extension-points#sse-event-contract).
 
@@ -488,9 +491,9 @@ connectors:
     enabled: true
 ```
 
-Restart the server. The Telegram adapter polls via long-polling (or a webhook at `/api/webhooks/telegram` if configured). Try `/help`, `/status`, `/model` in the bot.
+Restart the server. The Telegram adapter asks Telegram to remove any existing webhook, then starts long polling. The separate `/api/webhooks/telegram` endpoint checks the configured webhook secret before accepting updates. Use an account allowed by the bot. With Spaces enforced, link your Telegram account first. Then try `/help`, `/status` and `/model`.
 
-> **Platform isolation:** Your Telegram `chat_id`, `user_id`, and `message_id` **never** enter the LangGraph state — they live in the `SessionStore` and are re-attached on reply via `_build_target_id()`. See [Gateways & Platforms](gateways-and-platforms).
+> **Platform isolation:** The gateway keeps the platform fields `chat_id`, `user_id` and `message_id` in its session store. `_build_target_id()` builds the delivery address passed to the graph in `_gateway.delivery_target`. See [Gateways & Platforms](gateways-and-platforms).
 
 ---
 
@@ -510,5 +513,5 @@ Restart the server. The Telegram adapter polls via long-polling (or a webhook at
 
 ## Documentation Audit Notes
 
-- Memory recall is automatic: on every turn Kazma looks up what the question is about in earlier conversations and stored facts, and gives the model nothing when nothing matches; every finished turn is remembered ([Memory & RAG → `recall()`](memory-and-rag#recall)). The old README's "4-layer memory pipeline" was removed in the V2 memory cutover.
+- With memory on, Kazma can recall relevant conversations and facts. A chat you keep out of memory is excluded from new memories ([Memory & RAG → `recall()`](memory-and-rag#recall)). The old README's "4-layer memory pipeline" was removed in the V2 memory cutover.
 - `tiktoken` is **not** a declared dependency; token counting falls back to a chars/4 heuristic unless you `pip install tiktoken` yourself.

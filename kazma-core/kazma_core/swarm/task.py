@@ -298,6 +298,76 @@ class TaskResult(_JsonSerializable):
         return cls.from_dict(json.loads(payload))
 
 
+def readable_task(engine: Any, task_id: str) -> SwarmTask | None:
+    """Read a live task or its stored ending, including a race with finalization."""
+    from copy import copy
+
+    from kazma_core.swarm.single_operator import task_of_this_space
+
+    # Keep the status and result seen here stable through the caller's terminal check.
+    task = copy(engine.get_active_task(task_id)) if engine else None
+    if task is not None and not task_of_this_space(task):
+        return None
+    if task is None or (is_terminal(task.status) and task.result is None):
+        store = getattr(engine, "_task_store", None)
+        stored = store.get_task(task_id) if store else None
+        if stored is not None:
+            return stored if task_of_this_space(stored) else None
+    return task
+
+
+def _fence_result(task: SwarmTask, prefix: str = "") -> tuple[str, bool]:
+    """Return the complete model answer and whether all findings reached it."""
+    from kazma_core.agent.graph_helpers import truncate_tool_result
+    from kazma_core.errors import tool_error_reason
+    from kazma_core.safety.prompt_fence import fence_spans, fence_untrusted
+    from kazma_core.swarm.chat_delivery import STOPPED, stopped_findings
+
+    result = task.result
+    source = f"swarm_worker:{task.workers[0] if task.workers else 'swarm'}"
+    output = ""
+    error = ""
+    if result:
+        error = tool_error_reason(result.error or "")
+        if result.status in STOPPED:  # the reason isn't a finding, also when a worker's text is only that
+            output = stopped_findings(result, task.prompt)
+        else:
+            output = next((v for v in (result.aggregated_output, result.synthesized_output) if v and v.strip()), "")
+            output = output or "\n\n".join("[{}] {}".format(w.worker, w.output)
+                                            for w in result.worker_results if w.output and w.output.strip())
+    if not output or task.status != TaskStatus.COMPLETED:
+        error = error or f"Task {task.status}" + (" without output." if not output else ".")
+    if error:
+        head = f"Task {task.id} failed" if result and result.error else f"Task {task.id} status: {task.status}"
+        prefix += head + ":"
+    elif result and result.status in STOPPED:
+        prefix += f"Task {task.id} completed."
+    elif result:
+        prefix += (f"Task {task.id} completed.\nCost: ${result.total_cost:.4f}\n"
+                   f"Duration: {result.duration_seconds:.1f}s\n")
+
+    if result and output and (error or result.status in STOPPED):
+        early = answer_stopped_early(task, result.worker_results)
+        prefix += (f"\nPartial result ({result.status})."
+                   + " The worker stopped early to answer before time ran out." * early + "\n")
+    # Sanitizing model delimiters can expand the body. Rebuild whole fences
+    # from shorter inputs until the final answer (including the notice) fits.
+    size, reason = 24_000, 500
+    notice = "\n[truncated: open this task in the Swarm panel for the full text.]"
+    while True:
+        # The reason and the findings are both the workers' words: one fence.
+        summary = fence_untrusted("\n\n".join(filter(None, (error[:reason], output[:size]))), source=source)
+        answer = prefix + "\n" + summary
+        cut = len(output) > size or len(error) > reason
+        if cut:
+            answer += notice
+        if len(answer) < 32_000 and truncate_tool_result(answer) == answer:
+            return answer, bool(output) and not cut and bool(fence_spans(summary))
+        if size == reason == 0:
+            return prefix + notice, False
+        size, reason = min(size, len(output)) // 2, min(reason, len(error)) // 2
+
+
 # ── Research comparison ─────────────────────────────────────────────
 
 
