@@ -168,7 +168,9 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
         minutes = None
     if (minutes is None or minutes < 0 or isinstance(catchup_minutes, bool)
             or (not isinstance(catchup_minutes, str) and minutes != catchup_minutes)):
-        raise RefusedBeforeEffect("Error: catchup_minutes must be a finite whole number.")
+        raise RefusedBeforeEffect(
+            "Error: catchup_minutes must be a whole number of 0 or more. Use 0 for the default."
+        )
 
     scheduler = get_cron_scheduler()
     if scheduler is None:

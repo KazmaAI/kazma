@@ -204,7 +204,7 @@ skill or give the agent its tools. Install an Agent Skill instead.
 
 ### 5.2 Tool classification (`classify_mcp_tool`)
 
-MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:507–537`) examines the underlying tool name. Execution policy separately determines the approval required for a call.
+MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:522–552`) examines the underlying tool name. Execution policy separately determines the approval required for a call.
 
 | Category | Meaning |
 |---|---|

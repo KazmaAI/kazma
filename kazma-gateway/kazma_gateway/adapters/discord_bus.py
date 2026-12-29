@@ -151,7 +151,10 @@ class DiscordBusAdapter(BusAdapter):
         from kazma_core.observability.alert_card import is_operator_card
 
         content = message.content or ""
-        if is_operator_card(content):
+        from kazma_core.observability.digest_chat import Digest, draw
+        if isinstance(content, Digest):
+            text = draw("discord", content)
+        elif is_operator_card(content):
             text = drawn("discord", content, links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")

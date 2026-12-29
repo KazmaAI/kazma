@@ -136,6 +136,7 @@ CATALOG = {
     "settings.unavailable": ("Settings unavailable.", "الإعدادات غير متاحة."),
     "settings.preferences": ("Terminal preferences", "تفضيلات الطرفية"),
     "editor.not_open": ("This file is not open here, so nothing was saved.", "هذا الملف غير مفتوح هنا، فلم يُحفظ شيء."),
+    "editor.paste_marks": ("Not pasted. Replace special line separators with ordinary line breaks first.", "لم يُلصق النص. استبدل فواصل الأسطر الخاصة بفواصل أسطر عادية أولًا."),
     "editor.line_marks": ("Read only: a save here would change its mixed line ends, or a character such as a form feed or U+2028.", "للقراءة فقط: الحفظ هنا يغيّر نهايات أسطره المختلطة، أو محرفًا مثل محرف الصفحة الجديدة أو U+2028."),
     "editor.changed": ("The file changed on disk after you opened it. Press ^S again to replace it with your text.", "تغيّر الملف على القرص بعد فتحه. اضغط ^S مرة أخرى لاستبداله بنصك."),
     "editor.close": ("Unsaved changes. Press Esc again to discard them and close.", "تغييرات لم تُحفظ. اضغط Esc مرة أخرى لتجاهلها والإغلاق."),

@@ -161,7 +161,10 @@ class SlackBusAdapter(BusAdapter):
         from kazma_core.observability.alert_card import is_operator_card
 
         content = message.content or ""
-        if is_operator_card(content):
+        from kazma_core.observability.digest_chat import Digest, draw
+        if isinstance(content, Digest):
+            text = draw("slack", content)
+        elif is_operator_card(content):
             text = drawn("slack", content[:2900], links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")

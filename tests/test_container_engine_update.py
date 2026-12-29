@@ -62,9 +62,24 @@ def test_engine_check(case, code, words, monkeypatch, capsys):
     assert setup.run(["engine", "--upgrade", "--check", *flags]) == code
     out = capsys.readouterr().out
     assert words in out
+    if code == 1:
+        assert "kazma setup engine --upgrade --check" in out.splitlines()
     if case == "dry":
         assert "holds" in out and "restart" not in out
     assert len(calls) == int(case in ("moving", "paused", "offline", "trailing", "short", "unknown"))
+
+
+@pytest.mark.parametrize("code,report", [(1, "unreachable"), (0, "one line")])
+def test_a_failed_preview_points_to_the_check_only(monkeypatch, code, report):
+    output = []
+
+    def packages(run, mode):
+        assert mode == "preview"
+        return code, report
+
+    monkeypatch.setattr(ces, "_packages", packages)
+    assert ces.check_engine_versions(None, output.append, confirm=lambda: pytest.fail("unexpected prompt")) == 1
+    assert "\n".join(output).splitlines()[-1] == "kazma setup engine --upgrade --check"
 
 
 _STUBS = r"""

@@ -70,6 +70,37 @@ def test_deep_intent_and_nudge():
     assert again is None
 
 
+@pytest.mark.parametrize("ask", ["Deep research on batteries", "ابحث بعمق عن البطاريات"])
+@pytest.mark.parametrize("answer", ["No knowledge hits in any library", "# Knowledge search — 2 hit(s)"])
+def test_knowledge_search_is_a_search_for_research_depth(monkeypatch, ask, answer):
+    from kazma_core.agent.research_policy import should_nudge_more_sources, turn_sources
+
+    monkeypatch.setenv("KAZMA_RESEARCH_MIN_SOURCES", "2")
+    monkeypatch.setenv("KAZMA_RESEARCH_SOFT_NUDGE", "deep")
+    messages = [{"role": "user", "content": ask}]
+    calls = [
+        {"id": key, "function": {"name": "knowledge_search", "arguments": '{"query":"battery"}'}}
+        for key in ("a", "b")
+    ]
+    results = [{"tool_call_id": call["id"], "content": answer} for call in calls]
+
+    def tools():
+        return turn_sources([{"role": "assistant", "tool_calls": calls}], results)
+
+    errors = [dict(result, is_error=True) for result in results]
+    assert not turn_sources([{"role": "assistant", "tool_calls": calls}], errors)
+    assert should_nudge_more_sources(messages, tools(), research_on=True)
+    assert not should_nudge_more_sources(messages, tools(), research_on=False)
+    assert not should_nudge_more_sources(messages, tools(), research_on=True, already_nudged=True)
+
+    for key in ("one", "two"):
+        args = '{"url":"https://example.org/' + key + '"}'
+        calls.append({"id": key, "function": {"name": "read_url", "arguments": args}})
+        results.append({"tool_call_id": key, "content": "Full page"})
+        reminder = should_nudge_more_sources(messages, tools(), research_on=True)
+        assert bool(reminder) == (key == "one")
+
+
 def test_r4_route_hint_and_pipeline_prefer():
     from kazma_core.agent.research_policy import (
         deep_research_route_hint,
