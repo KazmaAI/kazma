@@ -896,10 +896,14 @@ class SettingsRouterBuilder:
 
             left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
             passwords = {}
-            for secret in ("webdav.password", "ftp.password", "s3.secret_key"):
-                password = req.get(secret.replace(".", "_"))
+            for key, field in (
+                ("backups.offsite.webdav.password", "webdav_password"),
+                ("backups.offsite.ftp.password", "ftp_password"),
+                ("backups.offsite.s3.secret_key", "s3_secret_key"),
+            ):
+                password = req.get(field)
                 if isinstance(password, str) and password.strip() and not is_masked_secret_placeholder(password.strip()):
-                    passwords["backups.offsite." + secret] = password
+                    passwords[key] = password
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
                 ("backups.offsite.s3.endpoint", "s3_endpoint"),
