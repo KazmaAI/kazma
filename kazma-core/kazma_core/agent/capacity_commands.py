@@ -60,8 +60,7 @@ def capacity_command_enables_yolo(text: str, *, require_slash: bool = True) -> b
     """Whether applying this command would increase approval-bypass privileges."""
     if not is_capacity_command(text, require_slash=require_slash):
         return False
-    command, _body = _split_command_and_body(text)
-    parsed = _parse(command)
+    _, _, parsed = _capacity_request(text)
     return bool(parsed and parsed.get("action") == "on" and parsed.get("yolo"))
 
 
@@ -93,6 +92,12 @@ def _command_arity(parts: list[str]) -> int:
     return 0
 
 
+def _command_line(text: str) -> tuple[str, str]:
+    """Only CR and LF separate a command from a pasted task."""
+    first, _, body = text.strip().replace("\r\n", "\n").replace("\r", "\n").partition("\n")
+    return first, body
+
+
 def _split_command_and_body(text: str) -> tuple[str, str]:
     """Peel `/long mission` (etc.) off a pasted task body.
 
@@ -101,7 +106,7 @@ def _split_command_and_body(text: str) -> tuple[str, str]:
     `/long bananas` → whole string, empty body (help path).
     """
     stripped = (text or "").strip()
-    first, _, body = stripped.replace("\r\n", "\n").replace("\r", "\n").partition("\n")
+    first, body = _command_line(stripped)
     parts = first.split()
     n = _command_arity(parts)
     if n <= 0:
@@ -112,6 +117,44 @@ def _split_command_and_body(text: str) -> tuple[str, str]:
         sp = rest.split(None, 1)
         rest = sp[1] if len(sp) > 1 else ""
     return " ".join(parts[:n]), "\n".join((rest, body)).strip()
+
+
+def _capacity_request(text: str) -> tuple[str, str, dict[str, Any] | None]:
+    """Read the same command for the gateway admin check and for execution.
+
+    A bare preset can head a pasted task. An explicit grant such as
+    /long yolo on is a complete instruction in its own right.
+    """
+    from kazma_core.agent.command_catalog import command_ending
+
+    command, body = _split_command_and_body(text)
+    line = _command_line(text)[0].lower().split()
+    unrestricted = line[0].lstrip("/") == "unrestricted"
+    combined = line[0].lstrip("/") == "long" and line[1:2] == ["yolo"]
+    index = 1 if unrestricted else 2
+    if not (unrestricted or combined) or len(line) <= index or line[index] in _OFF | _STATUS:
+        return command, body, _parse(command)
+
+    word, extra = command_ending(text.lower().split(), index)
+    if word.isdigit():
+        from unicodedata import digit
+
+        word = "".join(str(digit(c)) for c in word).lstrip("0") or "0"
+    prefix = "/unrestricted" if unrestricted else "/long yolo"
+    if word in _ON | _OFF | _STATUS:
+        command = f"{prefix} {word}"
+        if word in _ON and extra:
+            return command, "", {"action": "incomplete"}
+        return command, "", _parse(command)
+    if unrestricted:
+        return prefix, "", {"action": "incomplete"}
+    if word in _MISSION_ALIASES | _PRESETS or word.isdigit():
+        # A task preset permits a pasted body, never an inline continuation.
+        if command_ending(line, index)[1]:
+            return prefix, "", {"action": "incomplete"}
+        command = f"{prefix} {word}"
+        return command, _command_line(text)[1].strip(), _parse(command)
+    return command, body, _parse(command)
 
 
 def apply_capacity_command(
@@ -125,7 +168,16 @@ def apply_capacity_command(
     if not thread_id or not is_capacity_command(text, require_slash=require_slash):
         return CapacityCommandResult(handled=False, reply="")
 
-    cmd, body = _split_command_and_body(text)
+    cmd, body, parsed = _capacity_request(text)
+    if parsed and parsed["action"] == "incomplete":
+        from kazma_core.language_lock import in_their_language
+
+        tail = " ".join(text.split()[len(cmd.split()):])
+        return CapacityCommandResult(
+            handled=True, action="error",
+            reply=in_their_language(tail, f"Nothing changed. Send only `{cmd}` to enable this mode.",
+                                    f"لم يتغيّر شيء. لتفعيل هذا الوضع أرسل فقط `{cmd}`."),
+        )
     text = cmd
 
     def _out(result: CapacityCommandResult) -> CapacityCommandResult:
@@ -133,7 +185,6 @@ def apply_capacity_command(
             result.rewrite_user_text = body
         return result
 
-    parsed = _parse(text)
     if parsed is None:
         return CapacityCommandResult(
             handled=True,

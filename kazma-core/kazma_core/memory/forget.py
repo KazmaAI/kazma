@@ -2295,7 +2295,8 @@ def _inherit_fact_keepouts(conn: sqlite3.Connection, source: list[str], targets:
     return sum(len(v) for v in by_tenant.values())
 
 
-def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str, turn_uid: str = "") -> bool:
+def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str, turn_uid: str = "",
+                  conn: sqlite3.Connection | None = None) -> bool:
     """Keep a turn not yet written out of memory: the ledger row its writer
     asks first (:func:`refuses_write`), under every key of its chat.
 
@@ -2320,7 +2321,9 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
     keys = chat_keys(session_key, tenant_id=owner) or [session_key]
     seq = forget_journal.append("turn", tenant_id=owner, session_key=session_key, turn_number=int(turn),
                                 question_sha=sha, turn_uid=turn_uid, detail=forget_journal.keys_detail(keys))
-    conn = _open()
+    own = conn is None
+    if conn is None:
+        conn = _open()
     try:
         with conn:
             conn.executemany(
@@ -2331,7 +2334,8 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
             )
             forget_journal.mark_applied(conn, seq)
     finally:
-        conn.close()
+        if own:
+            conn.close()
     return True
 
 
@@ -2582,7 +2586,7 @@ def _apply_mentions(conn: sqlite3.Connection, *, tenant: str, found: dict[str, A
     conn.commit()
     _remirror_facts(conn, changed)
     remote = [_delete_remote_vector(conn, bid, tenant) for bid in facts]
-    _scrub_ops_ids(facts, list(found.get("queue") or []), space=tenant)
+    _scrub_ops_ids(conn, facts, list(found.get("queue") or []), space=tenant)
     return {"facts": changed, "remote_deleted": all(remote)}
 
 
@@ -2635,7 +2639,7 @@ def _scrub_legacy_ids(conn: sqlite3.Connection, episode_ids: list[str], entity_i
                      f"WHERE id IN ({','.join('?' for _ in entity_ids)})", entity_ids)
 
 
-def _scrub_ops_ids(fact_ids: list[str], queue_ids: list[str], *, space: str | None) -> None:
+def _scrub_ops_ids(conn: sqlite3.Connection, fact_ids: list[str], queue_ids: list[str], *, space: str | None) -> None:
     """The operations database: the audit log loses the facts' values, and
     each queued turn holding what is forgotten loses its text -- one of the
     forget's own *space* (as :func:`_scrub_queue`)."""
@@ -2669,7 +2673,7 @@ def _scrub_ops_ids(fact_ids: list[str], queue_ids: list[str], *, space: str | No
                 session = str(payload.get("session_id") or "")
                 turn = int(payload.get("turn") or 0)
                 if not keep_turn_out(
-                        session, turn, str(payload.get("user_text") or ""),
+                        session, turn, str(payload.get("user_text") or ""), conn=conn,
                         tenant_id=space_of_record(payload.get("tenant_id")), turn_uid=turn_uid_of(payload)):
                     raise RuntimeError("could not ledger a queued turn")
                 payload.update(user_text="", assistant_text="", forgotten=True)

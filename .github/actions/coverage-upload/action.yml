@@ -24,4 +24,4 @@ runs:
         files: coverage.xml
         flags: ${{ inputs.flag }}
         disable_search: true
-        fail_ci_if_error: false
+        fail_ci_if_error: true  # the report job of coverage.yml says it
