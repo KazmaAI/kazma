@@ -590,7 +590,7 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     if isinstance(payload.get("answered_by"), list):
         item["answered_by"] = list(payload["answered_by"])
         item["answered_by_names"] = list(payload.get("answered_by_names") or [])
-    if item["mechanism"] == "swarm_bus":
+    if item["mechanism"] in WORKER_CARD_MECHANISMS:
         item.update(always_ask=True, yolo_allowed=False, worker_tip=payload.get("worker_tip", ""))
     return json_card(item)
 

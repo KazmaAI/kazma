@@ -170,8 +170,8 @@ def test_bridge_card_keeps_the_call_or_warns_alongside_the_reason(cut):
     assert dashboard["card_notes"] == expected
     assert chat.get("args") == dashboard["arguments"] == ({} if cut else args)
     assert chat["card_notes"] == expected
-    if cut:
-        assert not chat["yolo_allowed"] and not dashboard["yolo_allowed"]
+    for card in (chat, dashboard):  # one call, one decision: no button that promises more
+        assert card["always_ask"] and not card["yolo_allowed"]
 
 
 def test_direct_mcp_without_notes_uses_the_approval_floor(monkeypatch):
