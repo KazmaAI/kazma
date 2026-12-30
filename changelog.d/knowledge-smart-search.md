@@ -1,7 +1,7 @@
 ## Knowledge smart search recognizes technical questions in Arabic and English (2026-12-30)
 
-**Memory** · Smart search now checks additional libraries for short technical questions and Arabic questions with English terms.
+**Memory** · With smart search on, Kazma also looks in your other libraries for short technical questions and for technical questions in Arabic.
 
-With smart search on, questions about installing software can reach other
-active libraries with content in the same space. “I need some rest tonight”
-and “How do I cook rice?” stay with the libraries selected for every turn.
+Questions such as “how install?”, “Why does my build fail?” and «شلون أثبت البرنامج؟» now reach every active library of the same space that has content.
+Everyday questions such as “How do I cook rice?” stay with the libraries you selected for every turn.
+A technical question in words that Kazma does not know as technical also stays with those libraries.

@@ -143,7 +143,7 @@ def _check_selection(rows, column, max_misses):
     assert len(missed) <= max_misses and not extra, f"{len(missed)} missed {missed}, {len(extra)} extra {extra}"
 
 
-@pytest.mark.parametrize(("column", "max_misses"), [(1, 3), (2, 4)], ids=["en", "ar"])
+@pytest.mark.parametrize(("column", "max_misses"), [(1, 0), (2, 0)], ids=["en", "ar"])
 def test_technical_intent(column, max_misses):
     assert len({row[column] for row in QUESTIONS + HELD_OUT}) == 120
     for rows, size in ((QUESTIONS, 80), (HELD_OUT, 40)):
@@ -174,6 +174,15 @@ def test_selection_catches_both_kinds_of_error(monkeypatch, always):
     (True, "What does this option do?", "وش فايدة هالخيار بالإعدادات؟"),
     (True, "How to clear the cache?", "شلون أمسح الكاش؟"),
     (True, "How do I use the command line?", "شلون أستعمل سطر الأوامر؟"),
+    (True, "Where are the log files?", "وين أحصل ملفات السجل؟"),
+    (True, "how can I roll back a migration?", "كيف أحدث النظام؟"),
+    (True, "The script throws a KeyError", "يطلع لي TypeError"),
+    (True, "I need a reverse proxy", "ما المنفذ الذي يستخدمه بوستجرس؟"),
+    (True, "Which environment variables does it read?", "ما هي متغيرات البيئة؟"),
+    (True, "How do I connect Telegram?", "شلون أربط تيليجرام؟"),
+    (True, "Who changed this file last?", "أقدر أفتح مجلدين؟ وين المجلدات؟"),
+    (True, "Which model can I use?", "ليش الشاشة ما تشتغل؟"),
+    (True, "Which repositories are there?", "شنو رقم المنفذ؟ ما يفتح"),
     (False, "When does the TV program run?", "متى يشتغل البرنامج على التلفزيون؟"),
     (False, "Can you run the radio program again?", "شغل البرنامج الإذاعي"),
     (False, "Why is my bill wrong? Error on invoice 504", "خطأ في الفاتورة رقم ٤٠٤"),
@@ -182,6 +191,15 @@ def test_selection_catches_both_kinds_of_error(monkeypatch, always):
     (False, "What is the program tonight?", "شلون أشوف هالبرنامج بالتلفزيون؟"),
     (False, "Did you open the windows?", "من راح يتولى استضافة الضيوف؟"),
     (False, "rest, install, error", "ثبت، ركب، خطأ"),
+    (False, "The bank refused my application", "تطبيق القانون الجديد يبدأ الشهر القادم"),
+    (False, "The bus service failed us", "خدمة الباص فشلت"),
+    (False, "Which token of love?", "كيف أثبت خزانة الملفات في الجدار؟"),
+    (False, "The troops' deployment", "الدكتور كتب شي في ملفي؟"),
+    (False, "The film's runtime", "كيف أستخدم التمر في الحلويات؟"),
+    (False, "The update", "التحديث"),
+    (False, "She put the file on the table", "الملف على الطاولة"),
+    (False, "I made error 3 in the exam", "خطأ ٣ في الامتحان"),
+    (False, "An act of terror", "البرنامج يبدأ الساعة تسع"),
     (False, "The capital of Peru", "من هي المعلمة؟"),
 ])
 def test_word_boundaries_and_context(technical, english, arabic):
