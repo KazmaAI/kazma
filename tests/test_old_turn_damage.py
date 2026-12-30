@@ -505,6 +505,130 @@ def _queued(mem) -> list[str]:
 
 
 @pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("start_on", [True, False])
+def test_relearn_all_25_once(mem, monkeypatch, caplog, lang, start_on):
+    from kazma_core.memory import old_turn_damage as damage
+    from kazma_core.memory import worker_bootstrap
+
+    turns = _shared_number(mem, lang)
+    # The same old forget emptied 25 other turns of its number, each at its own time.
+    def copies(table, clock, key):
+        row = dict(mem.db.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone())
+        ids = [key, *(f"{key}-{n:02}" for n in range(1, 25))]
+        for ident in ids[1:]:
+            row["id"] = ident
+            row[clock] += 60
+            mem.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                           list(row.values()))
+        return ids
+
+    expected = copies("episodes", "created_at", turns["second"])
+    ids = copies("beliefs", "valid_from", "b_second")
+    mem.db.commit()
+    runs = []
+    real = damage.run_old_damage_pass
+    monkeypatch.setattr(damage, "run_old_damage_pass", lambda: runs.append(real()) or runs[-1])
+    monkeypatch.setattr(damage, "_relearn_on", lambda: start_on)
+    caplog.set_level(logging.INFO, logger=damage.__name__)
+    sweep = worker_bootstrap._repair_old_turn_damage
+    if not start_on:
+        for _ in range(3):
+            sweep()
+        assert len(runs) == 2 and not _queued(mem)
+        start_on = True  # no memory row changes
+    sizes = []
+    for _ in range(5):
+        sweep()
+        sizes.append(len(_queued(mem)))
+    assert sizes == [10, 20, 25, 25, 25]
+    assert sorted(_queued(mem)) == sorted(expected)
+    assert turns["first"] not in _queued(mem)
+    counts = _counts(mem)
+    assert (counts["facts_emptied"], counts["facts_turns"], counts["relearn_queued"]) == (25, 25, 25)
+    assert sorted(runs[0]["facts_ids"]) == sorted(ids)
+    assert (runs[0]["facts_emptied"], runs[0]["facts_turns"]) == (25, 25)
+    assert all((r["facts_emptied"], r["facts_turns"], r["facts_ids"]) == (0, 0, []) for r in runs[1:])
+    assert caplog.text.count("25 fact(s) of 25 remembered turn(s)") == 1
+    logged = [word.rstrip(",)") for word in caplog.text.split() if word.startswith("b_second")]
+    assert sorted(logged) == sorted(ids)
+
+
+def test_relearn_refusal_keeps_the_sweep_awake(mem, monkeypatch):
+    from kazma_core.memory import old_turn_damage, task_queue, worker_bootstrap
+
+    eid = _shared_number(mem, "en")["second"]
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    with monkeypatch.context() as m:
+        m.setattr(task_queue, "enqueue_task", lambda *a, **kw: None)
+        for _ in range(3):
+            worker_bootstrap._repair_old_turn_damage()
+            assert _counts(mem)["relearn_queued"] == 0
+    for _ in range(2):
+        worker_bootstrap._repair_old_turn_damage()
+    assert _queued(mem) == [eid]
+    assert _counts(mem)["facts_turns"] == 1
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("filler", [True, False])
+def test_relearn_legacy_not_now_once(mem, monkeypatch, lang, filler):
+    from kazma_core.memory import old_turn_damage
+
+    eid = _shared_number(mem, lang)["second"]
+    assert _pass()["facts_turns"] == 1
+    mem.db.execute("UPDATE episodes SET metadata_json = json_set(metadata_json, "
+                   "'$.facts_emptied_by_number.relearn', 'not_now') WHERE id = ?", (eid,))
+    if filler:
+        mem.db.execute("UPDATE episodes SET user_text = ? WHERE id = ?", ("ok" if lang == "en" else "تم", eid))
+    mem.db.commit()
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    assert _pass()["facts_ids"] == []
+    assert _meta(mem, eid)[old_turn_damage.FACTS_MARK_KEY]["relearn"] == ("blocked" if filler else "queued")
+    monkeypatch.setattr("kazma_core.memory.config.memory_rule", lambda: pytest.fail("revisited a closed turn"))
+    assert not _pass()["waiting"]
+    assert _queued(mem) == ([] if filler else [eid])
+
+
+@pytest.mark.parametrize("reason", ["turn", "chat", "fact", "entry", "same_turn_entry", "ledger"])
+def test_relearn_checks_forgets_again(mem, monkeypatch, reason):
+    from kazma_core.memory import old_turn_damage, worker_bootstrap
+
+    eid = _shared_number(mem, "en")["second"]
+    assert _pass()["facts_turns"] == 1
+    key = "gw-telegram-77"
+    if reason == "turn":
+        assert forget.forget_episode(eid, tenant_id="default")["ok"]
+    elif reason == "chat":
+        assert forget.set_chat_remembered(key, False, tenant_id="default")["ok"]
+    elif reason == "ledger":
+        assert forget.set_chat_remembered(key, False, tenant_id="default")["ok"]
+        held = [(9, forget.question_sha(TWO["en"][1][0]), "")]
+        assert forget.set_chat_remembered(key, True, tenant_id="default", turns=held)["ok"]
+    elif reason == "fact":
+        _journaled(mem, "mentions", time.time(), detail=json.dumps({"facts": ["b_second"]}))
+    elif reason == "same_turn_entry":
+        # A different fact of this turn was removed later, with a member's entry.
+        at = mem.db.execute("SELECT created_at FROM episodes WHERE id = ?", (eid,)).fetchone()[0]
+        _old_fact(mem, "b_member", key, 9, "pet", "Miso", at)
+        later = time.time() + 300
+        rows = mem.db.execute("SELECT * FROM beliefs WHERE id = 'b_member'").fetchall()
+        assert forget._forget_fact_rows(mem.db, rows, now=later) == ["b_member"]
+        mem.db.commit()
+        _journaled(mem, "entry", later, session_key="member")
+    else:
+        _journaled(mem, "entry", time.time(), session_key="member")
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    for _ in range(3):
+        worker_bootstrap._repair_old_turn_damage()
+    assert _queued(mem) == []
+    if reason == "chat":
+        # This turn predates the exclusion. Lifting it only changes the ledger.
+        assert forget.set_chat_remembered(key, True, tenant_id="default")["ok"]
+        worker_bootstrap._repair_old_turn_damage()
+        assert _queued(mem) == [eid]
+
+
+@pytest.mark.parametrize("lang", LANGS)
 def test_relearning_is_off_unless_the_owner_turns_it_on(mem, monkeypatch, lang):
     from kazma_core.memory import config as memory_config
     from kazma_core.memory.old_turn_damage import RELEARN_KEY
@@ -564,7 +688,8 @@ def test_relearning_waits_where_a_forget_by_text_came_after_the_turn(mem, monkey
                         lambda: {**real(), "v2": {**(real().get("v2") or {}), "relearn_emptied_facts": True}})
     assert _pass()["relearn_queued"] == 0
     assert _queued(mem) == []
-    assert _meta(mem, turns["second"])["facts_emptied_by_number"]["relearn"] == "not_now"
+    assert _meta(mem, turns["second"])["facts_emptied_by_number"]["relearn"] == "blocked"
+    assert not _pass()["waiting"] and _queued(mem) == []
 
 
 def test_the_setting_is_a_switch():
