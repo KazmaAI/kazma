@@ -41,7 +41,7 @@ from kazma_core.memory.limits import episode_text
 from kazma_core.memory.entity_resolution import slug as _slug
 from kazma_core.safety.prompt_fence import format_untrusted_block
 from kazma_core.security.platform_rbac import valid_tenant_id
-from kazma_core.spaces.scope import OWNER_SPACE_ID
+from kazma_core.spaces.scope import space_of_record
 
 logger = logging.getLogger(__name__)
 
@@ -211,12 +211,14 @@ def _backfill_client() -> Any:
     return registry.get_client()
 
 
-def _source_tenant(row: sqlite3.Row) -> str | None:
-    """Only a schema without a tenant column predates tenants. V1 allowed mixed case and dots."""
-    if "tenant_id" not in row.keys():
-        return OWNER_SPACE_ID
-    value = row["tenant_id"]
-    return value if isinstance(value, str) and value == value.strip() and valid_tenant_id(value) else None
+def _source_tenant(row: sqlite3.Row, stats: dict[str, Any] | None = None) -> str | None:
+    """The space of an old row. One that names none is the owner's (``space_of_record``), counted in
+    *stats*: V1's chat apps and background pass wrote no tenant. None: a name no space can have."""
+    named = str((row["tenant_id"] if "tenant_id" in row.keys() else None) or "").strip()
+    if stats is not None and not named:
+        stats["no_space_named"] += 1
+    tenant = space_of_record(named)
+    return tenant if valid_tenant_id(tenant) else None
 
 
 def _quarantine(stats: dict[str, Any], table: str, src_id: str) -> None:
@@ -458,7 +460,7 @@ def _open_primary() -> sqlite3.Connection:
 def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_beliefs: bool = True) -> dict[str, Any]:
     """Migrate legacy `memories` rows → V2 `episodes` + LLM-extract beliefs."""
     stats = {"memories_seen": 0, "episodes_inserted": 0, "skipped": 0, "beliefs_extracted": 0,
-             "quarantined": 0, "quarantined_rows": []}
+             "no_space_named": 0, "quarantined": 0, "quarantined_rows": []}
     legacy = _open_legacy_memory()
     if legacy is None:
         logger.info("[backfill] no legacy memory.db found — skipping memories→episodes")
@@ -478,7 +480,7 @@ def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_belie
         for r in rows:
             stats["memories_seen"] += 1
             src_id = str(r["id"])
-            tenant = _source_tenant(r)
+            tenant = _source_tenant(r, stats)
             if tenant is None:
                 _quarantine(stats, "memories", src_id)
                 continue
@@ -535,7 +537,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, Any]:
     stats = {
         "nodes_seen": 0, "entities_inserted": 0,
         "edges_seen": 0, "beliefs_inserted": 0, "skipped": 0,
-        "quarantined": 0, "quarantined_rows": [],
+        "no_space_named": 0, "quarantined": 0, "quarantined_rows": [],
     }
     legacy = _open_legacy_graph()
     if legacy is None:
@@ -550,7 +552,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, Any]:
         archived = {str(r[0]) for r in primary.execute("SELECT id FROM beliefs_archive")}
 
         # ── kg_nodes → entities ──
-        # Keep even an unresolved node's ownership so an edge cannot borrow its label.
+        # With each node's space, so an edge never borrows another space's label.
         node_lookup: dict[str, tuple[str, str | None]] = {}
         if "kg_nodes" in tables:
             nodes = legacy.execute("SELECT * FROM kg_nodes").fetchall()
@@ -560,7 +562,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, Any]:
                 ent_id = entity_row_id(src_id)
                 etype = n["entity_type"] if "entity_type" in n.keys() else "concept"
                 name = n["label"] or n["id"]
-                tenant = _source_tenant(n)
+                tenant = _source_tenant(n, stats)
                 node_lookup[src_id] = (name, tenant)
                 if tenant is None:
                     _quarantine(stats, "kg_nodes", src_id)
@@ -689,13 +691,15 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, Any]:
             for e in edges:
                 stats["edges_seen"] += 1
                 src_id = str(e["id"])
-                tenant = _source_tenant(e)
-                raw_subj, raw_obj = str(e["source_id"]), str(e["target_id"])
-                subject, source_space = node_lookup.get(raw_subj, (raw_subj, tenant))
-                obj, target_space = node_lookup.get(raw_obj, (raw_obj, tenant))
-                if tenant is None or source_space != tenant or target_space != tenant:
+                tenant = _source_tenant(e, stats)
+                if tenant is None:
                     _quarantine(stats, "kg_edges", src_id)
                     continue
+                # V1 kept one node for every space ("user"), under its last writer's: the edge says whose
+                # the fact is. Another space's node is named by its id, as a node that is not there.
+                raw_subj, raw_obj = str(e["source_id"]), str(e["target_id"])
+                subject, obj = (label if space == tenant else raw for raw in (raw_subj, raw_obj)
+                                for label, space in [node_lookup.get(raw, (raw, tenant))])
                 relation = e["relation_type"] or "related"
                 pred = relation.strip().lower().replace(" ", "_") or "related"
                 # SKIP structural edges (has_memory, tagged, has_fact, ...)
@@ -782,8 +786,8 @@ def run_backfill(*, dry_run: bool = False, extract_beliefs: bool = True) -> dict
         mem_stats = _backfill_memories_to_episodes(primary, extract_beliefs=extract_beliefs)
         graph_stats = _backfill_graph_to_beliefs(primary)
         combined = {"memories": mem_stats, "graph": graph_stats, "forgotten_rows_deleted": forgotten}
-        logger.info("[backfill] complete: %d memories and %d graph rows quarantined",
-                    mem_stats["quarantined"], graph_stats["quarantined"])
+        logger.info("[backfill] complete: %d rows named no space (the owner's), %d were left in V1",
+                    *(mem_stats[k] + graph_stats[k] for k in ("no_space_named", "quarantined")))
         return combined
     finally:
         primary.close()

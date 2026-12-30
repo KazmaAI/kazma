@@ -410,7 +410,10 @@ def _people(registry: dict[str, Any]) -> set[str]:
     return known
 
 
-_ENTRY_FIELDS = frozenset(spec.split(":$.")[-1] for rule in MOVE_RULES.values() for spec in rule.entries)
+#: A recorded change's values: a fact's object, which may be a member's entry ("reports to me").
+_CHANGE_VALUES = ("old_value", "new_value")
+_ENTRY_FIELDS = frozenset(spec.split(":$.")[-1] for rule in MOVE_RULES.values() for spec in rule.entries).union(
+    _CHANGE_VALUES)
 _JSON_COLUMNS = {
     "sessions": "messages", "spool": "payload", "beliefs_archive": "original_belief_json",
     "episodes": "metadata_json", "beliefs": "metadata_json",
@@ -424,7 +427,8 @@ def _column_key(move: MoveRule, table: str, column: str) -> str | None:
     work = _VAULT_STAMP if table == "the vault" else move.work
     if work.startswith(column + ":$."):
         return work
-    if column in move.entries or column in ACCOUNT_FIELDS or column == _JSON_COLUMNS.get(table):
+    if (column in move.entries or column in ACCOUNT_FIELDS or column == _JSON_COLUMNS.get(table)
+            or (table == "memory_changes" and column in _CHANGE_VALUES)):
         return column
     return None
 
@@ -436,8 +440,15 @@ def _child_key(parent: str | None, key: str) -> str | None:
     if parent == "original_belief_json":
         return key if key in ("subject", "object", "metadata_json") else None
     if parent == "metadata_json":
-        return key if key in ("said_by", "not_again") else None
-    if parent in ("", "channel_values") and key in ("channel_values", "_post_turn_memory", "opened", "__interrupt__"):
+        return key if key in ("said_by", "not_again", "operator_edit") else None
+    if parent == "operator_edit":  # what an edit on the Memory page replaced
+        return key if key == "previous" else None
+    if parent == "previous":
+        return key if key in ("said_by", "subject", "object") else None
+    if parent == "__start__":  # a turn's first checkpoint keeps its whole input here
+        parent = ""
+    if parent in ("", "channel_values") and key in ("channel_values", "__start__", "_post_turn_memory", "opened",
+                                                    "__interrupt__"):
         return key
     if parent in _CHAT_PARTS or parent in ("", "channel_values", "__interrupt__"):
         if key in _CHAT_PARTS:

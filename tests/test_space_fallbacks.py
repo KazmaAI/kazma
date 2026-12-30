@@ -438,7 +438,7 @@ def test_turn_writers_that_every_caller_names_take_no_default() -> None:
 
 
 def test_the_v1_backfill_writes_the_owners_facts(tmp_path, monkeypatch) -> None:
-    """Only schemas from before tenant columns existed imply the owner's space."""
+    """Rows written before spaces name none: they are the owner's."""
     import sqlite3
     from contextlib import closing, contextmanager
     from types import SimpleNamespace

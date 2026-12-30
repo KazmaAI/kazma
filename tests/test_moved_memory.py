@@ -77,17 +77,22 @@ def test_opaque_words(tmp_path, text):
         changed = json.loads(move._rewrite(raw, incoming.swap, key)[1])
         msg = (changed if key == "messages" else changed["messages"])[0]
         assert msg == {**message, "author": "new", "parts": [{"payload": {"asker": "new", "args": user}}]}
-    state = {"channel_values": {"messages": [message], "scratchpad": user}}
+    turn = {"messages": [message], "scratchpad": user}
+    state = {"channel_values": {**turn, "__start__": turn}}
     for walk in (move._rewrite_state, move._rewrite):
         values = walk(state, incoming.swap)[1]["channel_values"]
-        assert values["scratchpad"] == user and values["messages"][0] == msg
+        for part in (values, values["__start__"]):
+            assert part["scratchpad"] == user and part["messages"][0] == msg
 
 
 def test_fact_slots(tmp_path):
     export = move._Export("s", "old", {"old", "gone"}, lambda: 0)
     incoming = move._Import("old", "new", {"here"})
     text = "member_count = 0  # أنا ساكن في شارع رقم 0"
-    meta = json.dumps({"said_by": "gone", "fact_text": '{"author":"old"}', "note": {"author": "here"}})
+    edited = {"said_by": "gone", "subject": "member_old", "predicate": "member_gone", "object": text}
+    meta = json.dumps({"said_by": "gone", "fact_text": '{"author":"old"}', "note": {"author": "here"},
+                       "operator_edit": {"at": 1, "previous": edited},
+                       "not_again": [["member_gone", "member_gone", "member_old"]]})
     for table in ("beliefs", "beliefs_archive"):
         rule = move.MOVE_RULES["memory_state.db", table]
 
@@ -107,9 +112,21 @@ def test_fact_slots(tmp_path):
         if table == "beliefs_archive":
             got = json.loads(got["original_belief_json"])
         assert (got["subject"], got["object"]) == ("member_new", text)
-        assert json.loads(got["metadata_json"]) == {**json.loads(meta), "said_by": identity.DEPARTED_ACCOUNT}
-        with pytest.raises(move.SpaceMoveRefused, match="person of this install"):
-            incoming.check_row(rule, row(metadata_json='{"said_by":"here"}'), table)
+        edit = {"at": 1, "previous": {**edited, "said_by": identity.DEPARTED_ACCOUNT, "subject": "member_new"}}
+        assert json.loads(got["metadata_json"]) == {**json.loads(meta), "said_by": identity.DEPARTED_ACCOUNT,
+                                                    "operator_edit": edit,
+                                                    "not_again": [["member_departed", "member_gone", "member_new"]]}
+        for bad in ({"said_by": "here"}, {"operator_edit": {"previous": {"said_by": "here"}}}):
+            with pytest.raises(move.SpaceMoveRefused, match="person of this install"):
+                incoming.check_row(rule, row(metadata_json=json.dumps(bad)), table)
+    rule, table = move.MOVE_RULES["memory_state.db", "memory_changes"], "memory_changes"
+    change = {"subject": "nadia", "predicate": "member_gone", "old_value": "member_gone", "new_value": "member_old"}
+    for walk, want in ((export, {"old_value": "member_departed"}), (incoming, {"new_value": "member_new"})):
+        change = {k: move._rewrite(v, walk.swap, move._column_key(rule, table, k))[1] for k, v in change.items()}
+        assert change == {**change, **want, "predicate": "member_gone"}
+    incoming.check_row(rule, {"old_value": text}, table)
+    with pytest.raises(move.SpaceMoveRefused, match="another member"):
+        incoming.check_row(rule, {"old_value": "member_here"}, table)
 
 
 @pytest.fixture
@@ -147,14 +164,16 @@ def test_unknown_space(legacy):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE kg_nodes(id TEXT, entity_type TEXT, label TEXT, content TEXT, tenant_id TEXT)")
         db.executemany("INSERT INTO kg_nodes VALUES (?, 'memory_chunk', ?, 'My name is Omar', ?)",
-                       [("lost", "unknown", None), ("a", "Alice", "a"), ("b", "Bob", "b")])
+                       [("lost", "unknown", "bad/id"), ("a", "Alice", "a"), ("b", "Bob", "b"), ("old", "Omar", None)])
         db.execute("CREATE TABLE kg_edges(id TEXT, source_id TEXT, target_id TEXT, relation_type TEXT, tenant_id TEXT)")
-        db.executemany("INSERT INTO kg_edges VALUES (?, 'a', ?, 'knows', ?)",
-                       [("blank", "a", ""), ("mixed", "b", "a"), ("missing", "lost", "a")])
+        db.executemany("INSERT INTO kg_edges VALUES (?, ?, ?, 'knows', ?)",
+                       [("blank", "old", "a", ""), ("mixed", "a", "b", "a"), ("bad", "a", "a", "bad/id")])
     stats = backfill.run_backfill(extract_beliefs=False)["graph"]
-    assert stats["quarantined"] == 4
-    assert set(stats["quarantined_rows"]) == {"kg_nodes:lost", "kg_edges:blank", "kg_edges:mixed", "kg_edges:missing"}
-    assert stats["entities_inserted"] == stats["beliefs_inserted"] == 2
+    assert stats["quarantined"] == 2 and set(stats["quarantined_rows"]) == {"kg_nodes:lost", "kg_edges:bad"}
+    assert stats["no_space_named"] == 2 and stats["entities_inserted"] == 3
+    # Another space's node goes by its id, never its label.
+    assert set(map(tuple, legacy.db.execute("SELECT tenant_id, subject, object FROM beliefs WHERE predicate = 'knows'"))
+               ) == {("default", "omar", "a"), ("a", "alice", "b")}
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT content FROM kg_nodes WHERE id='lost'").fetchone() == ("My name is Omar",)
         assert db.execute("SELECT count(*) FROM kg_edges").fetchone() == (3,)
@@ -164,23 +183,24 @@ def test_model_batches(legacy, monkeypatch):
     with closing(sqlite3.connect(legacy.dir / "memory.db")) as db, db:
         db.execute("CREATE TABLE memories(id TEXT, content TEXT, tenant_id TEXT)")
         db.executemany("INSERT INTO memories VALUES (?, ?, ?)", [
-            ("a", "I like apricots", "A"), ("b", "أحب البرتقال", "b"), ("lost", "I like cherries", "  "),
+            ("a", "I like apricots", "A"), ("b", "أحب البرتقال", "b"), ("old", "I like figs", None),
             ("bad", "I like cherries", "bad/id")])
     batches = []
 
     def chat(messages, **kw):
         text = messages[-1]["content"]
         batches.append(text)
-        obj = "apricots" if "apricots" in text else "البرتقال"
+        obj, = (word for word in ("apricots", "البرتقال", "figs") if word in text)
         return json.dumps({"beliefs": [{"predicate": "likes", "object": obj}]})
 
     client = SimpleNamespace(chat=AsyncMock(side_effect=chat))
     monkeypatch.setattr(backfill, "_backfill_client", lambda: client)
     monkeypatch.setattr(llm_ledger, "arecord_llm_call", AsyncMock())
     stats = backfill.run_backfill()["memories"]
-    assert len(batches) == 2 and all(("apricots" in t) != ("البرتقال" in t) and "cherries" not in t for t in batches)
-    assert stats["quarantined"] == 2 and set(stats["quarantined_rows"]) == {"memories:lost", "memories:bad"}
-    assert stats["episodes_inserted"] == stats["beliefs_extracted"] == 2
+    assert len(batches) == 3 and not any("cherries" in t for t in batches)
+    assert stats["quarantined_rows"] == ["memories:bad"] and stats["no_space_named"] == 1
+    assert stats["episodes_inserted"] == stats["beliefs_extracted"] == 3
     assert backfill.run_backfill()["memories"]["beliefs_extracted"] == 0
-    assert len(batches) == 2
-    assert dict(legacy.db.execute("SELECT object, tenant_id FROM beliefs")) == {"apricots": "A", "البرتقال": "b"}
+    assert len(batches) == 3
+    assert dict(legacy.db.execute("SELECT object, tenant_id FROM beliefs")) == {
+        "apricots": "A", "البرتقال": "b", "figs": "default"}
