@@ -646,8 +646,12 @@ def _read_parts(conn: sqlite3.Connection, rollup_id: str, tenant_id: str) -> lis
     if not ids:
         return []
     return conn.execute(
-        "SELECT id, status, title, summary_text, period_key, period_start, period_end, updated_at "
-        "FROM memory_summaries "
+        "SELECT id, status, title, summary_text, period_key, period_start, period_end, updated_at, "
+        # Older summaries have no mark. Also catch sources marked after the week was written.
+        "COALESCE(NULLIF(json_extract(metadata_json, '$.local_model'), ''), "
+        "(SELECT e.local_model FROM memory_summary_sources src JOIN episodes e ON e.id=src.episode_id "
+        "WHERE src.summary_id=s.id AND e.tenant_id=s.tenant_id AND e.local_model != '' "
+        "ORDER BY e.created_at, e.id LIMIT 1)) AS local_model FROM memory_summaries s "
         f"WHERE id IN ({','.join('?' for _ in ids)}) AND +tenant_id = ? ORDER BY period_start, id",
         (*ids, tenant_id)).fetchall()
 
@@ -678,7 +682,7 @@ def _retire(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, *, skipped
 
 
 def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[str, float], *, title: str,
-           summary: str, model: str, level: str) -> bool:
+           summary: str, model: str, level: str, local_model: str = "") -> bool:
     """Write the roll-up's text: a compare-and-set (module docstring). True
     when it was stored."""
     from kazma_core.memory.embedder import encode_text_to_blob, get_embedding_model_name
@@ -704,7 +708,7 @@ def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[
             "embedding_model_version = ?, status = 'active', queued_at = NULL, metadata_json = ? "
             "WHERE id = ? AND tenant_id = ? AND status = 'rebuild'",
             (title, summary, model, now, blob, get_embedding_model_name() if blob else None,
-             json.dumps({"level": level}), rollup_id, tenant_id))
+             json.dumps({"level": level, "local_model": local_model}), rollup_id, tenant_id))
         if cur.rowcount != 1:
             return False  # forgotten or retired meanwhile
         # Its parts are the ones it was written from; its sources their turns.
@@ -731,7 +735,7 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
 
     from kazma_core.llm_provider import LLMError
     from kazma_core.memory.recall import _summaries_enabled
-    from kazma_core.memory.topic_summaries import _default_chat, _parse
+    from kazma_core.memory.topic_summaries import _ask, _default_chat, _parse
 
     level = str(row["level"] or "")
     tenant = str(row["tenant_id"])
@@ -747,18 +751,17 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
     if len(live) < MIN_PARTS:
         await asyncio.to_thread(_retire, conn, str(row["id"]), tenant)
         return True
-    if chat is None:
-        chat, model = _default_chat()
-        if chat is None:
-            logger.warning("[summaries] no model to write roll-up %s -- retried later", row["id"])
-            return False
+    mark = next((p["local_model"] for p in live if p["local_model"]), "")
+    if not mark and chat is None:
+        chat, model = await asyncio.to_thread(_default_chat)
     try:
         # The prompt names months in the operator's zone, a settings read:
         # built off the loop.
         messages = await asyncio.to_thread(_messages, level, row, live)
         if not await asyncio.to_thread(_summaries_enabled):
             return True
-        parsed = _parse(await chat(messages), words=_ROLLUP_WORDS)
+        raw, model = await _ask(messages, mark, chat, model)
+        parsed = _parse(raw, words=_ROLLUP_WORDS)
     except LLMError as exc:
         if not await asyncio.to_thread(_summaries_enabled):
             return True
@@ -771,6 +774,6 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
         return True
     read = {str(p["id"]): float(p["updated_at"] or 0) for p in live}
     stored = await asyncio.to_thread(_store, conn, str(row["id"]), tenant, read, title=parsed["title"],
-                                     summary=parsed["summary"], model=model, level=level)
+                                     summary=parsed["summary"], model=model, level=level, local_model=mark)
     logger.info("[summaries] %s roll-up %s: %s", level, row["id"], "written" if stored else "changed meanwhile")
     return True
