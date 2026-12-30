@@ -3,15 +3,17 @@ import asyncio
 import inspect
 import json
 import sys
+import time
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kazma_cli import postgres_upgrade, setup
 from kazma_core import checkpoints_pg, paths, postgres_compose_upgrade, postgres_service, runtime_ownership, settings_snapshot
-from kazma_core.backup import wal_archive
-from kazma_core.db import availability as db, backend, postgres_pool as pg
-from kazma_core.memory import backends, state_backend
+from kazma_core.backup import universal, wal_archive
+from kazma_core.db import availability as db, backend, pg_backup, postgres_pool as pg
+from kazma_core.memory import backends, state_backend, task_queue, worker_bootstrap
 from kazma_gateway import chat_adapters, gateway
 from kazma_ui import app, read_only_mode as ro
 from scripts.service import kazma_guard
@@ -43,6 +45,8 @@ def server(tmp_path, monkeypatch):
     (pg.PostgresPool.connection, "check_connection(", 1), (pg.PostgresPool._space_checkout, "check_connection(", 1),
     (checkpoints_pg._reported_pool_class, "await _verify(", 2), (runtime_ownership._PostgresRuntimeLease.acquire, "check_connection(", 1),
     (state_backend.PostgresStateBackend._connect, "check_connection(", 1), (backends.PgvectorBackend._connect, "check_connection(", 1),
+    (pg_backup.prune_pg_backups, "is_away(", 1), (pg_backup.perform_pg_backup, "_sign_in(", 1),
+    (universal._prune, "cached_reason(", 1), (universal._prune_offsite_steps, "cached_reason(", 1),
     (setup._record_server, "renew_witness(", 1), (postgres_upgrade.upgrade_postgres, "renew_witness(", 1),
     (postgres_compose_upgrade.upgrade_compose, "renew_witness(", 2), (app.KazmaAppBuilder._bootstrap_services, ".on_wrong =", 1)])
 def test_doors(door, guard, n):
@@ -81,8 +85,11 @@ def test_unknown_then_standby(server, monkeypatch, bad, caplog):
     row.update(lsn=2**36 - 512, timeline="2")
     assert db._sign_in()[0] and json.loads(path.read_text())["lsn"] == 2**36 and caplog.text.count("cannot tell") == 1
     assert "pg_current_wal_lsn" in db.CAN_IDENTIFY and "pg_current_wal_lsn" not in db.witness_sql((True, False))
+    sql = db.witness_sql((True, True))
+    assert "pg_walfile_name" not in sql and "pg_current_wal_lsn" in sql
     row.update(lsn=None, timeline=None)
     assert db._sign_in()[0] and json.loads(path.read_text())["lsn"] == 2**36
+    assert caplog.text.count("WAL position unavailable") == 1
     for url, system, accepted in (("localhost", "456", False), ("remote", "456", True), ("localhost", "456", False),
                                   ("localhost", "123", True), ("u:secret@localhost", "456", False)):
         monkeypatch.setattr(backend, "get_database_url", lambda h=url: f"postgresql://{h}/kazma")
@@ -97,6 +104,17 @@ def test_history_limit(server, monkeypatch):
     assert sorted(r["lsn"] for r in json.loads(server[2].read_text())["others"].values()) == list(range(1, 9))
     db.renew_witness()
     assert json.loads(server[2].read_text())["lsn"] == 8
+
+def test_wal_checks_its_own_connection(server, monkeypatch, tmp_path):
+    assert db._sign_in()[0] and not db.is_away()
+    server[1].update(lsn=1)
+    conn = pg.require_postgres_driver()[0].connect()
+    execute = conn.execute.side_effect
+    conn.execute.side_effect = lambda sql: pytest.fail("read the wrong archive") if sql == "SHOW archive_mode" else execute(sql)
+    monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=Mock(return_value=nullcontext(conn)), Error=RuntimeError))
+    monkeypatch.setattr(postgres_service, "read_record", lambda path=None: {"postgres": {"wal_archive_dir": str(tmp_path)}})
+    monkeypatch.setattr(wal_archive, "_superuser_password", lambda: pytest.fail("base backup reached"))
+    assert wal_archive.wal_sweep() == "database_away_read_only" and db.cached_reason() == db.WRONG
 
 def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     pool, row, path = server
@@ -113,6 +131,9 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     db.check_connection(state_backend._PooledConnection(None, conn))
     assert not db.needs_check(state_backend._PooledConnection(None, conn))
     db.note_failure("pool", reason="offline")
+    monkeypatch.setattr(universal, "_data_dir", Mock(side_effect=LookupError))
+    with pytest.raises(LookupError):
+        universal.perform_universal_backup()
     row.update(lsn=2**36)
     db._probe_once()
     db._probe_once()
@@ -124,6 +145,60 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     row.update(lsn=2**37)
     db._probe_once()
     assert not db.is_away()
+
+def test_no_background_work(server, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(worker_bootstrap, "_SWEEP_STATE", {})
+    monkeypatch.setattr(paths, "memory_ops_db", lambda **_: pytest.fail("queue opened"))
+    db.note_failure("pool", reason=db.WRONG)
+    asyncio.run(worker_bootstrap._run_sweeps((("test", sweep := Mock()),)))
+    assert not sweep.called and not task_queue._MemoryWorker()._claim_batch()
+    assert not asyncio.run(worker_bootstrap._handle_universal_backup({}))
+    assert wal_archive.wal_sweep() == "database_away_read_only"
+    monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
+    monkeypatch.setattr(pg_backup, "get_pg_backup_config", lambda: dict(enabled=True, retention=1))
+    monkeypatch.setattr("kazma_core.migration.pg_bridge.dump_database", lambda *a, **k: pytest.fail("dump"))
+    for i in range(2):
+        (tmp_path / f"pg_shared_{i}.dump").write_bytes(b"PGDMP" * 300)
+    assert pg_backup.prune_pg_backups() == 0 and pg_backup.perform_pg_backup() is None
+    db.reset()
+    assert db._sign_in()[0]
+    server[1].update(lsn=42)
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", alert := Mock())
+    def failed(word):
+        assert not asyncio.run(worker_bootstrap._handle_native_pg_backup({}))
+        reason = pg_backup.last_pg_backup_failure()
+        assert reason and word in reason and reason in caplog.text and reason in alert.call_args.args[2] and "private" not in reason
+    with monkeypatch.context() as patch:
+        patch.setattr(pg, "refusal_reason", lambda *a, **kw: "nothing answered at private:6543 role private password private")
+        failed("not answering")
+    db.reset()
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_sign_in", lambda: (True, None))
+        patch.setattr("kazma_core.migration.pg_bridge.dump_database", Mock(side_effect=RuntimeError(
+            'pg_dump: error: connection to server at "private", port 6543 failed: FATAL:  password authentication failed for user "private"')))
+        failed("could not connect")
+    failed("older")
+    assert db.cached_reason() == db.WRONG and len(list(tmp_path.glob("*.dump"))) == 2
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_backup_by_hand_says_it_did_not_run(server, monkeypatch, lang):
+    from kazma_ui import i18n
+    from kazma_ui.routes_direct import backup as routes
+    monkeypatch.setattr(universal, "_backup_progress", {"phase": "done", "result": {"ok": True}})
+    monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: False)
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    page = FastAPI()
+    routes.register_backup_routes(Mock(app=page))
+    db.note_failure("pool", reason=db.WRONG)
+    db.wrong_notice()
+    with TestClient(page) as client:
+        client.post("/api/backup/now")
+        for _ in range(100):
+            if (seen := client.get("/api/backup/status").json())["phase"] != "done":
+                break
+            time.sleep(0.02)
+    assert seen["phase"] == "error" and seen["error"] == db._state.wrong[lang] and "result" not in seen
+
 def test_the_question_is_no_step_of_a_document_operation(server, monkeypatch):
     pytest.importorskip("psycopg")
     with points.installed(monkeypatch, admin_dsn="unused"), points.running(points.Plan()) as plan, server[0].connection() as conn:
@@ -150,6 +225,41 @@ def test_accepting_the_database(server, monkeypatch, tmp_path, capsys):
     assert not db.is_away() and json.loads(server[2].read_text())["lsn"] == 42
     monkeypatch.setattr(backend, "get_database_url", lambda: None)
     assert setup.run(["postgres", KEEP]) and "configured" in capsys.readouterr().out
+
+def test_nothing_is_said_when_it_is_solved_meanwhile(server, monkeypatch):
+    db.note_failure("pool", reason=db.WRONG)
+    monkeypatch.setattr(postgres_service, "read_record", lambda: db.reset() or {})
+    db.wrong_notice()
+    assert not db._state.wrong and not db._alert.called
+
+@pytest.mark.parametrize("door", ["space", "checkpoint space", "lease"])
+async def test_the_other_doors_refuse(server, monkeypatch, tmp_path, door):
+    assert db._sign_in()[0]
+    server[1].update(lsn=1)
+    driver, _ = pg.require_postgres_driver()
+    with pytest.raises(pg.PostgresUnreachable):
+        if door == "space":
+            monkeypatch.setattr(server[0], "_space_half", lambda: server[0]._pool, raising=False)
+            with server[0]._space_checkout("s", None):
+                pytest.fail("space writer reached")
+        elif door == "lease":
+            conn = driver.connect()
+            answer = conn.execute.side_effect
+            conn.execute.side_effect = lambda sql, args=None: Mock(fetchone=lambda: (True,)) if args else answer(sql)
+            monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=lambda *a, **k: conn, Error=OSError))
+            runtime_ownership._PostgresRuntimeLease(server[0]._dsn, tmp_path).acquire()
+        else:
+            pytest.importorskip("psycopg")
+            cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
+            class Pool:
+                def connection(self, timeout):
+                    return nullcontext(Mock(spec=["execute"], execute=AsyncMock(return_value=cursor)))
+            monkeypatch.setitem(sys.modules, "psycopg_pool", Mock(AsyncConnectionPool=Pool))
+            monkeypatch.setattr("kazma_core.db.row_security.checkpoint_door", lambda: "s")
+            monkeypatch.setattr("kazma_core.db.row_security.armed", lambda: "")
+            async with checkpoints_pg._reported_pool_class()().connection():
+                pytest.fail("checkpoint writer reached")
+    assert db.cached_reason() == db.WRONG
 
 def test_switches_and_wrong_copy_page_and_alert(server, monkeypatch, tmp_path):
     missing, fake = str(tmp_path / "gone"), Mock(start=AsyncMock(), stop=AsyncMock(), send=AsyncMock(), queue=asyncio.Queue())
