@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kazma_core.memory import tidy_store
-from kazma_core.memory.tidy_graph import Fact, Graph, for_model, is_sensitive, read_space
+from kazma_core.memory.tidy_graph import Fact, Graph, _fold, for_model, is_sensitive, read_space
 from kazma_core.memory.tidy_store import KINDS, LINK_PREDICATES, TYPES, Proposal
 
 logger = logging.getLogger(__name__)
@@ -586,14 +586,22 @@ def _cloud_graph(g: Graph) -> Graph:
     with closing(tidy_store.open_state()) as conn:
         if "local_model" not in {r[1] for r in conn.execute("PRAGMA table_info(episodes)")}:
             return g
-        first = conn.execute("SELECT MIN(created_at) FROM episodes WHERE tenant_id=? AND local_model != ''",
-                             (g.tenant,)).fetchone()[0]
+        # A fact carries the mark itself when a tool stored it: its turn's row comes later, or never.
+        first = conn.execute(
+            "SELECT MIN(at) FROM (SELECT created_at AS at FROM episodes WHERE tenant_id=:t AND local_model != '' "
+            "UNION ALL SELECT ingested_at FROM beliefs WHERE tenant_id=:t AND "
+            "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.local_model') != '')",
+            {"t": g.tenant}).fetchone()[0]
         if first is None:
             return g
+        # A merge since then gives facts of other turns a name that may be a local turn's.
+        joined = {row[0] for row in conn.execute(
+            "SELECT target_entity_id FROM entity_merges WHERE tenant_id=? AND status IN ('approved','auto_merged') "
+            "AND COALESCE(resolved_at,requested_at) > ?", (g.tenant, first - 86400))} - g.person
         for fid, *said, at, meta, turns, private, source, question in conn.execute(
             "SELECT b.id,b.subject,b.predicate,b.object,b.ingested_at,b.metadata_json,COUNT(e.id),"
             "MAX(e.local_model != '' OR e.tier='forgotten'),e.metadata_json,e.user_text "
-            "FROM beliefs b LEFT JOIN episodes e ON e.tenant_id=b.tenant_id AND e.session_id=b.source_session "
+            "FROM beliefs b LEFT JOIN episodes e ON +e.tenant_id=b.tenant_id AND e.session_id=b.source_session "
             "AND e.turn_number=b.source_turn WHERE b.tenant_id=? "
             "AND b.id IN (SELECT value FROM json_each(?)) GROUP BY b.id",
             (g.tenant, json.dumps(list(g.facts))),
@@ -609,6 +617,9 @@ def _cloud_graph(g: Graph) -> Graph:
                 traced = False
             # A day's margin: a tool stores a fact before its turn has a row.
             if not traced and not (at and at < first - 86400):
+                continue
+            told = _fold(question) if traced else ""
+            if any(name in joined and _fold(name) not in told for name in (fact.subject, fact.object)):
                 continue
             safe.facts[fid] = fact
             for eid, label in ((fact.subject_id, fact.subject), (fact.object_id, fact.object)):
@@ -685,7 +696,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
             return "capped", "cost_cap" if spend.cost_usd >= caps.max_cost_usd else "token_cap"
     if unanswered:
         return "done", "unanswered"
-    if g is not whole:
+    if len(g.facts) < len(whole.facts):
         return "done", "local_only"
     return "done", "truncated" if g.truncated else ""
 
