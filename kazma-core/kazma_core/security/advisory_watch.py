@@ -187,11 +187,60 @@ def _audit() -> Any:
     return run_coroutine_sync(audit_installed(), name="kazma-advisory-audit")
 
 
+def _told(state: dict[str, Any]) -> set[str]:
+    keys = state.get("told")
+    return set(keys) if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else set()
+
+
+def _confirmed(state: dict[str, Any], told: set[str]) -> dict[str, dict[str, Any]]:
+    """Per package, the notice that reached the owner. ``told`` also holds
+    what went out without a receipt, so it is read only from an older state."""
+    kept = state.get("confirmed")
+    if isinstance(kept, dict):
+        return {p: dict(r) for p, r in kept.items() if isinstance(r, dict) and r.get("version") and r.get("first_seen")}
+    confirmed: dict[str, dict[str, Any]] = {}
+    for row in state.get("open") or ():
+        if not isinstance(row, dict) or not (package := row.get("package")):
+            continue
+        since = row.get("first_seen") or row.get("at") or state.get("checked_at")
+        if row.get("id") and row.get("version") and since and _key(package, row["id"]) in told:
+            if package not in confirmed or since < confirmed[package]["first_seen"]:
+                confirmed[package] = dict(version=row["version"], first_seen=since)
+    return confirmed
+
+
+def _solutions(confirmed, current, report, now) -> list[dict[str, Any]]:
+    """The told packages without an open notice, and why. One whose installed
+    version can't be read wasn't asked about: it waits for a later check."""
+    affected = {item["package"]: item["version"] for item in current.values()}
+    reviewed = {v.package for v in report.vulnerabilities}
+    solved = []
+    for package, receipt in list(confirmed.items()):
+        if package in affected:
+            if receipt.get("ended"):
+                del confirmed[package]  # a refused solution is stale after reopening
+            else:
+                receipt["last_affected"] = affected[package]
+            continue
+        try:
+            installed = (metadata.version(package) or "").split("+", 1)[0]
+        except metadata.PackageNotFoundError:
+            installed, reason = "", "removed"
+        except (ValueError, OSError, TypeError, KeyError):
+            continue
+        else:
+            if not installed:
+                continue
+            changed = installed not in (receipt["version"], receipt.get("last_affected"))
+            reason = "repaired" if changed and package not in reviewed else "inapplicable"
+        receipt.setdefault("ended", now)
+        solved.append(dict(receipt, package=package, reason=reason, installed=installed))
+    return solved
+
+
 def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None = None) -> str:
     """The maintenance sweep's check. Returns what it did: ``not_due``,
     ``osv_unavailable``, ``quiet`` (nothing new) failed or ``told`` (an alert went out)."""
-    from kazma_core.security.dependency_scanner import DependencyQueryError
-
     now = time.time() if now is None else now
     state = _read_state()
     if now - float(state.get("checked_at") or 0) < _CHECK_EVERY_S:
@@ -201,17 +250,21 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
     state["attempted_at"] = now
     try:
         report = (audit or _audit)()
-    except DependencyQueryError as exc:
+        if not report.total:
+            raise scanner.DependencyQueryError("no installed package was found")
+    except scanner.DependencyQueryError as exc:
         _write_state(state)
         logger.info("[advisories] OSV could not be asked (%s); asked again in an hour", exc)
         return "osv_unavailable"
 
-    told = set(state.get("told") or ())
+    told = _told(state)
     current = {_key(o["package"], o["id"]): o for o in report_items(report, state, now)}
+    confirmed = _confirmed(state, told)
+    solved = _solutions(confirmed, current, report, now)
     told.difference_update(k for k, o in current.items() if o.get("fix_released_at") == now)
     pending = {current[k]["package"] for k in current.keys() - told}
-    state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN], told=sorted(told.intersection(current)))
-    return _notify(state, current, pending)
+    state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN])
+    return _notify(state, current, pending, told, confirmed, solved)
 
 
 def report_items(report: scanner.DependencyReport, state=None, now=None) -> list[dict[str, Any]]:
@@ -223,7 +276,7 @@ def report_items(report: scanner.DependencyReport, state=None, now=None) -> list
         except store_errors():
             logger.warning("[advisories] previous check unavailable")
             state = {}
-    told = set(state.get("told") or ())
+    told = _told(state)
     before = {_key(str(o.get("package")), str(o.get("id"))): o
               for o in state.get("open") or () if isinstance(o, dict)}
     open_now: list[dict[str, Any]] = []
@@ -245,30 +298,55 @@ def report_items(report: scanner.DependencyReport, state=None, now=None) -> list
     return open_now
 
 
-def _notify(state, current, pending):
-    if not pending:
-        _write_state(state)
-        return "quiet"
+def _send(key: str, title: str, detail: str, severity: str) -> bool | None:
+    """True confirms delivery, False retries, None ends attempts without confirmation."""
     from kazma_core.observability.ops_alerts import _has_any_sink, alert
-    from kazma_ui.advisory_words import advisory_words, first_five
-    from kazma_ui.i18n import install_language, t
 
-    lang = install_language()
-    parts = notices([o for o in current.values() if o["package"] in pending])
-    detail = "\n\n".join(first_five([advisory_words(a, lang)["text"] for a in parts], lang))
     receipts, ready = [], threading.Event()
 
     def received(result):
         receipts.append(result)
         ready.set()
 
-    queued = alert("security.advisories_new", t("packages.advisory.title", lang), detail,
-                   severity="warn", cooldown_s=0.0, max_detail=3500, on_delivery=received)
-    if queued and (not ready.wait(60) or False not in receipts or not _has_any_sink()):
-        state["told"] = sorted(current)
-    else:
-        logger.warning("[advisories] notification failed, retrying at next check")
-        _write_state(state)
-        return "failed"
+    queued = alert(key, title, detail, severity=severity, cooldown_s=0.0, max_detail=3500, on_delivery=received)
+    if queued:
+        if not ready.wait(60) or receipts[0] is None:
+            return None
+        if receipts[0] is True:
+            return True
+        if not _has_any_sink():
+            return None
+    return False
+
+
+def _notify(state, current, pending, told, confirmed, solved):
+    from kazma_ui.advisory_words import advisory_words, first_five, solved_words
+    from kazma_ui.i18n import install_language, t
+
+    failed = False
+    lang = install_language() if pending or solved else ""
+    if pending:
+        parts = notices([o for o in current.values() if o["package"] in pending])
+        detail = "\n\n".join(first_five([advisory_words(a, lang)["text"] for a in parts], lang))
+        result = _send("security.advisories_new", t("packages.advisory.title", lang), detail, "warn")
+        if result is True:
+            for a in parts:
+                confirmed.setdefault(a["package"], dict(version=a["version"], first_seen=a["first_seen"]))
+        if result is not False:
+            told.update(current)
+        else:
+            failed = True
+    if solved:
+        detail = "\n\n".join(first_five([solved_words(a, lang) for a in solved], lang, solved=True))
+        if _send("security.advisories_solved", t("packages.advisory.solved", lang), detail, "success") is False:
+            failed = True
+        else:
+            for item in solved:
+                del confirmed[item["package"]]
+    state["told"] = sorted(told.intersection(current))[:_KEEP_OPEN]
+    state["confirmed"] = dict(list(confirmed.items())[:_KEEP_OPEN])
     _write_state(state)
-    return "told"
+    if failed:
+        logger.warning("[advisories] notification failed, retrying at next check")
+        return "failed"
+    return "told" if pending or solved else "quiet"

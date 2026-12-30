@@ -98,6 +98,177 @@ def test_the_check_runs_once_a_day(alerts):
     assert called == []
 
 
+PART = Vulnerability("sample-part", "11.2", "A")
+SOLVED = "security.advisories_solved"
+DEC23 = 1_798_027_200.0
+
+
+def _day(day, *items):
+    return advisory_watch.advisory_sweep(now=DEC23 + day * DAY, audit=lambda: _report(*items))
+
+
+def test_solved_once_per_package_then_reopens(alerts, monkeypatch):
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.3+local")
+    assert _day(0, PART, Vulnerability(PART.package, PART.version, "B")) == "told"
+    assert _day(1, PART) == "quiet"
+    assert _day(6) == "told"
+    assert _day(7) == "quiet"
+    assert len(alerts) == 2
+    key, detail = alerts[1]
+    assert key == SOLVED and detail.count("Part: sample-part 11.2") == 1
+    assert "What happened: Kazma now has version 11.3, which is repaired." in detail
+    assert "Was open: 23 December to 29 December" in detail
+    assert _day(8, PART) == "told"
+    assert alerts[-1][0] == "security.advisories_new" and "Open since: 31 December" in alerts[-1][1]
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_solved_words_and_routes(alerts, monkeypatch, lang):
+    from kazma_core.observability import recent_alerts
+    from kazma_ui import i18n
+
+    def version(name):
+        if name == "part1":
+            raise advisory_watch.metadata.PackageNotFoundError(name)
+        return "2" if name == "part0" else "1"
+
+    monkeypatch.setattr(i18n, "install_language", lambda: lang)
+    monkeypatch.setattr(advisory_watch.metadata, "version", version)
+    parts = [Vulnerability(f"part{i}", "1", str(i)) for i in range(7)]
+    assert _day(0, *parts) == "told"
+    monkeypatch.setitem(REVIEWED_ADVISORIES, "2", advisory_watch.scanner.ReviewedAdvisory("part2", "", ""))
+    sent = []
+
+    def record(key, title, detail, **kw):
+        sent.append((key, title, detail, kw["severity"]))
+        kw["on_delivery"](True)
+        return True
+
+    monkeypatch.setattr(ops_alerts, "alert", record)
+    assert _day(6, parts[2]) == "told"
+    [(key, title, text, severity)] = sent
+    entry = recent_alerts._item("ops", key, "", DEC23)
+    assert key == SOLVED and severity == entry["severity"] == "success"
+    assert ops_alerts._is_notice(key, severity)
+    assert title == entry["title_ar" if lang == "ar" else "title"]
+    assert [p.package for p in parts if p.package in text] == [f"part{i}" for i in range(5)]
+    if lang == "en":
+        assert title == "Security notice solved" and "and 2 more" in text
+        assert "Kazma now has version 2" in text and "no longer installed" in text
+        assert text.count("The notice no longer applies to your version.") == 3
+    else:
+        assert "كاظمه" in text and "الإصدار 2" in text and "لم يعد هذا الجزء مثبّتًا" in text
+        assert text.count("لم يعد التنبيه ينطبق على إصدارك.") == 3
+        assert "من 23 ديسمبر إلى 29 ديسمبر" in text and "و2" in text
+
+
+@pytest.mark.parametrize("told", [None, "sample-part:A", {"sample-part:A": True}, [[]], [], ["sample-part:A"]])
+def test_old_receipts(alerts, monkeypatch, told):
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.2")
+    state = dict(open=[dict(package=PART.package, version=PART.version, id="A", at=DEC23)])
+    if told is not None:
+        state["told"] = told
+    advisory_watch._write_state(state)
+    assert _day(1) == ("told" if told == ["sample-part:A"] else "quiet")
+    assert len(alerts) == int(told == ["sample-part:A"])
+
+
+@pytest.mark.parametrize("bad", [DependencyReport(0), DependencyQueryError("down")])
+def test_incomplete_check_solves_nothing(alerts, monkeypatch, bad):
+    def audit():
+        if isinstance(bad, Exception):
+            raise bad
+        return bad
+
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.3")
+    assert _day(0, PART) == "told"
+    assert advisory_watch.advisory_sweep(now=DEC23 + DAY, audit=audit) == "osv_unavailable"
+    assert len(alerts) == 1
+    assert _day(2) == "told" and alerts[-1][0] == SOLVED
+
+
+@pytest.mark.parametrize("unreadable", ["", None, OSError("locked"), KeyError("Version")])
+def test_a_version_that_cannot_be_read_waits_and_hides_nothing(alerts, monkeypatch, unreadable):
+    """One package with a broken record holds back neither a new notice nor another package's message."""
+    versions = {PART.package: unreadable, "other-part": "2"}
+
+    def version(name):
+        if isinstance(versions[name], Exception):
+            raise versions[name]
+        return versions[name]
+
+    monkeypatch.setattr(advisory_watch.metadata, "version", version)
+    assert _day(0, PART, Vulnerability("other-part", "1", "B")) == "told"
+    assert _day(1, Vulnerability("new-part", "not a version", "C")) == "told"
+    assert [k for k, _ in alerts[1:]] == ["security.advisories_new", SOLVED]
+    assert "new-part" in alerts[1][1] and "other-part" in alerts[2][1] and PART.package not in alerts[2][1]
+    versions[PART.package] = "11.3"
+    assert _day(2, Vulnerability("new-part", "not a version", "C")) == "told" and PART.package in alerts[-1][1]
+
+
+@pytest.mark.parametrize("kept", ["broken", {"sample-part": None}, {"sample-part": {}}])
+def test_a_broken_record_of_receipts_does_not_stop_the_check(alerts, kept):
+    advisory_watch._write_state(dict(confirmed=kept))
+    assert _day(1, PART) == "told" and _day(2, PART) == "quiet"
+
+
+@pytest.mark.parametrize("refused", [SOLVED, "security.advisories_new"])
+def test_independent_receipts_and_retry(alerts, monkeypatch, refused):
+    import json
+
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.3")
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: True)
+    assert _day(0, PART) == "told"
+    other = Vulnerability("another-part", "1", "B")
+
+    def send(key, title, detail, **kw):
+        alerts.append((key, detail))
+        kw["on_delivery"](key != refused)
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ops_alerts, "alert", send)
+        assert _day(1, other) == "failed"
+    assert {k for k, _ in alerts[1:]} == {SOLVED, "security.advisories_new"}
+    advisory_watch._write_state(json.loads(json.dumps(advisory_watch._read_state())))
+    assert _day(2, other) == "told"
+    assert len(alerts) == 4 and alerts[-1][0] == refused
+    assert alerts[-1][1] == dict(alerts[1:3])[refused]
+    assert _day(3, other) == "quiet"
+
+
+@pytest.mark.parametrize("received,sink", [(False, True), (False, False), (None, True)])
+def test_no_unconfirmed_solutions(alerts, monkeypatch, received, sink):
+    monkeypatch.setattr(ops_alerts, "_has_any_sink", lambda: sink)
+    with monkeypatch.context() as patch:
+        patch.setattr(ops_alerts, "alert", lambda *a, **kw: kw["on_delivery"](received) or True)
+        _day(0, PART)
+    assert _day(1) == "quiet" and not alerts
+
+
+@pytest.mark.parametrize("sink", [True, False])
+def test_pending_solution_stops_on_reopening_or_no_sink(alerts, monkeypatch, sink):
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.2")
+    assert _day(0, PART) == "told"
+    with monkeypatch.context() as patch:
+        patch.setattr(ops_alerts, "_has_any_sink", lambda: sink)
+        patch.setattr(ops_alerts, "alert", lambda *a, **kw: kw["on_delivery"](False) or True)
+        assert _day(1) == ("failed" if sink else "told")
+    if sink:
+        assert _day(2, PART) == "told" and alerts[-1][0] == "security.advisories_new"
+        assert _day(3, PART) == "quiet"
+    else:
+        assert _day(2) == "quiet"
+
+
+def test_solved_after_a_version_that_was_still_affected(alerts, monkeypatch):
+    assert _day(0, PART) == "told"
+    assert _day(1, Vulnerability(PART.package, "11.3", "A")) == "quiet"
+    monkeypatch.setattr(advisory_watch.metadata, "version", lambda p: "11.3")
+    assert _day(2) == "told"
+    assert "The notice no longer applies to your version." in alerts[-1][1]
+
+
 def test_osv_down_raises_nothing_and_is_asked_again_in_an_hour(alerts):
     def down():
         raise DependencyQueryError("OSV could not be asked: timed out")
