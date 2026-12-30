@@ -1777,16 +1777,31 @@ def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
     return extract_latest_user_text([last], image_marker=False) == (incoming["content"] or "").strip()
 
 
-#: The mark a stored reply carries when ``/compact`` shortened the checkpoint.
-COMPACTED = "chat.compact_done"
+def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]:
+    """The transcript *rows* that show whether turns are missing in *ckpt*: all,
+    or once ``/compact`` made it shorter on purpose (:data:`COMPACTED`), those
+    from the oldest question it kept. A turn without an id behind that one is a
+    quick command: no checkpoint holds it."""
+    from kazma_core.agent.steer import is_question
+    from kazma_core.agent.turn_identity import COMPACTED, uid_of
 
-
-def _since_compacted(rows: list[Any] | None) -> list[Any]:
-    """The rows after the last confirmed ``/compact``. It made the checkpoint
-    shorter on purpose: only these show whether turns are missing there."""
-    rows = list(rows or [])
-    marks = [i for i, m in enumerate(rows) if isinstance(m, dict) and m.get("kind") == COMPACTED]
-    return rows[marks[-1] + 1:] if marks else rows
+    rows = [m for m in rows or [] if isinstance(m, dict)]
+    if not any(m.get(COMPACTED) for m in ckpt):
+        return rows
+    kept = next((m for m in ckpt if is_question(m)), {})
+    same = uid_of if uid_of(kept) else lambda m: m.get("content")
+    out: list[Any] = []
+    counts = False
+    for m in rows:
+        if is_question(m):
+            if same(m) == same(kept):
+                out = []
+                counts = True
+            else:
+                counts = bool(out and uid_of(m))
+        if counts:
+            out.append(m)
+    return out
 
 
 async def build_turn_messages(
@@ -1806,7 +1821,7 @@ async def build_turn_messages(
     Priority:
       1. Checkpoint history when it is the richest source (tool-aware)
       2. Session/UI fallback when checkpoint is empty OR thinner (restart gap),
-         counted from the last ``/compact`` (:func:`_since_compacted`)
+         counted from what ``/compact`` kept (:func:`_comparable`)
       3. Earlier turns' notes dropped, this turn's system_messages prepended
          (``turn_notes``; the base prompt only when not already present)
       4. The new user message always last
@@ -1819,7 +1834,7 @@ async def build_turn_messages(
     session_hist = normalize_history_messages(fallback_history)
 
     ckpt_n = contentful_turn_count(ckpt)
-    sess_n = contentful_turn_count(normalize_history_messages(_since_compacted(fallback_history)))
+    sess_n = contentful_turn_count(normalize_history_messages(_comparable(fallback_history, ckpt)))
 
     if not ckpt:
         prior = session_hist

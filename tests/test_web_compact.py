@@ -147,28 +147,34 @@ async def test_next_web_message_uses_the_shortened_context(web, monkeypatch):
     assert [m["content"] for m in messages if m["role"] == "user"] == [LATEST[0]["content"], "Next question"]
 
 
-def _said(n, first=0):
+def _said(n, first=0, named=True):
     return [m for i in range(first, first + n) for m in (
-        {"role": "user", "content": f"question {i}"}, {"role": "assistant", "content": f"answer {i}"})]
+        {"role": "user", "content": f"question {i}", **({"turn_uid": f"{i:032x}"} if named else {})},
+        {"role": "assistant", "content": f"answer {i} " + "word " * 100})]
 
 
-DONE_ROWS = [{"role": "user", "content": "/compact"}, {"role": "assistant", "content": "done", "kind": "chat.compact_done"}]
+QUICK = [{"role": "user", "content": "/compact"}, {"role": "assistant", "content": "done"}]
 
 
-@pytest.mark.parametrize("saved,later,whole", [
-    (True, 0, False),   # shorter on purpose, for the web chat and for a voice message
-    (True, 1, False),
-    (True, 3, True),    # turns after /compact are missing there: the transcript holds more
-    (False, 0, True),   # the checkpoint is gone: nothing but the transcript is left
+@pytest.mark.parametrize("named", [True, False])  # a chat from before turns had an id
+@pytest.mark.parametrize("saved,after,whole", [
+    (True, QUICK, False),               # shorter on purpose, for a typed and for a spoken message
+    (True, QUICK * 3, False),           # quick commands are in no checkpoint
+    (True, [], False),                  # typed in a chat app, or its rows went with a chat app's turn
+    (True, QUICK + _said(1, 20), True),  # a turn after /compact is missing there: the transcript holds more
+    (False, QUICK, True),               # the checkpoint is gone: nothing but the transcript is left
 ])
-async def test_a_gap_is_counted_from_the_last_compact(web, saved, later, whole):
+async def test_a_gap_is_counted_from_what_compact_kept(web, named, saved, after, whole):
+    from kazma_core.agent.turn_identity import without_uids
     from kazma_core.agent.turn_input import build_turn_messages
 
-    note = {"role": "system", "content": "a note of what was said"}
+    said = _said(10, named=named)
     if saved:
-        await web.seed([note, *_said(1, 9)])
-    rows = [*_said(10), *DONE_ROWS, *_said(later, 20)]
-    out = await build_turn_messages(web.graph, CONFIG, user_text="next", fallback_history=rows)
-    assert (out[0] == note) is (not whole)
-    assert [m["content"] for m in out[-1:]] == ["next"]
+        await web.seed(said)
+        assert await web.send() == DONE[web.lang]
+        note = (await web.graph.aget_state(CONFIG)).values["messages"][0]
+        assert without_uids([note]) == [{"role": "system", "content": note["content"]}]  # its flag goes to no model
+    out = await build_turn_messages(web.graph, CONFIG, user_text="next", fallback_history=[*said, *after])
     assert any(m["content"] == "question 0" for m in out) is whole
+    assert whole or [m["content"] for m in out if m["role"] == "user"] == ["question 9", "next"]
+    assert out[-1]["content"] == "next"

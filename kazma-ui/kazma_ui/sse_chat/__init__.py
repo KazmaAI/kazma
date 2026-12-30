@@ -1020,7 +1020,7 @@ def create_sse_chat_router(
             confirmation = _in_page_language(result)
 
             # Keep the transcript as said, including its authors, times and parts.
-            await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, confirmation, kind=result)
+            await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, confirmation)
 
             async def _compact_generator() -> AsyncGenerator[str, None]:
                 yield _sse_frame("token", {"content": confirmation})

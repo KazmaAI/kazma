@@ -7,6 +7,7 @@ from typing import Any
 
 from kazma_core.agent import semantic_compact
 from kazma_core.agent.steer import is_question
+from kazma_core.agent.turn_identity import COMPACTED
 from kazma_core.safety.prompt_fence import whole_fences
 from kazma_core.summarizer import estimate_tokens
 
@@ -38,6 +39,7 @@ async def compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str)
         body = note[0].get("content") or ""
         if whole_fences(body, source="compaction") != [(0, len(body))]:
             return "chat.compact_failed"
+        note[0][COMPACTED] = True  # the next web turn doesn't take it for a gap (turn_input)
         anchors = [m for m in earlier if m.get("role") not in ("user", "assistant", "tool")]
         shorter = anchors + note + messages[questions[-1] :]
         if estimate_tokens(shorter) >= estimate_tokens(messages):
