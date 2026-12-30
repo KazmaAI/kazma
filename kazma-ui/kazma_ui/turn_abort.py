@@ -60,15 +60,17 @@ def _question(values: dict[str, Any]) -> tuple[int, str, str] | None:
 
 
 async def question_at_cancel(thread_id: str, graph_inst: Any) -> tuple[int, str, str] | None:
-    """The question of the turn that was just cancelled, read before anything
-    waits: a turn that begins meanwhile has another. Never raises, so an
-    abort goes on."""
+    """The question of the turn that was just cancelled, read while its work
+    is stopped, never before it: a store that is away takes 30 s to say so.
+    None when it can't be read (no graph yet: AttributeError)."""
     from kazma_core.db.pg_helpers import store_errors
+    from langgraph.errors import EmptyChannelError, InvalidUpdateError
 
     try:
-        snap = await graph_inst.aget_state(_config(thread_id))
+        async with asyncio.timeout(5):
+            snap = await graph_inst.aget_state(_config(thread_id))
         return _question((snap.values if snap else None) or {})
-    except (*store_errors(), LookupError):
+    except (*store_errors(), LookupError, AttributeError, EmptyChannelError, InvalidUpdateError):
         logger.debug("[turn] the aborted question of thread=%s was not read", thread_id[:12], exc_info=True)
         return None
 
@@ -159,25 +161,28 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
     cancelled = cancel_turn(thread_id) is not None
 
     try:
-        asked = await question_at_cancel(thread_id, graph_inst)
         # Stop the long task before the rewind. The rewind scrubs the ledger
         # (memory forget, a turn taken back), and Stop only cancels children
-        # of a row that is still active. Gateway /stop already stops first.
+        # of a row that is still active. The chat apps' /stop does the same.
         from kazma_core.agent.task_stop import stop_task_and_children
 
-        await stop_task_and_children(thread_id, reason="cancelled", settle_gates=False)
+        asked, _ = await asyncio.gather(
+            question_at_cancel(thread_id, graph_inst),
+            stop_task_and_children(thread_id, reason="cancelled", settle_gates=False))
         # The marker and the memory rewind, under the thread's lock.
         await _write_abandoned(graph_inst, thread_id, asked=asked)
         from kazma_ui.turn_runtime import close_aborted_turn
 
         await close_aborted_turn(thread_id, turn_id)  # never raises
         from kazma_core.agent.task_ledger import scrub_ledger_for_forget
+        from kazma_core.agent.task_runtime_config import task_runtime_enabled
 
+        # A quiet chat's plan too, or "continue" goes on with it.
         await asyncio.to_thread(
             scrub_ledger_for_forget,
             thread_ids=[thread_id],
             reason="aborted",
-            runtime_only=True,
+            runtime_only=not await asyncio.to_thread(task_runtime_enabled),
         )
         try:
             from kazma_ui.hitl_gate_bridge import abort_thread_hitl

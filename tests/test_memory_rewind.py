@@ -300,7 +300,7 @@ def test_abort_only_forgets_the_open_turn(mem, monkeypatch, caplog, question, ui
             await _gateway_stop("telegram", THREAD, graph)
         else:
             assert (await abort_turn(THREAD, graph))["ok"] == (case != "failed")
-        if case == "tools":  # aborted a second time: nothing more goes
+        if case in ("tools", "stop"):  # ended already: nothing more goes
             assert (await abort_turn(THREAD, graph))["ok"]
 
     asyncio.run(run())
@@ -486,3 +486,15 @@ def test_an_abort_marker_is_known_in_both_forms_a_row_takes():
     note = abort_messages([MESSAGES[0]])[-1]
     assert is_abort_marker(note) and is_abort_marker(SystemMessage(content=note["content"]))
     assert not is_abort_marker({**note, "role": "user"}) and not is_abort_marker(MESSAGES[1])
+
+
+def test_an_abort_that_cannot_name_the_open_turn_takes_none(monkeypatch):
+    from kazma_ui.turn_abort import _question, aborted_turn
+
+    first = {**MESSAGES[0], "turn_uid": "first"}
+    assert _question({"messages": [first], "turn_uid": "second"}) is None
+    assert _question({"messages": [first, {**first, "content": "/steer today", "turn_uid": "second"}]}) is None
+    snap = SimpleNamespace(next=("n",), values={"messages": [first]})
+    assert aborted_turn(THREAD, snap, _question(snap.values)) == 1
+    monkeypatch.setattr("kazma_ui.active_turns.is_turn_running", lambda thread: True)
+    assert aborted_turn(THREAD, snap, _question(snap.values)) == 0
