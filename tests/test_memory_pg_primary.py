@@ -306,6 +306,8 @@ def _without_the_local_steps(monkeypatch) -> None:
     from kazma_core.memory import recall as recall_mod
 
     monkeypatch.setattr(recall_mod, "_primary_period_rows", lambda query, tenant_id, limit: [])
+    # The old primary also lacked the statement filter before the ranking gap.
+    monkeypatch.setattr(recall_mod, "_exact_statements", lambda ask: False)
     monkeypatch.setattr(recall_mod, "_primary_belief_rows", lambda rows, local, tenant_id: rows)
     monkeypatch.setattr(recall_mod, "_primary_episodes_as_local",
                         lambda ranked, rows, local, tenant_id, limit: ranked[:limit])
