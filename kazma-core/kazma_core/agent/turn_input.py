@@ -26,6 +26,7 @@ from kazma_core.turn_notes import note_kind, opens_with, strip_turn_notes
 
 __all__ = [
     "build_turn_messages",
+    "same_user_turn",
     "load_checkpoint_messages",
     "contentful_turn_count",
     "normalize_history_messages",
@@ -1760,7 +1761,7 @@ async def load_checkpoint_messages(
         return prior
 
 
-def _same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
+def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
     """Equal words are a retry only for the same ID, or the same speaker when both IDs are absent."""
     from kazma_core.agent.message_authors import author_of
     from kazma_core.agent.turn_identity import uid_of
@@ -1866,7 +1867,7 @@ async def build_turn_messages(
     from kazma_core.agent.turn_identity import stamp
 
     incoming = stamp_author(stamp({"role": "user", "content": user_text}, turn_uid))
-    if out and _same_user_turn(out[-1], incoming):
+    if out and same_user_turn(out[-1], incoming):
         # Keep a retry's attachments. open_turn may stamp the copy, never the checkpoint.
         out[-1] = dict(out[-1])
     else:

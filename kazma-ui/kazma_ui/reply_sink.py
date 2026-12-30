@@ -851,26 +851,23 @@ def record_instant_turn(
 
     Returns the turn id of the stored reply.
     """
+    from kazma_core.agent.turn_input import same_user_turn
+
     turn_id = ""
     try:
         user_text = str(user_text or "")
         reply_text = str(reply_text or "")
+        asked = authored({"role": "user", "content": user_text, "ts": _now()})
         with _store().transact(session_id) as sess:
             rows = sess.messages if isinstance(sess.messages, list) else []
             last = rows[-1] if rows else None
             prev = rows[-2] if len(rows) >= 2 else None
-            same_user = (
-                isinstance(last, dict)
-                and (last.get("role") or "") == "user"
-                and str(last.get("content") or "").strip() == user_text.strip()
-            )
+            same_user = same_user_turn(last, asked)  # a retried POST, never another member's command
             already = (
                 isinstance(last, dict)
                 and (last.get("role") or "") == "assistant"
                 and str(last.get("content") or "").strip() == reply_text.strip()
-                and isinstance(prev, dict)
-                and (prev.get("role") or "") == "user"
-                and str(prev.get("content") or "").strip() == user_text.strip()
+                and same_user_turn(prev, asked)
             )
             if already:
                 existing = str(last.get("turn_id") or "")
@@ -878,7 +875,7 @@ def record_instant_turn(
                     last["kind"] = kind
                 return existing
             if not same_user:
-                rows.append(authored({"role": "user", "content": user_text, "ts": _now()}))
+                rows.append(asked)
                 sess.messages = rows
             elif isinstance(last, dict) and last.get("turn_id"):
                 # User row already stored for this command (retried POST);

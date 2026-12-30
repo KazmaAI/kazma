@@ -8868,6 +8868,7 @@
 
         var prevAssistantContent = null;
         var prevUserContent = null;
+        var prevUserAuthor = '';
         messages = _coalesceAssistantRuns(messages);
         _hydratingSession = true;
         try {
@@ -8892,9 +8893,12 @@
             var _uTrim = (content || '').trim();
             // Slash commands persist once per send; a retried mobile POST
             // stacks a second identical user row after the confirmation.
-            // Do not collapse ordinary repeated chat ("hello" twice).
-            if (_uTrim && prevUserContent === _uTrim && _uTrim.charAt(0) === '/') return;
+            // Do not collapse ordinary repeated chat ("hello" twice), nor
+            // the same command of another member of the chat.
+            var _uAuthor = String(msg.author || '');
+            if (_uTrim && prevUserContent === _uTrim && prevUserAuthor === _uAuthor && _uTrim.charAt(0) === '/') return;
             prevUserContent = _uTrim || null;
+            prevUserAuthor = _uAuthor;
             // A question between two replies makes them two turns, however
             // alike: asking twice and getting the same answer twice is not a
             // double-persist. Without this reset the second answer vanished
