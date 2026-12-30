@@ -102,6 +102,8 @@ def live_voice_settings() -> dict[str, str | bool]:
         "tts_voice": "default",
         "tts_output_format": "mp3",
     }
+    from kazma_core.voice.stt import UNREADABLE
+
     try:
         from kazma_core.config_store import get_config_store
 
@@ -128,6 +130,7 @@ def live_voice_settings() -> dict[str, str | bool]:
                 continue
             out[attr] = sval
     except Exception:
+        out["stt_provider"] = UNREADABLE  # a recording goes to no service that nobody chose
         logger.debug("[voice] live settings unavailable", exc_info=True)
     return out
 

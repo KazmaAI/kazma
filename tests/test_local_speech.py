@@ -44,7 +44,7 @@ async def _chat(app):
         bot = TelegramAdapter(token="demo:bot")
         bot.download_voice_file = AsyncMock(return_value=AUDIO)
         bot._http = AsyncMock()
-        note = {"voice": {"file_id": "note"}, "chat": {"id": 1}, "from": {"id": 7}, "message_id": 2}
+        note = {"voice": {"file_id": "note"}, "chat": {"id": 1}, "from": {"id": 7}, "message_id": 2, "caption": "1"}
         result = await bot._read_message({"message": note}, note)
         return [call.kwargs["json"]["text"] for call in bot._http.post.await_args_list], result
     if app == "whatsapp":
@@ -69,6 +69,13 @@ async def _chat(app):
     return [call.args[0].text for call in send.await_args_list], None if queue.empty() else queue.get_nowait()
 
 
+async def _live(lang):
+    ws = SimpleNamespace(send_text=AsyncMock(), cookies={"kazma-lang": lang})
+    await routes_voice_ws._process_utterance(ws, b"\x00\x7f" * 16000, stt_provider="openai", tts_provider="",
+                                              sample_rate=16000, session=None, thread_id="", session_id="")
+    return [json.loads(call.args[0])["content"] for call in ws.send_text.await_args_list], None
+
+
 @pytest.mark.parametrize("door", ["web", "live", "telegram", "discord", "slack", "whatsapp"])
 @pytest.mark.parametrize("lang", ["en", "ar", "silent"])
 async def test_local_recording(services, monkeypatch, caplog, door, lang):
@@ -83,14 +90,8 @@ async def test_local_recording(services, monkeypatch, caplog, door, lang):
             response = await asyncio.to_thread(_page)
             told = [] if response.is_success else [response.json()["detail"]]
             handed = response.json().get("text")
-        elif door == "live":
-            ws = SimpleNamespace(send_text=AsyncMock(), cookies={"kazma-lang": lang})
-            await routes_voice_ws._process_utterance(ws, b"\x00\x7f" * 16000, stt_provider="openai", tts_provider="",
-                                                      sample_rate=16000, session=None, thread_id="", session_id="")
-            told = [json.loads(call.args[0])["content"] for call in ws.send_text.await_args_list]
-            handed = None
         else:
-            told, handed = await _chat(door)
+            told, handed = await (_live(lang) if door == "live" else _chat(door))
     local.assert_awaited_once()
     _only(services)
     assert caplog.text.count("stayed here: the local service gave no transcript (") == int(not silent)
@@ -101,6 +102,27 @@ async def test_local_recording(services, monkeypatch, caplog, door, lang):
         assert told == [i18n.t("voice.local_unavailable", lang)]
         assert ("not sent" if lang == "en" else "لم") in told[0]
         assert ("Settings" if lang == "en" else "الإعدادات") in told[0]
+
+
+@pytest.mark.parametrize("door", ["live", "telegram", "discord"])
+@pytest.mark.parametrize("lost", ["voice.stt_provider", "voice.stt_base_url"])
+async def test_unreadable_settings_stay_here(services, monkeypatch, caplog, door, lost):
+    monkeypatch.setattr(chat_links, "language_of_sender", lambda *_: "en")
+    await asyncio.to_thread(services.choose, stt_provider="nvidia", stt_base_url=HOME)
+    services.answers[OPENAI] = _heard(ENGLISH)
+    store = await asyncio.to_thread(get_config_store)
+    read = store.get
+
+    def get(key, default=None):
+        if key in (lost, KEY):
+            raise OSError("disk")
+        return read(key, default)
+
+    monkeypatch.setattr(store, "get", get)
+    told, handed = await (_live("en") if door == "live" else _chat(door))
+    _only(services)
+    assert not handed and told == [i18n.t("voice.local_unavailable", "en")]
+    assert caplog.text.count("stayed here: the local service gave no transcript (") == 1
 
 
 @pytest.mark.parametrize("provider", ["local", "missing-service"])
@@ -146,6 +168,7 @@ def test_private_by_default_and_restored_for_the_install(monkeypatch, settings_c
     page, store = settings_client
     path, field = "/api/settings/voice", KEY.split(".")[1]
     assert page.get(path).json()[field] is False
+    assert page.put(path, json={}).is_success and page.get(path).json()[field] is False  # an older page
     assert page.put(path, json={field: True}).is_success
     saved = backup_text(store)
     store.set(KEY, False, "safety")

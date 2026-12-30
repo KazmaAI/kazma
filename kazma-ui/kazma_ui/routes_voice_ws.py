@@ -373,6 +373,8 @@ def _voice_settings() -> dict[str, str]:
         "tts_provider": "",
         "tts_voice": "",
     }
+    from kazma_core.voice.stt import UNREADABLE
+
     try:
         from kazma_core.config_store import get_config_store
 
@@ -382,7 +384,7 @@ def _voice_settings() -> dict[str, str]:
             if val is not None and str(val).strip() and str(val).strip().lower() != "none":
                 out[key] = str(val).strip()
     except Exception:
-        pass
+        out["stt_provider"] = UNREADABLE  # a recording goes to no service that nobody chose
     return out
 
 

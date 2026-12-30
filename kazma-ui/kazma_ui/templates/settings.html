@@ -4909,8 +4909,8 @@
                         <div class="form-group">
                             <label for="f-voice-form-stt-provider">{{ t('voice.stt_provider') }}</label>
                             <select id="f-voice-form-stt-provider" class="form-select" x-model="voiceForm.stt_provider" @change="onSttProviderChange()">
-                                <template x-for="provider in voiceProviders.stt" :key="provider">
-                                    <option :value="provider" x-text="provider"></option>
+                                <template x-for="provider in [...new Set([...voiceProviders.stt, voiceForm.stt_provider])]" :key="provider">
+                                    <option :value="provider" :selected="provider === voiceForm.stt_provider" x-text="provider"></option>
                                 </template>
                             </select>
                         </div>

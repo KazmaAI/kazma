@@ -1329,12 +1329,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "استخدام السحابة عند تعذّر الوصول إلى الخدمة المحلية",
     },
     "voice.cloud_help": {
-        "en": "Leave this off to keep recordings local, or turn it on to let Kazma try cloud services if local transcription fails.",
-        "ar": "اترك الخيار مغلقًا لتبقى تسجيلاتك محليًا، أو فعّله لتجرّب كاظمه خدمات سحابية إذا تعذّر تحويل الصوت إلى نص محليًا.",
+        "en": "If a speech service on your computer or network fails, Kazma tells you and sends the recording nowhere else. Turn this on to let Kazma try OpenAI and then Groq.",
+        "ar": "إذا تعطّلت خدمة الصوت في جهازك أو شبكتك، تخبرك كاظمه ولا ترسل التسجيل إلى أي جهة أخرى. فعّل هذا الخيار لتجرّب كاظمه OpenAI ثم Groq.",
     },
     "voice.local_unavailable": {
-        "en": "The local speech service is unavailable, so your recording couldn't be transcribed. It was not sent anywhere else. Start the service or choose another in Settings → Voice.",
-        "ar": "خدمة الصوت المحلية غير متاحة، فتعذّر تحويل تسجيلك إلى نص. لم يُرسَل التسجيل إلى أي جهة أخرى. شغّل الخدمة أو اختر خدمة أخرى من الإعدادات ← الصوت.",
+        "en": "The speech service you chose isn't available, so your recording couldn't be transcribed. It was not sent anywhere else. Start the service or choose another in Settings → Voice.",
+        "ar": "خدمة الصوت التي اخترتها غير متاحة، فتعذّر تحويل تسجيلك إلى نص. لم يُرسَل التسجيل إلى أي جهة أخرى. شغّل الخدمة أو اختر خدمة أخرى من الإعدادات ← الصوت.",
     },
     "voice.stt_provider": {
         "ar": "مزوّد STT",

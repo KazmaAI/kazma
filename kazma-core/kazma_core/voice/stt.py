@@ -36,6 +36,7 @@ from kazma_core.voice.stt_keys import saved_key
 __all__ = [
     "LOCAL_UNAVAILABLE",
     "OPENAI_STT_MODEL",
+    "UNREADABLE",
     "STTProvider",
     "get_last_error",
     "get_stt_provider",
@@ -48,6 +49,8 @@ __all__ = [
 ]
 
 LOCAL_UNAVAILABLE = "voice.local_unavailable"
+#: The service a caller names when the chosen one could not be read. None has this name.
+UNREADABLE = "unreadable"
 _last_error: ContextVar[str | None] = ContextVar("kazma_stt_last_error", default=None)
 
 
@@ -260,7 +263,7 @@ async def transcribe(
     local_only = local and not await asyncio.to_thread(_cloud_allowed)
     if p is None:
         if local_only:
-            _stayed_here("unregistered service")
+            _stayed_here("settings unreadable" if provider == UNREADABLE else "unregistered service")
             return None
         logger.warning("[STT] Unknown provider '%s' — falling back to openai", provider)
         provider, api_key = "openai", None  # that provider's key, not OpenAI's

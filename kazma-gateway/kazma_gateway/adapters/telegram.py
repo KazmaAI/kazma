@@ -1135,6 +1135,8 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             "tts_voice": self._tts_voice,
             "tts_output_format": self._tts_output_format,
         }
+        from kazma_core.voice.stt import UNREADABLE
+
         try:
             from kazma_core.config_store import get_config_store
 
@@ -1163,6 +1165,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 if val is not None and str(val).strip() and str(val).strip().lower() != "none":
                     out[attr] = str(val).strip()
         except Exception:
+            out["stt_provider"] = UNREADABLE  # a recording goes to no service that nobody chose
             logger.debug("[telegram] live voice settings unavailable", exc_info=True)
         return out
 

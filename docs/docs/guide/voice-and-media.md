@@ -147,6 +147,7 @@ NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. The STT provider
 computer or your own network. Leave **Use the cloud when the local service
 isn't available** off in **Settings → Voice** (the default). If the service
 fails or its name is unknown, Kazma stops and tells you what to do.
+If you set a LiveKit server, live voice also sends your microphone to it.
 
 With that switch on, or when you choose a cloud service, the web chat,
 Discord, Slack and WhatsApp can try OpenAI and then Groq with their own keys.
