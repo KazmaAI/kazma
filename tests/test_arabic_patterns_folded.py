@@ -42,6 +42,7 @@ DECLARED = {
     ("memory/clause_subject.py", frozenset({"أ"})): "the word as written: folded, أ is no 'I'",
     ("memory/speakers.py", frozenset({"آ", "آخر", "آدم", "آسف", "آلة", "آمن", "آية"})): "refers_to_asker reads the word as "
                                                                                  "written (unjoined)",
+    ("memory/speakers.py", frozenset({"ى"})): "asker_words reads the word as written: folded, 'تسوى' ends as 'mine' does",
     ("memory/held_facts.py", frozenset({"ة"})): "_Said reads whether the word was written with a taa marbuta",
     ("memory/outside_source.py", frozenset({"إلكتروني", "رسالة", "صفحة", "محوّلة"})):
         "_OPENER_RE finds the labels quote_outside writes, as it writes them (the C5 review's High)",

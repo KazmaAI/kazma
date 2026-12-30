@@ -62,6 +62,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from kazma_core.memory.query_terms import closed_word, only_as_written
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -144,11 +146,9 @@ def _is_arabic(word: str) -> bool:
 
 def _forms(word: str, first: set[str]) -> Iterator[str]:
     """Try a whole name before taking a prefix off its first word."""
-    from kazma_core.memory.query_terms import closed_word
-
     yield word
-    if word.endswith(("ًا", "اً")):
-        yield word[:-2]  # the formal object ending, "خالداً"
+    if "ً" in word[-2:]:
+        yield word.replace("ً", "")[:-1]  # the formal object ending: "خالداً", perhaps ("سعيداً" is "happy")
     if _is_arabic(word) and len(word) > 2 and word[0] in _AR_JOINED:
         head = _fold(word.partition(" ")[0])
         prefix, bare = closed_word(head, first)
@@ -342,11 +342,11 @@ class Member:
         return tuple(n for n in (self.name, *self.called) if n)
 
 
-# A folded sequence -> its spellings -> the accounts using each spelling.
-# Two aliases of one person are still one answer.
+# Folded words -> their spellings -> the accounts (two aliases are one answer).
 _Names = dict[tuple[str, ...], dict[str, set[str]]]
 _NAME_PART = rf"(?:[^\W_]|{_AR_MARKS_RE.pattern})+"
-_NAME_TOKEN = re.compile(rf"{_NAME_PART}(?:['’]{_NAME_PART})*")
+# A "no" that ends its clause ("ولا لا؟ وعمر؟") keeps the mark and excludes nobody.
+_NAME_TOKEN = re.compile(rf"(?:not|مو|مش|لا)\s*[?؟.!,،;؛:]|{_NAME_PART}(?:['’]{_NAME_PART})*", re.IGNORECASE)
 
 
 def _spelling(text: str) -> str:
@@ -379,8 +379,6 @@ _EXCEPT_AR = frozenset("مو مش لا ليس ليست غير الا عدا سو
 
 def _excluded(words: list[str], at: int) -> bool:
     """An exception applies to the following name, not to the whole question."""
-    from kazma_core.memory.query_terms import closed_word
-
     before = words[at - 1] if at else ""
     if before == "but" and at > 1 and words[at - 2] in ("everyone", "everybody", "anyone", "anybody", "all", "nobody"):
         return True
@@ -392,15 +390,14 @@ def _excluded(words: list[str], at: int) -> bool:
 
 def _contrast(question: str, tokens: list[re.Match[str]], words: list[str], at: int, size: int = 1) -> bool:
     """"X, not Omar's": the one after the negative is not asked about. Only
-    where the clause ends there or its noun is said again: "Is Peter not
-    Lucy's brother?" and "without Lucy" still ask about Lucy."""
-    from kazma_core.memory.query_terms import closed_word
-
+    where the clause ends there: "Is Peter not Lucy's brother?", "whether or
+    not Lucy" and "without Lucy" ask about Lucy."""
     before = words[at - 1] if at else ""
-    if before == "ولا" or not (before == "not" or closed_word(before, _NOT_AR)[1]):
+    joined = at > 1 and words[at - 2] in ("or whether if but and ولا او ام لو اذا بس لكن".split())
+    if joined or before == "ولا" or not (before == "not" or closed_word(before, _NOT_AR)[1]):
         return False
     end = at + size
-    return (end == len(words) or words[end] in ("but", "بل", "لكن") or words[end] in words[max(0, at - 12):at - 1]
+    return (end == len(words) or words[end] in ("but", "بل", "لكن")
             or any(not c.isspace() for c in question[tokens[end - 1].end():tokens[end].start()]))
 
 
@@ -408,7 +405,6 @@ def _personal_use(raw: str, name: str, words: list[str], at: int, first: set[str
     """Whether a word that is a member's name is the person here: False for
     another word ("will it rain"), None when it can be either."""
     from kazma_core.documents.arabic import fold_keeping_word_ends
-    from kazma_core.memory.query_terms import closed_word, only_as_written
 
     before = words[at - 1] if at else ""
     after = words[at + 1] if at + 1 < len(words) else ""
@@ -417,34 +413,30 @@ def _personal_use(raw: str, name: str, words: list[str], at: int, first: set[str
         from kazma_core.memory.time_words import _EN_MONTHS, _MONTH_EN
 
         listed = pause or bool({"and", "or"} & {before, after})
-        # Small letters: a known transliteration, or a word where a question
-        # puts its person. Any other one hides nobody's facts.
-        if not raw[0].isupper() and not in_arabic(name):
-            asked = before in _EN_ASKS or words[at].endswith("'s")
-            other = only_as_written(name) or name in _EN_MONTHS
-            if before in ("a", "an", "the") or (other and not (asked or listed)):
-                return False
-            return (asked and not other) or None
-        if words[at].endswith("'s"):
+        owner, small = words[at].endswith("'s"), not raw[0].isupper() and not in_arabic(name)
+        if owner and not small:
             return True
-        if name in _EN_MONTHS and (before in ("last", "this", "next", "every")
-                                   or _MONTH_EN.search(f"{before} {name} {after}")):
+        # "Will it rain?", "What will Omar bring?": surely the other word.
+        if before in ("a", "an", "the") or (only_as_written(name) and not pause and (
+                after in ("we", "you", "they", "it", "i", "he", "she", "the") or (
+                    (small or not at) and not listed and before not in _EN_ASKS and after.split("'")[0] in first))):
             return False
-        if only_as_written(name) and (not (at or listed) or after in (
-                "we", "you", "they", "it", "i", "he", "she", "the")):
-            return False
-        return before not in ("a", "an", "the") and not (not at and after in ("a", "an", "the"))
+        # Small letters are a person where a question puts one, else perhaps.
+        if small:
+            return ((before in _EN_ASKS or owner) and not only_as_written(name) and name not in _EN_MONTHS) or None
+        month = name in _EN_MONTHS and (before in ("last", "this", "next", "every")
+                                        or _MONTH_EN.search(f"{before} {name} {after}"))
+        return not (month or (not at and (after in ("a", "an", "the") or (only_as_written(name) and not listed)))) or None
     if _fold(name) == "علي":
         from kazma_core.memory.time_words import _said_words, is_weekday, present_ar_words
 
         if fold_keeping_word_ends(name) != "علي":
             return False
         # Before a complement this can be the preposition even with a dotted ي.
-        return (not after or after in ("وين", "اين", "متي", "شنو", "كيف", "من", "في", "مع", "ساكن", "عنده")
+        return (not after or after in ("وين", "اين", "متي", "شنو", "كيف", "من", "في", "مع", "ساكن", "عنده", "علي")
                 or (after == "يوم" and at + 2 < len(words) and is_weekday(words[at + 2]))
                 or after in _said_words().days or after in present_ar_words() or is_weekday(after)
-                or (after.startswith("ي") and len(after) >= 4)
-                or closed_word(after, first)[0] == "و" or after == "علي") or None
+                or (after.startswith("ي") and len(after) >= 4) or closed_word(after, first)[0] == "و") or None
     # Existential and possessive clauses introduce ordinary nouns. An
     # adjective followed by its complement is weak evidence of a person too.
     if before in ("اكو", "هناك", "عنده", "عندها", "عندنا", "لدينا") or (at == 1 and before in ("في", "فيه")) or (
@@ -491,7 +483,8 @@ class Room:
         index: _Names = {}
         for account, member in self.members.items():
             for name in member.names:
-                if key := tuple(_words(name)):
+                # "Sara" is the sign-in name Sara92 where nobody is just Sara.
+                for key in {tuple(_words(name)), tuple(_words(re.sub(r"\d+", "", name)))} - {()}:
                     index.setdefault(key, {}).setdefault(_spelling(name), set()).add(account)
         return index
 
@@ -616,33 +609,30 @@ class Room:
         tokens = list(_NAME_TOKEN.finditer(question))
         words = [_fold(t.group()) for t in tokens]
         at, except_end = 0, -1
-        meant: bool | None = None
         while at < len(tokens):
             start = tokens[at].start()
-            for size in sizes:
-                if at + size > len(tokens):
-                    continue
+            for size in (s for s in sizes if at + s <= len(tokens)):
                 end = tokens[at + size - 1].end()
                 raw = question[start:end]
-                name = _spelling(raw)
-                if name.endswith(("'s", "’s", "ʼs")):
-                    name = name[:-2]
+                name = re.sub(r"['’ʼ](?:s|ll|d|ve|re)$", "", _spelling(raw))
                 for form in _forms(name, first):
                     if matches := _matching(index, form):
                         break
                 if matches:
+                    gap = question[end:tokens[at + size].start()] if at + size < len(tokens) else ""
                     goes_on = except_end >= 0 and ((at == except_end and words[at].startswith("و")) or (
                         at == except_end + 1 and words[except_end] in ("and", "or")))
                     # "رقمي مو رقم أحمد": the noun said again before its owner.
                     again = int(at > 2 and len(words[at - 1]) > 2 and _excluded(words, at - 1) and any(
                         w.removeprefix("ال").startswith(words[at - 1].rstrip("ه")) for w in words[max(0, at - 12):at - 2]))
-                    if again or _excluded(words, at):
+                    out = goes_on or again or _excluded(words, at)
+                    if out:
                         meant = False if _contrast(question, tokens, words, at - again, size + again) else None
-                    elif not goes_on:
+                    else:
                         meant = True if size > 1 else _personal_use(
-                            raw, form, words, at, first, question[end:end + 1] in (",", ":"))
-                    except_end = at + size if goes_on or again or _excluded(words, at) else -1
-                    yield start, end, matches, None if meant and len(matches) > 1 else meant
+                            raw, form, words, at, first, bool(gap.strip()))
+                    except_end = at + size if out else -1
+                    yield start, end, matches, None if meant and (len(matches) > 1 or "ً" in raw) else meant
                     at += size
                     break
             else:
@@ -664,7 +654,8 @@ class Room:
         """What :func:`refers_to_asker` reads: the question and the names. With
         a member named, without the words that are no sign of the asker beside
         a name: "tell me", "not mine", a verb in "ي" ("تسوي"), a word in "ى",
-        and "أ", as often a noun's as "I". "شفت" and "عطيت" are never "she"."""
+        and "أ", as often a noun's as "I". "شفت" and "عطيت" are never "she",
+        nor is "قابلت" with a name as its object ("خالداً")."""
         mentions = list(self._mentions(question))
         if not mentions:
             return question, self.all_names()
@@ -672,17 +663,18 @@ class Room:
         words = [_fold(t.group()) for t in tokens]
         first = min((start for start, _, _, meant in mentions if meant is not False), default=len(question))
         named = {i for start, end, _, _ in mentions for i in range(start, end)}
+        met = any("ً" in question[start:end] for start, end, _, _ in mentions)
         rest = []
         for at, (token, word) in enumerate(zip(tokens, words, strict=True)):
-            bare = word.removeprefix("و")
             if token.start() not in named:
-                if bare in _AR_SHORT_PAST_I or (bare.endswith("يت") and bare[:2] != "ال" and _past_of_mine(bare)):
+                if closed_word(word, _AR_SHORT_PAST_I)[1] or (
+                        (met or word.endswith("يت")) and word[:2] != "ال" and _past_of_mine(word)):
                     return "انا", []
                 request = token.start() < first and (word in _TELL or (at == 0 and word.endswith("ني")) or (
                     word in ("me", "لي") and at > 0 and words[at - 1] in _TELL))
                 hers = (word[:1] in ("ت", "ن") and word.endswith("ي") and word not in _AR_SELF
                         and len(word) < (5 if word.endswith("ني") else 6))
-                noun = bare[:1] == "ا" and bare[-1] != "ي" and bare not in _AR_SELF
+                noun = word.startswith(("ا", "وا")) and word[-1] != "ي" and not closed_word(word, _AR_SELF)[1]
                 if request or hers or noun or token.group().endswith("ى") or _contrast(question, tokens, words, at):
                     continue
             rest.append(token.group())
@@ -698,8 +690,7 @@ class Room:
         if not self.shared or not wanted:
             return question
 
-        parts = []
-        last = 0
+        parts, last = [], 0
         for start, end, who, meant in self._mentions(question):
             if meant and who <= wanted:
                 parts.append(question[last:start])
@@ -713,7 +704,8 @@ class Room:
         folded and lower case ("layla", "ليلى"): what names them in a
         question (:meth:`without_names`, ``question_shape
         .asks_what_someone_said``)."""
-        return {w for a in accounts if a in self.members for name in self.members[a].names for w in _words(name)}
+        return {w for a in accounts if a in self.members for name in self.members[a].names
+                for w in (*_words(name), *_words(re.sub(r"\d+", "", name)))}
 
     def name_genders(self, accounts: Iterable[str]) -> dict[str, str]:
         """Each name word of the members *accounts* (:meth:`name_words`) and
