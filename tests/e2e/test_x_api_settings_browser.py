@@ -27,7 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -153,3 +153,97 @@ def test_the_whole_x_api_card(server) -> None:
         finally:
             browser.close()
     assert errors == [], errors
+
+
+@pytest.mark.parametrize("language,width", [("en", 1280), ("ar", 390), ("en", 390), ("ar", 1280)])
+def test_x_fixed_rules(language, width):
+    """x_fixed_rules.html on the limits page and on one subject card."""
+    from kazma_core.config_store import get_config_store
+    from kazma_core.tenant_context import tenant_scope
+    from playwright.sync_api import sync_playwright
+
+    card = {"schema_version": 2, "id": "port", "target": "Port", "match": ["port"],
+            "side": "support", "mood": "professional", "allow_draft": True}
+    with unified_turn_server() as server, sync_playwright() as driver, driver.chromium.launch() as browser:
+        with tenant_scope("default"):
+            get_config_store().set("connectors.x.reply.subjects", [card])
+            get_config_store().set("connectors.x.reply.enabled", False)
+        page = browser.new_page(viewport={"width": width, "height": 860})
+        page.context.add_cookies([{"name": "kazma-lang", "value": language, "url": server.base}])
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server.base + "/x?tab=settings&section=limits", wait_until="domcontentloaded")
+        save = page.locator('.xr-apply button[\\@click="saveXReply()"]')
+        words = page.locator("#xr-fixed-words-text-all")
+        links = page.locator("#xr-fixed-no_links-0")
+        sites = page.locator("#xr-fixed-allowed_sites-text-0")
+
+        def subject():
+            page.locator("#xr-open-subjects").click()
+            page.locator(".x-policy-card button[aria-expanded]").first.click()
+            page.locator("#xr-fixed-0 > summary").click()
+
+        def limits():
+            page.wait_for_function("""() => {
+                const el = document.querySelector('#settings-root');
+                return el && window.Alpine && Alpine.$data(el).xReplyLoaded;
+            }""", timeout=15000)
+            if not page.locator("#xr-fixed-all").is_visible():
+                page.locator("#xr-open-limits").click()
+            page.locator("#xr-fixed-all > summary").click()
+
+        limits()
+        switch = page.locator("#xr-fixed-words-all")
+        expect(switch).not_to_be_checked()
+        switch.press("Space")
+        words.fill("خصم\ntwo words")
+        with page.expect_response("**/api/x/reply") as response:
+            save.click()
+        assert response.value.status == 422
+        expect(page.locator("#xr-fixed-all [role=alert]:visible")).to_contain_text(
+            "السطر 2" if language == "ar" else "Line 2", use_inner_text=True)
+        expect(words).to_have_value("خصم\ntwo words")
+        words.fill("خصم\nsale")
+        account_links = page.locator("#xr-fixed-no_links-all")
+        account_sites = page.locator("#xr-fixed-allowed_sites-text-all")
+        account_links.check()
+        account_sites.fill("example.org")
+        subject()
+        links.check()
+        sites.fill("example.org\nwrong/site")
+        with page.expect_response("**/api/x/reply") as response:
+            save.click()
+        assert response.value.status == 422
+        expect(page.locator("#xr-fixed-0 [role=alert]:visible")).to_contain_text(
+            "السطر 2" if language == "ar" else "Line 2", use_inner_text=True)
+        sites.fill("example.org")
+        at_rest(page)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        with page.expect_response("**/api/x/reply") as response:
+            save.click()
+        assert response.value.ok, response.value.text()
+        expect(save).to_be_hidden()
+        page.reload(wait_until="domcontentloaded")
+        limits()
+        expect(words).to_have_value("خصم\nsale")
+        for toggle, box in ((account_links, account_sites), (links, sites)):
+            if toggle is links:
+                subject()
+            expect(toggle).to_be_checked()
+            expect(box).to_have_value("example.org")
+            box.fill("")
+            toggle.uncheck()
+            toggle.check()
+            expect(box).to_have_value("")
+        with page.expect_response("**/api/x/reply") as response:
+            save.click()
+        assert response.value.ok
+        expect(save).to_be_hidden()
+        page.reload(wait_until="domcontentloaded")
+        limits()
+        expect(account_links).to_be_checked()
+        expect(account_sites).to_have_value("")
+        subject()
+        expect(links).to_be_checked()
+        expect(sites).to_have_value("")
+        assert not errors

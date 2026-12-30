@@ -22,6 +22,7 @@ function memoryPage() {
   // "not_found" and "protected entity: x" reached the Arabic page in English);
   // any other text as the server sent it, else the fallback.
   const ERR = {
+    fact_changed: ["memory.page.fact_changed", "This fact changed. Review it before removing it."],
     not_found: ["memory.err.not_found", "Not found: it may have been changed or removed meanwhile"],
     protected: ["memory.err.protected", "This entity is protected"],
     hygiene_partial: ["memory.page.hygiene_partial", "Some hygiene actions failed"],
@@ -74,8 +75,13 @@ function memoryPage() {
         const r = await api('/api/memory/v2/undo/' + encodeURIComponent(undoToken), {
           method: 'POST',
         });
-        if (r && r.ok) {
-          toast(tx('memory.page.undone', 'Undone: {what}', { what: r.label || kind || tx('memory.page.action', 'action') }), 'success');
+        if (r?.ok || r?.code === 'undo_changed') {
+          const message = kind === 'invalidate' && r.result
+            ? tx('memory.page.undo_counts', 'Restored {restored}.', r.result) +
+              (r.result.skipped ? ' ' + tx('memory.page.undo_skipped', 'Skipped {skipped}.', r.result) : '')
+            : r.ok ? tx('memory.console.change_undone', 'Change undone')
+              : tx('memory.page.undo_changed', 'Memory changed. The fact was not restored.');
+          toast(message, r.ok ? 'success' : 'warning');
           // Trigger the standard post-ops refresh so lists/graph update.
           try { window.dispatchEvent(new CustomEvent('kazma:memory-ops-done', { detail: { op: 'undo', kind } })); } catch (_) { /* */ }
         } else {
@@ -557,16 +563,23 @@ function memoryPage() {
     },
 
     async invalidateOne(id) {
+      const fact = this.beliefs.find(b => b.id === id);
+      if (!fact?.version) return;
       const ok = await confirm({
         title: S.invalidate || "Invalidate",
+        item: [fact.subject, fact.predicate.replace(/_/g, " "), fact.object].join(" · "),
         message: S.confirm_invalidate || "Soft-invalidate this belief?",
       });
       if (!ok) return;
-      const d = await api("/api/memory/v2/beliefs/" + encodeURIComponent(id) + "/invalidate", {
+      const d = await api("/api/memory/v2/beliefs/" + encodeURIComponent(id) + "/invalidate?version=" + encodeURIComponent(fact.version), {
         method: "POST",
         body: "{}",
       });
-      if (d.ok) {
+      if (d.code === "fact_changed") {
+        window.openBeliefDrawer?.(d.current_id || id);
+        toast(tx(...ERR.fact_changed), "warning");
+        await this.loadBeliefs();
+      } else if (d.ok) {
         toast(tx("memory.page.invalidated_one", "Invalidated {id}", { id: String(id).slice(0, 16) }), "success");
         await this.loadBeliefs();
         await this.loadSummary();
@@ -576,6 +589,8 @@ function memoryPage() {
 
     async invalidateSelected() {
       if (!this.selectedBeliefs.length) return;
+      const ids = this.selectedBeliefs.slice();
+      const versions = Object.fromEntries(this.beliefs.map(b => [b.id, b.version]));
       const ok = await confirm({
         title: S.invalidate || "Invalidate",
         message:
@@ -587,8 +602,9 @@ function memoryPage() {
       if (!ok) return;
       const d = await api("/api/memory/v2/beliefs/invalidate-batch", {
         method: "POST",
-        body: JSON.stringify({ ids: this.selectedBeliefs }),
+        body: JSON.stringify({ ids, versions: Object.fromEntries(ids.map(id => [id, versions[id]])) }),
       });
+      if (d.code === "fact_changed") await this.loadBeliefs();
       if (d.ok) {
         undoToast(
           window.kazmaCount("memory.page.invalidated_n", d.invalidated),
@@ -605,6 +621,7 @@ function memoryPage() {
           }
         });
         // Another member's own facts were left as they are (2026-12): said.
+        if (d.results?.some(r => r.code === "fact_changed")) toast(tx(...ERR.fact_changed), "warning");
         if (d.refused) {
           toast(tx("memory.page.some_refused",
             "Some were kept: another member's facts, which only they or the space's owner can forget"), "warning");

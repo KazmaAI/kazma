@@ -353,7 +353,7 @@ def test_control_the_first_rules_missed_the_reviews_forms(monkeypatch):
     # A head saying a text came to the user (2026-12) came after too.
     monkeypatch.setattr(ow, "_received_at", lambda body, start: 0)
     monkeypatch.setattr(ow, "_QUOTED_SPAN_RE", re.compile(r"\"[^\"\n]{1,400}+\"|“[^”\n]{1,400}+”|«[^»\n]{1,400}+»"))
-    monkeypatch.setattr(ow, "_speaks_in_first_person",
+    monkeypatch.setattr(ow, "speaks_in_first_person",
                         lambda span: any(w in ow._FIRST_PERSON_EN for w in ow._words(span))
                         or any(w in ow._FIRST_PERSON_AR for w in ow._fold(span).split()))
     monkeypatch.setattr(ow, "_without_forwarded", lambda body: body)
@@ -478,7 +478,7 @@ def test_control_the_rules_before_the_review_gave_each_fact(monkeypatch):
     monkeypatch.setattr(ow, "_FORWARD_EN", ("forwarded message", "begin forwarded message", "forwarded from ",
                                             "fwd:", "original message"))
     monkeypatch.setattr(ow, "_REPORTED_HEAD_WORDS", 6)
-    monkeypatch.setattr(ow, "_REPORTING_EN", ow._REPORTING_EN - {"reads", "added", "adds", "answered", "explained"})
+    monkeypatch.setattr(ow, "REPORTING_EN", ow.REPORTING_EN - {"reads", "added", "adds", "answered", "explained"})
     monkeypatch.setattr(ow, "_HANDS_OVER_EN", ())
     monkeypatch.setattr(ow, "_HANDS_OVER_AR", frozenset())
     monkeypatch.setattr(ow, "_ASKS_ABOUT_EN", frozenset())
@@ -685,7 +685,7 @@ def _old_names_a_speaker(label: str) -> bool:
         return False
     if any(w.lower() in ow._OWN_LABELS or ow._fold(w) in (ow._OWN_LABELS | ow._POLITE_AR | ow._I_AR) for w in words):
         return False
-    if ow._speaks_in_first_person(label) or ow._head_kind(label, colon=True) is not None:
+    if ow.speaks_in_first_person(label) or ow._head_kind(label, colon=True) is not None:
         return False
     if any(v in ow._AR_VERBS for w in words if not w[0].isascii() for v in ow._ar_verb_forms(ow._fold(w))):
         return False
@@ -699,12 +699,12 @@ def _rules_before_rule_b(monkeypatch) -> None:
     monkeypatch.setattr(ow, "_without_pasted_chats", lambda body: body)
     monkeypatch.setattr(ow, "_names_a_speaker", _old_names_a_speaker)
     monkeypatch.setattr(ow, "_copied_label", lambda match: False)
-    monkeypatch.setattr(ow, "_REPORTING_EN", ow._SAID_EN)
+    monkeypatch.setattr(ow, "REPORTING_EN", ow._SAID_EN)
     # Rule B brought the Gulf participles ("كاتبة", "قايل"); since 2026-12
     # they are built with their verbs of saying, so they are taken out here.
     from kazma_core.memory.arabic_verbs import _SAYING
     participles = {p + end for p in (v.participle for v in _SAYING if v.participle) for end in ("", "ه", "ين")}
-    monkeypatch.setattr(ow, "_REPORTING_AR", ow._SAID_AR - participles)
+    monkeypatch.setattr(ow, "REPORTING_AR", ow._SAID_AR - participles)
     # A head saying a text came to the user (2026-12) came after too.
     monkeypatch.setattr(ow, "_received_at", lambda body, start: 0)
     monkeypatch.setattr(ow, "_THINKING_EN", frozenset())
@@ -968,7 +968,7 @@ def test_control_without_the_third_reviews_pieces_each_shape_gave_its_fact(monke
                         and words[1].lower() in ow._ROLES_EN)
     monkeypatch.setattr(ow, "_ANGLE_LINE_RE", never)
     monkeypatch.setattr(ow, "_LABEL_LEAD_RE", never)
-    monkeypatch.setattr(ow, "_REPORTING_EN", ow._REPORTING_EN - ow._MORE_THINKING_EN)
+    monkeypatch.setattr(ow, "REPORTING_EN", ow.REPORTING_EN - ow._MORE_THINKING_EN)
     monkeypatch.setattr(ow, "_THINKING_EN", ow._THINKING_EN - ow._MORE_THINKING_EN)
     monkeypatch.setattr(ow, "_REPORT_FILLERS", ow._REPORT_FILLERS - ow._MORE_FILLERS)
     monkeypatch.setattr(ow, "_attributed", lambda folded: False)
@@ -1222,16 +1222,16 @@ def test_gate_the_arabic_reporting_verbs_come_from_their_roots():
     from kazma_core.memory import own_words as ow
     from kazma_core.memory.arabic_verbs import saying_forms, thinking_forms
 
-    assert ow._REPORTING_AR >= saying_forms() | thinking_forms()
+    assert ow.REPORTING_AR >= saying_forms() | thinking_forms()
     # Every form the old word lists named is built, and the reports above.
     for form in ("قال", "قالت", "قالوا", "قالو", "يقول", "تقول", "يقولون", "كتب", "كتبت", "كتبوا", "يكتب",
                  "تكتب", "رد", "ردت", "سال", "سالت", "كاتب", "كاتبه", "كاتبين", "قايل", "قايله", "قايلين",
                  "يعتقد", "تعتقد", "يظن", "تظن", "يدعي", "تدعي", "يزعم", "تزعم",
                  "يحسب", "يظنون", "خبرتني", "اخبرتني", "قالتلي", "قالي", "يذكر", "يدعون"):
-        assert form in ow._REPORTING_AR, form
+        assert form in ow.REPORTING_AR, form
     # Never the user's own, nor another word.
     for form in ("قلت", "اعتقد", "اخبرك", "اقول", "حسب", "تذكر", "خبر", "ذكرت", "اخبر", "ادعي"):
-        assert form not in ow._REPORTING_AR, form
+        assert form not in ow.REPORTING_AR, form
 
 
 @pytest.mark.parametrize(("english", "arabic"), [

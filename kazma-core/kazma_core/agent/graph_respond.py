@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -271,6 +272,56 @@ async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> 
             messages.append({"role": "assistant", "content": unpriced_note})
 
 
+def _replacement(first: str, last: str) -> bool:
+    if "\n" + first + "\n" in "\n" + last + "\n" or (last.startswith(first) and last[len(first):][:1].isspace()):
+        return True
+    try:
+        return _covers(_structured(first), _structured(last))
+    except (ValueError, RecursionError):
+        return False
+
+
+def _structured(text: str) -> Any:
+    if text.startswith(("{", "[")):
+        return json.loads(text)
+    rows = text.splitlines()
+    if len(rows) < 3 or "---" not in rows[1] or not all(r.startswith("|") for r in rows):
+        raise ValueError
+    header, _, *body = [[c.strip() for c in r.removesuffix("|").split("|")[1:]] for r in rows]
+    if len(set(header)) != len(header) or not all(header):
+        raise ValueError
+    return tuple(dict(zip(header, row, strict=True)) for row in body)
+
+
+def _covers(old: Any, new: Any) -> bool:
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, dict):
+        return all(k in new and _covers(v, new[k]) for k, v in old.items())
+    if isinstance(old, (tuple, list)):
+        remaining = iter(new)
+        return all(any(_covers(item, x) for x in remaining) for item in old)
+    return old == new
+
+
+def _finish_checked_answer(messages: list[dict[str, Any]], first: str, thread_id: str) -> None:
+    """After recovery, move the checked answer to the final message exactly once."""
+    from kazma_core.agent.task_check import answer_addition
+    from kazma_core.llm_stream import emit_token_delta
+    for i, m in enumerate(reversed(running_turn(messages[:-1])), 2):
+        if m.get("role") == "assistant" and not m.get("tool_calls") and m.get("content") == first:
+            del messages[-i]
+            break
+    first, last = first.strip(), str(messages[-1].get("content") or "").strip()
+    if _replacement(first, last):
+        suffix = last.removeprefix(first)
+    else:
+        suffix = "\n\n" + extra if (extra := answer_addition(last, first, after_tool=True)) else ""
+        messages[-1] = {**messages[-1], "content": first + suffix}
+    if suffix:
+        emit_token_delta(suffix, thread_id=thread_id)
+
+
 async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any]:
     """Respond node — finalizes the turn.
 
@@ -445,6 +496,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 saw_turn(route, _llm)
                 _resp = await invoke_llm_chat(
                     _llm, with_source_grounding(pruned_for_synth + [_wrap_msg]), tools=None,
+                    emit_deltas=not state.get("checked_answer"),
                     thread_id=str(state.get("thread_id") or ""),
                     **(await chat_reasoning_kwargs(_llm)),
                 )
@@ -546,6 +598,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
     from kazma_core.agent.answer_receipts import check_answer_receipts
 
     messages = check_answer_receipts(messages, state)
+    if state.get("checked_answer"):
+        _finish_checked_answer(messages, state["checked_answer"], str(state.get("thread_id") or ""))
 
     # Metadata only, once at the shared graph terminal boundary. A ledger
     # failure must not prevent a reply, and disk work stays off the loop.
@@ -575,6 +629,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
 
     return {
         "messages": messages,
+        "checked_answer": "",
         "iteration": iteration,
         "tool_calls_pending": [],
         "tool_calls_done": [],

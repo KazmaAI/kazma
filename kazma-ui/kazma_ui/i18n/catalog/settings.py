@@ -280,6 +280,27 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.apply_limits": {"en": "Apply limits only", "ar": "تطبيق الحدود فقط"},
     "settings.xt.apply": {"en": "Apply changes", "ar": "تطبيق التغييرات"},
     "settings.xt.editor_mode": {"en":"Reply mode","ar":"وضع الرد"},
+    "settings.xt.fixed_title": {"en": "Fixed rules", "ar": "القواعد الثابتة"},
+    "settings.xt.fixed_invalid": {"en": "Check saved rules", "ar": "راجع القواعد المحفوظة"},
+    "settings.xt.fixed_paused": {"en": "Unrestricted is on. These rules are paused.", "ar": "وضع «بلا قيود» مفعّل. هذه القواعد متوقفة مؤقتًا."},
+    "settings.xt.fixed_help": {"en": "Kazma checks automatic replies before sending them and may try one rewrite. A reply that still breaks a rule waits for your approval. Unrestricted skips these checks.", "ar": "تراجع كاظمه الردّ التلقائي قبل إرساله وقد تعيد صياغته مرة واحدة. إذا بقي الردّ مخالفًا لقاعدة، تنتظر موافقتك. في وضع «بلا قيود» تتخطى كاظمه هذه المراجعة."},
+    "settings.xt.fixed_inherit": {"en": "The rules for all replies also apply to this subject.", "ar": "تنطبق قواعد جميع الردود على هذا الموضوع أيضًا."},
+    "settings.xt.fixed_repair": {"en": "Kazma cannot read the saved rules. Automatic replies covered by these rules wait for approval unless Unrestricted is on. Start over, choose your rules and apply changes.", "ar": "تعذّر على كاظمه قراءة القواعد المحفوظة. تنتظر الردود التلقائية المشمولة بهذه القواعد موافقتك إلا في وضع «بلا قيود». ابدأ من جديد واختر القواعد ثم طبّق التغييرات."},
+    "settings.xt.fixed_reset": {"en": "Start with all rules off", "ar": "ابدأ بكل القواعد معطّلة"},
+    "settings.xt.fixed_words": {"en": "Block words", "ar": "منع كلمات محددة"},
+    "settings.xt.fixed_words_hint": {"en": "Hold replies that contain a word on your list.", "ar": "أوقف الردّ إذا تضمّن كلمة من قائمتك."},
+    "settings.xt.fixed_words_label": {"en": "Blocked words, one per line", "ar": "الكلمات الممنوعة، كلمة في كل سطر"},
+    "settings.xt.fixed_no_links": {"en": "No links", "ar": "منع الروابط"},
+    "settings.xt.fixed_no_links_hint": {"en": "Allow links only to the sites below and their subdomains. Leave the box empty to block all links.", "ar": "اسمح فقط بروابط المواقع التالية ونطاقاتها الفرعية. اترك الحقل فارغًا لمنع جميع الروابط."},
+    "settings.xt.fixed_allowed_sites_label": {"en": "Allowed domains, one per line", "ar": "النطاقات المسموح بها، نطاق في كل سطر"},
+    "settings.xt.fixed_no_other_accounts": {"en": "No other accounts", "ar": "منع ذكر حسابات أخرى"},
+    "settings.xt.fixed_no_other_accounts_hint": {"en": "Allow @mentions only of your account and the person receiving the reply.", "ar": "اسمح بالإشارة إلى حسابك وحساب من تردّ عليه فقط."},
+    "settings.xt.fixed_no_prices": {"en": "No prices", "ar": "منع الأسعار"},
+    "settings.xt.fixed_no_prices_hint": {"en": "Hold replies with amounts in a currency.", "ar": "أوقف الردّ إذا تضمّن مبلغًا بعملة محددة."},
+    "settings.xt.fixed_no_contacts": {"en": "No contact details", "ar": "منع بيانات الاتصال"},
+    "settings.xt.fixed_no_contacts_hint": {"en": "Hold replies with email addresses or phone numbers.", "ar": "أوقف الردّ إذا تضمّن عنوان بريد إلكتروني أو رقم هاتف."},
+    "settings.xt.fixed_word_error": {"en": "Line {line} — enter one word without punctuation or symbols. Use up to 256 lines of 253 characters each.", "ar": "السطر {line} — أدخل كلمة واحدة بلا علامات ترقيم أو رموز. الحدّ الأقصى 256 سطرًا و253 حرفًا لكل سطر."},
+    "settings.xt.fixed_site_error": {"en": "Line {line} — enter a domain such as example.org. Use up to 256 lines of 253 characters each.", "ar": "السطر {line} — أدخل نطاقًا مثل example.org. الحدّ الأقصى 256 سطرًا و253 حرفًا لكل سطر."},
     "settings.xt.editor_limits": {"en":"Limits","ar":"الحدود"},
     "settings.xt.editor_subjects": {"en":"Subjects","ar":"المواضيع"},
     "settings.xt.editor_voice": {"en":"Voice and model","ar":"الأسلوب والنموذج"},
@@ -688,8 +709,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Keep cloud copies",
     },
     "settings.offsite_keep_hint": {
-        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد كل رفع ناجح تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
-        "en": "How many copies Kazma keeps in the cloud. After every upload that succeeds it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
+        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد رفع كل نسخة احتياطية مكتملة تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
+        "en": "How many copies Kazma keeps in the cloud. After every complete backup it uploads, it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
     },
     # The backup folder on this computer (backup.folder_copy).
     "settings.bkf.heading": {
@@ -889,6 +910,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The folder cannot be used ({code}).",
     },
     # The encrypted cloud copy in the S3 card's bucket (backup.encrypted_cloud).
+    "settings.migrate.offsite": {
+        "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
+    },
+    "settings.restore_offsite": {
+        "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -5703,6 +5732,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.check_failed": {
+        "en": "Nothing was saved. Kazma could not check the saved off-site password.",
+        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة المرور المحفوظة للنسخ الخارجي.",
+    },
+    "settings.bk.new_server": {
+        "en": "Nothing was saved. This is a new server. Enter its password or S3 secret key again.",
+        "ar": "لم يُحفظ شيء. هذا خادم جديد. أدخل كلمة المرور أو مفتاح S3 السري من جديد.",
+    },
     "settings.bk.address_password": {
         "en": "Nothing was saved. Enter the whole address again, with its password.",
         "ar": "لم يُحفظ شيء. أدخل العنوان كاملًا مع كلمة المرور.",

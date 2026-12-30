@@ -151,7 +151,7 @@ each generation, zipped and without `.env`, to a cloud provider's
 `kazma-backups` folder (Google Drive, OneDrive, WebDAV, FTP, S3, or an rclone
 remote). Since 2026-11-03 Kazma keeps the newest **`backups.offsite.keep`**
 copies there (Settings → Backup → **Keep cloud copies**; default 7, `0`
-keeps every copy) and deletes the rest after each upload that succeeds,
+keeps every copy) and deletes the rest after each complete backup it uploads,
 oldest first — for good, never to a trash. Nothing is deleted from a listing
 that failed, is not whole, or does not hold the copy just uploaded; a copy
 that could not be deleted raises the alert `backup.offsite_prune_failed` and

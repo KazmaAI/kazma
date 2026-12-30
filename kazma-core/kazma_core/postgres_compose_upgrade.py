@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.container_services import docker_call
+from kazma_core.db.availability import renew_witness
 
 __all__ = ["JOURNAL_NAME", "OLD_IMAGES", "upgrade_compose"]
 
@@ -419,6 +420,12 @@ def upgrade_compose(compose_file: str | Path, *, project: str | None = None, yes
         _write_journal(dep.journal_path, journal)
         try:
             _move_in(dep, dump, before, journal, run, say)
+            if dep.has_kazma:
+                dep.d.compose("run", "--rm", "--no-deps", "--entrypoint", "sh", "kazma", "-c",
+                              "test ! -f /app/kazma-data/pg_witness.json || exec python -P -c "
+                              "'from kazma_core.db.availability import renew_witness; renew_witness()'")
+            else:
+                renew_witness()
         except (_StepFailedError, subprocess.SubprocessError, OSError) as exc:
             say(f"The move failed: {exc}")
             _after_failure(dep, journal, say)

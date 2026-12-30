@@ -253,6 +253,8 @@ class PostgresStateBackend:
         conn = None
         try:
             conn = self._open_connection()
+            if kazmas:
+                availability.check_connection(conn, borrowed=True)
         finally:
             failure = sys.exc_info()[1] if conn is None else None
             if ours and isinstance(failure, Exception):

@@ -1896,7 +1896,8 @@ class SecretVault:
                 continue
             ids[row["tenant_id"]] = row["id"]
             newest[row["tenant_id"]] = self._value_or_none(row)  # unreadable: rewrite it
-            if _is_migrated(row["metadata"]):
+            held = _metadata(row["metadata"])
+            if MIGRATED in held or (metadata and not metadata.items() <= held.items()):
                 marked.add(row["tenant_id"])
         scopes = [None, *sorted(t for t in newest if t is not None)]
         stale = [s for s in scopes if s not in newest or newest[s] != value
