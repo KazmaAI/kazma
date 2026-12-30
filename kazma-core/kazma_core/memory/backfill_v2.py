@@ -120,6 +120,7 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
     import re
 
     from kazma_core.memory.belief_extractor import extract_beliefs_heuristic
+    from kazma_core.memory.current_facts import is_functional_current_predicate
     from kazma_core.memory.own_words import own_words
 
     t = (text or "").strip()
@@ -155,26 +156,24 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
     # A chunk has just one fact id. Take the first stated, usable value
     # in the same order as chat, never a guess such as "I moved to Slack".
     if not re.match(r"(?:the )?user(?:'s)?\b", t, re.IGNORECASE):
-        for fact in extract_beliefs_heuristic(t):
+        # A verb before a named speaker can survive the shared filter
+        # without a colon ("قال سامي أنا أسكن في دبي"). That sentence goes,
+        # an independent statement in a different one stays.
+        said = re.sub(r"\b(?:قال|قالت|يقول|تقول|كتب|كتبت)\b[^.!?؟\n]*", " ", own_words(t))
+        for fact in extract_beliefs_heuristic(said):
             value = fact["object"]
-            if fact.get("reading") or not _valid_obj(value):
-                continue
-            # A verb before a named speaker can survive the shared filter
-            # without a colon ("قال سامي أنا أسكن في دبي"). Don't drop
-            # an independent statement in a different sentence.
-            if not t.isascii() and any(
-                value in report.group()
-                for report in re.finditer(r"\b(?:قال|قالت|يقول|تقول|كتب|كتبت)\b[^.!?؟\n]*", own_words(t))
-            ):
+            # The "next reset" of an old note is long past: no fact of today.
+            if fact.get("reading") or is_functional_current_predicate(fact["predicate"]) or not _valid_obj(value):
                 continue
             return fact["predicate"], value
 
     # V1 also kept lines that Kazma wrote about the person, in English
     # whatever the value's language. One is read only when it is the whole
-    # text: one sentence, no question, no denial.
+    # text: one sentence, no question, no denial. V1's name line often ran on
+    # into the rest of the sentence ("Omar and I live in Oslo"): no name.
     user, value = r"(?:the )?user", r" (?P<value>.{2,60}?)\.?"
     lines = (
-        (rf"{user}'s name is(?=(?: [^\s.]+){{1,4}}\.?$)" + value, "name_is"),
+        (rf"{user}'s name is(?=(?: (?!and\b|وأ|وانا\b|وعمري\b)[^\s.]+){{1,4}}\.?$)" + value, "name_is"),
         (rf"{user}'s favorite (?P<category>\w+) is" + value, "favorite_{category}"),
         (rf"{user} works (?:at|on)" + value, "works_at"),
         (rf"{user} lives in" + value, "lives_in"),
@@ -188,9 +187,11 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
         if not match:
             continue
         value = match["value"]
+        # "St. Louis" is one sentence, "coffee, no sugar" and the title
+        # "Never Let Me Go" deny nothing of the line.
         if not _valid_obj(value) or own_words(t) != t or re.search(
-            r"[.!?؟;]\s|[?؟]$|\b(?:not|no|never|neither|nor|false|untrue|wrong|incorrect|if|unless|لا|ليس|ليست|مو|مش)\b",
-            value, re.IGNORECASE,
+            r"(?<!\b[A-Z])(?<!\b[A-Z][a-z])\.\s|[!?؟;]\s|[?؟]$|\bno longer\b|(?<!, )\b(?:not|no|never|neither|nor|false"
+            r"|untrue|wrong|incorrect|if|unless|لا|ليس|ليست|مو|مش)\b", value,
         ):
             return None
         return predicate.format(**match.groupdict()), value

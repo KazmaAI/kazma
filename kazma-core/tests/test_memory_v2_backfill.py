@@ -217,6 +217,25 @@ def test_offline_backfill_keeps_statements_and_preserves_notes(isolated_data):
         ("User's favorite color is blue؟", None),
         ("I moved to Slack", None),
         ("Hello. My name is Ali. I live in Rome.", ("name_is", "Ali")),
+        # An old reset date is not today's fact; two of them stood side by side.
+        ("SuperGrok next reset is July 9", None),
+        ("موعد تجديد Grok الأسبوعي: 16 يوليو", None),
+        # Only the sentence somebody else said goes.
+        ("قال سامي دبي حلوة. أنا أسكن في دبي.", ("lives_in", "دبي")),
+        # V1 wrote these for "My name is Omar and I work" and "اسمي عمر وأسكن في دبي".
+        ("User's name is Omar and I work.", None),
+        ("User's name is عمر وأسكن في دبي.", None),
+        ("User works on Kazma", ("works_at", "Kazma")),
+        ("User lives/works in Doha.", ("lives_in", "Doha")),
+        ("User has skill with Docker", ("has_skill", "Docker")),
+        ("User's GitLab handle is sam_42", ("github_is", "sam_42")),
+        ("User uses this", None),
+        ("User lives in St. Louis", ("lives_in", "St. Louis")),
+        ("User works at A. O. Smith", ("works_at", "A. O. Smith")),
+        ("User works at KOC. He left.", None),
+        ("User lives in Oslo, no longer in Rome", None),
+        ("User likes coffee, no sugar", ("prefers", "coffee, no sugar")),
+        ("User's favorite book is Never Let Me Go", ("favorite_book", "Never Let Me Go")),
     ]
     # V1 kept the same sentence in the memory table and as a graph chunk.
     texts = {str(i): text for i, (text, _) in enumerate(rows)}
