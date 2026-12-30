@@ -152,7 +152,8 @@ def _short_command(text: str) -> str:
     s = " ".join(_ARABIC_MARKS_RE.sub("", (text or "")).strip().lower().split())
     if len(s) > 48:
         return ""
-    said = _POLITE_END.sub("", re.sub(r"(?<=\w)[^\w?؟]+$", "", s))
+    bare = s.rstrip("".join(c for c in s if not (c.isalnum() or c in "_?؟")))
+    said = _POLITE_END.sub("", bare if bare and bare[-1] not in "?؟" else s)
     said = _POLITE_OPEN.sub("", _ASSENT.sub("", said))
     return s if said in _BARE_ASSENT else said
 
