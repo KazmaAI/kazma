@@ -26,7 +26,7 @@ Design notes:
     via :func:`format_transcript_block` (prompt-fenced), never raw.
   * A session is a hit when it holds MORE THAN HALF of the question's content
     words (``memory/query_terms.py``: stopwords dropped, Arabic folded), each
-    as a whole word. It fires whenever memory recall comes back empty, which
+    as a whole word or known inflection. It fires when memory comes back empty, which
     since the relevance floor (2026-09-26) is every question memory has no
     answer for -- and it used to accept one substring ("size" in "sizeable")
     from a list that kept "what's", "is" and "my".
@@ -87,9 +87,9 @@ def transcript_fallback_enabled() -> bool:
 
 def _terms(query: str, max_terms: int = 6) -> list[str]:
     """The question's content words, most specific (longest) first."""
-    from kazma_core.memory.query_terms import content_terms
+    from kazma_core.memory.query_terms import transcript_terms
 
-    return sorted(content_terms(str(query or "")), key=len, reverse=True)[:max_terms]
+    return transcript_terms(str(query or ""), max_terms)
 
 
 def _spelled(term: str) -> list[str]:
@@ -121,7 +121,7 @@ def _otherwise() -> re.Pattern[str]:
 _BREAK = re.compile(r'[\s",.!?،؛؟:_]')
 
 
-def _where(term: str, text: str) -> int:
+def _where(term: str, text: str, person: bool = False) -> int:
     """Where the chat holds a whole word. Fold only around likely matches."""
     from kazma_core.memory.chat_history import LONGEST_SPELLED
     from kazma_core.memory.query_terms import mention_start, whole_mention
@@ -138,7 +138,7 @@ def _where(term: str, text: str) -> int:
             left -= 1
         after = _BREAK.search(text, match.end())
         pos = after.start() if after else len(text)
-        if whole_mention(text[left:pos], term):
+        if whole_mention(text[left:pos], term, person=person):
             return match.start()
     return -1
 
@@ -154,16 +154,16 @@ def _as_it_stands(word: str, text: str) -> int:
     return -1
 
 
-def _present(terms: list[str], text: str) -> dict[str, int]:
+def _present(terms: list[str], text: str, people: Collection[str] = ()) -> dict[str, int]:
     """The *terms* that *text* holds as whole words, and where."""
-    found = {t: _where(t, text) for t in terms}
+    found = {t: _where(t, text, t in people) for t in terms}
     missing = [t for t, at in found.items() if at < 0]
     if missing and not text.isascii():
-        found.update(_folded(missing, text))
+        found.update(_folded(missing, text, people))
     return {t: at for t, at in found.items() if at >= 0}
 
 
-def _folded(terms: list[str], text: str) -> dict[str, int]:
+def _folded(terms: list[str], text: str, people: Collection[str]) -> dict[str, int]:
     """Check runs with letters only the fold reads, by the same word rule."""
     from kazma_core.documents.arabic import fold_for_search
     from kazma_core.memory.chat_history import LONGEST_SPELLED
@@ -178,7 +178,7 @@ def _folded(terms: list[str], text: str) -> dict[str, int]:
             if len(term) > LONGEST_SPELLED:
                 held = _as_it_stands(term, fold_for_search(word)) >= 0
             else:
-                held = whole_mention(word, term)
+                held = whole_mention(word, term, person=term in people)
             if held:
                 found[term] = match.start()
         if len(found) == len(terms):
@@ -327,8 +327,9 @@ def search_transcripts(
         if not terms:
             return []
         from kazma_core.memory.chat_history import search_sessions
+        from kazma_core.memory.query_terms import person_terms
 
-        reader = _Reader(terms, tenant_id)
+        reader = _Reader(terms, tenant_id, person_terms(query, terms))
         return search_sessions(
             [_spelled(t) for t in terms],
             tenant_id=tenant_id,
@@ -364,8 +365,9 @@ def _readable_title(title: str, items: list[dict[str, Any]], restricted: bool) -
 class _Reader:
     """Reads one ranked chat: a hit, or None."""
 
-    def __init__(self, terms: list[str], tenant_id: str) -> None:
+    def __init__(self, terms: list[str], tenant_id: str, people: Collection[str] = ()) -> None:
         self.terms = terms
+        self.people = people
         self.tenant_id = tenant_id
         #: More than half of the question, or the chat is not about it.
         self.enough = len(terms) // 2 + 1
@@ -465,8 +467,8 @@ class _Reader:
         text = _readable(messages)
         # A word of a fence's own wording is no match, and no excerpt stands
         # there (the recheck of aa691b366): offsets are kept.
-        in_text = _present(self.terms, without_fence_wording(text))
-        in_title = _present([t for t in self.terms if t not in in_text], title)
+        in_text = _present(self.terms, without_fence_wording(text), self.people)
+        in_title = _present([t for t in self.terms if t not in in_text], title, self.people)
         matched = [t for t in self.terms if t in in_text or t in in_title]
         if len(matched) < self.enough or not messages:
             return None

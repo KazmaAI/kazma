@@ -25,6 +25,7 @@ import contextlib
 import contextvars
 import functools
 import math
+import os
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from types import MappingProxyType
@@ -33,7 +34,7 @@ from kazma_core.documents.arabic import fold_for_search
 
 __all__ = ["PREFIX_LEAVES", "any_word_match", "asked_forms", "closed_word", "closed_words_apart", "content_terms",
            "coverage", "mentions", "normalised_once", "normalised_word", "search_terms", "without_prefix",
-           "text_words", "word_term", "mention_start", "whole_mention"]
+           "text_words", "word_term", "mention_start", "whole_mention", "person_terms", "transcript_terms"]
 
 #: A word: letters and digits, hyphen-joined ("wi-fi", "zx4-91q") -- an
 #: underscore separates, as it does in the full-text index, so a slug like
@@ -385,34 +386,145 @@ def mentions(text: str, words: Iterable[str]) -> bool:
     return bool(pattern.search(fold_for_search(raw)) or pattern.search(raw.lower()))
 
 
+# Names also used as everyday words. Without a person cue, keep the
+# ordinary reading as well as the name (including a short name's prefix).
+_ALSO_WORDS = frozenset("""
+عمر عامر عماد عمران امير اميره امين امنه اماني ايمان ايمن محمود حسام محسن احسان خالد خالده خلود خليل خليفه خلف
+سالم سليم سلطان سماح سعد سعيد مساعد ناصر نصر منصور فهد فيصل فرح فريد فريده فجر فارس نور نادر هبه هادي اسماء
+اسرار اشواق احلام اكرم بدر باسم باسل بشير بشري بيان جمال جميل جميله جابر جواد جواهر جلال جهاد حبيب حكيم حنان
+حنين حصه دلال دعاء راشد رشيد رايد رامي رحمه رضا زين زينه زياد سيف شهد شوق شريف صالح صلاح صباح صقر صفاء
+طارق طاهر عادل عاصم عاطف عزيز عزيزه عهود عواطف غازي غدير قاسم كريم كمال لطيف لطيفه منير منيره منال مشعل
+مبارك مراد مرام مالك نعيم نضال وليد وفاء وسام ياسر ياسمين يحيي يزيد يزن
+""".split())
+
+
+def transcript_terms(question: str, limit: int) -> list[str]:
+    """Retain a name's final s and distinguish asked plurals from literal
+    words ending in e. Dropping s alone turns James into Jame and boxes
+    into boxe, which would accept boxer as a form of boxes."""
+    from kazma_core.memory import name_alphabets
+    from kazma_core.memory.chat_history import LONGEST_SPELLED
+
+    chat_terms = sorted(content_terms(question), key=len, reverse=True)[:limit]
+    spellings = set(text_words(fold_for_search(question)))
+    for i, term in enumerate(chat_terms):
+        full = term + "s"
+        if term.isascii() and len(full) <= LONGEST_SPELLED and full in spellings and (
+            full.endswith(("ies", "xes", "zes", "ches", "shes", "sses", "buses")) or name_alphabets.in_arabic(full)
+        ):
+            chat_terms[i] = full
+    return chat_terms
+
+
+def person_terms(question: str, chat_terms: Iterable[str]) -> frozenset[str]:
+    """Keep the question's evidence of a person before discarding stopwords."""
+    from kazma_core.memory import name_alphabets
+    from kazma_core.memory.question_shape import asks_what_someone_said
+
+    question_words = text_words(fold_for_search(question))
+    named = set()
+    introductions = {"mr", "mrs", "ms", "named", "friend", "صديقي", "صديقتي", "اسمه", "اسمها", "منو"}
+    for i, candidate in enumerate(question_words):
+        if i and (question_words[i - 1] in introductions
+                  or question_words[max(0, i - 2):i] in (["who", "is"], ["who", "was"], ["من", "هو"], ["من", "هي"])):
+            named.add(candidate)
+    # A capital in mid-sentence can distinguish Mark from a mark.
+    for m in name_alphabets._CAPITAL.finditer(question):
+        word = m[0].lower()
+        if m.start() and (word == "mark" or word in name_alphabets._ENGLISH_WORDS):
+            named.add(word)
+    return frozenset(t for t in chat_terms if t in named or asks_what_someone_said(question, [t]))
+
+
+def _english_forms(term: str) -> tuple[str, str]:
+    """A common probe and a closed set of spellings, never a bare cut stem."""
+    if term.endswith("ies") and len(term) >= 4:
+        return term[:-3], f"{term[:-3]}(?:y|ies?)"
+    if term.endswith("es") and len(term) >= 4:
+        return term[:-2], f"{term[:-2]}(?:es)?"
+    forms = {term, term + "s", term + "ment", term + "ments"}
+    if term.endswith("e") and not term.endswith("ee"):
+        forms.update((term[:-1] + "ment", term[:-1] + "ments"))
+    if term.endswith(("s", "x", "z", "ch", "sh", "o")):
+        forms.add(term + "es")
+    for ending in ("ed", "ing", "ings", "er", "ers", "est"):
+        stem = term
+        if term.endswith("e"):
+            if term == "office" and ending in ("er", "ers"):  # officer is a separate word
+                continue
+            if not ending.startswith("i") or not term.endswith(("ee", "ye", "oe")):
+                stem = term[:-1]
+        elif term.endswith("y") and term[-2] not in "aeiou" and not ending.startswith("i"):
+            stem = term[:-1] + "i"
+            forms.add(stem + "es")
+        elif len(term) >= 3 and term[-1] in "bcdfghklmnprstz" and term[-2] in "aeiou" and term[-3] not in "aeiou":
+            forms.add(term + term[-1] + ending)
+        forms.add(stem + ending)
+    return os.path.commonprefix(list(forms)), "(?:" + "|".join(sorted(forms)) + ")"
+
+
+def _arabic_forms(term: str) -> tuple[str, str]:
+    """Nominal endings and verb endings, with at most one attached pronoun."""
+    from kazma_core.memory import question_shape, word_search
+
+    owner = f"(?:{word_search._WHOSE}|هن|كن|كي|ج|چ)"
+    # A verb takes ني for "me", never the possessive ي. The count
+    # reader's endings include some objects already attached.
+    obj = f"(?:(?!ي){owner}|ني)"
+    past = "|".join(e for e in question_shape._KAM_VERB_ENDS if not e.endswith(("ها", "ني")))
+    verb = f"(?:{past}|تما|تم|تن|توا|تي|تا|ن|و|ون|ين|ان){obj}?"
+    # Bare dual alef also starts other names (نور / نورا) and بابا.
+    if term not in _ALSO_WORDS and term != "باب":
+        verb = f"(?:{verb}|ا{obj}?)"
+    feminine = f"(?:{word_search._TAA}|{word_search._OPEN_TAA}(?:{owner}|ان|ين)|ات{owner}?)"
+    body = term + f"(?:{feminine}|{owner}|ني|{verb})?"
+    # A closed taa opens before a pronoun or dual, and gives way to ات
+    # in the plural. Keep these three readings together in either direction.
+    base = re.sub(word_search._OPEN_TAA + f"(?:{owner}|ان|ين)$", word_search._TAA, term)
+    if len(base) >= 3 and base.endswith(word_search._TAA):
+        # The fold also writes a root's final haa this way (انتبهت).
+        opened = base[:-1] + feminine
+        return base[:-1], f"(?:{opened}|{body})" if base == term else opened
+    singular = _one_of(term)
+    if singular:
+        return singular, singular + f"{feminine}?"
+    if term.endswith(("ان", "ين", "ون")) and len(term) - 2 >= PREFIX_LEAVES:
+        return term[:-2], term[:-2] + "(?:ان|ين|ون)?"
+    if len(term) >= 4 and term.endswith(word_search._MY):
+        return term[:-1], f"(?:{body}|{term[:-1]}ا{word_search._MY})"
+    return term, body
+
+
 @functools.lru_cache(maxsize=128)
-def _whole_word(term: str) -> tuple[str, re.Pattern[str]]:
+def _whole_word(term: str, person: bool = False) -> tuple[str, re.Pattern[str]]:
     """The common start to retrieve, and the whole word to confirm on folded
     text. Only for bounded content terms. A name can carry a prefix even
     when short, but takes no noun endings. This is evidence for search only."""
     from kazma_core.memory import name_alphabets, word_search
 
-    if name_alphabets.is_a_name(term) or (term.isascii() and name_alphabets.in_arabic(term)):
-        before = "" if term.isascii() else f"(?:{_AR_LETTER}|{_AR_ARTICLE})?"
-        return term, re.compile(rf"(?<!\w){before}{re.escape(term)}(?!\w)")
-
-    # Read the list search's feminine possessives both ways. A shortened
-    # start is only a probe: the bare stem never confirms the word.
-    base = re.sub(word_search._OPEN_TAA + word_search._WHOSE + "$", word_search._TAA, term)
-    if len(base) < 3:
-        base = term
-    start = base
-    if (base.endswith(word_search._TAA) and len(base) >= 3) or (base.endswith(word_search._MY) and len(base) >= 4):
-        start = base[:-1]
-    return start, word_search._word_pattern(base, [base], whole=True)
+    arabic = name_alphabets.is_a_name(term)
+    latin = term.isascii() and name_alphabets.in_arabic(term)
+    strict = person or (arabic and term not in _ALSO_WORDS) or (latin and term not in name_alphabets._ENGLISH_WORDS)
+    before = ""
+    start, body = term, re.escape(term)
+    if not term.isascii():
+        before = f"(?:{_AR_LETTER}|{_AR_ARTICLE})?" if arabic or person else proclitic(term)
+    if not strict:
+        if term.isascii() and term.isalpha() and len(term) >= 3:
+            start, body = _english_forms(term)
+        elif term.isalpha() and "\u0600" <= term[0] <= "\u06ff" and len(term) >= 3:
+            start, body = _arabic_forms(term)
+        else:
+            return term, word_search._word_pattern(term, [term], whole=True)
+    return start, re.compile(rf"(?<!\w){before}{body}(?!\w)")
 
 
 def mention_start(term: str) -> str:
     """What every whole mention of this folded content term contains."""
-    return _whole_word(term)[0]
+    return _whole_word(term, False)[0]
 
 
-def whole_mention(text: str, term: str) -> bool:
+def whole_mention(text: str, term: str, *, person: bool = False) -> bool:
     """Confirm a single bounded content term, including its word end.
 
     Unlike the keyword index's ``mentions``, a transcript hit may be the
@@ -420,7 +532,7 @@ def whole_mention(text: str, term: str) -> bool:
     """
     raw = text.replace("_", " ")
     folded = raw.lower() if raw.isascii() else fold_for_search(_ON.sub(" ", raw))
-    return bool(_whole_word(term)[1].search(folded))
+    return bool(_whole_word(term, person)[1].search(folded))
 
 
 @functools.lru_cache(maxsize=64)

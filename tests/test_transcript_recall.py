@@ -149,19 +149,45 @@ def test_a_hit_holds_most_of_the_question_as_whole_words(sessions_db: Path) -> N
     ("علي", "على الطاولة", "مريت بعلي"),
     ("علي", "عليي", "فعلي هنا"),
     ("علي", "بعلياء", "كعلي"),
-    ("عمر", "عمري", "وعمر"),
+    ("من هو عمر", "عمري", "وعمر"),
+    ("عمر", "عمراني", "عمري عشرين"),
     ("سارة", "سارتي", "لسارة"),
     ("size", "sizeable number", "the size is right"),
+    ("size", "siz", "sizing a ring"),
+    ("cities", "cit", "the city centre"),
+    ("boxes", "boxer", "a box of dates"),
+    ("agree", "agreeable", "we agreed"),
+    ("dye", "dyedness", "she dyed the shirt"),
+    ("argue", "arguable", "two arguments"),
+    ("James", "Jame", "James called"),
+    ("كتب", "مكتبة", "كتبا رسالة"),
+    ("كتب", "كتبتنيها", "كتبتها"),
     ("car", "carpet", "two cars"),
     ("cars", "cart", "the car's door"),
     ("car's", "carbon", "a car"),
-    ("سيارتي", "سيارات", "اشتريت سيارة أمس"),
+    ("سيارتي", "سياراتهممم", "اشتريت سيارة أمس"),
+    ("سيارتي", "سياراتيوم", "سيارات"),
     ("سيارة", "سيارتهممم", "هذي سيارتي الزرقاء"),
     ("سيارة", "سيارت", "سيارته"),
     ("سيارته", "سيار", "وبالسّيارة"),
-    ("سيارتنا", "السيارات", "سيارة"),
+    ("سيارتنا", "السياراتية", "سيارة"),
+    ("سيارتنا", "السياراتية", "السيارات"),
     ("سيارة", "سيارتيان", "سيارتنا"),
-    ("متحف", "متحفان", "لمتحف"),
+    ("متحف", "متحفز", "لمتحف"),
+    ("متحف", "متحفز", "متحفان"),
+    ("متحفان", "متحفز", "المتحف"),
+    ("سيارتين", "سيار", "السيارات"),
+    ("المهندسون", "مهندسةة", "مهندس"),
+    ("انتبه", "انتبهتلكمتر", "انتبهت للباب"),
+    ("Where is Mark?", "the marks", "Mark called"),
+    ("من هو سعيد", "سعيدة بالعمل", "لسعيد"),
+    ("من هي نور", "نورنا", "ونور"),
+    ("Who is Mark?", "marks", "Mark arrived"),
+    ("mark", "market", "marks on the wall"),
+    ("من هي سارة", "سارتنا", "سارة"),
+    ("سيارة", "السياراتية", "السيارات"),
+    ("شركة", "شركتانها", "شركتج"),
+    ("دفع", "دفعاتيوم", "دفعتوها"),
     ("كرة", "بكرة", "بالكرة"),
     ("office rent", "oﬃcer rent", "oﬃce rent"),
     ("Ali red car", "Alice red carpet", "red cars"),
@@ -178,6 +204,80 @@ def test_the_excerpt_starts_near_the_whole_word(sessions_db: Path) -> None:
     _add_session(sessions_db, "both", "", "Alice " * 500 + "Ali called")
     [hit] = search_transcripts("Ali", db_path=sessions_db)
     assert "Ali called" in hit["snippet"]
+
+
+# Each row is question word / chat text. A leading ! means no hit.
+_REPORTED = """
+book/I booked the flight|travel/we travelled to Oman|travel/I am travelling tomorrow
+paint/the painter came|paint/painting the wall|renew/I renewed the passport
+invest/my investment grew|manage/the manager called
+سافر/سافرت دبي امس|سافر/سافرنا مع الأهل|اشترى/اشتريت سيارة|حجز/حجزت الطيارة
+متحف/زرنا متحفين|موعد/موعدنا باجر|دكتور/الدكتورة قالت|مدرس/المدرسين
+مهندس/المهندسين وصلوا|كتاب/كتابين|بيت/بيتنا قديم|بيت/بيتهم بعيد|جواز/جوازات السفر
+مطعم/مطعمهم حلو|مشروع/مشروعك وين وصل|صديق/صديقتي سارة|طبخ/طبخت مجبوس|درس/درست في لندن
+!Ali/Alice called|!car/the carpet is red|!size/sizeable number|!علي/علياء جارتنا
+!علي/هذي مسؤولية عليه|!نور/نورا وصلت|حساسية/حساسيتي من المكسرات|شركة/شركتهم كبيرة
+"""
+
+# Thirty verbs then thirty other words per language, including 6 + 9 misses.
+_ENGLISH = """
+stop/the train stopped|plan/we are planning a trip|run/two runners finished
+shop/she shops here|swim/he is swimming|walk/we walked home
+try/she tried again|study/he studies maths|carry/I carried the bags
+move/we moved yesterday|write/she is writing|drive/the drivers arrived
+pay/two payments due|agree/the agreement expired|develop/new developments today
+teach/the teacher called|wash/he washes dishes|fix/they fixed it
+mark/I marked the page|save/saving for college|cook/he cooks dinner
+cycle/we cycled home|play/three players left|train/training ends today
+!read/the bread is fresh|!park/the parkway is closed|!run/the runway is wet
+!plan/the planet is blue|!post/a postcard arrived|!work/the workshop opens
+box/two boxes left|city/three cities nearby|class/our classes ended
+child/the child's hat|dog/the dog’s collar|week/four weeks ago
+ticket/no tickets left|party/birthday parties|baby/both babies slept
+glass/the glasses broke|bus/two buses came|key/the keys are here
+large/the larger room|cold/the coldest day|big/our biggest sale
+happy/the happiest day|desk/my desk broke|rent/the rent is due
+phone/phone's battery|school/three schools closed|friend/my friends came
+!Sam/Samuel arrived|!Ann/Anna phoned|!cat/a catalog arrived
+!bed/the bedroom light|!rain/the rainbow faded|!tea/the team won
+!sun/a sunny day|!pen/the pencil broke|!art/the article is long
+"""
+_ARABIC = """
+كتب/كتبت تقريرا|دفع/دفعنا الفاتورة|لعب/لعبوا بالحديقة
+فتح/فتحتها أمس|طلب/طلبتو العشا|شرب/شربت القهوة
+وصل/وصلنا البيت|ساعد/ساعدني بالواجب|قابل/قابلتهم أمس
+ركض/ركضت بالحديقة|حفظ/حفظتها كلها|نقل/نقلنا العفش
+يعمل/يعملون هنا|تدرس/تدرسين اليوم|يسافر/يسافران معا
+اشترى/اشترينا هدية|حضر/حضرتما الحفل|غسل/غسلوا السيارة
+اتصل/اتصلتم أمس|سكن/سكنوا هنا|يكتب/يكتبون الدرس
+سمع/سمعتك عدل|تسوق/تسوقين بروحج|زار/زارونا البارحة
+!كتب/المكتبة قريبة|!دخل/الدخلاء هربوا|!حجز/الحاجز مفتوح
+!لعب/الملعب كبير|!سافر/المسافر وصل|!درس/المدرسة بعيدة
+قلم/هذا قلمي|دفتر/دفترك وين|مكتب/مكتبكم يديد
+غرفة/غرفتنا كبيرة|جامعة/جامعات الكويت|طائرة/طائرتان وصلتا
+باحث/الباحثون هنا|معلم/معلمتان في الصف|طالب/الطالبات حضروا
+تذكرة/تذكرتين للسينما|محطة/محطتنا التالية|حديقة/بالحديقة
+سعيد/أنا سعيدة اليوم|نور/نورهم خافت|صورة/صورتها حلوة
+مدرسة/مدرستهم بعيدة|هاتف/هاتفهما مغلق|عنوان/عنوانكن هنا
+سيارات/هذي سيارة جديدة|جهاز/جهازين للبيت|راتب/راتبها نزل
+!سامي/سامية وصلت|!حمد/حمدان اتصل|!ريم/ريما زارتنا
+!بحر/البحرية وصلت|!قلم/المقلمة ضاعت|!مطار/مطاردة طويلة
+!باب/البابا وصل|!كرة/بكرة نطلع|!سوق/التسويق مهم
+"""
+
+
+def test_everyday_chat_words(sessions_db: Path) -> None:
+    failures = []
+    for group, size in ((_REPORTED, 34), (_ENGLISH, 60), (_ARABIC, 60)):
+        pairs = group.strip().replace("\n", "|").split("|")
+        assert len(pairs) == size
+        for pair in pairs:
+            word, text = pair.removeprefix("!").split("/")
+            _add_session(sessions_db, pair, "", text)
+            hits = search_transcripts(word, db_path=sessions_db, limit=200)
+            if any(hit["session_id"] == pair for hit in hits) == pair.startswith("!"):
+                failures.append(pair)
+    assert not failures, failures
 
 
 def test_a_question_of_stopwords_searches_nothing(sessions_db: Path) -> None:
