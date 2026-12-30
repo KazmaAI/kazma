@@ -31,9 +31,13 @@ def _reading(html):
     (_reading("<pre># ```\n  deploy()</pre>"), _reading("<pre># ```\ndeploy()</pre>")),
     (_reading("<table><tr><td>AB</td><td>C D</td></tr></table>"),
      _reading("<table><tr><td>AB C</td><td>D</td></tr></table>")),
-    ("| A | B |\n| 1 |  2 |", "| A | B |\n| 1 | 2 |"),
+    (_reading("<table><tr><td>A</td><td></td><td>B</td></tr></table>"),
+     _reading("<table><tr><td>A</td><td>B</td></tr></table>")),
+    ("```\nx\n```\nafter", "```\nx\n``` after"),
     ('Use "Reem  Ali" here', 'Use "Reem Ali" here'),
     ("القيمة 'ريم  علي'", "القيمة 'ريم علي'"),
+    ("القيمة “ريم  علي”", "القيمة “ريم علي”"),
+    ("Run `kazma  ask` now", "Run `kazma ask` now"),
 ])
 def test_structured_whitespace(left, right):
     assert ingest._text_digest(left) != ingest._text_digest(right)
@@ -43,6 +47,18 @@ def test_structured_whitespace(left, right):
 def test_prose_reflow(prose):
     changed = prose.replace(" ", "  \n ", 1)
     assert ingest._text_digest(prose) == ingest._text_digest(changed)
+
+
+@pytest.mark.parametrize("left,right", [
+    (_reading("<table><tr><th>Name</th><th>المنفذ</th></tr><tr><td>Reem</td><td>4601</td></tr></table>"),
+     _reading("<table>\n <tr>\n  <th>Name</th>\n  <th> المنفذ\n</th> </tr>\n<tr><td>Reem </td>\n<td>4601</td></tr></table>")),
+    ("| A | B |\n| 1 |  2 |", "| A | B |\n| 1 | 2 |"),
+    ("Home  |  Docs  |  About", "Home | Docs |\nAbout"),
+])
+def test_the_spaces_around_a_cell_are_no_change(left, right):
+    """The print view of a page writes the same table with other line breaks
+    in its source: one page, never a second copy in the library."""
+    assert left != right and ingest._text_digest(left) == ingest._text_digest(right)
 
 
 def _answer(text):
@@ -116,6 +132,51 @@ def test_no_rescue_for_generic_or_partial_matches(query, text):
 def test_an_identifier_in_a_neighbour_does_not_hide_the_full_phrase():
     hits = [_hit("other", "Closed port 4601"), _hit("new", "Reem port 4601")]
     assert index._judge("Reem port 4601", hits, {"other": 0.76}, [0.76]) == hits
+
+
+@pytest.mark.parametrize("query,text", [
+    ("What are the top 10 restaurants in Kuwait?", "Answer within 10 seconds"),
+    ("ذكرني الساعة 5 أتصل بأمي", "Relay tries 5 times"),
+    ("Is flight KU-101 on time?", "Gate KU-101"),
+])
+def test_a_shared_number_never_answers_a_question_nothing_answers(query, text):
+    assert index._judge(query, [_hit("a", text)], {"a": 0.45}, [0.45] * 15) == []
+
+
+@pytest.mark.parametrize("query", ["Explain the gateway in 3 steps", "اشرح gateway في 3 خطوات"])
+def test_a_number_of_several_passages_names_none(query):
+    hits = [_hit("good", "Gateway settings"), _hit("a", "Wait 3 days"), _hit("b", "At most 3 keys")]
+    assert index._judge(query, hits, {"good": 0.76, "a": 0.45, "b": 0.45}, [0.76] + [0.45] * 14) == hits[:1]
+
+
+def test_the_one_page_with_every_asked_word_still_leads():
+    hits = [_hit("near", "The project plan"), _hit("exact", "The project server")]
+    sims = {"near": 0.60, "exact": 0.50}
+    assert index._judge("project server", hits, sims, [0.6, 0.5] + [0.45] * 13)[0] is hits[1]
+
+
+def test_a_number_opens_no_answer_on_the_benchmark():
+    """The benchmark's questions with their recorded vectors, each asked "in 3
+    steps": those nothing answers get nothing as often as before."""
+    pytest.importorskip("numpy")
+    from pathlib import Path
+
+    from kazma_core.memory.benchmark import ReplayEmbedder
+    from kazma_core.stores import knowledge_benchmark as bench
+
+    replay = ReplayEmbedder(Path(__file__).parent / "fixtures" / "knowledge_bench" / "vectors.npz")
+    data = bench.load_dataset()
+    asked = {}
+    for question in data["questions"]:
+        plain = question["text"]
+        question["text"] += " في 3 خطوات" if question["category"] == "abstain_ar" else " in 3 steps"
+        asked[question["text"]] = plain
+    embedder = SimpleNamespace(model=replay.model, dim=replay.dim,
+                               encode=lambda text: replay.encode(asked.get(text, text)))
+    report = bench.run_benchmark(data, embedder=embedder)
+    for path in ("explicit", "inject"):
+        assert report[path]["overall"]["abstention"] >= 0.5
+        assert report[path]["overall"]["precision"] >= 0.65
 
 
 # Each question has two useful near neighbours and a newly added literal mention.

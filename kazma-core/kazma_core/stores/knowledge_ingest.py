@@ -2302,17 +2302,21 @@ def _text_digest(text: str) -> str:
             end = line.strip()
             if end.startswith(fence) and not end.strip(fence[0]):
                 fence = ""
+                digest.update(b"\xff")
             continue
         opener = re.match(r"`{3,}|~{3,}", line.lstrip())
         if opener:
             fence = opener[0]
             digest.update(b"\xffcode" + line.encode())
-        elif "\t" in line or line.count("|") >= 2:
-            digest.update(b"\xffrow" + line.encode() + b"\xff")
-        else:
-            prose = _LITERAL_OR_SPACE.sub(lambda m: " " if m[0].isspace() else m[0], line).strip()
-            if prose:
-                digest.update(b" " + prose.encode())
+            continue
+        # The reader leaves the spaces of the page's source around a cell:
+        # which cell holds what is the table, its padding is not.
+        cells = [_LITERAL_OR_SPACE.sub(lambda m: " " if m[0].isspace() else m[0], cell).strip()
+                 for cell in line.split("\t")]
+        if len(cells) > 1:
+            digest.update(b"\xffrow" + "\t".join(cells).encode() + b"\xff")
+        elif cells[0]:
+            digest.update(b" " + cells[0].encode())
     # The journal allows 16 characters. A non-hex prefix distinguishes
     # these from its old 16 hex digits without shortening the hash.
     return "v2-" + base64.urlsafe_b64encode(digest.digest())[:13].decode()

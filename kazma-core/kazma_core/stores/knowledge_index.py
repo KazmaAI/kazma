@@ -211,9 +211,11 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
         # kept, never what is kept.
         kept = [(hit, max(ev, best)) if hit is exact else (hit, ev) for hit, ev in kept]
     kept.sort(key=lambda row: (row[0] is exact, row[1]), reverse=True)  # stable: fusion order breaks a tie
-    if sims and len(kept) < len(scored):
+    if sims and kept and len(kept) < len(scored):
         # A literal answer may still be waiting for its vector. Give it a
         # spare slot after the better answers, at its own evidence score.
+        # With nothing above the floor the answer stays "nothing found": a
+        # number the question shares with a page is no proof on its own.
         literal = _literal_hit(query, terms, scored)
         if literal and literal[1] < cutoff:
             kept.append(literal)
@@ -246,14 +248,18 @@ def _literal_hit(query: str, terms: list[str],
     while end > start and not content_terms(words[end - 1], digits=True):
         end -= 1
     needle = " " + " ".join(words[start:end]) + " "
-    identifier_hit = None
+    named = []
     for row in sorted(scored, key=lambda row: row[1], reverse=True):
         tokens = _LITERAL_TOKEN.findall(fold_for_search(row[0].content))
         if phrase and needle in " " + " ".join(tokens) + " ":
             return row
-        if identifiers and identifier_hit is None and identifiers.issubset(tokens):
-            identifier_hit = row
-    return identifier_hit
+        if identifiers and identifiers.issubset(tokens):
+            named.append(row)
+    # A bare number that stands in several passages ("in 3 steps", "for 20
+    # people") names none of them.
+    if len(named) > 1 and all(w.isdigit() for w in identifiers):
+        return None
+    return named[0] if named else None
 
 
 def _sole_exact_match(terms: list[str], candidates: list[KnowledgeHit]) -> KnowledgeHit | None:
@@ -270,7 +276,7 @@ def _sole_exact_match(terms: list[str], candidates: list[KnowledgeHit]) -> Knowl
     """
     from kazma_core.memory.query_terms import mentions
 
-    if len(terms) < 2 or _GENERIC_TERMS.issuperset(terms):
+    if len(terms) < 2:
         return None
     texts = [(hit, f"{hit.document_title}\n{hit.content}") for hit in candidates]
     full = [(hit, text) for hit, text in texts if all(mentions(text, [t]) for t in terms)]
