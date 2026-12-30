@@ -104,7 +104,6 @@ def _memory_tools() -> dict:
 def test_join_by_id_moves_only_unambiguous_facts(db, via, name, into):
     from kazma_core.memory.entity_resolution import alias_hash
     from kazma_ui.memory_api import _merge_entities_sync
-
     conn = sqlite3.connect(db)
     _insert_entity(conn, "person_3", "person", "Ali", [], {})
     _insert_entity(conn, "person_4", "person", name, [alias_hash(name)], {"merged_into": into} if into else {})

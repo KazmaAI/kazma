@@ -164,7 +164,6 @@ def test_review_two_people(mem, action):
     from fastapi.testclient import TestClient
     from kazma_ui.memory_api import mount_memory_api
     from kazma_ui.routes_direct.memory import register_memory_routes
-
     app = FastAPI()
     register_memory_routes(SimpleNamespace(app=app))
     mount_memory_api(app)
