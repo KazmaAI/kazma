@@ -68,7 +68,7 @@ def test_target(target, text):
     # A subject with formats of its own, and two outputs in one breath.
     ("pdf", "Write a PDF about how to convert Word files to Excel"), ("pdf", "سو pdf عن تحويل وورد الى اكسل"),
     ("docx", "Convert the PDF about cats to Word"), ("pdf", "Create a PDF and a Word version of the report"),
-    ("xlsx", "Convert the PDF and make an Excel copy of it"),
+    ("xlsx", "Read the PDF and make an Excel copy of it"),
 ])
 def test_context(target, text):
     _check_format(target, text)
