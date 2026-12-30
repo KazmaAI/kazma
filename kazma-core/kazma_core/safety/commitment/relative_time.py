@@ -480,7 +480,7 @@ def is_recurring_request(text: str | None) -> bool:
 
 
 _RE_CLOCK_EN = re.compile(
-    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?::(\d{2}))?\s*(?:o['’]clock\s*)?([ap]\.?m\b\.?|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
+    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?:[:.](\d{2}))?\s*(?:o['’]clock\s*)?([ap]\.?m\b\.?|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
 _RE_CLOCK_NAMED = re.compile(
     r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
@@ -491,12 +491,16 @@ _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
     r"((?:ال)?فجر|ص(?!\w)|الصباح|الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
+# «الساعة ٩ ونص», «الساعة ٩ إلا ربع»: read as 9:30 and 8:45. Before twelve stays unread, noon and night differ.
+_RE_CLOCK_PART_AR = re.compile(r"(الساع[ةه]\s+)(?!12\s*[إا]لا)(\d{1,2})\s*(?:و\s?|([إا]لا\s))(?:ال)?(ن|ر|ث)(?:صف?|بع|لث)(?!\w)")
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
 
 
 def _clock_in_text(text: str | None) -> tuple[int, int] | None:
     """The time of day the user named ("at 9am", "at 21:30", "الساعة 9 الصبح"), or None."""
-    norm = normalize_digits(text or "")
+    part = {"ن": 30, "ر": 15, "ث": 20}
+    norm = _RE_CLOCK_PART_AR.sub(lambda m: f"{m[1]}{int(m[2]) - 1 or 12}:{60 - part[m[4]]}" if m[3] else f"{m[1]}{m[2]}:{part[m[4]]}",
+                                 normalize_digits(text or ""))
     m = _RE_CLOCK_EN.search(norm)
     if m:
         hour, minute = int(m.group(1)), int(m.group(2) or 0)

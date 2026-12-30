@@ -417,15 +417,6 @@ def _commitment_resolve_gate(
                     _kept.append(_tc)
             pending = _kept
 
-    # Audit H-14: Filter out superseded/dropped tool calls before commitment clarify
-    if semantic_hold:
-        active_ids = {str(tc.get("id") or "") for tc in pending}
-        if active_ids:
-            semantic_hold = [
-                (tc, dec) for tc, dec in semantic_hold
-                if str(tc.get("id") or "") in active_ids or not tc.get("id")
-            ]
-
     # Proposal check: a publish tool runs only if the resolver above verified
     # it against a stored proposal in this pass. That is the designed route
     # (save_proposal -> x_post(proposal_id) -> stored text wins -> approval

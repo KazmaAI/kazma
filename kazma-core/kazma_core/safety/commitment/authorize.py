@@ -415,7 +415,7 @@ def _build_remind_clarify_options(res, *, zone=None, zone_name: str = "") -> lis
     return opts
 
 
-def _ask_before_replacing(res, proposed: datetime | None, mode: str, zone) -> None:
+def _ask_before_replacing(res, proposed: datetime | None, mode: str, zone, now: datetime) -> None:
     """Only the person's words can disagree here. A named event still wins."""
     if proposed is not None and res.fire_at is not None and res.open_hours is not None:
         local = proposed.astimezone(zone)
@@ -425,11 +425,13 @@ def _ask_before_replacing(res, proposed: datetime | None, mode: str, zone) -> No
     if (mode not in ("balanced", "strict") or res.decision != "allow"
             or res.anchor not in ("request_at", "absolute") or res.matched_events
             or proposed is None or res.fire_at is None
+            or (proposed <= now and res.open_hours is None)  # A time gone by is no choice.
             or abs(proposed - res.fire_at) <= timedelta(minutes=2)):
         return
     earlier, later = sorted((proposed, res.fire_at))
     res.decision = "clarify"
-    res.reason = "Two possible reminder times. Ask the user which time to use."
+    first, second = (at.astimezone(zone).strftime("%Y-%m-%d %H:%M") for at in (earlier, later))
+    res.reason = f"Two possible reminder times: {first} or {second}. Ask the user which time to use."
     res.option_fire_ats = {"earlier": earlier, "later": later}
     res.fire_at = None
 
@@ -487,6 +489,9 @@ def _resolve_remind_act(
     # their original expiry, even if the clock or memory has moved on.
     card_id = _reminder_card_id(tenant_id, args)
     if card_id and (saved := get_commitment(card_id)) is not None:
+        if saved.policy_decision == "allow":  # "In two hours" keeps its time while an approval waits.
+            return EffectDecision("allow", "time settled by this step", profile, audit, commitment_id=card_id,
+                                  rewritten_args={**args, "timing": saved.slots["timing"]})
         question = saved.slots["question"]
         return EffectDecision("clarify", question, profile, audit, commitment_id=card_id,
                               clarify_question=question, question_kind="remind_when",
@@ -737,7 +742,7 @@ def _resolve_remind_act(
     else:
         # Only here would the person's words replace a proposed time.
         # The fallback above reads the tool argument itself.
-        _ask_before_replacing(res, _abs_dt, mode, zone)
+        _ask_before_replacing(res, _abs_dt, mode, zone, request_at)
 
     # autonomous: a nearby-event clarify with a from-now candidate → allow it.
     if (mode == "autonomous" and res.decision == "clarify"
@@ -764,6 +769,8 @@ def _resolve_remind_act(
         # A date counted back from a named event still wins.
         rewritten = dict(args)
         rewritten["timing"] = _zoned(res.fire_at)
+        commitment.commitment_id = card_id
+        commitment.slots["timing"] = rewritten["timing"]
         commitment.status = "ready"
         commitment.policy_decision = "allow"
         cid = create_commitment(commitment, cfg=cfg)

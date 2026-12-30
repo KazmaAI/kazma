@@ -234,6 +234,33 @@ async def test_reminder_choice_survives_restart_and_approval(tmp_path, monkeypat
         await conn.close()
 
 
+async def test_second_reminder_asks_and_late_approval_keeps_both_delays(tmp_path, monkeypatch):
+    from kazma_core.safety import hitl
+    from kazma_core.safety.commitment import authorize, constraints
+    from kazma_core.safety.commitment.resume import build_resume_command, pending_interrupt
+
+    monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    far, *due = (now + timedelta(hours=h) for h in (2160, 1, 2))
+    policy, config = {"enabled": True, "require_approval_for": ["schedule_task"]}, {"configurable": {"thread_id": "2"}}
+    monkeypatch.setattr(constraints, "load_constraint_beliefs", lambda _: [{"predicate": "ends", "object": str(far.date())}])
+    monkeypatch.setattr(hitl, "get_hitl_config", lambda cfg: policy)
+    monkeypatch.setattr(authorize, "_authorize_effect",
+                        lambda *a, _real=authorize._authorize_effect, **k: _real(*a, **{**k, "requested_at": now}))
+    graph, exe, conn = await _build_graph(tmp_path, policy)
+    calls = [{"id": str(i), "name": "schedule_task", "arguments": {"timing": at.isoformat()}} for i, at in enumerate(due)]
+    try:
+        await graph.ainvoke({"tool_calls_pending": calls, "tenant_id": "default", "messages": [
+            {"role": "user", "content": "ذكرني بعد ساعة أشيك على الفرن وبعد ساعتين أطلع الأكل"}]}, config)
+        for answer in ({"semantic_option": "later"}, {"approved": True}):
+            card, iid = await pending_interrupt(graph, config)
+            now += timedelta(minutes=11)
+            await graph.ainvoke(build_resume_command(card, interrupt_id=iid, **answer), config)
+        assert [datetime.fromisoformat(args["timing"]) for _, args in exe.executed] == due
+    finally:
+        await conn.close()
+
+
 def test_no_card_denies_a_time_choice(tmp_path, monkeypatch):
     from kazma_core.agent.graph_tool_worker import _commitment_resolve_gate
     from kazma_core.safety.commitment import constraints

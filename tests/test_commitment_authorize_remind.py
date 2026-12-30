@@ -150,7 +150,7 @@ def test_two_readings_ask_before_rewriting(ops_db, monkeypatch, text, mode):
                              user_text=text, request_at=REQUEST_AT, cfg={"mode": mode},
                              memory_beliefs=[dict(COPILOT[0], object="2027-01-01")])
         assert d.decision == "clarify", d.reason
-        assert d.question_kind == "remind_when" and d.rewritten_args is None
+        assert d.question_kind == "remind_when" and d.rewritten_args is None and all(t in d.reason for t in times)
         assert get_commitment(d.commitment_id).status == "needs_clarify"
         a, b, cancel = d.options
         assert [o["label"] for o in (a, b)] == [f"2026-08-12 {t} Asia/Kuwait" for t in times]
@@ -173,6 +173,7 @@ def test_time_choice_only_for_a_real_replacement(ops_db, monkeypatch):
     assert decide("2026-08-12T09:02:01Z").decision == "clarify"
     assert decide("2026-08-12T08:57:59Z").decision == "clarify"
     assert decide("2026-08-12T12:00", "yes").decision == "deny"
+    assert decide("2026-08-10T09:00").rewritten_args["timing"].startswith("2026-08-12T09:00")
     for d in (decide("2h"), decide("every mon at 09:00", "Remind me every Monday at 9"),
               decide("2026-08-12T12:00", mode="yolo")):
         assert d.decision == "allow" and not d.rewritten_args
@@ -205,6 +206,13 @@ def test_a_day_without_an_hour_takes_the_proposed_hour(ops_db, monkeypatch, text
                 assert d.decision == "clarify", (mode, at, d.reason)
             else:
                 assert d.decision == "allow" and d.rewritten_args["timing"] == f"2026-08-{at}:00+03:00", (mode, at)
+
+
+def test_half_hours_are_read_and_never_asked():
+    from kazma_core.safety.commitment.relative_time import _clock_in_text
+
+    for said, clock in {"الساعة ٩ ونص الصبح": (9, 30), "الساعة ٨ والنصف مساء": (20, 30), "الساعة ٩ إلا ربع": (8, 45), "at 9.30am": (9, 30)}.items():
+        assert _clock_in_text("ذكرني باجر " + said) == clock
 
 
 @pytest.mark.parametrize("text", [
