@@ -2216,6 +2216,8 @@ async def supervisor_node(
                 return None
             if not ns.failover.enabled or not ns.failover.chain:
                 return None
+            from kazma_core.agent.resilient_chat import backup_name
+
             try:
                 from kazma_core.model_registry import get_model_registry
 
@@ -2249,12 +2251,13 @@ async def supervisor_node(
                         "was refused by its provider's content filter" if refused else "failed transiently",
                         fb_model,
                     )
-                    saw_turn(memory_route, client, fb_model)
+                    asked = backup_name(client, fb_model)
+                    saw_turn(memory_route, client, asked)
                     response = await invoke_llm_chat(
                         client,
                         messages=with_source_grounding(_llm_messages),
                         tools=effective_tool_definitions if effective_tool_definitions else None,
-                        model=fb_model,
+                        model=asked,
                         **(await chat_reasoning_kwargs(client)),
                         # S3-2: the primary attempt already streamed its
                         # partial deltas; the failover must stay quiet — its
@@ -2266,7 +2269,7 @@ async def supervisor_node(
                         "[Failover] model '%s' answered after primary failure",
                         fb_model,
                     )
-                    _served_by.append(fb_model)
+                    _served_by.append(asked)
                     _served_clients.append(client)
                     if refused:
                         if checking_answer and not response.tool_calls:  # filter bare confirmations

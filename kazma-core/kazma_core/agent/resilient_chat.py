@@ -32,7 +32,7 @@ from kazma_core.observability.llm_ledger import (
 )
 from kazma_core.observability.log_words import error_for_log
 
-__all__ = ["reset_failover_cache", "resilient_chat"]
+__all__ = ["backup_name", "reset_failover_cache", "resilient_chat"]
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,15 @@ def _failed(exc: BaseException, model: str, until: float, refused: BaseException
         refused.backup_tried = True  # type: ignore[attr-defined]
     if not is_content_refused(exc):
         _cooldowns[model] = until
+
+
+def backup_name(client: Any, written: str) -> str:
+    """The name *client*, a backup's, asks its provider for: the model the
+    registry built it with. Settings writes a backup with its provider
+    (``openrouter:google/gemini-3.8-flash``), which the provider does not
+    know. *written* for a client that does not say."""
+    model = getattr(getattr(client, "config", None), "model", None)
+    return model if isinstance(model, str) and model else written
 
 
 def _backups(ns: Any, frozen: Any) -> tuple[tuple[str, ...], float]:
@@ -338,10 +347,11 @@ async def resilient_chat(
                         "was refused by its provider's content filter" if refused else "failed transiently",
                         fb_model,
                     )
+                    asked = backup_name(fb_client, fb_model)
                     response = await fb_client.chat(
                         messages,
                         tools=tools if tools else None,
-                        model=fb_model,
+                        model=asked,
                         **_kwargs_for(fb_client, chat_kwargs),
                     )
                     usage = getattr(response, "usage", {}) or {}
@@ -349,7 +359,7 @@ async def resilient_chat(
                         thread_id=thread_id,
                         iteration=iteration,
                         provider=provider_of(fb_client),
-                        model=fb_model,
+                        model=asked,
                         usage=usage,
                         cost_usd=float(getattr(response, "cost_usd", 0.0) or 0.0),
                         duration_ms=(time.monotonic() - start) * 1000,
