@@ -98,6 +98,82 @@ def test_only_a_reference_carries_the_previous_message(question, follows):
         assert standalone_query(question, ["An older topic", subject]) == expected
 
 
+@pytest.mark.parametrize(("complete", "goes_on"), [
+    # The message names whose or what it is, or leaves it to the one before.
+    ("وين الكتاب اللي اشتريته؟", "منو اللي اشتريته منه؟"),
+    ("ما المدينة التي زرتها؟", "كم مرة زرتها؟"),
+    ("نورة كم عمرها؟", "الحين كم عمرها؟"),
+    ("علي شنو اسمه الكامل؟", "طيب شنو اسمه الكامل؟"),
+    ("قولي البنك وين موقعه؟", "وين موقعه؟"),
+    ("سيارتي كم سعرها؟", "ابي اعرف كم سعرها؟"),
+    ("شنو قال علي عن رحلته؟", "شنو قال عن رحلته؟"),
+    ("شنو قالت نورة عن سفرتها؟", "كم عمر ولدها؟"),
+    ("هل اتصل خالد بأخته؟", "هل كلم خالد أخته؟"),
+    ("خالد عنده رخصة؟", "شنو قالت امي عنه؟"),
+    ("أي رواية نصحتني فيها؟", "أي يوم موعدها؟"),
+    ("أي بلد ناوي زيارته؟", "أي واحد فيها أحسن؟"),
+    ("ابي بسكوته مع القهوه", "متى وفاته؟"),
+    ("وين احصل الشنته؟", "متى التقيته؟"),
+    # It stops where its thing or its place belongs, or goes on to name it.
+    ("Is it hot in Doha this week?", "Is it hot?"),
+    ("How cold is it today?", "How cold is it?"),
+    ("Is it safe to eat raw eggs?", "Is it safe to eat?"),
+    ("Is it hard to live in Oslo?", "Is it hard to live in?"),
+    ("Is it allowed to park on the pavement?", "Is it linked to my account?"),
+    ("Is there a pharmacy in Salmiya?", "Is there a dress code?"),
+    ("Is there any milk left?", "Is there parking?"),
+    ("How many days are there in February?", "Are there any discounts?"),
+    ("What year was it when we moved?", "What year was it?"),
+    ("What day is it in Tokyo?", "What day is it on?"),
+    # After "yes" or "no": a message of its own, or a piece of an answer.
+    ("Ok, on Friday remind me to call Omar", "Yes, on Friday"),
+    ("So, for dinner what should I cook?", "Yes, for two people"),
+    ("زين بعد المغرب ذكرني بالدوا", "لا بعد المغرب"),
+    ("لا في موعد ثاني باچر", "لا، الأحمر الكبير"),
+])
+def test_a_message_that_names_its_own_subject_is_searched_alone(complete, goes_on):
+    assert not is_follow_up(complete)
+    assert is_follow_up(goes_on)
+
+
+@pytest.mark.parametrize(("question", "follows"), [
+    ("والله تعبت", False),
+    ("وفي الصيف؟", True),
+    ("وبالليل؟", True),
+    ("فطيب شنو أطبخ اليوم؟", False),
+    ("وين يوسف؟", False),
+    ("ما هي عاصمة عمان؟", False),
+    ("وش هو أفضل وقت للنوم؟", False),
+    ("هل هناك مقهى قريب؟", False),
+    ("كلمة فهم بالانجليزي", False),
+    ("كم تكلفة عمرة؟", False),
+    ("ابي احجز عمره", False),
+    ("عندي خاله في دبي", False),
+    ("وين أهله؟", True),
+    ("شنو صار بموعده؟", True),
+    ("وصفة كفته", False),
+    ("حطيت الجوال بالشنته", False),
+    ("هل مدير الفرع اخوه؟", True),
+    ("الحجز باسمه", True),
+    ("اي يوم كلمتهم؟", True),
+    ("أي فن مهتم فيه؟", False),
+    ("طيب خالد عنده رخصة؟", False),
+    ("خالد يعرف هذا؟", True),
+    ("متى رجعت منها؟", True),
+    ("كم موظف عندهم؟", True),
+    ("My neighbour Maya said her cat likes fish", False),
+    ("Ok, remind me to take it on Sunday", True),
+    ("How is it that planes fly?", False),
+    ("Is it warm enough?", True),
+    ("Is it ok if I pay late?", False),
+    ("It's my birthday next week", False),
+    ("How many are there now?", True),
+    ("The film that we saw was long", False),
+])
+def test_each_rule_of_a_follow_up_has_its_case(question, follows):
+    assert is_follow_up(question) is follows
+
+
 def test_a_chain_of_follow_ups_reaches_the_message_that_names_the_subject():
     earlier = ["Tell me about Maya, my neighbour.", "And her sister?"]
     q = standalone_query("Where does she live?", earlier)
