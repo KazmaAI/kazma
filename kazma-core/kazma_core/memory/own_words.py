@@ -1192,7 +1192,7 @@ def _is_copy_header(line: str) -> bool:
     if (_TELEGRAM_HEADER_RE.match(line) or _DISCORD_HEADER_RE.match(line) or _SLACK_HEADER_RE.match(line)
             or _CLOCK_LINE_RE.match(line)):
         return True
-    header = _HEADER_RE.match(line)
+    header = _HEADER_RE.match(re.sub(r"\]:[ \t]{0,8}$", "]", line))  # Telegram on a phone or a Mac ends it with ":"
     return header is not None and _names_a_speaker(header.group("name"))
 
 

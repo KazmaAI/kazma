@@ -577,6 +577,7 @@ PASTES = [
     ("dana_92: I work at Initech.", ("works_at", "Initech")),
     ("the customer: My name is Pierre.", ("name_is", "Pierre")),
     ("Dana Smith, [18.11.26 12:01]\nI live in Oslo.", ("lives_in", "Oslo")),
+    ("Dana, [Nov 18, 2026 at 12:01 PM]:\nI live in Oslo.", ("lives_in", "Oslo")),
     ("نورة، [18.11.26 12:01]\nأشتغل في شركة الاتصالات", ("works_at", "شركة الاتصالات")),
     ("Dana — Today at 12:01 PM\nI work at Initech.", ("works_at", "Initech")),
     ("dana_92 — 11/18/2026 12:01 PM\nMy name is Dana.", ("name_is", "Dana")),

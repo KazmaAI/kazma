@@ -1531,18 +1531,15 @@ def _home_terms(text: str) -> frozenset[str]:
     return frozenset(text.split())
 
 
-_LIVES = _home_terms("live living reside residing resident based settled ساكن ساكنه ساكنين اسكن نسكن سكنت سكنا عايش عايشه عايشين "
-                "اعيش نعيش مقيم مقيمه مقيمين مقيمون اقيم نقيم قاطن قاطنه اقطن نقطن استقريت استقرينا سكان سكنه")
-_HOME_IS = _home_terms("home house flat apartment place address city residence "
-                       "بيتي بيتنا سكني سكننا شقتي شقتنا منزلي منزلنا عنواني عنواننا مدينتي مدينتنا")
-_MOVED = _home_terms("moved relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
+_LIVES = _home_terms("live living reside residing resident based settled ساكن ساكنه ساكنين اسكن نسكن سكنت سكنا عايش عايشه عايشين اعيش نعيش بعيش باعيش بسكن باسكن مقيم مقيمه مقيمين مقيمون اقيم نقيم قاطن قاطنه اقطن نقطن استقريت استقرينا سكان سكنه")
+_HOME_IS = _home_terms("home house flat apartment place address city residence بيتي بيتنا سكني سكننا شقتي شقتنا منزلي منزلنا عنواني عنواننا مدينتي مدينتنا")
+_MOVED = _home_terms("moved shifted relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
 _RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر مستاجره")
 _DWELLING = _home_terms("apartment flat house home place villa شقه بيت منزل فيلا لشقه لبيت لمنزل لفيلا")
 _HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده جديد جديده الحالي الحاليه الحين حاليا الان هو هي اكبر اصغر ثانيه ثاني")
 _MOVED_FILL = _home_terms("to into the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
 _WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
-_BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي "
-                        "لاني لاننا تراني yes no finally just now recently currently btw also and hi thanks still")
+_BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي صرت صرنا كاظمه عليكم مرحبا هلا الخير لاني لاننا تراني yes no finally just now recently currently btw also and hi thanks still")
 _HOME_TERMS = _LIVES | _MOVED | _RENT | _HOME_IS
 _NOT_MY_VERB = _home_terms("my our your his her their the is was were he she they who that almost nearly never")
 _NEW_CLAUSE = _home_terms("and but or i i'm we because since so when where while that for after before than if او ثم لكن وان وانه واني")
@@ -1550,9 +1547,10 @@ _NOT_HOME = _home_terms("office branch team hotel airport visit visited visiting
 _ADDRESS = _home_terms("address عنواني عنواننا")
 _ANSWER = _home_terms("yes no yeah نعم اي ايه لا ايوه")
 _OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
-_UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل")
-_ASKS_ON = _home_terms("where what which how is are do does can could will would should any so وين وش شنو شو هل كم شلون كيف ما متي اي فاي")
-_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب قال")
+_UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل تقولون")
+_ASKS_ALONE = _home_terms("يوصل يوصلون يوصلوني توصل توصلين توصلون توصلوا")  # a Gulf question needs no question word
+_ASKS_ON = _home_terms("where where's what what's which who who's how how's is are do does can could will would should any anyone got so وين وش شنو شو منو مين هل وهل كم وكم بكم اين شلون كيف ما متي اي فاي في فيه اكو يوجد عندكم عندهم ممكن يمكنني ايمكن ايمكنني يمدي يمديني يصير ينفع اقدر نقدر يقدر يقدرون تقدر تقدري تقدرين تقدرون تعرف تعرفين تعرفون بتعرف بتعرفي تدل تدلين تدلني تدليني تنصح تنصحني تنصحين تنصحيني قريب قريبه بعيد بعيده")
+_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب قال تقول يقول يقولون حسب ولا او")
 _ABBREVIATION = re.compile(r"[A-Z]|St|Mt|Ft|Ste", re.I)
 
 
@@ -1715,8 +1713,8 @@ def _beside_home(words: str, value: str) -> bool:
             continue
         end = i + len(place)
         # "I live in Salmiya do they deliver?": the home is stated before the question begins.
-        asked = folded[end:next((k for k in range(end, min(end + 40, len(raw))) if raw[k] in _SENTENCE_END), end + 40)] if _ASKS_ON & set(folded[end:end + 1]) else []
-        if not stated[i] and not (until_asked[i] and asked and len(asked) > 1 + asked[0].isascii() and asked[-1] != "that" and not _DOUBTS & set(asked[1:])):
+        asked = folded[end:next((k for k in range(end, min(end + 40, len(raw))) if raw[k] in _SENTENCE_END), end + 40)] if _ASKS_ON & set(folded[end:end + 1]) or (_ASKS_ALONE | {"كم", "بكم", "متي", "وين", "اين", "شنو"}) & set(folded[end:end + 8]) else []
+        if not stated[i] and not (until_asked[i] and asked and len(asked) > (1 + asked[0].isascii()) * (asked[0] not in _ASKS_ALONE) and asked[-1] != "that" and asked[:2] != ["في", "فندق"] and not _DOUBTS & set(asked[asked[0] in _ASKS_ON:])):
             continue
         if end < len(raw) and (folded[end] in _NOT_HOME or value.isascii() and raw[end][:1].isupper()):
             continue  # the Dubai office, Kuwait City
@@ -1763,6 +1761,27 @@ def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, 
             if not _ABBREVIATION.fullmatch(value):
                 return True
     return _beside_home(words, value)
+
+
+_YOU_LIVE_AR = "(?:ساكن|ساكنه|ساكنين|تسكن|تسكنين|عايش|عايشه|تعيش|تعيشين|مقيم|مقيمه|تقيم|تقيمين)"
+_WHERE_AR = "(?:وين|فين|اين|(?:في |ب)?اي (?:منطقه|مدينه|حي|بلد|دوله))"
+_ASKED_WHERE_RE = re.compile(r"\b(?:where|which|what)\b.{0,40}?\b(?:do|are) you (?:currently |now )?(?:live|living|based)\b"
+    rf"|(?<!\w){_WHERE_AR} (?:انت |انتي |حاليا |الحين )?(?:{_YOU_LIVE_AR}|بيتك|بيتج)(?= ?(?:$|[،,.]|بالضبط|حاليا|الحين|الان|انت|عشان|علشان|حتي|لكي))"
+    rf"|(?:^|[.!،,] ?|(?<!\w)(?:انت|انتي) ){_YOU_LIVE_AR} {_WHERE_AR}(?!\w)")
+
+
+def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, str] | None) -> bool:
+    """"Where do you live?" "Salmiya": Kazma's last question asked for the home, and the message is that place alone."""
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, names_a_person
+
+    asked = fold_for_search(re.split(r"[.!\n]", (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0])[-1][-160:])
+    if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or not _ASKED_WHERE_RE.search(asked) or any(w in _NOT_HOME or names_a_person(w) for w in asked.split()):
+        return False
+    said, place = ([_fold(t) or t for t in _TOKEN_RE.findall(text)] for text in (own_words(user_text), str(clean.get("object") or "")))
+    at = next((k for k, t in enumerate(said) if t not in _HOME_FILL | {"i'm", "انا"}), 0)
+    rest = set(said[at + len(place):]) - {",", "،", ".", "!", "block", "street", "قطعه", "شارع", "now", "الحين", "حاليا"}
+    return bool(place) and len(said) >= at + len(place) and all(map(_token_holds, said[at:], place)) and all(t.isdigit() for t in rest)
 
 
 def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
@@ -1817,7 +1836,8 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     from kazma_core.memory.outside_source import holds_outside
     from kazma_core.memory.speakers import is_member_entry
 
-    method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names())
+    if not _answers_where(clean, user_text, previous):
+        method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names())
     if method is not None and not outside and not holds_outside(user_text):
         # A turn that read no outside text: the model's fact about a person
         # only Kazma's replies hold is not filed (2026-12).
