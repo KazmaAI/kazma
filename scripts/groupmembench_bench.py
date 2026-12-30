@@ -474,14 +474,15 @@ async def write_channel(name: str, messages: list[dict[str, Any]], slug: str,
     from kazma_core.memory.belief_extractor import is_filler_turn
 
     done = folder / "done" / f"{slug}.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
+    rows = (await asyncio.to_thread(channel_rows, name, messages, slug, authors))[: rounds_limit or None]
+    previous, mark = await asyncio.to_thread(pilot.check_store, done, rows, writing=True, members=authors)
+    if previous:
+        return previous
     db, ops = folder / "stores" / f"{slug}.db", folder / "stores" / f"{slug}.ops.db"
     for path in (db, ops):
         for suffix in ("", "-wal", "-shm"):
             Path(str(path) + suffix).unlink(missing_ok=True)  # a store a stop cut off: written again
     pilot._STORE.set((str(db), str(ops)))
-    rows = channel_rows(name, messages, slug, authors)[: rounds_limit or None]
     await asyncio.to_thread(_seed, rows, db, ops)
     stats: dict[str, Any] = {"channel": name, "slug": slug, "messages": len(messages), "turns": len(rows),
                              "quick": 0, "deep": 0, "deep_failed": 0}
@@ -507,7 +508,7 @@ async def write_channel(name: str, messages: list[dict[str, Any]], slug: str,
     stats.update(await asyncio.to_thread(pilot.store_counts, db))
     stats["by_member"] = await asyncio.to_thread(facts_by_member, db, tuple(authors.values()))
     stats["seconds"] = round(time.monotonic() - started)
-    done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+    await asyncio.to_thread(pilot.finish_store, done, stats, mark)
     print(f"  {slug}: turns {stats['turns']}, deep {stats['deep']}, deep_failed {stats['deep_failed']}, "
           f"facts {stats.get('facts', 0)}", flush=True)
     return stats
@@ -836,7 +837,14 @@ def usage_of(cache: dict[str, Any], ids: list[str], conditions: tuple[str, ...])
     return out
 
 
-def write_domain(folder: Path, slugs: list[str], now: float, model: str) -> Any:
+def _sources(folder: Path, channels: dict[str, Any]) -> dict[str, Any]:
+    authors = authors_of(channels)
+    return {slug: pilot.check_store(folder / "done" / f"{slug}.json",
+                                   channel_rows(name, channels[name], slug, authors), members=authors)[1]
+            for name, slug in channel_slugs(list(channels)).items()}
+
+
+def write_domain(folder: Path, channels: dict[str, Any], now: float, model: str) -> Any:
     """The domain's store, merged from the channel stores and copied to
     ``written/``, with the rest of what the product writes as of *now*; its
     counts, or why it was not written. Runs in the domain's shared space."""
@@ -847,9 +855,11 @@ def write_domain(folder: Path, slugs: list[str], now: float, model: str) -> Any:
     from kazma_core.memory.schema_v2 import ensure_ops_schema
 
     done = folder / "written" / "done" / "domain.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
-    merged = merge_stores(folder, slugs)
+    sources = _sources(folder, channels)
+    previous, mark = pilot.check_store(done, list(sources.values()), writing=True, now=now)
+    if previous:
+        return previous
+    merged = merge_stores(folder, list(sources))
     db, ops = folder / "written" / "stores" / "domain.db", folder / "written" / "stores" / "domain.ops.db"
     db.parent.mkdir(parents=True, exist_ok=True)
     for path in (db, ops):
@@ -869,8 +879,7 @@ def write_domain(folder: Path, slugs: list[str], now: float, model: str) -> Any:
     rest = asyncio.run(rest_of_it())
     if isinstance(rest, str):
         return rest
-    done.parent.mkdir(parents=True, exist_ok=True)
-    done.write_text(json.dumps(rest, ensure_ascii=False) + "\n", encoding="utf-8")
+    pilot.finish_store(done, rest, mark)
     print("  domain:", {k: v for k, v in rest.items() if k not in ("summaries", "merge")}, flush=True)
     return rest
 
@@ -913,7 +922,7 @@ def _cmd_written(args: argparse.Namespace) -> int:
     try:
         with private_rooms(channels), mock.patch("kazma_core.memory.embedder.get_embedder", lambda: embedder), \
                 written.as_the_active_model(model):
-            outcome = write_domain(folder, [slugs[name] for name in names], asked_at(rows), endpoint.model)
+            outcome = write_domain(folder, channels, asked_at(rows), endpoint.model)
     except pilot.SpendLimitError as exc:
         print(f"stopped at the spend limit: {exc}; usage this run {model.usage}", file=sys.stderr)
         return 3
@@ -959,6 +968,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         print(f"channels not written yet: {len(lacking)} (run extract first)", file=sys.stderr)
         return 2
     conditions = tuple(args.conditions)
+    sources = _sources(folder, channels)
     system, judge_text = agent_system(args.data), judge_system(args.data)
     cache_path = args.data / "cache" / f"answers-{bench.file_part(args.model)}-{args.reasoning}-{args.label}{args.run}.json"
     cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
@@ -973,6 +983,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         if not (folder / "written" / "done" / "domain.json").is_file():
             print("the domain store is not written yet (run written first)", file=sys.stderr)
             return 2
+        pilot.check_store(folder / "written" / "done" / "domain.json", list(sources.values()), now=asked_at(rows))
     else:
         store = merge_stores(folder, [slugs[name] for name in names])
     now = asked_at(rows)
@@ -1148,4 +1159,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except pilot.StoreMismatch as exc:
+        sys.exit(str(exc))

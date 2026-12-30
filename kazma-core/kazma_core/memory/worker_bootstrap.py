@@ -1748,6 +1748,8 @@ async def _run_sweeps(sweeps: tuple[tuple[str, Callable[[], None]], ...]) -> Non
     from kazma_core.memory.sweep_cursors import SWEEPS as _BUDGETS
 
     for label, sweep in sweeps:
+        if availability.cached_reason() == availability.WRONG:
+            return
         state = _SWEEP_STATE.setdefault(label, {"last_ok_at": None, "last_failed_at": None,
                                                 "consecutive_failures": 0, "last_error": None})
         started = time.monotonic()
@@ -2083,6 +2085,8 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
                 result.get("databases_ok", 0),
                 result.get("total_size_mb", 0),
             )
+        elif result.get("error") == "database_away_read_only":
+            return failed_because("Kazma's database is away or not the one it knows; nothing was backed up or removed.")
         elif result.get("backup_dir"):
             # It ran and is incomplete (audit 2026-10-26 AUD-021): said, not
             # retried -- the copy and its alert already happened.
