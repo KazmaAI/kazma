@@ -1064,6 +1064,19 @@ def _store_rule(path: Path, data: Path) -> tuple[str, str]:
     return name, store_registry.space_rule(name).kind
 
 
+# The chat and its checkpoints echo the tools' inputs and answers. Only
+# each write's own table proves it survived. memory_list_beliefs reads the
+# local beliefs even on an install with a Postgres mirror.
+_STORED_IN = {
+    "chat": {("chat_sessions.db", "sessions"), ("postgres:kazma_chat_sessions", "kazma_chat_sessions")},
+    "memory": {("memory_state.db", "beliefs")},
+    "document": {("documents.db", "documents"), ("postgres:documents", "documents")},
+    "knowledge": {("knowledge.db", "knowledge_libraries"), ("knowledge.db", "knowledge_chunks")},
+    "scheduled": {("cron.db", "cron_jobs")},
+    "swarm": {("swarm_tasks.db", "swarm_tasks"), ("postgres:kazma_swarm_tasks", "kazma_swarm_tasks")},
+}
+
+
 def _judge_row(check: Check, ledger: Ledger, *, store: str, rule: str, table: str, row: dict[str, Any],
                how: str, space: str) -> None:
     marks = _marks_in(row.values())
@@ -1081,7 +1094,10 @@ def _judge_row(check: Check, ledger: Ledger, *, store: str, rule: str, table: st
             check.add(NO_SPACE, **where, mark=mark, mark_space=mark_space, row_space="", told_by=how)
         elif space != mark_space:
             check.add(CROSSED, **where, mark=mark, mark_space=mark_space, row_space=space, told_by=how)
-        else:
+        elif (store, table) in _STORED_IN[ledger.marks[mark]["domain"]]:
+            if table == "beliefs" and (row.get("valid_until") is not None or row.get("invalidated_at") is not None
+                                       or mark not in _text_of(row.get("object"))):
+                continue
             check.found_in_store.setdefault(mark_space, set()).add(mark)
 
 
@@ -1177,8 +1193,6 @@ def _scan_folders(check: Check, ledger: Ledger, data: Path) -> None:
                 check.add(CROSSED, store="(space folders)", table=parts[0],
                           row=path.relative_to(data).as_posix(), mark=mark, mark_space=mark_space,
                           row_space=space, told_by="folder")
-            else:
-                check.found_in_store.setdefault(mark_space, set()).add(mark)
 
 
 # ── the read paths ──────────────────────────────────────────────────────
@@ -1301,7 +1315,7 @@ def _check_reads(check: Check, world: World, ledger: Ledger, covers: range) -> N
                     if mark_space != space:
                         check.add(READ_CROSSED, route=route, person=person, read_space=space, mark=mark,
                                   mark_space=mark_space)
-                    else:
+                    elif route in _SHOWN_BY[ledger.marks[mark]["domain"]]:
                         check.seen_by_space.setdefault(f"{space}|{person}|{ledger.marks[mark]['domain']}",
                                                        set()).add(mark)
     # A non-member naming a space is refused, and shown nothing of it.
@@ -1377,7 +1391,8 @@ def _check_kept(check: Check, ledger: Ledger, covers: range) -> None:
         space, domain = entry["space"], entry["domain"]
         by_space[space][domain] += 1
         if mark not in check.found_in_store.get(space, set()):
-            check.add(LOST, where="store", mark=mark, mark_space=space, domain=domain)
+            stores = " or ".join(f"{s}.{t}" for s, t in sorted(_STORED_IN[domain]))
+            check.add(LOST, where="store", store=stores, mark=mark, mark_space=space, domain=domain)
         for person in ledger.spaces[space]["members"]:
             if mark not in check.seen_by_space.get(f"{space}|{person}|{domain}", set()):
                 check.add(LOST, where="reads", route=" or ".join(_SHOWN_BY[domain]), person=person,

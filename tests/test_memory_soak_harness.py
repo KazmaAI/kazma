@@ -32,6 +32,12 @@ def run(tmp_path_factory):
     data = tmp_path_factory.mktemp("soak") / "data"
     report = tmp_path_factory.mktemp("soak-report") / "report.json"
     real_write = memory_soak._write_report
+    real_check = memory_soak._check
+    last_check = []
+
+    def check(data_dir, *args):
+        last_check[:] = args
+        return real_check(data_dir, *args)
 
     def record(path, summary):
         real_write(path, summary)
@@ -40,12 +46,13 @@ def run(tmp_path_factory):
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(memory_soak, "_write_report", record)
+        mp.setattr(memory_soak, "_check", check)
         code = memory_soak.main([
             "--duration", "240", "--cycle-seconds", "0", "--max-cycles", "10", "--backup-every", "2",
             "--restore-every", "3", "--crash-rate", "0.25", "--keep-out-rate", "0.2", "--seed", "7",
             "--data-dir", str(data), "--report", str(report),
         ])
-    return code, json.loads(report.read_text(encoding="utf-8")), data
+    return code, json.loads(report.read_text(encoding="utf-8")), (data, last_check)
 
 
 def test_a_short_soak_with_crashes_and_restores_is_healthy(run):
@@ -68,8 +75,8 @@ def test_the_report_is_on_disk_while_the_soak_runs(run):
 
 def test_the_check_sees_a_memory_taken_from_the_store(run):
     """Negative control: the same stores with one remembered turn deleted."""
-    _, _, data = run
-    assert memory_soak._check(data, {}) == []
+    _, _, (data, last_check) = run
+    assert memory_soak._check(data, *last_check) == []
     conn = sqlite3.connect(str(data / "memory_state.db"))
     try:
         eid = conn.execute("SELECT id FROM episodes WHERE tier != 'forgotten' AND session_id LIKE 'soak-%' "
@@ -78,7 +85,7 @@ def test_the_check_sees_a_memory_taken_from_the_store(run):
         conn.commit()
     finally:
         conn.close()
-    assert any(p.startswith("lost:") for p in memory_soak._check(data, {}))
+    assert any(p.startswith("lost:") for p in memory_soak._check(data, *last_check))
 
 
 def test_a_restore_left_unfinished_is_rebuilt_before_the_check():

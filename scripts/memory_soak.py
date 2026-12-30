@@ -20,7 +20,8 @@ restart -- and kills some children partway (a crash). A cycle:
   (``memory.backup.restore_memory_backup``);
 * asks recall for a few known memories and times it.
 
-After every cycle that was not killed, the parent checks, from the stores:
+After every cycle that was not killed, the parent compares the stores
+with the run's own record of saved turns, forgets and exclusions:
 every settled chat turn is a memory unless it was forgotten or its chat
 kept out; every forgotten turn has no text and no vector and recall does
 not find it; both memory databases pass ``PRAGMA integrity_check``; and
@@ -41,14 +42,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import random
+import re
 import sqlite3
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -64,19 +68,21 @@ for _pkg in ("kazma-core", "kazma-ui"):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+logger = logging.getLogger(__name__)
 _KILLED = 137
 #: Arabic and English turn texts; each turn gets its own token so recall can
 #: be asked for exactly one memory.
 _TOPICS = [
-    ("en", "Where did I park the {t} bike?", "Level two, bay {n}."),
-    ("en", "What did we decide about the {t} budget?", "To keep it at {n} thousand."),
-    ("ar", "وين حطيت مفاتيح {t}؟", "في الدرج رقم {n}."),
-    ("ar", "شنو قررنا عن مشروع {t}؟", "نكمل بعد {n} أيام."),
+    ("Where did I park the {t} bike?", "Level two, bay {n}.", "Where is my {t} bicycle?"),
+    ("What did we decide about the {t} budget?", "To keep it at {n} thousand.", "How much did we allow for {t}?"),
+    ("وين حطيت مفاتيح {t}؟", "في الدرج رقم {n}.", "وين ألقى مفاتيح {t}؟"),
+    ("شنو قررنا عن مشروع {t}؟", "نكمل بعد {n} أيام.", "شنو صار على مشروع {t}؟"),
     # Statements the quick fact pass keeps (a single-valued fact, superseded
     # each time: the facts and their forgets are exercised too).
-    ("en", "I live in {T} now.", "Noted, {T}."),
-    ("ar", "ساكن في {t} حاليا", "تمام."),
+    ("I live in {T} now.", "Noted, {T}.", "Is {T} my current home?"),
+    ("ساكن في {t} حاليا", "تمام.", "هل بيتي الحين في {t}؟"),
 ]
+_TOKEN = re.compile(r"zq[a-z]{8}")
 
 
 def _token(rng: random.Random) -> str:
@@ -134,6 +140,58 @@ def _finish_rebuild(first: dict[str, Any], run_pass: Any, *, max_passes: int = _
 # ── the child: one cycle ─────────────────────────────────────────────────
 
 
+@dataclass
+class _Expected:
+    """Only the soak writes this file, beside the plans, outside backups."""
+
+    saved: dict[str, dict[str, Any]] = field(default_factory=dict)
+    forgotten: dict[str, str] = field(default_factory=dict)  # episode id -> token
+    kept_out: list[str] = field(default_factory=list)
+
+    def save(self, path: Path) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(vars(self), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)  # publish before the next simulated crash
+
+    @classmethod
+    def load(cls, path: Path) -> _Expected:
+        return cls(**json.loads(path.read_text(encoding="utf-8")))
+
+    def excluded(self) -> set[str]:
+        chats = set(self.kept_out)
+        return set(self.forgotten.values()) | {k for k, t in self.saved.items() if t["chat"] in chats}
+
+    def probes(self, seed: int) -> dict[str, tuple[str, ...]]:
+        gone = self.excluded()
+        live = [k for k in self.saved if k not in gone]
+        questions = {k: (self.saved[k]["q"], self.saved[k]["other"]) for k in sorted(gone)}
+        for token in random.Random(seed).sample(live, min(3, len(live))):
+            questions[token] = (token,)
+        return questions
+
+
+def _probe(expected: _Expected, seed: int, recall: Any, times: list[float]) -> dict[str, bool]:
+    gone = expected.excluded()
+    found: dict[str, bool] = {}
+    for token, questions in expected.probes(seed).items():
+        found.setdefault(token, False)
+        for query in questions:
+            t0 = time.perf_counter()
+            result = recall(query, tenant_id="default", local_only=True)
+            times.append(round((time.perf_counter() - t0) * 1000, 2))
+            if result.failed:
+                raise RuntimeError(f"recall failed for {token}")
+            # Surviving turns still require an episode. A forbidden value
+            # anywhere in any answer, even to another question, is a leak.
+            if any(token in e.content.casefold() for e in result.episodes):
+                found[token] = True
+            for hit in (*result.episodes, *result.beliefs, *result.summaries):
+                for value in _TOKEN.findall(hit.content.casefold()):
+                    if value in gone:
+                        found[value] = True
+    return found
+
+
 def _child(plan: dict[str, Any]) -> dict[str, Any]:
     """One cycle, in its own process. Prints its result as one JSON line."""
     from kazma_core.memory import dual_write, embedder, forget, task_queue, turn_reconcile
@@ -150,6 +208,8 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
     task_queue.enqueue_task = lambda *a, **k: "soak"  # the deep pass is a model's
     turn_reconcile._SETTLE_S = 0.0  # a soak's turns are settled when saved
     rng = random.Random(plan["seed"])
+    record = Path(plan["record"])
+    expected = _Expected.load(record)
     crash_at = plan.get("crash_at")
     out: dict[str, Any] = {"cycle": plan["cycle"], "steps": [], "recall_ms": []}
 
@@ -182,6 +242,9 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
                              {"role": "assistant", "content": t["a"]}]
             store.put(ChatSession(session_id=chat["id"], tenant_id="default", thread_id="",
                                   messages=messages))
+            for t in chat["turns"]:
+                expected.saved[t["token"]] = {k: t[k] for k in ("chat", "turn", "q", "other")}
+            expected.save(record)
             step("saved")
             for t in chat["turns"]:
                 if not t["live"]:
@@ -204,15 +267,28 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
     conn = sqlite3.connect(primary_memory_db())
     conn.row_factory = sqlite3.Row
     try:
-        live = [r["id"] for r in conn.execute(
-            "SELECT id FROM episodes WHERE tier != 'forgotten' AND session_id LIKE 'soak-%'")]
+        live = list(conn.execute(
+            "SELECT id, session_id, user_text FROM episodes WHERE tier != 'forgotten' AND session_id LIKE 'soak-%'"))
     finally:
         conn.close()
-    for eid in rng.sample(live, min(len(live), plan["forgets"])):
-        forget.forget_episode(eid, tenant_id="default")
+    tokens = {(t["chat"], t["q"]): k for k, t in expected.saved.items()}
+    for row in rng.sample(live, min(len(live), plan["forgets"])):
+        eid = row["id"]
+        token = tokens[row["session_id"], row["user_text"]]
+        if not forget.forget_episode(eid, tenant_id="default")["ok"]:
+            raise RuntimeError(f"forget refused for {eid}")
+        expected.forgotten[eid] = token
+        expected.save(record)
         step("forget")
-    if plan.get("keep_out"):
-        forget.set_chat_remembered(plan["keep_out"], False, tenant_id="default")
+    if sid := plan.get("keep_out"):
+        # As with forget_past on the Memory page, exclude future turns
+        # and explicitly forget those already written.
+        if not forget.set_chat_remembered(sid, False, tenant_id="default")["ok"]:
+            raise RuntimeError(f"keep-out refused for {sid}")
+        if not forget.forget_chat(sid, tenant_id="default")["ok"]:
+            raise RuntimeError(f"forget past refused for {sid}")
+        expected.kept_out.append(sid)
+        expected.save(record)
         step("keep_out")
 
     step("maintenance")
@@ -232,11 +308,7 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
             out["restore"], lambda: turn_reconcile.run_turn_reconcile_pass(time_budget_s=120))
         step("restore")
 
-    for q in plan["ask"]:
-        t0 = time.perf_counter()
-        found = recall(q["token"], tenant_id="default", local_only=True)
-        out["recall_ms"].append(round((time.perf_counter() - t0) * 1000, 2))
-        out.setdefault("found", {})[q["token"]] = any(q["token"] in e.content.casefold() for e in found.episodes)
+    out["found"] = _probe(expected, plan["seed"], recall, out["recall_ms"])
     step("done")
     peak = peak_rss_bytes()  # this child's own peak, not its parent's
     out["peak_rss_mb"] = round(peak / 2**20, 1) if peak else None
@@ -265,11 +337,12 @@ def _settled_turns(data_dir: Path) -> list[tuple[str, int, str]]:
         conn.close()
 
 
-def _check(data_dir: Path, asked: dict[str, bool]) -> list[str]:
-    """The invariants, read from the stores. Returns the violations."""
-    from kazma_core.memory.forget import question_shas
-
+def _check(data_dir: Path, asked: dict[str, bool], expected: _Expected, seed: int) -> list[str]:
+    """Judge the stores and recall against the requests that actually ran."""
     problems: list[str] = []
+    gone = expected.excluded()
+    excluded = {(expected.saved[k]["chat"], expected.saved[k]["q"]) for k in gone}
+    kept = set(expected.kept_out)
     state = data_dir / "memory_state.db"
     for path in (state, data_dir / "memory_ops.db"):
         conn = sqlite3.connect(str(path))
@@ -282,30 +355,35 @@ def _check(data_dir: Path, asked: dict[str, bool]) -> list[str]:
     conn = sqlite3.connect(str(state))
     conn.row_factory = sqlite3.Row
     try:
-        held = {}
-        for r in conn.execute("SELECT id, session_id, user_text, tier, embedding FROM episodes"):
-            held.setdefault((r["session_id"], r["user_text"]), []).append(r)
-        ledger = {(r["session_key"], int(r["turn_number"]), r["question_sha"])
-                  for r in conn.execute("SELECT session_key, turn_number, question_sha FROM memory_forgotten")}
-        tombstones = conn.execute(
-            "SELECT id, user_text, assistant_text, summary_text, embedding FROM episodes WHERE tier = 'forgotten'"
-        ).fetchall()
+        held = set()
+        for r in conn.execute("SELECT id, session_id, user_text, assistant_text, summary_text, tier, embedding "
+                              "FROM episodes"):
+            if r["tier"] == "forgotten":
+                if r["user_text"] or r["assistant_text"] or r["summary_text"] or r["embedding"]:
+                    problems.append(f"forget incomplete: {r['id']} keeps text or a vector")
+                continue
+            key = r["session_id"], r["user_text"]
+            held.add(key)
+            text = " ".join(r[k] or "" for k in ("user_text", "assistant_text", "summary_text"))
+            if (r["id"] in expected.forgotten or r["session_id"] in kept or key in excluded
+                    or gone.intersection(_TOKEN.findall(text.casefold()))):
+                problems.append(f"forget incomplete: active episode {r['id']} in {r['session_id']}")
+        for r in conn.execute("SELECT id, object FROM beliefs WHERE valid_until IS NULL AND invalidated_at IS NULL"):
+            if gone.intersection(_TOKEN.findall((r["object"] or "").casefold())):
+                problems.append(f"forget incomplete: active belief {r['id']}")
     finally:
         conn.close()
-    kept_out = {key for key, turn, sha in ledger if turn == 0 and not sha}
-    # A forgotten question, under any number the chat gave it (2026-12).
-    forgotten_q = {(key, sha) for key, turn, sha in ledger if sha}
-    for sid, turn, question in _settled_turns(data_dir):
-        if sid in kept_out or any((sid, sha) in forgotten_q for sha in question_shas(question)):
-            continue
-        rows = [r for r in held.get((sid, question), []) if r["tier"] != "forgotten"]
-        if not rows:
-            problems.append(f"lost: {sid} turn {turn} is in the chat store and not a memory")
-    for r in tombstones:
-        if r["user_text"] or r["assistant_text"] or r["summary_text"] or r["embedding"]:
-            problems.append(f"forget incomplete: {r['id']} keeps text or a vector")
-    for token, ok in asked.items():
-        if not ok:
+    turns = set(_settled_turns(data_dir))
+    turns.update((t["chat"], t["turn"], t["q"]) for t in expected.saved.values())
+    for sid, turn, question in turns:
+        if sid not in kept and (sid, question) not in excluded and (sid, question) not in held:
+            problems.append(f"lost: {sid} turn {turn} is not a memory")
+    for token in expected.probes(seed).keys() | asked.keys():
+        if token not in asked:
+            problems.append(f"recall: {token} not checked")
+        elif token in gone and asked[token]:
+            problems.append(f"recall: {token} came back")
+        elif token not in gone and not asked[token]:
             problems.append(f"recall: {token} not found")
     return problems
 
@@ -319,7 +397,7 @@ def _plan(cycle: int, rng: random.Random, args: argparse.Namespace, chats: dict[
           memory: list[dict[str, Any]], backups: list[Path]) -> dict[str, Any]:
     now = time.time()
     plan: dict[str, Any] = {"cycle": cycle, "seed": rng.randrange(1 << 30), "chats": [],
-                            "forgets": rng.randint(0, 2), "ask": []}
+                            "forgets": rng.randint(0, 2)}
     for _ in range(rng.randint(1, 2)):
         if chats and rng.random() < 0.6:
             cid = rng.choice(sorted(chats))
@@ -329,11 +407,11 @@ def _plan(cycle: int, rng: random.Random, args: argparse.Namespace, chats: dict[
         turns = []
         for _ in range(rng.randint(1, args.turns_per_chat)):
             chats[cid] += 1
-            lang, q, a = rng.choice(_TOPICS)
+            q, a, other = rng.choice(_TOPICS)
             token = _token(rng)
             at = now - rng.uniform(0, 90) * 86400  # some old enough to archive
             fill = {"t": token, "T": token.capitalize(), "n": rng.randint(1, 99)}
-            turn = {"q": q.format(**fill), "a": a.format(**fill),
+            turn = {"q": q.format(**fill), "a": a.format(**fill), "other": other.format(**fill),
                     "at": at, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)),
                     "live": rng.random() < 0.8, "token": token, "chat": cid}
             turns.append(turn)
@@ -397,9 +475,11 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
 
     work = _scratch("kazma-memory-soak-")
+    record = work / "expected.json"
+    _Expected().save(record)
     data_dir = Path(args.data_dir) if args.data_dir else work / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    os.environ.update(_env(data_dir))  # the parent's own reads (question_sha) are pure
+    os.environ.update(_env(data_dir))
     rng = random.Random(args.seed)
     chats: dict[str, int] = {}
     memory: list[dict[str, Any]] = []
@@ -412,8 +492,7 @@ def _main(argv: list[str] | None = None) -> int:
     while time.monotonic() - started < args.duration and (not args.max_cycles or cycle < args.max_cycles):
         cycle += 1
         plan = _plan(cycle, rng, args, chats, memory, backups)
-        survivors = [m for m in memory if m["chat"] != plan.get("keep_out")]
-        plan["ask"] = [{"token": m["token"]} for m in rng.sample(survivors, min(3, len(survivors)))]
+        plan["record"] = str(record)
         plan_file = work / f"plan-{cycle}.json"
         plan_file.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
         t0 = time.monotonic()
@@ -449,9 +528,7 @@ def _main(argv: list[str] | None = None) -> int:
         report["recall_ms"] += result["recall_ms"]
         if result.get("peak_rss_mb"):
             report["peak_rss_mb"].append(result["peak_rss_mb"])
-        # A memory forgotten in this cycle is not asked for afterwards.
-        problems = _check(data_dir, {
-            t: ok for t, ok in (result.get("found") or {}).items() if not _forgotten(data_dir, t)})
+        problems = _check(data_dir, result["found"], _Expected.load(record), plan["seed"])
         report["violations"] += [f"cycle {cycle}: {p}" for p in problems]
         _write_report(args.report, _summary(report, started, memory, data_dir, "running"))
         if problems:
@@ -460,15 +537,18 @@ def _main(argv: list[str] | None = None) -> int:
     # A last clean cycle (a start, nothing new), then the checks: a run that
     # ended on a killed cycle is checked too.
     plan_file = work / "plan-final.json"
-    plan_file.write_text(json.dumps({"cycle": cycle + 1, "seed": 0, "chats": [], "forgets": 0, "ask": []}),
+    plan_file.write_text(json.dumps({"cycle": cycle + 1, "seed": 0, "chats": [], "forgets": 0, "record": str(record)}),
                          encoding="utf-8")
     proc = subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--child", str(plan_file)],
                           env=_env(data_dir), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=900, check=False)
-    if proc.returncode != 0:
+    line = next((x for x in proc.stdout.splitlines() if x.startswith("SOAK-RESULT ")), None)
+    if proc.returncode != 0 or line is None:
         report["violations"].append(f"final cycle failed ({proc.returncode}): {(proc.stderr or '')[-1500:]}")
     else:
-        report["violations"] += [f"final: {p}" for p in _check(data_dir, {})]
+        result = json.loads(line[len("SOAK-RESULT "):])
+        report["recall_ms"] += result["recall_ms"]
+        report["violations"] += [f"final: {p}" for p in _check(data_dir, result["found"], _Expected.load(record), 0)]
     report["held"] = _held(data_dir)
     summary = _summary(report, started, memory, data_dir, "passed" if not report["violations"] else "failed")
     _write_report(args.report, summary)
@@ -516,19 +596,6 @@ def _held(data_dir: Path) -> dict[str, Any]:
     return {"episodes_by_tier": tiers, "facts": facts[0], "current_facts": facts[1] or 0,
             "forgotten_turns": ledger[0] - ledger[1], "chats_kept_out": ledger[1],
             "chat_turns": len(_settled_turns(data_dir))}
-
-
-def _forgotten(data_dir: Path, token: str) -> bool:
-    """Whether the memory holding *token* was forgotten (its chat kept out,
-    or the turn itself): then recall must NOT find it."""
-    conn = sqlite3.connect(str(data_dir / "memory_state.db"))
-    try:
-        row = conn.execute("SELECT COUNT(*) FROM episodes WHERE user_text LIKE ? AND tier != 'forgotten'",
-                           (f"%{token}%",)).fetchone()
-        return row[0] == 0
-    finally:
-        conn.close()
-
 
 
 def main(argv: list[str] | None = None) -> int:
