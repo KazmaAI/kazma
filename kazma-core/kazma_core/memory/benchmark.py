@@ -15,7 +15,8 @@ the order recall shows them (facts, history, then weekly summaries).
 Scores per category (single, paraphrase, assistant, multi, update, keyword,
 noise, arabic, fact, overview, abstain):
 
-* ``hit_rate`` -- every piece of the answer injected (for ``abstain``:
+* ``answer_shown`` -- all required words retained in the rendered block, among answerable questions.
+* ``hit_rate`` -- every piece reached by ID or ancestry (for ``abstain``:
   nothing injected at all);
 * ``mrr`` -- reciprocal rank of the first injected answer;
 * ``precision`` -- the share of what recall injected that answers the question
@@ -48,6 +49,7 @@ import statistics
 import tempfile
 import time
 from collections.abc import Callable, Iterator
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -314,16 +316,36 @@ def _covers(dataset: dict[str, Any], refs: dict[str, str]) -> dict[str, set[str]
     return covers
 
 
+@cache
+def answer_words() -> dict[str, list[str]]:
+    """Required pieces per public question. A pipe separates alternative wordings."""
+    return json.loads(DATASET_PATH.with_name("answer_words.json").read_text(encoding="utf-8"))
+
+
+def words(text: str) -> str:
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.query_terms import text_words
+
+    return " " + " ".join(text_words(fold_for_search(text))) + " "
+
+
+def missing_words(question: dict[str, Any], text: str) -> list[str]:
+    asked = words(question["text"])
+    lines = "\n".join(words(line) for line in text.splitlines())
+    return [piece for piece in answer_words()[question["id"]]
+            if not any(w in lines and w not in asked for w in map(words, piece.split("|")))]
+
+
 def _score(
     question: dict[str, Any], refs: dict[str, str], injected: list[str],
-    covers: dict[str, set[str]] | None = None,
+    covers: dict[str, set[str]] | None = None, *, block: str | None = None,
 ) -> dict[str, Any]:
     """Score one question against what recall injected, in the order it is shown.
 
     Each gold entry is one piece of the answer, "a|b" when either memory
     gives it (the turn, the fact extracted from it, or a weekly summary). A
     weekly summary that stands for an answering turn or fact (*covers*)
-    answers too: the model reads the answer in it.
+    earns retrieval credit even if the block omits the answer.
     """
     covers = covers or {}
     # A memory this store was not seeded with (a roll-up, asked of a store
@@ -346,6 +368,12 @@ def _score(
     if not pieces:
         out["hit"] = not injected
         return out
+    if block is not None and question["id"] in answer_words():
+        from kazma_core.safety.prompt_fence import fenced_parts
+
+        missing = missing_words(question, "\n".join(body for _, _, _, body in fenced_parts(block)))
+        out.update(answer_shown=not missing, missing=missing,
+                   language="ar" if any("\u0600" <= c <= "\u06ff" for c in question["text"]) else "en")
     answers = {a for piece in pieces for a in piece}
     ranks = [shown[a] for a in answers if a in shown]
     out["hit"] = all(any(a in shown for a in piece) for piece in pieces)
@@ -401,6 +429,12 @@ def _margin(
     return round(min(margins), 4)
 
 
+def shown_rate(rows: list[dict[str, Any]]) -> float | str:
+    if not rows or any("answer_shown" not in r for r in rows):
+        return "not measured"
+    return round(statistics.fmean(r["answer_shown"] for r in rows), 4)
+
+
 def _summarise(results: list[dict[str, Any]], latencies: list[float]) -> dict[str, Any]:
     cats: dict[str, dict[str, Any]] = {}
     for r in results:
@@ -422,10 +456,17 @@ def _summarise(results: list[dict[str, Any]], latencies: list[float]) -> dict[st
             row["order"] = round(sum(c["order"]) / len(c["order"]), 4)
         summary[name] = row
     answerable = [r for r in results if "rr" in r]
+    for cat, row in summary.items():
+        if "mrr" in row:
+            row["answer_shown"] = shown_rate([r for r in answerable if r["category"] == cat])
     lat = sorted(latencies)
     return {
+        "found_not_shown": {r["id"]: r["missing"] for r in answerable if r["hit"] and r.get("missing")},
+        "languages": {lang: {"answer_shown": shown_rate([r for r in answerable if r.get("language") == lang])}
+                      for lang in ("en", "ar")},
         "categories": summary,
         "overall": {
+            "answer_shown": shown_rate(answerable),
             "questions": len(results),
             "hit_rate": round(statistics.fmean([s["hit_rate"] for s in summary.values()]), 4),
             "mrr": round(statistics.fmean([r["rr"] for r in answerable]), 4) if answerable else 0.0,
@@ -449,11 +490,10 @@ def gated_scores(report: dict[str, Any]) -> dict[str, float]:
     for prefix, part in (("", report), ("second.", report.get("second"))):
         if not part:
             continue
-        out.update({f"{prefix}overall.{k}": float(v) for k, v in part["overall"].items()
-                    if k in ("hit_rate", "mrr", "precision")})
-        for cat, row in part["categories"].items():
-            for k in ("hit_rate", "mrr", "precision", "order"):
-                if k in row:
+        groups = {f"language.{k}": v for k, v in part.get("languages", {}).items()}
+        for cat, row in {**part["categories"], **groups, "overall": part["overall"]}.items():
+            for k in ("hit_rate", "mrr", "precision", "order", "answer_shown"):
+                if k in row and row[k] != "not measured":
                     out[f"{prefix}{cat}.{k}"] = float(row[k])
     return dict(sorted(out.items()))
 
@@ -486,6 +526,7 @@ def _seeded_store(data: dict[str, Any]) -> Iterator[tuple[sqlite3.Connection, di
 def _ask_questions(
     conn: sqlite3.Connection, refs: dict[str, str], covers: dict[str, set[str]],
     questions: list[dict[str, Any]], *, limit: int = 5, keep_results: bool = False,
+    blocks: list | None = None,
 ) -> tuple[list[dict[str, Any]], list[float]]:
     """Ask each question of a seeded store the way the supervisor asks it;
     each question's score and how long recall took."""
@@ -493,7 +534,7 @@ def _ask_questions(
     from unittest import mock
 
     from kazma_core.memory.question_shape import standalone_query
-    from kazma_core.memory.recall import recall, trace_evidence
+    from kazma_core.memory.recall import format_recall_block, recall, trace_evidence
 
     results, latencies = [], []
     for q in questions:
@@ -505,8 +546,10 @@ def _ask_questions(
             res = recall(query, conn=conn, tenant_id=BENCH_TENANT, limit=limit,
                          local_only=True, now=asked_on)
         latencies.append(time.perf_counter() - started)
-        # Facts, history, then weekly summaries: the order format_recall_block
-        # shows, all of what recall returned (it bounds them itself).
+        block = "" if res.empty else format_recall_block(res)
+        if blocks is not None:
+            blocks.append((res, block, latencies[-1]))
+        # Preserve the original retrieval order and IDs before display cuts.
         injected = [h.id for h in res.beliefs] + [h.id for h in res.episodes] + [h.id for h in res.summaries]
         # A fact's line shows the value it replaced ("before that:
         # Paris"): that fact is shown too, at the line's place.
@@ -516,7 +559,7 @@ def _ask_questions(
         joined = {h.id: set(h.metadata["joined"]) for h in res.episodes
                   if (h.metadata or {}).get("joined")}
         shown_with = {**covers, **shown_before, **joined}
-        scored = _score(q, refs, injected, shown_with)
+        scored = _score(q, refs, injected, shown_with, block=block)
         if keep_results:
             # A memory shown on another's line stands by that line's
             # margin (a joined follow-up, a replaced value).
@@ -831,6 +874,7 @@ def run_small_store_benchmark(dataset: dict[str, Any] | None = None, *,
     return {
         "overall": {
             "questions": len(results),
+            "answer_shown": shown_rate(answerable),
             "answered": round(sum(1 for r in answerable if r.get("hit")) / max(1, len(answerable)), 4),
             "precision": round(sum(precisions) / max(1, len(precisions)), 4),
             "abstained": round(sum(1 for r in unanswerable if r.get("hit")) / max(1, len(unanswerable)), 4),
@@ -845,6 +889,7 @@ def run_small_store_benchmark(dataset: dict[str, Any] | None = None, *,
 #: gated: a category is a few questions, and the run asks whether the whole
 #: holds as memory grows.
 SCALE_SCORES = ("overall.hit_rate", "overall.mrr", "overall.precision", "abstain.hit_rate",
+                "overall.answer_shown", "second.overall.answer_shown",
                 "second.overall.hit_rate", "second.overall.mrr", "second.overall.precision",
                 "second.abstain.hit_rate")
 
