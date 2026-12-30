@@ -1239,6 +1239,8 @@ async def extract_and_apply_beliefs(
     ignore_filler: bool = False,
     said_by: str | None = None,
     turn_uid: str = "",
+    now: float | None = None,
+    outside: list[str] | None = None,
 ) -> dict[str, Any]:
     """ASYNC extraction pipeline — turns conversation into bi-temporal beliefs.
 
@@ -1258,7 +1260,8 @@ async def extract_and_apply_beliefs(
     """
     tenant_id = space_named_or_bound(tenant_id)
     raw_beliefs, stats = await extract_beliefs_for_turn(
-        user_text, assistant_text, use_llm=use_llm, ignore_filler=ignore_filler
+        user_text, assistant_text, use_llm=use_llm, ignore_filler=ignore_filler,
+        said_on=said_on_iso(now, await asyncio.to_thread(_turn_zone)) if now else None,
     )
     if not raw_beliefs:
         return stats
@@ -1277,6 +1280,8 @@ async def extract_and_apply_beliefs(
         tenant_id=tenant_id,
         cfg=cfg,
         extraction_method=extraction_method,
+        now=now,
+        outside=outside,
         user_text=user_text,
         said_by=said_by,
         # The turn's reply; no turn before is known here.

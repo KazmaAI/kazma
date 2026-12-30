@@ -210,8 +210,8 @@ def test_the_old_session_scan_reads_a_steered_turn_as_one(lang):
     spec = importlib.util.spec_from_file_location("scan_old_sessions", ROOT / "scripts" / "scan_old_sessions.py")
     scan = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scan)  # type: ignore[union-attr]
-    q, _steer, answer, _sw, _aw = TURN[lang]
-    assert [t[:2] for t in scan.extract_turns(_chat_app_turn(lang))] == [(q, answer)]
+    q, steer, answer, _sw, _aw = TURN[lang]
+    assert [t[:2] for t in scan.extract_turns(_chat_app_turn(lang))] == [(q + "\n\n" + steer, answer)]
 
 
 # ── the gate: every reader of stored rows asks the one rule ───────────────
