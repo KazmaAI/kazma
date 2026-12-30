@@ -222,6 +222,14 @@ def _document_request(text: str) -> list[tuple[str, Any]]:
     return [(act.kind.value, act.slots.get("format")) for act in detect_acts(text)]
 
 
+def _named_file(text: str) -> list[str]:
+    from kazma_core.agent.intent.entities import named_files
+    from kazma_core.agent.intent.types import ResolvedFile
+
+    files = {"report.docx": "report", "تقرير.docx": "report", "file.docx": "file", "ملف.docx": "file"}
+    return [files[f.filename] for f in named_files([ResolvedFile(path=n, filename=n) for n in files], text)]
+
+
 def _several_asks(text: str) -> bool:
     from kazma_core.agent.intent.heuristics import has_several_asks
 
@@ -1727,6 +1735,10 @@ PAIRS: list[Pair] = [
     Pair("document_pdf", (M + "agent/intent/heuristics.py",),
          "Make a PDF report about the history of Kuwait", "سو لي تقرير PDF عن تاريخ الكويت",
          _document_request, [("document_generate", "pdf")]),
+    Pair("file_named_with_its_article", (M + "agent/intent/entities.py",),
+         "Convert the report to PDF", "حول التقرير إلى PDF", _named_file, ["report"]),
+    Pair("a_file_is_no_name", (M + "agent/intent/entities.py",),
+         "Convert the file to PDF", "حول الملف إلى PDF", _named_file, []),
     Pair("document_write", (M + "agent/intent/heuristics.py",),
          "Write a PDF summary of the meeting", "اكتب ملخص PDF للاجتماع",
          _document_request, [("document_generate", "pdf")]),
