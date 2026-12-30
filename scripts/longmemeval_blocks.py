@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--checkout", required=True, type=Path, help="the checkout whose code builds the blocks")
     p.add_argument("--data", required=True, type=Path, help="the folder LongMemEval was downloaded into")
     p.add_argument("--split", default="dev")
+    p.add_argument("--look", help="reason for reading report questions")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--passages", action="store_true",
@@ -76,6 +77,13 @@ def main(argv: list[str] | None = None) -> int:
     if any(folder == out or folder in out.parents for folder in (REPO, checkout)):
         print("the blocks hold the dataset's text: write them outside both checkouts", file=sys.stderr)
         return 2
+    # The exporting checkout owns the split and the log, even for an older builder.
+    import longmemeval_bench as policy
+
+    ids = policy.authorize(args.split, args.look, "blocks", limit=args.limit)
+    split = policy.split_name(ids, args.split)
+    if checkout != REPO:
+        sys.modules.pop("longmemeval_bench", None)
     bench = use_checkout(checkout)
     bench._private_data_folder()
     bench._limit_cpu_threads()
@@ -86,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     embedder = bench.CachedEmbedder(get_embedder(), args.data / "cache" / "kazma_vectors.npz",
                                     get_embedding_model_name())
     by_id = {str(x["question_id"]): x for x in bench.load(args.data)}
-    items = [by_id[q] for q in bench.question_ids(args.split)[: args.limit or None]]
+    items = [by_id[q] for q in ids]
     switch: Any = contextlib.nullcontext()
     if args.passages or args.rerank:
         from kazma_core.memory import passages
@@ -102,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                             text=True, check=False).stdout.strip()
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps({"commit": commit, "split": args.split, "made_on": datetime.now(UTC).isoformat(),
+    tmp.write_text(json.dumps({"commit": commit, "split": split, "made_on": datetime.now(UTC).isoformat(),
                                "passages": bool(args.passages or args.rerank), "rerank": bool(args.rerank),
                                "blocks": blocks}, ensure_ascii=False),
                    encoding="utf-8")

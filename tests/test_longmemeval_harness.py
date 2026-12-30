@@ -702,7 +702,7 @@ def test_a_content_filter_refusal_leaves_its_question_out(lme, capsys, tmp_path,
     monkeypatch.setattr(lme, "_private_data_folder", lambda: None)
     monkeypatch.setattr(lme, "_limit_cpu_threads", lambda: None)
     monkeypatch.setattr(lme, "load", lambda *_a, **_k: list(oracle.values()))
-    monkeypatch.setattr(lme, "parallel_pool", lambda _oracle: (["q_ok", "q_bad", "q_both"], {"short": 0}))
+    monkeypatch.setattr(lme, "parallel_pool", lambda _oracle, _dev: (["q_ok", "q_bad", "q_both"], {"short": 0}))
     assert lme._cmd_parallel(data) == 2
     err = capsys.readouterr()
     assert "not translated yet" in err.err and "s_bad" in err.err
@@ -919,7 +919,9 @@ def test_the_reading_sheet_is_the_new_questions_and_labels_become_counts(lme, tm
         json.dumps({"questions": {q: held["questions"][q] for q in ids if q != "new-q"}}), encoding="utf-8")
     dest = tmp_path / "sheet.md"
     monkeypatch.setattr(lme, "load", lambda *_a, **_k: list(oracle.values()))
-    monkeypatch.setattr(lme, "parallel_pool", lambda _oracle: (ids, {}))
+    monkeypatch.setattr(lme, "SPLIT", tmp_path / "split.json")
+    lme.SPLIT.write_text(json.dumps({"dev": ids, "report": ["held"]}))
+    monkeypatch.setattr(lme, "parallel_pool", lambda _oracle, _dev: (ids, {}))
     assert lme._cmd_reading_check(data, dest, None, "") == 2 and not dest.exists()
     (data / "arabic" / "translations.json").write_text(json.dumps(held), encoding="utf-8")
     assert lme._cmd_reading_check(data, dest, None, "") == 0
@@ -1657,6 +1659,8 @@ def test_rejudge_reorders_the_judges_from_the_cache_alone(lme):
 
 
 def test_the_reading_s_finding_is_kept_beside_its_labels(lme, tmp_path, monkeypatch):
+    monkeypatch.setattr(lme, "SPLIT", tmp_path / "split.json")
+    lme.SPLIT.write_text('{"dev":["a","b"],"report":["held"]}')
     run, _cache = _judged_run(lme)
     answers = tmp_path / "answers.json"
     answers.write_text(json.dumps(run), encoding="utf-8")

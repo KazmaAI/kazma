@@ -70,17 +70,24 @@ SEED = "kazma-facts-pilot-2026-11-23"
 QUESTION_SETS = ("pilot", "dev", "report")
 
 
-def pick(items: dict[str, dict[str, Any]]) -> list[str]:
+def pick(items: dict[str, dict[str, Any]], dev: list[str]) -> list[str]:
     """The pilot's ids: each type's quota of dev, ordered by a hash of the
     id with :data:`SEED` (the same draw on every machine)."""
     def rank(qid: str) -> str:
         return hashlib.sha256(f"{SEED}:{qid}".encode()).hexdigest()
 
-    dev = bench.question_ids("dev")
     out: list[str] = []
     for kind, n in QUOTAS.items():
         out += sorted((q for q in dev if str(items[q]["question_type"]) == kind), key=rank)[:n]
     return sorted(out, key=rank)
+
+
+def resume_ids(folder: Path) -> Iterator[str]:
+    """The shared reply log includes unfinished questions, which have stores but no done file."""
+    for path in (folder / "stores").glob("*.db"):
+        if not path.name.endswith(".ops.db"):
+            yield path.stem
+    yield from (path.stem for path in (folder / "done").glob("*.json"))
 
 
 def pilot_ids(questions: str = "pilot") -> list[str]:
@@ -621,10 +628,11 @@ async def _one_question(qid: str, item: dict[str, Any], folder: Path, gate: asyn
             progress["deep"] += 1
         stats.update(await asyncio.to_thread(store_counts, db))
         stats["seconds"] = round(time.monotonic() - started)
-        (folder / "map").mkdir(exist_ok=True)
-        (folder / "map" / f"{qid}.json").write_text(json.dumps({"stats": stats, "rounds": mapped},
-                                                               ensure_ascii=False) + "\n", encoding="utf-8")
-        done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+        await asyncio.to_thread((folder / "map").mkdir, exist_ok=True)
+        mapping = {"split": item.get("split"), "stats": stats, "rounds": mapped}
+        await asyncio.to_thread((folder / "map" / f"{qid}.json").write_text,
+                                json.dumps(mapping, ensure_ascii=False) + "\n", encoding="utf-8")
+        await asyncio.to_thread(done.write_text, json.dumps({"split": item.get("split"), **stats}) + "\n", encoding="utf-8")
         progress["questions"] += 1
         print(f"  {qid}: {stats}", flush=True)
         return stats
@@ -677,7 +685,7 @@ def _embedder(data: Path, folder: Path) -> PilotEmbedder:
 
 
 def _cmd_extract(data: Path, model_name: str, base_url: str, key_env: str, workers: int,
-                 limit: int | None, questions: str = "pilot", label: str = "",
+                 ids: list[str], label: str = "",
                  spend: Spend | None = None) -> int:
     key = os.environ.get(key_env, "")
     if not key:
@@ -693,7 +701,7 @@ def _cmd_extract(data: Path, model_name: str, base_url: str, key_env: str, worke
     for sub in ("stores", "done"):
         (folder / sub).mkdir(parents=True, exist_ok=True)
     by_id = {str(x["question_id"]): x for x in bench.load(data)}
-    items = [by_id[q] for q in pilot_ids(questions)[: limit or None]]
+    items = [dict(by_id[q], split=bench.split_name([q])) for q in ids]
     embedder = _embedder(data, folder)
     model = CachedModel(LLMProvider(LLMConfig(base_url=base_url, api_key=key, model=model_name)),
                         folder / f"replies-{model_name}.jsonl", spend)
@@ -714,7 +722,7 @@ def _cmd_extract(data: Path, model_name: str, base_url: str, key_env: str, worke
         embedder.save()
     total = {k: sum(int((s or {}).get(k, 0)) for s in stats.values())
              for k in ("rounds", "quick", "deep", "deep_failed", "facts", "deep_pass", "dated_events")}
-    (folder / "usage.json").write_text(json.dumps({"model": model_name, "this_run": model.usage, "total": total,
+    (folder / "usage.json").write_text(json.dumps({"split": bench.split_name(ids), "model": model_name, "this_run": model.usage, "total": total,
                                                    "usd_all_runs": round(model.spend.usd, 2)},
                                                   indent=1) + "\n", encoding="utf-8")
     print("totals", total)
@@ -759,14 +767,14 @@ def _recall_block(item: dict[str, Any], db: Path, *, without_events: bool) -> tu
     return block or bench.NO_MEMORIES, shown
 
 
-def _cmd_blocks(data: Path, stats_out: Path | None, questions: str = "pilot", label: str = "") -> int:
+def _cmd_blocks(data: Path, stats_out: Path | None, questions: str, label: str, ids: list[str]) -> int:
     bench._private_data_folder()
     bench._limit_cpu_threads()
     from unittest import mock
 
     folder = work_folder(data, label)
     by_id = {str(x["question_id"]): x for x in bench.load(data)}
-    ids = pilot_ids(questions)
+    split = bench.split_name(ids)
     missing = [q for q in ids if not (folder / "done" / f"{q}.json").is_file()]
     if missing:
         print(f"{len(missing)} questions not extracted yet (e.g. {missing[0]})", file=sys.stderr)
@@ -793,7 +801,7 @@ def _cmd_blocks(data: Path, stats_out: Path | None, questions: str = "pilot", la
                             check=False).stdout.strip()
     for name, held in blocks.items():
         out = data / "cache" / f"blocks-{questions}-{name}-{run_tag(label)}.json"
-        out.write_text(json.dumps({"commit": commit, "split": "dev", "made_on": datetime.now(UTC).isoformat(),
+        out.write_text(json.dumps({"commit": commit, "split": split, "made_on": datetime.now(UTC).isoformat(),
                                    "prompt": prompt_tag(), "label": label, "blocks": held}, ensure_ascii=False),
                        encoding="utf-8")
         print(f"wrote {out}")
@@ -801,7 +809,7 @@ def _cmd_blocks(data: Path, stats_out: Path | None, questions: str = "pilot", la
         stats_out.parent.mkdir(parents=True, exist_ok=True)
         stats_out.write_text(json.dumps({"what": "The pilot's stores and blocks: counts only (no dataset text).",
                                          "commit": commit, "prompt": prompt_tag(), "label": label,
-                                         "questions": rows},
+                                         "split": split, "questions": rows},
                                         indent=1) + "\n", encoding="utf-8", newline="\n")
     return 0
 
@@ -812,8 +820,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("pick", "extract", "blocks"):
         s = sub.add_parser(name)
         s.add_argument("--data", required=True, type=Path)
+        s.add_argument("--look", help="reason for reading report questions")
         if name in ("extract", "blocks"):
-            s.add_argument("--look", default=None, help="with --questions report: why (the look is logged)")
             s.add_argument("--questions", choices=QUESTION_SETS, default="pilot",
                            help="the pilot's 50, every dev question (the pilot's stores kept), or the "
                                 "report split's 300 (needs --look)")
@@ -832,23 +840,24 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--stats", type=Path, default=None, help="the counts, for the evidence folder")
     args = p.parse_args(argv)
     if args.cmd == "pick":
+        dev = bench.authorize("dev", args.look, "facts-pilot pick")
         items = {str(x["question_id"]): x for x in bench.load(args.data)}
-        ids = pick(items)
-        PILOT.write_text(json.dumps({"seed": SEED, "split": "dev", "quotas": QUOTAS, "size": len(ids),
+        ids = pick(items, dev)
+        PILOT.write_text(json.dumps({"seed": SEED, "split": bench.split_name(ids), "quotas": QUOTAS, "size": len(ids),
                                      "what": "The memory plan's W4 pilot of dated event lines: a quarter of dev, "
                                              "multi-session and temporal reasoning weighted in.",
                                      "ids": ids}, indent=1) + "\n", encoding="utf-8", newline="\n")
         rounds = sum(len(bench.rounds(s)) for q in ids for s in items[q]["haystack_sessions"])
         print(f"{PILOT}: {len(ids)} questions, {rounds} rounds")
         return 0
+    resume = resume_ids(work_folder(args.data, args.label)) if args.cmd == "extract" else ()
+    ids = bench.authorize(pilot_ids(args.questions), args.look, f"facts-pilot {args.cmd} --label {args.label}",
+                          limit=getattr(args, "limit", None), extra=resume)
     if args.cmd == "extract":
-        bench.log_look(args.questions, args.look, f"facts-pilot extract --label {args.label}")
         check_spend_args(p.error, args.prices, args.stop_usd)
-        return _cmd_extract(args.data, args.model, args.base_url, args.key_env, args.workers, args.limit,
-                            args.questions, args.label, Spend(tuple(args.prices) if args.prices else None,
-                                                              args.stop_usd))
-    bench.log_look(args.questions, args.look, f"facts-pilot blocks --label {args.label}")
-    return _cmd_blocks(args.data, args.stats, args.questions, args.label)
+        return _cmd_extract(args.data, args.model, args.base_url, args.key_env, args.workers, ids,
+                            args.label, Spend(tuple(args.prices) if args.prices else None, args.stop_usd))
+    return _cmd_blocks(args.data, args.stats, args.questions, args.label, ids)
 
 
 if __name__ == "__main__":

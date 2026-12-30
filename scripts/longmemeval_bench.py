@@ -106,8 +106,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
+import mmap
 import os
 import re
 import sqlite3
@@ -260,6 +262,75 @@ def question_ids(split: str) -> list[str]:
     if split not in SPLITS:
         raise SystemExit(f"unknown split {split!r}: one of {', '.join(SPLITS)}")
     return list(json.loads(SPLIT.read_text(encoding="utf-8"))[split])
+
+
+def authorize(split: str | list[str], reason: str | None, command: str, *,
+              extra: Iterable[str] = (), limit: int | None = None, subset: Path | None = None) -> list[str]:
+    """Validate all requested IDs, including resume inputs, before limiting or doing work."""
+    ids = question_ids(split) if isinstance(split, str) else split
+    wanted = json.loads(subset.read_text(encoding="utf-8"))["ids"] if subset else []
+    report = set(question_ids("report"))
+    known = report.union(question_ids("dev"))
+    logged = False
+    for group in (ids, wanted, extra):
+        requested = set(group)
+        if requested - known:
+            raise SystemExit("unknown LongMemEval question id")
+        if not logged and (split == "report" or requested & report):
+            log_look("report", reason, command)
+            logged = True
+    if subset:
+        selected = set(wanted)
+        ids = [q for q in ids if q in selected]
+    return ids[: limit or None]
+
+
+def split_name(ids: Iterable[str], source: str = "dev") -> str:
+    """Sample is a subset of dev. Report membership takes precedence over any label."""
+    rows = set(ids)
+    held = rows.intersection(question_ids("report"))
+    if held:
+        return "mixed" if rows - held else "report"
+    return "sample" if source == "sample" and rows <= set(question_ids("sample")) else "dev"
+
+
+def _file_ids(path: Path | None, section: str = "") -> Iterator[str]:
+    """Index only object keys in legacy text caches. Never decode the values.
+
+    Skip escaped bytes inside strings, tracking the enclosing top-level key
+    for blocks and translations. Do not materialize the cache before admission.
+    """
+    if not path or not path.is_file():
+        return
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        depth, parent = 0, ""
+        # Consume each string once, including escaped quotes. Copy only keys.
+        for token in re.finditer(rb'("(?:[^"\\]++|\\.)*+")(\s*:)?|[{}\[\]]', raw):
+            if token.start(1) < 0:
+                depth += 1 if token[0] in (b"{", b"[") else -1
+            elif token[2] and depth == 1:
+                parent = json.loads(token[1])
+                if not section and parent != "split":
+                    yield parent
+            elif token[2] and depth == 2 and section and parent == section:
+                yield json.loads(token[1])
+
+
+def _cache(path: Path) -> dict[str, Any]:
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    entries.pop("split", None)
+    return entries
+
+
+def _cache_text(entries: dict[str, Any], source: str = "dev") -> str:
+    return json.dumps({"split": split_name(entries, source), **entries}, ensure_ascii=False)
+
+
+def _checked_run(path: Path, look: str | None, command: str, extra: Iterable[str]) -> dict[str, Any]:
+    run = read_answer_run(path)  # IDs and scores only
+    ids = authorize([r["id"] for r in run["results"]], look, command, extra=extra)
+    run["split"] = split_name(ids, run.get("split"))
+    return run
 
 
 def result_path(base: Path, split: str) -> Path:
@@ -2021,7 +2092,7 @@ def _turn_reader(model: str, endpoint: BenchEndpoint) -> tuple[Any, str]:
 
 def _answer_turns(items: list[dict[str, Any]], histories: dict[str, dict[str, Any]], cache: dict[str, Any],
                   cache_path: Path, *, model: str, endpoint: BenchEndpoint, reasoning: str,
-                  stores: dict[str, Path] | None = None) -> None:
+                  stores: dict[str, Path] | None = None, split: str = "dev") -> None:
     """Every question through Kazma's own turn, one at a time, its answer
     kept in *cache* (W1c)."""
     import asyncio
@@ -2051,8 +2122,9 @@ def _answer_turns(items: list[dict[str, Any]], histories: dict[str, dict[str, An
             block = histories[qid]["kazma"]
             entry["same_block"] = outcome.block.strip() == ("" if block == NO_MEMORIES else block.strip())
             if n % 5 == 0:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+                text = await asyncio.to_thread(_cache_text, cache, split)
+                await asyncio.to_thread(cache_path.write_text, text, encoding="utf-8")
                 print(f"  {n} of {len(items)} asked through Kazma's turn", flush=True)
             if turn_stopped():
                 break
@@ -2312,8 +2384,21 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     judge_model = judge_model or model
     if not open_spend_cap(stop_usd, [model, judge_model, judge2]):
         return 2
-    log_look(split, look, f"answer --model {model} --judge {judge_model} --reasoning {reasoning}"
-                          + (f" --run {run}" if run else ""))
+    command = f"answer --model {model} --judge {judge_model} --reasoning {reasoning}" + (f" --run {run}" if run else "")
+    cache_model = model
+    if provider == "vertex-key":
+        from kazma_core.providers import google_model_id
+        cache_model = google_model_id(model)
+    stem = answers_stem(cache_model, reasoning) + (f"-written-{written}" if written else "")
+    cache_path = data / "cache" / f"{stem}{'-' + run if run else ''}.json"
+
+    def inputs() -> Iterator[str]:
+        for path in (blocks or {}).values():
+            yield from _file_ids(path, "blocks")
+        yield from _file_ids(cache_path)
+
+    asked = authorize(split, look, command, limit=limit, extra=inputs(), subset=ids)
+    split = split_name(asked, split)
     _private_data_folder()
     _limit_cpu_threads()
     endpoint = open_endpoint(provider=provider, base_url=base_url, key_env=key_env, model=model)
@@ -2328,12 +2413,7 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     from kazma_core.memory.embedder import get_embedder, get_embedding_model_name
 
     by_id = {str(x["question_id"]): x for x in load(data)}
-    asked = question_ids(split)
-    if ids is not None:
-        # A subset of the split (the facts pilot's 50, scripts/longmemeval_facts_pilot.py).
-        wanted = set(json.loads(ids.read_text(encoding="utf-8"))["ids"])
-        asked = [q for q in asked if q in wanted]
-    items = [by_id[q] for q in asked[: limit or None]]
+    items = [by_id[q] for q in asked]
     stores: dict[str, Path] = {}
     steps: dict[str, Any] = {}
     if written:
@@ -2350,11 +2430,7 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     # One cache a reader, reasoning level and run label: a second run (the
     # noise run) asks every question again.
     # Reasoning off with no label keeps the first runs' file (21 Nov).
-    stem = answers_stem(model, reasoning)
-    if written:
-        stem += f"-written-{written}"
-    cache_path = data / "cache" / f"{stem}{'-' + run if run else ''}.json"
-    cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
+    cache: dict[str, Any] = _cache(cache_path) if cache_path.is_file() else {}
     if _untagged_in(cache):
         print(f"{cache_path.name} keeps verdicts by place, naming no judge: run tag-judges on it first",
               file=sys.stderr)
@@ -2388,9 +2464,9 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         # Kazma's own turns, one at a time, on the same embedder (W1c).
         if TURN in conditions:
             _answer_turns(items, histories, cache, cache_path, model=model, endpoint=endpoint,
-                          reasoning=reasoning, stores=stores)
+                          reasoning=reasoning, stores=stores, split=split)
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
     reader = Chat(model=model, base_url=base_url, key=key, reasoning=reasoning, headers=endpoint.headers)
     judge = Chat(model=judge_model, base_url=base_url, key=key, headers=endpoint.headers)
     second = Chat(model=judge2, base_url=base_url, key=key, headers=endpoint.headers) if judge2 else None
@@ -2414,10 +2490,10 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         for n, _ in enumerate(pool.map(lambda job: ask_one(*job), jobs), 1):
             if n % 15 == 0:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
                 print(f"  {n} of {len(jobs)} answered and judged", flush=True)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    cache_path.write_text(_cache_text(cache, split), encoding="utf-8")
     results = []
     for item in items:
         qid = str(item["question_id"])
@@ -2516,16 +2592,17 @@ def _untagged_in(cache: dict[str, Any]) -> int:
     return sum(1 for conditions in cache.values() for entry in conditions.values() if untagged(entry))
 
 
-def _cmd_tag_judges(cache_path: Path, judge: str, judge2: str | None) -> int:
+def _cmd_tag_judges(cache_path: Path, judge: str, judge2: str | None, look: str | None) -> int:
     """Name the models that gave a cache's verdicts kept by place. The cache
     is kept beside it as it was (``.by-place.json``) before it is rewritten."""
-    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    authorize(list(_file_ids(cache_path)), look, "tag-judges")
+    cache = _cache(cache_path)
     backup = cache_path.with_name(f"{cache_path.stem}.by-place.json")
     if not backup.exists():
-        backup.write_bytes(cache_path.read_bytes())
+        backup.write_text(_cache_text(cache), encoding="utf-8")
     moved = tag_judges(cache, judge, judge2)
     tmp = cache_path.with_name(f"{cache_path.name}.tmp")
-    tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(_cache_text(cache), encoding="utf-8")
     tmp.replace(cache_path)
     print(f"{cache_path.name}: {moved} verdicts named ({judge} first, {judge2 or 'no'} second)")
     return 0
@@ -2579,12 +2656,14 @@ def _lacking_verdicts(cache: dict[str, Any], run: dict[str, Any], model: str) ->
 
 
 def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, judge2: str | None, base_url: str,
-               key_env: str, workers: int, provider: str = "", stop_usd: float | None = None) -> int:
+               key_env: str, workers: int, provider: str = "", stop_usd: float | None = None,
+               look: str | None = None) -> int:
     """Ask the named judges for the verdicts a run's cache lacks, on the
     answers it already holds: no reader is asked and no history rebuilt (a
     judge added to a run after it was answered)."""
     from concurrent.futures import ThreadPoolExecutor
 
+    run = _checked_run(answers, look, "judge", _file_ids(cache_path))
     if not open_spend_cap(stop_usd, [judge_model, judge2]):
         return 2
 
@@ -2592,8 +2671,7 @@ def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, ju
     if endpoint is None:
         return 2
     base_url, key = endpoint.base_url, endpoint.key
-    run = read_answer_run(answers)
-    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    cache = _cache(cache_path)
     if _untagged_in(cache):
         print(f"{cache_path.name} keeps verdicts by place, naming no judge: run tag-judges on it first",
               file=sys.stderr)
@@ -2611,7 +2689,7 @@ def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, ju
                           jobs))
     finally:
         tmp = cache_path.with_name(f"{cache_path.name}.tmp")
-        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(_cache_text(cache, run["split"]), encoding="utf-8")
         tmp.replace(cache_path)
     for model in (judge_model, judge2):
         if model:
@@ -2619,9 +2697,9 @@ def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, ju
     return 0
 
 
-def _cmd_rejudge(answers: Path, cache_path: Path, judge: str, judge2: str | None) -> int:
-    run = read_answer_run(answers)
-    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+def _cmd_rejudge(answers: Path, cache_path: Path, judge: str, judge2: str | None, look: str | None) -> int:
+    run = _checked_run(answers, look, "rejudge", _file_ids(cache_path))
+    cache = _cache(cache_path)
     out = rejudge(run, cache, judge, judge2)
     answers.write_text(answer_run_text(out), encoding="utf-8", newline="\n")
     print(json.dumps(out["overall"], indent=1))
@@ -2713,18 +2791,18 @@ def model_read_summary(labels: list[dict[str, Any]]) -> dict[str, Any]:
             "judge2_on_disagreements": share(split, "judge2")}
 
 
-def _cmd_reading_sheet(data: Path, answers: Path, cache: Path, out: Path) -> int:
+def _cmd_reading_sheet(data: Path, answers: Path, cache: Path, out: Path, look: str | None = None) -> int:
     """A sheet to read the picked answers from: the question, LongMemEval's
     answer and the reader's, outside the repository (it holds the dataset's
     text); the labels go into ``MODEL_READ`` by id."""
     if REPO in out.resolve().parents:
         print("the reading sheet holds the dataset's text: write it outside the repository", file=sys.stderr)
         return 2
-    run = read_answer_run(answers)
-    store = json.loads(cache.read_text(encoding="utf-8"))
+    run = _checked_run(answers, look, "reading-sheet", _file_ids(cache))
+    store = _cache(cache)
     by_id = {str(x["question_id"]): x for x in load(data)}
     rows = {r["id"]: r for r in run["results"]}
-    lines = [f"# Reading sheet: {answers.name}", ""]
+    lines = [f"# Reading sheet: {answers.name}", f"Split: {run['split']}", ""]
     for n, pair in enumerate(pick_model_read(run["results"]), 1):
         item, row = by_id[pair["id"]], rows[pair["id"]]
         c = pair["condition"]
@@ -2738,13 +2816,13 @@ def _cmd_reading_sheet(data: Path, answers: Path, cache: Path, out: Path) -> int
     return 0
 
 
-def _cmd_model_read(answers: Path, labels: Path, found: str = "") -> int:
+def _cmd_model_read(answers: Path, labels: Path, found: str = "", look: str | None = None) -> int:
     """Keep the reading's labels beside the judges' verdicts in
     ``MODEL_READ``: ids, verdicts and labels only. *labels* is a local file
     (outside the repository) mapping ``"<id>|<condition>"`` to the reading's
     verdict, true or false; *found* is what the reading found, in a
     sentence of the reader's own (never the dataset's text)."""
-    run = read_answer_run(answers)
+    run = _checked_run(answers, look, "model-read", (k.partition("|")[0] for k in _file_ids(labels)))
     read = json.loads(labels.read_text(encoding="utf-8"))
     rows = {r["id"]: r for r in run["results"]}
     out = []
@@ -2757,7 +2835,7 @@ def _cmd_model_read(answers: Path, labels: Path, found: str = "") -> int:
         c = pair["condition"]
         out.append({**pair, "judge": bool(row[c]), "judge2": bool(row[f"{c}_judge2"]), "read": bool(read[key])})
     MODEL_READ.write_text(json.dumps({
-        "answers": answers.name, "judge": run["judge"], "judge2": run["judge2"],
+        "answers": answers.name, "split": run["split"], "judge": run["judge"], "judge2": run["judge2"],
         "read_by": "Claude (a model), labelled model-read until the owner has checked them by hand",
         "what": "The answers read beside the two judges: every answer the judges disagree on first, then a fixed "
                 "draw. Ids, verdicts and the reading's label only.",
@@ -2863,10 +2941,10 @@ def parallel_shortfall(ids: list[str], oracle: dict[str, dict[str, Any]]) -> dic
     }
 
 
-def parallel_pool(oracle: dict[str, dict[str, Any]]) -> tuple[list[str], dict[str, Any]]:
+def parallel_pool(oracle: dict[str, dict[str, Any]], dev: list[str] | None = None) -> tuple[list[str], dict[str, Any]]:
     """The parallel set, drawn from dev, and the shortfall when dev has fewer
     than :data:`PARALLEL_SIZE` answerable non-preference questions."""
-    ids = question_ids("dev")
+    ids = dev if dev is not None else question_ids("dev")
     return parallel_ids(ids, oracle), parallel_shortfall(ids, oracle)
 
 
@@ -3091,10 +3169,11 @@ def _json_reply(text: str) -> dict[str, Any]:
 
 def _save_translations(path: Path, held: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    held["split"] = split_name(held["questions"])
     path.write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
 
 
-def _cmd_translate(data: Path, model: str, base_url: str, workers: int, key_env: str = "DEEPSEEK_API_KEY",
+def _cmd_translate(data: Path, dev: list[str], model: str, base_url: str, workers: int, key_env: str = "DEEPSEEK_API_KEY",
                    provider: str = "", stop_usd: float | None = None) -> int:
     """Translate the parallel set. ``--model`` and ``--base-url`` name the
     provider: Qwen (qwen3.7-plus) turns thinking off with ``enable_thinking``.
@@ -3109,7 +3188,7 @@ def _cmd_translate(data: Path, model: str, base_url: str, workers: int, key_env:
     from concurrent.futures import ThreadPoolExecutor
 
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, shortfall = parallel_pool(oracle)
+    ids, shortfall = parallel_pool(oracle, dev)
     _say_shortfall(shortfall)
     path = data / "arabic" / "translations.json"
     held: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -3278,12 +3357,12 @@ def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str,
     return body
 
 
-def _cmd_parallel(data: Path) -> int:
+def _cmd_parallel(data: Path, dev: list[str] | None = None) -> int:
     _private_data_folder()
     _limit_cpu_threads()
 
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, shortfall = parallel_pool(oracle)
+    ids, shortfall = parallel_pool(oracle, dev)
     _say_shortfall(shortfall)
     held = json.loads((data / "arabic" / "translations.json").read_text(encoding="utf-8"))
     scope = parallel_scope(ids, oracle, held)
@@ -3329,6 +3408,7 @@ def _cmd_parallel(data: Path) -> int:
         reading = json.loads(PARALLEL.read_text(encoding="utf-8")).get("reading")
     payload = parallel_document(kept, len(en_sessions), model, held, summary, shortfall, reading=reading,
                                 left_out=scope["left_out"])
+    payload["split"] = split_name(kept)
     payload["results"] = results
     PARALLEL.write_text(dump_result(payload), encoding="utf-8", newline="\n")
     print(json.dumps(summary["overall"], indent=1))
@@ -3436,7 +3516,8 @@ def _in_repo(path: Path) -> bool:
     return REPO in path.resolve().parents
 
 
-def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_by: str) -> int:
+def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_by: str,
+                       dev: list[str] | None = None) -> int:
     """Write the reading sheet, or fold a labels file into the result as counts."""
     if labels is None:
         dest = out or (data / "arabic" / "reading_sheet.md")
@@ -3444,7 +3525,7 @@ def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_b
             print("the reading sheet holds the dataset's text: write it outside the repository", file=sys.stderr)
             return 2
         oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-        ids, _shortfall = parallel_pool(oracle)
+        ids, _shortfall = parallel_pool(oracle, dev)
         path = data / "arabic" / "translations.json"
         if not path.is_file():
             print("not translated yet: run translate", file=sys.stderr)
@@ -3455,14 +3536,15 @@ def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_b
             print(f"not translated yet: {missing[:5]}...: run translate", file=sys.stderr)
             return 2
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(reading_sheet_text(items), encoding="utf-8", newline="\n")
+        sheet = f"Split: {split_name(x['id'] for x in items)}\n\n" + reading_sheet_text(items)
+        dest.write_text(sheet, encoding="utf-8", newline="\n")
         print(f"wrote {dest} ({len(items)} questions)")
         return 0
     if _in_repo(labels):
         print("the labels file stays outside the repository", file=sys.stderr)
         return 2
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, _shortfall = parallel_pool(oracle)
+    ids, _shortfall = parallel_pool(oracle, dev)
     raw = json.loads(labels.read_text(encoding="utf-8"))
     try:
         counts = reading_counts(new_parallel_ids(ids), raw, read_by)
@@ -3474,6 +3556,7 @@ def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_b
         return 2
     held_result: dict[str, Any] = (json.loads(PARALLEL.read_text(encoding="utf-8")) if PARALLEL.is_file()
                                    else {"questions": len(ids), "results": []})
+    held_result["split"] = split_name([r["id"] for r in held_result["results"]] + ids)
     held_result["reading"] = counts
     if "unanswered" not in held_result and held_result.get("results"):
         held_result["unanswered"] = unanswered_of(held_result["results"])
@@ -3507,15 +3590,18 @@ def _cmd_sample(data: Path) -> int:
     counts: dict[str, int] = {}
     for qid in ids:
         counts[by_id[qid]["question_type"]] = counts.get(by_id[qid]["question_type"], 0) + 1
-    SAMPLE.write_text(json.dumps({"source": SOURCE, "seed": SAMPLE_SEED, "size": len(ids), "types": counts,
+    SAMPLE.write_text(json.dumps({"source": SOURCE, "split": "sample", "seed": SAMPLE_SEED, "size": len(ids), "types": counts,
                                   "abstention": sum(1 for q in ids if q.endswith("_abs")), "ids": ids},
                                  indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"{SAMPLE}: {len(ids)} questions {counts}")
     return 0
 
 
-def _cmd_noise(first: Path, second: Path, out: Path) -> int:
-    report = noise(read_answer_run(first), read_answer_run(second))
+def _cmd_noise(first: Path, second: Path, out: Path, look: str | None) -> int:
+    a, b = read_answer_run(first), read_answer_run(second)
+    ids = authorize([r["id"] for run in (a, b) for r in run["results"]], look, "noise")
+    report = noise(a, b)
+    report["split"] = split_name(ids, a.get("split"))
     report["runs"] = [first.name, second.name]
     out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8", newline="\n")
     for c, row in report["conditions"].items():
@@ -3982,13 +4068,14 @@ def _cmd_retrieve(data: Path, limit: int | None, split: str = "sample", look: st
     if rerank and out is None:
         print("--rerank writes its own result (--out): the recorded retrieval stays today's", file=sys.stderr)
         return 2
-    log_look(split, look, "retrieve")
+    ids = authorize(split, look, "retrieve", limit=limit)
+    split = split_name(ids, split)
     _private_data_folder()
     _limit_cpu_threads()
     from kazma_core.memory.embedder import get_embedder, get_embedding_model_name
 
     by_id = {str(x["question_id"]): x for x in load(data)}
-    items = [by_id[q] for q in question_ids(split)[: limit or None]]
+    items = [by_id[q] for q in ids]
     real = get_embedder()
     if real is None:
         print("no embedder is configured: install the rag extra (bge-m3)", file=sys.stderr)
@@ -4047,7 +4134,10 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     saved). With *answers*, each row carries that run's first-judge verdict
     on the block (``kazma``); with *cache*, that run's answer cache,
     whether today's block is the one its turns were shown."""
-    log_look(split, look, "kept" + (f" --written {written}" if written else ""))
+    verdicts = {r["id"]: r.get("kazma") for r in read_answer_run(answers)["results"]} if answers else {}
+    ids = authorize(split, look, "kept" + (f" --written {written}" if written else ""),
+                    extra=itertools.chain(verdicts, _file_ids(cache)))
+    split = split_name(ids, split)
     _private_data_folder()
     _limit_cpu_threads()
     from unittest import mock
@@ -4055,19 +4145,16 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     from kazma_core.memory.embedder import get_embedder, get_embedding_model_name
 
     by_id = {str(x["question_id"]): x for x in load(data)}
-    items = [by_id[q] for q in question_ids(split)]
+    items = [by_id[q] for q in ids]
     stores: dict[str, Path] = {}
     if written:
         stores, _steps, lacking = written_stores(data, written, [str(i["question_id"]) for i in items])
         if lacking:
             print(f"written run {written}: {len(lacking)} stores lack a step (e.g. {lacking[0]})", file=sys.stderr)
             return 2
-    verdicts: dict[str, Any] = {}
-    if answers is not None:
-        verdicts = {str(r["id"]): r.get("kazma") for r in read_answer_run(answers)["results"]}
     turn_blocks: dict[str, str] = {}
     if cache is not None:
-        held = json.loads(cache.read_text(encoding="utf-8"))
+        held = _cache(cache)
         turn_blocks = {qid: str((entry.get(TURN) or {}).get("block_sha") or "") for qid, entry in held.items()
                        if (entry.get(TURN) or {}).get("same_block")}
     embedder = CachedEmbedder(get_embedder(), data / "cache" / "kazma_vectors.npz", get_embedding_model_name())
@@ -4149,14 +4236,14 @@ def turn_tools(cache: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
             "results": out_rows}
 
 
-def _cmd_turn_tools(answers: Path, cache: Path, out: Path | None) -> int:
+def _cmd_turn_tools(answers: Path, cache: Path, out: Path | None, look: str | None = None) -> int:
     """The turn run *answers* (a result file)'s tool calls, from its *cache*
     (outside the repository): no model call."""
-    run = read_answer_run(answers)
+    run = _checked_run(answers, look, "turn-tools", _file_ids(cache))
     if TURN not in (run.get("conditions") or ()):
         print(f"{answers.name} has no {TURN} condition", file=sys.stderr)
         return 2
-    entries = json.loads(cache.read_text(encoding="utf-8"))
+    entries = _cache(cache)
     missing = [str(r["id"]) for r in run["results"]
                if r.get(TURN) is not None and not ((entries.get(str(r["id"])) or {}).get(TURN) or {}).get("reader_usage")]
     # The cache's own verdict on each turn is the result file's: else it is
@@ -4314,29 +4401,45 @@ def main(argv: list[str] | None = None) -> int:
                            help="DASHSCOPE_API_KEY for Qwen; the variable is read, the key is never written")
             add_bench_provider(s)
             s.add_argument("--workers", type=int, default=4)
+    for name, parser in sub.choices.items():
+        if name not in ("retrieve", "answer", "kept", "log-reading"):
+            parser.add_argument("--look", help="reason for reading report questions")
     args = p.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if args.cmd in ("sample", "split", "size"):
+        # Drawing and sizing process the whole corpus, including report histories.
+        authorize("report", args.look, args.cmd, extra=question_ids("sample") if args.cmd == "split" else ())
+    if args.cmd in ("translate", "parallel", "reading-check"):
+        labels = getattr(args, "labels", None)
+        other = _file_ids(args.data / "arabic" / "translations.json", "questions")
+        if labels:
+            keys = set(_file_ids(labels))
+            other = _file_ids(labels, "labels") if "labels" in keys else iter(keys)
+        if (labels or args.cmd == "parallel") and PARALLEL.is_file():
+            rows = read_answer_run(PARALLEL).get("results", [])
+            other = itertools.chain(other, (row["id"] for row in rows))
+        dev = authorize("dev", args.look, args.cmd, extra=other)
     if args.cmd == "noise":
-        return _cmd_noise(args.first, args.second, args.out)
+        return _cmd_noise(args.first, args.second, args.out, args.look)
     if args.cmd == "reading-sheet":
-        return _cmd_reading_sheet(args.data, args.answers, args.cache, args.out)
+        return _cmd_reading_sheet(args.data, args.answers, args.cache, args.out, args.look)
     if args.cmd == "model-read":
-        return _cmd_model_read(args.answers, args.labels, args.found)
+        return _cmd_model_read(args.answers, args.labels, args.found, args.look)
     if args.cmd == "reading-check":
-        return _cmd_reading_check(args.data, args.out, args.labels, args.read_by)
+        return _cmd_reading_check(args.data, args.out, args.labels, args.read_by, dev)
     if args.cmd == "tag-judges":
-        return _cmd_tag_judges(args.cache, args.judge, args.judge2)
+        return _cmd_tag_judges(args.cache, args.judge, args.judge2, args.look)
     if args.cmd == "rejudge":
-        return _cmd_rejudge(args.answers, args.cache, args.judge, args.judge2)
+        return _cmd_rejudge(args.answers, args.cache, args.judge, args.judge2, args.look)
     if args.cmd == "judge":
         return _cmd_judge(args.data, args.answers, args.cache, args.judge, args.judge2, args.base_url,
-                          args.key_env, args.workers, args.provider, stop_usd=args.stop_usd)
+                          args.key_env, args.workers, args.provider, stop_usd=args.stop_usd, look=args.look)
     if args.cmd == "size":
         return _cmd_size(args.data, args.sample)
     if args.cmd == "kept":
         return _cmd_kept(args.data, args.split, args.look, args.written, args.answers, args.cache, args.out)
     if args.cmd == "turn-tools":
-        return _cmd_turn_tools(args.answers, args.cache, args.out)
+        return _cmd_turn_tools(args.answers, args.cache, args.out, args.look)
     if args.cmd == "log-reading":
         log_reading(args.date, args.commit, args.reason, args.read)
         return 0
@@ -4357,10 +4460,10 @@ def main(argv: list[str] | None = None) -> int:
                            judge_model=args.judge, key_env=args.key_env, blocks=blocks, ids=args.ids,
                            written=args.written, provider=args.provider, stop_usd=args.stop_usd)
     if args.cmd == "translate":
-        return _cmd_translate(args.data, args.model, args.base_url, args.workers, args.key_env, args.provider,
+        return _cmd_translate(args.data, dev, args.model, args.base_url, args.workers, args.key_env, args.provider,
                               stop_usd=args.stop_usd)
     if args.cmd == "parallel":
-        return _cmd_parallel(args.data)
+        return _cmd_parallel(args.data, dev)
     return _cmd_retrieve(args.data, args.limit, args.split, args.look, args.rerank, args.out)
 
 
