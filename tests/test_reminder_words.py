@@ -12,7 +12,7 @@ from kazma_core.safety.commitment.relative_time import resolve_remind, validate_
 
 NOW = datetime(2026, 12, 28, 10, tzinfo=timezone.utc)
 EN = """
-twenty-five minutes=25 minutes|two days=2 days|one hour=1 hour|three hours=3 hours|four weeks=4 weeks|five minutes=5 minutes|six days=6 days
+twenty-five minutes=25 minutes|two days=2 days|two months=2 months|one hour=1 hour|three hours=3 hours|four weeks=4 weeks|five minutes=5 minutes|six days=6 days
 seven hours=7 hours|eight weeks=8 weeks|nine minutes=9 minutes|ten days=10 days|eleven minutes=11 minutes|twelve hours=12 hours
 fifteen minutes=15 minutes|twenty minutes=20 minutes|thirty minutes=30 minutes|forty minutes=40 minutes|forty-five minutes=45 minutes
 fifty minutes=50 minutes|sixty minutes=60 minutes|ninety minutes=90 minutes|a day=1 day|an hour=1 hour|half an hour=30 minutes|a couple of days=2 days
@@ -46,11 +46,6 @@ def test_words_match_digits(template, cases):
                 validate_timing_against_memory(timing, beliefs, user_text=digits, request_at=NOW))
 
 
-def test_lead_without_a_request():
-    for text, hours in (("an hour and a half", 1.5), ("a day before", 24), ("after an hour", 1)):
-        assert resolve_remind(text, request_at=NOW).time_expressions[0].lead == timedelta(hours=hours)
-
-
 # Minutes from 10:00, or ? when the request needs a time.
 REQUESTS = """
 ?|remind me that my flight is tomorrow at 7pm|ذكرني إن رحلتي باچر الساعة 7 المسا|remind me my flight is in three days
@@ -63,7 +58,7 @@ REQUESTS = """
 ?|ذكرني أطلب إجازة 3 أيام|the exam is in two weeks, remind me to study|remind me that the exam is in two weeks|الاجتماع بعد ساعة، ذكرني أجهز|ذكرني إن الامتحان بعد ثلاث أيام|ذكرني ان امتحاني بعد يومين|ذكرني ان اختي توصل بعد ساعتين|My flight is in three days, please remind me to check in online
 ?|I have a meeting in two hours, can you remind me to bring the file?|the rent is due in three days so remind me to pay|in three hours we fly to Cairo, remind me to pack|In three days I'm meeting Omar, remind me to bring the file|I have a call now and in three hours a dentist appointment so remind me to leave early|remind me that we need to be at the airport in three hours|remind me we have to leave in three hours|remind me I'm seeing the doctor in three days|remind me we're leaving in three hours
 ?|رحلتي بعد ثلاث أيام. ذكرني أسوي تشيك إن|عندي اجتماع بعد ثلاث ساعات، ممكن تذكرني أجيب الملف؟|الضيوف يوصلون بعد أربع ساعات فذكرني أطلع الكيكة|بعد ثلاث ساعات المباراة، ذكرني أشتري عصير|بعد ثلاث ساعات بنطلع للمطار، ذكرني آخذ الجوازات|عندي شغل وبعد ثلاث ساعات موعد الدكتور فذكرني أطلع|ذكرني ان أخت زوجتي جاية بعد ثلاث ساعات|ذكرني ان أمها جاية بعد ثلاث ساعات|ذكرني ان اخر موعد للتسجيل بعد ثلاث أيام|ذكرني أن أمينة جاية بعد ثلاث ساعات|ذكرني أجهز القهوة، الضيوف بعد ثلاث ساعات|ذكريني أشتري هدية، عيد ميلاد سارة بعد عشر أيام|ذكّرني بأن الاجتماع بعد ثلاثة أيام|ذكّرني أن الاجتماع بعد ثلاثة أيام|ذكرني إني بسافر بعد ثلاث أيام|remind me to pack, flight in three hours|remind me to cancel my free trial, it renews in three days|remind me to clean the house before my mom gets home in two hours|remind me to call dad because he travels in two days|remind me to finish the report, the boss wants it in two hours|remind me to call the clinic, they close in two hours|ذكرني أروح المطار أخوي بيوصل بعد ثلاث ساعات|ذكرني ألغي الاشتراك قبل لا يتجدد بعد ثلاث أيام|ذكرني أسقي الزرع قبل لا نسافر بعد يومين|ذكرني أشحن اللابتوب لأني طالع بعد ساعتين|ذكرني أشتري هدية لسارة عيد ميلادها بعد عشر أيام|ذكرني أسلم المشروع، آخر موعد بعد ثلاث أيام|ذكرني أجهز بنطلع بعد ساعتين
-?|remind me to return the shoes within two weeks|ذكرني أجدد الجواز خلال ثلاث شهور|remind me in less than an hour to call the bank|My exam is tomorrow, remind me on Friday at 9am to call the school|عندي اختبار باجر، ذكريني يوم الجمعة الساعة 9 الصبح أكلم المدرسة|Tomorrow is my day off, remind me at 10 to go to the bank
+?|remind me to return the shoes within two weeks|ذكرني أجدد الجواز خلال ثلاث شهور|remind me in less than an hour to call the bank|My exam is tomorrow, remind me on Friday at 9am to call the school|عندي اختبار باجر، ذكريني يوم الجمعة الساعة 9 الصبح أكلم المدرسة|Tomorrow is my day off, remind me at 10 to go to the bank|remind me to tell Ali the meeting is tomorrow in 2 hours|remind me to tell Dana I can't come tomorrow in 45 minutes please|ذكريني أسأل عمر إذا بيجي باجر بعد ساعتين
 ?|remind me about the dentist, it's in two hours|in two weeks it's mom's birthday, remind me to order a cake|remind me tomorrow an hour before the meeting|ذكرني بكرة قبل الاجتماع بساعة|ذكرني ان احمد مسافر بعد ثلاث أيام|ذكرني أن أبونا راجع بعد ثلاث ساعات|remind me that I must be in Dubai in three days|remind me to pack, we have to leave in three hours|remind me to dress, we should be there in two hours|remind me to buy milk but the shop closes in two hours|don't remind me in two hours|لا تذكرني بعد ثلاث ساعات|ذكرني ان الموعد بعد ثلاث ساعات|remind me in two days at five pm|remind me in two days at noon|ذكرني بعد ثلاث أيام الساعة خمس العصر
 1440|One more thing: tomorrow after work remind me to buy a cake for the party in two days|remind me tomorrow to take the pill an hour before breakfast|remind me tomorrow to take the pill half an hour before breakfast|remind me tomorrow to take the medicine two hours after eating|remind me tomorrow to be at the airport three hours before the flight|remind me tomorrow to cancel within two days|remind me tomorrow to book the hotel a week ahead|remind me tomorrow that the meeting was moved two days later|remind me tomorrow that the exam is in two weeks|the exam is in two weeks, remind me tomorrow to study|remind me tomorrow to take the pill 1 hour before breakfast|ذكرني بكرة بعد الدوام أطلب إجازة ثلاث أيام|ذكرني باچر بعد الصلاة أمشي عشر دقايق|ذكرني بكرة إن الامتحان بعد ثلاث أيام|ذكرني بكرة قبل النوم أشحن الجوال ثلاث ساعات|ذكرني غداً قبل النوم أن أقرأ عشر دقائق|ذكرني بكرة أكون بالمطار قبل الرحلة بثلاث ساعات|ذكرني بكرة بعد الدوام أطلب إجازة يومين|ذكرني بكرة إن الامتحان بعد أسبوعين|ذكرني بكرة آخذ الدوا قبل الأكل بنص ساعة|ذكريني باچر بعد الدوام أطلب إجازة ثلاث أيام|ذكرني بكرة بعد الصلاة أمشي عشر دقايق|ذكرني بكرة قبل النوم أقرأ عشر دقايق|remind me tomorrow morning to pay the rent|remind me tomorrow to take my morning pills|remind me tomorrow to buy tickets for the evening show|ذكرني بكرة الصبح أدفع الإيجار|ذكرني بكرة أصلي العصر بالمسجد|ذكرني بكرة آخذ دوا الصبح
 1440|ذكرني غداً أطلب إجازة لمدة شهرين|ذكرني بكرة أحجز قاعة لمدة ساعه|ذكرني غداً أستقبل ضيوفي لمدة ثلاثة أيام|ذكرني غداً بعد الاجتماع أستأجر سيارة لمدة ثلاثة أيام  1320|remind me tomorrow at 8am to take the medicine half an hour after eating
@@ -109,8 +104,9 @@ def test_non_times():
         "مرة ثانية", "ثلاث بنات", "عشرة كتب", "بعد خمس مكالمات", "اثنين", "عشرين شخص", "نص ريال", "ربع دينار", "أحد عشر بيت", "ثلاث ساعاتية",
     ):
         assert not resolve_remind(text, request_at=NOW).time_expressions, text
-    for text, hours in (("for two people in 3 days", 72), ("after three hours", 3), ("يوم الاثنين", 24)):
+    for text, hours in (("for two people in 3 days", 72), ("after three hours", 3), ("after an hour", 1), ("an hour and a half", 1.5), ("يوم الاثنين", 24)):
         assert resolve_remind(text, request_at=NOW).fire_at == NOW + timedelta(hours=hours)
+    assert resolve_remind("a day before", request_at=NOW).time_expressions[0].lead == timedelta(days=1)
 
 
 @pytest.mark.asyncio

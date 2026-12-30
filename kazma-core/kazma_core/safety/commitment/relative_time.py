@@ -37,6 +37,7 @@ from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
 from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import without_prefix
 from kazma_core.number_words import AR, EN
 
 logger = logging.getLogger(__name__)
@@ -107,9 +108,8 @@ _COUNTS_EN.update({"a": 1, "an": 1, "a couple of": 2, "half an": .5, "half a": .
                    "a quarter of an": .25, "three quarters of an": .75, "a hundred": 100,
                    **{f"{tens}{sep}{one}": n + m for tens, n in EN.items() if 20 <= n <= 90
                       for one, m in EN.items() if 1 <= m <= 9 for sep in ("-", " ")}})
-_COUNTS_AR: dict[str, float] = {word: n for word, n in AR.items() if 0 < n <= 90}
-_COUNTS_AR.update({"ست": 6, "نص": .5, "نصف": .5, "ربع": .25, "ثلث": 1 / 3,
-                   "ميه": 100, "حدعش": 11, "احدعشر": 11, "اثنعش": 12, "اثنعشر": 12})
+_COUNTS_AR: dict[str, float] = {word: n for word, n in AR.items() if 0 < n <= 90} | {
+    "ست": 6, "نص": .5, "نصف": .5, "ربع": .25, "ثلث": 1 / 3, "ميه": 100, "حدعش": 11, "احدعشر": 11, "اثنعش": 12, "اثنعشر": 12}
 _TENS_AR = {word: n for word, n in _COUNTS_AR.items() if 20 <= n <= 80}
 _ONE_STEMS = {"احد": 1, "احدي": 1}
 _TEEN_STEMS = {**_ONE_STEMS, "اثنا": 2, "اثني": 2, "اثنتا": 2, "اثنتي": 2}
@@ -121,7 +121,7 @@ def _arabic_count(raw: str) -> float:
     first, *rest = raw.split()
     if rest[0] in ("عشر", "عشره"):
         return 10 + (_TEEN_STEMS.get(first) or _COUNTS_AR[first])
-    return (_ONE_STEMS.get(first) or _COUNTS_AR[first]) + _TENS_AR["".join(rest).removeprefix("و")]
+    return (_ONE_STEMS.get(first) or _COUNTS_AR[first]) + _TENS_AR[without_prefix("".join(rest), "و")]
 
 
 def _alternatives(words) -> str:
@@ -139,9 +139,8 @@ def _arabic_counts() -> str:
 # Two captures (count, unit). Words need a complete unit: "one daytime trip" is not a delay.
 _UNIT_PATTERN = r"(?:min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?)"
 _FRACTION = r"(?:\s++and\s++(?:a\s++half|a\s++quarter|three\s++quarters)\b)?"
-_NEAR = r"(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$"
-_RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)" + _NEAR)
-_RE_ASKED = re.compile(r"\bremind|(?:ذك\u0651?ر|نب\u0651?ه)ي?ني|تذكيري|تنس", re.I)
+_RE_CUE = re.compile(r"\b(in|after|within|و?بعد|و?عقب|خلال|في غضون|كمان|in less than|باقل من)(?:\s+(?:about|around|approximately|roughly|exactly|another|the next|حوالي|تقريبا|نحو|ما يقارب))?$")
+_RE_ASKED = re.compile(r"\bremind|ت?(?:ذك\u0651?ر|نب\u0651?ه)ي?ني|تذكيري|تنس", re.I)
 _RE_EVENT = re.compile(r"\b(?:عندي|موعدي|رحلتي|طيارتي|(?:[بس][يتن]|[يت])(?:نتهي|و?صل|بد[أاإ]|طلع|جي|سكر|فتح|سافر|رجع|تجدد|خلص|مطر|نخصم|روح|مشي|زور)(?:ون|وني)?|بسافر|(?:مسافر|راجع|واصل|رايح)\w{0,2}|جاي(?:ين|\w)?|عيد ميلاد(?:ه|ها|هم)|it['’]s|is|are|due|arrives?|lands?|leaves?|starts?|begins?|ends?|expires?|renews|travels|flies|comes?|closes|opens|be(?! (?:sure|great|nice|good))|have|has)\b", re.I)
 #: "The baby is asleep so in an hour remind me", «عندي شغل وبعد ساعة ذكرني»: the time opens its own clause.
 _RE_AND_THEN = re.compile(r"(?:\b(?:so|and|but)|\s[-–—]|\sبس|\sو(?=[بع]))\s*(?=(?:please\s+)?(?:in|after|tomorrow|بعد|عقب|باچر|باجر|بكرة|بكره)\b[^,،]{0,40}$)", re.I)
@@ -487,15 +486,12 @@ _RE_CLOCK_NAMED = re.compile(
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
 #: "tomorrow evening", «باچر العصر», or a bare day: a part belongs only to the day it stands beside.
 _RE_DAY_PART = re.compile(r"\b(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري) )?(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين)(?: (?:early |in the |في |من ){0,2}(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل)))?(?<!\bday)(?<!\bيوم)\b")
+_RE_OTHER_DAY = re.compile(r"\d|(?<!birth)day\b|\b(?:next|every|each|week|month)|(?<!\w)(?:كل|يوم)(?!\w)|ال(?:احد|اثنين|ثلاثا|اربعا|خميس|جمعه|سبت)", re.I)
 _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
     r"((?:ال)?فجر|ص(?!\w)|الصباح|الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
-
-
-_RE_TOMORROW = re.compile(r"(?<!after )\btomorrow\b|(?<!بعد )(?<!عقب )(?<!\w)(?:بكره|باجر|باچر|غدا?)(?!\w)", re.I)
-_RE_OTHER_DAY = re.compile(r"\d|(?<!birth)day\b|\b(?:next|every|each|week|month)|(?<!\w)(?:كل|يوم)(?!\w)|ال(?:احد|اثنين|ثلاثا|اربعا|خميس|جمعه|سبت)", re.I)
 
 
 def _clock_in_text(text: str | None) -> tuple[int, int] | None:
@@ -825,6 +821,16 @@ def _delays(norm: str):
     return exprs, delays, lengths
 
 
+def _is_reminders_day(folded: str, day: str) -> bool:
+    """Whether only words of asking stand between *day* and the request: "Thanks! Tomorrow at 9 remind me", "set an alarm for tomorrow"."""
+    left, _, right = folded.partition(day)
+    *told, between = _RE_ASKED.split(left)
+    if not told:
+        between = re.split(r"[.!?؟:;؛،,]", left)[-1] + "|" + _RE_ASKED.split(right)[0] if _RE_ASKED.search(right) else ""
+    between = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b", "", between)
+    return bool(_RE_TO_ASK.fullmatch(between + " remind"))
+
+
 def parse_time_expressions(
     text: str, *, request_at: datetime | None = None, zone: tzinfo | None = None,
 ) -> list[TimeExpression]:
@@ -906,13 +912,14 @@ def parse_time_expressions(
                 phrase=phrase, kind="absolute", absolute=d, direction="after",
             ))
 
-    if delays and exprs and exprs[0].kind == "calendar":  # "remind me to buy milk for tomorrow in an hour": the day is the errand's
-        left, _, right = (folded := fold_for_search(norm)).partition(fold_for_search(exprs[0].phrase))
-        *told, left = _RE_ASKED.split(left)  # "Remind me for tomorrow", "Thanks! Tomorrow at 9 remind me", "set an alarm for tomorrow": the reminder's own day
-        beside = left if told else re.split(r"[.!?؟:;؛،,]", left)[-1] + "|" + _RE_ASKED.split(right)[0] if _RE_ASKED.search(right) else ""
-        beside = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b|\b[وف]?ت?$", "", beside)
-        if _RE_TO_ASK.fullmatch(folded.partition(delays[0].phrase)[2] + " remind") and not _RE_TO_ASK.fullmatch(beside + " remind"):
-            return delays + exprs + lengths
+    if exprs and exprs[0].kind == "calendar" and (delays or lengths):
+        folded, day = fold_for_search(norm), fold_for_search(exprs[0].phrase)
+        after = folded.partition((delays or lengths)[-1].phrase)[2]
+        if _RE_TO_ASK.fullmatch(after + " remind"):  # The delay ends the request.
+            if delays and not _is_reminders_day(folded, day):  # "remind me to buy milk for tomorrow in an hour"
+                return delays + exprs + lengths
+            if not delays and re.search(rf"{re.escape(day)}[\s,،]++(?:in|after|بعد|عقب)\s*+$", folded.partition(lengths[-1].phrase)[0]):
+                return lengths + exprs  # "tell Ali the meeting is tomorrow in 2 hours": whose is the delay? Ask.
     return exprs + delays + lengths
 
 
@@ -1021,6 +1028,25 @@ def _has_before_cue(text: str) -> bool:
 _RELEVANCE_WINDOW = timedelta(days=7)
 
 
+def _reminder_words(text: str, request_at: datetime, zone: tzinfo | None) -> str:
+    """*text* without an event told before the request or after "that": it has its own day and clock."""
+    request = _RE_ASKED.search(text)
+    if not request:
+        return text
+    told, asked = _RE_AND_THEN.split(text[:request.start()])[-1], text[request.start():]
+    if _RE_EVENT.search(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
+        told = re.split(r"[,،;؛!?؟\n]|(?<!\.m)\.\s", told)[-1]
+    words = ("" if _RE_EVENT.search(told) else told) + _RE_THAT.sub(r"\1", asked)
+    # "Tomorrow is Ali's birthday, remind me at 9am", said after 9am: the next 9am is tomorrow's. A bare "at 10" or another day asks.
+    said = next((m for p in (_RE_CLOCK_EN, _RE_CLOCK_AR) if (m := p.search(normalize_digits(words))) and m[3]), None)
+    if not (said and zone) or _RE_OTHER_DAY.search(fold_for_search(said.string.replace(said[0], " "))) or parse_time_expressions(words):
+        return words
+    clock = _clock_in_text(said[0])
+    passed = clock and time(*clock) <= request_at.astimezone(zone).time()
+    days = [e.lead for e in parse_time_expressions(text[:request.start()]) if e.kind == "calendar"]
+    return "tomorrow " + words if passed and days == [timedelta(days=1)] else words
+
+
 def resolve_remind(
     text: str,
     *,
@@ -1053,19 +1079,7 @@ def resolve_remind(
     """
     memory_beliefs = memory_beliefs or []
     res = RemindResolution(anchor="none", overwrite_belief=False)
-    # An event told before the request or after "that" has its own day and clock. "That bill", "ان شاء الله" and "ان ادفع" tell none.
-    request = _RE_ASKED.search(text or "")
-    timing_text = text
-    if request:
-        told, asked = _RE_AND_THEN.split(text[:request.start()])[-1], text[request.start():]
-        if _RE_EVENT.search(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
-            told = re.split(r"[,،;؛!?؟\n]|(?<!\.m)\.\s", told)[-1]
-        timing_text = ("" if _RE_EVENT.search(told) else told) + _RE_THAT.sub(r"\1", asked)
-        # "Tomorrow is Ali's birthday, remind me at 9am", said after 9am: the next 9am is tomorrow's. A bare "at 10" or another day asks.
-        said = next((m for p in (_RE_CLOCK_EN, _RE_CLOCK_AR) if (m := p.search(normalize_digits(timing_text))) and m[3]), None)
-        alone = said and zone and _RE_TOMORROW.search(fold_for_search(text[:request.start()])) and not _RE_OTHER_DAY.search(fold_for_search(said.string.replace(said[0], " ")))
-        if alone and (clock := _clock_in_text(said[0])) and time(*clock) <= request_at.astimezone(zone).time() and not parse_time_expressions(timing_text):
-            timing_text = "tomorrow " + timing_text
+    timing_text = _reminder_words(text or "", request_at, zone)
     res.time_expressions = parse_time_expressions(timing_text, request_at=request_at, zone=zone)
     matched = _match_events(text, memory_beliefs)
     res.matched_events = [p for p, _, _ in matched]
