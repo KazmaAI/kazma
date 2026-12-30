@@ -39,6 +39,7 @@ __all__ = [
     "MAX_VOICE_BYTES",
     "VOICE_FEATURE",
     "VOICE_OFF",
+    "VOICE_UNREAD",
     "download_audio_bytes",
     "find_audio_attachment",
     "live_voice_settings",
@@ -61,14 +62,36 @@ VOICE_FEATURE = "images_voice"
 #: context key that carries what its sender is told
 #: (:func:`transcribe_inbound_message`).
 VOICE_OFF = "voice_off"
-_UNREAD = "voice_unread"
+VOICE_UNREAD = "voice_unread"
 
 
 def voice_stop(msg: IncomingMessage) -> tuple[str, str]:
-    """Why a voice note is not handed on, and what its sender is told ("" twice: it is)."""
+    """Return a reason only for a drop, and a notice even when the rest goes on.
+
+    On local failure the adapter supplies only the caption and remaining files.
+    Consume the marker here so the agent receives an ordinary text or file turn.
+    """
     meta = msg.context_metadata or {}
-    reason = next((key for key in (VOICE_OFF, _UNREAD) if key in meta), "")
-    return reason, meta.get(reason, "")
+    if VOICE_OFF in meta:
+        return VOICE_OFF, meta[VOICE_OFF]
+    if not meta.pop(VOICE_UNREAD, False):
+        return "", ""
+
+    from kazma_core.voice.stt import LOCAL_UNAVAILABLE
+    from kazma_gateway.approval_words import say_key
+
+    caption = (msg.text or "").strip()
+    lang = _their_language(msg.platform, meta.get("user_id"), caption)
+    if not caption and not msg.attachments:
+        return VOICE_UNREAD, say_key(LOCAL_UNAVAILABLE, lang)
+    for key in ("voice_transcribed", "voice_bytes", "voice_filename", "stt_provider", "stt_language"):
+        meta.pop(key, None)
+    meta["media"] = bool(msg.attachments)
+    if not caption:
+        msg.text = f"[{msg.attachments[0].kind}]"
+        return "", say_key("gateway.voice.keep_files", lang)
+    key = "gateway.voice.keep_both" if msg.attachments else "gateway.voice.keep_text"
+    return "", say_key(key, lang)
 
 
 def _as_bool(val: Any, default: bool = False) -> bool:
@@ -172,13 +195,10 @@ def _their_language(platform: str, user_id: Any, user_text: str | None) -> str:
 
 def voice_failure_words(platform: str, user_id: Any, caption: str | None, *, downloaded: bool) -> str:
     """Describe the step that failed in the sender's language."""
-    from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
     from kazma_gateway.approval_words import say_key
 
     lang = _their_language(platform, user_id, caption)
     if downloaded:
-        if get_last_error() == LOCAL_UNAVAILABLE:
-            return say_key(LOCAL_UNAVAILABLE, lang)
         return say_key("chat.voice_transcription_failed", lang)
     return say_key("chat.voice_download_failed", lang)
 
@@ -257,14 +277,11 @@ def voice_reply_refused(context_metadata: dict[str, Any] | None) -> bool:
 
 
 async def tell_voice_off(adapter: Any, target_id: str, context_metadata: dict[str, Any], words: str) -> None:
-    """Tell the sender of a voice note that was not listened to why
-    (:func:`voice_refusal`'s *words*), once, in the chat it came from. Best
-    effort: the note's drop is recorded whatever becomes of this, and a
-    notice the platform did not take is logged here."""
+    """Tell the sender once in the original chat, logging any failed notice."""
     import httpx
 
     meta = {k: v for k, v in (context_metadata or {}).items()
-            if k not in (VOICE_OFF, _UNREAD, "voice_transcribed", "native_reply_id")}
+            if k not in (VOICE_OFF, VOICE_UNREAD, "voice_transcribed", "native_reply_id")}
     why = "not taken"
     try:
         sent = bool(await adapter.send(OutboundMessage(target_id=target_id, text=words,
@@ -442,8 +459,8 @@ async def transcribe_inbound_message(
 
         if not transcript and get_last_error() == LOCAL_UNAVAILABLE:
             msg.attachments = [a for a in msg.attachments if a is not audio]
-            msg.context_metadata = {**meta_in, _UNREAD: voice_failure_words(
-                msg.platform, meta_in.get("user_id"), said, downloaded=True)}
+            msg.text = said or ""
+            msg.context_metadata = {**meta_in, VOICE_UNREAD: True}
             return msg
         if transcript:
             # Prefer transcript; keep original text as caption if non-empty

@@ -429,9 +429,10 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
 
             msg = await transcribe_inbound_message(msg)
             reason, words = voice_stop(msg)
+            if words:
+                await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
             if reason:
                 self._note_drop(reason, m)
-                await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
                 return
             if m.forwarded and msg.context_metadata.get("voice_transcribed") and msg.text:
                 # A forwarded voice note is someone else speaking: its

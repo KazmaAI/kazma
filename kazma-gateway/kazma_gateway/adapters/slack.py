@@ -784,16 +784,15 @@ class SlackAdapter(SenderGate, BaseAdapter):
         return await transcribe_message(msg, bot_token=self._bot_token or "")
 
     async def _voice_was_off(self, msg: IncomingMessage, event: dict[str, Any]) -> bool:
-        """Whether *msg* was a voice note its sender's "Images and voice"
-        keeps from being listened to (People): recorded and told once, in
-        the channel or thread it came from; it is not handed on."""
+        """Notify the sender in the original thread and record only a stopped turn."""
         from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
 
         reason, words = voice_stop(msg)
+        if words:
+            await tell_voice_off(self, f"slack:{msg.context_metadata.get('channel_id')}", msg.context_metadata, words)
         if not reason:
             return False
         self._note_drop(reason, event)
-        await tell_voice_off(self, f"slack:{msg.context_metadata.get('channel_id')}", msg.context_metadata, words)
         return True
 
     async def _send_voice_reply(

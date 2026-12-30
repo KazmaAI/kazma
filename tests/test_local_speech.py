@@ -18,6 +18,7 @@ from kazma_core.spaces import chat_links, scope
 from kazma_core.voice import stt, tts
 from kazma_ui import auth, i18n, routes_voice_ws
 
+from kazma_gateway.adapters import voice_helpers
 from kazma_gateway.adapters.discord import DiscordAdapter
 from kazma_gateway.adapters.slack import SlackAdapter
 from kazma_gateway.adapters.telegram import TelegramAdapter
@@ -37,27 +38,41 @@ def _only(services, *addresses):
     assert [str(r.url) for r in services.seen] == list(addresses)
 
 
-async def _chat(app):
+async def _chat(app, caption="", file=None):
     queue = asyncio.Queue()
     send = AsyncMock(return_value=True)
     if app == "telegram":
         bot = TelegramAdapter(token="demo:bot")
         bot.download_voice_file = AsyncMock(return_value=AUDIO)
         bot._http = AsyncMock()
-        note = {"voice": {"file_id": "note"}, "chat": {"id": 1}, "from": {"id": 7}, "message_id": 2, "caption": "1"}
+        bot.send = send
+        note = {"voice": {"file_id": "private-note"}, "chat": {"id": 1}, "from": {"id": 7},
+                "message_id": 2, "caption": caption}
+        if file:
+            note["document"] = {"file_id": "doc", "file_name": file.filename, "mime_type": file.mime}
+            bot._download_media_file = AsyncMock(return_value=file.data)
         result = await bot._read_message({"message": note}, note)
-        return [call.kwargs["json"]["text"] for call in bot._http.post.await_args_list], result
+        posted = [call.kwargs["json"]["text"] for call in bot._http.post.await_args_list]
+        return posted + [call.args[0].text for call in send.await_args_list], result
     if app == "whatsapp":
         client = AsyncMock()
         client.download_media.return_value = (AUDIO, "audio/ogg")
         bot = WhatsAppAdapter("demo", "1", allowed_users=["123456789"], client=client)
         bot.send, bot._queue = send, queue
-        await bot._process(WaInbound("m", "123456789", "Sam", "1", 1, "audio", media_id="note"))
+        await bot._process(WaInbound("m", "123456789", "Sam", "1", 1, "audio", text=caption,
+                                     media_id="private-note", filename="private-note.ogg", voice=True))
         await bot.settled()
     else:
-        msg = IncomingMessage(platform=app, sender_id="7", text="[audio]",
-                              attachments=[Attachment(kind="audio", mime="audio/ogg", data=AUDIO)],
-                              context_metadata={"user_id": "7", "channel_id": "1", "message_id": "2"})
+        audio = Attachment(kind="audio", mime="audio/ogg", data=AUDIO, filename="private-note.ogg",
+                           meta={"path": "/private-note/clip"})
+        attachments = [audio, file] if file else [audio]
+        if app == "slack" and file:
+            attachments.reverse()
+        msg = IncomingMessage(platform=app, sender_id="7", text=caption or f"[{attachments[0].kind}]",
+                              attachments=attachments,
+                              context_metadata={"user_id": "7", "channel_id": "1", "message_id": "2", "media": True})
+        if file:
+            msg.context_metadata.update(voice_transcribed=True, voice_bytes=len(AUDIO), voice_filename=audio.filename)
         if app == "discord":
             bot = DiscordAdapter("demo")
             bot.send = send
@@ -66,7 +81,77 @@ async def _chat(app):
             bot = SlackAdapter("demo")
             bot.send, bot._queue = send, queue
             await bot._finalize_event(msg, {"user": "7", "channel": "1", "ts": "2"})
+    assert queue.qsize() <= 1
     return [call.args[0].text for call in send.await_args_list], None if queue.empty() else queue.get_nowait()
+
+
+@pytest.mark.parametrize("app", ["telegram", "discord", "slack", "whatsapp"])
+@pytest.mark.parametrize("caption,with_file,key,lang", [
+    ("What does this contract say?", False, "gateway.voice.keep_text", "en"),
+    ("", True, "gateway.voice.keep_files", "ar"),
+    ("ماذا يقول هذا العقد؟", True, "gateway.voice.keep_both", "ar"),
+    ("", False, "voice.local_unavailable", "ar"),
+    ("1", False, "gateway.voice.keep_text", "ar"),
+], ids=["words", "file", "both", "alone", "number"])
+async def test_unread_note_keeps_the_rest(services, monkeypatch, caplog, app, caption, with_file, key, lang):
+    await asyncio.to_thread(services.choose, stt_provider="faster-whisper")
+    local = AsyncMock(side_effect=OSError("private-note"))
+    monkeypatch.setitem(stt._providers, "faster-whisper", local)
+    monkeypatch.setattr(chat_links, "language_of_sender", lambda *_: "ar")
+    file = Attachment("file", "application/pdf", "contract.pdf", b"contract bytes") if with_file else None
+    if app == "whatsapp" and file:
+        # WaInbound has one media id. Supply the companion at the normalized message boundary.
+        transcribe = voice_helpers.transcribe_inbound_message
+
+        async def with_document(msg):
+            msg.attachments.append(file)
+            return await transcribe(msg)
+
+        monkeypatch.setattr(voice_helpers, "transcribe_inbound_message", with_document)
+    with caplog.at_level(logging.INFO):
+        told, handed = await _chat(app, caption, file)
+    local.assert_awaited_once()
+    _only(services)
+    if caption or file:
+        assert handed is not None, "the unread recording took the rest of the message with it"
+        assert handed.text == (caption or "[file]")
+        assert [(a.kind, a.filename, a.data) for a in handed.attachments] == (
+            [("file", "contract.pdf", b"contract bytes")] if file else [])
+        assert not any(s in repr(handed) for s in ("private-note", "OggS", "voice_", "stt_", "audio/"))
+        assert bool(handed.context_metadata.get("media")) == with_file
+        assert not await asyncio.to_thread(voice_helpers.should_send_tts_reply, handed.context_metadata)
+    else:
+        assert handed is None
+    assert told == [i18n.TRANSLATIONS[key][lang]]
+    assert "private-note" not in caplog.text and "contract.pdf" not in caplog.text
+    if len(caption) > 1:
+        assert caption not in caplog.text
+
+
+@pytest.mark.parametrize("app", ["telegram", "discord", "slack", "whatsapp"])
+async def test_voice_off_still_stops_the_caption(monkeypatch, app):
+    words = i18n.t("gateway.voice.off", "en")
+    refused = AsyncMock(return_value=words)
+    monkeypatch.setattr(voice_helpers, "voice_refused", refused)
+    told, handed = await _chat(app, "What does this contract say?")
+    refused.assert_awaited_once()
+    assert told == [words] and handed is None
+
+
+async def test_telegram_local_failure_never_downloads_the_recording_as_a_file(services, monkeypatch):
+    await asyncio.to_thread(services.choose, stt_provider="faster-whisper")
+    monkeypatch.setitem(stt._providers, "faster-whisper", AsyncMock(return_value=None))
+    bot = TelegramAdapter(token="demo:bot")
+    bot.download_voice_file = AsyncMock(return_value=AUDIO)
+    bot._download_media_file = AsyncMock(return_value=AUDIO)
+    bot.send = AsyncMock(return_value=True)
+    bot._http = AsyncMock()
+    note = {"audio": {"file_id": "private-note", "file_name": "private-note.ogg"},
+            "chat": {"id": 1}, "from": {"id": 7}, "message_id": 2, "caption": "Read this"}
+    msg = await bot._read_message({"message": note}, note)
+    bot._download_media_file.assert_not_awaited()
+    assert msg.text == "Read this" and not msg.attachments and "private-note" not in repr(msg)
+    _only(services)
 
 
 async def _live(lang):

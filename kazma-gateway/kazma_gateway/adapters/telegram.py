@@ -936,8 +936,27 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 return None
             transcript = await self._handle_voice_message(message)
             if transcript == "":
-                self._note_drop("voice_unread", message)
-                return None
+                from kazma_gateway.adapters.voice_helpers import VOICE_UNREAD, voice_stop
+
+                # Never let the media reader download the same recording as a file.
+                rest = message.copy()
+                rest.pop("voice" if message.get("voice") else "audio", None)
+                msg = await self._handle_media_message(rest, update) if self._detect_media_message(rest) else None
+                if msg is None:
+                    meta = message_metadata(update, message)
+                    msg = IncomingMessage(
+                        platform="telegram", sender_id=sender_id_of(meta), text="", context_metadata=meta,
+                    )
+                msg.text = caption or (message.get("text") or "").strip()
+                meta = msg.context_metadata
+                meta[VOICE_UNREAD] = True
+                reason, words = voice_stop(msg)
+                target = {"chat_id": meta["chat_id"], "message_thread_id": meta.get("message_thread_id"), "parse_mode": ""}
+                await tell_voice_off(self, f"telegram:{meta['chat_id']}", target, words)
+                if reason:
+                    self._note_drop(reason, message)
+                    return None
+                return msg
             if transcript is not None:
                 meta = message_metadata(update, message)
                 meta["voice_transcribed"] = True
@@ -1111,7 +1130,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         )
         logger.info(
             "[telegram] media attached: %s (%s, %d bytes) thread=%s",
-            filename, mime, len(data), meta["chat_id"],
+            media_kind, mime, len(data), meta["chat_id"],
         )
         return IncomingMessage(
             platform="telegram",
@@ -1277,6 +1296,10 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         # A note that could not be downloaded is told to its sender too.
         transcription = await self.transcribe_voice(audio_bytes) if audio_bytes else None
         if not transcription:
+            from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
+
+            if audio_bytes and get_last_error() == LOCAL_UNAVAILABLE:
+                return ""  # _read_message checks what else arrived before telling the sender.
             chat_id = message.get("chat", {}).get("id")
             if chat_id:
                 try:
@@ -1297,10 +1320,6 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                         )
                 except Exception:
                     logger.debug("[telegram] Failed to send voice fallback message")
-            from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
-
-            if audio_bytes and get_last_error() == LOCAL_UNAVAILABLE:
-                return ""  # Keep the recording out of the caption's file handoff.
             return None
         return transcription
 

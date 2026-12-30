@@ -235,6 +235,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تعذّر عليّ الآن التحقق من أن الرسائل الصوتية مفعّلة لك، فلم أستمع إلى هذه الرسالة. "
               "أرسلها مرة أخرى بعد قليل.",
     },
+    "gateway.voice.keep_text": {
+        "en": "I couldn't read the recording. I'll continue with what you wrote.",
+        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بما كتبتَ.",
+    },
+    "gateway.voice.keep_files": {
+        "en": "I couldn't read the recording. I'll continue with your other attachments.",
+        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بالمرفقات الأخرى.",
+    },
+    "gateway.voice.keep_both": {
+        "en": "I couldn't read the recording. I'll continue with what you wrote and your other attachments.",
+        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بما كتبتَ وبالمرفقات الأخرى.",
+    },
     "gateway.press.needs_admin": {
         "en": "Not authorized: approving a danger tool requires admin. {hint}",
         "ar": "غير مصرّح: الموافقة على أداة خطرة تتطلب صلاحية المسؤول. {hint}",

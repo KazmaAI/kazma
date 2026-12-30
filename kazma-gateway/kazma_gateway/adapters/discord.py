@@ -573,10 +573,11 @@ class DiscordAdapter(SenderGate, BaseAdapter):
             from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
 
             reason, words = voice_stop(msg)
-            if reason:
-                self._note_drop(reason, raw)
+            if words:
                 where = meta.get("discord_thread_id") or meta.get("channel_id")
                 await tell_voice_off(self, f"discord:{where}", msg.context_metadata, words)
+            if reason:
+                self._note_drop(reason, raw)
                 return
             try:
                 # The record's id for it, so a message the gateway leaves (its
