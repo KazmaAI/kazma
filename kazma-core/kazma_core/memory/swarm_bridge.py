@@ -22,6 +22,7 @@ in the V1→V2 migration plan. The read counterparts use ``recall.search``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -64,31 +65,76 @@ def _bound_space() -> str:
     return require_space_id()
 
 
-def bridge_episode_id(source: str, session_id: str, turn_number: int, content: str,
-                      tenant_id: str | None = None) -> str:
-    """The id of an episode this module writes: stable on source, session,
-    turn and the first 200 characters of its text, so repeated writes of one
-    payload dedupe (INSERT OR IGNORE) while distinct events still land. Memory
-    recovery recomputes it to prove a candidate text is the one written.
+_RESULT_SOURCES = {"swarm_result", "soul_evolution"}
 
-    Every space but the owner's carries its space in the id (Spaces S1-09,
-    as ``dual_write.episode_ids``): the same result written for two spaces is
-    two memories."""
-    return bridge_episode_ids(source, session_id, turn_number, content, tenant_id)[0]
+
+def _origin(meta: dict[str, Any]) -> tuple:
+    if meta.get("task_id"):
+        return ("task", meta["task_id"])
+    return ("chat", meta.get("chat") or "", meta.get("turn_uid") or meta.get("chat_turn"))
+
+
+def bridge_episode_id(source: str, session_id: str, turn_number: int, content: str,
+                      tenant_id: str | None = None, metadata: dict[str, Any] | None = None) -> str:
+    """The id used for a new episode."""
+    return bridge_episode_ids(source, session_id, turn_number, content, tenant_id, metadata)[0]
 
 
 def bridge_episode_ids(source: str, session_id: str, turn_number: int, content: str,
-                       tenant_id: str | None = None) -> tuple[str, str]:
-    """Today's id first, then the other form (``dual_write.episode_ids``)."""
-    import hashlib
-
+                       tenant_id: str | None = None, metadata: dict[str, Any] | None = None) -> tuple[str, ...]:
+    """Recovery tries the current id first, then both legacy forms."""
     from kazma_core.spaces.scope import OWNER_SPACE_ID
 
     tenant = str(tenant_id or OWNER_SPACE_ID)
-    body = f"{source}:{session_id}:{turn_number}:{content[:200]}"
+    legacy = _legacy_ids(source, session_id, turn_number, content, tenant)
+    if source not in _RESULT_SOURCES:
+        return legacy
+    meta = metadata or {}
+    # Hash space, source, worker session, task (or chat turn), step and whole text,
+    # including the digest of any input beyond the stored snippet.
+    fields = (tenant, source, session_id, _origin(meta), meta.get("pipeline_step"),
+              meta.get("full_text_sha"), content)
+    body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return ("ep_" + hashlib.sha256(body.encode()).hexdigest()[:32], *legacy)
+
+
+def _legacy_ids(source: str, session_id: str, turn_number: int, content: str, tenant: str) -> tuple[str, str]:
+    from kazma_core.spaces.scope import OWNER_SPACE_ID
+
+    body = f"{source}:{session_id}:{turn_number}:{content.strip()[:200]}"
     plain = "ep_" + hashlib.sha256(body.encode("utf-8", "ignore")).hexdigest()[:24]
     spaced = "ep_" + hashlib.sha256(f"{tenant}\x1f{body}".encode("utf-8", "ignore")).hexdigest()[:24]
     return (plain, spaced) if tenant == OWNER_SPACE_ID else (spaced, plain)
+
+
+def _existing_result(conn: sqlite3.Connection, eid: str, tenant: str, session: str,
+                     text: str, meta: dict[str, Any]) -> str | None:
+    """A replay keeps its id. A tombstone refuses it even after a chat forget."""
+    from kazma_core.memory.episode_text import read_metadata
+    from kazma_core.memory.forget import FORGOTTEN_TIER, _ledger_sha, question_shas
+
+    row = conn.execute("SELECT tier FROM episodes WHERE tenant_id = ? AND id = ?", (tenant, eid)).fetchone()
+    if row:
+        return "" if row[0] == FORGOTTEN_TIER else eid
+    # Legacy ids have 24 hex digits. Reproduce them with each stored turn.
+    # An individual forget also has a ledger hash. A chat tombstone may
+    # have only its id left to identify the text, so refuse ambiguous matches.
+    for old, turn, tier, raw in conn.execute(
+        "SELECT id, turn_number, tier, metadata_json FROM episodes WHERE session_id = ? AND tenant_id = ? "
+        "AND length(id) = 27 AND (user_text = ? OR user_text IS NULL OR tier = ?)",
+        (session, tenant, text, FORGOTTEN_TIER),
+    ):
+        if old not in _legacy_ids(meta["source"], session, turn, text, tenant):
+            continue
+        if tier == FORGOTTEN_TIER:
+            sha = _ledger_sha(conn, old)
+            if sha and sha not in question_shas(text):
+                continue
+            return ""
+        saved = read_metadata(raw)
+        if _origin(saved) == _origin(meta):
+            return old
+    return None
 
 
 def _insert_episode(
@@ -113,7 +159,7 @@ def _insert_episode(
     now = time.time()
     if eid is None:
         eid = bridge_episode_id(
-            source, session_id, turn_number, (user_text or summary_text or "").strip(), tenant_id
+            source, session_id, turn_number, user_text or summary_text or "", tenant_id, metadata
         )
     # A memory the user took back, or a chat kept out of memory (plan U1):
     # nothing is written, and the embedding below never reaches a tombstone.
@@ -158,6 +204,11 @@ def _insert_episode(
             if own_transaction:
                 conn.rollback()
             return ""  # not written: callers treat a falsy id as nothing stored
+        if source in _RESULT_SOURCES:
+            existing = _existing_result(conn, eid, tenant_id, session_id, user_text, meta)
+            if existing == "":
+                return ""
+            eid = existing or eid
         conn.execute(
             """
             INSERT OR IGNORE INTO episodes (
@@ -241,7 +292,7 @@ def store_swarm_result(
         meta = dict(metadata or {})
         meta.setdefault("worker", worker)
         meta.setdefault("source", "swarm_worker")
-        meta.setdefault("task_id", task_id)
+        meta["task_id"] = task_id or meta.get("task_id") or ""
         meta.setdefault("type", "swarm_result")
         if chat:
             meta["chat"] = chat
@@ -309,6 +360,8 @@ def log_evolution_v2(
             f"[SoulEvolution] worker={worker_name} task={task_id} "
             f"summary={summary[:200]} delta={delta[:200]}"
         )
+        if len(summary) > 200 or len(delta) > 200:
+            meta["full_text_sha"] = hashlib.sha256(json.dumps([summary, delta]).encode()).hexdigest()
         conn = _open_primary()
         if conn is None:
             return None
