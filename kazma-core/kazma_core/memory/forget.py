@@ -2924,7 +2924,7 @@ def entry_forgotten(entry_id: str, *, tenant_id: str) -> bool:
             "SELECT 1 FROM beliefs WHERE tenant_id = ? AND subject = ? LIMIT 1", (tenant_id, entry_id)
         ).fetchone()
         waiting = any(e.kind == "entry" and e.session_key == entry_id and e.tenant_id == tenant_id
-                      for e in forget_journal.pending(conn))
+                      and (e.seq, e.at) not in forget_journal._SKIPPED for e in forget_journal.pending(conn))
     finally:
         conn.close()
     return live is None and not waiting

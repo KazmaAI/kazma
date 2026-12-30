@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from typing import Any
 
 import pytest
+from kazma_core.config_store import get_config_store
 from kazma_core.memory import forget, forget_journal
 from kazma_core.spaces import identity, people
 from kazma_core.spaces.scope import OWNER_ACCOUNT_ID
@@ -61,7 +63,7 @@ def test_return_after_restore(team, monkeypatch):  # noqa: F811
     assert len(old) == 1
     assert people.leave_space(TEAM, by=SARA)["facts"] == 1
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
-    _say(SARA, "returned", "أنا ساكنة في الكويت")
+    _say(SARA, "returned", "أنا ساكنة في الكويت", at=time.time())
     new = _snapshot(team.db)
     assert len(new) == 1 and new[0]["object"] == "الكويت"
     _restore(team.db, old)
@@ -82,12 +84,12 @@ def test_two_departures(team, monkeypatch, reverse):  # noqa: F811
     old = _snapshot(team.db)
     people.leave_space(TEAM, by=SARA)
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
-    _say(SARA, "second", "I live in Dubai.")
+    _say(SARA, "second", "I live in Dubai.", at=time.time())
     old.extend(_snapshot(team.db))
     assert len(old) == 2
     people.remove_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
-    _say(SARA, "third", "I live in Muscat.")
+    _say(SARA, "third", "I live in Muscat.", at=time.time())
     new = _snapshot(team.db)
     assert len(new) == 1
     _restore(team.db, old)
@@ -115,7 +117,7 @@ def test_crash_after_publication(team, monkeypatch):  # noqa: F811
     assert SARA not in _members()
     assert "committed_at" not in json.loads(forget_journal.pending(team.db)[0].detail)
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
-    _say(SARA, "again", "I live in Riyadh.", at=1_780_001_000.)
+    _say(SARA, "again", "I live in Riyadh.", at=time.time())
     assert forget_journal.apply_pending(team.db)["applied"] == 1
     assert [r["object"] for r in _snapshot(team.db)] == ["Riyadh"]
     assert json.loads(forget_journal.entries_of("entry")[0].detail)["committed_at"]
@@ -126,7 +128,7 @@ def test_sweep_after_return(team):  # noqa: F811
     old = _snapshot(team.db)
     people.remove_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
-    _say(SARA, "again", "I live in Riyadh.")
+    _say(SARA, "again", "I live in Riyadh.", at=time.time())
     new = _snapshot(team.db)
     assert len(new) == 1
     _restore(team.db, old)
@@ -144,6 +146,34 @@ def test_sweep_after_return(team):  # noqa: F811
     assert forget._forget_departed_entries(team.db) == {"forgotten": 0}
 
 
+def test_an_old_turn_read_after_the_return_teaches_nothing(team):  # noqa: F811
+    said = time.time()
+    people.leave_space(TEAM, by=SARA)
+    people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
+    for at, facts in ((said, 0), (time.time(), 1)):
+        _say(SARA, f"turn-{facts}", "I live in Kuwait City.", at=at)
+        assert _entry_facts(team.db, SARA) == facts
+
+
+def test_the_receipt_counts_with_an_older_identity_store(team):  # noqa: F811
+    _both_said_where_they_live(team)
+    old, registry = _snapshot(team.db), get_config_store().get(identity.REGISTRY_KEY)
+    people.leave_space(TEAM, by=SARA)
+    get_config_store().set(identity.REGISTRY_KEY, registry)
+    _restore(team.db, old)
+    assert SARA in _members() and forget_journal.apply_pending(team.db)["applied"] == 1
+    assert _entry_facts(team.db, SARA) == 0
+
+
+def test_an_abandoned_departure_owes_no_forget(team, monkeypatch):  # noqa: F811
+    with monkeypatch.context() as patch, pytest.raises((people.PeopleRefused, sqlite3.Error)):
+        patch.setattr(people, "_changed", _broken)
+        people.remove_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
+    people.remove_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
+    _converge(team)
+    assert forget_journal.health()["pending"] == 0 and people.notices_for(SARA)[-1]["forgotten"]
+
+
 def test_unproven_and_legacy_entries(team):  # noqa: F811
     _both_said_where_they_live(team)
     people.leave_space(TEAM, by=OMAR)
@@ -151,7 +181,7 @@ def test_unproven_and_legacy_entries(team):  # noqa: F811
     for space, detail in ((TEAM, ""), (TEAM, receipt), ("sara-own", receipt)):
         forget_journal.append("entry", tenant_id=space, session_key=f"member_{SARA}", detail=detail)
     replay = forget_journal.apply_pending(team.db)
-    assert replay["applied"] == 0 and replay["skipped"] == 3
+    assert replay == {"applied": 0, "pending": 0, "failed": [], "skipped": 3}, "a restore is not held up"
     assert forget._forget_departed_entries(team.db)["forgotten"] == 0
     assert _entry_facts(team.db, SARA) == 1
     identity.remove_member(TEAM, SARA)

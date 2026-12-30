@@ -547,7 +547,8 @@ def confirm_departure(seq: int, generation: str, cutoff: float) -> None:
 def departure_cutoffs(entries: list[Entry], registry: dict[str, Any]) -> dict[tuple[str, str], float]:
     """Match intents to atomic membership events by space, person and generation.
     The event survives a crash before confirmation. Sequence numbers alone
-    are unsuitable because restoring a journal can renumber them."""
+    are unsuitable because restoring a journal can renumber them. An older
+    identity store lacks the event: then the receipt itself is the proof."""
     from kazma_core.memory.speakers import account_of_entry
 
     published = {
@@ -556,6 +557,7 @@ def departure_cutoffs(entries: list[Entry], registry: dict[str, Any]) -> dict[tu
         if event.get("kind") in ("member_left", "member_removed", "account_deleted")
         for space, generation in event.get("departures", {}).items()
     }
+    known = {generation for _space, _account, generation in published}
     cutoffs: dict[tuple[str, str], float] = {}
     for e in entries:
         if not e.detail:
@@ -568,7 +570,8 @@ def departure_cutoffs(entries: list[Entry], registry: dict[str, Any]) -> dict[tu
         generation = data.get("departure") if isinstance(data, dict) else None
         if not isinstance(generation, str) or not generation:
             continue
-        cutoff = published.get((e.tenant_id, account_of_entry(e.session_key), generation))
+        cutoff = published.get((e.tenant_id, account_of_entry(e.session_key), generation),
+                               None if generation in known else data.get("committed_at"))
         if cutoff is None:
             continue
         if "committed_at" not in data:
@@ -576,6 +579,15 @@ def departure_cutoffs(entries: list[Entry], registry: dict[str, Any]) -> dict[tu
         key = (e.tenant_id, e.session_key)
         cutoffs[key] = max(cutoffs.get(key, cutoff), cutoff)
     return cutoffs
+
+
+def told_before_departure(entry_id: str, tenant_id: str, at: float) -> bool:
+    """An old turn read again (a restore, a late pass) never teaches what left with the member."""
+    from kazma_core.spaces import identity
+
+    key = (tenant_id, entry_id)
+    entries = [e for e in entries_of("entry") if (e.tenant_id, e.session_key) == key]
+    return bool(entries) and at <= departure_cutoffs(entries, identity.read_registry()).get(key, 0.0)
 
 
 def _apply(conn: sqlite3.Connection, e: Entry) -> bool:
@@ -642,6 +654,8 @@ def _still_a_member(e: Entry) -> bool:
 #: number -> (the exception's class, when). Memory health reads it; the class
 #: only, never the message (it can quote a row).
 _FAILURES: dict[int, tuple[str, float]] = {}
+#: ``(seq, at)`` of the entries this process skipped: no forget is owed for them now.
+_SKIPPED: set[tuple[int, float]] = set()
 
 
 def apply_pending(conn: sqlite3.Connection | None = None, *, limit: int | None = None) -> dict[str, Any]:
@@ -678,7 +692,9 @@ def apply_pending(conn: sqlite3.Connection | None = None, *, limit: int | None =
             try:
                 if not _apply(conn, e):
                     skipped += 1
+                    _SKIPPED.add((e.seq, e.at))
                     continue
+                _SKIPPED.discard((e.seq, e.at))
                 mark_applied(conn, e.seq)
                 conn.commit()
                 applied += 1
@@ -809,7 +825,8 @@ def health(memory_db: str | None = None) -> dict[str, Any]:
                 raise
         finally:
             mconn.close()
-    waiting = [(int(seq), float(at), str(kind)) for seq, at, kind in rows if int(seq) not in applied]
+    waiting = [(int(seq), float(at), str(kind)) for seq, at, kind in rows
+               if int(seq) not in applied and (int(seq), float(at)) not in _SKIPPED]
     out["pending"] = len(waiting)
     if waiting:
         out["oldest_pending_s"] = round(now - min(at for _s, at, _k in waiting), 1)
