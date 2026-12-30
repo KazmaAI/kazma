@@ -8,9 +8,8 @@ line that does not fit), so on a full block that count overstated what the
 reader was shown, and no run said whether an answer the block cut sat in a
 weak ("possibly related") line or a strong one.
 
-* The lines kept are read from the block's own text: each episode line
-  carries its id, ``(memory ID)`` after a whole line and
-  ``memory_read("ID")`` in the note after a cut one, in English and Arabic.
+* The renderer identifies kept lines independently of citations and
+  memory_read instructions in English and Arabic.
   Controls: a block that keeps every line keeps every id; an id written in a
   memory's text is not a line.
 * An answer the block cut is told by the line its memory had: strong or
@@ -25,9 +24,11 @@ weak ("possibly related") line or a strong one.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,162 @@ def _block(result, max_tokens: int = 1500) -> str:
     from kazma_core.memory.recall import format_recall_block
 
     return format_recall_block(result, max_tokens=max_tokens)
+
+
+@pytest.mark.parametrize(("trip", "digest"), [
+    ("I went to France", "2d2e760cf853e6bf34faac6df4053e3c42ae30a2600e3006034e566d7fa79b4b"),
+    ("سافرت من الكويت", "f37d8454a5be6739107a2164cee4b3b0aae440c84b2e8d15837284df5376f4f4")])
+def test_citations_are_not_history(lme, trip, digest, monkeypatch):
+    from kazma_core.memory.recall import RecallHit, RecallResult, format_recall_block
+
+    bench, _ = lme
+    fact = RecallHit("b1", trip, 1, "belief", metadata={
+        "before": "old", "before_id": "b0", "stated_in": "e_demo0", "before_in": "e_old"})
+    hits = [RecallHit(f"e_{i}", trip + " " + "garden " * 83, 1) for i in range(4)]
+    hits.append(RecallHit("e_demo0", "NEED999 " + "garden " * 83, 1))
+    result = RecallResult([fact], hits)
+    block = _block(result, 850)
+    assert "(memory e_demo0)" in block and "NEED999" not in block
+    assert hashlib.sha256(block.encode()).hexdigest() == digest
+    assert "e_demo0" not in bench.kept_ids(result, block)
+    trace = bench.reader_trace(result, block)
+    assert trace["only_cited"] == ["e_demo0", "e_old"]
+    assert trace["fact_sources"]["b1"] == {"before_id": "b0", "stated_in": "e_demo0", "before_in": "e_old"}
+    assert "e_demo0" not in trace["spans"]
+    back = {"e_demo0": {"session": "s0", "row": {"user_text": "NEED999", "assistant_text": ""}}}
+    monkeypatch.setattr(bench, "recall_on", lambda *_: (result, block, back, trace))
+    row = bench.block_lines({**_lme_item(trip), "answer": "NEED999"}, [])
+    assert row["every_answer_session"] and not row["every_answer_session_kept"]
+    assert row["cut"] == "strong_left_out" and row["reader"] == trace
+    wide = _block(result, 8000)
+    assert "NEED999" in wide and "e_demo0" in bench.kept_ids(result, wide)
+    assert bench.reader_trace(result, wide)["only_cited"] == ["e_old"]
+    with pytest.raises(ValueError, match="different block"):
+        bench.kept_ids(result, block)
+    assert bench.reader_trace(result, format_recall_block(result, max_beliefs=0))["fact_sources"] == {}
+
+
+def test_uncited_fact_source_is_neither_history_nor_citation(lme, monkeypatch):
+    from kazma_core.memory.recall import RecallHit, RecallResult
+    from kazma_core.memory.schema_v2 import ensure_primary_schema
+
+    bench, _ = lme
+    monkeypatch.setattr("kazma_core.memory.embedder.get_embedder", lambda: None)
+    rows = bench.history_rows(_lme_item("I went to France"))
+    source = rows[0]["row"]
+    with closing(sqlite3.connect(":memory:")) as conn:
+        ensure_primary_schema(conn)
+        bench._seed_history(conn, rows)
+        conn.execute("INSERT INTO beliefs (id, tenant_id, subject, predicate, object, source_session, source_turn, "
+                     "predicate_type, valid_from, ingested_at) VALUES ('b', ?, 'user', 'visited', 'France', ?, ?, 'set', 1, 1)",
+                     (bench.TENANT, source["session_id"], source["turn_number"]))
+        result = RecallResult([RecallHit("b", "visited France", 1, "belief")], [])
+        trace = bench.reader_trace(result, _block(result), conn)
+        assert trace["fact_sources"]["b"] == {"source_id": source["id"]}
+        assert trace["line_ids"] == trace["only_cited"] == []
+
+
+def test_retained_spans_follow_display_order_and_only_kept_joins(lme):
+    from kazma_core.memory.recall import RecallHit, RecallResult, format_recall_block
+
+    bench, _ = lme
+    hits = [RecallHit("late", 'see (memory absent) memory_read("absent")', 1, metadata={"at": 3}),
+            RecallHit("early", "صباح الخير -> then: hello", 1, metadata={"at": 1, "joined": ["next"]}),
+            RecallHit("absent", "secret", 1, metadata={"joined": ["gone"]})]
+    result = RecallResult([], hits, [RecallHit("week", "weekly", 1, "summary")], time_question=True)
+    block = format_recall_block(result, max_episodes=2)
+    assert bench.kept_ids(result, block) == ["late", "early"]
+    trace = bench.reader_trace(result, block)
+    assert trace["line_ids"] == ["early", "late"] and trace["joined_ids"] == ["next"]
+    assert trace["returned_ids"] == ["late", "early", "next", "absent", "gone"]
+    assert trace["only_cited"] == [] and trace["summary_sources"] == {"week": "not measured"}
+    assert [block[a:b] for a, b in trace["spans"].values()] == [
+        "- صباح الخير -> then: hello (memory early, next)",
+        '- see (memory absent) memory_read("absent") (memory late)', "- weekly"]
+    assert "hello" not in json.dumps(trace)
+    rows = [{"row": {"id": i, "user_text": "hello"}, "session": "s"} for i in ("next", "absent")]
+    ctx = {"kazma": block, "entries": {"kazma": rows}, "reader": trace}
+    for target in ("next", "absent"):
+        measured = bench.reader_stages(ctx, "hello", source=lambda e, t=target: e["row"]["id"] == t, sessions={"s"})
+        stage = measured["stages"]["kazma"]
+        assert stage["source_returned"] and stage["source_line_retained"] is (target == "next")
+        assert stage["session_only_retained"] is (target == "absent")
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE memory_summary_sources(summary_id, episode_id)")
+        conn.execute("INSERT INTO memory_summary_sources VALUES ('week', 'absent')")
+        assert bench.reader_trace(result, block, conn)["summary_sources"] == {"week": ["absent"]}
+    assert bench.kept_ids(result, _block(result, 1)) == []
+
+
+@pytest.mark.parametrize(("old", "new", "visit"), [
+    ("Sunday", "Monday", "Alice visited."), ("الأحد", "الاثنين", "علياء مسافرة.")])
+@pytest.mark.parametrize("dataset", ["locomo", "beam", "groupmembench", "memoryagentbench"])
+def test_reader_stages(lme, monkeypatch, dataset, old, new, visit):
+    import importlib
+
+    bench, _ = lme
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    script = importlib.import_module(dataset + "_bench")
+    entry = {"row": {"id": "e", "user_text": new, "assistant_text": "", "created_at": 0},
+             "session": 1 if dataset == "beam" else "1", "dia_id": "D1:4", "ids": [4]}
+    ctx = {"kazma": visit, "entries": {"kazma": [entry]}, "holding": True}
+    if dataset == "locomo":
+        question = {"evidence": ["D1:2"], "original": old, "audited": new, "changed": True}
+        ctx["kazma"] += " " + new
+    elif dataset == "beam":
+        question = {"sources": [4], "gold": new}
+    else:
+        question = {"answer": new} if dataset == "groupmembench" else [new]
+
+    def measure():
+        row = script.row_proxies(question, ctx, *([{4: 1}] if dataset == "beam" else []))
+        assert "stages" in row, row["proxies"]["kazma"]
+        legacy = {key: row[key] for key in ("proxies", "kazma_answer_in_shown")}
+        rates = bench.proxy_rates([legacy, row], ["kazma"])["kazma"]
+        assert rates["stages"]["write_loss"] == {"n": 0, "rate": "not measured"}
+        assert rates["stages"]["answer_in_text"]["n"] == int(isinstance(row["stages"]["kazma"]["answer_in_text"], bool))
+        assert rates["answer_text"] == bench.proxy_rates([legacy], ["kazma"])["kazma"]["answer_text"]
+        return row["stages"]["kazma"]
+
+    stages = measure()
+    assert stages["source_line_retained"] == "not measured"
+    assert stages["answer_in_text"] is (dataset == "locomo")
+    assert stages["answer_in_returned"] is True
+    if dataset == "locomo":
+        assert stages["session_only_returned"] and not stages["source_returned"]
+        assert stages["old_value_in_text"] is False
+        assert stages["old_value_in_returned"] is False
+        ctx["kazma"] = old
+        assert measure()["old_value_in_text"] and not measure()["answer_in_text"]
+        entry["dia_id"] = "D1:2"
+        assert measure()["source_returned"] and not measure()["session_only_returned"]
+    elif dataset == "beam":
+        assert stages["source_returned_without_answer"] and not stages["session_only_returned"]
+        ctx["kazma"] = new
+        assert not measure()["source_returned_without_answer"]
+        question["gold"] = "word " * 9
+        assert measure()["source_returned_without_answer"] == "not measured"
+    else:
+        assert stages["session_only_returned"] == stages["source_returned"] == "not measured"
+    assert all(stages[k] == "not measured" for k in ("write_loss", "rank_loss", "clipping_loss"))
+
+
+def test_reader_details_survive_compaction_without_changing_verdicts(lme, monkeypatch):
+    import importlib
+
+    bench, _ = lme
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    row = dict(id="q", conv=1, category=1, ability="a", points=1, answer_audited=True, kazma_shown={},
+               block_tokens=30, kazma=True, kazma_original=False, kazma_audited=True)
+    extra = {"reader": {"line_ids": ["e1"]}, "stages": {"kazma": {"source_returned": False}}}
+    for name in ("locomo", "beam", "groupmembench"):
+        script = importlib.import_module(name + "_bench")
+        options = {"judge2": False} if name == "beam" else {}
+        before = script.compact(row, ("kazma",), **options)
+        assert script.compact(row | extra, ("kazma",), **options) == before | extra
+    for r in (row, row | extra):
+        run = {"conditions": ["kazma"], "results": [r]}
+        assert bench.unpack_answer_run(json.loads(bench.answer_run_text(run))) == run
 
 
 # ── (a) the lines kept, by the ids in the block's text ─────────────────────
@@ -201,6 +358,12 @@ def test_longmemeval_rows_say_the_lines_kept_and_the_cut_line(lme, monkeypatch, 
     assert row["answer_in_shown"] and row["answer_in_block"] is False and row["cut"] == "weak_cut"
     asked = bench.ask(long, bench.history_rows(long))
     assert asked["kept"] == 1 and asked["every_answer_session_kept"] is True
+    assert asked["reader"] == row["reader"]
+    translations = {"questions": {"q1": {"question": "شنو شهادتي؟", "question_msa": "ما شهادتي؟"}}}
+    parallel = bench.score_parallel(["q1"], {"q1": long}, translations, {}, {}, {}, lambda *_: asked)[0]
+    for language in bench.PARALLEL_LANGS:
+        assert parallel[f"{language}_reader"] == asked["reader"]
+        assert parallel[f"{language}_evidence_turn"] == asked["evidence_turn"]
     # Control: a short answer is in the block, and no cut is named.
     short = bench.block_lines(*(lambda i: (i, bench.history_rows(i)))(
         _lme_item("I graduated with a degree in Business Administration last year.")))

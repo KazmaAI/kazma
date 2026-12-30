@@ -158,6 +158,10 @@ class RecallResult:
     #: Said by an explicit search (``memory_search``), in the question's
     #: language (the C4 review: the failure was only logged).
     beside_unread: bool = False
+    #: Last block and its line owners in display order, by section. An empty
+    #: id reserves the position of a line with no excerpt.
+    rendered: tuple[str, dict[str, list[str]]] = field(default_factory=lambda: ("", {}), init=False,
+                                                       repr=False, compare=False)
 
     @property
     def empty(self) -> bool:
@@ -5283,13 +5287,18 @@ def format_recall_block(
     shown, exact = _room_by_rank(result, _kept)
     room.update(shown)
     sections = _select(exact)
-    if result.time_question:
-        # A question about time reads its conversations oldest first (step
-        # 3); the lines and their room stay as score order chose them.
-        sections = [(kind, header, [line for _at, line in sorted(
-            zip(_times(hits), lines, strict=True), key=lambda pair: pair[0])] if kind == "episodes" else lines)
-            for (kind, header, lines), hits in zip(sections, chosen, strict=True)]
-    return _assemble(sections, measure=False)
+    owners = {}
+    for (kind, _header, lines), hits in zip(sections, chosen, strict=True):
+        ids = [h.id if (room[h.id][0] if h.id in room else shown_text(h)).strip() else "" for h in hits]
+        if result.time_question and kind == "episodes":
+            # Sort the lines and their owners together, after allocating room by rank.
+            ordered = sorted(zip(_times(hits), lines, ids, strict=True), key=lambda row: row[0])
+            lines[:] = [row[1] for row in ordered]
+            ids = [row[2] for row in ordered]
+        owners[kind] = ids
+    block = _assemble(sections, measure=False)
+    result.rendered = block, owners
+    return block
 
 
 def _times(hits: list[RecallHit]) -> list[float]:
