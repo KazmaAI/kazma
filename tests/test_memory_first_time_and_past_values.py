@@ -123,6 +123,7 @@ def test_a_rank_is_not_an_occurrence(question):
 @pytest.mark.parametrize("question", [
     "When did Sara first come to Kuwait?", "When did my brother first visit us?", "When was my first marathon?",
     "When was my first dentist appointment?", "What was the first day I visited Rome?", "When was my earliest visit to Rome?",
+    "When was the first dinner I had with Sara?", "متى أول مرة زرت روما السنة الأخيرة؟", "متى كان أول ماراثون ركضته؟",
     "متى كان أول ماراثون لي؟", "متى كان أول يوم دوام لي؟", "متى أول ما رحت روما؟", "كم مرة رحت روما ومتى كانت الأولى؟",
 ])
 def test_the_first_of_anything_is_asked_for(question):
@@ -144,8 +145,54 @@ def test_only_dated_visits_count(db, monkeypatch):
         visit(db, i, day)
     visit(db, 4, "2026-01-01", planned=True)
     result = ask(db, FIRST[0][0], monkeypatch, 4, 1, 0)
-    assert [h.id for h in result.beliefs] == ["3"]
-    assert "[on 2 Aug 2026, and 1 more]" in recall.format_recall_block(result)
+    # The first is one with a day; an undated visit and a plan keep the lines they have without "first".
+    assert {h.id for h in result.beliefs} == {"1", "3", "4"}
+    block = recall.format_recall_block(result)
+    assert "[on 2 Aug 2026, and 1 more]" in block and "[was planned for 1 Jan 2026]" in block
+    assert block.count("user visited Rome") == 3 and "[since Dec 2026] user visited Rome" in block
+
+
+@pytest.mark.parametrize("question", ["Where did I stay on my first trip to Rome?", "وين سكنت في أول زيارة لي لروما؟",
+                                      "What time is my first trip tomorrow?", "متى أول سفرة لي بكرة؟"])
+def test_first_moves_nothing_but_the_occasion(db, monkeypatch, question):
+    """What else was found stays: where the user stayed (no day of its own), a plan beside a past trip."""
+    visit(db, 1, "2026-11-13")
+    visit(db, 2, "2026-08-02")
+    visit(db, 3, "", place="Hotel Forum in Rome")
+    visit(db, 4, "2027-01-01", place="Paris", planned=True)
+    hits = {h.id for h in ask(db, question, monkeypatch, 1, 3, 4).beliefs}
+    assert {"3", "4"} < hits and len(hits) == 3
+
+
+@pytest.mark.parametrize("question", [
+    "When was my first aid course?", "When was my first floor painted?", "When did I visit Rome, not the first time, the last time?",
+    "When did I first visit Rome and when did I last visit Paris?", "متى زرت روما آخر مرة، مو أول مرة؟",
+    "متى كانت زيارتي لروما الأخيرة وليست الأولى؟", "متى كان أول أسبوع من رمضان؟", "متى زرت روما، مو أول مرة، الأخيرة؟"])
+def test_another_first_or_the_last_too_is_read_as_before(question):
+    from kazma_core.memory.time_words import asks_first_occurrence
+
+    assert not asks_first_occurrence(question)
+
+
+@pytest.mark.parametrize(("vague", "line"), [
+    ("2026", "[on 15 Jan 2026, and 1 more, possibly earlier]"), ("2026-01", "[on 15 Jan 2026, and 1 more, possibly earlier]"),
+    ("2025", "[in 2025, and 1 more]")])
+def test_a_vague_day_is_not_before_an_exact_one_in_it(db, monkeypatch, vague, line):
+    visit(db, 1, "2026-01-15")
+    visit(db, 2, vague)
+    assert line in recall.format_recall_block(ask(db, FIRST[0][0], monkeypatch, 1, 2))
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_unread_occasions_are_not_claimed(db, read):
+    """No database beside a shared one, or a failed read: an earlier visit may be there."""
+    visit(db, 1, "2026-11-13")
+    rows = {r["id"]: r for r in db.execute("SELECT * FROM beliefs")}
+    if not read:
+        db.execute("ALTER TABLE beliefs RENAME TO gone")
+    for conn in (None, db):
+        [hit] = recall._in_order(FIRST[0][0], [recall.RecallHit("1", "Rome", 1, kind="belief")], dict(rows), conn, "default", 2)
+        assert bool(hit.metadata.get("possibly_earlier")) is (conn is None or not read)
 
 
 @pytest.mark.parametrize("mixed", [False, True])

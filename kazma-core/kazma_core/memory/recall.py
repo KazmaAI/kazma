@@ -2399,14 +2399,8 @@ def _in_order(query: str, ranked: list[RecallHit], rows: dict[str, Any], conn: s
     from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.time_words import asks_first_occurrence
 
-    if not _LISTING.get() and not _PARTS.get() and asks_first_occurrence(query):
-        # One per event, already chosen within the period: no reordering by
-        # recency. None with a day ("my first meeting tomorrow", a plan): the
-        # question is read as any other.
-        earliest, _ = _by_event(ranked, rows, conn, tenant_id, first=True)
-        if any(_event_of(rows.get(h.id)) for h in earliest):
-            return _facts_in_time(earliest, rows, _ASK.get())
-    firsts, others = _by_event(ranked, rows, conn, tenant_id)
+    first = {"first": True} if not _LISTING.get() and not _PARTS.get() and asks_first_occurrence(query) else {}
+    firsts, others = _by_event(ranked, rows, conn, tenant_id, **first)
     firsts = _facts_in_time(firsts, rows, _ASK.get())
     if not _LISTING.get() or conn is None:
         return _latest_first([*firsts, *others], rows)
@@ -2733,12 +2727,13 @@ def _without_other_occasions(rows: dict[str, Any]) -> dict[str, Any]:
 def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Connection | None,
               tenant_id: str, *, first: bool = False) -> tuple[list[RecallHit], list[RecallHit]]:
     """*ranked*, where a hit that is an occasion of an event stands for all of
-    them: the latest (earliest if asked), with how many more there are (``more``) -- for a
+    them: the latest, with how many more there are (``more``) -- with *first*,
+    the earliest that happened on a day it holds; a plan, and an event without
+    a day ("stayed at Hotel Forum"), stay as they are -- for a
     question about a period ("what did I do last month") or one asking for all
     of a kind, the latest of that period, and beside it the list of the other
     occasions, the events' in turn (each one's second, then each one's third).
     *rows* gains the occasions read."""
-    from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.fact_days import event_day, metadata_of
 
     ask = _ASK.get()
@@ -2751,27 +2746,23 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
     for hit in ranked:
         row = rows.get(hit.id)
         key = _event_of(row)
-        if first and row is not None and (_field(row, "predicate_type") or "set") == "set":
-            meta = metadata_of(_field(row, "metadata_json"))
-            if meta.get("planned") or (key is None and (
-                    meta.get("happened") or is_event_name(str(_field(row, "predicate") or "")))):
-                continue
         if key is None or _field(row, "valid_until") is not None:
             out.append(hit)
             continue
         held = {bid: r for bid, r in rows.items() if _event_of(r) == key and _field(r, "valid_until") is None}
-        capped = False
+        capped = True  # no database here: the other occasions were not read
         if conn is not None:
             found, capped = _occasions(conn, tenant_id, row, key)
             held.update(found)
-        if first:
-            # Filter before choosing: the first in a period can be neither
-            # the earliest overall nor the first one mentioned.
-            days = {bid: day for bid, r in held.items() if (day := _started_at(r, zone)) is not None
-                    and (not ask or not ask.period or _held_in(r, ask))}
-            if not days:
-                continue
-            order = [min(days, key=days.__getitem__)]
+        # Filter before choosing: the first in a period can be neither the
+        # earliest overall nor the first one mentioned. "In 2026" is not
+        # before 15 Jan 2026: the one that was over first, and it may be earlier.
+        days = {bid: span for bid, r in held.items()
+                if (span := fact_days.day_span(metadata_of(_field(r, "metadata_json")).get("started"), zone))
+                and (not ask or not ask.period or _held_in(r, ask))} if first else {}
+        if days:
+            order = [min(days, key=lambda b: days[b][::-1])]
+            capped = capped or min(days.values())[0] < days[order[0]][0]
             count = len(days)
         else:
             order = sorted(held, key=lambda b: event_day(metadata_of(_field(held[b], "metadata_json"))), reverse=True)
@@ -2779,10 +2770,10 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
         rows.update(held)
         hits = [RecallHit(id=bid, content=_format_belief_text(held[bid]), score=hit.score, kind=hit.kind,
                           source=hit.source, metadata=dict(hit.metadata)) for bid in order]
-        if first or not every:
+        if days or not every:
             if count > 1:
                 hits[0].metadata["more"] = count - 1
-            if first and capped:
+            if days and capped:
                 hits[0].metadata["possibly_earlier"] = True
             out.append(hits[0])
             continue
@@ -2795,7 +2786,7 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
 
 def _occasions(conn: sqlite3.Connection, tenant_id: str, row: Any,
                key: tuple[Any, ...]) -> tuple[dict[str, Any], bool]:
-    """The event's current facts and whether the read hit its limit before filtering by event."""
+    """The event's current facts, and whether there may be more: the read hit its limit, or failed."""
     try:
         ids = [str(r[0]) for r in conn.execute(
             "SELECT id FROM beliefs WHERE tenant_id = ? AND subject = ? AND predicate = ? "
@@ -2805,7 +2796,7 @@ def _occasions(conn: sqlite3.Connection, tenant_id: str, row: Any,
             (tenant_id, _field(row, "subject"), _field(row, "predicate"), _OCCASIONS_READ)).fetchall()]
     except sqlite3.Error:
         logger.debug("[recall] an event's occasions could not be read", exc_info=True)
-        return {}, False
+        return {}, True
     found = {str(r["id"]): r for r in _hydrate_beliefs(conn, ids, tenant_id) if _event_of(r) == key}
     return found, len(ids) == _OCCASIONS_READ
 

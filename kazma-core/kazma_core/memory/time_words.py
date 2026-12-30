@@ -1057,15 +1057,19 @@ def _take_specific(original: str, text: str, today: datetime, now: float, took: 
 _FIRST_EN = re.compile(
     r"\b(?:(?:first(?:[ -]ever)?|earliest) (?:time|visit|trip|flight|journey|meeting|appointment|purchase|concert|ride|run)"
     r"|(?:did|have|had|has|when|where|since|day|year) (?:i|we|you|they|he|she) first [a-z]+"
-    r"|when did (?:my |our )?[a-z]+ first [a-z]+|when was (?:my|our) first [a-z]+|first (?:date|day|year) (?:i|we))\b")
+    r"|when did (?:my |our )?[a-z]+ first [a-z]+|when was (?:my|our) first (?!(?:aid|class|floor|grade|name)\b)[a-z]+"
+    r"|when was the first [a-z]+ (?:that )?(?:i|we)|first (?:date|day|year) (?:i|we))\b")
 _FIRST_AR = re.compile(
     r"\b(?:لاول مره|اول (?:مره|زياره|سفره|رحله|لقاء|موعد|شراء|حفله|تجربه)"
     r"|(?:المره|الزياره|السفره|الرحله|الحفله|التجربه|زيارتي|سفرتي|رحلتي|تجربتي) الاولي"
-    r"|(?:اللقاء|الموعد|لقايي|موعدي) الاول|اول (?!شي)(?:\w+ ){1,2}(?:لي|لنا)|متي (?:اول ما|كانت الاولي))\b")
+    r"|(?:اللقاء|الموعد|لقايي|موعدي) الاول|اول (?!شي)(?:\w+ ){1,2}(?:لي|لنا)|متي (?:اول ما|كانت الاولي)"
+    r"|متي كان(?:ت)? اول (?!(?:شي|يوم|اسبوع|شهر|امس|من)\b)\w+)\b")
 #: "After my first trip": the first one is known, the question is about another. "Is my first": one to come.
+#: "Not the first time, the last one": the latest is asked for too, and stands.
 _PAST_THE_FIRST = re.compile(
     r"\b(?:(?:after|before) (?:(?:my|our|the|that) )?(?:very )?first|(?:is|are) (?:my|our|the) first"
-    r"|(?:بعد|قبل|عقب) (?:\w+ )?(?:اول|الاول|الاولي))\b")
+    r"|(?:my|our|i|we) last|the last (?:time|one|visit|trip)"
+    r"|(?:بعد|قبل|عقب) (?:\w+ )?(?:اول|الاول|الاولي)|اخر (?:مره|زياره|سفره|رحله)|(?<!السنه )(?<!السنوات )الاخيره)\b")
 
 
 def asks_first_occurrence(question: str) -> bool:
