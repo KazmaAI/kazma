@@ -152,6 +152,43 @@ def test_a_stopped_turn_keeps_its_model(mem, models, tmp_path):
     assert "flowers" in str(models[0].chat.await_args) and "Gulbenkian" not in str(models[0].chat.await_args)
 
 
+@pytest.mark.parametrize("at_home", [True, False])
+def test_a_turn_stopped_in_its_first_call_keeps_its_model(mem, models, at_home):
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langgraph.graph import StateGraph
+
+    from kazma_core.agent.state import SupervisorState
+    from kazma_core.agent.task_driver import SurfaceProfile, drive_turn
+    from kazma_core.checkpoint_serde import kazma_checkpoint_serde
+    from kazma_core.memory.chat_history import checkpoint_models
+    from kazma_core.paths import checkpoints_db
+
+    cloud, home, registry = models
+    registry.get_client.return_value = home if at_home else cloud
+    question = _user("Which flowers grow well here?", _iso(1)) | {"turn_uid": "one"}
+
+    async def stopped():
+        asked = asyncio.Event()
+
+        async def supervisor(state):
+            asked.set()
+            await asyncio.sleep(60)
+
+        async with AsyncSqliteSaver.from_conn_string(str(checkpoints_db())) as saver:
+            saver.serde = kazma_checkpoint_serde()
+            built = StateGraph(SupervisorState).add_node(supervisor).set_entry_point("supervisor")
+            turn = asyncio.create_task(drive_turn(
+                graph=built.compile(checkpointer=saver), thread_id="cut", graph_input={"messages": [question]},
+                config={"configurable": {"thread_id": "cut"}}, surface=SurfaceProfile(name="web"),
+                enforce_budget=False, wrap_workspace=False))
+            await asyncio.wait_for(asked.wait(), 30)
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    asyncio.run(stopped())
+    assert checkpoint_models("cut") == ({"one": "home:alpha"} if at_home else {})
+
+
 @pytest.mark.parametrize("cause, status, attempts", [(httpx.ConnectError("refused"), "pending", 0), (None, "failed", 6)])
 def test_only_a_model_that_is_away_is_waited_for(mem, monkeypatch, models, cause, status, attempts):
     _, home, registry = models
@@ -186,3 +223,23 @@ def test_a_second_local_model_is_asked_and_a_refusal_is_kept(models, cause, away
     off.__cause__ = httpx.ConnectError("off")
     with pytest.raises(WaitForLocal if away else LLMError):
         asyncio.run(read_turn("home:alpha", lambda client: client.chat()))
+
+
+def test_a_lesson_follows_the_episode(mem, monkeypatch, models):
+    from kazma_core.skills import self_improvement as si
+    from kazma_core.skills.lesson_signal import LessonSignal
+
+    cloud, home, registry = models
+    monkeypatch.setattr(si, "_llm_for_delta", lambda: cloud)
+    monkeypatch.setattr(si, "_held_lessons", lambda *args: [])
+    monkeypatch.setattr(si, "self_improvement_enabled", lambda: True)
+    monkeypatch.setattr(si, "get_self_improvement", lambda: NS(_enabled=True))
+    mem.db.execute("INSERT INTO episodes(id, session_id, turn_number, user_text, created_at, local_model, metadata_json) "
+                   """VALUES ('1', 'chat', 1, ?, 1, 'home:alpha', '{"turn_uid":"uid"}')""", (QUESTION,))
+    mem.db.commit()
+    asyncio.run(si._learn_from_turn(QUESTION, "OK", session="chat", turn=1, tenant_id="default",
+                                    turn_uid="uid", local_model="home:alpha", signal=LessonSignal("feedback", QUESTION)))
+    assert not cloud.chat.await_count
+    monkeypatch.setattr(tq, "time", NS(time=lambda: 2e10))
+    registry.get_client_by_provider.return_value = home
+    assert _process(2) == home.chat.await_count == 1 and not cloud.chat.await_count

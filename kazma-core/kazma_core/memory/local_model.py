@@ -38,19 +38,36 @@ def turn_route(state: dict) -> dict:
     return dict(route) if route.get("uid") == uid else {"uid": uid}
 
 
+def begin_turn(state: dict) -> None:
+    """Name the local model a new turn is about to ask, in the input the checkpoint keeps
+    before the first call: a turn stopped in that call has no other record of it."""
+    from kazma_core.agent.turn_input import extract_latest_user_text
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.models.selection import resolve_supervisor_route
+    from kazma_core.runtime.live_llm import turn_registry_client
+
+    try:
+        chosen, _, _ = resolve_supervisor_route(extract_latest_user_text(state["messages"], image_marker=False))
+        client, _, model = turn_registry_client(state=state, model=chosen)
+        if local := _local_ref(client, model or ""):
+            state["memory_route"] = {**turn_route(state), "local_model": local}
+    except (*store_errors(), LookupError, AttributeError, LLMError):  # the turn runs all the same
+        logger.warning("The model of a new turn could not be read", exc_info=True)
+
+
 def saw_turn(route: dict, client: Any, model: str = "") -> None:
     # An empty reference stays empty through later calls and approval resumes.
     if route.get("local_model") != "":
         route["local_model"] = _local_ref(client, model)
 
 
-def _memory_client(local_model: str, failed: Any = None) -> Any:
+def _memory_client(local_model: str, ordinary: Any = None, failed: Any = None) -> Any:
     """Resolve afresh in the person's scope. Check even a substituted client's address."""
     from kazma_core.model_registry import get_model_registry
     from kazma_core.spaces.person_models import model_for_work
 
     if not local_model:
-        return get_model_registry().get_client()
+        return ordinary() if ordinary else get_model_registry().get_client()
     for ref in ([local_model, None] if failed is None else [None]):
         try:
             registry = get_model_registry()
@@ -71,7 +88,7 @@ def _not_there(exc: BaseException) -> bool:
     return isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)) or status in (404, 502, 503)
 
 
-async def read_turn(local_model: str, send: Any) -> Any:
+async def read_turn(local_model: str, send: Any, ordinary: Any = None) -> Any:
     """Ask the model that may read the turn. A local turn is asked of a second local model too.
 
     Only a model that is not there makes the work wait. One that is there and
@@ -82,7 +99,7 @@ async def read_turn(local_model: str, send: Any) -> Any:
     client, refusal = None, None
     for _ in range(2):
         try:
-            client = await asyncio.to_thread(_memory_client, local_model, client)
+            client = await asyncio.to_thread(_memory_client, local_model, ordinary, client)
         except WaitForLocal:
             break
         if client is None:
