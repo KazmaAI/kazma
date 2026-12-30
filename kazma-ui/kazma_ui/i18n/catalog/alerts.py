@@ -54,6 +54,15 @@ DIGEST_TERMS = {
 }
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "program.stops.restic": {"en": "Encrypted backups stop.", "ar": "يتوقف إنشاء النسخ الاحتياطية المشفّرة."},
+    "program.stops.rclone": {"en": "Copies to the rclone remote stop.", "ar": "يتوقف إرسال النسخ إلى وجهة rclone."},
+    "program.stops.pg_dump": {"en": "PostgreSQL dumps stop.", "ar": "يتوقف تصدير نسخ قاعدة بيانات PostgreSQL."},
+    "program.stops.pg_restore": {"en": "Kazma cannot verify PostgreSQL dumps.", "ar": "لا تستطيع كاظمه التحقق من نسخ PostgreSQL."},
+    "program.stops.pg_basebackup": {"en": "Weekly PostgreSQL base backups stop.", "ar": "يتوقف إنشاء نسخ PostgreSQL الأساسية الأسبوعية."},
+    "program.fix.restic": {"en": "Install restic from restic.net, add it to PATH, then reload Kazma.", "ar": "ثبّت restic من restic.net وأضفه إلى PATH، ثم أعد تحميل كاظمه."},
+    "program.fix.rclone": {"en": "Install rclone from rclone.org, add it to PATH, then reload Kazma.", "ar": "ثبّت rclone من rclone.org وأضفه إلى PATH، ثم أعد تحميل كاظمه."},
+    "program.fix.postgres": {"en": "Restore the client tools from the matching PostgreSQL installer.", "ar": "أعد تثبيت أدوات العميل من مُثبّت PostgreSQL المطابق لإصدار الخادم."},
+    "program.failed": {"en": "{name} is missing — {what}", "ar": "برنامج {name} غير موجود — {what}"},
     "digest.weekdays": {"en": "Monday Tuesday Wednesday Thursday Friday Saturday Sunday", "ar": "الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد"},
     "digest.months": {"en": "January February March April May June July August September October November December", "ar": "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر"},
     "digest.ok": {"en": "🟢 All good · nothing for you", "ar": "🟢 كل شيء بخير · لا يلزمك شيء"},

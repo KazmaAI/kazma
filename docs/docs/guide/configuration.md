@@ -308,6 +308,8 @@ They go where Settings → **Alerts** sends every alert (next section). For a ch
 
 Problems and recoveries, the daily digest, the weekly report and the server status messages all go where these settings say. Settings → **Alerts** writes them; **Send a test alert** there sends one message the way a real alert travels and names each route that took it.
 
+Shortly after startup and daily, Kazma checks the programs your backups need, tells you once what is missing and how to restore it, and tells you when it returns.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `notifications.ops.channels` | list | every chat app set up | The routes: `telegram`, `telegram-group`, `discord`, `slack`. None chosen sends to every chat app that is set up. |
