@@ -65,6 +65,12 @@ def test_semantic_approve_picks_first_non_cancel_option():
     assert rv["tc1"] == "from_now"
 
 
+def test_a_plain_yes_chooses_neither_reminder_time():
+    payload = _semantic_payload()
+    payload["items"][0]["options"][0]["anchor"] = "choice"
+    assert build_resume_value(payload, approved=True) == {"tc1": ""}
+
+
 def test_semantic_deny_maps_to_cancel():
     rv = build_resume_value(_semantic_payload(), approved=False)
     assert rv == {"tc1": "cancel"}

@@ -242,6 +242,8 @@ def build_resume_value(
         tcid = items[0].get("tool_call_id", "")
         if approved:
             opts = items[0].get("options", [])
+            if opts and opts[0].get("anchor") == "choice":
+                return {tcid: ""}  # A plain yes names neither time: nothing is booked, and Kazma asks again.
             # pick the first non-cancel option (the resolver's "best" resolution)
             opt_id = next((o["id"] for o in opts if o.get("id") != "cancel"), "cancel")
             return {tcid: opt_id}
