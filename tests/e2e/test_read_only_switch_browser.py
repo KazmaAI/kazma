@@ -177,7 +177,8 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
                       "kind": "file", "mime": "application/octet-stream"}
 
             def stream(route):
-                sent.append(route.request.post_data_json)
+                if "message" in route.request.post_data_json:  # else it reads a running answer again
+                    sent.append(route.request.post_data_json)
                 route.fulfill(content_type="text/event-stream",
                               body='event: done\ndata: {"content":"OK"}\n\n')
 
@@ -252,7 +253,8 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
             # The POST is intercepted, so its real server status would say idle.
             held = []
             page.route("**/api/chat/sessions/*/status", lambda r: r.fulfill(json={"generating": bool(held)}))
-            page.route("**/api/chat/stream", lambda route: held.append(route))
+            page.route("**/api/chat/stream", lambda route: held.append(route)
+                       if "message" in route.request.post_data_json else stream(route))
             field.fill(draft)
             with page.expect_request("**/api/chat/stream"):
                 page.locator("#send-btn").click()
