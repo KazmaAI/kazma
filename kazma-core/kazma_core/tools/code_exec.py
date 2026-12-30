@@ -493,9 +493,9 @@ def jail_note_for_tool(tool: str) -> str:
         return ""
     cloud = None
     try:
-        from kazma_core.sandbox.e2b import e2b_enabled
+        from kazma_core.sandbox.e2b import e2b_selected
 
-        cloud = e2b_enabled()
+        cloud = e2b_selected()
         if cloud:
             return _CLOUD_NOTE["en"]
         if use_docker_jail():
@@ -1115,9 +1115,9 @@ _CLOUD_STOP = (
 )
 _DOCKER_UNCERTAIN = (
     "The E2B cloud sandbox couldn't run the code. Nothing ran directly on this computer. "
-    "The code may have run in Docker. Check before you try again or remove the E2B key.\n"
+    "The code may have run in Docker. Check before you try again.\n"
     "تعذّر تشغيل الكود في بيئة E2B السحابية. لم يُشغّل شيء مباشرة على هذا الجهاز. "
-    "قد يكون الكود نُفّذ في Docker. تحقّق قبل إعادة المحاولة أو إزالة مفتاح E2B."
+    "قد يكون الكود نُفّذ في Docker. تحقّق قبل إعادة المحاولة."
 )
 
 
@@ -1127,7 +1127,7 @@ def _sandbox_unknown(message: str, exc: Exception) -> str:
     from kazma_core.errors import ErrorInfo, safe_error
 
     info = safe_error(exc, log=False)
-    logger.warning("[code_exec] sandbox outcome unknown (%s, ref=%s)", info.code, info.ref)
+    logger.warning("[code_exec] sandbox outcome unknown (%s, %s, ref=%s)", type(exc).__name__, info.code, info.ref)
     return effect_unknown(ErrorInfo("Error: " + message, code=info.code, ref=info.ref))
 
 
@@ -1181,8 +1181,8 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
     try:
         from kazma_core.sandbox import e2b
 
-        cloud = not strict_container and await asyncio.to_thread(e2b.e2b_enabled)
-    except Exception:
+        cloud = not strict_container and await asyncio.to_thread(e2b.e2b_selected)
+    except policy_read_failures():
         logger.warning("[code_exec] E2B settings unavailable; refusing execution")
         raise RefusedBeforeEffect(
             _PROBE_NOTE["en"] + " Nothing ran on this computer.\n" + _PROBE_NOTE["ar"] + " لم يعمل شيء على هذا الجهاز."

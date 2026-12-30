@@ -20,7 +20,7 @@ from kazma_core.install_hint import extra_install_hint
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["NotStarted", "e2b_api_key", "e2b_available", "e2b_enabled", "run_python"]
+__all__ = ["NotStarted", "e2b_api_key", "e2b_available", "e2b_enabled", "e2b_selected", "run_python"]
 
 
 class NotStarted(RuntimeError):
@@ -34,31 +34,33 @@ def e2b_api_key() -> str:
 
 
 def e2b_enabled() -> bool:
+    """:func:`e2b_selected`, and no when the execution profile can't be read."""
+    from kazma_core.safety.deployment_policy import policy_read_failures
+
+    try:
+        return e2b_selected()
+    except policy_read_failures():
+        logger.warning("[e2b] execution profile unavailable; refusing cloud execution", exc_info=True)
+        return False
+
+
+def e2b_selected() -> bool:
     """Effective backend choice shared by execution and approval preflight.
+    With a key set, a settings read that fails is raised: who decides where
+    code runs must not take it for "no E2B".
     Never in a turn that runs on the person's own key only (Spaces S2-04,
     ``spaces.install_paid``): E2B is paid with the install's key. Never for
     a person's code (S4-05, S4-05b, ``spaces.member_code``): E2B always has
     the internet, unfiltered by Kazma, and is the install's paid key; a
     person allowed the network gets Kazma's filtered network instead."""
-    from kazma_core.safety.deployment_policy import container_required, policy_read_failures
+    from kazma_core.safety.deployment_policy import container_required
     from kazma_core.spaces.daily_limits import own_keys_only
     from kazma_core.spaces.member_code import code_rule
 
-    if own_keys_only():
-        return False
-    if code_rule().container_only:
-        return False
-
-    try:
-        if container_required():
-            return False
-    except policy_read_failures():
-        logger.warning("[e2b] execution profile unavailable; refusing cloud execution", exc_info=True)
-        return False
     raw = (os.environ.get("KAZMA_E2B") or "").strip().lower()
-    if raw in ("0", "false", "off", "no"):
+    if raw in ("0", "false", "off", "no") or not e2b_api_key():
         return False
-    return bool(e2b_api_key())
+    return not (own_keys_only() or code_rule().container_only or container_required())
 
 
 def e2b_available() -> bool:

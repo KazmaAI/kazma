@@ -57,7 +57,8 @@ def _history_failed(name: str, result: dict[str, Any]) -> bool:
         if text == "\n[exit code: 1]":  # grep found no matches
             return False
         return re.search(r"\n\[exit code: -?[1-9][0-9]*\]\Z", text, re.I) is not None
-    return re.match(r"(?:\[sandbox: [^\n]*\]\n)?\[exit code: -?[1-9]", text, re.I) is not None
+    # Docker's own sandbox line follows the line that says why it took over.
+    return re.match(r"(?:\[sandbox: [^\n]*\]\n){0,2}\[exit code: -?[1-9]", text, re.I) is not None
 
 
 @dataclass

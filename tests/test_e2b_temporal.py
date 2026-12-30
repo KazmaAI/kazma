@@ -76,7 +76,9 @@ async def test_python_sandbox_selection(monkeypatch, cloud, docker, expected):
     if cloud == "no_sandbox":
         sandbox.create.side_effect = ConnectionError("private detail")
     if cloud == "unreadable":
-        monkeypatch.setattr(e2b, "e2b_enabled", MagicMock(side_effect=OSError("private detail")))
+        # The strict profile was read; the next read of it fails, the ones after it work.
+        monkeypatch.setattr("kazma_core.safety.deployment_policy.container_required",
+                            MagicMock(side_effect=[False, OSError("private detail"), False, False, False]))
     monkeypatch.setattr(e2b, "_sdk", lambda: None if cloud == "missing_sdk" else ("interpreter", sandbox))
     monkeypatch.setattr(code_exec, "docker_available", lambda: docker != "absent")
     jail = AsyncMock(return_value="docker result")
@@ -98,7 +100,7 @@ async def test_python_sandbox_selection(monkeypatch, cloud, docker, expected):
     elif expected == "unknown":
         assert result.startswith("Error:") and "may have run" in result and "E2B" in result
         assert "not repeated" in result and "قد" in result
-        assert tool_safe_reason({"content": result})
+        assert tool_safe_reason({"content": result}) == " ".join(result.split())  # both languages, whole
     elif expected == "stopped":
         assert result.startswith("Error:") and "cloud sandbox" in result
         assert "this computer" in result and "try again" in result.lower()
@@ -106,6 +108,7 @@ async def test_python_sandbox_selection(monkeypatch, cloud, docker, expected):
         assert ("SDK is missing" if cloud == "missing_sdk" else "E2B gave no sandbox (") in result
     elif expected == "docker_lost":
         assert result.startswith("Error:") and "may have run in Docker" in result
+        assert tool_safe_reason({"content": result}) == " ".join(result.split())
     elif expected == "docker" and cloud != "off":
         why, _, ran = result.partition("]\n")
         assert why.startswith("[sandbox: docker-fallback reason=E2B ") and ran == jail.return_value
@@ -118,14 +121,18 @@ async def test_python_sandbox_selection(monkeypatch, cloud, docker, expected):
 
 
 def test_cloud_sandbox_approval(monkeypatch):
-    monkeypatch.setattr(e2b, "e2b_enabled", lambda: True)
+    monkeypatch.setenv("KAZMA_E2B_API_KEY", "e2b_test_key")
+    monkeypatch.delenv("KAZMA_E2B", raising=False)
     note = code_exec.jail_note_for_tool("python_exec")
     assert note == code_exec.jail_note_for_tool("code_exec")
     assert "E2B" in note and "Docker" in note and "never directly on this computer" in note
     ar = code_exec.localize_jail_note(note, "ar")
     assert "E2B" in ar and "Docker" in ar and "هذا الجهاز" in ar
-    monkeypatch.setattr(e2b, "e2b_enabled", MagicMock(side_effect=OSError()))
+    monkeypatch.setattr("kazma_core.safety.deployment_policy.container_required", MagicMock(side_effect=OSError()))
     assert "BLOCKED" in code_exec.jail_note_for_tool("python_exec")
+    assert e2b_enabled() is False
+    monkeypatch.setenv("KAZMA_E2B", "0")  # with E2B off, its settings are not what is missing
+    assert "E2B" not in code_exec.jail_note_for_tool("python_exec")
 
 
 @pytest.mark.asyncio
