@@ -1772,7 +1772,7 @@ def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, s
     from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, names_a_person
     asked = (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0][-400:].replace("**", "").replace("’", "'")
     asked = re.split(r"(?<![:\n])[.!\n]", re.sub(r"(?m)^[ \t]{0,8}Q?\d{1,2}[.)]", "#", asked))[-1]  # a line after ":" and a numbered one are a form's
-    asked = re.sub(r"(?:quick question|سوال سريع):|would you mind |(?<!\w)تقدرين? (?=تقول|تخبر)|[,،] \w+ (?:ولا|ام|او) \w+ ?$", "", _fold(asked))
+    asked = re.sub(r"(?:quick question|سوال سريع):|would you mind |(?<!\w)تقدرين? (?=تقول|تخبر)|(?:[,،] \w+ (?:ولا|ام|او) \w+ ?$)", "", _fold(asked))
     asked = re.sub(r"\byour (?:(?:home |house )?address|home|house)\b(?! (?:country|town|city)\b)", "based", asked)  # "What's the address?" may be a shop's
     words = re.findall(r"[\w'-]+|[^\w\s\u2600-\u27bf\U0001f000-\U0001faff\u200b-\u200f\ufe0f]", asked)
     comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE | {"by", "just", "before", "قبل", "لاجد"} else 0  # "By the way, where do you live"
