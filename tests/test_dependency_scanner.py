@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from kazma_core.security import dependency_scanner as ds
+from kazma_core.security import advisory_watch as aw, dependency_scanner as ds
 
 
 class FakeOSV:
@@ -179,6 +179,7 @@ def test_the_report_names_the_upgrades(monkeypatch: pytest.MonkeyPatch) -> None:
     from kazma_core.security.hardening import SecurityHardeningRunner
 
     monkeypatch.setattr("kazma_core.install_requirements.unmet_requirements", lambda root=None: [])
+    monkeypatch.setattr("kazma_core.security.advisory_watch._brought_by", lambda p: (True, ()))
     async def found() -> ds.DependencyReport:
         return ds.DependencyReport(total=3, vulnerabilities=[
             ds.Vulnerability("pyjwt", "2.13.0", "GHSA-1", fixed_version="2.14.0"),
@@ -192,8 +193,8 @@ def test_the_report_names_the_upgrades(monkeypatch: pytest.MonkeyPatch) -> None:
     assert check.message == (
         "2 of 3 installed packages have 3 known advisories OSV was asked about the installed versions."
     )
-    assert "pyjwt 2.13.0 (fixed in 2.15.0)" in check.recommendation
-    assert "chromadb 1.5.9 (no fixed version released yet)" in check.recommendation
+    assert check.recommendation.count("pyjwt 2.13.0 (fixed in 2.15.0)") == 1 and "install the next" in check.recommendation
+    assert "chromadb 1.5.9" in check.recommendation and "No fixed version released yet" in check.recommendation
 
 
 # ── installed hub skills ────────────────────────────────────────────────
@@ -352,3 +353,66 @@ def test_no_reviewed_advisory_is_reachable_from_product_code() -> None:
         ds.REVIEWED_ADVISORIES["GHSA-4j2p-28q2-5m79"].reachable_if,
         "model = load_checkpoint_and_dispatch(model, checkpoint)",
     )
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("pin,used,fixed,hits,en,ar", [
+    *(("", parent, "3", [], "installed it yourself", "ثبّته بنفسك") for parent in ("", "skill")),
+    *(("", parent, "3", [], "install the next", "ثبّت أول") for parent in ("base", "bridge")),
+    *((pin, parent, fixed, [], "Update Kazma", "حدّث كاظمه") for pin, parent, fixed in [("3", "", "3"), ("3", "parent", "3"), ("1", "parent", None)]),
+    ("2", "direct", "3", [], "directly", "مباشرة"),
+    *((pin, "parent", None, [], "No fixed version", "لم يصدر") for pin in ("2", None)),
+    *((pin, "parent", fix, ids, "install the next", "ثبّت أول") for pin, fix, ids in [("2", "3", []), (None, "3", []), ("3", "3", ["B"])]),
+])
+def test_package_notice(monkeypatch, tmp_path, caplog, lang, pin, used, fixed, hits, en, ar):
+    from kazma_core.install_requirements import UnmetRequirement
+    from kazma_core.observability import daily_digest, digest_chat, open_problems, ops_alerts
+    from kazma_core.security.hardening import SecurityHardeningRunner
+    from kazma_ui import i18n
+    from kazma_ui.advisory_words import advisory_rows
+    from kazma_ui.problems_api import word_problem
+    monkeypatch.setattr("kazma_core.paths.installed_project_root", lambda: tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies=["base"]\n[project.optional-dependencies]\nocr=["parent"]')
+    if pin is not None:
+        (tmp_path / "uv.lock").write_text(f'[[package]]\nname="{"part" if pin else "other"}"\nversion="{pin or 3}"')
+    monkeypatch.setattr(ds, "_installed_packages", lambda: [("part", "2")])
+    monkeypatch.setattr(aw, "_brought_by", lambda p: (used == "direct", ("base",) if p == "bridge" else (used,) if used else ()))
+    monkeypatch.setattr(aw.metadata, "version", lambda p: "2")
+    monkeypatch.setattr(i18n, "install_language", lambda: lang)
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    monkeypatch.setattr("kazma_core.install_requirements.unmet_requirements", lambda root: [UnmetRequirement("pyjwt", ">=2", "1", ("base",))])
+    sent = []
+    monkeypatch.setattr(ops_alerts, "alert", lambda k, t, d, **kw: sent.append(t + "\n" + d) or kw["on_delivery"](True) or True)
+    affected = {("part", pin or "2"): hits, ("part", "2"): ["A", *hits]}
+    osv = FakeOSV(affected, {"A": _advisory("A", "part", fixed), "B": _advisory("B", "part", "4")})
+    monkeypatch.setattr(ds, "_client", osv.client)
+    assert aw.advisory_sweep(now=1_798_027_200) == "told"
+    assert {q["version"] for q in osv.queries} == {v for _, v in affected}
+    if pin is None:
+        assert caplog.text.count("cannot read uv.lock") == 1 and ("لم يتضح" if lang == "ar" else "uncertain") in sent[0]
+    assert sent[0].count("part 2") == 1
+    assert (("منخفض" if lang == "ar" else "low") in sent[0]) == (en == "installed it yourself")
+    assert pin != "2" or fixed or "ocr" in sent[0]
+    [row] = advisory_rows(lang)
+    [problem] = open_problems._advisories(lang)
+    [chat] = digest_chat.actions(lang, {"problems": [vars(problem)], "unreadable": []}, {})
+    word_problem(shown := vars(problem).copy(), lang)
+    check = asyncio.run(SecurityHardeningRunner(tmp_path).run_check("check_dependency_vulnerabilities"))
+    assert "pyjwt" in check.message and "kazma update" in check.message
+    for text in (sent[0], str(row), str(shown), chat, check.recommendation, str(daily_digest._package_lines())):
+        assert (ar if lang == "ar" else en) in text and "uv pip install" not in text and ">=" not in text
+        assert ("مفتوح منذ" if lang == "ar" else "Open since") in text
+        assert ("--reinstall" in text) == (en == "Update Kazma")
+
+
+def test_real_lock(monkeypatch):
+    import tomllib
+    installed = dict(ds._installed_packages())
+    assert aw.notices([dict(package="httptools", version=installed["httptools"])])[0]["case"] != "unused"
+    lock = (Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf8")
+    pin = next(p["version"] for p in tomllib.loads(lock)["package"] if p["name"] == "httpx")
+    monkeypatch.setattr(ds, "_installed_packages", lambda: [("httpx", "0"), ("absent-package", "1")])
+    assert asyncio.run(ds.audit_installed(client=(osv := FakeOSV({}, {})).client())).total == 2
+    monkeypatch.setattr(aw, "_brought_by", lambda p: (False, ()))
+    assert aw.notices([dict(package="playwright", version="0")])[0]["risk"] == "direct"
+    assert sorted((q["package"]["name"], q["version"]) for q in osv.queries) == [("absent-package", "1"), ("httpx", "0"), ("httpx", pin)]

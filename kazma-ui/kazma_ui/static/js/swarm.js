@@ -205,6 +205,23 @@
       .concat(whole ? [] : ['chat.hitl_note_text_missing']) };
   }
 
+  function approvalNotes(notes) {
+    return (Array.isArray(notes) ? notes : []).map(function (note) {
+      if (!note || !note.code) return '';
+      var key = 'chat.hitl_note_' + note.code;
+      var text = t(key);
+      if (!text || text === key) return '';
+      var html = esc(text);
+      if (note.code === 'outside_fetch' || note.code === 'git_programs') {
+        var host = note.code === 'outside_fetch';
+        var value = host ? note.host : (Array.isArray(note.items) ? note.items.join('; ') : '');
+        var marked = window.KazmaBidi.markHidden(String(value || ''));
+        html = html.split(host ? '{host}' : '{items}').join('<bdi dir="ltr" translate="no">' + esc(marked[0]) + '</bdi>');
+      }
+      return '<p dir="auto">' + html + '</p>';
+    }).join('');
+  }
+
   function renderApproval(view) {
     var body = $('swarm-approval-body');
     var actions = $('swarm-approval-actions');
@@ -232,6 +249,7 @@
     if (view.status === 'pending' && view.deadline_at && window.KazmaFormat) {
       html += '<div>' + esc(t('swarm.approval.deadline', { time: window.KazmaFormat.time(view.deadline_at) })) + '</div>';
     }
+    html += approvalNotes(view.card_notes);
     var call = view.arguments === null || view.arguments === undefined ? null : approvalCall(view.arguments);
     if (!call) {
       html += '<p>' + esc(t('swarm.approval.no_arguments')) + '</p>';

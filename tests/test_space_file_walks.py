@@ -431,7 +431,9 @@ def test_a_bundle_names_a_database_whose_disk_is_away(tmp_path, monkeypatch, cap
     for name in ("swarm_tasks.db", "knowledge.db"):
         _file_link(data / name, tmp_path / "away" / name)
     with caplog.at_level("WARNING", logger="kazma_core.migration.exporter"):
-        made = exporter.export_bundle(tmp_path / "x.zip")
+        made = tmp_path / "x.zip"
+        with pytest.raises(exporter.ExportRefused, match="swarm_tasks.db"):
+            exporter.export_bundle(made)
     bundle = KazmaBundle(made)
     assert {"swarm_tasks.db", "knowledge.db"} <= set(bundle.manifest.links_left_out)
     report = bundle.verify(check_hashes=False)

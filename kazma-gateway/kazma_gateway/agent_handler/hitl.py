@@ -1108,6 +1108,8 @@ async def _run_resume(
     finally:
         reset_plan_listener(_plan_tokens)
     if isinstance(result_state, dict):
+        if (getattr(before, "values", None) or {}).get("checked_answer") and not result_state.get("checked_answer"):
+            said_before = []  # The card went out alone. The checked answer is now final.
         result_state = {**result_state, _SAID_BEFORE: said_before}
 
     # Re-surface a chained interrupt (a second danger tool paused in
@@ -1154,7 +1156,8 @@ async def _deliver_resume(
     # every approval of the next turn whose step said nothing (live 2026-10-20).
     messages = result_state.get("messages", []) if isinstance(result_state, dict) else []
     said_before = result_state.get(_SAID_BEFORE, []) if isinstance(result_state, dict) else []
-    assistant_text = _new_assistant_text(messages, said_before)
+    held = chained is not None and isinstance(result_state, dict) and result_state.get("checked_answer")
+    assistant_text = "" if held else _new_assistant_text(messages, said_before)  # held: goes out once, at the end
 
     # The plan message the paused turn left gets its state now: done at the
     # turn's end, waiting again at a second pause (plan_message).
@@ -1767,6 +1770,39 @@ async def _chat_approval_stopped(
     return False
 
 
+def _offered_choice(pending: dict[str, Any], option: str | None) -> bool:
+    """Match the IDs on the same repeat or question card as the buttons."""
+    if option in (None, "cancel"):
+        return True
+    effect = pending.get("effect_card")
+    if isinstance(effect, dict):
+        answers = effect.get("answers")
+        return isinstance(answers, (list, tuple)) and option in answers
+    items = pending.get("items") or []
+    if pending.get("kind") not in ("semantic_clarify", "semantic_confirm") or not items or not isinstance(items[0], dict):
+        return False
+    return any(isinstance(o, dict) and option == o.get("id") for o in items[0].get("options") or ())
+
+
+def _answer_words(parts: list[str], thread_id: str) -> tuple[bool, str, str | None, bool]:
+    """Approval, named card, choice and whether to leave the decision open."""
+    from kazma_core.agent.command_catalog import command_ending
+
+    grants = ("approve", "yes", "y", "allow", "approve_task")
+    action = parts[1].lower()
+    card = parts[2] if len(parts) >= 3 else thread_id
+    if action == "opt":
+        option, extra = command_ending(parts, 3, identifier=True)
+        return False, card, option, not option or (extra and option != "cancel")
+    if action in grants:
+        if len(parts) < 3:
+            return True, thread_id, None, False  # The live card checks for its id.
+        card, extra = command_ending(parts, 2, identifier=True)
+        return True, card, None, extra
+    verb, _ = command_ending(parts, 1)
+    return False, card, None, verb.lower() in (*grants, "opt")
+
+
 async def _handle_hitl_resume_here(
     msg: IncomingMessage,
     graph: Any,
@@ -1807,17 +1843,8 @@ async def _handle_hitl_resume_here(
         return False
 
     action = parts[1].lower()
-    approved = action in ("approve", "yes", "y", "allow", "approve_task")
+    approved, target_thread, semantic_option, incomplete = _answer_words(parts, thread_id)
     is_task_grant = action == "approve_task"
-    # Phase 3: semantic option — /hitl opt <thread> <option_id>
-    semantic_option = None
-    if action == "opt" and len(parts) >= 4:
-        semantic_option = parts[3]
-        target_thread = parts[2]
-    else:
-        # The target thread_id defaults to the current sender's thread but can
-        # be overridden by the third argument (for cross-thread approvals).
-        target_thread = parts[2] if len(parts) >= 3 else thread_id
     target_thread, _separator, requested_gate = target_thread.partition("~")
     resume_config = {"configurable": {"thread_id": target_thread, "checkpoint_ns": ""}}
 
@@ -1899,6 +1926,13 @@ async def _handle_hitl_resume_here(
             # The presser's language (the card's, when they asked it).
             lang = await _presser_language(pending)
             card_lang = lang_of(pending)
+            if incomplete or not _offered_choice(pending, semantic_option):
+                await manager.send(OutboundMessage(
+                    target_id=_build_target_id(msg.platform, ctx),
+                    text=say_key("gateway.hitl.complete_decision", lang),
+                    context_metadata=ctx,
+                ))
+                return True
             if _approval_card_is_stale(msg, requested_gate, pending):
                 await manager.send(OutboundMessage(
                     target_id=_build_target_id(msg.platform, ctx),

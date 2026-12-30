@@ -44,6 +44,7 @@ def time_travel_reply(text: str, thread_id: str, recorder: Any, lang: str = "en"
     the event loop. Raises ``SnapshotStoreError`` when the store cannot be
     read; the caller words it.
     """
+    from kazma_core.agent.command_catalog import command_ending
     from kazma_ui.i18n import t, t_plural
 
     link = f"/replay?thread={quote(thread_id, safe='')}"
@@ -52,7 +53,10 @@ def time_travel_reply(text: str, thread_id: str, recorder: Any, lang: str = "en"
     note = t("replay.chat_page_note", lang, command=command)
     if recorder is None:
         return t("replay.chat_unavailable", lang)
-    if command == "replay" and len(parts) > 1 and parts[1].lower() == "clear":
+    word, extra = command_ending(parts, 1)
+    if command == "replay" and word.lower() == "clear":
+        if extra:
+            return t("replay.complete_clear", lang)
         from kazma_core.time_travel import forget_thread_snapshots
         from kazma_core.time_travel_audit import write_audit_row
         from kazma_ui.thread_rewind import RewindRefused, _theirs_to_change, chat_keys_for

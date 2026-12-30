@@ -375,6 +375,7 @@ class DurablePresentation:
         self._think_secs: dict[str, int] = {}
         # The number of this run's first text stretch (continue_turn).
         self._first_stretch = 0
+        self._previous: list[str] = []
 
     async def continue_turn(self) -> None:
         """Number this run's text after what the turn already holds.
@@ -389,10 +390,24 @@ class DurablePresentation:
             return
         from kazma_ui.reply_sink import stored_stretches
 
-        self._first_stretch = await asyncio.to_thread(stored_stretches, self.session_id, self.reply_turn_id)
+        self._first_stretch = await asyncio.to_thread(stored_stretches, self.session_id, self.reply_turn_id, self._previous)
 
     def _next_stretch(self, parts: list[dict[str, Any]]) -> int:
         return self._first_stretch + sum(1 for p in parts if p.get("type") == "text")
+
+    def presented(self, stream: str, answer: str, resumed: bool) -> str:
+        leg = stream.strip()
+        matches = self.holds_text and answer and " ".join(leg.split()).endswith(" ".join(answer.split()))
+        return stream if matches or (resumed and leg and answer.endswith(leg)) else answer
+
+    def unshown(self, text: str, fallback: str) -> str:
+        """Only complete stretches at the end of this run belong to the answer."""
+        said = self._previous + [str(p["text"]).strip() for p in self._flow if p.get("type") == "text"]
+        for i in range(len(said)):
+            prefix = "\n\n".join(said[i:])
+            if text == prefix or text.startswith(prefix + "\n\n"):
+                return text[len(prefix):].strip()
+        return fallback
 
     def _open_text(self, text: str) -> str:
         """The part of *text* no closed stretch covers: what is being said now.
@@ -535,8 +550,10 @@ class DurablePresentation:
         if thinking is not None:  # a call thinks before it speaks or asks for a tool
             self._place(flow, thinking)
         closed, rest = self._closed, self._open_text(body)
-        if settled and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
+        if settled and rest and self._closed and body.startswith(self._closed) and "\n\n" not in self._closed[-2:] + rest[:2]:
             rest = body  # the answer only begins with the same words
+        if settled or notice:
+            rest = self.unshown(body, rest)
         if self._arm_close:
             stretch = rest.strip()
             if stretch:
@@ -1173,7 +1190,9 @@ async def _stream_langgraph_events(
                                             "steps": _pp["steps"],
                                             "waiting": _pp["waiting"],
                                         })
-                        if _resume_task.done():
+                        # Delivery yields while a batch is being written. The graph
+                        # can finish with more events queued during those writes.
+                        if _resume_task.done() and _resume_q.empty():
                             break
                         # Never raises the run's own end: a run that failed or
                         # was stopped has its last words in the queue still,
@@ -1969,7 +1988,7 @@ async def _stream_langgraph_events(
                     logger.debug("[SSE] add_usage skipped for %s", session_id, exc_info=True)
             if stream_error and not interrupted:
                 content_acc = stream_error
-            notice = content_acc if failed and not interrupted else ""
+            notice = _durable.unshown(content_acc, content_acc) if failed and not interrupted else ""
             _done_payload = {
                 "notice": notice,
                 "tokens": total_tokens,
@@ -1990,9 +2009,12 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
+            # Preserve the run's own boundaries. It may start before the
+            # checked answer, or after its first part on approval resume.
+            presented = _durable.presented(_narration_acc, content_acc, _is_resume)
             settled = not interrupted and not _run_cut and not failed
             written = await _durable.commit(
-                partial if notice else content_acc, force=True, settled=settled, notice=notice,
+                partial if notice else presented, force=True, settled=settled, notice=notice,
             )
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
@@ -2079,7 +2101,7 @@ async def _stream_langgraph_events(
                     "steps": list(_pp["steps"]),
                     "waiting": bool(_pp["waiting"]),
                 })
-                await _durable.commit(content_acc, force=True)
+                await _durable.commit(presented, force=True)
                 yield await emit_j("task_plan", {
                     "steps": _pp["steps"],
                     "waiting": _pp["waiting"],

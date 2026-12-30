@@ -52,23 +52,11 @@ def _word_title(problem: dict, lang: str) -> None:
 
 
 def _word_advisory(problem: dict, lang: str) -> None:
-    """An advisory no release fixes yet (live, 12 Dec 2026: four orjson
-    advisories told the owner to "see the version that fixes it") says so in
-    the page's language: no fixed version released yet, the installed
-    version, what Kazma does meanwhile (``todo``), and that it closes when a
-    fixed version is released and installed (``resolved``). One copy of the
-    words: ``advisory_words``, which Settings -> Packages shows too."""
-    if problem.get("source") != "advisory" or problem.get("fix"):
-        return
-    from kazma_ui.advisory_words import advisory_words
+    from kazma_ui.i18n import t
 
-    words = advisory_words({"package": str(problem.get("title") or "").split(":", 1)[0],
-                            "version": problem.get("version"), "fixed": "",
-                            "direct": problem.get("reason") == "no_fix_direct",
-                            "brought_by": problem.get("names") or ()}, lang)
-    problem["todo"] = f"{words['state']} {words['meanwhile']}".strip()
-    problem["resolved"] = words["resolved"]
-    problem["names"] = []  # said in the sentence
+    if problem.get("source") == "advisory":
+        problem["todo"], problem["detail"] = problem["detail"], ""
+        problem["resolved"] = t("packages.advisory.closes", lang)
 
 
 def word_problem(problem: dict, lang: str) -> None:

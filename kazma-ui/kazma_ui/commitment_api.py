@@ -92,6 +92,8 @@ def create_commitment_router() -> APIRouter:
     def _not_held(c: object) -> JSONResponse:
         """A lesson of this space decided already (confirmed and applied,
         rejected, expired): no longer held, so nothing is changed."""
+        if (getattr(c, "result", None) or {}).get("code") == "turn_forgotten":
+            return _refusal(409, "turn_forgotten", "turn forgotten", getattr(c, "commitment_id", ""))
         status = str(getattr(c, "status", "") or "")
         return JSONResponse(
             {"error": f"this lesson is no longer held for confirmation (it is {status})",
@@ -130,10 +132,15 @@ def create_commitment_router() -> APIRouter:
         applied = False
         try:
             if agent_id:
+                refusal: list[str] = []
                 applied = await asyncio.to_thread(
                     apply_agent_mutation, agent_id, delta, commitment_id=commitment_id,
-                    space=c.tenant_id or None,
+                    space=c.tenant_id or None, source=slots.get("source"), turn_space=slots.get("turn_space"),
+                    replaces=slots.get("replaces"), question_hashes=tuple(slots.get("question_hashes") or ()),
+                    prior=slots.get("also_from"), refusal=refusal,
                 )
+                if refusal:
+                    return _refusal(409, refusal[0], "turn forgotten", commitment_id)
             elif worker_name:
                 si = get_self_improvement()
                 if si is not None:

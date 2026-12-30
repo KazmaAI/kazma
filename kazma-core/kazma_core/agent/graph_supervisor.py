@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from copy import deepcopy
 from typing import Any
 
 from kazma_core.agent.answer_quality import (
@@ -412,6 +413,7 @@ async def supervisor_node(
             "consecutive_refusals": 0,
             "refused_signatures": [],
             "tool_argument_rechecks": 0,
+            "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
             # delegated task keeps what its delegating turn carried, a
             # mission's next wave its own; an approval resume keeps it
@@ -1813,6 +1815,7 @@ async def supervisor_node(
                 logger.debug("[Supervisor] deep research route hint skipped", exc_info=True)
 
     # ── Steer: hard pause + soft drain, right before the LLM call ────
+    before_steer = len(messages)
     # HARD steer: if one is pending, fire a LangGraph interrupt so the
     # running turn pauses cleanly. The /api/chat/steer (mode=hard) / gateway
     # /steer! poller detects the pause and resumes via
@@ -1871,36 +1874,58 @@ async def supervisor_node(
                     # The person's message may answer the unknown-outcome question
                     # (retry / mark done / skip, EN and AR); anything else leaves the
                     # wait and is steering. It was never read (the 3a-3f review).
-                    from kazma_core.agent.task_parking import _advance_effect, _apply_effect_uncertain_answer, effect_asked
+                    from kazma_core.agent.task_parking import (
+                        _apply_effect_uncertain_answer,
+                        _effect_answer,
+                        effect_asked,
+                        refresh_effect_wait,
+                        same_effect_wait,
+                        save_effect_wait,
+                    )
+                    from kazma_core.db.pg_helpers import store_errors
+                    from kazma_core.db.sqlite_session import NotReadableError
 
                     wait, uid = led.waiting_on, state.get("turn_uid")
                     answered = uid and wait.get("answered_turn") == uid
-                    moved = _advance_effect(led)
-                    if moved and not _get_ledger_store().save(led):
-                        logger.warning("[Supervisor] plan changed before the card decision could be saved")
-                        return _get_ledger_store().active_for(_steer_tid), []
-                    if answered and led.waiting_on:
-                        return led, None
-                    if led.waiting_on and effect_asked(wait) and _apply_effect_uncertain_answer(led, last_user_content):
-                        if led.waiting_on:
-                            led.waiting_on["answered_turn"] = uid
-                        if not _get_ledger_store().save(led):
-                            logger.warning("[Supervisor] plan changed before the effect answer could be saved")
-                            from kazma_core.agent.task_check import _said, _word
-                            from kazma_core.agent.task_parking import _format_effect_uncertain_question
+                    original = deepcopy(wait)
+                    try:
+                        failed = refresh_effect_wait(led) is None
+                        if not failed and answered and led.waiting_on:
+                            return led, None
+                        if not failed and led.waiting_on and effect_asked(wait):
+                            before_answer = deepcopy(wait)
+                            if _apply_effect_uncertain_answer(led, last_user_content):
+                                if led.waiting_on:
+                                    led.waiting_on["answered_turn"] = uid
+                                if not save_effect_wait(led, before_answer):
+                                    failed, original = True, None
+                                elif led.waiting_on:
+                                    return led, None  # another action is still open
+                                elif len(wait.get("choices", {})) > 1:
+                                    not_an_answer = "Interrupted actions: " + ", ".join(
+                                        f"{tool} ({ref}): {'retry' if act == 'retry' else 'do not repeat'}"
+                                        for ref, (_, tool, act) in wait["choices"].items())
+                    except (*store_errors(), LookupError, NotReadableError):
+                        failed = True
+                        if effect_asked(original) and _effect_answer(last_user_content):
+                            original = None  # A failed answer must not go to the model.
+                    if failed:
+                        from kazma_core.agent.task_check import _said, _word
+                        from kazma_core.agent.task_parking import _format_effect_uncertain_question
 
-                            current = _get_ledger_store().active_for(_steer_tid)
-                            reply = _said(last_user_content, lambda lang: _word(lang, "task.answer_stopped"))
-                            if current and current.task_id == led.task_id and current.waiting_on.get("kind") == "effect_uncertain":
-                                reply = _format_effect_uncertain_question(current, tool_name=current.waiting_on.get("tool", ""))
-                            messages.append({"role": "assistant", "content": reply})
-                            return current, None
-                        if led.waiting_on:
-                            return led, None  # another action is still open
-                        if len(wait.get("choices", {})) > 1:
-                            not_an_answer = "Interrupted actions: " + ", ".join(
-                                f"{tool} ({ref}): {'retry' if act == 'retry' else 'do not repeat'}"
-                                for ref, (_, tool, act) in wait["choices"].items())
+                        logger.warning("[Supervisor] plan changed or store unavailable before the effect answer could be saved")
+                        current = _get_ledger_store().active_for(_steer_tid)
+                        live = current and current.task_state not in ("done", "stopped", "failed")
+                        if original is not None and same_effect_wait(current, led, original):
+                            return current, []  # Unchanged plan, e.g. a card answer could not be recorded.
+                        key = "task.answer_changed" if live else "task.answer_stopped"
+                        reply = _said(last_user_content, lambda lang: _word(lang, key))
+                        if (live and current.task_id == led.task_id and current.asker == led.asker
+                                and current.waiting_on.get("kind") == "effect_uncertain"):
+                            reply = _format_effect_uncertain_question(current, tool_name=current.waiting_on.get("tool", ""))
+                        messages.append({"role": "assistant", "content": reply})
+                        return None, None
+
                 if led.waiting_on and led.waiting_on.get("kind") == "answer" and led.waiting_on.get("ref") == "read_only":
                     from kazma_core.agent.task_check import apply_read_only_answer
 
@@ -1920,6 +1945,9 @@ async def supervisor_node(
 
             _active_task_ledger, _durable_steers = await asyncio.to_thread(_load_and_drain_task)
             if _durable_steers is None:
+                if _active_task_ledger is None:
+                    return {**breaker_reset, **intent_patch, **_ec("task_wait_changed"),
+                            "next_node": NodeName.RESPOND, "messages": messages}
                 # Task check asks the next question before another model or tool call.
                 return {**breaker_reset, **intent_patch, "next_node": NodeName.RESPOND, "messages": messages}
             for _st in _durable_steers:
@@ -1957,6 +1985,10 @@ async def supervisor_node(
         # A steer arriving after TASK_CHECK is a new instruction.
         tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
+
+    checked = state.get("checked_answer") if iteration else ""
+    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+        checked = breaker_reset["checked_answer"] = ""
 
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
@@ -2082,7 +2114,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1 and not checking_answer),
+                        emit_deltas=(attempt == 1 and not checking_answer and not checked),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2234,7 +2266,7 @@ async def supervisor_node(
                     _served_by.append(fb_model)
                     _served_clients.append(client)
                     if refused:
-                        if checking_answer:  # a confirmation gets no line about the filter
+                        if checking_answer and not response.tool_calls:  # filter bare confirmations
                             response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
@@ -2446,14 +2478,22 @@ async def supervisor_node(
     # Keep the receipt above, but never publish the check's thinking or a
     # partial acknowledgement. Restore the original answer before empty
     # recovery and before any consumer reads the terminal assistant message.
-    if checking_answer:
-        response.content = answer_addition(response.content or "", tail["content"])
+    if checking_answer or (checked and response.tool_calls):
+        first = tail["content"] if checking_answer else checked
+        response.content = answer_addition(response.content or "", first, after_tool=bool(response.tool_calls))
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
                                 last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
-        # A missing part that needs a tool goes on as an ordinary step.
         if response.content:
-            emit_token_delta("\n\n" + response.content, thread_id=state.get("thread_id"))
+            suffix = "\n\n" + response.content
+            emit_token_delta(suffix, thread_id=state.get("thread_id"))
+            for i in reversed(range(len(messages))):
+                if messages[i].get("role") == "assistant" and messages[i].get("content") == first:
+                    messages[i] = {**messages[i], "content": first + suffix}
+                    break
+            first += suffix
+            response.content = ""
+        breaker_reset["checked_answer"] = first
 
     # ── Task Ledger persistence: plan steps + declared next action ────
     # Deterministic extraction — no extra LLM call. The reply's plan fence
@@ -2599,6 +2639,7 @@ async def supervisor_node(
                 nudge_response = await invoke_llm_chat(
                     turn_llm,
                     messages=with_source_grounding(pruned_nudge_msgs),
+                    emit_deltas=not checked,
                     tools=[],
                     model=routed_model,
                     **(await chat_reasoning_kwargs(turn_llm)),

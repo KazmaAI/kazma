@@ -236,7 +236,7 @@ def test_control_lessons_read_for_the_bound_space_show_none_of_the_turns(env) ->
     assert si.apply_agent_mutation("supervisor", ALPHA_EARLIER, space=A)
 
     real = si._held_lessons
-    env.mp.setattr(si, "_held_lessons", lambda agent_id, space: real(agent_id, None))
+    env.mp.setattr(si, "_held_lessons", lambda agent_id, space, snapshot: real(agent_id, None, snapshot))
 
     async def as_it_was(question, answer, *, session, turn, tenant_id, asker=None, signal=None, previous="",
                         turn_uid=""):

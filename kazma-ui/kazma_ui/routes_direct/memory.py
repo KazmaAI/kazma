@@ -534,6 +534,8 @@ def register_memory_routes(self: Any) -> None:
             }
         except Exception as exc:
             return {"ok": False, "error": safe_error(exc), "beliefs": [], "episodes": []}
+    from kazma_core.memory.hygiene import belief_version
+
     @self.app.get("/api/memory/v2/beliefs")
     def _memory_v2_beliefs(q: str = "", limit: int = 50, offset: int = 0):
         """Active V2 beliefs (currently valid only), optional search.
@@ -605,7 +607,7 @@ def register_memory_routes(self: Any) -> None:
             sql = (
                 "SELECT id, subject, predicate, predicate_type, object, confidence, "
                 "structural_importance, valid_from, source_trust_weight, extraction_method, "
-                "access_count, last_accessed, supersedes_id"
+                "access_count, last_accessed, supersedes_id, tenant_id, metadata_json, valid_until, invalidated_at"
                 + where
                 + " ORDER BY (structural_importance * confidence * source_trust_weight) DESC LIMIT ? OFFSET ?"
             )
@@ -615,7 +617,10 @@ def register_memory_routes(self: Any) -> None:
             conn.close()
             matched_via = "fts" if (fts_ids is not None) else ("like" if query else None)
             return {
-                "beliefs": [dict(r) for r in rows],
+                "beliefs": [
+                    dict({k: r[k] for k in r.keys() if k not in ("metadata_json", "tenant_id", "valid_until", "invalidated_at")},
+                         version=belief_version(r)) for r in rows
+                ],
                 "total": int(total),
                 "offset": off,
                 "limit": lim,
@@ -691,7 +696,7 @@ def register_memory_routes(self: Any) -> None:
             conn.close()
             return {
                 "ok": True,
-                "belief": _belief_json_safe(row),
+                "belief": dict(_belief_json_safe(row), version=belief_version(row)),
                 "chain": chain,
                 "superseded_by": [dict(k) for k in kids],
             }
@@ -779,7 +784,7 @@ def register_memory_routes(self: Any) -> None:
             if conn is not None:
                 conn.close()
     @self.app.post("/api/memory/v2/beliefs/{belief_id}/invalidate")
-    def _memory_v2_belief_invalidate(belief_id: str):
+    def _memory_v2_belief_invalidate(belief_id: str, version: str | None = None):
         """Soft-invalidate the caller's belief and best-effort remove its Neo4j edge.
 
         Another tenant's id reads as not found. In a shared space another
@@ -798,7 +803,7 @@ def register_memory_routes(self: Any) -> None:
             conn.close()
         if refused:
             return {"ok": False, "error": refused, "code": refused, "belief_id": belief_id}
-        return invalidate_belief(belief_id, remove_graph=True, tenant_id=tid)
+        return invalidate_belief(belief_id, remove_graph=True, tenant_id=tid, version=version)
     @self.app.get("/api/memory/v2/entity-merges")
     def _memory_v2_entity_merges(limit: int = 50, offset: int = 0):
         """Pending entity merge quarantine list."""

@@ -682,6 +682,7 @@ def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[
     """Write the roll-up's text: a compare-and-set (module docstring). True
     when it was stored."""
     from kazma_core.memory.embedder import encode_text_to_blob, get_embedding_model_name
+    from kazma_core.memory.recall import _summaries_enabled
 
     blob = encode_text_to_blob(f"{title}\n{summary}")  # never inside the write transaction
     now = time.time()
@@ -689,6 +690,8 @@ def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[
         conn.commit()
     with conn:
         conn.execute("BEGIN IMMEDIATE")
+        if not _summaries_enabled():
+            return False
         ids = list(read)
         rows = conn.execute(
             f"SELECT id, status, updated_at FROM memory_summaries WHERE id IN ({','.join('?' for _ in ids)}) "
@@ -727,6 +730,7 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
     import asyncio
 
     from kazma_core.llm_provider import LLMError
+    from kazma_core.memory.recall import _summaries_enabled
     from kazma_core.memory.topic_summaries import _default_chat, _parse
 
     level = str(row["level"] or "")
@@ -752,10 +756,16 @@ async def rebuild_rollup(conn: sqlite3.Connection, row: sqlite3.Row, *, chat: An
         # The prompt names months in the operator's zone, a settings read:
         # built off the loop.
         messages = await asyncio.to_thread(_messages, level, row, live)
+        if not await asyncio.to_thread(_summaries_enabled):
+            return True
         parsed = _parse(await chat(messages), words=_ROLLUP_WORDS)
     except LLMError as exc:
+        if not await asyncio.to_thread(_summaries_enabled):
+            return True
         logger.warning("[summaries] the model call for roll-up %s failed: %s -- retried later", row["id"], exc)
         return False
+    if not await asyncio.to_thread(_summaries_enabled):
+        return True
     if parsed is None or parsed["skip"]:
         await asyncio.to_thread(_retire, conn, str(row["id"]), tenant, skipped=True)
         return True

@@ -691,7 +691,7 @@ def _held_process(tmp: Path, wait_s: float) -> Any:
         return None
     try:
         process = psutil.Process(int(text))
-        return None if process.status() == psutil.STATUS_ZOMBIE else process
+        return None if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) else process
     except psutil.Error:
         return None
 

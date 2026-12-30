@@ -1048,6 +1048,17 @@ async def _kb_run_crawl(msg, store, manager, thread_id, lib_id: str, url: str, *
     )
 
 
+def _kb_delete_id(kb_store: Any, tokens: list[str]) -> str:
+    """Accept a listed id or its local slug. Never delete by a guessed slug."""
+    from kazma_core.agent.command_catalog import command_ending
+
+    name, extra = command_ending(tokens, 1, identifier=True)
+    if not name or extra:
+        return ""
+    lib_id = kb_store.library_id_for(name)
+    return lib_id if name.lower() in (lib_id, lib_id.partition(".")[0]) else ""
+
+
 async def _try_kb_command(
     msg: IncomingMessage,
     store: SessionStore,
@@ -1259,10 +1270,10 @@ async def _try_kb_command(
 
     # ── /kb delete <id> ─────────────────────────────────────────────
     if sub == "delete":
-        if len(tokens) < 2:
-            await _reply("⚠️ Usage: `/kb delete <library_id>`")
+        lib_id = _kb_delete_id(kb_store, tokens)
+        if not lib_id:
+            await _reply("Nothing changed. Send only `/kb delete <library_id>` with the id from `/kb list`.")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
         if not await asyncio.to_thread(kb_store.get_library, lib_id):
             await _reply(f"⚠️ Library `{lib_id}` not found.")
             return True

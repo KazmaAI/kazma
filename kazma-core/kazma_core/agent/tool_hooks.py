@@ -51,6 +51,7 @@ class ToolHookEvent:
     tool_name: str
     tool_input: dict[str, Any] = field(default_factory=dict)
     tool_response: dict[str, Any] | None = None
+    full_tool_name: str = ""
 
 
 @dataclass
@@ -93,20 +94,20 @@ def clear_tool_hooks() -> None:
     _post_hooks.clear()
 
 
-def matcher_hits(pattern: str, tool_name: str) -> bool:
+def matcher_hits(pattern: str, tool_name: str, full_tool_name: str = "") -> bool:
     """True when *pattern* matches *tool_name*.
 
     ``*`` matches all. ``a|b`` is alternation. Each part is an ``fnmatch``
     glob (so ``file_*`` works).
     """
     pat = (pattern or "*").strip()
-    name = tool_name or ""
+    names = (tool_name, full_tool_name) if full_tool_name else (tool_name or "",)
     if not pat or pat == "*":
         return True
     for part in (p.strip() for p in pat.split("|")):
         if not part:
             continue
-        if part == "*" or fnmatch.fnmatch(name, part) or name == part:
+        if any(fnmatch.fnmatch(name, part) or name == part for name in names):
             return True
     return False
 
@@ -352,6 +353,8 @@ async def _call_command_hook(entry: dict[str, Any], event: ToolHookEvent) -> Too
         "tool_name": event.tool_name,
         "tool_input": event.tool_input,
     }
+    if event.full_tool_name:
+        payload["full_tool_name"] = event.full_tool_name
     if event.tool_response is not None:
         payload["tool_response"] = event.tool_response
     stdin = json.dumps(payload, ensure_ascii=False)
@@ -397,6 +400,7 @@ def _iter_command_entries(raw: list[Any]) -> list[dict[str, Any]]:
 async def apply_pre_tool_hooks(
     tool_name: str,
     arguments: dict[str, Any],
+    *, full_tool_name: str = "",
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Run PreToolUse hooks.
 
@@ -420,6 +424,7 @@ async def apply_pre_tool_hooks(
     event = ToolHookEvent(
         hook_event_name="PreToolUse",
         tool_name=tool_name,
+        full_tool_name=full_tool_name,
         tool_input=dict(args),
     )
 
@@ -439,14 +444,14 @@ async def apply_pre_tool_hooks(
         return None
 
     for matcher, fn in python_hooks:
-        if not matcher_hits(matcher, tool_name):
+        if not matcher_hits(matcher, tool_name, full_tool_name):
             continue
         denied = await _apply(await _call_python_hook(fn, event))
         if denied is not None:
             return denied, args
 
     for entry in command_entries:
-        if not matcher_hits(str(entry.get("matcher") or "*"), tool_name):
+        if not matcher_hits(str(entry.get("matcher") or "*"), tool_name, full_tool_name):
             continue
         denied = await _apply(await _call_command_hook(entry, event))
         if denied is not None:
@@ -459,6 +464,7 @@ async def apply_post_tool_hooks(
     tool_name: str,
     arguments: dict[str, Any],
     result: dict[str, Any],
+    *, full_tool_name: str = "",
 ) -> dict[str, Any]:
     """Run PostToolUse hooks. Appends ``extra`` notes. Never raises."""
     if not isinstance(result, dict):
@@ -481,6 +487,7 @@ async def apply_post_tool_hooks(
     event = ToolHookEvent(
         hook_event_name="PostToolUse",
         tool_name=tool_name,
+        full_tool_name=full_tool_name,
         tool_input=dict(arguments or {}),
         tool_response={
             "content": str(result.get("content") or "")[:8000],
@@ -495,12 +502,12 @@ async def apply_post_tool_hooks(
             extras.append(note[:_MAX_EXTRA_CHARS])
 
     for matcher, fn in python_hooks:
-        if not matcher_hits(matcher, tool_name):
+        if not matcher_hits(matcher, tool_name, full_tool_name):
             continue
         await _collect(await _call_python_hook(fn, event))
 
     for entry in command_entries:
-        if not matcher_hits(str(entry.get("matcher") or "*"), tool_name):
+        if not matcher_hits(str(entry.get("matcher") or "*"), tool_name, full_tool_name):
             continue
         await _collect(await _call_command_hook(entry, event))
 

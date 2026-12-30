@@ -17,16 +17,16 @@ def restore_paused() -> bool:
     return bool(get_config_store().get("system.x.restore_paused", False)) or pending()
 
 
-def pause_restored_publishing() -> None:
+def pause_restored_publishing(*, fresh: bool = False) -> None:
     """Mark every new build paused before restored queues can run."""
     from kazma_core.config_store import get_config_store
-    from kazma_core.x_api.publication_store import get_publication_store
+    from kazma_core.x_api.publication_store import _PublicationStore, get_publication_store
 
     get_config_store().batch_set([
         ("system.x.restore_paused", True, "system"),
         ("system.x.restore_verification_after", time.time(), "system"),
     ])
-    store = get_publication_store()
+    store = _PublicationStore() if fresh else get_publication_store()
     with store._connection(transaction=True) as conn:
         conn.execute("UPDATE x_operations SET state = CASE WHEN state = 'sending' THEN 'outcome_unknown' "
                      "ELSE 'awaiting_approval' END, reason = 'Restored publication: review account and reschedule; no automatic replay.', "
@@ -37,9 +37,9 @@ def pause_restored_publishing() -> None:
         conn.execute("UPDATE x_threads SET state = 'review', revision = revision + 1, token = '', expires_at = 0, "
                      "owner = '', lease_until = 0, updated_at = ? WHERE state NOT IN ('published', 'cancelled')", (time.time(),))
 
-    from kazma_core.x_api.schedule import get_x_scheduled_store
+    from kazma_core.x_api.schedule import XScheduledStore, get_x_scheduled_store
 
-    legacy = get_x_scheduled_store()
+    legacy = XScheduledStore() if fresh else get_x_scheduled_store()
     with legacy._lock:
         conn = legacy._connect()
         try:

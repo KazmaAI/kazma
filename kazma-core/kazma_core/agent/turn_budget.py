@@ -279,6 +279,7 @@ def _reply_update(values: dict[str, Any], input_state: Any, text: str, *,
     never count it as a turn that failed."""
     return {
         "messages": _reply_messages(values, input_state, text),
+        "checked_answer": "",
         "turn_failed": failed,
         "error_message": text if failed else "",
         "tool_calls_pending": [],
@@ -339,7 +340,14 @@ async def _end_timed_out_segment(
     def timed_reply(values: dict[str, Any]) -> str:
         source = input_state if isinstance(input_state, dict) and input_state.get("messages") else values
         asked = extract_latest_user_text(list(source.get("messages") or []), image_marker=False)
-        return _timed_out_text(budget, asked)
+        first = values.get("checked_answer") if _user_turns(source.get("messages", [])) <= _user_turns(values.get("messages", [])) else ""
+        if first:
+            from kazma_core.agent.plan_fence import running_turn
+            old = next((m for m in running_turn(values.get("messages")) if m.get("role") == "assistant" and m.get("content") == first), None)
+            if old is None:
+                return _timed_out_text(budget, asked)
+            values["messages"] = [m for m in values.get("messages", []) if m is not old]
+        return (first + "\n\n" if first else "") + _timed_out_text(budget, asked)
 
     logger.error(
         "[turn] timed out after %ds (limit from %s, thread=%s); the run was cancelled",

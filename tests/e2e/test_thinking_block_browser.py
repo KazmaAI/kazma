@@ -449,9 +449,10 @@ def test_only_a_reader_or_a_jump_of_the_page_leaves_the_chats_end(harness: Harne
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("earlier", [0, 200], ids=["new chat", "long chat"])
-@pytest.mark.parametrize(("end", "lang"), [("done", "en"), ("done", "ar"), ("stopped", "en")])
+@pytest.mark.parametrize(("end", "lang"), [("done", "en"), ("done", "ar"), ("stopped", "en"), ("words, done", "en"), ("words, done", "ar")])
 def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: int, end: str, lang: str) -> None:
-    """The blocks close above the answer; its lines stay where they are. A click that opens one moves no reader, nor a lower view."""
+    """The blocks close above the answer; its lines stay where they are, also when its last words come in the same moment.
+    A click that opens one moves no reader, nor a lower view."""
     with _steady(harness, lang, size) as page:
         def seen(height: int = 800) -> dict[str, Any]:
             page.set_viewport_size({"width": SIZES[size][0], "height": height})
@@ -461,7 +462,8 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
             if (n) { s.next('before'); s.send('token', { content: 'An older line.\\n\\n'.repeat(n) }); s.send('done'); s.next('steady'); }
             s.run(); }""", earlier)
         before = seen()
-        page.evaluate("(end) => window.steady.send(end, { content: 'Tuesday.' })", end)
+        page.evaluate("""([words, end]) => { const s = window.steady; if (words) { s.send('token', { content: ' At ten.' }); void s.chat.scrollHeight; }
+            s.send(end, { content: words ? 'Tuesday. At ten.' : 'Tuesday.' }); }""", ["words" in end, end.split()[-1]])
         after = seen()
         assert (before["shown"], before["below"] <= 2, after["shown"]) == (CALLS[lang], True, ["", "", ""]), (before, after)
         assert abs(after["words"] - before["words"]) <= 2, (before, after)

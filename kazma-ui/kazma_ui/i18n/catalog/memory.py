@@ -2709,6 +2709,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الإجراء",
         "en": "action",
     },
+    "memory.page.fact_changed": {"ar": "تغيّرت هذه الحقيقة. راجعها قبل إزالتها.", "en": "This fact changed. Review it before removing it."},
+    "memory.page.undo_changed": {"ar": "تغيّرت الذاكرة، فلم تُستعد الحقيقة.", "en": "Memory changed. The fact was not restored."},
+    "memory.page.undo_counts": {"ar": "عدد الحقائق المستعادة {restored}.", "en": "Restored {restored}."},
+    "memory.page.undo_skipped": {"ar": "عدد الحقائق التي لم تُستعد {skipped}.", "en": "Skipped {skipped}."},
     "memory.page.undo_failed": {
         "ar": "فشل التراجع",
         "en": "Undo failed",

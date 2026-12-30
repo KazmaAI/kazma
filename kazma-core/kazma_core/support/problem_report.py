@@ -149,13 +149,7 @@ def _problems() -> list[str]:
 
 
 def _state(problem: dict[str, Any]) -> str:
-    """An advisory's state beside its title: the release that fixes it, or
-    that none is released yet (the day one is, the report says so)."""
-    if problem.get("source") != "advisory":
-        return ""
-    if problem.get("fix"):
-        return f" -- fixed in {problem['fix']}"
-    return f" -- no fixed version released yet (installed {problem.get('version') or '?'})"
+    return " -- " + problem["detail"] if problem.get("source") == "advisory" else ""
 
 
 #: A chat the person chose to include: its last messages, each cut.

@@ -15,10 +15,7 @@ Strategy (v1, "SQLite-portable"):
     (:func:`kazma_core.memory.backup._backup_one`). These are the portable
     SQLite files, copied as-is regardless of source backend.
   * **Postgres shared-state** (settings, chat_sessions, checkpoints): when
-    the source backend is Postgres, these live in Postgres, NOT SQLite. v1
-    reads them through their store APIs and writes SQLite copies into the
-    bundle so the target can ingest them uniformly. (When the source is
-    already SQLite, the file copy above already captures them.)
+    the source backend is Postgres, a custom-format dump carries these tables.
   * **The data dir's other entries** (``assets/``): everything
     :func:`kazma_core.store_registry.carried_in_bundle` says travels --
     the swarm's worker registry and templates, attachments, documents,
@@ -46,10 +43,14 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
+from kazma_core.errors import described_error
 from kazma_core.migration.bundle import (
     BUNDLE_VERSION,
+    _PG_FAILURES,
     Manifest,
+    incomplete_parts,
     render_meta_env,
     sha256_file,
     sweep_working_folders,
@@ -64,9 +65,7 @@ __all__ = ["ExportRefused", "export_bundle"]
 
 
 class ExportRefused(RuntimeError):
-    """The export was not made: the data folder it would read holds no Kazma
-    installation, or the bundle (the vault and its key) could not be made
-    readable by this account only."""
+    """No usable export was made. An incomplete archive may remain."""
 
 
 def _installation_problem(data_dir: Path, backend: str) -> str | None:
@@ -81,9 +80,14 @@ def _installation_problem(data_dir: Path, backend: str) -> str | None:
     """
     if not data_dir.is_dir():
         return f"There is no Kazma data folder at {data_dir}."
+    from kazma_core.env_files import env_file_ladder
     from kazma_core.store_registry import STORES
 
     if any((data_dir / name).is_file() for name in STORES):
+        env = data_dir.parent / ".env"
+        if (env.is_file() and env.resolve() not in [read.resolve() for read in env_file_ladder()]
+                and any(f"KAZMA_{key}" in env.read_text(encoding="utf-8", errors="replace") for key in ("SECRET", "VAULT_KEY", "DATABASE_URL"))):
+            return f"The settings file {env} was not read: it names the database and holds the vault's key."
         return None
     return (f"{data_dir} holds no Kazma installation: none of Kazma's stores is there "
             f"(settings backend {backend}).")
@@ -138,6 +142,12 @@ _SETTINGS_ROWS = "settings_rows.json"
 _SKIP_INSIDE = frozenset({"__pycache__", "node_modules"})
 
 
+def _database_error(message: str, exc: Exception) -> str:
+    # The manifest travels: plain words and a reference, never the diagnostics.
+    info = described_error(message, exc, level=logging.WARNING)
+    return f"{message} ({info.code}, ref: {info.ref})."
+
+
 def export_bundle(
     out_path: str | Path,
     *,
@@ -169,7 +179,7 @@ def export_bundle(
     if problem:
         raise ExportRefused(
             f"{problem} Run `kazma migrate export` from the install's folder, or set "
-            "KAZMA_DATA_DIR to its kazma-data folder. Nothing was written."
+            "KAZMA_DATA_DIR to its kazma-data folder and KAZMA_ENV_FILE to its .env. Nothing was written."
         )
     _log(f"Source: data folder {data_dir}, settings backend {source_backend}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -195,12 +205,14 @@ def export_bundle(
         shutil.rmtree(staging, ignore_errors=True)
     (staging / "data").mkdir(parents=True)
 
+    failures: list[str] = []
     # 1. config.yaml — full settings (vault refs preserved, not plaintext).
     _log("Exporting config (ConfigStore.export_yaml)…")
     try:
         config_yaml = get_config_store().export_yaml()
         (staging / "config.yaml").write_text(config_yaml, encoding="utf-8")
     except Exception as exc:
+        failures.append("config could not be exported")
         logger.warning("[migrate:export] config export failed: %s", exc)
     # 1b. The settings ROWS, each whole, as stored (vault pointers, never
     #     plaintext). config.yaml merges every row into one nested document
@@ -217,6 +229,7 @@ def export_bundle(
                 for key, value in (values or {}).items()]
         (staging / _SETTINGS_ROWS).write_text(_json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     except Exception as exc:
+        failures.append("settings rows could not be exported")
         logger.warning("[migrate:export] settings rows export failed: %s", exc)
 
     # 2. workspaces.db — dedicated file holding ONLY the workspaces table,
@@ -225,6 +238,7 @@ def export_bundle(
     try:
         manifest.source_workspace_root = _export_workspaces(staging / "data" / _WORKSPACES_BUNDLE_NAME)
     except Exception as exc:
+        failures.append("workspaces could not be exported")
         logger.warning("[migrate:export] workspaces export failed: %s", exc)
 
     # 2b. The Knowledge Library is its own store, knowledge.db (Knowledge
@@ -243,14 +257,17 @@ def export_bundle(
         try:
             src = Path(getattr(paths, resolver_name)())
         except Exception:
+            failures.append(f"{arc_name} could not be located")
             continue
         if not src.exists():
-            if src.is_symlink():
+            if src.is_symlink() or not src.parent.exists():
                 away.append(src.name)
             continue
         _log(f"Copying {src.name}…")
         if _safe_copy(src, staging / "data" / arc_name):
             manifest.table_counts[arc_name] = _count_tables(src)
+        else:
+            failures.append(f"{arc_name} could not be copied")
 
     # 4. Data-dir DBs (no dedicated resolver), then declared families whose
     #    file names are built at runtime (per-tenant checkpoints).
@@ -267,11 +284,14 @@ def export_bundle(
             _log(f"Copying {name}…")
             if _safe_copy(src, staging / "data" / name):
                 manifest.table_counts[name] = _count_tables(src)
+            else:
+                failures.append(f"{name} could not be copied")
 
-    # 5. Postgres shared-state → SQLite for portability (v1).
-    #    settings.db / chat_sessions.db / checkpoints may live in Postgres.
-    if is_postgres():
-        _log("Source is Postgres — dumping shared-state tables to SQLite…")
+    if manifest.table_counts.get("vault.db", {}).get("secrets") and not (os.environ.get("KAZMA_VAULT_KEY") or "").strip():
+        failures.append("the vault's key (set KAZMA_VAULT_KEY)")
+
+    # 5. The shared tables live only in the source database.
+    if source_backend == "postgres":
         _dump_postgres_shared_state(staging, manifest, _log)
 
     # 6. The data dir's other entries, verbatim under assets/: the swarm's
@@ -282,7 +302,7 @@ def export_bundle(
     #    folders, and everything else stayed behind.
     _export_data_dir_files(
         data_dir, staging / "assets", manifest, _log,
-        lean=not include_assets, skip=out_path.resolve(), away=sorted(set(away)),
+        lean=not include_assets, skip=out_path.resolve(), away=sorted(set(away)), failures=failures,
     )
 
     # 6b. Document store — documents.db (consistent snapshot) + the immutable
@@ -296,9 +316,13 @@ def export_bundle(
         # A missing quarantine blob used to be logged and then forgotten.
         # verify() treated the zip as valid because the absent file was
         # never hashed. Record the failure so verify refuses the bundle.
-        logger.warning("[migrate:export] document store export failed: %s", exc)
-        manifest.table_counts["_document_store"] = {"error": str(exc)[:300]}
-        _log(f"  ⚠ document store incomplete: {exc}")
+        # The document catalog may have failed on the same database connection.
+        lost = type(exc).__module__.startswith("psycopg")
+        detail = _database_error("Document database unavailable", exc) if lost else str(exc)
+        logger.warning("[migrate:export] document store export failed: %s", detail)
+        titles = getattr(exc, "titles", "")  # for the person, never for the log
+        manifest.table_counts["_document_store"] = {"error": (detail + titles)[:600]}
+        _log(f"  ⚠ document store incomplete: {detail}")
 
     # 7. meta.env — vault key (so vault.db decrypts) + public url.
     meta = {
@@ -312,6 +336,9 @@ def export_bundle(
     # account only while it is there (the one env-file writer).
     from kazma_core.env_files import write_env_text
 
+    problems = incomplete_parts(manifest.table_counts)
+    if problems and out_path.exists():
+        out_path = out_path.with_name(f"{out_path.stem}.incomplete-{uuid4().hex[:8]}{out_path.suffix}")
     write_env_text(staging / "meta.env", render_meta_env(meta))
     try:
         _finish_bundle(staging, out_path, manifest, meta, _log)
@@ -319,6 +346,13 @@ def export_bundle(
         (staging / "meta.env").unlink(missing_ok=True)
 
     shutil.rmtree(staging, ignore_errors=True)
+    if problems:
+        advice = "Fix the reported problems"
+        if manifest.table_counts.get("_postgres_dump", {}).get("error"):
+            advice = ("Check the database connection and client version, install compatible "
+                      "Postgres client tools or set KAZMA_DB_CONTAINER (PATH takes precedence)")
+        raise ExportRefused("\n".join(problems) + f"\nYou can delete the incomplete bundle at {out_path}. "
+                            f"Keep the source installation. {advice}, then export again.")
     _log(f"Bundle written: {out_path} ({out_path.stat().st_size // 1024} KB)")
     return out_path
 
@@ -385,6 +419,7 @@ def _export_data_dir_files(
     lean: bool,
     skip: Path,
     away: list[str] | None = None,
+    failures: list[str] | None = None,
 ) -> None:
     """Copy every data-dir entry a bundle carries into *dest* (``assets/``).
 
@@ -403,7 +438,7 @@ def _export_data_dir_files(
     from kazma_core.store_registry import carried_in_bundle
     from kazma_core.workspace.real_paths import inside, is_linked
 
-    failures: list[str] = []
+    failures = list(failures or ())
     links: list[str] = list(away or ())
     failures += [f"{name} (a link that leads nowhere: is its disk away?)" for name in away or ()]
     root = data_dir.resolve()
@@ -421,13 +456,13 @@ def _export_data_dir_files(
         log(f"  ⚠ {len(links)} link(s) are left out, and what they lead to is not in the bundle: {named(links, most=5)}")
     if failures:
         logger.warning(
-            "[migrate:export] %d file(s) could not be read: %s",
+            "[migrate:export] %d part(s) are missing: %s",
             len(failures), ", ".join(failures[:20]),
         )
         manifest.table_counts["_files"] = {
-            "error": f"{len(failures)} file(s) could not be read: " + ", ".join(failures[:10])
+            "error": f"{len(failures)} part(s) are missing: " + ", ".join(failures[:10])
         }
-        log(f"  ⚠ {len(failures)} file(s) could not be read")
+        log(f"  ⚠ {len(failures)} part(s) are missing")
 
 
 def _copy_carried(src: Path, dest: Path, rel: str, failures: list[str], skip: Path, links: list[str]) -> None:
@@ -581,6 +616,8 @@ def _export_document_store(
         _export_postgres_document_content(dsn, root, staging, manifest, _log)
         return
     db_src = root / "documents.db"
+    if not root.exists() and (os.path.lexists(root) or not root.parent.exists()):
+        raise RuntimeError("its folder is not there: is its disk away?")
     if not db_src.exists():
         _log("  (no documents.db — skipping document store)")
         return
@@ -640,11 +677,10 @@ def _export_document_store(
                 damaged.append(rel)
             blob_count += 1
         if missing_blobs:
-            sample = ", ".join(missing_blobs[:3])
-            raise RuntimeError(
-                "document store is incomplete; referenced blob(s) are missing: "
-                f"{sample}"
-            )
+            from contextlib import closing
+            from kazma_core.documents.backup import _open_snapshot
+            with closing(_open_snapshot(db_dest)) as catalog:
+                _missing_documents(catalog, set(missing_blobs))
         manifest_count = 0
         # Settled as needing reprocessing, a version requires no parse: a
         # damaged one is left out of the bundle (recheck 7, B2).
@@ -679,6 +715,33 @@ def _export_document_store(
     except Exception as exc:
         logger.warning("[migrate:export] document content copy failed: %s", exc)
         raise
+
+
+def _missing_documents(catalog, missing: set[str]) -> None:
+    from kazma_core.documents.backup import object_places
+    from kazma_core.documents.storage import blob_rels, manifest_rels
+
+    rows = catalog.execute("""
+        SELECT d.tenant_id,d.id,d.title,r.ver,b.storage_kind,b.sha256 FROM documents d
+        JOIN (SELECT tenant_id,document_id,id AS ver,source_blob_id AS blob FROM document_versions
+              UNION ALL SELECT tenant_id,document_id,NULL,blob_id FROM document_artifacts) r
+          ON r.tenant_id=d.tenant_id AND r.document_id=d.id
+        LEFT JOIN document_blobs b ON b.tenant_id=r.tenant_id AND b.id=r.blob
+        WHERE d.deleted_at IS NULL ORDER BY d.title,d.id""")
+    titles = {}
+    for tenant, doc, title, ver, kind, sha in rows:
+        places = set(object_places(manifest_rels, tenant, doc, ver) or ()) if ver else set()
+        if sha:
+            places.update(object_places(blob_rels, tenant, kind, sha) or ())
+            if ver and kind == "quarantine":
+                places.update(object_places(blob_rels, tenant, "originals", sha) or ())
+        if places & missing:
+            shown = "".join(c if c.isprintable() else " " for c in str(title))
+            titles[tenant, doc] = " ".join(shown.split())[:60] or doc
+    error = RuntimeError(f"document store is incomplete: {len(titles)} document(s) missing a referenced blob or "
+                         "manifest. Put the files back or delete these documents and export again")
+    error.titles = ": " + ", ".join(list(titles.values())[:5])
+    raise error
 
 
 def _export_postgres_document_content(
@@ -723,9 +786,8 @@ def _export_postgres_document_content(
         copied += 1
     say_left_out("migrate:export", left_out)
     if missing:
-        raise RuntimeError(
-            "document store is incomplete; referenced file(s) are missing: " + ", ".join(missing[:3])
-        )
+        with psycopg.connect(dsn) as catalog:
+            _missing_documents(catalog, set(missing))
     if damaged:
         raise RuntimeError(
             "document store has damaged file(s) that do not match their digest: " + ", ".join(damaged[:3])
@@ -748,32 +810,33 @@ def _dump_postgres_shared_state(
     writes ``data/postgres.dump`` into the bundle so the importer can
     ``pg_restore`` it into a target Postgres.
 
-    Best-effort at the bundle level: a failure here logs + continues, because
-    the SQLite files (vault, memory, cron) are still valuable on their
-    own. The importer will warn that the Postgres dump is missing.
+    Keep an incomplete archive for inspection, but refuse the move.
     """
-    try:
-        from kazma_core.db.backend import get_database_url
-        from kazma_core.migration.pg_bridge import PgToolNotFound, dump_database
+    from kazma_core.db.backend import get_database_url
+    from kazma_core.db.pg_backup import _is_valid_dump
+    from kazma_core.migration.pg_bridge import PgToolNotFound, dump_database
 
-        dsn = get_database_url() or ""
+    dest = staging / "data" / "postgres.dump"
+    try:
+        dsn = get_database_url()
         if not dsn:
-            _log("  (no KAZMA_DATABASE_URL — skipping Postgres dump)")
-            return
-        dest = staging / "data" / "postgres.dump"
-        _log("  pg_dump → data/postgres.dump (this may take a minute for large DBs)…")
-        written = dump_database(dsn, dest, progress=lambda p: _log(f"    {p}"))
-        manifest.table_counts["_postgres_dump"] = {
-            "bytes": written.stat().st_size,
-            "mb": round(written.stat().st_size / (1024 * 1024), 1),
-        }
-        _log(f"  Postgres dump: {written.stat().st_size // (1024*1024)} MB")
+            reason = _PG_FAILURES["address"]
+        else:
+            # Bridge progress includes the host and stderr can contain the DSN.
+            _log("  Running pg_dump (this may take a minute for large DBs)...")
+            written = dump_database(dsn, dest)
+            if written == dest and _is_valid_dump(dest):
+                size = dest.stat().st_size
+                manifest.table_counts["_postgres_dump"] = {"bytes": size, "mb": round(size / (1024 * 1024), 1)}
+                _log(f"  Postgres dump: {size // (1024 * 1024)} MB")
+                return
+            reason = _PG_FAILURES["invalid"]
     except PgToolNotFound as exc:
-        # Tool not available — degrade gracefully, the SQLite files still ship.
-        _log(f"  ⚠ pg_dump unavailable: {exc}")
-        _log("    Postgres tables will NOT be in the bundle (SQLite files still included).")
-        manifest.table_counts["_postgres_dump"] = {"skipped": "pg_dump not found"}
+        logger.warning("[migrate:export] pg_dump unavailable: %s", exc)
+        reason = _PG_FAILURES["missing"]
     except Exception as exc:
-        logger.warning("[migrate:export] Postgres dump failed: %s", exc)
-        _log(f"  ⚠ Postgres dump failed: {exc}")
-        manifest.table_counts["_postgres_dump"] = {"error": str(exc)[:100]}
+        reason = _database_error(_PG_FAILURES["failed"], exc)
+
+    dest.unlink(missing_ok=True)
+    manifest.table_counts["_postgres_dump"] = {"error": reason}
+    logger.warning("[migrate:export] Postgres dump incomplete: %s", reason)

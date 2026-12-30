@@ -22,6 +22,7 @@ from __future__ import annotations
 from kazma_core.x_api.owner_override import reply_limit
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable, Coroutine
@@ -40,6 +41,31 @@ from kazma_core.x_api.reply_store import LiftReason, ReviewIssue
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool
 
 logger = logging.getLogger(__name__)
+
+
+def _invalid_rules(value: Any) -> bool:
+    try:
+        normalize_fixed_rules(value)
+    except ValueError:
+        return True
+    return False
+
+
+def _fixed_error(exc: RequestValidationError) -> dict | None:
+    """Locate the refused entry without echoing the text the person typed."""
+    for error in exc.errors():
+        loc, value = error.get("loc", ()), error.get("input")
+        if not loc or loc[-1] != "fixed_rules" or not isinstance(value, dict):
+            continue
+        for field in ("words", "allowed_sites"):
+            items = value.get(field)
+            if not isinstance(items, list):
+                continue
+            for line, item in enumerate(items[:257], 1):
+                if line > 256 or _invalid_rules({field: [item]}):
+                    return {"card": loc[-2] if len(loc) > 1 and isinstance(loc[-2], int) else None,
+                            "field": field, "line": line}
+    return None
 
 
 class _ProblemsRoute(APIRoute):
@@ -61,7 +87,10 @@ class _ProblemsRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                return worded_validation(exc, error="Fix these first.")
+                reply = worded_validation(exc, error="Fix these first.")
+                if issue := _fixed_error(exc):
+                    return JSONResponse({**json.loads(reply.body), "fixed_error": issue}, status_code=422)
+                return reply
 
         return worded
 
@@ -138,6 +167,7 @@ class _PolicyDocumentBody(BaseModel):
     schema_version: int = Field(default=1, strict=True, ge=1, le=1)
     settings_revision: int = Field(default=0, strict=True, ge=0)
     subjects: list[SubjectBody] = Field(max_length=100)
+    editor_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class _XAISelectionBody(BaseModel):
@@ -283,8 +313,11 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
     problems = _validate_subjects(subjects)
     if problems:
         return JSONResponse({"ok": False, "error": "Fix these first.", "problems": problems}, status_code=400)
-    cards, _ = normalize_cards([subject.model_dump(by_alias=True) for subject in subjects])
-    return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
+    cards, _ = normalize_cards([subject.for_save() for subject in subjects])
+    # Use the same Unicode comparison as revise_cards, including for older files.
+    prior = {key.casefold(): key for key in body.editor_ids}
+    matches = [prior.get(card["id"].casefold()) for card in cards]
+    return JSONResponse({"ok": True, "subjects": cards, "matches": matches, "mode": "draft", "staged": True})
 
 
 def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, str]]:
@@ -445,6 +478,9 @@ def _payload() -> dict[str, Any]:
         "editorial": editorial.presentation(xcfg.account_id),
         "jobs": jobs.presentation(xcfg.account_id),
         "fixed_rules": cfg.fixed_rules,
+        "invalid_rules": ([None] if _invalid_rules(cfg.fixed_rules) else []) + [
+            card.id for card in cfg.subjects if _invalid_rules(card.fixed_rules)
+        ],
         "post_length": cfg.post_length,
         "subjects": [asdict(subject) for subject in cfg.subjects],
         "reply_style": cfg.reply_style,

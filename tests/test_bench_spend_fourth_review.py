@@ -93,7 +93,7 @@ def _alive(pids: list[int]) -> list[int]:
     alive = []
     for pid in pids:
         try:
-            if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+            if psutil.Process(pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                 alive.append(pid)
         except psutil.Error:
             pass

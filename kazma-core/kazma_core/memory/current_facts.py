@@ -204,13 +204,15 @@ def parse_current_facts(
     Returns an empty list when nothing looks like a rotating current fact
     (caller should fall back to ``noted`` / set append).
     """
+    facts = fact_candidates(text, meta)
+    return list({(f["subject"], f["predicate"]): f for f in facts}.values())
+
+
+def fact_candidates(text: str, meta: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """All candidates in order, so a tool can check each before the last accepted one wins."""
     facts = _meta_facts(meta)
     if facts:
-        # Deduplicate by (subject, predicate) — last wins
-        by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        for f in facts:
-            by_key[(f["subject"], f["predicate"])] = f
-        return list(by_key.values())
+        return facts
 
     body = (text or "").strip()
     if not body:
@@ -232,8 +234,7 @@ def parse_current_facts(
             found.append(_fact(f"{slug}_next_reset", val))
 
     if found:
-        by_key = {(f["subject"], f["predicate"]): f for f in found}
-        return list(by_key.values())
+        return found
 
     # Single bare "Next reset: …" only if exactly one service is mentioned
     bare = _BARE_NEXT_RESET.search(body)
