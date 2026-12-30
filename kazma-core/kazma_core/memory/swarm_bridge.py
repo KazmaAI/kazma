@@ -68,9 +68,9 @@ def _bound_space() -> str:
 _RESULT_SOURCES = {"swarm_result", "soul_evolution"}
 
 
-def _origin(meta: dict[str, Any]) -> tuple:
+def _origin(meta: dict[str, Any]) -> tuple[str, Any, Any]:
     if meta.get("task_id"):
-        return ("task", meta["task_id"])
+        return ("task", meta["task_id"], None)
     return ("chat", meta.get("chat") or "", meta.get("turn_uid") or meta.get("chat_turn"))
 
 
