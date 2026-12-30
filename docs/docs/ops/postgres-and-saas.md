@@ -494,8 +494,9 @@ just started, slept or wrote nothing causes no warning. Archiving turned
 off or a failed copy triggers an immediate warning. The warning gives the
 latest known restore time and repeats every 12 hours until it is solved, or
 at once when the cause changes. Kazma tells you once when the archive catches
-up, even after a restart. If archiving had been off, the time in between cannot
-be restored: Kazma then makes a new base backup, and tries again at each sweep
+up, even after a restart. After archiving was off, the warning gives the last
+copy before that, and late copies are told at the second check. The time in
+between cannot be restored: Kazma then makes a new base backup, and tries again at each sweep
 until it has one.
 
 With the saved superuser password, it takes a base backup every week

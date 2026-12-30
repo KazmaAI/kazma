@@ -347,15 +347,17 @@ def test_chat_apps_that_refuse_are_not_asked_at_every_sweep_and_get_no_solved_me
     monkeypatch.setattr(ops_alerts, "alert", real)
     monkeypatch.setattr(ops_alerts, "_dispatch", lambda text, receipt: asked.append(receipt.key) or receipt(False))
     monkeypatch.setattr(alerts.AlertDispatcher, "_recent_alerts", [])
-    for hour, times in ((0, 1), (0.25, 1), (0.5, 1), (0.75, 2), (1, 2), (7, 3)):
+    for hour, times in ((0, 1), (0.25, 1), (0.5, 1), (0.75, 2), (1, 2), (1.25, 3), (8, 4)):
         monkeypatch.setattr(ops_alerts, "time", Mock(time=lambda now=clock + hour * 3600: now))
         if hour == 0.5:  # on again, but its copies hang: told at the second sweep, not after six hours
             status.update(mode="on", last_archived_at=clock - 3600, last_archived_wal=SEGMENT, finished_wal=LATER)
+        if hour == 1.25:  # another named cause is told at once
+            status.update(last_failed_at=clock)
         wal_archive.wal_sweep(now=clock + hour * 3600)
         assert asked == ["backup.wal_archive_stale"] * times
-    status.update(archived_count=1, last_archived_at=clock + 7.25 * 3600)
-    wal_archive.wal_sweep(now=clock + 7.25 * 3600)
-    assert len(asked) == 3 and not alerts.AlertDispatcher.get_recent_alerts()
+    status.update(archived_count=1, last_archived_at=clock + 8.25 * 3600)
+    wal_archive.wal_sweep(now=clock + 8.25 * 3600)
+    assert len(asked) == 4 and not alerts.AlertDispatcher.get_recent_alerts()
 
 
 def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch, key="backup.wal_archive_stale"):
