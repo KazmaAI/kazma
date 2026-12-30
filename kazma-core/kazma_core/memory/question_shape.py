@@ -623,8 +623,29 @@ _ARABIC_LETTER = re.compile(r"[\u0600-\u06ff]")
 #: A question about when, how long ago, or in what order (2026-12, a model
 #: consult's step 3): the block shows its conversations in time order. Words
 #: of time and order only; "first of all" / "أول شي" are no question of time.
+#: Read a measure of time the same way with and without "between". Both
+#: readers collapse spaces first. A count alone says nothing about time.
+_DURATION_EN = (
+    r"(?:how (?:long|much time|many (?:seconds|minutes|hours|days|nights|weeks|months|years))|"
+    r"time (?:gap|interval|difference)|difference in time)"
+)
+_DURATION_AR = (
+    r"(?:(?:كم|شكثر) (?:(?:من|عدد) )?(?:ال)?(?:وقت|زمن|مده|فتره|ثانيه|ثواني?|دقيقه|دقايق|"
+    r"ساعه|ساعات|يوم|يوما|ايام|ليله|ليالي?|اسبوع|اسبوعا|اسابيع|شهر|شهرا|اشهر|شهور|سنه|سنين|سنوات|"
+    r"عام|عاما|اعوام)|(?:ما|شنو) (?:هي )?(?:المده|الفتره)|(?:ال)?(?:فرق|فاصل) (?:الزمني|في الوقت))"
+)
+#: Mask only the phrase, so "When did I learn first aid?" still asks when.
+#: "The first class I took" and "before the board meeting" are of time.
+_LABEL_EN = re.compile(
+    r"\b(?:first(?: |-)(?:of all|aid|(?:(?:(?:and|or) last )?names?|class|grade|floor)"
+    r"(?! (?:i|we|he|she|they|that)\b))|"
+    r"before (?:(?:a|the) )?(?:committee|board|court|judge|jury|council|panel)(?! \w))\b", re.IGNORECASE,
+)
+_LABEL_AR = re.compile(
+    r"\b(?:(?:ال)?(?:اسم(?:ي|ك|ه|ها|نا|هم|كم)?|صف|دور|طابق) اول(?! (?:اللي|الذي)\b)|اول (?:شيء?|ابتدايي))\b"
+)
 _TIME_EN = re.compile(
-    r"\b(?:when|how\s+long|how\s+many\s+(?:days|weeks|months|years|hours|minutes)|ago|first(?!\s+of\s+all)|"
+    rf"\b(?:when|{_DURATION_EN}|ago|first|"
     r"earliest|latest|last\s+time|most\s+recently|before|after|earlier|later|since|until|"
     r"in\s+(?:what|which)\s+order|the\s+order\s+in\s+which|which\s+came\s+first)\b",
     re.IGNORECASE,
@@ -633,11 +654,10 @@ _TIME_EN = re.compile(
 #: read behind "و"/"ف" and a preposition by the one prefix reader. "بعد" at
 #: a question's end is Gulf's "yet" ("خلصت بعد؟"), never "after"; MSA's
 #: "أولاً" at its start is "firstly".
-_TIME_WORDS_AR = frozenset({"متي", "قبل", "بعد", "اول", "اولا", "اخر", "ترتيب", "منذ", "كم", "صار", "لين"})
+_TIME_WORDS_AR = frozenset(("متي قبل بعد البعد اول اولا اخر ترتيب منذ كم صار لين شكثر").split())
 _TIME_AR = re.compile(
-    r"(?:^|\s)(?:متي|منذ|قبل|بعد(?=\s+\S)|اول(?!\s+(?:شي|شيء))|(?<=\S\s)اولا|اخر\s+مره|(?:ب?اي|ال)\s*ترتيب|لين|"
-    r"كم\s+(?:صار|مر|يوم|يوما|ايام|اسبوع|اسبوعا|اسابيع|شهر|شهرا|اشهر|شهور|سنه|سنين|سنوات|عام|عاما|اعوام|"
-    r"ساعه|ساعات))(?=\s|$|[؟?.,،!])"
+    r"(?:^|\s)(?:متي|منذ|قبل|بعد(?=\s+\S)|اول|(?<=\S\s)اولا|اخر\s+مره|(?:ب?اي|ال)\s*ترتيب|لين|"
+    rf"كم (?:صار|مر|مضي)|{_DURATION_AR})(?=\s|$|[؟?.,،!])"
 )
 
 
@@ -655,14 +675,15 @@ def asks_about_time(question: str | None) -> bool:
     said = " ".join(str(question or "").split())
     if not said:
         return False
-    if _TIME_EN.search(said) or _order_of_en(said):
+    if _TIME_EN.search(_LABEL_EN.sub(" ", said)) or _order_of_en(said):
         return True
     if not _ARABIC_LETTER.search(said):
         return False  # no Arabic word to read: the prefix reader reads every word
     from kazma_core.memory.query_terms import closed_words_apart
 
     folded = closed_words_apart(_kam_spelled(fold_for_search(said).lower()), _TIME_WORDS_AR)
-    return bool(_TIME_AR.search(folded) or _order_of_ar(folded))
+    return bool(_TIME_AR.search(_LABEL_AR.sub(" ", folded)) or _order_of_ar(folded)
+                or (_IMPLICIT_SPAN_AR.search(folded) and asks_order_or_span(said)))
 
 
 #: A question about two events' order or the time between them (2026-12, a
@@ -673,19 +694,20 @@ _ORDER_EN = re.compile(
     r"before\s+or\s+after|after\s+or\s+before|in\s+(?:what|which)\s+order|what\s+order|"
     r"the\s+order\s+in\s+which|"
     r"first\s*,?\s+(?:the\s+)?\w+(?:\s+\w+){0,4}\s+or\s+|"
-    r"how\s+(?:many\s+(?:days|weeks|months|years)|long|much\s+time)\s+(?:\w+\s+){0,4}between)\b",
+    rf"{_DURATION_EN} (?:\w+ ){{0,4}}between)\b",
     re.IGNORECASE,
 )
 _BETWEEN_YOU_EN = re.compile(r"\bbetween\s+(?:you\s+and\s+me|us)\b", re.IGNORECASE)
 #: The same in Arabic (MSA and Gulf), folded, each word read behind its
 #: prefixes: "قبل ولا بعد", "قبل الحجز أم بعده", "أيهما كان أولاً", "وش صار أول", "بأي ترتيب",
 #: "كم يوم بين". "بيني وبينك" asks neither, nor "من أول" (from the first).
-_ORDER_WORDS_AR = frozenset({"قبل", "بعد", "اول", "اولا", "ترتيب", "بين", "كم"})
+_ORDER_WORDS_AR = _TIME_WORDS_AR | {"بين"}
+_IMPLICIT_SPAN_AR = re.compile(r"\b(?:شكثر|كم) بين\b")
 _ORDER_AR = re.compile(
     r"(?:^|\s)(?:قبل\s+(?:\S+\s+){0,4}(?:ولا|او|ام)\s+بعد\S*|بعد\s+(?:\S+\s+){0,4}(?:ولا|او|ام)\s+قبل\S*|"
-    r"(?:ايهما|اي|اييهم|وش|شنو|ايش|مين|ماذا)\s+(?:\S+\s+){0,5}(?<!من\s)(?:اول|اولا)|"
-    r"من\s+(?:\S+\s+){1,5}(?<!من\s)(?:اول|اولا)|(?:ب?اي|ال)\s*ترتيب|"
-    r"كم\s+(?:\S+\s+){0,5}بين)(?=\s|$|[؟?.,،!])"
+    r"(?:(?:ايهما|اي|اييهم|وش|شنو|ايش|مين|منو|ماذا) |من \S+ )(?:\S+ ){0,5}(?<!من )(?:اول|اولا)"
+    r"(?=$|[؟?.,،!:]| (?:من|بين)\b| (?:\w+ ){0,5}(?:ولا|ام|او)\b)|(?:ب?اي|ال)\s*ترتيب|"
+    rf"(?:{_DURATION_AR}|كم (?:مر|مضي|صار)) (?:\w+ ){{0,4}}بين)(?=\s|$|[؟?.,،!:])"
 )
 _BETWEEN_YOU_AR = re.compile(r"(?:^|\s)بيني\s+و\s*بينك")
 #: "What is the order of ...?" -- "شنو ترتيب ...؟" in Gulf, "ما هو ترتيب ...؟"
@@ -780,33 +802,111 @@ def asks_order_or_span(question: str | None) -> bool:
     said = " ".join(str(question or "").split())
     if not said:
         return False
-    if _ORDER_EN.search(_BETWEEN_YOU_EN.sub(" ", said)) or _order_of_en(said):
+    if _ORDER_EN.search(_LABEL_EN.sub(" ", _BETWEEN_YOU_EN.sub(" ", said))) or _order_of_en(said):
         return True
     if not _ARABIC_LETTER.search(said):
         return False
     from kazma_core.memory.query_terms import closed_words_apart
 
     folded = closed_words_apart(_kam_spelled(fold_for_search(said).lower()), _ORDER_WORDS_AR)
-    return bool(_ORDER_AR.search(_BETWEEN_YOU_AR.sub(" ", folded)) or _order_of_ar(folded))
+    if _ORDER_AR.search(_LABEL_AR.sub(" ", _BETWEEN_YOU_AR.sub(" ", folded))) or _order_of_ar(folded):
+        return True
+    # Gulf "how much between" has no unit. Require an event on each side
+    # so two places, prices or weights do not imply elapsed time.
+    if _IMPLICIT_SPAN_AR.search(folded):
+        parts = order_parts(said)
+        return len(parts) == 2 and all(
+            any(_kam_bases(word) & _EVENTS_AR for word in part.split()) for part in parts)
+    return False
 
 
 #: Where a question about two events divides them.
 _PARTS_EN = re.compile(r"\b(?:before\s+or\s+after|after\s+or\s+before|between|and|or|then)\b|[,;]",
                        re.IGNORECASE)
-_PARTS_AR = re.compile(r"(?:^|\s)(?:قبل\s+(?:ولا|او|ام)\s+بعد|بين|ولا|او|ام|ثم|بعدين)(?=\s|$)|[,،;؛]")
+_PARTS_AR = re.compile(r"(?:^|\s)(?:قبل\s+(?:ولا|او|ام)\s+بعد|ولا|او|ام|ثم|بعدين)(?=\s|$)|[,،;؛]")
+#: The measure is no event: its words are no part.
+_SPAN_START_EN = re.compile(rf"\b{_DURATION_EN} (?:\w+ ){{0,4}}between\b", re.IGNORECASE)
+_SPAN_START_AR = re.compile(r"\bبين\b")
+#: Event nouns can stand on their own after a conjunction, even short
+#: ones ("وسفر"). Read articles and owners with the same rule as "كم".
+_EVENTS_AR = frozenset((
+    "سفر سفره رحله اقلاع هبوط وصول مغادره عوده رجوع ذهاب زياره حجز انتقال نقل دخول خروج "
+    "عيد ميلاد ولاده وفاه زفاف زواج عرس خطوبه عقد وعد وفاء تخرج وظيفه شغل عمل ترقيه تقاعد حفل حفله احتفال "
+    "موعد لقاء اجتماع مقابله امتحان اختبار تدريب درس دوام حصه محاضره مباراه عرض فحص عمليه "
+    "بدء بدايه نهايه انتهاء افتتاح اغلاق تسجيل تقديم قبول توقيع استلام تسليم شراء بيع دفع سداد "
+    "اتصال مكالمه رساله افطار فطور غداء عشاء صلاه اذان شروق غروب").split())
 
 
-def _and_apart(part: str) -> list[str]:
-    """*part* (folded) divided where "و" (and) is joined to a word after its
-    first, by the one prefix rule (``query_terms.without_prefix``): "روما
-    وباريس" is "روما" and "باريس", as "Rome and Paris" is divided at "and";
-    "وظيفتي" opening a part, and "وصلت" (three letters left), stay whole."""
-    from kazma_core.memory.query_terms import without_prefix
+def _keeps_its_waw(word: str) -> bool:
+    """A person's name ("وليد"), a relative ("والدي") or an event word
+    ("وصول") that begins with "و"; never "واخوي" (and my brother)."""
+    from kazma_core.memory.clause_subject import is_a_person_noun
+    from kazma_core.memory.name_alphabets import is_a_name
 
+    return (is_a_name(word) or is_a_person_noun(word)
+            or bool(not word.startswith("وال") and _kam_bases(word) & _EVENTS_AR))
+
+
+def _span_parts(rest: str) -> list[str]:
+    """The two events of "بين X وY" (folded, from X on). Arabic always writes
+    the "and", so the only word that can hold one divides them. Of several,
+    the one that opens on an event does. Still two or three: the two sides of
+    each, for a part only adds to what a memory holds of the question
+    (``recall``), and with none a memory of one event is under the floor."""
+    first = (rest.split(None, 1) or [""])[0]
+    cuts, sure = [], []
+    for m in re.finditer(r"(?<=\S )و(?P<apart> )?(?P<next>\S{2,})", rest):
+        after = m["next"]
+        if not m["apart"] and _keeps_its_waw(m[0]):
+            continue
+        cuts.append(m)
+        if (m["apart"] or after == "بين" or after == first or _kam_bases(after) & _EVENTS_AR
+                or after.startswith("ال") and rest.startswith("ال")):
+            sure.append(m)
+    found = sure or cuts
+    if len(found) > 3:
+        return []
+    return [side for m in found for side in (rest[:m.start()], rest[m.start("next"):].removeprefix("بين "))]
+
+
+def _and_apart(part: str, listed: bool = False) -> list[str]:
+    """Separate joined conjunctions in a folded list. Length alone cannot identify
+    an event, but an order is of two things at least: in one with no "or"
+    between them (*listed*) an unknown word divides too, unless it stands behind
+    a bare event noun ("زيارة وجدان")."""
+    from kazma_core.memory.query_terms import SHORT_PLACES, closed_word, without_prefix
+
+    words = part.strip(" ?؟.!،,").split()
+    # In a list of destinations the places themselves are open vocabulary
+    # ("زرت روما وباريس", "رحلاتي لروما وباريس").
+    destinations = (
+        re.search(r"\b(?:زرت|زرنا|رحت|رحنا|الي|رحلاتي|زياراتي) \S+ ", part) is not None
+        or (len(words) >= 3 and not (_kam_bases(words[0]) & _EVENTS_AR)
+            and all(without_prefix(w, "و") for w in words[1:]))
+    )
+
+    def without_and(word: str) -> str:
+        if not word.startswith("و") or _keeps_its_waw(word):
+            return ""
+        prefix, event = closed_word(word, _EVENTS_AR)
+        return without_prefix(word, "و") or (event if prefix == "و" else "")
+
+    bares = ["", *map(without_and, words[1:])]
+    if listed and len(words) > 1 and not bares[-1] and len(words[-1]) > 3:
+        bares[-1] = (_span_parts(" ".join(words[-2:])) or [""])[-1]  # "وقطر" at the end
+    # "وال" is "and the" ("والدي" was kept); a person or an event is known too.
+    known = [bool(b) and bool(b.startswith(("و", "ال")) or b in SHORT_PLACES or _names_someone(b)
+                              or _kam_bases(b) & _EVENTS_AR) for b in bares]
     pieces: list[list[str]] = [[]]
-    for at, word in enumerate(part.split()):
-        bare = without_prefix(word, "و") if at else ""
-        if bare and pieces[-1]:
+    for at, word in enumerate(words):
+        bare = bares[at]
+        if at and word == "و":
+            if not pieces[-1] or at == len(words) - 1:
+                return []
+            pieces.append([])
+            continue
+        if bare and pieces[-1] and (known[at] or destinations or bare in words[max(0, at - 12):at]
+                                    or listed and words[at - 1] not in _EVENTS_AR):
             pieces.append([bare])
         else:
             pieces[-1].append(word)
@@ -827,16 +927,19 @@ def order_parts(question: str | None) -> list[str]:
     said = " ".join(str(question or "").split())
     if not said:
         return []
-    if is_rtl_dominant(said):
-        folded = fold_for_search(said).lower()
-        # "بين X وY": the "و" joined to Y's first word.
-        between = re.search(r"بين\s+(\S+(?:\s+\S+){0,5}?)\s+و(\S+.*)$", folded)
-        if between:
-            parts = [between.group(1), between.group(2)]
-        else:
-            parts = [piece for part in _PARTS_AR.split(folded) if part for piece in _and_apart(part)]
+    arabic = is_rtl_dominant(said)
+    text = (_BETWEEN_YOU_AR.sub(" ", fold_for_search(said)) if arabic
+            else _BETWEEN_YOU_EN.sub(" ", said))
+    between = (_SPAN_START_AR if arabic else _SPAN_START_EN).search(text)
+    if between:
+        text = text[between.end():].strip(" ?؟.!،,")
+    if between and arabic:
+        parts = _span_parts(text)
+    elif arabic:
+        listed = not re.search(r"\b(?:ولا|او|ام)\b", text)
+        parts = [piece for part in _PARTS_AR.split(text) if part for piece in _and_apart(part, listed)]
     else:
-        parts = _PARTS_EN.split(said)
+        parts = _PARTS_EN.split(text)
     parts = [" ".join(p.split()).strip(" ?؟.!") for p in parts if p and p.strip(" ?؟.!،,")]
     return parts if len(parts) >= 2 else []
 
