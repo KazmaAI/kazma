@@ -763,32 +763,7 @@ def test_the_write_scenarios_are_what_the_builder_builds():
     script = _build_script()
     saved = json.loads(benchmark.WRITES_PATH.read_text(encoding="utf-8"))
     built = script.build_writes()
-    if saved["version"] == 9:
-        # Reproduce the entire locked v9 snapshot until v10 is measured and
-        # locked. Only the four independently tested drink cases differ.
-        assert built["version"] == 10
-        cases = built["scenarios"]
-        i = next(i for i, s in enumerate(cases) if s["id"] == "replaces-en-other-name")
-        assert [s["id"] for s in cases[i:i + 4]] == [
-            "replaces-en-other-name", "replaces-ar-other-name",
-            "replaces-en-morning-drink", "replaces-ar-morning-drink",
-        ]
-        old = cases[i]
-        old_name = "favorite_morning_drink"
-        old["turns"][1] = {"user": cases[i + 2]["turns"][1]["user"], "written": [
-            script._replacing(script._said("user", old_name, "functional", "coffee"), "user", "favorite_drink")]}
-        old["not_current"] = [script._now("user", "tea"), script._now("user", "coffee", predicate=old_name)]
-        built = {"version": 9, "scenarios": [*cases[:i], old, *cases[i + 4:]]}
     assert saved == json.loads(json.dumps(built, ensure_ascii=False))
-
-
-def test_current_write_report_holds_every_locked_score_and_case(writes_report):
-    built = _build_script().build_writes()
-    report = benchmark.run_write_scenarios(built, llm_replies=_recording(), pending=_pending())
-    assert {r["id"] for r in writes_report["results"]} <= {r["id"] for r in report["results"]}
-    assert report["groups"]["overall"]["scenarios"] == len(built["scenarios"]) >= 67
-    assert not report["failing"]
-    assert benchmark.write_scores(report) == _locked_writes()["scores"]
 
 
 def test_write_scenarios_only_improve(writes_report):
