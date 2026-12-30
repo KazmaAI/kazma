@@ -390,12 +390,43 @@ def mentions(text: str, words: Iterable[str]) -> bool:
 # ordinary reading as well as the name (including a short name's prefix).
 _ALSO_WORDS = frozenset("""
 عمر عامر عماد عمران امير اميره امين امنه اماني ايمان ايمن محمود حسام محسن احسان خالد خالده خلود خليل خليفه خلف
-سالم سليم سلطان سماح سعد سعيد مساعد ناصر نصر منصور فهد فيصل فرح فريد فريده فجر فارس نور نادر هبه هادي اسماء
+سالم سليم سلطان هند سماح سعد سعيد مساعد ناصر نصر منصور فهد فيصل فرح فريد فريده فجر فارس نور نادر هبه هادي اسماء
 اسرار اشواق احلام اكرم بدر باسم باسل بشير بشري بيان جمال جميل جميله جابر جواد جواهر جلال جهاد حبيب حكيم حنان
 حنين حصه دلال دعاء راشد رشيد رايد رامي رحمه رضا زين زينه زياد سيف شهد شوق شريف صالح صلاح صباح صقر صفاء
 طارق طاهر عادل عاصم عاطف عزيز عزيزه عهود عواطف غازي غدير قاسم كريم كمال لطيف لطيفه منير منيره منال مشعل
 مبارك مراد مرام مالك نعيم نضال وليد وفاء وسام ياسر ياسمين يحيي يزيد يزن
 """.split())
+
+# Other words that only look like a word with one of the endings below, and
+# names no table holds. The names of name_alphabets are other words too.
+_OTHER_WORDS = tuple("""
+officer corner shower flower former number tower offer counter mother brother better summer ladder matter hammer
+bitter copper dinner banner rubber pepper forest arrest evening news apartment department basement witness business
+county country treaty brandy battery livery inventory party study belly bully pasty penny panty jelly fairy wally
+pony jacky billy ricky randy question important importance mineral listen chicken compassion martini nursery ready
+sizeable agreeable message bandage alias victory adams williams stephens stevens edwards richards emily carly
+andrei curtis hanan amani layan lucas
+بابا بحرين لبنان زيتون تمرين حسنين رياضي رياضيه رياضيين رياضيات
+امينه سالمه راشده صالحه عادله كريمه نجيبه زكيه وسميه بدريه شكريه
+""".split())
+
+# Forms that no ending gives, each found by a word it begins with.
+_IRREGULAR = tuple("""
+action actions active actor actors actress editor editors edition children eaten beaten fallen given taken mistaken
+driven known grown shown thrown drawn blown heard burnt learnt dreamt meant dealt weight weights complaint complaints
+growth warmth health failure failures bakery cancellation photographer photographers photography
+""".split())
+
+# Endings that build a word from another ("direct": "director"), by the
+# letters it needs first.
+_BUILT = {
+    3: "ness ful fully less yer yers ist ists",
+    4: "y ly en ish i is ian ians hood able age ages",
+    5: "or ors ion ions ation ations ant ants ent ents ance ence ity ities ies al ally als ive ives ous ic ship ships"
+       " ure ee ees ese ize ized",
+}
+# Short words of a place or a time that take the ending of belonging.
+_SHORT_BELONGS = frozenset("مصر يمن قطر هند صين وطن يوم شهر".split())
 
 
 def transcript_terms(question: str, limit: int) -> list[str]:
@@ -422,7 +453,7 @@ def person_terms(question: str, chat_terms: Iterable[str]) -> frozenset[str]:
     from kazma_core.memory.question_shape import asks_what_someone_said
 
     question_words = text_words(fold_for_search(question))
-    named = set()
+    named = {"هند"}.intersection(question_words)  # «الهند» is India
     introductions = {"mr", "mrs", "ms", "named", "friend", "صديقي", "صديقتي", "اسمه", "اسمها", "منو"}
     for i, candidate in enumerate(question_words):
         if i and (question_words[i - 1] in introductions
@@ -450,8 +481,6 @@ def _english_forms(term: str) -> tuple[str, str]:
     for ending in ("ed", "ing", "ings", "er", "ers", "est"):
         stem = term
         if term.endswith("e"):
-            if term == "office" and ending in ("er", "ers"):  # officer is a separate word
-                continue
             if not ending.startswith("i") or not term.endswith(("ee", "ye", "oe")):
                 stem = term[:-1]
         elif term.endswith("y") and term[-2] not in "aeiou" and not ending.startswith("i"):
@@ -460,6 +489,10 @@ def _english_forms(term: str) -> tuple[str, str]:
         elif len(term) >= 3 and term[-1] in "bcdfghklmnprstz" and term[-2] in "aeiou" and term[-3] not in "aeiou":
             forms.add(term + term[-1] + ending)
         forms.add(stem + ending)
+    forms.update(term + ending for least, built in _BUILT.items() if len(term) >= least for ending in built.split())
+    if term.endswith("a"):  # India: Indian
+        forms.update((term + "n", term + "ns"))
+    forms.update(word for word in _IRREGULAR if word.startswith(term))
     return os.path.commonprefix(list(forms)), "(?:" + "|".join(sorted(forms)) + ")"
 
 
@@ -473,26 +506,29 @@ def _arabic_forms(term: str) -> tuple[str, str]:
     obj = f"(?:(?!ي){owner}|ني)"
     past = "|".join(e for e in question_shape._KAM_VERB_ENDS if not e.endswith(("ها", "ني")))
     verb = f"(?:{past}|تما|تم|تن|توا|تي|تا|ن|و|ون|ين|ان){obj}?"
-    # Bare dual alef also starts other names (نور / نورا) and بابا.
-    if term not in _ALSO_WORDS and term != "باب":
+    # "Brought me" is one word in the dialect: جابلي, قالتلي.
+    verb = f"(?:{verb}|[تو]?ل(?:ي|ك|ج|نا|هم|كم|ها)|[تو]له)"
+    if term not in _ALSO_WORDS:  # a bare dual alef also starts other names (نور / نورا)
         verb = f"(?:{verb}|ا{obj}?)"
+    if term in _SHORT_BELONGS or (len(term) >= 4 and term not in _ALSO_WORDS):
+        # كويتية, كويتيين; and a plural that lost its noon: موظفينا.
+        verb = f"(?:{verb}|ي(?:ين|ون|ات|ه|ا|نا|هم|كم|ها|ك))"
     feminine = f"(?:{word_search._TAA}|{word_search._OPEN_TAA}(?:{owner}|ان|ين)|ات{owner}?)"
     body = term + f"(?:{feminine}|{owner}|ني|{verb})?"
     # A closed taa opens before a pronoun or dual, and gives way to ات
     # in the plural. Keep these three readings together in either direction.
     base = re.sub(word_search._OPEN_TAA + f"(?:{owner}|ان|ين)$", word_search._TAA, term)
     if len(base) >= 3 and base.endswith(word_search._TAA):
-        # The fold also writes a root's final haa this way (انتبهت).
-        opened = base[:-1] + feminine
-        return base[:-1], f"(?:{opened}|{body})" if base == term else opened
-    singular = _one_of(term)
-    if singular:
-        return singular, singular + f"{feminine}?"
-    if term.endswith(("ان", "ين", "ون")) and len(term) - 2 >= PREFIX_LEAVES:
-        return term[:-2], term[:-2] + "(?:ان|ين|ون)?"
-    if len(term) >= 4 and term.endswith(word_search._MY):
-        return term[:-1], f"(?:{body}|{term[:-1]}ا{word_search._MY})"
-    return term, body
+        start, other = base[:-1], base[:-1] + feminine
+    elif singular := _one_of(term):
+        start, other = singular, singular + f"{feminine}?"
+    elif term.endswith(("ان", "ين", "ون")) and len(term) - 2 >= PREFIX_LEAVES:
+        start, other = term[:-2], term[:-2] + "(?:ان|ين|ون)?"
+    elif len(term) >= 4 and term.endswith(word_search._MY):
+        start, other = term[:-1], f"{term[:-1]}ا{word_search._MY}"
+    else:
+        return term, body
+    return start, f"(?:{other}|{body})"  # باكستان is no pair of anything, and انتبه no feminine
 
 
 @functools.lru_cache(maxsize=128)
@@ -516,6 +552,11 @@ def _whole_word(term: str, person: bool = False) -> tuple[str, re.Pattern[str]]:
             start, body = _arabic_forms(term)
         else:
             return term, word_search._word_pattern(term, [term], whole=True)
+        others = [w[:-1] + "(?:y|ies)" if w.endswith("y") else w + "s?"
+                  for w in (*_OTHER_WORDS, *name_alphabets._names()[0]) if w.startswith(start)]
+        others = [w for w in others if not re.match(w, term)]  # the word asked is no other word
+        if others:
+            body = rf"(?!(?:{'|'.join(others)})(?!\w)){body}"
     return start, re.compile(rf"(?<!\w){before}{body}(?!\w)")
 
 
