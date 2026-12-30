@@ -62,8 +62,6 @@ __all__ = [
 
 _MAX_HITS = 3
 _SNIPPET_CHARS = 320
-#: How far around a match its word is read (a word, its prefixes and marks).
-_WORD_REACH = 64
 
 
 def transcript_fallback_enabled() -> bool:
@@ -95,17 +93,21 @@ def _terms(query: str, max_terms: int = 6) -> list[str]:
 
 
 def _spelled(term: str) -> list[str]:
-    """The spellings a search for *term* asks for."""
-    from kazma_core.memory.query_terms import search_terms
+    """Retrieve every spelling of the shared start as one content word."""
+    from kazma_core.memory.chat_history import LONGEST_SPELLED
+    from kazma_core.memory.query_terms import mention_start, search_terms
 
-    return search_terms(term, asked="") or [term]
+    if len(term) > LONGEST_SPELLED:
+        return [term]
+    start = mention_start(term)
+    return search_terms(start, asked="") or [start]
 
 
 @functools.lru_cache(maxsize=128)
-def _spelled_anywhere(words: tuple[str, ...]) -> re.Pattern[str]:
+def _spelled_anywhere(word: str) -> re.Pattern[str]:
     from kazma_core.documents.arabic import spelling_pattern
 
-    return re.compile("|".join(filter(None, map(spelling_pattern, words))) or r"(?!)")
+    return re.compile(spelling_pattern(word) or r"(?!)")
 
 
 @functools.lru_cache(maxsize=1)
@@ -116,56 +118,40 @@ def _otherwise() -> re.Pattern[str]:
     return re.compile(rf"(?<!\S)\S*?{folded_otherwise()}\S*")
 
 
+_BREAK = re.compile(r'[\s",.!?،؛؟:_]')
+
+
 def _where(term: str, text: str) -> int:
-    """Where *text* holds *term* as a whole word (any written form), or -1.
+    """Where the chat holds a whole word. Fold only around likely matches."""
+    from kazma_core.memory.chat_history import LONGEST_SPELLED
+    from kazma_core.memory.query_terms import mention_start, whole_mention
 
-    The question is :func:`query_terms.mentions`', which folds what it reads:
-    a whole chat is not folded for it (it folds some 9 MB a second), only the
-    words its letters stand in. A word longer than ``LONGEST_SPELLED`` is
-    looked for as it stands.
-    """
-    from kazma_core.memory.query_terms import mentions
-
-    words, long_words = _by_length(term)
-    for word in long_words:
-        at = _as_it_stands(word, text.lower())
-        if at >= 0:
-            return at
-    if not words:
-        return -1
-    refused: set[str] = set()
-    for match in _spelled_anywhere(tuple(words)).finditer(text):
-        start, end = match.span()
-        near = text[max(0, start - _WORD_REACH): end + 1]
-        word = near[_word_start(near, min(start, _WORD_REACH)):]
-        if word in refused:
-            continue
-        if mentions(word, words):
-            return start
-        refused.add(word)
+    if len(term) > LONGEST_SPELLED:
+        return _as_it_stands(term, text.lower())
+    look = _spelled_anywhere(mention_start(term))
+    # Read both ends, including marks the fold drops. Skip the entire
+    # checked run even when a long word contains the probe many times.
+    pos = 0
+    while match := look.search(text, pos):
+        left = match.start()
+        while left > pos and not _BREAK.match(text, left - 1):
+            left -= 1
+        after = _BREAK.search(text, match.end())
+        pos = after.start() if after else len(text)
+        if whole_mention(text[left:pos], term):
+            return match.start()
     return -1
 
 
-def _by_length(term: str) -> tuple[list[str], list[str]]:
-    """The spellings of *term*: those a pattern is made of, and the longer."""
-    from kazma_core.memory.chat_history import LONGEST_SPELLED
-
-    words = _spelled(term)
-    return [w for w in words if len(w) <= LONGEST_SPELLED], [w for w in words if len(w) > LONGEST_SPELLED]
-
-
 def _as_it_stands(word: str, text: str) -> int:
-    """Where *text* holds *word* at a word's start, or -1."""
+    """Where the chat holds this literal long word, or -1."""
     at = text.find(word)
-    while at > 0 and text[at - 1].isalnum():
-        at = text.find(word, at + len(word))
-    return at
-
-
-def _word_start(text: str, at: int) -> int:
-    """Where the word that holds position *at* begins: after the last space or
-    quotation mark before it."""
-    return max(text.rfind(sep, 0, at) for sep in (" ", "\n", "\t", '"')) + 1
+    while at >= 0:
+        end = at + len(word)
+        if (not at or not text[at - 1].isalnum()) and (end == len(text) or not text[end].isalnum()):
+            return at
+        at = text.find(word, end)
+    return -1
 
 
 def _present(terms: list[str], text: str) -> dict[str, int]:
@@ -178,22 +164,25 @@ def _present(terms: list[str], text: str) -> dict[str, int]:
 
 
 def _folded(terms: list[str], text: str) -> dict[str, int]:
-    """The *terms* that the words of *text* hold which only the fold reads
-    (``arabic.folded_otherwise``), and where."""
+    """Check runs with letters only the fold reads, by the same word rule."""
     from kazma_core.documents.arabic import fold_for_search
-    from kazma_core.memory.query_terms import mentions
+    from kazma_core.memory.chat_history import LONGEST_SPELLED
+    from kazma_core.memory.query_terms import whole_mention
 
-    words = [(m.start(), m.group()) for m in _otherwise().finditer(text)]
-    if not words:
-        return {}
-    together = " ".join(w for _at, w in words)
     found: dict[str, int] = {}
-    for term in terms:
-        spelled, long_words = _by_length(term)
-        if spelled and mentions(together, spelled):
-            found[term] = next((at for at, w in words if mentions(w, spelled)), words[0][0])
-        elif any(_as_it_stands(w, fold_for_search(together)) >= 0 for w in long_words):
-            found[term] = words[0][0]
+    for match in _otherwise().finditer(text):
+        word = match.group()
+        for term in terms:
+            if term in found:
+                continue
+            if len(term) > LONGEST_SPELLED:
+                held = _as_it_stands(term, fold_for_search(word)) >= 0
+            else:
+                held = whole_mention(word, term)
+            if held:
+                found[term] = match.start()
+        if len(found) == len(terms):
+            break
     return found
 
 

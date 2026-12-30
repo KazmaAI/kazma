@@ -140,6 +140,46 @@ def test_a_hit_holds_most_of_the_question_as_whole_words(sessions_db: Path) -> N
         h["session_id"] for h in search_transcripts("passport renewal", db_path=sessions_db)}
 
 
+@pytest.mark.parametrize(("question", "wrong", "right"), [
+    ("Ali", "Alice is here", "Ali called"),
+    ("Ali", "Alis", "ALI!"),
+    ("علي", "علياء جارتنا", "علي وصل"),
+    ("علي", "هذي مسؤولية عليه", "وعلي بعد"),
+    ("علي", "هذي مسؤولية عليها", "كتبت لعلي"),
+    ("علي", "على الطاولة", "مريت بعلي"),
+    ("علي", "عليي", "فعلي هنا"),
+    ("علي", "بعلياء", "كعلي"),
+    ("عمر", "عمري", "وعمر"),
+    ("سارة", "سارتي", "لسارة"),
+    ("size", "sizeable number", "the size is right"),
+    ("car", "carpet", "two cars"),
+    ("cars", "cart", "the car's door"),
+    ("car's", "carbon", "a car"),
+    ("سيارتي", "سيارات", "اشتريت سيارة أمس"),
+    ("سيارة", "سيارتهممم", "هذي سيارتي الزرقاء"),
+    ("سيارة", "سيارت", "سيارته"),
+    ("سيارته", "سيار", "وبالسّيارة"),
+    ("سيارتنا", "السيارات", "سيارة"),
+    ("سيارة", "سيارتيان", "سيارتنا"),
+    ("متحف", "متحفان", "لمتحف"),
+    ("كرة", "بكرة", "بالكرة"),
+    ("office rent", "oﬃcer rent", "oﬃce rent"),
+    ("Ali red car", "Alice red carpet", "red cars"),
+    ("سيارة زرقاء", "سيارتي وسيارته", "سيارته زرقاء"),
+])
+def test_only_whole_words_confirm_a_chat(sessions_db: Path, question: str, wrong: str, right: str) -> None:
+    _add_session(sessions_db, "wrong", wrong, wrong)
+    _add_session(sessions_db, "right", "", right)
+    hits = search_transcripts(question, db_path=sessions_db)
+    assert [hit["session_id"] for hit in hits] == ["right"]
+
+
+def test_the_excerpt_starts_near_the_whole_word(sessions_db: Path) -> None:
+    _add_session(sessions_db, "both", "", "Alice " * 500 + "Ali called")
+    [hit] = search_transcripts("Ali", db_path=sessions_db)
+    assert "Ali called" in hit["snippet"]
+
+
 def test_a_question_of_stopwords_searches_nothing(sessions_db: Path) -> None:
     assert search_transcripts("what is it that I have", db_path=sessions_db) == []
 

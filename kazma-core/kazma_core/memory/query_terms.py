@@ -33,7 +33,7 @@ from kazma_core.documents.arabic import fold_for_search
 
 __all__ = ["PREFIX_LEAVES", "any_word_match", "asked_forms", "closed_word", "closed_words_apart", "content_terms",
            "coverage", "mentions", "normalised_once", "normalised_word", "search_terms", "without_prefix",
-           "text_words", "word_term"]
+           "text_words", "word_term", "mention_start", "whole_mention"]
 
 #: A word: letters and digits, hyphen-joined ("wi-fi", "zx4-91q") -- an
 #: underscore separates, as it does in the full-text index, so a slug like
@@ -383,6 +383,44 @@ def mentions(text: str, words: Iterable[str]) -> bool:
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(branches) + ")", re.UNICODE)
     raw = (text or "").replace("_", " ")  # a slug's words are words (see _TOKEN)
     return bool(pattern.search(fold_for_search(raw)) or pattern.search(raw.lower()))
+
+
+@functools.lru_cache(maxsize=128)
+def _whole_word(term: str) -> tuple[str, re.Pattern[str]]:
+    """The common start to retrieve, and the whole word to confirm on folded
+    text. Only for bounded content terms. A name can carry a prefix even
+    when short, but takes no noun endings. This is evidence for search only."""
+    from kazma_core.memory import name_alphabets, word_search
+
+    if name_alphabets.is_a_name(term) or (term.isascii() and name_alphabets.in_arabic(term)):
+        before = "" if term.isascii() else f"(?:{_AR_LETTER}|{_AR_ARTICLE})?"
+        return term, re.compile(rf"(?<!\w){before}{re.escape(term)}(?!\w)")
+
+    # Read the list search's feminine possessives both ways. A shortened
+    # start is only a probe: the bare stem never confirms the word.
+    base = re.sub(word_search._OPEN_TAA + word_search._WHOSE + "$", word_search._TAA, term)
+    if len(base) < 3:
+        base = term
+    start = base
+    if (base.endswith(word_search._TAA) and len(base) >= 3) or (base.endswith(word_search._MY) and len(base) >= 4):
+        start = base[:-1]
+    return start, word_search._word_pattern(base, [base], whole=True)
+
+
+def mention_start(term: str) -> str:
+    """What every whole mention of this folded content term contains."""
+    return _whole_word(term)[0]
+
+
+def whole_mention(text: str, term: str) -> bool:
+    """Confirm a single bounded content term, including its word end.
+
+    Unlike the keyword index's ``mentions``, a transcript hit may be the
+    only evidence. Keep the preposition apart from Ali before folding.
+    """
+    raw = text.replace("_", " ")
+    folded = raw.lower() if raw.isascii() else fold_for_search(_ON.sub(" ", raw))
+    return bool(_whole_word(term)[1].search(folded))
 
 
 @functools.lru_cache(maxsize=64)
