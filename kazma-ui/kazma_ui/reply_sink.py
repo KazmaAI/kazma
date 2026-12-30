@@ -609,7 +609,10 @@ def _number_failure(existing_parts: list[dict], parts: list[dict]) -> list[dict]
         last = next((p for p in reversed(existing_parts) if p.get("type") == "text"), {})
         if not last.get("notice"):
             n = next_stretch(existing_parts)
-            if partial and partial != notice["text"]:
+            previous = str(last.get("text") or "").strip()
+            if partial.split() == notice["text"].split() or partial == previous and notice["text"].startswith(previous + "\n\n"):
+                notice = dict(notice, text=notice["text"].removeprefix(previous + "\n\n"))
+            elif partial:
                 if existing_parts and existing_parts[-1] is last and not last.get("settled"):
                     n = max(0, n - 1)
                 parts.append({"type": "text", "text": partial, "stretch": n})
@@ -712,7 +715,8 @@ def upsert_reply(
                     _number_failure(existing_parts, parts),
                 )
                 row["parts"] = merged = bounded_turn_thinking(merged)
-                derived = text_of(merged)
+                closed = str(row.get("content") or "") if existing_state == _CLOSED else ""
+                derived = text_of(merged, answer="" if open_turn else text, closed=closed)
                 if derived:
                     row["content"] = derived
                 derived_act = activity_of(merged)
@@ -811,7 +815,7 @@ def upsert_reply(
         return False
 
 
-def stored_stretches(session_id: str, turn_id: str) -> int:
+def stored_stretches(session_id: str, turn_id: str, previous: list[str]) -> int:
     """How many text stretches the turn's stored row already numbers: the
     number the next run of the turn gives its first one
     (``DurablePresentation.continue_turn``). 0 for a turn with no row, or
@@ -826,6 +830,7 @@ def stored_stretches(session_id: str, turn_id: str) -> int:
         return 0
     for row in reversed(getattr(session, "messages", None) or []):
         if isinstance(row, dict) and row.get("turn_id") == turn_id:
+            previous.extend(str(p.get("text") or "").strip() for p in row.get("parts") or () if p.get("type") == "text")
             return next_stretch(row.get("parts"))
     return 0
 

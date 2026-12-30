@@ -1,0 +1,37 @@
+<details class="xr-group" :id="'xr-fixed-' + {{ suffix }}">
+    <summary>
+        <strong>{{ t('settings.xt.fixed_title') }}</strong>
+        <span class="badge badge-warning" x-show="xFixedInvalid({{ row }})" x-cloak>{{ t('settings.xt.fixed_invalid') }}</span>
+        <span class="badge badge-warning" x-show="xReviewLevel() === 'unrestricted'" x-cloak>{{ t('settings.xt.fixed_paused') }}</span>
+    </summary>
+    {% if subject %}<p class="form-hint">{{ t('settings.xt.fixed_inherit') }}</p>{% endif %}
+    <p class="form-hint">{{ t('settings.xt.fixed_help') }}</p>
+    <div x-show="xFixedInvalid({{ row }})" x-cloak>
+        <p role="alert">{{ t('settings.xt.fixed_repair') }}</p>
+        <button type="button" class="btn btn-secondary btn-sm" @click="xFixedSet({{ row }})">{{ t('settings.xt.fixed_reset') }}</button>
+    </div>
+    <div x-show="!xFixedInvalid({{ row }})" x-cloak>
+    {% for key in ['words', 'no_links', 'no_other_accounts', 'no_prices', 'no_contacts'] %}
+        {% set active = row + '.fixed_rules?.' + key + ( '?.length > 0' if key == 'words' else ' === true' ) %}
+        <div class="form-group">
+            <label class="checkbox-label" :for="'xr-fixed-{{ key }}-' + {{ suffix }}">
+                <input type="checkbox" role="switch" :id="'xr-fixed-{{ key }}-' + {{ suffix }}"
+                       :checked="{{ active }}" @change="xFixedSet({{ row }}, '{{ key }}', $event.target.checked)">
+                {{ t('settings.xt.fixed_' + key) }}
+            </label>
+            <small class="form-hint">{{ t('settings.xt.fixed_' + key + '_hint') }}</small>
+            {% if key in ('words', 'no_links') %}
+            {% set field = 'words' if key == 'words' else 'allowed_sites' %}
+            <div x-show="{{ active }}" x-cloak>
+                <label :for="'xr-fixed-{{ field }}-text-' + {{ suffix }}">{{ t('settings.xt.fixed_' + field + '_label') }}</label>
+                <textarea class="form-input" rows="3" dir="auto" translate="no" :id="'xr-fixed-{{ field }}-text-' + {{ suffix }}"
+                          :value="xFixedText({{ row }}, '{{ field }}')"
+                          @input="xFixedSet({{ row }}, '{{ field }}', $event.target.value)"></textarea>
+                <small role="alert" translate="no" dir="auto" x-show="{{ row }}._fixedError?.field === '{{ field }}'" x-cloak
+                       x-text="{{ row }}._fixedError?.message"></small>
+            </div>
+            {% endif %}
+        </div>
+    {% endfor %}
+    </div>
+</details>

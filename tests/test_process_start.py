@@ -253,6 +253,38 @@ def test_the_real_proc_gives_this_process_its_stamp(other_process):
     assert (first is not None and first.startswith("linux:")) == on_linux
 
 
+# -- a process that has ended --------------------------------------------------
+
+
+@pytest.mark.parametrize("state,runs", [(psutil.STATUS_SLEEPING, True), (psutil.STATUS_ZOMBIE, False),
+                                        (psutil.STATUS_DEAD, False)])
+def test_a_process_on_its_way_out_has_ended(monkeypatch, other_process, state, runs):
+    """Linux shows a killed process as "zombie", then for a moment as "dead"."""
+    from kazma_core.documents import admission
+    from kazma_core.migration import bundle
+    from kazma_core.web_acquire import crawl_jobs
+
+    process, started = other_process
+    monkeypatch.setattr(psutil.Process, "status", lambda self: state)
+    install, host, _pid, _started = admission._process_identity()
+    mark = {"install": install, "host": host, "pid": process.pid, "started": f"{started:.3f}"}
+    assert bundle.owner_in_use(mark) is runs
+    assert crawl_jobs._alive([process.pid, started]) is runs
+    assert admission.owner_state(json.dumps(mark)) == ("alive" if runs else "dead")
+
+
+#: A comparison with "zombie" alone takes a process that is "dead" for a running one.
+_ZOMBIE_ALONE = re.compile(r"status\(\)\s*[!=]=\s*psutil\.STATUS_ZOMBIE")
+
+
+def test_nothing_asks_for_a_zombie_alone():
+    assert _ZOMBIE_ALONE.search("return proc.status() != psutil.STATUS_" + "ZOMBIE"), "control"
+    names = subprocess.run(["git", "ls-files", "kazma-*.py", "scripts/*.py", "tests/*.py"], cwd=REPO,
+                           capture_output=True, text=True, check=True).stdout.splitlines()
+    found = [n for n in names if (REPO / n).is_file() and _ZOMBIE_ALONE.search((REPO / n).read_text(encoding="utf-8"))]
+    assert len(names) > 1000 and not found, f"use process_start.ENDED: {found}"
+
+
 # -- every owner record, with the clock stepped --------------------------------
 
 

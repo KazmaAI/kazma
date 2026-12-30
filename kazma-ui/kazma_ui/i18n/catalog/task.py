@@ -3,6 +3,22 @@
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "weekly_github.week": {"en": "GitHub · week of {day}", "ar": "GitHub · أسبوع {day}"},
+    "weekly_github.baseline": {"en": "🟢 First complete check · next time I can compare", "ar": "🟢 أول فحص مكتمل · تبدأ المقارنة في المرة القادمة"},
+    "weekly_github.loss": {"en": "🟡 People who unfollowed you · {n}", "ar": "🟡 عدد من ألغوا متابعتك · {n}"},
+    "weekly_github.quiet": {"en": "🟢 Nobody left", "ar": "🟢 لم يُلغِ أحد متابعتك"},
+    "weekly_github.left": {"en": "Left you since {day}", "ar": "ألغوا متابعتك منذ {day}"},
+    "weekly_github.numbers": {"en": "Your numbers", "ar": "أرقامك"},
+    "weekly_github.followers": {"en": "Followers", "ar": "المتابعون"},
+    "weekly_github.following": {"en": "Following", "ar": "تتابع"},
+    "weekly_github.new": {"en": "New followers", "ar": "متابعون جدد"},
+    "weekly_github.not_following_back": {"en": "You follow them, they don’t follow you", "ar": "تتابعهم ولا يتابعونك"},
+    "weekly_github.not_followed_back": {"en": "They follow you, you don’t follow them", "ar": "يتابعونك ولا تتابعهم"},
+    "weekly_github.ask": {"en": "In a normal chat you can ask for either action. Each needs your approval.", "ar": "يمكنك طلب الإجراء في محادثة عادية. يتطلب كل إجراء موافقتك."},
+    "weekly_github.follow": {"en": "“Follow the people I don’t follow back”", "ar": "«تابعي من يتابعونني ولا أتابعهم»"},
+    "weekly_github.unfollow": {"en": "“Unfollow the people who don’t follow me”", "ar": "«ألغِي متابعة من لا يتابعونني»"},
+    "weekly_github.named": {"en": "I skipped the weekly comparison because the task supplied a username instead of using the linked GitHub account.", "ar": "تخطّيت المقارنة الأسبوعية لأن المهمة حدّدت اسم مستخدم بدلاً من استخدام حساب GitHub المرتبط."},
+    "weekly_github.incomplete": {"en": "🟡 GitHub · I couldn’t get both complete lists. I skipped the comparison and kept the last complete check.", "ar": "🟡 GitHub · لم أحصل على القائمتين كاملتين. لم أُجرِ مقارنة واحتفظت بآخر فحص مكتمل."},
     "chat.reset_done": {
         "en": "🔄 Conversation cleared. Starting fresh.",
         "ar": "🔄 مسحتُ المحادثة. لنبدأ من جديد.",
@@ -10,6 +26,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "chat.reset_partial": {
         "en": "I couldn't clear the chat completely. I may still remember earlier messages. Send /reset again.",
         "ar": "لم أتمكن من مسح المحادثة بالكامل. قد أظلّ متذكّرةً رسائلك السابقة. أرسل /reset مجددًا.",
+    },
+    "chat.compact_done": {
+        "en": "I shortened the earlier context and kept the latest exchange.",
+        "ar": "اختصرتُ السياق السابق وأبقيتُ آخر سؤال وجوابه.",
+    },
+    "chat.compact_small": {
+        "en": "There is no earlier context I can shorten.",
+        "ar": "لا يوجد سياق سابق يمكنني اختصاره.",
+    },
+    "chat.compact_busy": {
+        "en": "This chat has work in progress. Try again when it finishes.",
+        "ar": "هناك عمل جارٍ في هذه المحادثة. حاول مجددًا بعد انتهائه.",
+    },
+    "chat.compact_failed": {
+        "en": "I couldn't confirm that the saved context was shortened.",
+        "ar": "لم أتمكن من التأكد من اختصار السياق المحفوظ.",
     },
     "task.checkpoint_unavailable": {
         "en": "I couldn't read the saved progress after {tool}, so I stopped without repeating it. {check}",
@@ -49,6 +81,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # A long task's step whose receipt never closed, found after a restart:
     # {check} is how to check it (agent/unknown_outcome.check_line).
     "task.another_effect": {"en": "Another action started at {when} ({position} of {total}). ", "ar": "بدأ إجراء آخر في {when} ({position} من {total}). "},
+    "task.answer_changed": {"en": "The task changed while I was checking your message. Review the current task before replying.",
+                            "ar": "تغيّرت المهمة أثناء مراجعة رسالتك. راجع المهمة الحالية قبل الرد."},
     "task.answer_stopped": {"en": "The task stopped before I could save your answer.",
                             "ar": "توقفت المهمة قبل أن أتمكن من حفظ إجابتك."},
     "task.effect_uncertain": {

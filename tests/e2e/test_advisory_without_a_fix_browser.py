@@ -25,7 +25,7 @@ from tests.e2e._waits import expect  # noqa: E402
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 VERSION = metadata.version("pytest")
-NO_FIX = {"en": "No fixed version released yet", "ar": "لم يصدر إصدار يصلحها بعد"}
+NO_FIX = {"en": "No fixed version released yet", "ar": "لم يصدر بعد إصدار يصلح المشكلة"}
 TAB = {"en": "Packages", "ar": "الحزم"}
 
 

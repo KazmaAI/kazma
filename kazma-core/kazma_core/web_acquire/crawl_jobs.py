@@ -624,7 +624,7 @@ def _alive(identity):
         process = psutil.Process(identity[0])
         stamp = identity[2] if len(identity) > 2 else None
         return (process_start.start_verdict(process, identity[1], stamp) is not False and process.is_running()
-                and process.status() != psutil.STATUS_ZOMBIE)
+                and process.status() not in process_start.ENDED)
     except psutil.NoSuchProcess:
         return False
     except (psutil.AccessDenied, TypeError, ValueError, IndexError):

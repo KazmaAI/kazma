@@ -157,22 +157,11 @@ def _requirements(language: str) -> list[Problem]:
 def _advisories(language: str) -> list[Problem]:
     from kazma_core.security.advisory_watch import open_advisories
 
-    out = []
-    for adv in open_advisories() or []:
-        if not isinstance(adv, dict):
-            continue
-        ident = adv.get("id") or adv.get("advisory")
-        # No fixed release (OSV's last_affected, no fixed event): said, with
-        # what brings the package in (names; Kazma itself: no_fix_direct);
-        # the page words it (problems_api).
-        fixed = str(adv.get("fixed") or "")
-        out.append(Problem(
-            _pid("advisory", ident), "advisory", f"{adv.get('package')}: {ident}",
-            str(adv.get("summary") or ""), adv.get("first_seen") or adv.get("at"),
-            "/settings?tab=packages", "warn", fix=fixed,
-            reason="" if fixed else ("no_fix_direct" if adv.get("direct") else "no_fix"),
-            names=[str(p) for p in adv.get("brought_by") or ()], version=str(adv.get("version") or "")))
-    return out
+    from kazma_ui.advisory_words import advisory_words
+
+    return [Problem(_pid("advisory", a["package"], a["id"], a["case"]), "advisory", f"{a['package']}: {a['id']}",
+                    advisory_words(a, language)["text"], a["first_seen"], "/settings?tab=packages",
+                    reason=a["case"], version=a["version"]) for a in open_advisories()]
 
 
 def _observer_time(value: Any) -> bool:

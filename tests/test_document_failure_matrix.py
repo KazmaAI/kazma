@@ -649,13 +649,12 @@ class Backup(_ServiceOp):
 
 def _dead_writer() -> dict:
     """A backup writer's mark (``migration.bundle``'s) naming a process of
-    this host that is not running: a run that died. No system gives a process
-    this number: Linux stops below 2**22, Windows gives multiples of four. A
-    free one lower down went to a process that started while the matrix ran,
-    and the dead run's folder then read as in use (CI, 2026-12-29)."""
+    this host that is not running: a run that died."""
     import socket
 
-    return {"host": socket.gethostname(), "pid": (1 << 22) + 7919, "started": "1700000000.000"}
+    # Above the highest number Linux gives out (2**22). A free number below it can
+    # belong to a new process, or to a thread of one, before the matrix ends.
+    return {"host": socket.gethostname(), "pid": 2**22 + 7919, "started": "1700000000.000"}
 
 
 class Retention(_ServiceOp):

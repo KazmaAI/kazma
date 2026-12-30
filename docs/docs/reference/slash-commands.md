@@ -143,19 +143,25 @@ When a part could not be cleared: "I couldn't clear the chat completely. I may s
 
 ### `/compact`
 
-Summarizes the chat's older messages now, as Kazma does by itself when the
-conversation nears the model's window. Useful before a long task, or when
-`/context` shows the conversation filling up.
+In a chat app, Kazma can shorten the context it uses for your next message.
+It keeps the latest exchange and makes a local note from up to 40 messages
+before it, your newest messages and Kazma's answers first. The note contains
+excerpts, so details can be lost. The command makes no model or tool calls.
 
 **Usage:**
 ```
 /compact
 ```
 
-**Response:**
+**Response after Kazma checks the saved context**
 ```
-🗜️ Context compaction completed successfully! Your conversation history has been summarized and compressed.
+I shortened the earlier context and kept the latest exchange.
 ```
+
+After `/stop`, you can shorten the chat once work and approvals have ended.
+Kazma also leaves the context as it is if
+there is no earlier exchange or the summary would take as much room or more.
+If Kazma cannot confirm the change, it says so.
 
 **Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 

@@ -927,7 +927,6 @@ def test_a_graph_run_outside_the_budget_is_caught():
 #: Callers allowed to run the graph without the budget, and why.
 BUDGET_OFF = {
     "kazma-ui/kazma_ui/sse_chat/__init__.py": "/compact: maintenance the operator ran, not a turn",
-    "kazma-gateway/kazma_gateway/agent_handler/graph.py": "/compact: maintenance the operator ran, not a turn",
 }
 
 

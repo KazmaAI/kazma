@@ -14,11 +14,13 @@ left every secret on the target unreadable.
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import sqlite3
 import zipfile
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
 
@@ -27,6 +29,7 @@ from kazma_core.migration.bundle import BUNDLE_VERSION, Manifest
 from kazma_core.migration.importer import import_bundle
 from kazma_core.migration.vault_pairing import sync_vault_key
 from kazma_core.stores import workspaces
+from tests.test_space_file_walks import OUTSIDE, _junction, _plant_links
 
 
 def _sqlite_bytes(tmp: Path, name: str, marker: str) -> bytes:
@@ -313,3 +316,189 @@ def test_exception_after_swap_still_runs_both_undos(tmp_path, target, monkeypatc
     assert events == ["backup", "install", "undo"]
     assert any("Import failed" in error for error in report.errors)
     assert not report.files_restored
+
+
+@pytest.mark.parametrize("stop", [
+    "settings backup", "settings", "guard", "workspace", "asset backup", "asset copy",
+    "folder", "documents", "undo", "db undo", "vault", "nonempty", "junction", "symlink", "logs",
+])
+def test_import_recovery_and_retry(tmp_path, target, monkeypatch, stop):
+    from kazma_core import config_store
+    from kazma_core.db import sqlite_snapshot
+    from kazma_core.documents import backup
+    from kazma_core.memory import backup as db_backup
+
+    data, env = target
+    env.write_bytes(b"OTHER=1\r\n")
+    monkeypatch.setenv("KAZMA_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("KAZMA_VAULT_KEY", "")
+    monkeypatch.setenv("KAZMA_DOCUMENTS_METADATA_BACKEND", "auto")
+    monkeypatch.setattr(backup, "installed_document_backends", lambda: ("sqlite", "sqlite"))
+    root = tmp_path / "documents"
+    root.mkdir()
+    monkeypatch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root)
+    db, old = data / "settings.db", data / "notes.txt"
+    old.write_bytes(b"mine")
+    occupied = (data / "vault.db.swap-tmp", root / "documents.db.importing")
+    linked = stop in ("junction", "symlink")
+    photos, vault, catalog = data / "photos", data / "vault.db", root / "documents.db"
+    disk, journal = tmp_path / "disk", root / ".space-files.json"
+    for path in (*occupied, journal):
+        path.write_bytes(b"keep")
+    (disk if linked else photos).mkdir()
+    if linked:
+        _junction(photos, disk)
+    if stop == "symlink":
+        try:
+            vault.symlink_to(tmp_path / "external.db")
+        except OSError as exc:
+            assert os.name == "nt" and exc.winerror == 1314
+    original = vault.resolve()
+    for path in (catalog, vault):
+        _write_sqlite(path, "old")
+    with closing(sqlite3.connect(tmp_path / "list.db")) as conn:
+        workspaces.ensure_table(conn)
+        conn.execute("INSERT INTO workspaces (id,name,root_path,created_at) VALUES ('w','new','/new','2026')")
+        conn.commit()
+    from kazma_core.x_api.schedule import XScheduledStore
+    queue = XScheduledStore(data / "x_scheduled.db") if stop not in ("asset copy", "documents") else None
+    post = queue.add(text="example", fire_at=2_000_000_000) if queue else None
+    bundle = _bundle(tmp_path / "all.zip", {
+        ("data/x_scheduled.db" if stop == "documents" else "data/x_publications.db"): _sqlite_bytes(tmp_path, "pub.db", "new"),
+        **({"data/x_scheduled.db": (data / "x_scheduled.db").read_bytes()} if stop == "folder" else {}),
+        "meta.env": "KAZMA_VAULT_KEY=made-up\n", "pathmap.json": "{}",
+        "config.yaml": "agent:\n  language: ar\n", "data/workspaces.db": (tmp_path / "list.db").read_bytes(),
+        "data/vault.db": _sqlite_bytes(tmp_path, "vault.db", "new"),
+        "data/documents.db": _sqlite_bytes(tmp_path, "documents.db", "new"),
+        "assets/notes.txt": "changed", "assets/new.txt": "new", "assets/photos/a/b.jpg": "new",
+        "assets/z.txt": "last", "document-store/items/first": "1", "document-store/items/last": "2",
+    })
+    with closing(config_store.ConfigStore(str(db))) as store:
+        monkeypatch.setattr(config_store, "_config_store", store)
+        store.set("agent.language", "en")
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("CREATE TABLE workspaces(id,name,root_path,created_at,is_active)")
+        seen = []
+
+        def copy(src, dst, *args, **kw):
+            if stop == "db undo" and dst == vault and src.parent.name.startswith(".migrate-backup-"):
+                raise OSError("busy")
+            if (stop == "asset backup" and src == old) or (stop == "undo" and "files" in src.parts):
+                raise OSError("copy failed")
+            if stop == "asset copy" and dst == old and "assets" in src.parts:
+                dst.write_bytes(b"partial")
+                raise OSError("disk full")
+            return DEFAULT
+
+        def late_error(**kwargs):
+            sync_vault_key(**kwargs)
+            raise OSError("key written")
+
+        def unlink(path, **kw):
+            if path == data / "vault.db-wal":
+                vault.write_bytes(b"")  # simulate losing the only copy of a committed change
+                seen.append("logs")
+                raise OSError("log removal interrupted")
+            return DEFAULT
+
+        def progress(line):
+            if linked and "document content file" in line:
+                raise OSError("after journal removal")
+            if stop == "nonempty" and "restored photos/" in line:
+                (data / "photos/a/other").write_bytes(b"outside")
+                raise OSError("unrelated file arrived")
+            if "imported 1 config" in line:
+                seen.append(store.get("agent.language"))
+                if stop == "settings":
+                    raise OSError("stopped after writing")
+            if "restored documents.db" in line:
+                seen.append("documents")
+
+        faults = {
+            "logs": (os, "unlink", unlink),
+            "vault": (importer, "sync_vault_key", late_error),
+            "settings backup": (db_backup, "_backup_one", lambda s, d: False if s == db else DEFAULT),
+            "guard": (importer, "_guard_restored_x", lambda *a, **kw: False),
+            "workspace": (importer, "_merge_workspaces_into_settings", sqlite3.OperationalError("busy")),
+            "db undo": (sqlite_snapshot, "snapshot_copy", copy),
+            "documents": (backup, "copy_object", [DEFAULT, OSError("last document")]),
+        }
+        if stop in ("folder", "undo", "db undo"):
+            (data / "z.txt").mkdir()
+        obj, name, effect = faults.get(stop, (shutil, "copy2", copy))
+        with patch.object(obj, name, wraps=getattr(obj, name), side_effect=effect):
+            result = import_bundle(bundle, server_stopped=True, progress=progress)
+        assert not result.ok and not result.files_restored, result.errors
+        assert not queue or queue.get(post).status == "pending"
+        assert not any("X publishing is paused" in w for w in result.warnings)
+        assert vault.is_file() and vault.samefile(original) and (not linked or photos.samefile(disk))
+        with closing(sqlite3.connect(db)) as conn:
+            assert len(conn.execute("PRAGMA table_info(workspaces)").fetchall()) == 5
+        assert old.read_bytes() == (b"changed" if stop == "undo" else b"mine")
+        if stop in ("undo", "db undo"):
+            saved = vault.name if stop == "db undo" else Path("files") / old.name
+            assert any(str(Path(result.backup_path) / saved) in e for e in result.errors)
+        if stop in ("folder", "undo", "db undo"):
+            assert any("z.txt" in e for e in result.errors)
+            (data / "z.txt").rename(data / "kept")
+        expected = {"logs": ["logs"], "vault": [], "settings backup": []}
+        assert seen == expected.get(stop, ["ar", "documents"] if linked or stop == "documents" else ["ar"]), result.errors
+        assert all(path.read_bytes() == b"keep" for path in (*occupied, journal))
+        nested = photos / "a"
+        assert photos.is_dir() and not (nested / "b.jpg").exists()
+        assert (nested / "other").read_bytes() == b"outside" if stop == "nonempty" else not nested.exists()
+        assert not (data / "new.txt").exists() and not (root / "items").exists()
+        assert _marker(catalog) == "old" and _marker(vault) == ("new" if stop == "db undo" else "old")
+        assert env.read_bytes() == b"OTHER=1\r\n" and os.environ["KAZMA_VAULT_KEY"] == ""
+        assert store.get("agent.language") == "en"
+        assert import_bundle(bundle, server_stopped=True).ok
+        assert not journal.exists() and vault.samefile(original) and _marker(original) == "new"
+        assert not linked or (photos.samefile(disk) and (disk / "a/b.jpg").read_bytes() == b"new")
+        assert not queue or queue.get(post).status == "held"
+        assert all(path.read_bytes() == b"keep" for path in occupied)
+        assert store.get("agent.language") == "ar" and old.read_bytes() == b"changed"
+        assert _marker(catalog) == "new" and (root / "items/last").is_file()
+
+
+@pytest.mark.parametrize("backend", ["links", "documents", "sqlite", "postgres"])
+def test_failed_import_on_empty_target(target, tmp_path, monkeypatch, backend):
+    from kazma_core import config_store
+    data, env = target
+    postgres = backend == "postgres"
+    before = b"OTHER=1\r\nKAZMA_DOCUMENTS_METADATA_BACKEND=auto\r\n"
+    env.write_bytes(before)
+    monkeypatch.setenv("KAZMA_DOCUMENTS_METADATA_BACKEND", "auto")
+    monkeypatch.setattr("kazma_core.db.backend.is_postgres", lambda: postgres)
+    monkeypatch.setattr(config_store, "_DEFAULT_DB", str(data / "settings.db"))
+    monkeypatch.setattr(config_store, "_config_store", config_store._InMemoryStore(writable=True) if postgres else None)
+    files = {"meta.env": "", "config.yaml": "{}", "pathmap.json": "{}"}
+    errors = ["no space" if backend == "documents" else "notes.txt"]
+    if backend == "links":
+        outside, missing = tmp_path / "outside", tmp_path / "missing"
+        _plant_links(data / "photos", outside)
+        missing.mkdir()
+        _junction(data / "away", missing)
+        missing.rmdir()
+        errors = ["photos/elsewhere/secret.txt", "away/new.txt"]
+        if (data / "photos/linked.txt").is_symlink():
+            errors.append("photos/linked.txt")
+        files["data/cron.db"] = _sqlite_bytes(tmp_path, "cron", "new")
+        files.update({f"assets/{n}": "new" for n in errors})
+    elif backend == "documents":
+        monkeypatch.setattr("kazma_core.documents.backup.installed_document_backends", lambda: ("postgres", "postgres"))
+        monkeypatch.setattr(importer, "_restore_document_store", Mock(side_effect=OSError("no space")))
+        files["data/documents.db"] = "dummy"
+    else:
+        (data / "notes.txt").mkdir()
+        files.update({"settings_rows.json": '[{"key":"agent.language","value":"ar"}]', "assets/notes.txt": "file"})
+    report = import_bundle(_bundle(tmp_path / "rows.zip", files), server_stopped=True)
+    assert not report.ok and all(name in " ".join(report.errors) for name in errors), report.errors
+    if backend == "links":
+        assert not missing.exists() and (outside / "secret.txt").read_bytes() == OUTSIDE
+    assert env.read_bytes() == before and os.environ["KAZMA_DOCUMENTS_METADATA_BACKEND"] == "auto"
+    assert not (data / "settings.db").exists() and ("notes.txt" not in errors or (data / "notes.txt").is_dir())
+    if postgres:
+        assert config_store.get_config_store().get("agent.language") == "ar"
+        assert any("Postgres settings" in w for w in report.warnings)
+    else:
+        assert config_store.peek_config_store() is None

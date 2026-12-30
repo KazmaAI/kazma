@@ -581,7 +581,9 @@
                     {{ t('settings.xt.floor_hint') }}
                 </p>
 </details>
-
+                <div x-show="!xSetupStep" x-cloak>
+                    {% with row='xReply', suffix="'all'", subject=false %}{% include 'partials/x_fixed_rules.html' %}{% endwith %}
+                </div>
                 </div>
                 <!-- Subjects -->
                 <div x-show="(!xSetupStep && (!xSection || xSection === 'subjects')) || xSetupStep === 'sources'" x-cloak>
@@ -772,6 +774,7 @@
                                     {{ t('settings.xt.hard_lines_hint') }}
                                 </p>
                             </div>
+                            {% with row='s', suffix='i', subject=true %}{% include 'partials/x_fixed_rules.html' %}{% endwith %}
                             <div class="form-group" x-show="s._advanced" x-cloak>
                                 <label :for="'xr-examples-' + i">{{ t('settings.xt.examples') }}</label>
                                 <textarea :id="'xr-examples-' + i" class="form-input" rows="3"

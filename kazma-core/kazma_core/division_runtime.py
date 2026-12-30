@@ -167,9 +167,9 @@ def current_division_context() -> tuple[str, str] | None:
 def mcp_server_from_tool(tool_name: str) -> str:
     name = (tool_name or "").strip()
     if name.startswith("mcp__"):
-        parts = name.split("__")
-        if len(parts) >= 3:
-            return parts[1]
+        from kazma_core.mcp.manager import mcp_tool_parts
+
+        return mcp_tool_parts(name)[0]
     return ""
 
 
