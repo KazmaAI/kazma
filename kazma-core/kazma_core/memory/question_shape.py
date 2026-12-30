@@ -104,7 +104,7 @@ _ANAPHOR_WORDS_EN = re.compile(
 )
 #: After "yes" or "no": a piece of an answer ("with extra cheese"), not a message of its own.
 _PIECE_EN = re.compile(r"(?:with|without|for|in|on|at|by|from|to|after|before|not|the \w+ one)\b", re.IGNORECASE)
-_PIECE_AR = re.compile(r"(?:(?:مع|بدون|من غير|في|علي|قبل|بعد|يوم)\b|ال\w+(?: ال\w+)?\W*$)")
+_PIECE_AR = re.compile(r"(?:مع|بدون|من غير|في|علي|قبل|بعد|يوم)\b|(?:ال\w+(?: ال\w+)?\W*$)")
 #: Arabic's, folded: the pronouns, "this" and "that", "the first one", and
 #: "her", "him", "them" after a preposition ("لها", "عنه", "معهم"), as
 #: English "for her", "about him". Read behind "and" or "so" ("وهي",
