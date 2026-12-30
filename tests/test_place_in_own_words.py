@@ -202,3 +202,76 @@ def test_merged_name_cannot_supply_a_home(mem):
         out = _call("memory_link_entities", user_said=said, subject="sam", predicate="lives_in", object="Munich")
     assert "lives_in" not in _current(mem.db), out
     assert "Ask the user" in out
+
+
+@pytest.mark.parametrize("said,note,city", [
+    ("Remember that I live in Salmiya.", "User lives in Salmiya.", "Salmiya"),
+    ("Remember I moved to Lyon", "Home: Lyon", "Lyon"),
+    ("تذكر أني ساكن في السالمية", "المستخدم يسكن في السالمية", "السالمية"),
+])
+def test_a_note_in_kazmas_words_keeps_the_home_the_user_gave(mem, said, note, city):
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_store", user_said=said, text=note, metadata={"facts": _users(city)})
+    assert _current(mem.db)["lives_in"] == (city, "user_explicit"), out
+    assert "not stored" not in out
+
+
+@pytest.mark.parametrize("route", ["extract", "link"])
+@pytest.mark.parametrize("name,kept,said,visit", [
+    ("NYC", "New York City", "I live in NYC.", "I visited NYC in May."),
+    ("صلاله", "صلالة", "أنا ساكن في صلاله", "زرت صلاله في مايو"),
+])
+def test_a_home_said_by_a_joined_name(mem, route, name, kept, said, visit):
+    """A name the user joined to another stays theirs to say, for the tool as for the reader."""
+    for place in (name, kept):
+        _call("memory_link_entities", subject="office", predicate="near", object=place)
+    assert '"ok": true' in _call("memory_merge_entities", source_id=name, target_id=kept)
+    for words in (visit, said):
+        assert "lives_in" not in _current(mem.db)
+        if route == "extract":
+            _deep_pass(mem, words, _users(name), ["page"])
+        else:
+            with outside_text_scope(words, inherited={"read": True}):
+                _link(words, name)
+    assert _current(mem.db)["lives_in"][0] == kept
+
+
+@pytest.mark.parametrize("first,answer,city", [
+    ("I'm in Salmiya, that's my home.", "I live in Salmiya.", "Salmiya"),
+    ("أسكن في مدينة صلالة منذ سنتين.", "أسكن في صلالة.", "صلالة"),
+])
+def test_a_refused_home_asks_for_an_answer_that_is_stored(mem, first, answer, city):
+    with outside_text_scope(first, inherited={"read": True}):
+        out = _link(first, city)
+    # "Salmiya" or "yes" alone would be refused and asked again.
+    assert "Ask the user" in out and "full sentence" in out
+    with outside_text_scope(answer, inherited={"read": True}):
+        _link(answer, city)
+    assert _current(mem.db)["lives_in"][0] == city
+
+
+def test_a_refused_join_names_the_way_that_works(mem):
+    _link("Remember that I live in Salwa.", "Salwa")
+    for subject, place in (("office", "Salwa area"), ("boss", "Dana T"), ("fan", "Dana")):
+        _call("memory_link_entities", subject=subject, predicate="near", object=place)
+    said = "I live in Salwa."
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_merge_entities", user_said=said, source_id="Salwa", target_id="Salwa area")
+        other = _call("memory_merge_entities", user_said=said, source_id="Dana T", target_id="Dana")
+    assert "Memory page" in out and "where they live" not in out
+    assert _current(mem.db)["lives_in"] == ("Salwa", "user_explicit")
+    assert '"ok": true' in other
+
+
+def test_joining_a_person_cannot_bring_the_user_a_home(mem):
+    for subject, place in (("trip", "Munich"), ("office", "Salwa area")):
+        _call("memory_link_entities", subject=subject, predicate="lives_in", object=place)
+    _link("Remember that I live in Salwa.", "Salwa")
+    said = "I visited Munich in May."
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_merge_entities", user_said=said, source_id="trip", target_id="user")
+    assert "Not joined" in out and _current(mem.db)["lives_in"][0] == "Salwa"
+    # Without outside text a join of the home works as before.
+    assert '"ok": true' in _call("memory_merge_entities", user_said=said, source_id="Salwa", target_id="Salwa area")
+    assert mem.db.execute("SELECT object FROM beliefs WHERE subject='user' AND predicate='lives_in' "
+                          "AND valid_until IS NULL").fetchone()[0] == "Salwa area"

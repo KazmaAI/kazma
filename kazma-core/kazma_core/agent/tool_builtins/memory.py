@@ -225,15 +225,14 @@ def _check_home_merge(conn: sqlite3.Connection, tenant: str, source: str, name: 
     # Check under the same write lock as the redirects. A merge cannot
     # confirm a move or transfer someone else's statement to the asker.
     conn.execute("BEGIN IMMEDIATE")
-    for subject, predicate, obj in conn.execute(
-        "SELECT subject, predicate, object FROM beliefs WHERE tenant_id=? "
+    for (predicate,) in conn.execute(
+        "SELECT predicate FROM beliefs WHERE tenant_id=? "
         "AND valid_until IS NULL AND invalidated_at IS NULL "
         "AND ((subject=? AND object IN (?, ?)) OR (subject IN (?, ?) AND ?=?))",
         (tenant, entry, source, name, source, name, target, entry),
     ):
         if is_users_home("user", predicate):
-            _check_home(people, target if subject == entry else obj)
-            raise RefusedBeforeEffect("Cannot merge a current home. Ask the user to confirm the change first.")
+            raise RefusedBeforeEffect(_HOME_NOT_JOINED)
 
 
 def _checked_fact(
@@ -268,14 +267,16 @@ def _checked_fact(
     sub, obj = filed
     check_home = False
     if is_users_home("user", predicate) and _outside_turn():
-        # Mutation follows merge redirects. Check the person and place that
-        # would actually be stored, including the asker's shared-space name.
+        # Mutation follows merge redirects: check the person whose fact it
+        # would be. The place is checked as the call names it, as the reader
+        # does: a name the user joined to another is still theirs to say.
         owner = canonical_entity_id(primary, slug(sub), tenant_id=tenant)
         if owner == people.entry_for(asker):
             check_home = True
-            _check_home(people, canonical_entity_id(primary, obj, tenant_id=tenant))
-            if OUTSIDE_TEXT in (method, note_method):
+            _check_home(people, obj)
+            if method == OUTSIDE_TEXT:
                 raise RefusedBeforeEffect(_HOME_NOT_STORED)
+            note_method = ""  # the user's own message says it, however the note words it
     if note_method:
         names = people.all_names()
         question = _turn_question()
@@ -349,8 +350,12 @@ def _note_stamp(method: str) -> dict[str, Any]:
 #: forwarded message in the user's message holds its value.
 _FROM_OUTSIDE = ("Not stored: only the page, file or forwarded message the user shared says this, and what it "
                  "says about the user is not the user's own statement. Ask the user if it is true.")
-#: A place may be in the user's own words without being their home.
-_HOME_NOT_STORED = "Home not stored. Ask the user to confirm where they live."
+#: A place may be in the user's own words without being their home. A bare
+#: "Salmiya" or "yes" is refused again, a full sentence is not.
+_HOME_NOT_STORED = 'Home not stored. Ask the user where they live, and to answer in a full sentence ("I live in ...").'
+#: No answer in this chat can allow the join, so it names the way that can.
+_HOME_NOT_JOINED = ("Not joined: it would change the home Kazma keeps for the user, and this chat holds outside "
+                    "text. Ask the user to join them on the Memory page instead.")
 
 
 #: What memory_store answers when the user's own words did not ask to
