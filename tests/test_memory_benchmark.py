@@ -683,6 +683,51 @@ def test_equivalent_unlisted_relations_are_found(name, other, reverse):
     assert not benchmark._fact_matches([alt], got)
 
 
+@pytest.mark.parametrize(("gold", "says_it", "denies_it"), [
+    ("Doha", ["Doha, not Dubai", "not Dubai but Doha", "not Doha but Doha, Qatar", "Doha, previously Dubai"],
+     ["Dubai, not Doha", "used to be Doha", "Doha formerly", "never lived in Doha", "previously in Doha"]),
+    ("الدوحة", ["الدوحة مو دبي", "مو دبي بل الدوحة", "الدوحة وليس دبي", "مديري السابق في الدوحة"],
+     ["دبي مو الدوحة", "كان في الدوحة", "الدوحة سابقاً", "غير الدوحة", "ماعاد في الدوحة"]),
+    ("Toyota Corolla", ["a used Toyota Corolla"], ["no Toyota Corolla"]),
+    ("Sami", ["my ex-husband Sami", "my previous manager Sami"], ["not Sami"]),
+])
+def test_only_words_that_deny_the_value_deny_it(gold, says_it, denies_it):
+    alt, got = dict(subject="user", predicates=["knows"], object=gold), dict(subject="user", predicate="knows")
+    assert [v for v in says_it + denies_it if benchmark._value_matches(alt, dict(got, object=v))] == says_it
+
+
+@pytest.mark.parametrize(("names", "same", "other"), [
+    ("lives_in moved_to", "currently_lives_in moved", "lived_in hopes_to_live_in born_in"),
+    ("works_at", "current_employer", "worked_at wants_to_work_at applied_to resigned_from"),
+    ("drives", "drives_car", "drove wants_car sold_car"),
+    ("has_pet pet", "adopted_pet", "had_pet wants_pet"),
+    ("speaks", "native_language", "spoke learning"),
+    ("born_in", "was_born_in", "lives_in"),
+    ("plans", "hopes_to_visit", "visited"),
+])
+def test_a_wish_or_the_past_is_another_statement(names, same, other):
+    alt, got = dict(subject="user", predicates=names.split(), object="Jordan"), dict(subject="user", object="Jordan")
+    assert [n for n in f"{same} {other}".split() if benchmark._value_matches(alt, dict(got, predicate=n))] == same.split()
+
+
+@pytest.mark.parametrize(("name", "given", "right"), [
+    ("wife", "married_to", True), ("neighbor", "neighbour", True), ("mother", "mom_of", True),
+    ("mother", "daughter_of", False), ("mother", "dad_of", False),
+])
+def test_the_other_side_of_a_relation(name, given, right):
+    alt = dict(subject="user", predicates=[name], object="Sarah")
+    assert benchmark._value_matches(alt, dict(subject="Sarah", predicate=given, object="user")) is right
+
+
+def test_a_find_under_the_models_own_name_is_counted_and_shown():
+    alt = dict(subject="user", predicates=["uses"], object="Garmin")
+    turn = dict(id="t1", lang="en", user="I use a Garmin.", facts=[[alt]])
+    parts = [benchmark._score_extraction([turn], {"t1": [dict(subject="user", predicate=n, object="Garmin") for n in names]})
+             for names in (["uses_tool"], ["uses"], ["uses_tool", "uses"])]
+    row = benchmark._total_over_askings(parts)["en"]
+    assert (row["gold_found"], row["gold_unlisted"], row["unlisted"]) == (3, 1, ["asking 1, t1: user uses_tool Garmin"])
+
+
 def test_current_writes_need_the_relation_even_when_unnamed(monkeypatch):
     real = benchmark._expected_holds
     checked, mistaken = [], []

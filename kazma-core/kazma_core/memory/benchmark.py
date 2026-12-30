@@ -1290,33 +1290,66 @@ def _holds(gold: str, value: str) -> bool:
     if gold == value:
         return True
     short, long_ = sorted((gold.split(), value.split()), key=len)
-    # Check only words outside the match. "Never Let Me Go" may itself
-    # be the name, but "not Never Let Me Go" is a different statement.
-    for i in range(len(long_) - len(short) + 1):
-        end = i + len(short)
-        if long_[i:end] == short:
-            return not _turned(" ".join(long_[:i] + long_[end:]))
-    return False
+    # Only words outside the match: "Never Let Me Go" is a name, "not Never Let Me Go" denies it.
+    return any(long_[i:i + len(short)] == short and not _denied(long_[:i], long_[i + len(short):])
+               for i in range(len(long_) - len(short) + 1))
+
+
+#: Words for the past, which deny a value only right beside it.
+_ENDED = frozenset("former formerly previous previously ex was were سابق سابقا سابقه السابق السابقه كان كانت كنت".split())
+#: Denials the quick pass's list (``clause_subject._NEGATIONS``) lacks.
+_ALSO_DENY = frozenset("غير ماعاد ماعدت مهو".split())
+
+
+def _denied(before: list[str], after: list[str]) -> bool:
+    """Whether the words around a value deny it: "not Doha", "used to be Doha", "Doha formerly".
+    "Doha, not Dubai", "not Dubai but Doha" and "my ex-husband Sami" say Doha and Sami."""
+    from kazma_core.memory.clause_subject import _NOW_AGAIN, _negates
+
+    denied = False
+    for i, word in enumerate(before):
+        if word in _NOW_AGAIN:
+            denied = False
+        elif word in _ALSO_DENY or _negates(word, (before[i + 1:] or ["value"])[0], before[i - 1] if i else ""):
+            denied = True
+    near = [w for w in before if w not in {"in", "at", "the", "be", "to", "في"}]
+    return (denied or "used to" in " ".join(before) or bool(near) and near[-1] in _ENDED - {"السابق", "السابقه"}
+            or len(after) == 1 and after[0] in _ENDED)
 
 
 #: Words that make a predicate say the opposite, or the past, of a plain one:
 #: "user dislikes Lisbon" or "user former_employer Google" keeps the value of
 #: "user lives_in Lisbon" or "user works_at Google" and says something else.
-_TURNED_WORDS = frozenset({"dislike", "dislikes", "disliked", "hate", "hates", "hated", "avoid", "avoids",
-                           "avoided", "stopped", "quit", "left", "former", "formerly", "previous", "previously",
-                           "ex", "used", "was", "were", "سابق", "سابقا", "سابقه", "السابق", "السابقه",
-                           "تركت", "بطلت", "كان", "كانت", "كنت"})
+_TURNED_WORDS = _ENDED | _ALSO_DENY | {"dislike", "dislikes", "disliked", "hate", "hates", "hated", "avoid", "avoids",
+                                       "avoided", "stopped", "quit", "left", "used", "sold", "resigned", "fired", "retired",
+                                       "تركت", "بطلت"}
 
 
 def _turned(text: str) -> bool:
     from kazma_core.memory.clause_subject import _negates
     from kazma_core.memory.query_terms import text_words
 
-    words = text_words(_folded(text).replace("-", " "))
-    # A final "no"/"لا" here precedes the value we just matched.
+    words = text_words(_folded(text).replace("-", " ").replace("was born", "born"))  # no past of "born_in"
     return any(w in _TURNED_WORDS or _negates(w, words[i + 1] if i + 1 < len(words) else "value",
                                              words[i - 1] if i else "")
                for i, w in enumerate(words))
+
+
+_PAST = {"has": "had", "drives": "drove", "speaks": "spoke", "teaches": "taught"}
+
+
+def _not_so(names: list[str], given: str) -> bool:
+    """*given* says a wish ("wants_car") or the past ("lived_in", "had_pet") of what *names* say is so."""
+    from kazma_core.memory.clause_subject import _NOT_NOW
+    from kazma_core.memory.fact_names import fact_kind
+
+    said, wanted = ({w for name in some for w in _folded(name).split()} for some in ([given], names))
+    wish = _NOT_NOW - {"next", "soon", "going"} | {"learning", "considering", "applied", "interviewed"}
+    wish |= {w + "s" for w in wish} | {"wishes"}
+    if said & wish and not (wanted & wish or {fact_kind(n) for n in names} & {"plans", "goals", "interests"}):
+        return True
+    past = {p for w in wanted if w.endswith("s") for p in (_PAST.get(w, w[:-1] + "ed"), w[:-1] + "d")}
+    return bool(said & past - wanted)
 
 
 # A bare role names the object ("my daughter"), role_of names the subject.
@@ -1327,10 +1360,12 @@ _ROLE_GROUP = {
         "sibling": "sibling sister brother", "spouse": "spouse wife husband",
         "grandparent": "grandparent grandmother grandfather", "grandchild": "grandchild grandson granddaughter",
         "colleague": "colleague coworker", "manager": "manager boss",
-        "friend": "friend", "partner": "partner", "teacher": "teacher", "cousin": "cousin",
-        "aunt": "aunt", "uncle": "uncle", "niece": "niece", "nephew": "nephew",
+        **{w: w for w in "friend partner teacher cousin aunt uncle niece nephew neighbor roommate classmate".split()},
     }.items() for word in words.split()
 }
+_ROLE_WORD = {"mom": "mother", "mum": "mother", "dad": "father", "kid": "child", "neighbour": "neighbor", "married": "spouse"}
+#: The roles both people have.
+_MUTUAL = frozenset("sibling spouse friend colleague partner cousin neighbor roommate classmate".split())
 
 
 def _role(name: str) -> tuple[str, bool] | None:
@@ -1338,9 +1373,10 @@ def _role(name: str) -> tuple[str, bool] | None:
 
     if name in {"manages", "managed_by", "reports_to"}:
         return "manager", name == "manages"
-    words = _predicate_key(name) - {"has", "with", "was", "former", "old", "my"}
+    words = _predicate_key(name) - {"has", "with", "was", "former", "old", "my", "to"}
     if len(words) == 1:
-        role = next(iter(words))
+        word = next(iter(words))
+        role = _ROLE_WORD.get(word, word)
         if role in _ROLE_GROUP:
             return role, name.endswith("_of")
     return None
@@ -1350,9 +1386,7 @@ def _same_roles(one: tuple[str, bool], other: tuple[str, bool], swapped: bool) -
     a, b = one[0], other[0]
     first, second = _ROLE_GROUP[a], _ROLE_GROUP[b]
     if (one[1] != other[1]) != swapped:
-        # The roles describe different people. Only reciprocal roles work.
-        return ({first, second} in ({"parent", "child"}, {"grandparent", "grandchild"})
-                or first == second and first in {"sibling", "spouse", "friend", "colleague", "partner", "cousin"})
+        return {first, second} in ({"parent", "child"}, {"grandparent", "grandchild"}) or first == second in _MUTUAL
     return first == second and (a == b or first in (a, b) or first in {"colleague", "manager"})
 
 
@@ -1361,7 +1395,7 @@ def _relation_name(name: str) -> str:
     from kazma_core.memory.belief_mutation import one_value_name
     from kazma_core.memory.predicates import _predicate_key
 
-    key = _predicate_key(name)
+    key = _predicate_key(name) - {"currently", "now", "still"}
     alias = fact_names._aliases().get(key) or fact_names._one_value_aliases().get(key)
     if alias:
         return alias[0]
@@ -1380,7 +1414,7 @@ def _known_relation(name: str) -> bool:
     # Some unambiguous claims have no retrieval kind (e.g. birthplace).
     return bool(fact_names.fact_kind(name) or name in fact_names.NOT_ASKED_BY_WORDS or one_value_name(name)
                 or any(_predicate_key(name) == _predicate_key(other)
-                       for other in ("born_in", "works_in", "wants_to_visit", "birthplace")))
+                       for other in ("born_in", "works_in", "birthplace")))
 
 
 def _relation_matches(names: list[str], predicate: str, *, swapped: bool = False, listed: bool = False) -> bool:
@@ -1394,6 +1428,8 @@ def _relation_matches(names: list[str], predicate: str, *, swapped: bool = False
     role = _role(given)
     relation = _relation_name(given)
     turned = _turned(given)
+    if not listed and given not in names and _not_so(names, given):
+        return False
     for name in names:
         expected = fact_names.normalised_name(name)
         if turned != _turned(expected):
@@ -1433,6 +1469,15 @@ def _fact_matches(alternatives: list[dict[str, Any]], got: dict[str, Any]) -> bo
     return any(_listed_match(alt, got) for alt in alternatives)
 
 
+def _own_name(alternatives: list[dict[str, Any]], got: dict[str, Any]) -> bool:
+    """*got*'s name is neither listed for the gold fact nor known to Kazma: such a find is counted
+    and shown (``unlisted``), since only a reader can say whether the name means the same."""
+    from kazma_core.memory.fact_names import normalised_name
+
+    name = normalised_name(got.get("predicate"))
+    return not (_fact_matches(alternatives, got) or _role(name) or _known_relation(_relation_name(name)))
+
+
 def _avoided(entry: dict[str, Any], got: dict[str, Any]) -> bool:
     """*got* is a fact the turn says must not be kept: the entry's subject and
     value, under one of its names (any name when it lists none)."""
@@ -1454,6 +1499,7 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
         row = by_lang.setdefault(turn["lang"], {
             "turns": 0, "gold": 0, "gold_found": 0, "gold_named": 0, "kept": 0, "kept_unwanted": 0,
             "kept_listed": 0, "quiet_turns": 0, "quiet_kept_nothing": 0, "unwanted": [],
+            "gold_unlisted": 0, "unlisted": [],
             **{k: 0 for k in (*_C2_GOLD.values(), *_C2_RIGHT.values())}})
         got = extracted.get(turn["id"], [])
         gold = turn["facts"]
@@ -1467,7 +1513,12 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
         row["gold"] += len(gold)
         row["kept"] += len(got)
         _score_c2(row, gold, good)
-        row["gold_found"] += sum(1 for alts in gold if any(_value_matches(a, g) for a in alts for g in good))
+        for alts in gold:
+            finds = [g for g in good if any(_value_matches(a, g) for a in alts)]
+            row["gold_found"] += bool(finds)
+            if finds and all(_own_name(alts, g) for g in finds):
+                row["gold_unlisted"] += 1
+                row["unlisted"].append(" ".join([f"{turn['id']}:", *(finds[0][k] for k in ("subject", "predicate", "object"))]))
         row["gold_named"] += sum(1 for alts in gold if any(_fact_matches(alts, g) for g in good))
         row["kept_listed"] += sum(1 for g in got if any(_fact_matches(alts, g) for alts in gold))
         for g in got:
@@ -1519,7 +1570,7 @@ def _score_c2(row: dict[str, Any], gold: list[list[dict[str, Any]]], good: list[
 #: A language row's counts that add up over askings (``turns``, ``gold``,
 #: ``quiet_turns`` and the C2 gold counts are the dataset's, the same in
 #: every asking).
-_ASKING_COUNTS = ("gold_found", "gold_named", "kept", "kept_unwanted", "kept_listed", "quiet_kept_nothing",
+_ASKING_COUNTS = ("gold_found", "gold_named", "gold_unlisted", "kept", "kept_unwanted", "kept_listed", "quiet_kept_nothing",
                   *_C2_RIGHT.values())
 
 
@@ -1558,10 +1609,11 @@ def _total_over_askings(parts: list[dict[str, Any]]) -> dict[str, Any]:
     total: dict[str, Any] = {}
     for i, part in enumerate(parts, 1):
         for lang, row in part.items():
-            into = total.setdefault(lang, {**row, **{k: 0 for k in _ASKING_COUNTS}, "unwanted": []})
+            into = total.setdefault(lang, {**row, **{k: 0 for k in _ASKING_COUNTS}, "unwanted": [], "unlisted": []})
             for k in _ASKING_COUNTS:
                 into[k] += row[k]
-            into["unwanted"] += [f"asking {i}, {u}" for u in row["unwanted"]]
+            for k in ("unwanted", "unlisted"):
+                into[k] += [f"asking {i}, {u}" for u in row[k]]
     return {lang: _with_ratios(row, len(parts)) for lang, row in sorted(total.items())}
 
 
