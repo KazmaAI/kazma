@@ -17,9 +17,11 @@ used the platform's API client, moved to the pinned download too.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import http.server
 import socket
 import threading
+from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
@@ -223,3 +225,47 @@ async def test_a_voice_attachment_is_downloaded_pinned_without_the_api_client(mo
     sent = {r["host"]: r["headers"].get("authorization") for r in stand_in.requests}
     assert sent == {"cdn.example": None, "files.slack.com": "Bearer xoxb-demo-token"}
     assert {ip for ip, _port in stand_in.connects} == {PUBLIC_IP, "93.184.216.36"}
+
+
+@pytest.mark.parametrize(("name", "mime", "body"), [
+    ("contract.txt", "text/plain", "The rent is 450 dinars."),
+    ("عقد.txt", "text/plain", "الإيجار ٤٥٠ دينار."),
+    ("photo.png", "image/png", "not really a picture"),
+])
+def test_a_file_sent_on_discord_is_kept_with_its_bytes(tmp_path, monkeypatch, name, mime, body) -> None:
+    """Discord gives a file's address and never its bytes."""
+    from kazma_gateway.adapters.discord_parse import parse_message_create
+
+    data = body.encode("utf-8")
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "attachments")
+    install(monkeypatch, dns={"cdn.example": [PUBLIC_IP]}, routes={("cdn.example", "/1"): Answer(200, data)})
+    sent = parse_message_create({"id": "1", "channel_id": "3", "author": {"id": "4"}, "content": "read this", "attachments": [
+        {"id": "2", "filename": name, "content_type": mime, "url": "https://cdn.example/1"}]})
+    received: list = []
+    content = attachments.build_user_content(sent.text, sent.attachments, vision_capable=False, received=received)
+    [(path, shown, digest)] = received
+    assert Path(path).read_bytes() == data and shown == name and digest == hashlib.sha256(data).hexdigest()
+    assert path in content
+
+
+@pytest.mark.parametrize(("name", "mime"), [("contract.txt", "text/plain"), ("عقد.pdf", "application/pdf"), ("photo.png", "image/png")])
+def test_slacks_sign_in_page_is_never_taken_for_the_file(tmp_path, monkeypatch, name, mime) -> None:
+    """Without the bot's token Slack answers with its sign-in page."""
+    from kazma_gateway.adapters.slack_parse import parse_message_event
+
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "attachments")
+    page = Answer(200, b"<html>Sign in to Slack</html>", {"Content-Type": "text/html"})
+    seen = install(monkeypatch, dns={"files.slack.com": [PUBLIC_IP]}, routes={("files.slack.com", "/1"): page})
+    sent = parse_message_event({"type": "message", "user": "U1", "channel": "C1", "ts": "1.0", "text": "read this", "files": [
+        {"id": "F1", "name": name, "mimetype": mime, "url_private": "https://files.slack.com/1"}]})
+    received: list = []
+    content = attachments.build_user_content(sent.text, sent.attachments, vision_capable=True, received=received)
+    assert content == f"read this\n[Attached: {name} — fetch failed]" and received == [] and seen.requests == []
+    assert not (tmp_path / "attachments").exists()
+
+
+def test_an_attachment_that_was_not_downloaded_is_never_kept(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "attachments")
+    with pytest.raises(ValueError, match="not been downloaded"):
+        attachments._persist_attachment(Attachment(kind="file", mime="text/plain", filename="a.txt", url="https://cdn.example/1"))
+    assert not (tmp_path / "attachments").exists()
