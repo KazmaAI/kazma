@@ -40,6 +40,7 @@ class AttachedText:
 
     name: str
     text: str
+    more: bool = False
 
 
 def file_label(name: Any) -> str:
@@ -65,18 +66,18 @@ def attached_text_from(value: Any) -> AttachedText | None:
     text = value.get("text")
     if not isinstance(text, str) or not text.strip():
         return None
-    return AttachedText(name=file_label(value.get("name")), text=text[:MAX_TEXT_CHARS])
+    return AttachedText(name=file_label(value.get("name")), text=text[:MAX_TEXT_CHARS],
+                        more=value.get("more") is True)
 
 
-def _stub(attached: AttachedText) -> str:
-    return f"[Attached file: {file_label(attached.name)}]"
+def _stub(name: str) -> str:
+    return f"[Attached file: {file_label(name)}]"
 
 
-def display_text(user_text: str | None, attached: AttachedText) -> str:
-    """What the chat keeps and shows for the message: the user's words and
-    the file's name."""
-    words = (user_text or "").rstrip()
-    return f"{words}\n\n{_stub(attached)}" if words else _stub(attached)
+def display_text(user_text: str | None, attached: AttachedText | None, uploads: tuple[str, ...] = ()) -> str:
+    """The user's words and one cleaned name per attachment."""
+    names = (attached.name, *uploads) if attached else uploads
+    return "\n\n".join(filter(None, [(user_text or "").rstrip(), *map(_stub, names)]))
 
 
 def model_text(user_text: str | None, attached: AttachedText) -> str:
@@ -85,4 +86,5 @@ def model_text(user_text: str | None, attached: AttachedText) -> str:
     from kazma_core.safety.prompt_fence import format_untrusted_block
 
     fenced = format_untrusted_block(attached.text, source="document_attachment")
-    return f"{display_text(user_text, attached)}\n{fenced}"
+    note = f" This is the first {len(attached.text):,} characters of a longer file." if attached.more else ""
+    return f"{display_text(user_text, attached)}{note}\n{fenced}"

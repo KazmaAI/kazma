@@ -2637,13 +2637,8 @@
   }
 
   // ── File handling ─────────────────────────────────────
-  // Pending attachments accumulated for the next send. Text files stay
-  // client-side (inlined); binary files (images, PDFs, docs, etc.) are
-  // uploaded to /api/chat/upload and referenced by the returned descriptor.
-  // Chips render ABOVE the composer — never buried in the placeholder.
-  var pendingText = '';
-  var pendingTextName = '';
-  var pendingUploads = []; // [{id, kind, mime, filename}]
+  // One ordered chip per file, including the optional inline text.
+  var pendingUploads = [];
   var _attachChipSeq = 0; // local ids for in-flight upload chips
 
   function _isTextFile(file) {
@@ -2668,67 +2663,38 @@
   function renderPendingAttachments() {
     var strip = $('chat-attachments');
     if (!strip) return;
-    var chips = [];
-    if (pendingTextName) {
-      chips.push({
-        key: 'text',
-        name: pendingTextName,
-        kind: 'text',
-        uploading: false
-      });
-    }
-    pendingUploads.forEach(function(u) {
-      chips.push({
-        key: 'up:' + (u.id || u._localId || u.filename),
-        name: u.filename || u.id || 'file',
-        kind: u.kind || 'file',
-        uploading: !!u._uploading
-      });
-    });
-    if (!chips.length) {
+    if (!pendingUploads.length) {
       strip.innerHTML = '';
       strip.hidden = true;
       return;
     }
     strip.hidden = false;
     var removeLabel = ti('remove_attachment', 'Remove attachment');
-    strip.innerHTML = chips.map(function(c) {
-      var icon = c.uploading ? '\u23F3' : '\uD83D\uDCCE';
-      var status = c.uploading
-        ? ' <span class="chat-attach-status">' + escapeHtml(ti('uploading', 'Uploading\u2026')) + '</span>'
-        : '';
+    strip.innerHTML = pendingUploads.map(function(c) {
+      var key = c.text ? 'text' : 'up:' + (c.id || c._localId);
+      var icon = c._uploading ? '\u23F3' : '\uD83D\uDCCE';
+      var label = c.error || (c._uploading ? ti('uploading', 'Uploading\u2026') : '');
+      var status = label ? ' <span class="chat-attach-status">' + escapeHtml(label) + '</span>' : '';
       return (
-        '<div class="chat-attach-chip' + (c.uploading ? ' is-uploading' : '') + '" data-attach-key="' + escapeHtml(c.key) + '" title="' + escapeHtml(c.name) + '">' +
+        '<div class="chat-attach-chip' + (c._uploading ? ' is-uploading' : '') + '" data-attach-key="' + escapeHtml(key) + '" title="' + escapeHtml(c.filename) + '">' +
           '<span class="chat-attach-icon" aria-hidden="true">' + icon + '</span>' +
-          '<span class="chat-attach-name" dir="auto">' + escapeHtml(c.name) + '</span>' +
+          '<span class="chat-attach-name" dir="auto" translate="no">' + escapeHtml(c.filename) + '</span>' +
           status +
-          (c.uploading ? '' :
-            '<button type="button" class="chat-attach-remove" data-remove-attach="' + escapeHtml(c.key) + '" title="' + escapeHtml(removeLabel) + '" aria-label="' + escapeHtml(removeLabel) + '">&times;</button>') +
+          '<button type="button" class="chat-attach-remove" data-remove-attach="' + escapeHtml(c._localId) + '" title="' + escapeHtml(removeLabel) + '" aria-label="' + escapeHtml(removeLabel) + '">&times;</button>' +
         '</div>'
       );
     }).join('');
   }
 
   function removePendingAttachment(key) {
-    if (!key) return;
-    if (key === 'text') {
-      pendingText = '';
-      pendingTextName = '';
-    } else if (key.indexOf('up:') === 0) {
-      var id = key.slice(3);
-      pendingUploads = pendingUploads.filter(function(u) {
-        return String(u.id || u._localId || u.filename) !== id;
-      });
-    }
+    pendingUploads = pendingUploads.filter(function(u) { return u._localId !== key; });
     renderPendingAttachments();
-    if (inputEl && !pendingTextName && !pendingUploads.length) {
+    if (inputEl && !pendingUploads.length) {
       inputEl.placeholder = _defaultPlaceholder();
     }
   }
 
   function clearPendingAttachments() {
-    pendingText = '';
-    pendingTextName = '';
     pendingUploads = [];
     renderPendingAttachments();
     if (inputEl) inputEl.placeholder = _defaultPlaceholder();
@@ -2736,74 +2702,65 @@
 
   function attachFile(file) {
     if (!file) return;
-    // Text files ≤ 1MB are still inlined client-side (cheap, no upload).
-    if (_isTextFile(file) && file.size <= 1048576) {
+    // Reserve the first position before starting any reads. Only that
+    // position can travel before the uploads in the server's message.
+    var inline = !pendingUploads.length && _isTextFile(file) && file.size <= 1048576;
+    var chip = {
+      _localId: 'local-' + (++_attachChipSeq), filename: file.name,
+      size: file.size, _uploading: true
+    };
+    pendingUploads.push(chip);
+    renderPendingAttachments();
+
+    function finish(error) {
+      if (!pendingUploads.includes(chip)) return;
+      chip._uploading = false;
+      chip.error = error;
+      renderPendingAttachments();
+      KS.toast(error || (ti('attached', 'Attached') + ': ' + file.name), error ? 'error' : 'info', 3000);
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      finish(tiFmt('file_too_large', 'File too large (max 20MB): {name}', { name: file.name }));
+    } else if (inline) {
       var reader = new FileReader();
       reader.onload = function(evt) {
-        pendingText = evt.target.result;
-        pendingTextName = file.name;
-        KS.toast((ti('attached', 'Attached') + ': ' + file.name), 'info', 2500);
-        renderPendingAttachments();
+        if (!pendingUploads.includes(chip)) return;
+        var value = evt.target.result;
+        // Count Unicode code points like the server. Whitespace alone is
+        // ignored by the old inline field, so keep it as a file instead.
+        if (value.trim() && value.length <= 16000 && Array.from(value).length <= 8000) {
+          chip._localId = 'text';
+          chip.text = value;
+          finish();
+        } else upload();
       };
-      reader.onerror = function() {
-        KS.toast(tiFmt('file_read_failed', 'Failed to read {name}', { name: file.name }), 'error', 3000);
+      reader.onerror = reader.onabort = function() {
+        finish(tiFmt('file_read_failed', 'Failed to read {name}', { name: file.name }));
       };
       reader.readAsText(file);
-      return;
+    } else upload();
+
+    async function upload() {
+      var desc;
+      try {
+        var fd = new FormData();
+        fd.append('file', file);
+        var response = await fetch('/api/chat/upload', { method: 'POST', body: fd });
+        if (!response.ok) {
+          var body = await response.json().catch(function() { return {}; });
+          throw new Error(window.kazmaErrorText(body, String(response.status)));
+        }
+        desc = await response.json();
+        if (!desc || !desc.id) throw new Error(file.name);
+      } catch (err) {
+        finish(tiFmt('upload_failed', 'Upload failed: {error}', { error: (err && err.message) || file.name }));
+        return;
+      }
+      chip.id = desc.id;
+      chip.kind = desc.kind || 'file';
+      chip.mime = desc.mime || file.type || 'application/octet-stream';
+      finish();
     }
-    // Everything else (images, PDFs, docs, large text) is uploaded.
-    if (file.size > 20 * 1024 * 1024) {
-      KS.toast(tiFmt('file_too_large', 'File too large (max 20MB): {name}', { name: file.name }), 'error', 3000);
-      return;
-    }
-    var localId = 'local-' + (++_attachChipSeq);
-    var placeholder = {
-      id: '',
-      _localId: localId,
-      kind: (file.type || '').indexOf('image/') === 0 ? 'image' : 'file',
-      mime: file.type || 'application/octet-stream',
-      filename: file.name,
-      _uploading: true
-    };
-    pendingUploads.push(placeholder);
-    renderPendingAttachments();
-    var fd = new FormData();
-    fd.append('file', file);
-    fetch('/api/chat/upload', { method: 'POST', body: fd })
-      .then(function(r) {
-        if (!r.ok) {
-          return r.json().catch(function() { return {}; }).then(function(body) {
-            throw new Error(window.kazmaErrorText(body, 'Upload failed (' + r.status + ')'));
-          });
-        }
-        return r.json();
-      })
-      .then(function(desc) {
-        // Replace the in-flight chip with the server descriptor
-        var idx = -1;
-        for (var i = 0; i < pendingUploads.length; i++) {
-          if (pendingUploads[i]._localId === localId) { idx = i; break; }
-        }
-        if (idx >= 0) {
-          pendingUploads[idx] = {
-            id: desc.id,
-            kind: desc.kind || placeholder.kind,
-            mime: desc.mime || placeholder.mime,
-            filename: desc.filename || file.name
-          };
-        } else {
-          pendingUploads.push(desc);
-        }
-        KS.toast((ti('attached', 'Attached') + ': ' + (desc.filename || file.name)), 'info', 2500);
-        renderPendingAttachments();
-      })
-      .catch(function(err) {
-        pendingUploads = pendingUploads.filter(function(u) {
-          return u._localId !== localId;
-        });
-        renderPendingAttachments();
-        KS.toast(tiFmt('upload_failed', 'Upload failed: {error}', { error: err && err.message ? err.message : err }), 'error', 3500);
-      });
   }
 
   function attachFiles(fileList) {
@@ -2823,6 +2780,16 @@
   function setupChatDropZone() {
     var zone = $('chat-input-area') || document.querySelector('.chat-input-area');
     if (!zone) return;
+    zone.addEventListener('paste', function(e) {
+      var clip = e.clipboardData;
+      var files = clip && clip.files;
+      if (!files || !files.length) return;
+      // Text copied from Excel, Word or a page brings a picture of itself:
+      // the words are what the person pastes.
+      if (Array.from(clip.types || []).includes('text/html') && clip.getData('text/plain')) return;
+      e.preventDefault();
+      attachFiles(files);
+    });
     var hint = $('chat-drop-hint');
     var dragDepth = 0;
 
@@ -3204,17 +3171,16 @@
   // ── Send message via SSE ──────────────────────────────
   function sendMessage() {
     var text = (inputEl.value || '').trim();
-    var hasTextAtt = !!pendingText;
-    // Ignore in-flight uploads (no server id yet). Block send while any
-    // upload is still running so we don't discard the in-flight file.
-    var readyUploads = pendingUploads.filter(function(u) { return u && u.id && !u._uploading; });
-    var hasUploads = readyUploads.length > 0;
-    var stillUploading = pendingUploads.some(function(u) { return u && u._uploading; });
-    if (stillUploading) {
+    var failed = pendingUploads.find(function(u) { return u.error; });
+    if (failed) {
+      KS.toast(failed.error, 'error', 3500);
+      return;
+    }
+    if (pendingUploads.some(function(u) { return u._uploading; })) {
       KS.toast(ti('uploading', 'Uploading\u2026'), 'info', 2000);
       return;
     }
-    if (!text && !hasTextAtt && !hasUploads) {
+    if (!text && !pendingUploads.length) {
       diag('send-skipped-empty');
       return;
     }
@@ -3486,18 +3452,22 @@
     // model inside a data fence and keeps only its name in the chat
     // (kazma_core/agent/attached_text.py). Put into the message, a file was
     // the user's own words to memory and the model, and a file holding a
-    // line of three backticks ended its code block early. Binary uploads
-    // are referenced as attachments and rendered in the transcript by name.
+    // line of three backticks ended its code block early.
     var content = text;
-    var displayAttachName = pendingTextName || (readyUploads[0] && readyUploads[0].filename) || '';
-    var textAttachment = pendingText
-      ? { name: pendingTextName, text: pendingText.slice(0, 8000) }
-      : null;
-    if (!pendingText && hasUploads && !text) {
+    var displayAttachName = pendingUploads.map(function(u) { return u.filename; }).join(', ');
+    var first = pendingUploads[0];
+    var textAttachment = first && first.text ? { name: first.filename, text: first.text } : null;
+    var readyUploads = pendingUploads.slice(textAttachment ? 1 : 0);
+    // attachments_from_client_payload skips files beyond either bound.
+    var bytes = readyUploads.reduce(function(sum, u) { return sum + u.size; }, 0);
+    if (readyUploads.length > 10 || bytes > 50 * 1024 * 1024) {
+      var excess = readyUploads.length > 10 ? readyUploads.length + ' > 10' : '> 50 MiB';
+      KS.toast(tiFmt('upload_failed', 'Upload failed: {error}', { error: excess }), 'error', 3500);
+      return;
+    }
+    if (!textAttachment && readyUploads.length && !text) {
       content = '[' + (readyUploads[0].kind || 'file') + ']';
     }
-    // Build the attachments payload for the server (binary uploads only).
-    // Drop in-flight placeholders so the server never sees empty ids.
     var attachmentsPayload = readyUploads.map(function(u) {
       return { id: u.id, kind: u.kind, mime: u.mime, filename: u.filename };
     });

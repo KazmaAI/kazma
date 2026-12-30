@@ -1314,9 +1314,12 @@ def create_sse_chat_router(
         # its reply row all carry it, and so does every memory it leaves.
         from kazma_core.agent.turn_identity import new_turn_uid, stamp as _stamp_turn
 
+        from kazma_ui.chat_attachments import attachments_from_client_payload
+
+        atts = await asyncio.to_thread(attachments_from_client_payload, raw_attachments) if raw_attachments else []
         _turn_uid = new_turn_uid()
         _user_row = _reply_sink.authored(_stamp_turn({
-            "role": "user", "content": display_text(user_message, _text_att) if _text_att else user_message,
+            "role": "user", "content": display_text(user_message, _text_att, tuple(a.filename for a in atts)),
             "ts": _ts,
         }, _turn_uid))
         # CRITICAL: persist immediately so restarts keep the sidebar transcript.
@@ -1450,13 +1453,10 @@ def create_sse_chat_router(
         # This mirrors the gateway path (agent_handler/attachments.py) so both
         # transports produce identical OpenAI-compatible content.
         received_files: list = []
-        if raw_attachments and messages:
+        if atts and messages:
             try:
                 from kazma_gateway.agent_handler.attachments import build_user_content
 
-                from kazma_ui.chat_attachments import attachments_from_client_payload
-
-                atts = attachments_from_client_payload(raw_attachments)
                 # to_thread: build_user_content persists + parses documents
                 # synchronously — keep that disk work off the event loop.
                 multimodal_content = await asyncio.to_thread(
@@ -1526,7 +1526,7 @@ def create_sse_chat_router(
             from kazma_core.agent.turn_input import build_turn_working_memory
 
             _wm = build_turn_working_memory(
-                _user_row["content"],  # names an attached text file
+                display_text(user_message, _text_att),  # uploads are already named below
                 messages=messages,
                 client_attachments=list(raw_attachments or []),
             )

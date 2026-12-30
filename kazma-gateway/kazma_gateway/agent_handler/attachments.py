@@ -30,6 +30,7 @@ from kazma_core.documents.errors import DocumentParseError
 from kazma_core.documents.registry import get_parser_registry
 from kazma_core.documents.service import DocumentService
 from kazma_core.english_count import count_noun
+from kazma_core.safety.prompt_fence import format_untrusted_block
 
 if TYPE_CHECKING:
     from kazma_gateway.gateway import Attachment
@@ -322,6 +323,34 @@ def _stub_name(att: Attachment, path: str) -> str:
     return file_label(att.filename) if att.filename else path
 
 
+# The web composer's _isTextFile types. Read these as source text, without
+# a document parser's reformatting, page limits or UTF-8-only sniff. A web
+# page is left out: its parser finds the words behind the page's head.
+_TEXT_EXTENSIONS = frozenset(
+    "txt md markdown json csv py js ts yaml yml xml css sh sql log toml ini cfg env bash".split()
+)
+_TEXT_MIMES = frozenset(
+    "text/plain text/markdown application/json text/csv text/x-python text/javascript "
+    "application/javascript text/css text/xml application/xml text/yaml application/x-yaml".split()
+)
+
+
+def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
+    data = att.data
+    if not data:
+        return None
+    if (att.filename or "").rsplit(".", 1)[-1].lower() not in _TEXT_EXTENSIONS and att.mime not in _TEXT_MIMES:
+        return None
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        return None
+    if not text or "\x00" in text:
+        return None
+    return text[:2000], len(text), encoding
+
+
 def build_user_content(
     text: str,
     attachments: list[Attachment] | None,
@@ -429,8 +458,18 @@ def build_user_content(
                     path = _persist_attachment(att)
                     if received is not None and data:
                         received.append((path, att.filename or Path(path).name, hashlib.sha256(data).hexdigest()))
+                    preview = _text_preview(att)
+                    if preview is not None:
+                        excerpt, total, encoding = preview
+                        text_parts.append(
+                            f"[Attached: {_stub_name(att, path)} — showing {len(excerpt):,} of "
+                            f"{total:,} characters{' (UTF-16)' if encoding == 'utf-16' else ''}.]"
+                        )
+                        text_parts.append(format_untrusted_block(excerpt, source="document_attachment"))
+                        text_parts.append(f"[Full document at: {path} — use file_read for complete content]")
+                        continue
                     # ── Auto-parse document attachments ──────────────
-                    # For document types (PDF, DOCX, XLSX, PPTX, CSV), extract
+                    # For document types (PDF, DOCX, XLSX, PPTX), extract
                     # text immediately so the agent sees the content in the
                     # prompt — not just a "use file_read" stub that would
                     # fail on binary formats. The file is also persisted so
@@ -442,10 +481,6 @@ def build_user_content(
                     if capability is not None and capability.available:
                         excerpt = _try_parse_attachment(path, max_chars=2000)
                         if excerpt and not excerpt.startswith("Error"):
-                            from kazma_core.safety.prompt_fence import (
-                                format_untrusted_block,
-                            )
-
                             fenced_excerpt = format_untrusted_block(
                                 excerpt,
                                 source="document_attachment",
