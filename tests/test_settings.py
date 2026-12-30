@@ -744,12 +744,14 @@ class TestSettingsAPI:
         }
         resp = client.put("/api/settings/voice", json=payload)
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "stt_api_key": ""}
+        saved = resp.json()
+        assert saved["status"] == "ok" and saved["stt_api_key"] == ""
 
         # 3. Verify GET returns updated values
         resp = client.get("/api/settings/voice")
         assert resp.status_code == 200
         data = resp.json()
+        assert saved == {"status": "ok", **data}
         assert data["enabled"] is True
         assert data["stt_provider"] == "groq"
         assert data["stt_model"] == "distil-whisper-large-v3-en"

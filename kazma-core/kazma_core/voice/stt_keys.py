@@ -101,14 +101,25 @@ def note_old_key(store: Any) -> None:
                        "Type it again on Settings -> Voice, beside its service", words_for_log(service))
 
 
-def save_choice(store: Any, service: str, address: str, typed: str) -> None:
-    """Save the service chosen on Settings -> Voice, the typed address, and
-    the key typed for that service (empty: its saved one stays), at once."""
-    voice, name = store.snapshot("voice"), _key_setting(service)
+def save_choice(store: Any, service: str | None, address: str | None, typed: str,
+                *, key_for: tuple[str, str] | None, other: list[tuple[str, Any, str]]) -> bool:
+    """Commit the patch together. Refuse a key if its destination changed."""
+    voice = store.snapshot("voice")
+    chosen = service if service is not None else _text(voice.get(_PROVIDER)) or "openai"
+    target = address if address is not None else _text(voice.get(_ADDRESS))
+    if typed and key_for is not None and [_text(v) for v in key_for] != [_text(chosen), _text(target)]:
+        return False
+    name = _key_setting(chosen)
     rows = _whose_old_key(voice) if voice.stored(OLD_KEY, "") != "" else []  # also a key that cannot be read here
-    rows += [(_PROVIDER, service, "voice"), (_ADDRESS, address, "voice")]
+    if service is not None:
+        rows.append((_PROVIDER, service, "voice"))
+    if address is not None:
+        rows.append((_ADDRESS, address, "voice"))
     if typed and name:
         rows.append((name, typed, "voice"))
         if name == _key_setting("nvidia"):
-            rows = [row for row in rows if row[0] != _NVIDIA_ADDRESS] + [(_NVIDIA_ADDRESS, address, "voice")]
-    store.batch_set(rows)
+            rows = [row for row in rows if row[0] != _NVIDIA_ADDRESS] + [(_NVIDIA_ADDRESS, target, "voice")]
+    rows.extend(other)
+    if store.batch_set(rows) != len(rows):
+        raise RuntimeError("Incomplete voice settings write")
+    return True

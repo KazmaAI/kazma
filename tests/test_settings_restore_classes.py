@@ -178,7 +178,6 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
         "system.backups.encrypted_cloud.switched_on_at"),
     "kazma-core/kazma_core/backup/encrypted_cloud.py::record_copy": (
         "system.backups.encrypted_cloud.last_copy", "system.backups.encrypted_cloud.wal_copy"),
-    "kazma-ui/kazma_ui/settings.py::api_save_voice_settings": ("voice.",),
     "kazma-ui/kazma_ui/settings.py::api_update_settings": (
         "the page's batch save writes the keys the page sends (settings), each "
         "through settings_validation"

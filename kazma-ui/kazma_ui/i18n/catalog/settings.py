@@ -2933,6 +2933,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.platform_users_load_failed": {"en": "Could not load platform users.", "ar": "تعذّر تحميل مستخدمي المنصة."},
     "settings.tenants_load_failed": {"en": "Could not load tenants.", "ar": "تعذّر تحميل المستأجرين."},
     "settings.email_accounts_load_failed": {"en": "Could not load email accounts.", "ar": "تعذّر تحميل حسابات البريد الإلكتروني."},
+    "settings.voice_load_failed": {
+        "en": "Could not load the saved voice settings.",
+        "ar": "تعذّر تحميل إعدادات الصوت المحفوظة.",
+    },
+    "settings.voice_store_failed": {
+        "en": "The voice settings store is unavailable.",
+        "ar": "مخزن إعدادات الصوت غير متاح.",
+    },
+    "settings.voice_save_unknown": {
+        "en": "It’s unclear whether the change was saved. Checking the voice settings again.",
+        "ar": "لا نعرف إن كان التغيير قد حُفظ. نتحقّق من إعدادات الصوت مجددًا.",
+    },
     "settings.voices_load_failed": {"en": "Could not load voices.", "ar": "تعذّر تحميل الأصوات."},
     "settings.packages_load_failed": {"en": "Could not load packages.", "ar": "تعذّر تحميل الحزم."},
     "settings.no_active_sessions": {
