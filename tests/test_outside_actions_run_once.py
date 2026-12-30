@@ -41,6 +41,8 @@ from kazma_core.agent import effect_journal as journal
 from kazma_core.agent import task_ledger as tl
 from kazma_core.config_store import apply_sqlite_pragmas
 
+from tests._tool_limit import one_second_from_the_start
+
 
 def hold_the_step(monkeypatch) -> None:
     """Every call made here from a turn's state (one with a ``turn_uid``)
@@ -741,7 +743,12 @@ def card_world(tmp_path, monkeypatch):
     store.set("safety.hitl_enabled", True, category="safety")
     ran: list[str] = []
     threads: list[str] = []
-    hang = {"first": False}
+    hang = {"first": False, "calls": 0}
+
+    def hang_first() -> None:
+        """The next post never answers, and its time limit is one second."""
+        one_second_from_the_start(monkeypatch, "post_probe", lambda: hang["calls"])
+        hang["first"] = True
 
     def graph(posts: dict[str, list[tuple[str, dict]]] | _Script, *, hitl_on: bool = True):
         from kazma_core.agent.graph_builder import build_supervisor_graph
@@ -752,6 +759,7 @@ def card_world(tmp_path, monkeypatch):
         from langgraph.checkpoint.memory import InMemorySaver
 
         async def post_probe(to: str = "", text: str = "") -> str:
+            hang["calls"] += 1
             if hang["first"]:
                 hang["first"] = False
                 await asyncio.Event().wait()  # the send never answers: its outcome is unknown
@@ -781,7 +789,8 @@ def card_world(tmp_path, monkeypatch):
             thread_id=name, task_id="plan", task_state="running",
             steps=[_step("Post hello to bob", "external")]))
 
-    yield SimpleNamespace(ran=ran, graph=graph, thread=thread, hang=hang, tmp=tmp_path, long_task=long_task)
+    yield SimpleNamespace(ran=ran, graph=graph, thread=thread, hang=hang, tmp=tmp_path, long_task=long_task,
+                          hang_first=hang_first)
     store.delete("safety.hitl_enabled")
     for name in threads:
         disable_yolo(name)
@@ -886,10 +895,7 @@ def test_an_unknown_outcome_is_asked_on_its_card_and_nothing_else_answers_it(car
                                                                             answer):
     """The run-4 review: after a post timed out, "كرر" or "try again" said
     about anything else released it on the next "continue"."""
-    from kazma_core.agent import graph_tool_worker
-
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
-    card_world.hang["first"] = True
+    card_world.hang_first()
     thread = card_world.thread(f"t-unknown-{answer}-{len(unrelated)}")
     graph = card_world.graph({"Post hello to bob": _POST, "continue": _POST})
     asyncio.run(_say(graph, thread, "Post hello to bob"))
@@ -908,10 +914,7 @@ def test_an_unknown_outcome_is_asked_on_its_card_and_nothing_else_answers_it(car
 
 
 def test_control_a_bare_deny_is_no_answer_and_the_card_asks_again(card_world, monkeypatch):
-    from kazma_core.agent import graph_tool_worker
-
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
-    card_world.hang["first"] = True
+    card_world.hang_first()
     thread = card_world.thread("t-bare-deny")
     graph = card_world.graph({"Post hello to bob": _POST, "continue": _POST})
     asyncio.run(_say(graph, thread, "Post hello to bob"))
@@ -1675,7 +1678,6 @@ async def test_control_an_email_timeout_ends_the_turn_on_the_unknown_outcome(tmp
 
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
     state = initial_supervisor_state(thread_id="send")
     state["messages"] = [{"role": "user", "content": "send it"}]
     state["tool_calls_pending"] = [{"id": "1", "name": "email_send", "arguments": _EMAIL}]
@@ -1683,9 +1685,10 @@ async def test_control_an_email_timeout_ends_the_turn_on_the_unknown_outcome(tmp
     async def stalled(*args):
         await asyncio.Event().wait()
 
-    out = await graph_tool_worker.tool_worker_node(
-        state, tool_executor=Mock(execute=AsyncMock(side_effect=stalled)), tracer=Mock(), hitl_config=None)
-    assert out["turn_failed"]
+    executor = Mock(execute=AsyncMock(side_effect=stalled))
+    one_second_from_the_start(monkeypatch, "email_send", lambda: executor.execute.await_count)
+    out = await graph_tool_worker.tool_worker_node(state, tool_executor=executor, tracer=Mock(), hitl_config=None)
+    assert out["turn_failed"] and executor.execute.await_count == 1
 
 
 async def test_the_tool_worker_returns_what_its_state_now_holds(tmp_path, monkeypatch):

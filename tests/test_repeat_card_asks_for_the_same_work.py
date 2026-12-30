@@ -531,10 +531,7 @@ def _flaky(monkeypatch, *, times: int) -> None:
 
 
 def _unknown_post(world: Any, monkeypatch, thread: str, graph: Any) -> None:
-    from kazma_core.agent import graph_tool_worker
-
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
-    world.hang["first"] = True
+    world.hang_first()
     asyncio.run(_say(graph, thread, "Post hello to bob"))
     if asyncio.run(_card(graph, thread)) is not None:  # its tier carded it
         asyncio.run(_press(graph, thread, approved=True))
@@ -921,11 +918,8 @@ async def test_h1_send_it_again_from_the_worker_s_state_settles_the_unknown_outc
 
 @pytest.mark.parametrize("answer", ["again", "skip"])
 def test_h1_on_the_graph_send_it_again_settles_and_a_new_post_elsewhere_runs(card_world, monkeypatch, answer):
-    from kazma_core.agent import graph_tool_worker
-
     world = card_world
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
-    world.hang["first"] = True
+    world.hang_first()
     thread = world.thread(f"t-h1-{answer}")
     graph = world.graph({"Post hello to bob": _POST, "continue": _POST,
                          "Post hello to sara": [("post_probe", {"to": "sara@example.org", "text": "hi"})]})
