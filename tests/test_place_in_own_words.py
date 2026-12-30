@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
 from tests.test_memory_outside_route import _deep_pass, _users
 from tests.test_memory_provenance import _current, _user_says, mem  # noqa: F401
 
@@ -43,7 +44,7 @@ NOT_HOMES = [
      "لو عشت في دبي سأحتاج سيارة."), ("روما", "تذكر: أرسلت أختي رسالة: أنا أسكن في روما.", "أرسلت أختي رسالة: أنا أسكن في روما.", "قالت أختي: أنا ساكنة في روما.", "كنت ساكن في روما.", "المقال يقول إني ساكن في روما. أنا زرتها فقط.", "أنا ساكن في مدريد، مو روما.", "قرأت كتابا عن روما.", "احفظ أني أعمل في روما وأسكن في مدريد.", "أنا ساكن في روما، مو صح؟", "ليتني أعيش في روما.", "يا ليتني أسكن في روما.",
      "ساكن في فندق في روما.", "إذا سكنت في روما سأشتري دراجة.", "أنا ساكن في روما، صحيح؟", "انتقلت من روما إلى دبي.", "أنا ساكن في مدريد وأعمل في روما.", "قال «أنا ساكن في روما».", "انتقلت إلى فندق في روما.", "مكتبي في روما.", "أنا وأختي زرنا روما.", "تمنيت أن أعيش في روما.", "كنت أسكن في روما قبل أن أنتقل إلى برلين.", "أختي ساكنة في روما.", "أمي انتقلت إلى روما.", "أتمنى أسكن في روما.", "سافرت إلى روما.",
      "زرت أهلي في روما.", "تقول أختي إن روما بيتي.", "قيل لي إني ساكن في روما.", "عاشت أختي في روما.", "هل أسكن في روما؟", "ترجم: أنا ساكن في روما.", "أنا ساكن في دبي وزرت روما."), ("الكويت", "أنا أعيش في مدينة الكويت."), ("الدوحة", "لو كنت أعيش في الدوحة لزرتهم.", "ليس صحيحا أني ساكن في الدوحة.", "احفظ أني مو ساكن في الدوحة.", "احفظ أني زرت الدوحة.", "احفظ أن أختي تسكن في الدوحة."), ("حولي", "يا ليت أسكن في حولي."),
-    ("سلاك", "انتقلت إلى سلاك."), ("روما", "أنا ساكن في روما ولا لا؟", "أنا ساكن في روما ولا وين؟", "تقولون إني ساكن في روما من وين جبتوها؟", "أنا ساكن في روما حسب الملف من متى؟", "أنا ساكن في روما يقولون؟", "أنا ساكن في روما، يقولون؟", "أسكن في روما أحسن لي؟", "أخوي ساكن في روما يوصلون له؟", "لو أسكن في روما يوصلون لي؟", "المطعم في روما يوصلون؟", "أسكن في روما في فندق؟", "وين أسكن في روما أكو مناطق هادية؟", "I live in Rome when I'm working there?"),
+    ("سلاك", "انتقلت إلى سلاك."), ("روما", "أنا ساكن في روما ولا لا؟", "أنا ساكن في روما ولا وين؟", "تقولون إني ساكن في روما من وين جبتوها؟", "أنا ساكن في روما حسب الملف من متى؟", "أنا ساكن في روما يقولون؟", "أنا ساكن في روما، يقولون؟", "أسكن في روما أحسن لي؟", "أخوي ساكن في روما يوصلون له؟", "لو أسكن في روما يوصلون لي؟", "المطعم في روما يوصلون؟", "أسكن في روما في فندق؟", "وين أسكن في روما أكو مناطق هادية؟", "أنا ساكن في روما منو خبرك؟", "بعنا بيتنا في روما.", "أنا بسكن في روما السنة الجاية.", "I live in Rome when I'm working there?"),
 ]
 
 
@@ -66,15 +67,12 @@ def test_move_asks_before_replacing(mem, said, city):
     assert _current(mem.db)["lives_in"] == ("Kuwait City", "user_stated")
 
 
-@pytest.mark.parametrize("asked,said,city,held", [
-    ("Which area do you live in?", "Salmiya", "Salmiya", True), ("Sure! Where do you live, so I can find one nearby?", "in Salmiya", "Salmiya", True), ("وين ساكنة بالضبط؟", "بالسالمية", "السالمية", True),
-    ("تمام! انتي ساكنة وين؟", "السالمية قطعة ٣", "السالمية", True), ("أين تسكن؟", "أنا في السالمية.", "السالمية", True), ("Where do you want to live?", "Salmiya", "Salmiya", False), ("Where is the party?", "in Salmiya", "Salmiya", False),
-    ("أين تسكن أختك؟", "السالمية", "السالمية", False), ("أخوك وين ساكن؟", "السالمية", "السالمية", False), ("What hotel are you living in?", "Salmiya", "Salmiya", False), ("وين تبين تسكنين؟", "السالمية", "السالمية", False), ("وين ساكنة؟ ووين المطعم؟", "السالمية", "السالمية", False), ("وين ساكنة؟", "مو في السالمية", "السالمية", False),
-    ("Where do you live?", "my sister is in Salmiya", "Salmiya", False), ("Where do you live?", "Salmiya Mall", "Salmiya", False), ("Where do you live?", "Hawally", "Salmiya", False), ("وين ساكنة؟", "أختي بالسالمية", "السالمية", False),
-])
+@pytest.mark.parametrize("asked,said,city,held", [(asked, *row) for *questions, row in [
+    ("Which area do you live in?", "Two gyms:\n- A\n- B\n\nWhere do you live?", "Hi. Where in Kuwait do you live, Sara?", "وين ساكنة بالضبط؟", "أين تسكن حالياً؟", "ما هي المنطقة التي تسكنين فيها؟", "عشان أساعدك أكثر، وين ساكنة يا سارة؟", "وين بيتچ؟", "سؤال سريع: وين ساكنة؟", "وين ساكنة بالضبط، السالمية ولا حولي؟", ("السالمية", "السالمية", True)), ("Sure! Where do you live, so I can find one nearby?", "**Where is your home?**", ("in Salmiya", "Salmiya", True)), ("تمام! انتي ساكنة وين؟", ("السالمية قطعة ٣", "السالمية", True)), ("أين تسكن؟", ("أنا في السالمية.", "السالمية", True)), ("وين ساكنة؟", ("بالسالمية", "السالمية", True)),
+    ("Where do you want to live?", "Where is the party?", "What hotel are you living in?", "Where are you based during the trip?", "Which mall do you live closest to?", "Where do you live, and where is the party?", 'The page asks: "Where do you live?" It is the first question.', "The form asks where do you live?", "The first question is: where do you live?", "The form asks:\n\nWhere do you live?", "It asks:\n1. What is your name?\n2. Where do you live?", "Which city are you in?", "عشان أساعد أختك، وين ساكنة؟", "أين تسكن أختك؟", "أخوك وين ساكن؟", "رفيجتك وين ساكنة؟", "الصفحة تسأل: أين تسكن؟", "وين تبين تسكنين؟", "وين ساكنة؟ ووين المطعم؟", ("السالمية", "السالمية", False)),
+    ("Where do you live?", ("Salmiya", "Salmiya", True)), ("Where do you live?", ("my sister is in Salmiya", "Salmiya", False)), ("Where do you live?", ("Salmiya Mall", "Salmiya", False)), ("Where do you live?", ("Hawally", "Salmiya", False)), ("وين ساكنة؟", ("أختي بالسالمية", "السالمية", False)), ("وين ساكنة؟", ("مو في السالمية", "السالمية", False)),
+] for asked in questions])
 def test_a_short_answer_to_where_do_you_live(mem, asked, said, city, held):
-    from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
-
     _apply_beliefs_to_v2(_users(city), mem.db, mem.ops, session_id="s1", turn=2, now=1_780_000_000.0, user_text=said, outside=["page"], previous=("hi", asked))
     assert [v for v, _ in _current(mem.db).values()] == ([city] if held else [])
 

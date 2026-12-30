@@ -1550,7 +1550,8 @@ _OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
 _UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل تقولون")
 _ASKS_ALONE = _home_terms("يوصل يوصلون يوصلوني توصل توصلين توصلون توصلوا")  # a Gulf question needs no question word
 _ASKS_ON = _home_terms("where where's what what's which who who's how how's is are do does can could will would should any anyone got so وين وش شنو شو منو مين هل وهل كم وكم بكم اين شلون كيف ما متي اي فاي في فيه اكو يوجد عندكم عندهم ممكن يمكنني ايمكن ايمكنني يمدي يمديني يصير ينفع اقدر نقدر يقدر يقدرون تقدر تقدري تقدرين تقدرون تعرف تعرفين تعرفون بتعرف بتعرفي تدل تدلين تدلني تدليني تنصح تنصحني تنصحين تنصحيني قريب قريبه بعيد بعيده")
-_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب قال تقول يقول يقولون حسب ولا او")
+_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب خبرك خبرج جبتها جبتيها gave قال تقول يقول يقولون حسب ولا او")
+_WILL_LIVE, _PLANNED = _home_terms("بسكن باسكن بعيش باعيش"), _home_terms("الجاي الجايه الياي اليايه القادم القادمه بعد اذا شاء")  # «بسكن في روما السنة الجاية» is a plan
 _ABBREVIATION = re.compile(r"[A-Z]|St|Mt|Ft|Ste", re.I)
 
 
@@ -1641,7 +1642,7 @@ def _is_my_home(verb: str, word: str, before: list[str], between: list[str]) -> 
                 not part.strip() or re.search(r"\d|\b(?:street|road|avenue)\b", part) for part in re.split(r"[,،]", line)):
             return True
     return verb in _HOME_IS and all(t in _HOME_FILL for t in between) and bool(
-        (not word.isascii() and owner != "من") or (owner in {"my", "our"} and {"is", ":"} & set(between))
+        (not word.isascii() and owner not in {"من", "بعت", "بعنا"}) or (owner in {"my", "our"} and {"is", ":"} & set(between))
         or (starts and (between == [":"] or (word == "home" and between[:1] == ["is"]))))
 
 
@@ -1718,7 +1719,7 @@ def _beside_home(words: str, value: str) -> bool:
             continue
         if end < len(raw) and (folded[end] in _NOT_HOME or value.isascii() and raw[end][:1].isupper()):
             continue  # the Dubai office, Kuwait City
-        if (i and folded[i - 1] == "مدينه") or folded[max(0, i - 2):i] == ["city", "of"]:
+        if (i and folded[i - 1] == "مدينه") or folded[max(0, i - 2):i] == ["city", "of"] or (_WILL_LIVE & set(folded[max(0, i - 3):i]) and _PLANNED & set(folded[end:end + 6])):
             continue
         if folded[end:end + 1] == ["."] and _ABBREVIATION.fullmatch(value) and end + 1 < len(raw):
             continue
@@ -1763,24 +1764,25 @@ def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, 
     return _beside_home(words, value)
 
 
-_YOU_LIVE_AR = "(?:ساكن|ساكنه|ساكنين|تسكن|تسكنين|عايش|عايشه|تعيش|تعيشين|مقيم|مقيمه|تقيم|تقيمين)"
-_WHERE_AR = "(?:وين|فين|اين|(?:في |ب)?اي (?:منطقه|مدينه|حي|بلد|دوله))"
-_ASKED_WHERE_RE = re.compile(r"\b(?:where|which|what)\b.{0,40}?\b(?:do|are) you (?:currently |now )?(?:live|living|based)\b"
-    rf"|(?<!\w){_WHERE_AR} (?:انت |انتي |حاليا |الحين )?(?:{_YOU_LIVE_AR}|بيتك|بيتج)(?= ?(?:$|[،,.]|بالضبط|حاليا|الحين|الان|انت|عشان|علشان|حتي|لكي))"
-    rf"|(?:^|[.!،,] ?|(?<!\w)(?:انت|انتي) ){_YOU_LIVE_AR} {_WHERE_AR}(?!\w)")
+_PURPOSE = _home_terms("so to because عشان علشان حتي لكي")
+_YOUR_HOME = _home_terms("live living based home house address ساكن ساكنه ساكنين تسكن تسكنين عايش عايشه تعيش تعيشين مقيم مقيمه تقيم تقيمين بيتك بيتج بيتچ بيتكم سكنك سكنج منزلك عنوانك عنوانج منطقتك منطقتج")
+_ASKS_HOME = _YOUR_HOME | _home_terms("where where's which what what's وين ووين وينك وينج فين اين اي باي ما شنو do are is you your in of the part area city town country neighborhood neighbourhood district now currently exactly right at moment these days can could may i please tell me ask know if don't mind asking telling sorry again sure ok okay great and so but first , ، — – kuwait في منطقه مدينه حي بلد دوله المدينه المنطقه الدوله هي التي اللي فيها يقع مكان انت انتي حاليا الحين الان بالضبط الكويت بالكويت ممكن اقدر اعرف تقول تقولي تقولين لي هل يمكنك اخباري تخبرني تخبريني طيب تمام زين اكيد هلا بس حبيبتي حبيبي لو سمحت سمحتي من فضلك")  # the whole question: "where are you based for the trip" and «رفيجتك وين ساكنه» hold more
 
 
 def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, str] | None) -> bool:
     """"Where do you live?" "Salmiya": Kazma's last question asked for the home, and the message is that place alone."""
-    from kazma_core.documents.arabic import fold_for_search
     from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, names_a_person
-
-    asked = fold_for_search(re.split(r"[.!\n]", (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0])[-1][-160:])
-    if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or not _ASKED_WHERE_RE.search(asked) or any(w in _NOT_HOME or names_a_person(w) for w in asked.split()):
+    asked = (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0][-400:].replace("**", "").replace("’", "'")
+    asked = re.split(r"(?<![:\n])[.!\n]", re.sub(r"(?m)^[ \t]{0,8}\d{1,2}[.)]", "#", asked))[-1]  # a line after ":" and a numbered one are a form's
+    asked = re.sub(r"(?:quick question|سوال سريع):|[,،] \w+ (?:ولا|ام|او) \w+ ?$", "", _fold(asked))
+    words = re.findall(r"[\w'-]+|[^\w\s\u2600-\u27bf\U0001f000-\U0001faff\u200b-\u200f\ufe0f]", asked)
+    comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE else 0  # "To find a branch, where do you live"
+    end = next((k for k, w in enumerate(words) if k > comma and w in _PURPOSE), len(words) - 2 * (words[-2:-1] in (["يا"], [","])))
+    if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or set(words[comma:end]) - _ASKS_HOME or not _YOUR_HOME & set(words[comma:end]) or any(map(names_a_person, set(words) - _ASKS_HOME)):
         return False
     said, place = ([_fold(t) or t for t in _TOKEN_RE.findall(text)] for text in (own_words(user_text), str(clean.get("object") or "")))
-    at = next((k for k, t in enumerate(said) if t not in _HOME_FILL | {"i'm", "انا"}), 0)
-    rest = set(said[at + len(place):]) - {",", "،", ".", "!", "block", "street", "قطعه", "شارع", "now", "الحين", "حاليا"}
+    at = next((k for k, t in enumerate(said) if t not in _HOME_FILL | {"i'm", "it's", "انا"}), 0)
+    rest = set(said[at + len(place):]) - {",", "،", ".", "!", "block", "street", "قطعه", "شارع", "now", "الحين", "حاليا", "kuwait", "الكويت"}
     return bool(place) and len(said) >= at + len(place) and all(map(_token_holds, said[at:], place)) and all(t.isdigit() for t in rest)
 
 
