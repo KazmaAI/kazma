@@ -679,6 +679,12 @@ _EMPTIED_SQL = (
     "AND json_valid(metadata_json) AND json_type(metadata_json, '$.forgotten') = 'object'"
 )
 
+#: An ended fact moves here after a while (``archive_after_days``), its row kept as JSON.
+_ARCHIVED_FACTS = "(SELECT id, tenant_id, " + ", ".join(
+    f"json_extract(original_belief_json, '$.{c}') AS {c}" for c in (
+        "object", "source_session", "source_turn", "valid_from", "valid_until", "invalidated_at", "metadata_json")
+) + " FROM beliefs_archive WHERE json_valid(original_belief_json))"
+
 
 @dataclass
 class _Own:
@@ -691,6 +697,8 @@ class _Own:
     at: float
     question: str
     mark: dict[str, Any] | None
+    #: This pass left the memory for a look by hand: it may be a forgotten turn's.
+    left: bool
     facts: list[str] = field(default_factory=list)
 
 
@@ -726,7 +734,8 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records, relearn: bool) -
         own = own_cache[key]
         if own is None or own["tier"] == FORGOTTEN_TIER:
             continue  # no one memory states it, or its own turn was forgotten
-        mark = _meta(own["metadata_json"]).get(FACTS_MARK_KEY)
+        held = _meta(own["metadata_json"])
+        mark, verdict = held.get(FACTS_MARK_KEY), held.get(MARK_KEY)
         if not isinstance(mark, dict):
             mark = None
         elif not relearn or mark.get("relearn") not in ("off", "not_now", "limit", "pending", "chat_out"):
@@ -742,18 +751,19 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records, relearn: bool) -
         mine = set(question_shas(own["user_text"]))
         if any(sha not in mine and when <= at + _SAME_TIME for sha, when in ledger_cache[lkey]):
             out.setdefault(str(own["id"]), _Own(str(own["id"]), tenant, str(session), int(turn),
-                                                float(own["created_at"]), str(own["user_text"] or ""), mark)
+                                                float(own["created_at"]), str(own["user_text"] or ""), mark,
+                                                isinstance(verdict, dict) and verdict.get("state") == "left")
                            ).facts.append(str(fid))
     return out
 
 
-def _relearn_state(conn: sqlite3.Connection, own: _Own, records: _Records, queued: int) -> str:
+def _relearn_state(conn: sqlite3.Connection, own: _Own, records: _Records, tried: int) -> str:
     from kazma_core.memory.belief_extractor import is_filler_turn
     from kazma_core.memory.forget import chat_remembered, refuses_write
 
-    if queued >= RELEARN_PER_PASS:
+    if tried >= RELEARN_PER_PASS:
         return "limit"
-    if is_filler_turn(own.question) or not _may_relearn(conn, own, records):
+    if own.left or is_filler_turn(own.question) or not _may_relearn(conn, own, records):
         return "blocked"
     owner = space_of_record(own.tenant)
     if not chat_remembered(own.session, tenant_id=owner, conn=conn):
@@ -770,12 +780,13 @@ def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str
 
     relearn = _relearn_on()
     found = _emptied_facts(conn, records, relearn)
+    tried = 0  # Refused ones count too: a queue that is locked makes each wait.
     for done_before, (eid, own) in enumerate(found.items()):
         if relearn and not memory_rule():
             report["waiting"] += len(found) - done_before
             return  # a later pass does the rest
         facts = own.facts
-        state = _relearn_state(conn, own, records, report["relearn_queued"]) if relearn else "off"
+        state = _relearn_state(conn, own, records, tried) if relearn else "off"
         previous = own.mark["relearn"] if own.mark else None
         if state in ("limit", "chat_out"):
             report["waiting"] += 1
@@ -803,6 +814,7 @@ def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str
             report["facts_turns"] += 1
             report["facts_ids"].extend(facts)
         if state == "pending":
+            tried += 1
             if enqueue_task("micro_consolidation", {"episode_id": eid}, space=space_of_record(own.tenant)):
                 conn.execute(
                     f"UPDATE episodes SET metadata_json = json_set({_META}, '$.{FACTS_MARK_KEY}.relearn', 'queued') "
@@ -825,7 +837,7 @@ def _relearn_on() -> bool:
 def _may_relearn(conn: sqlite3.Connection, own: _Own, records: _Records) -> bool:
     """Whether a fact pass over the memory *own* cannot learn back what a
     person took back: none of its turn's facts was forgotten by text or by
-    its id, no fact keep-out names its turn and no
+    its id, none was removed, no fact keep-out names its turn and no
     forget by text came after it was said (before 2026-12-03 such a forget
     left no keep-out to hold a fact back)."""
     tenant, session, turn, at = own.tenant, own.session, own.turn, own.at
@@ -835,6 +847,15 @@ def _may_relearn(conn: sqlite3.Connection, own: _Own, records: _Records) -> bool
         f"AND abs(valid_from - ?) < ? AND {_NO_UID_SQL}", (tenant, session, turn, at, _SAME_TIME))}
     if stated & records.protected_facts:
         return False
+    for facts in ("beliefs", _ARCHIVED_FACTS):
+        # Ended at one moment and replaced by nothing: removed (``hygiene.invalidate_belief``).
+        if conn.execute(
+                f"SELECT 1 FROM {facts} AS f WHERE tenant_id IS ? AND source_session = ? AND source_turn = ? "
+                f"AND abs(valid_from - ?) < ? AND {_NO_UID_SQL} AND object != '' AND invalidated_at = valid_until "
+                f"AND json_extract({_META}, '$.closed_by') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM beliefs AS n WHERE n.supersedes_id = f.id) LIMIT 1",
+                (tenant, session, turn, at, _SAME_TIME)).fetchone():
+            return False
     # Any keep-out of its number, whatever turn id it names: held back.
     kept = conn.execute("SELECT 1 FROM memory_fact_keepouts WHERE tenant_id = ? AND session_key = ? "
                         "AND turn_number = ? LIMIT 1", (owner, session, turn)).fetchone()

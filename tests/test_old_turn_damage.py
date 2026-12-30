@@ -504,6 +504,18 @@ def _queued(mem) -> list[str]:
         "SELECT payload_json FROM memory_task_queue WHERE task_type = 'micro_consolidation'").fetchall()]
 
 
+def _copies(mem, table: str, clock: str, key: str, n: int) -> list[str]:
+    """The same old forget emptied *n* other turns of its number, each at its own time."""
+    row = dict(mem.db.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone())
+    ids = [key, *(f"{key}-{i:02}" for i in range(1, n + 1))]
+    for ident in ids[1:]:
+        row["id"] = ident
+        row[clock] += 60
+        mem.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+    mem.db.commit()
+    return ids
+
+
 @pytest.mark.parametrize("lang", LANGS)
 @pytest.mark.parametrize("start_on", [True, False])
 def test_relearn_all_25_once(mem, monkeypatch, caplog, lang, start_on):
@@ -511,20 +523,8 @@ def test_relearn_all_25_once(mem, monkeypatch, caplog, lang, start_on):
     from kazma_core.memory import worker_bootstrap
 
     turns = _shared_number(mem, lang)
-    # The same old forget emptied 25 other turns of its number, each at its own time.
-    def copies(table, clock, key):
-        row = dict(mem.db.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone())
-        ids = [key, *(f"{key}-{n:02}" for n in range(1, 25))]
-        for ident in ids[1:]:
-            row["id"] = ident
-            row[clock] += 60
-            mem.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
-                           list(row.values()))
-        return ids
-
-    expected = copies("episodes", "created_at", turns["second"])
-    ids = copies("beliefs", "valid_from", "b_second")
-    mem.db.commit()
+    expected = _copies(mem, "episodes", "created_at", turns["second"], 24)
+    ids = _copies(mem, "beliefs", "valid_from", "b_second", 24)
     runs = []
     real = damage.run_old_damage_pass
     monkeypatch.setattr(damage, "run_old_damage_pass", lambda: runs.append(real()) or runs[-1])
@@ -560,13 +560,90 @@ def test_relearn_refusal_keeps_the_sweep_awake(mem, monkeypatch):
     monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
     with monkeypatch.context() as m:
         m.setattr(task_queue, "enqueue_task", lambda *a, **kw: None)
+        marks = []
         for _ in range(3):
             worker_bootstrap._repair_old_turn_damage()
             assert _counts(mem)["relearn_queued"] == 0
+            marks.append(_meta(mem, eid)["facts_emptied_by_number"])
+        assert marks[0] == marks[1] == marks[2] and marks[0]["relearn"] == "pending"
     for _ in range(2):
         worker_bootstrap._repair_old_turn_damage()
     assert _queued(mem) == [eid]
     assert _counts(mem)["facts_turns"] == 1
+
+
+def test_a_pass_that_could_not_read_the_facts_does_not_rest(mem, monkeypatch):
+    from kazma_core.memory import old_turn_damage
+
+    eid = _shared_number(mem, "en")["second"]
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    assert old_turn_damage.run_old_damage_pass(time_budget_s=0)["waiting"] == 1
+    mem.db.execute("ALTER TABLE memory_fact_keepouts RENAME TO put_aside")
+    assert _pass()["waiting"] == 1 and _queued(mem) == []
+    mem.db.execute("ALTER TABLE put_aside RENAME TO memory_fact_keepouts")
+    assert not _pass()["waiting"] and _queued(mem) == [eid]
+
+
+def test_a_refusing_queue_is_asked_ten_times_a_pass(mem, monkeypatch):
+    from kazma_core.memory import old_turn_damage, task_queue
+
+    expected = _copies(mem, "episodes", "created_at", _shared_number(mem, "en")["second"], 11)
+    _copies(mem, "beliefs", "valid_from", "b_second", 11)
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    asked: list[str] = []
+    with monkeypatch.context() as m:
+        m.setattr(task_queue, "enqueue_task", lambda _kind, payload, **kw: asked.append(payload["episode_id"]))
+        assert _pass()["waiting"] == 12
+    assert len(asked) == 10
+    assert _pass()["waiting"] == 2 and not _pass()["waiting"]
+    assert sorted(_queued(mem)) == sorted(expected)
+
+
+@pytest.mark.parametrize(("ended", "archived"), [("removed", False), ("removed", True), ("corrected", False),
+                                                 ("said_since", True), ("told_again", False), ("told_again", True)])
+def test_relearn_leaves_out_a_turn_with_a_removed_fact(mem, monkeypatch, ended, archived):
+    """A fact the person removed stays removed; one a later turn replaced holds nothing back."""
+    from kazma_core.memory import old_turn_damage
+    from kazma_core.memory.hygiene import invalidate_belief
+
+    eid, key = _shared_number(mem, "en")["second"], "gw-telegram-77"
+    at = mem.db.execute("SELECT created_at FROM episodes WHERE id = ?", (eid,)).fetchone()[0]
+    _old_fact(mem, "b_other", key, 9, "pet", "Miso", at)
+    assert invalidate_belief("b_other", tenant_id="default")["updated"] == 1
+    if ended == "corrected":
+        _old_fact(mem, "b_newer", key, 12, "pet", "Lulu", at + DAY)
+        mem.db.execute("UPDATE beliefs SET supersedes_id = 'b_other' WHERE id = 'b_newer'")
+    elif ended == "said_since":  # valid until the later turn, closed when that was written
+        mem.db.execute("UPDATE beliefs SET valid_until = ? WHERE id = 'b_other'", (at + DAY,))
+    elif ended == "told_again":
+        mem.db.execute("UPDATE beliefs SET metadata_json = '{\"closed_by\": {\"belief_id\": \"b_x\"}}' WHERE id = 'b_other'")
+    if archived:
+        row = dict(mem.db.execute("SELECT * FROM beliefs WHERE id = 'b_other'").fetchone())
+        mem.db.execute("INSERT INTO beliefs_archive VALUES ('b_other', 'default', ?, ?)", (json.dumps(row), time.time()))
+        mem.db.execute("DELETE FROM beliefs WHERE id = 'b_other'")
+    mem.db.commit()
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    assert not _pass()["waiting"]
+    assert _queued(mem) == ([] if ended == "removed" else [eid])
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_relearn_leaves_out_a_turn_said_while_the_chat_may_have_been_kept_out(mem, monkeypatch, lang):
+    from kazma_core.memory import old_turn_damage
+
+    key, (question, _, value), when = "gw-telegram-77", TWO[lang][1], _when(39)
+    _store(mem, [(question, "Noted.", when)], session=key, thread=key)
+    _journaled(mem, "remember", _when(30), session_key=key)  # its keep-out is older than the journal
+    first = _live(key, 1, TWO[lang][0][0], "Noted.", _when(40))
+    copy = _reconciled(monkeypatch, key, 1, question, "Noted.", when)
+    assert forget.forget_episode(first, tenant_id="default")["ok"]
+    _old_fact(mem, "b_copy", key, 1, "color", value, when)
+    forget._forget_fact_rows(mem.db, mem.db.execute("SELECT * FROM beliefs WHERE id = 'b_copy'").fetchall(), now=time.time())
+    mem.db.commit()
+    monkeypatch.setattr(old_turn_damage, "_relearn_on", lambda: True)
+    report = _pass()
+    assert (report["left"], report["facts_ids"]) == ({"keep_out_unproven": 1}, ["b_copy"])
+    assert _queued(mem) == [] and _meta(mem, copy)["facts_emptied_by_number"]["relearn"] == "blocked"
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -589,7 +666,7 @@ def test_relearn_legacy_not_now_once(mem, monkeypatch, lang, filler):
     assert _queued(mem) == ([] if filler else [eid])
 
 
-@pytest.mark.parametrize("reason", ["turn", "chat", "fact", "entry", "same_turn_entry", "ledger"])
+@pytest.mark.parametrize("reason", ["turn", "chat", "fact", "keep_out", "entry", "same_turn_entry", "ledger"])
 def test_relearn_checks_forgets_again(mem, monkeypatch, reason):
     from kazma_core.memory import old_turn_damage, worker_bootstrap
 
@@ -606,6 +683,9 @@ def test_relearn_checks_forgets_again(mem, monkeypatch, reason):
         assert forget.set_chat_remembered(key, True, tenant_id="default", turns=held)["ok"]
     elif reason == "fact":
         _journaled(mem, "mentions", time.time(), detail=json.dumps({"facts": ["b_second"]}))
+    elif reason == "keep_out":
+        assert forget._keep_facts_out(mem.db, "default", [[key, 9, "", "w1:x", ""]], now=time.time()) == 1
+        mem.db.commit()
     elif reason == "same_turn_entry":
         # A different fact of this turn was removed later, with a member's entry.
         at = mem.db.execute("SELECT created_at FROM episodes WHERE id = ?", (eid,)).fetchone()[0]
