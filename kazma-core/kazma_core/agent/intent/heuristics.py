@@ -428,7 +428,8 @@ def _format_of(token: str) -> str:
 # also stand alone on either side, as in "a Word copy of the PDF".
 _CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
 _FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
-_SOURCE_NAME = re.compile(r"(?<![\w.-])(?:[\w.-]+|_ )\.(?:pdf|docx|xlsx|pptx)\b")
+_FILE_ENDING = re.compile(r"\.(?:pdf|docx|xlsx|pptx)\b")
+_NAME_RUN = re.compile(rf"(?:(?<![\w.-])_ (?={_FILE_ENDING.pattern}))?[\w.-]++")
 # "Convert the PDF to summary.docx": this name says what is wanted.
 _OUTPUT_NAME = re.compile(
     r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) (?:[\w.-]+|_ )\.(pdf|docx|xlsx|pptx)\b")
@@ -454,9 +455,24 @@ def _format_words(text: str) -> str:
     return closed_words_apart(re.sub(r"(?:بي ?دي ?اف|pdf)\b", "بيدياف", text), _FORMAT_WORDS)
 
 
+def _names_marked(text: str) -> tuple[str, int]:
+    """*text* with every file name written as ``_``, and how many there were."""
+    files = 0
+
+    def _mark(run: re.Match[str]) -> str:
+        nonlocal files
+        ends = [e.end() for e in _FILE_ENDING.finditer(run[0]) if e.start()]
+        if not ends:
+            return run[0]
+        files += 1
+        return "_" + run[0][ends[0 if run[0].startswith("_ ") else -1]:]
+
+    return _NAME_RUN.sub(_mark, text), files
+
+
 def _conversion_target(text: str) -> str:
     """Return only a clear choice between formats, leaving lists to the original rule."""
-    text, files = _SOURCE_NAME.subn("_", _OUTPUT_NAME.sub(r"\1 \2", text))
+    text, files = _names_marked(_OUTPUT_NAME.sub(r"\1 \2", text))
     arabic = bool(re.search(r"[ء-ي]", text))
     written, text = text, _format_words(text)
     matches = list(_CONVERSION_FORMAT.finditer(text))
