@@ -376,7 +376,9 @@ def _quoted_words(source, more=()):
 
 
 #: An entity's id is its name, and a kept undo's label quotes what it undoes.
-_NAMES = ("eid", "entity_id", "entity_ids", "removed", "label")
+_NAMES = ("eid", "entity_id", "entity_ids", "ids", "source_id", "target_id", "removed", "label")
+#: What a fact is about, its kind and its value.
+_FACT = ("sub", "pred", "subject", "obj", "old_value", "new_value")
 
 
 def test_log_arguments_use_lengths():
@@ -386,6 +388,7 @@ def test_log_arguments_use_lengths():
     # The budget and health warnings take format strings. Webhook warnings take fixed refusal notices.
     allowed = {"turn_budget.py": "logger.warning(message, *args)", "turn_token_budget.py": "logger.warning(message,",
                "github.py": "redact_secrets(exc.message)",  # OAuth service error
+               "broker_supervision.py": 'action.get("command")',  # Kazma's own command to build the worker image
                "health.py": "logger.warning(message + ", "telegram.py": 'logger.warning("%s%s", message, suffix)',
                "whatsapp.py": 'logger.warning("%s%s", message, f" ({held}'}
     found = []
@@ -394,6 +397,7 @@ def test_log_arguments_use_lengths():
             source = path.read_text(encoding="utf-8")
             lines = source.splitlines() if path.name in allowed else []
             more = _NAMES if path.name.startswith("entity_") or path.name == "memory_api.py" else ()
+            more += _FACT if path.parent.name == "memory" or path.name == "memory_api.py" else ()
             for line in _quoted_words(source, more) if "log" in source else ():
                 if path.name not in allowed or allowed[path.name] not in lines[line - 1]:
                     found.append(f"{path.relative_to(root)}:{line}")

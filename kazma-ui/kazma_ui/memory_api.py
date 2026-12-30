@@ -55,7 +55,7 @@ def _merge_refusal(conn: sqlite3.Connection, source_id: str, target_id: str, ten
     try:
         return merge_refusal(conn, source_id, target_id, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] merge protection check failed for %r", str(source_id)[:60], exc_info=True)
+        logger.warning("[memory_api] merge protection check failed for %s", words_for_log(source_id), exc_info=True)
         return "unknown"
 
 
