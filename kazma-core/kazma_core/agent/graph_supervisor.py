@@ -2520,12 +2520,10 @@ async def supervisor_node(
             if _ledger is None:
                 return
             _plan_txt, _prose = _split_plan_fence(_led_content)
-            if not _task_runtime_on:
-                if _plan_txt.strip():
-                    _items = [ln.strip().lstrip("-*0123456789.) ").strip() for ln in _plan_txt.splitlines()]
-                    _items = [i for i in _items if len(i) >= 3][:12]
-                    if _items:
-                        _ledger.set_plan(_items)
+            if _plan_txt.strip() and not _task_runtime_on:
+                _items = (ln.strip().lstrip("-*0123456789.) ").strip() for ln in _plan_txt.splitlines())
+                if _items := [i for i in _items if len(i) >= 3][:12]:
+                    _ledger.set_plan(_items)
             _nxt = _extract_next_action(_led_content)
             _ran = check._collect_tool_results(state).values()
             if _nxt and (answer or _ledger.steps or "CONTINUATION BINDING:" not in _led_block):
