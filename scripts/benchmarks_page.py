@@ -428,6 +428,8 @@ def _parallel_of(row: dict, lang: str, key: str) -> str:
 PARALLEL_RUNS = ("parallel.json", "parallel_d1.json")
 #: From this day a question's answer counts only from its own conversations.
 PARALLEL_OWN_SINCE = "2026-12-02"
+#: What the run of 30 Nov reads counted that way (the later file's "what").
+PARALLEL_BEFORE_TODAY = "84.0, 79.0 and 75.7 %"
 
 
 def _parallel_runs(folder: Path) -> list[dict]:
@@ -441,14 +443,16 @@ def _parallel_measure(report: dict, before: dict | None) -> list[str]:
     made_on = str(report.get("made_on") or "")
     if made_on < PARALLEL_OWN_SINCE:
         return []
-    line = (f"Measured on {made_on}. An answer counts as shown only when Kazma shows a round that holds it, from one "
-            "of the question's own conversations. Whether a model then answers rightly is not measured here.")
+    line = (f"Measured on {made_on}. A question counts as \"answer shown\" when Kazma's recall finds at least one round "
+            "that holds its answer, or a part of it, in one of the question's own conversations. The round can reach the "
+            "model shortened, and whether a model then answers rightly is not measured here.")
     old_date = str((before or {}).get("made_on") or "")
     if before and old_date < PARALLEL_OWN_SINCE:
         old = [f"{name} {_pct(before['overall'][key])}" for lang, name in _PARALLEL_COLUMNS
                if (key := f"{lang}_evidence_turn") in before["overall"]]
-        line += (f" The run of {old_date}, which this page showed before, read {', '.join(old)}: it also counted the "
-                 "conversations of other questions, and its translations were an earlier version.")
+        line += (f" The run of {old_date}, which this page showed before, read {', '.join(old)}: it also counted rounds "
+                 f"from other questions' conversations. Counted as today, that run reads {PARALLEL_BEFORE_TODAY}. Since "
+                 "then some question translations were corrected and Kazma matches Arabic words better.")
     return [line, ""]
 
 

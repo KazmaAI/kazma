@@ -1019,7 +1019,10 @@ def test_the_committed_parallel_run_names_its_count_its_exclusion_and_the_missed
     by the content filter, each wording out of 181, and the plan's target
     not met where the rate or the spread misses it."""
     page = _page()
-    before, published = page._parallel_runs(REPO / "tests" / "fixtures" / "longmemeval")
+    folder = REPO / "tests" / "fixtures" / "longmemeval"
+    before, published = page._parallel_runs(folder)
+    assert {path.name for path in folder.glob("parallel*.json")} == set(page.PARALLEL_RUNS), "a run the page never reads"
+    assert page.PARALLEL_BEFORE_TODAY.replace(", ", " / ").replace(" and ", " / ") in published["what"]
     assert (before["made_on"], published["made_on"]) == ("2026-11-30", "2026-12-03")
     assert published["questions"] == 181 and len(published["results"]) == 181
     assert published["left_out"]["n"] == 1
@@ -1029,7 +1032,7 @@ def test_the_committed_parallel_run_names_its_count_its_exclusion_and_the_missed
     assert "181 of dev's answerable questions" in text
     assert "| Answer shown | 84.0 % (of 181) | 81.2 % (of 181) | 77.9 % (of 181) |" in text
     # The page says what counts, and what the run it showed before had read.
-    assert "Measured on 2026-12-03." in text and "from one of the question's own conversations" in text
+    assert "Measured on 2026-12-03." in text and "in one of the question's own conversations" in text
     assert "The run of 2026-11-30, which this page showed before, read English 91.7 %, Gulf Arabic 89.5 %, MSA 85.6 %" in text
     assert "of 181)" in text and "91.7 % (of 181)" not in text
     # Control: a run from before that day makes no such claim, whichever file holds the newest run.
