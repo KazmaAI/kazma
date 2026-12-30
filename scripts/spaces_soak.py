@@ -248,7 +248,7 @@ def _child_env(work: Path, database_url: str | None) -> dict[str, str]:
     # A process of the soak runs as an install does, also when the soak is
     # started by a test: pytest's variables put the chat store in test mode.
     # KAZMA_MEMORY_STATE_DB and its like move one store out of the data folder, the only one the check reads.
-    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not re.match(r"PYTEST_|KAZMA_\w+_DB$", k)}
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not re.match(r"PYTEST_|(?:KAZMA_\w+_DB$)", k)}
     data = work / DATA
     env.update({
         "KAZMA_DATA_DIR": str(data), "KAZMA_USER_HOME": str(data / "home"),
