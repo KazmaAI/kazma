@@ -680,6 +680,9 @@ class SlackAdapter(SenderGate, BaseAdapter):
             if read is None:
                 return
             msg = read
+            from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+            words = msg.context_metadata.pop(VOICE_KEPT, "")
             try:
                 # The record's id for it, so a message the gateway leaves (its
                 # flood guard) is recorded under the same id.
@@ -694,6 +697,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                     event.get("channel", "?"),
                     logged_text(msg.text),
                 )
+                tell_voice_kept(self, f"slack:{msg.context_metadata.get('channel_id')}", msg.context_metadata, words)
             except asyncio.QueueFull:
                 logger.warning("[Slack] Queue full — dropping event")
                 self._receive.drop("queue_full", message_id=event_key(event), author_id=event.get("user"))
@@ -784,9 +788,8 @@ class SlackAdapter(SenderGate, BaseAdapter):
         return await transcribe_message(msg, bot_token=self._bot_token or "")
 
     async def _voice_was_off(self, msg: IncomingMessage, event: dict[str, Any]) -> bool:
-        """Whether *msg* was a voice note its sender's "Images and voice"
-        keeps from being listened to (People): recorded and told once, in
-        the channel or thread it came from; it is not handed on."""
+        """Whether nothing of *msg* goes on: recorded and told once, in the
+        channel or thread it came from."""
         from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
 
         reason, words = voice_stop(msg)
@@ -1509,6 +1512,9 @@ class SlackAdapter(SenderGate, BaseAdapter):
         if read is None:
             return None
         incoming = read
+        from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+        words = incoming.context_metadata.pop(VOICE_KEPT, "")
         incoming.context_metadata["receive_key"] = event_key(event)
         try:
             self._queue.put_nowait(incoming)
@@ -1518,6 +1524,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
             return False
         self._receive.note_passed_on(event_key(event))
         logger.info("[Slack] Enqueued from %s (ch=%s): %s", user_id, channel_id, logged_text(incoming.text))
+        tell_voice_kept(self, f"slack:{channel_id}", incoming.context_metadata, words)
 
     # ── Interactive builders (Telegram-parity static API) ───────────
 

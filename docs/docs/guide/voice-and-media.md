@@ -146,7 +146,7 @@ NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. The STT provider
 **To keep recordings local**, choose `faster-whisper` or a Speech NIM on this
 computer or your own network. Leave **Use the cloud when the local service
 isn't available** off in **Settings → Voice** (the default). If the service
-fails or its name is unknown, Kazma stops and tells you what to do.
+fails or its name is unknown, Kazma tells you and sends the recording nowhere else.
 If you set a LiveKit server, live voice also sends your microphone to it.
 
 With that switch on, or when you choose a cloud service, the web chat,
@@ -188,7 +188,9 @@ stays in text.
 | Web UI | `POST /api/voice/stt` | Explicit `POST /api/voice/tts` / live `/ws/voice` (not gated by platform `tts_reply`) |
 
 > If local transcription fails with cloud use off, every chat app tells you
-> and keeps the note out of the agent. For other failures Telegram tells you,
+> and keeps the note out of the agent. Kazma continues with any text or other
+> files you sent in the same message and replies in text. If you sent only the
+> recording, the message stops there. For other failures Telegram tells you,
 > while Discord, Slack and WhatsApp hand the note to the agent as a file and
 > do the same while **Voice Subsystem** is off. Telegram then skips a voice note
 > sent without a caption.
