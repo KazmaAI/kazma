@@ -52,9 +52,10 @@ import logging
 import secrets
 import sqlite3
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kazma_core.errors import refused_sentence
 from kazma_core.spaces import identity
@@ -197,7 +198,7 @@ def record_event(reg: dict[str, Any], kind: str, account: str, by: str, *, detai
 
 
 def _record(reg: dict[str, Any], kind: str, account: str, by: str, *, space: str = "",
-            detail: str = "") -> None:
+            detail: str = "", departures: dict[str, str] | None = None) -> None:
     """Append one event to *reg*'s record, chained to the one before."""
     if kind not in _KINDS:
         raise ValueError(f"not an event of the record: {kind!r}")
@@ -214,6 +215,9 @@ def _record(reg: dict[str, Any], kind: str, account: str, by: str, *, space: str
         event["space"] = space
     if detail:
         event["detail"] = detail
+    if departures:
+        event["departures"] = departures
+        event["left_at"] = time.time()
     event["hash"] = _event_hash(event)
     events.append(event)
 
@@ -767,14 +771,14 @@ def leave_space(space_id: str, *, by: str) -> dict[str, Any]:
     owner does not leave it. Returns what went (:func:`_after_leaving`)."""
     _require_enforced()
 
-    def _change(reg: dict[str, Any]) -> None:
+    def _change(reg: dict[str, Any], departures: dict[str, str] | None = None) -> None:
         _shared(reg, space_id)
         _take_out(reg, space_id, by)
-        _record(reg, "member_left", by, by, space=space_id)
+        _record(reg, "member_left", by, by, space=space_id, departures=departures)
 
-    seq, disconnected = _journal_then(_change, space_id, by)
+    departure, disconnected = _journal_then(_change, space_id, by)
     logger.info("[people] member left space=%s", space_id)
-    return {**_after_leaving(space_id, by, seq), "disconnected": disconnected}
+    return {**_after_leaving(space_id, by, departure), "disconnected": disconnected}
 
 
 def remove_member(space_id: str, account_id: str, *, by: str) -> dict[str, Any]:
@@ -787,46 +791,54 @@ def remove_member(space_id: str, account_id: str, *, by: str) -> dict[str, Any]:
         return leave_space(space_id, by=by)
     admin = identity.is_admin_account(by)
 
-    def _change(reg: dict[str, Any]) -> None:
+    def _change(reg: dict[str, Any], departures: dict[str, str] | None = None) -> None:
         _shared(reg, space_id)
         if not admin and _role_in(reg, space_id, by) != "owner":
             raise identity.IdentityError(
                 "not_yours", "Only the space's owner or the admin takes a member out.")
         _take_out(reg, space_id, account_id)
-        _record(reg, "member_removed", account_id, by, space=space_id)
+        _record(reg, "member_removed", account_id, by, space=space_id, departures=departures)
 
     try:
-        seq, disconnected = _journal_then(_change, space_id, account_id)
+        departure, disconnected = _journal_then(_change, space_id, account_id)
     except PeopleRefused as exc:
         if exc.code == "not_yours":
             raise PeopleRefused(exc.code, 403, str(exc)) from exc
         raise
     logger.info("[people] member removed space=%s", space_id)
-    return {**_after_leaving(space_id, account_id, seq), "disconnected": disconnected}
+    return {**_after_leaving(space_id, account_id, departure), "disconnected": disconnected}
 
 
-def _journal_then(change: Any, space_id: str, account_id: str) -> tuple[int, int]:
+class _Departure(NamedTuple):
+    seq: int
+    generation: str
+    cutoff: float
+
+
+def _journal_then(change: Any, space_id: str, account_id: str) -> tuple[_Departure | None, int]:
     """Validate a single departure on a copy before disconnecting anything."""
     import copy
 
     _changed_on(change, copy.deepcopy(identity.read_registry()))
-    seqs, count = _depart(change, [space_id], account_id)
-    return seqs[space_id], count
+    departures, count = _depart(change, [space_id], account_id)
+    return departures.get(space_id), count
 
 
-def _depart(change: Any, spaces: list[str], account: str) -> tuple[dict[str, int], int]:
+def _depart(change: Any, spaces: list[str], account: str) -> tuple[dict[str, _Departure], int]:
     """Disconnect everywhere before journaling, then publish the departure.
-    The journal can only forget facts. A replay before publication finds
-    a current member and spares their facts (forget_journal._still_a_member).
+    The atomic membership event witnesses each journal intent even if we
+    stop before copying its cutoff back to the journal.
     At either side of publication their connections are already gone."""
     from kazma_core.db.pg_helpers import store_errors
     from kazma_core.spaces.connected_accounts import disconnecting
 
     try:
         with disconnecting(spaces, account) as count:
-            seqs = {space: _journal_entry_forget(space, account) for space in spaces}
-            _changed(change)
-            return seqs, count
+            intents = {space: _journal_entry_forget(space, account) for space in spaces}
+            generations = {s: intent[1] for s, intent in intents.items() if intent}
+            published = _changed(lambda reg: change(reg, generations))
+            event = published["events"][-1]
+            return {s: _Departure(*intent, event["left_at"]) for s, intent in intents.items() if intent}, count
     except (PeopleRefused, identity.IdentityUnavailable):
         raise
     except store_errors() as exc:
@@ -844,12 +856,15 @@ def _changed_on(change: Any, reg: dict[str, Any]) -> None:
         raise PeopleRefused(exc.code, status, str(exc)) from exc
 
 
-def _journal_entry_forget(space_id: str, account_id: str) -> int:
+def _journal_entry_forget(space_id: str, account_id: str) -> tuple[int, str]:
     from kazma_core.memory import forget_journal
     from kazma_core.memory.speakers import entry_id
 
     try:
-        return forget_journal.append("entry", tenant_id=space_id, session_key=entry_id(account_id))
+        generation = secrets.token_hex(16)
+        seq = forget_journal.append("entry", tenant_id=space_id, session_key=entry_id(account_id),
+                                    detail=json.dumps({"departure": generation}))
+        return seq, generation
     except (sqlite3.Error, OSError) as exc:
         logger.warning("[people] the forget of a person in %s could not be journaled: %s",
                        space_id, type(exc).__name__)
@@ -859,7 +874,7 @@ def _journal_entry_forget(space_id: str, account_id: str) -> int:
         ) from exc
 
 
-def _after_leaving(space_id: str, account_id: str, seq: int | None = None) -> dict[str, Any]:
+def _after_leaving(space_id: str, account_id: str, departure: _Departure | None = None) -> dict[str, Any]:
     """What goes with a member who is no longer in *space_id*: every fact
     filed under their own memory entry there (N36), through memory's own
     forget step (journaled first, so the ledger, the mirror and the graph
@@ -881,9 +896,9 @@ def _after_leaving(space_id: str, account_id: str, seq: int | None = None) -> di
             # It is being erased, which takes the same and more: nothing binds
             # it, and its own statements are all that is left to run.
             with statements_of(space_id):
-                return _leave_behind(space_id, account_id, seq)
+                return _leave_behind(space_id, account_id, departure)
         with its_space():
-            return _leave_behind(space_id, account_id, seq)
+            return _leave_behind(space_id, account_id, departure)
     except identity.IdentityUnavailable as exc:
         raise PeopleRefused(
             "forget_failed", 503,
@@ -892,14 +907,18 @@ def _after_leaving(space_id: str, account_id: str, seq: int | None = None) -> di
         ) from exc
 
 
-def _leave_behind(space_id: str, account_id: str, seq: int | None) -> dict[str, Any]:
+def _leave_behind(space_id: str, account_id: str, departure: _Departure | None) -> dict[str, Any]:
     """The steps of :func:`_after_leaving`, bound to the space."""
     from kazma_core.documents.principal import take_back_access
-    from kazma_core.memory import forget
+    from kazma_core.memory import forget, forget_journal
     from kazma_core.memory.speakers import entry_id
 
     try:
-        forgotten = forget.forget_entry(entry_id(account_id), tenant_id=space_id, journal_seq=seq)
+        if departure:
+            forget_journal.confirm_departure(*departure)
+        forgotten = forget.forget_entry(
+            entry_id(account_id), tenant_id=space_id, journal_seq=departure.seq if departure else None,
+            before=departure.cutoff if departure else None)
     except (sqlite3.Error, OSError) as exc:
         logger.warning("[people] the facts of a person in %s could not be forgotten: %s",
                        space_id, type(exc).__name__, exc_info=True)
@@ -1145,7 +1164,7 @@ def delete_person(account_id: str, *, by: str) -> None:
     shared: list[str] = []
     prepared: set[str] | None = None
 
-    def _change(reg: dict[str, Any]) -> None:
+    def _change(reg: dict[str, Any], departures: dict[str, str] | None = None) -> None:
         account = _person(reg, account_id)
         legacy[:] = [str(account.get("legacy_user_id") or account_id)]
         shared[:] = [
@@ -1166,13 +1185,13 @@ def delete_person(account_id: str, *, by: str) -> None:
             if space.get("personal_of") == account_id:
                 space["account_deleted_at"] = now
         reg["events_seen"].pop(account_id, None)
-        _record(reg, "account_deleted", account_id, by)
+        _record(reg, "account_deleted", account_id, by, departures=departures)
 
     import copy
 
     _changed_on(_change, copy.deepcopy(identity.read_registry()))
     prepared = set(shared)
-    seqs, _ = _depart(_change, shared.copy(), account_id)
+    departures, _ = _depart(_change, shared.copy(), account_id)
     _end_sessions_of(legacy[0] if legacy else account_id)
     from kazma_core.security.vault import get_vault
 
@@ -1216,7 +1235,7 @@ def delete_person(account_id: str, *, by: str) -> None:
     failed = None
     for space_id in shared:
         try:
-            _after_leaving(space_id, account_id, seqs.get(space_id))
+            _after_leaving(space_id, account_id, departures.get(space_id))
         except PeopleRefused as exc:
             failed = exc
     if failed is not None:
