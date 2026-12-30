@@ -711,6 +711,10 @@ class KazmaAgent:
                     "name": name,
                     "transport": shown.get("transport", "stdio"),
                     "command": shown.get("command", []),
+                    "template": masked(s).get("command", []),
+                    "auth": {k: v for k, v in (shown.get("auth") or {}).items() if k in ("type", "name", "value")}
+                    if shown.get("transport", "stdio") == "stdio" else {},
+                    "trust": s.get("trust", "approval_required"),
                     "url": shown.get("url", ""),
                     "env": shown.get("env", {}),
                     "working_dir": s.get("working_dir"),

@@ -2372,6 +2372,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الإنجليزية",
         "en": "English",
     },
+    "settings.mcp_key_retype": {
+        "en": "Kazma could not match a hidden key (****) in the command to the saved one. Enter that key again.",
+        "ar": "تعذّر على كاظمه مطابقة مفتاح مخفي (****) في الأمر مع المفتاح المحفوظ. أدخل ذلك المفتاح مجددًا.",
+    },
+    "settings.mcp_change": {"en": "Change the server", "ar": "تعديل الخادم"},
+    "settings.mcp_remove_arg": {"en": "Remove key argument", "ar": "إزالة وسيطة المفتاح"},
     "settings.env_vars_json": {
         "ar": "متغيرات البيئة (JSON)",
         "en": "Environment Variables (JSON)",

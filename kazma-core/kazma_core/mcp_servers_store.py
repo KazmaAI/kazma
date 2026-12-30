@@ -550,6 +550,8 @@ def upsert_mcp_server(
     if existing_idx is not None:
         # Merge: keep previous keys not present in payload
         merged = dict(servers[existing_idx])
+        if "enabled" not in data:
+            server["enabled"] = server_enabled(merged)
         merged.update(server)
         servers[existing_idx] = merged
         server = merged

@@ -1,0 +1,142 @@
+"""Changing a saved local MCP server and testing its command."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from kazma_core import config_store
+from kazma_core.mcp import secrets
+from kazma_core.mcp.manager import AsyncMCPManager
+from kazma_ui.mcp_ui import _probe_server
+
+FAKE = "made-up-456"
+ARG = {"name": "a", "command": ["runner"], "auth": {"type": "arg", "name": "--key", "value": FAKE}}
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    store = config_store.ConfigStore(db_path=str(tmp_path / "settings.db"), yaml_path=tmp_path / "kazma.yaml")
+    monkeypatch.setattr(config_store, "get_config_store", lambda: store)
+    calls = []
+
+    async def spawn(command, **kwargs):
+        calls.append((command[1:], kwargs["env"]))
+        raise FileNotFoundError()
+
+    monkeypatch.setattr("kazma_core.security.low_integrity.low_command", lambda cmd, **kw: cmd)
+    monkeypatch.setattr("kazma_core.security.process_budget.start_process_async", spawn)
+    yield store, calls
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cfg", [
+    ARG, {"command": ["npx", "-y", "pkg", "--api-key=" + FAKE]},
+    {"command": ["cmd", "/c", "pkg", "--api-key", FAKE]},
+    {"command": ["runner", f"https://user:{FAKE}@example.org"]},
+], ids=["arg", "npx", "cmd", "url"])
+async def test_start_and_test_use_the_same_arguments(machine, cfg, caplog):
+    _, calls = machine
+    server = dict(cfg, name="a")
+    await AsyncMCPManager().connect_from_config([server], quiet=True)
+    await _probe_server(server, "a")
+    assert len(calls) == 2 and calls[0][0] == calls[1][0] and FAKE in str(calls[0][0])
+    assert FAKE not in caplog.text
+
+
+async def test_saved_arguments_and_environment(machine, monkeypatch):
+    _, calls = machine
+    monkeypatch.setattr("kazma_core.mcp.secrets._vault", lambda: object())
+    monkeypatch.setattr("kazma_core.mcp.secrets._read_ref", lambda *_: FAKE)
+    ref = dict(ARG, auth={}, command=["runner", "--api-key=vault://cfg:mcp.servers.a.command.1"])
+    for server in (ref, dict(ref, command=["runner"]), dict(ARG, auth=dict(ARG["auth"], type="env", name="A_KEY"))):
+        await AsyncMCPManager().connect_from_config([server], quiet=True)
+        await _probe_server(server, "a")
+    assert len(calls) == 6
+    assert all(args == ["--api-key=" + FAKE] for args, _ in calls[:2])
+    assert all(not args and env["A_KEY"] == FAKE for args, env in calls[-2:])
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    held = {}
+    monkeypatch.setattr(secrets, "_vault", lambda: held)
+    monkeypatch.setattr(config_store, "_store_config_secret", lambda _, name, value: held.update({name: value}))
+    monkeypatch.setattr(secrets, "_read_ref", lambda ref, _: held.get(secrets._vault_name_of(ref)))
+    return held
+
+
+TWO_KEYS = {"name": "a", "command": ["npx", "-y", "pkg", "--api-key", "made-up-1", "--token=made-up-2"]}
+
+
+@pytest.mark.parametrize("edited", [
+    ["npx", "pkg", "--api-key", "****", "--token=****"],
+    ["npx", "-y", "pkg", "--verbose", "--api-key", "****", "--token=****"],
+    ["npx", "-y", "pkg", "--token=****", "--api-key", "****"],
+    ["npx", "-y", "pkg", "--token=****"],
+    ["npx", "-y", "pkg", "--api-key", "made-up-1", "--token=****"],
+], ids=["one argument less", "one more", "other order", "one key less", "one typed again"])
+def test_a_hidden_key_follows_its_option(vault, edited):
+    stored = secrets.externalize(TWO_KEYS)
+    saved = secrets.resolve(secrets.externalize({"name": "a", "command": edited}, stored))
+    expected = [{"****": "made-up-1", "--token=****": "--token=made-up-2"}.get(arg, arg) for arg in edited]
+    assert saved["command"] == expected
+
+    # Saved while the vault is away, then again with it.
+    vault.clear()
+    stored = secrets.externalize(TWO_KEYS)
+    with pytest.MonkeyPatch.context() as away:
+        away.setattr(secrets, "_vault", lambda: None)
+        waiting = secrets.externalize({"name": "a", "command": edited}, stored)
+    assert secrets.resolve(secrets.externalize(waiting, waiting))["command"] == expected
+
+
+@pytest.mark.parametrize("edited", [["pkg", "--secret", "****"], ["pkg", "--api-key", "****", "--api-key", "****"]],
+                         ids=["another option", "one more key"])
+def test_a_hidden_key_is_never_guessed(vault, edited):
+    from kazma_core.settings_validation import SettingRejected
+
+    stored = secrets.externalize(TWO_KEYS)
+    before = dict(vault)
+    with pytest.raises(SettingRejected, match="Enter that key again"):
+        secrets.externalize({"name": "a", "command": edited}, stored)
+    vault.pop("cfg:mcp.servers.a.command.4")
+    with pytest.raises(SettingRejected):
+        secrets.externalize({"name": "a", "command": ["pkg", "--api-key", "****"]}, stored)
+    assert vault.items() <= before.items()
+
+
+def test_a_change_keeps_a_switched_off_server_off(machine, vault):
+    from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
+
+    store, _ = machine
+    store.set("mcp.servers", json.dumps([dict(ARG, enabled=False)]))
+    upsert_mcp_server({"name": "a", "command": ["other"]}, yaml_path=store._yaml_path)
+    assert list_mcp_servers(yaml_path=store._yaml_path)[0]["enabled"] is False
+
+
+def test_the_change_dialog_gets_the_masked_template_and_auth():
+    from kazma_core.agent_runner import KazmaAgent
+
+    server = dict(ARG, command=["runner", "--token=" + FAKE], trust="trusted")
+    agent = SimpleNamespace(get_mcp_servers_config=lambda: [server],
+                            tools=SimpleNamespace(is_server_connected=lambda _: False))
+    (row,) = KazmaAgent.get_mcp_servers(agent)
+    assert row["template"] == ["runner", "--token=****"] and row["auth"]["value"] == "****"
+    assert row["trust"] == "trusted" and FAKE not in str(row)
+
+
+def test_change_words_in_both_languages():
+    from kazma_ui.i18n import t
+
+    for key in ("settings.mcp_change", "settings.mcp_key_retype", "settings.mcp_remove_arg"):
+        assert len({key, t(key, "ar"), t(key, "en")}) == 3
+
+
+def test_a_resolved_key_stays_hidden_under_a_generic_option(vault):
+    vault["cfg:mcp.servers.a.command.1"] = FAKE
+    server = dict(ARG, auth={}, command=["runner", "--input=vault://cfg:mcp.servers.a.command.1"])
+    resolved = secrets.resolve(server)
+    assert resolved["command"] == ["runner", "--input=" + FAKE]
+    assert secrets.masked(resolved)["command"] == ["runner", "--input=****"]

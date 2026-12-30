@@ -39,7 +39,7 @@ import httpx
 
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values, stdio_command
 from kazma_core.mcp.spec_client import request_address
 
 __all__ = ["MCPClient", "MCPConnectionError", "MCPError", "MCPServerConfig"]
@@ -169,14 +169,14 @@ def _with_secrets(cfg: MCPServerConfig) -> MCPServerConfig:
     Test reads the stored configuration, which holds pointers; the manager's
     transports resolve the same way (``AsyncMCPManager._with_secrets``).
     """
-    view = {"name": cfg.name, "env": cfg.env, "headers": cfg.headers, "auth": cfg.auth, "url": cfg.url}
+    view = {"name": cfg.name, "command": cfg.command, "env": cfg.env, "headers": cfg.headers, "auth": cfg.auth, "url": cfg.url}
     try:
         done = resolve(view)
     except MCPSecretUnavailable as exc:
         raise MCPConnectionError(str(exc)) from exc
     if done is view:
         return cfg
-    return replace(cfg, env=done["env"], headers=done["headers"], auth=done["auth"], url=done["url"])
+    return replace(cfg, command=done["command"], env=done["env"], headers=done["headers"], auth=done["auth"], url=done["url"])
 
 
 # ---------------------------------------------------------------------------
@@ -366,14 +366,14 @@ class MCPClient:
         env = mcp_child_env(cfg.name, {"env": cfg.env, "auth": cfg.auth})
         self._mask = ReplyMask(vars(cfg), env=env)
 
-        command = list(cfg.command)
+        command = stdio_command(vars(cfg))
         # Windows fix: subprocess.Popen does NOT resolve .cmd/.bat shim
         # extensions (e.g. npx → npx.cmd), raising FileNotFoundError even
         # though the tool is on PATH. Resolve via shutil.which first so the
         # full path (including the extension) is passed. Mirrors the fix in
         # mcp/manager.py; no-op on Linux/macOS.
         if sys.platform == "win32":
-            resolved = shutil.which(command[0], path=env.get("PATH"))
+            resolved = await asyncio.to_thread(shutil.which, command[0], path=env.get("PATH"))
             if resolved:
                 command[0] = resolved
 
@@ -409,7 +409,7 @@ class MCPClient:
         logger.debug(
             "Spawned stdio process: pid=%s cmd=%s",
             self._process.pid,
-            redacted_argv(command, secret_values({"env": cfg.env, "auth": cfg.auth})),
+            redacted_argv(command, secret_values(vars(cfg))),
         )
 
     async def _connect_sse(self, cfg: MCPServerConfig) -> None:

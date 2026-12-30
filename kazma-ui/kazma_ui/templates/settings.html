@@ -2141,6 +2141,7 @@
                             <span class="toggle-slider"></span>
                         </label>
                         <button class="btn btn-secondary btn-sm" @click="testMcpServer(s.name)" :disabled="testingMcp === s.name" x-text="testingMcp === s.name ? '...' : '{{ t('settings.test') }}'"></button>
+                        <button class="btn btn-secondary btn-sm" x-show="s.transport === 'stdio'" x-cloak @click="changeMcpServer(s.name)">{{ t('settings.mcp_change') }}</button>
                         <button class="btn btn-danger btn-sm" @click="deleteMcpServer(s.name)">×</button>
                     </div>
                     <!-- Tool list (expandable) -->
@@ -2165,14 +2166,14 @@
              @click.self="KazmaDialogGuard.close($el, () => showMcpModal = false)"
              @keydown.escape.window="showMcpModal && KazmaDialogGuard.escape($event, $el, () => showMcpModal = false)" x-cloak>
             <div class="modal">
-                <h2>{{ t('settings.add_server') }}</h2>
+                <h2 x-text="editingMcp ? t('settings.mcp_change') : t('settings.add_server')"></h2>
                 <div class="form-group">
                     <label for="f-new-mcp-server-name">{{ t('common.name') }}</label>
-                    <input id="f-new-mcp-server-name" type="text" class="form-input" x-model="newMcpServer.name" translate="no" placeholder="my-server">
+                    <input id="f-new-mcp-server-name" :readonly="editingMcp" type="text" class="form-input" x-model="newMcpServer.name" translate="no" placeholder="my-server">
                 </div>
                 <div class="form-group">
                     <label for="f-new-mcp-server-transport">{{ t('settings.transport') }}</label>
-                    <select id="f-new-mcp-server-transport" class="form-select" x-model="newMcpServer.transport">
+                    <select id="f-new-mcp-server-transport" :disabled="editingMcp" class="form-select" x-model="newMcpServer.transport">
                         <option value="stdio">{{ t('settings.stdio_local') }}</option>
                         <option value="sse">{{ t('settings.sse_http') }}</option>
                     </select>
@@ -2186,12 +2187,14 @@
                     <input id="f-new-mcp-server-url" type="text" class="form-input" x-model="newMcpServer.url" placeholder="http://localhost:8080/sse">
                 </div>
                 <div class="form-group">
+                    <button type="button" class="btn btn-secondary" x-show="newMcpServer.auth?.type === 'arg'" x-cloak
+                            @click="newMcpServer.auth = {}">{{ t('settings.mcp_remove_arg') }} <bdi dir="ltr" translate="no" x-text="newMcpServer.auth?.name"></bdi></button>
                     <label for="f-new-mcp-server-env">{{ t('settings.env_vars_json') }}</label>
                     <input id="f-new-mcp-server-env" type="text" class="form-input" x-model="newMcpServer.env" translate="no" placeholder='{"KEY": "value"}'>
                 </div>
                 <div class="modal-actions">
                     <button class="btn btn-secondary" @click="showMcpModal = false">{{ t('settings.cancel') }}</button>
-                    <button class="btn btn-primary" @click="saveMcpServer()" :disabled="saving" x-text="saving ? '{{ t('settings.adding') }}' : '{{ t('settings.add_server') }}'"></button>
+                    <button class="btn btn-primary" @click="saveMcpServer()" :disabled="saving" x-text="saving ? (editingMcp ? t('settings.saving') : t('settings.adding')) : (editingMcp ? t('settings.save') : t('settings.add_server'))"></button>
                 </div>
             </div>
         </div>
@@ -5519,6 +5522,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/mcp.js?v={{ js_version() }}"></script>
 <script src="/static/js/providers.js?v={{ js_version() }}"></script>
 <script src="/static/js/models.js?v={{ js_version() }}"></script>
 <script src="/static/js/projects_folder.js?v={{ js_version() }}"></script>
