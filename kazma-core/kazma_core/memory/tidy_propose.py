@@ -580,6 +580,7 @@ def _cloud_graph(g: Graph) -> Graph:
     entity's own name or alias may come from a local turn."""
     from contextlib import closing
 
+    from kazma_core.memory.entity_resolution import slug
     from kazma_core.memory.forget import TURN_SHA, question_shas, turn_uid_of
 
     safe = Graph(g.tenant, person=g.person, truncated=g.truncated)
@@ -623,7 +624,7 @@ def _cloud_graph(g: Graph) -> Graph:
                 continue
             safe.facts[fid] = fact
             for eid, label in ((fact.subject_id, fact.subject), (fact.object_id, fact.object)):
-                if eid and eid == label and eid not in g.person:
+                if eid and label.strip() and slug(label) == eid and eid not in g.person:
                     safe.entities[eid] = replace(g.entities[eid], name=label, aliases=())
     return safe
 
@@ -696,7 +697,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
             return "capped", "cost_cap" if spend.cost_usd >= caps.max_cost_usd else "token_cap"
     if unanswered:
         return "done", "unanswered"
-    if len(g.facts) < len(whole.facts):
+    if len(g.facts) < len(whole.facts) or whole.entities.keys() - g.entities.keys() - g.person:
         return "done", "local_only"
     return "done", "truncated" if g.truncated else ""
 

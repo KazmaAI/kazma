@@ -100,6 +100,19 @@ def test_the_page_says_so_only_when_something_was_left_out(garden, models, hidde
     assert _review(stub)["stop_reason"] == said
 
 
+@pytest.mark.parametrize("eid, name, shown", [("lily", "Lily", True), ("وردة_بيضاء", "وردة بيضاء", True),
+                                              ("lily", "plant 7", False)])
+def test_a_thing_is_shown_by_the_name_its_fact_uses_or_the_page_says_so(garden, models, eid, name, shown):
+    garden.db.execute("UPDATE entities SET id=?", (eid,))
+    _turn(garden, 2)
+    _fact(garden, name)
+    garden.db.commit()
+    stub = StubModel({})
+    stub.config.base_url = models[0].config.base_url
+    assert _review(stub)["stop_reason"] == ("" if shown else "local_only")
+    assert any(f'name="{name}"' in prompt for prompt in stub.prompts) == shown
+
+
 def test_a_proposal_lists_what_the_cloud_model_was_not_shown(garden, models):
     _turn(garden, 2)
     _fact(garden)
