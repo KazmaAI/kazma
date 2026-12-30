@@ -1397,8 +1397,13 @@ class LLMProvider:
             # _chat_payload (including Gemini). Anthropic and Bedrock send
             # it verbatim. Azure passes its deployment, which routes the URL.
             inherited = type(self).chat is LLMProvider.chat
-            name = LLMProvider._wired_model(self, model) if inherited else str(model or self.config.model or "")
-            return call_refusal(str(getattr(self, "provider_name", "") or ""), name)
+            provider, asked = str(getattr(self, "provider_name", "") or ""), str(model or self.config.model or "")
+            name = LLMProvider._wired_model(self, model) if inherited else asked
+            why = call_refusal(provider, name)
+            # The admin's list holds a name as the provider's row has it
+            # ("openai/gpt-oss-20b" on LM Studio, a hand-typed
+            # "z-ai/glm-5.3"): choosing that one sends this name.
+            return why if why and (asked == name or call_refusal(provider, asked)) else None
 
         why = await asyncio.to_thread(refusal)  # Prefix reconciliation can read the provider catalog.
         if why:

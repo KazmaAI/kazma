@@ -277,23 +277,24 @@ def test_deep_pass_uses_the_allowed_home_model(y_with_one_model, monkeypatch, pr
 
 @pytest.mark.parametrize("preset,raw,sent,wrong", [
     ("ollama", "beta", "beta", "home:alpha"),
-    ("ollama", "ollama/beta", "beta", "home:ollama/beta"),
+    ("ollama", "ollama/beta", "beta", "home:ollama/alpha"),
     ("ollama", "ollama/alpha:8b", "alpha:8b", "home:alpha"),
     ("lm-studio", "lm-studio/alpha", "alpha", "home:beta"),
     ("lm-studio", "openai/alpha", "alpha", "openai:alpha"),
+    ("lm-studio", "openai/gpt-oss-20b", "gpt-oss-20b", "home:openai/gpt-oss-120b"),
     ("ollama", "ollama/meta-llama/llama-3", "meta-llama/llama-3", "home:llama-3"),
     ("ollama", "meta-llama/llama-3", "meta-llama/llama-3", "home:llama-3"),
     ("openrouter", "openai/gpt-4o", "openai/gpt-4o", "home:gpt-4o"),
     ("litellm", "openai/alpha", "openai/alpha", "home:alpha"),
-    ("custom", "vendor/alpha", "alpha", "home:vendor/alpha"),
+    ("custom", "vendor/alpha", "alpha", "home:other/alpha"),
     ("openrouter", "ollama/alpha", "alpha", "ollama:alpha"),
     ("ollama", "openrouter:model-b", "openrouter:model-b", "openrouter:model-b"),
     ("ollama", "ollama/openrouter:model-b", "openrouter:model-b", "openrouter:model-b"),
     ("anthropic", "ollama/alpha", "ollama/alpha", "home:alpha"),
     ("bedrock", "lm-studio/alpha", "lm-studio/alpha", "home:alpha"),
     ("azure", "ollama/deployment", "ollama/deployment", "home:deployment"),
-    ("google", "ollama/alpha", "alpha", "home:ollama/alpha"),
-    ("vertex_key", "alpha", "google/alpha", "home:alpha"),
+    ("google", "ollama/alpha", "alpha", "home:ollama/beta"),
+    ("vertex_key", "alpha", "google/alpha", "home:beta"),
 ])
 def test_permission_follows_the_sent_model(y_with_one_model, monkeypatch, preset, raw, sent, wrong):
     from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
@@ -302,7 +303,13 @@ def test_permission_follows_the_sent_model(y_with_one_model, monkeypatch, preset
 
     m = y_with_one_model
     monkeypatch.setitem(OFFERED, "home", [sent])
-    monkeypatch.setattr(LLMProvider, "_known_models_for", staticmethod(lambda url: {sent}))
+
+    def known(_url):
+        with pytest.raises(RuntimeError):  # a settings read: never on the event loop
+            asyncio.get_running_loop()
+        return {sent}
+
+    monkeypatch.setattr(LLMProvider, "_known_models_for", staticmethod(known))
     monkeypatch.setenv("KAZMA_LLM_STREAM", "1")
     monkeypatch.setattr("kazma_core.providers.vertex_key_from_environment", lambda: ("", "", ""))
     url = {"ollama": "http://localhost:11434", "lm-studio": "http://localhost:1234",
@@ -334,10 +341,12 @@ def test_permission_follows_the_sent_model(y_with_one_model, monkeypatch, preset
             assert refused.value.kind == "model_not_allowed" and not refused.value.transient
             assert f"the model home:{sent} is not one" in str(refused.value)
         client._get_client.assert_not_called()
-        people.set_models(m.account_a, [f"home:{sent}"], "", by=OWNER_ACCOUNT_ID)
-        with m.as_a():
-            _ask(client, model)
-            _ask(client, model, stream=True)
+        # The admin's list may hold the name as the provider's row spells it.
+        for listed in (raw, sent):
+            people.set_models(m.account_a, [f"home:{listed}"], "", by=OWNER_ACCOUNT_ID)
+            with m.as_a():
+                _ask(client, model)
+                _ask(client, model, stream=True)
         if preset == "bedrock":
             for request in (transport.converse, transport.converse_stream):
                 assert request.call_args.kwargs["modelId"] == sent
