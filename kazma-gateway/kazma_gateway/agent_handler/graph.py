@@ -2087,6 +2087,9 @@ def create_graph_handler(
                 _ab_cancelled = _gw_cancel(thread_id) is not None
             except Exception:
                 pass
+            from kazma_ui.turn_abort import aborted_turn, question_at_cancel
+
+            _ab_asked = await question_at_cancel(thread_id, graph)
             try:
                 from kazma_core.agent.task_stop import stop_task_and_children
 
@@ -2096,6 +2099,7 @@ def create_graph_handler(
             try:
                 async with cmd_lock:
                     _snap = await graph.aget_state(config)
+                    _ab_turn = aborted_turn(thread_id, _snap, _ab_asked)
                     _msgs = list(
                         (_snap.values if _snap and _snap.values else {}).get("messages") or []
                     )
@@ -2108,10 +2112,11 @@ def create_graph_handler(
                         "tool_calls_pending": [],
                     })
                     # A turn aborted before its answer leaves memory too (M09).
-                    from kazma_core.memory.forget import rewind_memory
+                    if _ab_turn:
+                        from kazma_core.memory.forget import rewind_memory
 
-                    await rewind_memory(thread_id, _before, _msgs, tenant_id=space_of_state(
-                        _snap.values if _snap and _snap.values else {}))
+                        await rewind_memory(thread_id, _before, _msgs, tenant_id=space_of_state(_snap.values),
+                                            from_turn=_ab_turn, aborted=True)
                 from kazma_ui.turn_runtime import close_aborted_turn
 
                 await close_aborted_turn(thread_id)  # never raises
