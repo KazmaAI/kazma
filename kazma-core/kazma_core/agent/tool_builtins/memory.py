@@ -157,8 +157,100 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     latest = latest_user_message(get_current_session_messages() or [])
     judged = value if value is not None else " ".join(t for t in texts if t)
     seen = current_outside()
-    return None, agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
-                                    names=_space_names())
+    source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
+                                names=_space_names())
+    import re
+    import unicodedata
+
+    from kazma_core.memory.outside_source import OUTSIDE_TEXT, holds_outside
+    from kazma_core.memory.own_words import is_plain, own_words
+    from kazma_core.memory.provenance import AGENT_ASSERTED, USER_EXPLICIT, USER_SOURCES
+    from kazma_core.memory.query_terms import content_terms
+    from kazma_core.memory.remember_request import is_remember_request
+
+    def tokens(text: str) -> list[str]:
+        normal = unicodedata.normalize("NFKC", text).translate(str.maketrans("−‐‑‒–—﹣", "-------"))
+        normal = re.sub(r"(?<=\w)\s+(?=[+#-](?!\w))", "", normal)
+        return re.findall(r"(?:[\w+#-]|(?<=\d)[.,:٫٬،/](?=\d)|(?<=\w)['’](?=\w))+", normal)
+    parts = tokens(judged)
+    # A code, a size or a number counts only whole; an ordinary word is judged as above.
+    if len(parts) == 1 and (not content_terms(judged) or len(parts[0]) < 3 or parts[0].endswith("-")
+                            or re.search(r"[\d+#]", parts[0])):
+        mine = own_words(latest)
+        words = tokens(mine)
+        if not is_plain(latest) or parts[0].casefold() not in {word.casefold() for word in words}:
+            if source in USER_SOURCES:
+                source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
+        elif source == AGENT_ASSERTED and not content_terms(judged) and parts[0] in words and is_remember_request(mine):
+            source = USER_EXPLICIT
+    return None, source
+
+
+def _checked_fact(
+    people: Any, asker: str | None, subject: str, predicate: str, value: str,
+    *, note: str = "", note_method: str = "",
+) -> tuple[str, str, str]:
+    """Screen a tool fact and resolve whose entry it names before trusting it."""
+    import re
+    import unicodedata
+
+    from kazma_core.documents.arabic import fold_keeping_word_ends
+    from kazma_core.memory.belief_extractor import _about_a_person
+    from kazma_core.memory.outside_source import _PREFIXES, OUTSIDE_TEXT, _name_words, text_holds, users_words_hold
+    from kazma_core.memory.provenance import USER_SOURCES
+    from kazma_core.memory.own_words import own_words
+    from kazma_core.memory.query_terms import PREFIX_LEAVES, content_terms, fold_for_search
+    from kazma_core.memory.speakers import is_member_entry
+
+    def scripts(text: str) -> set[str]:
+        return {unicodedata.name(c, "UNKNOWN").split()[0] for c in text if c.isalpha()}
+
+    _, probe = _about_a_person({"subject": subject, "object": value})
+    refusal, method = _agent_write(subject, predicate.replace("_", " "), value, value=probe)
+    if refusal:
+        raise RefusedBeforeEffect(refusal)
+    # Whose fact this is (Spaces S1-11): in a shared space "user" is the
+    # asker's own entry and a member's name is theirs.
+    filed = _filed_for(people, asker, subject, value)
+    if filed is None:
+        raise RefusedBeforeEffect(_NO_SPEAKER)
+    if note_method:
+        names = people.all_names()
+        question = _turn_question()
+        terms = content_terms(probe)
+        outside = OUTSIDE_TEXT in (method, note_method)
+        if method not in USER_SOURCES:
+            comparable = (terms and not any(c.isdigit() for c in probe)
+                          and probe.casefold() not in {"true", "false", "yes", "no"}
+                          and scripts(probe) <= scripts(note))
+            known = _name_words(names)
+
+            def attached(piece: str, text: str) -> bool:
+                """Whether *text* holds *piece*, also a short one behind a prefix ("وحمد"). A member's name is never cut."""
+                if text_holds(piece, text, names=names):
+                    return True
+                for said in re.findall(r"\w+", fold_keeping_word_ends(text)) if len(piece) < PREFIX_LEAVES else ():
+                    before = said[:-len(piece)]
+                    if (said.endswith(piece) and len(before) in (1, 2) and _PREFIXES.issuperset(before)
+                            and not any(fold_for_search(said[n:]) in known for n in range(len(before)))):
+                        return True
+                return False
+
+            # Outside text could have put a short word there, so with it only whole words count.
+            pieces = [] if outside or scripts(probe) != {"ARABIC"} else fold_keeping_word_ends(probe).split()
+            if (outside or comparable) and not (text_holds(probe, note, names=names)
+                                                or users_words_hold(probe, question, names=names)
+                                                or pieces and any(all(attached(w, text) for w in pieces)
+                                                                 for text in (note, own_words(question)))):
+                raise RefusedBeforeEffect(_FROM_OUTSIDE if outside else "not in the note or the user's words")
+        if note_method == OUTSIDE_TEXT or method in USER_SOURCES:
+            method = note_method
+    if method == OUTSIDE_TEXT and any(e.lower() == "user" or is_member_entry(e) for e in filed):
+        # A page's, a file's or a forward's claim about the user is not
+        # the user's (memory.outside_source; the memory poisoning fix).
+        raise RefusedBeforeEffect(_FROM_OUTSIDE)
+    sub, obj = filed
+    return sub, obj, people.label(method, sub, asker)
 
 
 def _space_names() -> list[str]:
@@ -859,24 +951,8 @@ def register_memory_tools(registry: Any) -> None:
         thread, turn = _chat_of_call()
         if _chat_kept_out(thread, get_current_tenant_id()):
             return _KEPT_OUT
-        refusal, method = _agent_write(sub, pred, object_, value=object_)
-        if refusal:
-            raise RefusedBeforeEffect(refusal)
-        from kazma_core.memory.outside_source import OUTSIDE_TEXT
-        from kazma_core.memory.speakers import is_member_entry
-
-        if method == OUTSIDE_TEXT and any(e.lower() == "user" or is_member_entry(e) for e in (sub, object_)):
-            # A page's, a file's or a forward's claim about the user is not
-            # the user's (memory.outside_source; the memory poisoning fix).
-            raise RefusedBeforeEffect(_FROM_OUTSIDE)
-        # Whose fact this is (Spaces S1-11): in a shared space "user" is the
-        # asker's own entry and a member's name is theirs.
         people, asker = _speakers_here(get_current_tenant_id())
-        filed = _filed_for(people, asker, sub, object_)
-        if filed is None:
-            raise RefusedBeforeEffect(_NO_SPEAKER)
-        sub, object_ = filed
-        method = people.label(method, sub, asker)
+        sub, object_, method = _checked_fact(people, asker, sub, pred, object_)
         try:
             primary = sqlite3.connect(
                 primary_memory_db(), check_same_thread=False
@@ -1093,8 +1169,8 @@ def register_memory_tools(registry: Any) -> None:
         # still lands as additive ``noted`` set-beliefs.
         import sqlite3
 
-        from kazma_core.memory.belief_mutation import mutate_belief
-        from kazma_core.memory.current_facts import parse_current_facts
+        from kazma_core.memory.belief_mutation import _classify_predicate, mutate_belief
+        from kazma_core.memory.current_facts import fact_candidates
         from kazma_core.memory.dual_write import mirror_episode
         from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
         from kazma_core.paths import memory_ops_db, primary_memory_db
@@ -1139,6 +1215,29 @@ def register_memory_tools(registry: Any) -> None:
             # it is stamped as the turn's episode is (the poisoning fix's
             # review: an unstamped note laundered a page into memory).
             note_meta.update(_note_stamp(method))
+            from kazma_core.memory.fact_names import users_names
+            from kazma_core.memory.provenance import screen_agent_text
+
+            current = fact_candidates(text, meta)
+            checked = {}
+            omitted = []
+            for index, fact in enumerate(current, 1):
+                subject, predicate = users_names(fact.get("subject") or "user", fact["predicate"])
+                value = str(fact["object"])
+                try:
+                    sub, obj, source = _checked_fact(
+                        people, asker, subject, predicate, value, note=text, note_method=method,
+                    )
+                except RefusedBeforeEffect as exc:
+                    reason = {_FROM_OUTSIDE: "outside text", _NO_SPEAKER: "member entry"}.get(str(exc), str(exc))
+                    if reason.startswith("Not stored"):
+                        reason = "refused by screen"
+                    label = "" if screen_agent_text(predicate.replace("_", " ")) else " " + predicate[:60]
+                    omitted.append(f"#{index}{label} ({reason})")
+                    continue
+                # A list keeps each of its values, one home or reset date the last one.
+                listed = _classify_predicate(predicate, fact["predicate_type"], source=source) == "set"
+                checked[sub, predicate, obj if listed else ""] = fact, sub, predicate, obj, source
             # Episode (raw text snapshot) — always keep diary trail
             # Filed under the tool's own name, never a chat the call's
             # arguments name: the chat it came from is ``note_meta`` above,
@@ -1151,32 +1250,20 @@ def register_memory_tools(registry: Any) -> None:
                 tenant_id=_tenant,
                 metadata=note_meta or None,
             )
-            current = parse_current_facts(text, meta)
             actions: list[dict] = []
             if current:
-                from kazma_core.memory.fact_names import users_names
-                from kazma_core.memory.outside_source import OUTSIDE_TEXT
-                from kazma_core.memory.speakers import is_member_entry
-
-                for fact in current:
-                    subject, predicate = users_names(fact.get("subject") or "user", fact["predicate"])
-                    if method == OUTSIDE_TEXT and (subject == "user" or is_member_entry(subject)):
-                        continue  # outside text's claim about the user is never filed as a fact
-                    filed = _filed_for(people, asker, subject, str(fact["object"]))
-                    if filed is None:
-                        continue
-                    subject = filed[0]
+                for fact, subject, predicate, value, source in checked.values():
                     actions.append(
                         mutate_belief(
                             primary,
                             subject,
                             predicate,
-                            fact["object"],
+                            value,
                             ops_conn=ops,
                             predicate_type=fact.get("predicate_type") or "functional",
-                            confidence=float(fact.get("confidence") or 1.0),
-                            importance=int(fact.get("importance") or 5),
-                            extraction_method=people.label(method, subject, asker),
+                            confidence=1.0,
+                            importance=5,
+                            extraction_method=source,
                             tenant_id=_tenant,
                             source_session=thread or None,
                             source_turn=turn or None,
@@ -1188,7 +1275,7 @@ def register_memory_tools(registry: Any) -> None:
                         )
                     )
                     if actions[-1].get("blocked") == "lower_trust_source" and _put_to_the_user(
-                            primary, actions[-1], value=str(fact["object"]), tenant=_tenant, thread=thread,
+                            primary, actions[-1], value=value, tenant=_tenant, thread=thread,
                             turn=turn):
                         actions[-1]["asked_the_user"] = True
             else:
@@ -1222,6 +1309,10 @@ def register_memory_tools(registry: Any) -> None:
                 if supersedes:
                     detail += f", superseded={supersedes}"
                 note = f" {_PUT_TO_THE_USER}" if asked else (f" {_USER_FACT_STANDS}" if stands else "")
+                if omitted:
+                    note += " Facts not stored: " + ", ".join(omitted[:10])
+                    if len(omitted) > 10:
+                        note += f" and {len(omitted) - 10} more"
                 return f"Stored memory (v2 episode={eid or 'n/a'}, {detail}).{note}"
             return "Error: memory store failed — V2 write returned no ids."
         except Exception as exc:

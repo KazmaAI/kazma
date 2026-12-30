@@ -43,6 +43,7 @@ import logging
 import os
 import platform
 import socket
+import tempfile
 import time
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -72,9 +73,41 @@ _META_FILES = ("manifest.json", "meta.env", "config.yaml", "pathmap.json")
 #: Manifest entries the exporter writes when a part of the install could not
 #: be read whole, and what verify calls each part when it refuses the bundle.
 _INCOMPLETE_PARTS = {
+    "_postgres_dump": "Postgres dump",
     "_document_store": "document store",
     "_files": "data-dir files",
 }
+
+
+def incomplete_parts(counts: dict) -> list[str]:
+    """Use the same reasons when finishing an export and checking it later."""
+    parts = [(label, counts.get(key)) for key, label in _INCOMPLETE_PARTS.items()]
+    return [f"{label} export incomplete: {part['error']}" for label, part in parts
+            if isinstance(part, dict) and part.get("error")]
+
+
+_PG_FAILURES = {
+    "address": "no database address configured (set KAZMA_DATABASE_URL)",
+    "missing": "pg_dump not found",
+    "failed": "pg_dump failed",
+    "invalid": "invalid or truncated data/postgres.dump",
+}
+
+
+def _postgres_problem(zf: zipfile.ZipFile, files: set[str], note: dict) -> str:
+    # Older notes include arbitrary pg_dump stderr. Never echo it.
+    if "skipped" in note:
+        return _PG_FAILURES["missing"]
+    if "error" in note:
+        return next((msg for msg in _PG_FAILURES.values() if msg == note["error"]), _PG_FAILURES["failed"])
+    if "data/postgres.dump" not in files:
+        return "data/postgres.dump is missing"
+    from kazma_core.db.pg_backup import _is_valid_dump
+    # The check needs only the first bytes, also of a dump of many GB.
+    with zf.open("data/postgres.dump") as member, tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "header"
+        probe.write_bytes(member.read(4096))
+        return "" if _is_valid_dump(probe) else _PG_FAILURES["invalid"]
 
 
 def sha256_file(path: Path, *, chunk: int = 1 << 20) -> str:
@@ -235,6 +268,11 @@ class KazmaBundle:
                 names = {i.filename for i in infos}
                 # File entries only (directory members end with "/" and carry no data).
                 arc_files = {i.filename for i in infos if not i.is_dir()}
+                report.table_counts = dict(self.manifest.table_counts)
+                note = report.table_counts.get("_postgres_dump", {})
+                if self.manifest.source_backend == "postgres" or note:
+                    if problem := _postgres_problem(zf, arc_files, note if isinstance(note, dict) else {}):
+                        report.table_counts["_postgres_dump"] = {"error": problem}
                 manifest_files = set(self.manifest.file_hashes)
                 for required in _META_FILES:
                     if required not in names:
@@ -301,17 +339,14 @@ class KazmaBundle:
         except zipfile.BadZipFile as exc:
             report.add_error(f"corrupt zip: {exc}")
 
-        report.table_counts = dict(self.manifest.table_counts)
         if self.manifest.links_left_out:
             left = [str(path) for path in self.manifest.links_left_out]
             report.add_warning(f"{len(left)} link(s) are not in the bundle, nor what they lead to: "
                                + ", ".join(left[:10]))
         # A part the exporter could not take whole makes the bundle unusable:
         # importing it would report success over what it left behind.
-        for key, label in _INCOMPLETE_PARTS.items():
-            part = report.table_counts.get(key)
-            if isinstance(part, dict) and part.get("error"):
-                report.add_error(f"{label} export incomplete: " + str(part["error"]))
+        for error in incomplete_parts(report.table_counts):
+            report.add_error(error)
         return report
 
     # ── Extraction ─────────────────────────────────────────────────────
@@ -453,7 +488,7 @@ def owner_in_use(owner: Any) -> bool:
         process = psutil.Process(pid)
         if process_start.start_verdict(process, started, owner.get("stamp")) is False:
             return False  # the pid was reused: the run that marked it is gone
-        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+        return process.is_running() and process.status() not in process_start.ENDED
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:

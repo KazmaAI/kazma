@@ -182,7 +182,7 @@ def owner_state(owner: str) -> str:
         return "self"
     try:
         process = psutil.Process(owner_pid)
-        if process.status() == psutil.STATUS_ZOMBIE:
+        if process.status() in process_start.ENDED:
             return "dead"
         # Through process_start: a reading of the start moves with the wall
         # clock on Linux, and an exact match called a live owner dead. Where

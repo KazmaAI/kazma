@@ -809,16 +809,18 @@ def register_system_routes(self: Any) -> None:
         """V2 native backup — sqlite3.backup() of both V2 memory DBs."""
         try:
             from kazma_core.memory.backup import perform_native_backups
+            from kazma_ui import i18n
 
             written = await asyncio.to_thread(perform_native_backups, retention=10)
-            if not written:
-                # Nothing was copied (no database yet, or every copy failed):
-                # never "completed successfully".
-                return {"status": "failed", "detail": "nothing_backed_up"}
+            files = [p.name for p in written]
             return {
-                "status": "success",
+                "status": written.status,
+                "failed": written.failed,
+                "absent": written.absent,
+                "message": i18n.t(written.message_key, i18n.current_language(), files=", ".join(files)),
+                **({"detail": "nothing_backed_up"} if written.status == "failed" and not written else {}),
                 "manifest": {
-                    "files": [p.name for p in written],
+                    "files": files,
                     "count": len(written),
                     "dir": "backups/",
                 },

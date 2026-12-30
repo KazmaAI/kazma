@@ -353,7 +353,7 @@ RETENTION: dict[str, str] = {
     "chat_sessions.db": "kept: the owner's chats, until the owner deletes one",
     "chat_sessions_spool.db": "an entry leaves with its session's next accepted save",
     "sessions.db": "chat-platform routing; a session expires five minutes after its last message",
-    "cron.db": "finished jobs purged by their finish time (the job retention), hourly",
+    "cron.db": "one complete GitHub snapshot per job, replaced on success, erased with the job or space. Finished jobs purged by finish time, hourly",
     "swarm_tasks.db": "the swarm task retention sweep: swarm.task_retention_days (30; 0 keeps all)",
     "pipeline_logs.db": "the pipeline log retention sweep, with the swarm task retention's days",
     "research_sessions.db": "bounded: 256 runs and 128 MiB of research, 1024 rows and 32 MiB of chat "
@@ -811,7 +811,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "cron.db": SpaceRule(
         "row",
         content={
-            "cron_jobs": ("prompt", "last_result", "pending_edit", "outside_text"),
+            "cron_jobs": ("prompt", "last_result", "pending_edit", "outside_text", "github_snapshot"),
             "cron_deliveries": ("body",),
             "cron_events": ("detail",),
             "cron_alerts": ("title", "detail"),

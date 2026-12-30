@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from kazma_ui.rate_limit import rate_limit
 from fastapi.templating import Jinja2Templates
 
+from kazma_core import settings_validation as validation
 from kazma_core.checkpoint_retention import (
     DEFAULT_RETENTION_DAYS as DEFAULT_CHECKPOINT_RETENTION_DAYS,
     INACTIVE_KEEP as CHECKPOINT_INACTIVE_KEEP,
@@ -99,6 +100,10 @@ def offsite_message(message: str) -> str:
     from kazma_ui.i18n import current_language, t
 
     lang = current_language()
+    if message == validation.OFFSITE_NEW_SERVER:
+        return t("settings.bk.new_server", lang=lang)
+    if message == validation.OFFSITE_CHECK_FAILED:
+        return t("settings.bk.check_failed", lang=lang)
     if message.startswith("Unknown provider: "):
         return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
     if message == "rclone not found on PATH":
@@ -814,7 +819,7 @@ class SettingsRouterBuilder:
                 "rclone_remote": display_address(remote, remote=True),
             }
 
-        def _store_vault_global(key: str, value: str, category: str = "backups") -> None:
+        def _store_vault_global(key: str, value: str, values: dict) -> None:
             """Store a NAS password in the vault's GLOBAL scope.
 
             The backup sync path (server background) reads the global scope,
@@ -843,10 +848,10 @@ class SettingsRouterBuilder:
             try:
                 before = _held_value(_v, key) or ""  # a failed read is a refusal, not "none"
                 if value:
-                    _v.store(key, value, category=category)
+                    _v.store(key, value, category="backups", metadata=validation.offsite_servers(key, values))
                 else:
                     _v.delete(key)
-                note_secret_written(key, lambda: _store_vault_global(key, before, category))
+                note_secret_written(key, lambda: _store_vault_global(key, before, {}))
             except store_errors() as exc:
                 raise SettingRejected(
                     f"The password was not kept, so nothing was saved: {safe_error(exc)}") from None
@@ -884,6 +889,11 @@ class SettingsRouterBuilder:
                 items.append(("backups.offsite.provider", provider, "backups"))
 
             left_out: set[str] = set()  # providers whose address isn't saved: their name and password neither
+            passwords = {}
+            for key in dict.fromkeys(validation.OFFSITE_SECRETS.values()):
+                password = req.get(key.removeprefix("backups.offsite.").replace(".", "_"))
+                if isinstance(password, str) and password.strip() and not is_masked_secret_placeholder(password.strip()):
+                    passwords[key] = password
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
                 ("backups.offsite.s3.endpoint", "s3_endpoint"),
@@ -895,22 +905,22 @@ class SettingsRouterBuilder:
                 ("backups.offsite.rclone_remote", "rclone_remote"),
             ):
                 value = str(req.get(field) or "").strip()
-                if value and key in _OFFSITE_ADDRESSES:
+                if value:
                     try:
-                        value = _offsite_address(key, value)
+                        if key in _OFFSITE_ADDRESSES:
+                            value = _offsite_address(key, value)
+                        validation.check_offsite_server(key, value, passwords)
                     except SettingRejected:
                         if enabled is not False or testing:
                             raise
                         left_out.add(key.split(".")[2])
-                if value and key.split(".")[2] not in left_out and not is_masked_secret_placeholder(value):
+                if value and not is_masked_secret_placeholder(value):
                     items.append((key, value, "backups"))
-            with _OFFSITE_SAVE, secrets_follow_the_row() as row:
-                for key, field in (("backups.offsite.webdav.password", "webdav_password"),
-                                   ("backups.offsite.ftp.password", "ftp_password"),
-                                   ("backups.offsite.s3.secret_key", "s3_secret_key")):
-                    if req.get(field) and key.split(".")[2] not in left_out:
-                        _store_vault_global(key, str(req[field]))
-                store.batch_set(items)
+            with secrets_follow_the_row() as row:
+                for key, password in passwords.items():
+                    if key.split(".")[2] not in left_out:
+                        _store_vault_global(key, password, {k: v for k, v, _ in items})
+                store.batch_set([item for item in items if item[0].split(".")[2] not in left_out])
                 row.kept()
 
         @router.put("/api/settings/backup/offsite")
@@ -919,7 +929,8 @@ class SettingsRouterBuilder:
             if (refused := check_switches(req, "enabled")) is not None:
                 return refused
             try:
-                _apply_offsite_payload(req)
+                with _OFFSITE_SAVE:
+                    _apply_offsite_payload(req)
             except SettingRejected as exc:
                 raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             return {"status": "ok"}
@@ -970,7 +981,8 @@ class SettingsRouterBuilder:
                 from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
-                    _apply_offsite_payload(req, testing=True)
+                    with _OFFSITE_SAVE:
+                        _apply_offsite_payload(req, testing=True)
                     return get_sync_provider(provider_name)
 
                 # Settings writes, then the provider built from them, with
@@ -2486,7 +2498,7 @@ class SettingsRouterBuilder:
             stopped = await self.agent.stop_mcp_server(name)
             if stopped.get("status") != "ok":
                 logger.warning("[settings] MCP server %s removed but still running: %s", name, stopped.get("error"))
-            return {"status": "ok"}
+            return result if isinstance(result, dict) else {"status": "ok"}
 
         @router.put("/api/settings/mcp/{name}/toggle")
         async def api_toggle_mcp(name: str, req: MCPServerToggleRequest) -> Any:

@@ -610,11 +610,11 @@ def _clear_reported(words: list[str], folded: list[str]) -> bool:
     """Whether a head ``own_words`` reads as someone's reporting ("My sister
     said:") clearly is: not "كتبت لأخوي:" (I wrote), "الكل يقول إني مجنون:"
     (as "Everyone says I'm crazy:"), "You won't believe it:"."""
-    said = [w for w in folded if w in _own._REPORTING_AR]
-    said_en = {w for w in words if w in _own._REPORTING_EN}
+    said = [w for w in folded if w in _own.REPORTING_AR]
+    said_en = {w for w in words if w in _own.REPORTING_EN}
     if said == folded[:1] and said[0] in _I_OR_SHE_AR and not said_en:
         return bool(_TO_ME_AR & set(folded))  # "كتبت لي:" is she; "دانة كتبت:" names who
-    if (_own._THAT_I_AR | _own._I_AR | _OF_YOU_AR) & set(folded):
+    if (_own.THAT_I_AR | _own._I_AR | _OF_YOU_AR) & set(folded):
         return False
     of_you = {"you", "you'll", "you'd"} & set(words)
     return not (said_en and not said and of_you and not said_en - _own._MORE_THINKING_EN)
@@ -780,9 +780,9 @@ def _whole_sentence(span: str) -> bool:
             return False
         long = [w for w in words[1:] if len(w) > 3]
         titled = bool(long) and sum(w[0].isupper() for w in long) * 2 > len(long)
-        return not titled and _own._speaks_in_first_person(span)
+        return not titled and _own.speaks_in_first_person(span)
     first = _own._fold(words[0])
-    return _own._speaks_in_first_person(span) or (
+    return _own.speaks_in_first_person(span) or (
         bool(_VERB_OF_I_AR.fullmatch(first)) and first not in _NOUNS_IN_T and not first.startswith("ال"))
 
 

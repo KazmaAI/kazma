@@ -121,20 +121,6 @@ _CONTINUATION_PHRASES = frozenset(
 # Vowel marks (harakat, shadda, sukun, superscript alef) and the tatweel.
 _ARABIC_MARKS_RE = re.compile("[\u064b-\u065f\u0670\u0640]")
 
-# User wants the agent to *write* this turn into memory (not answer from memory).
-_STORE_INTENT_RE = re.compile(
-    r"(?is)"
-    r"("
-    r"\b(?:add|save|store|put)\b.{0,80}\b(?:to|into|in)\b.{0,40}\bmemory\b"
-    r"|"
-    r"\bremember\s+(?:this|that|the following)\b"
-    r"|"
-    r"\b(?:write|persist|ingest)\b.{0,40}\b(?:to|into)\b.{0,40}\bmemory\b"
-    r"|"
-    r"\badd\s+(?:this|it|these|the following)\s+to\b"
-    r")"
-)
-
 # "… to the ShipX memory" / "ShipX memory:"
 _STORE_SUBJECT_RE = re.compile(
     r"(?is)\b(?:to|into|in)\s+(?:the\s+)?([A-Za-z][\w .-]{1,40}?)\s+memory\b"
@@ -143,19 +129,6 @@ _NAMED_PROJECT_RE = re.compile(
     r"(?is)\b(?:overview|about|regarding)\s+(?:of\s+)?([A-Za-z][\w]{1,32})\b"
     r"|\b([A-Za-z][\w]{1,32})\s+is\s+an?\s+"
 )
-
-# Bulk-paste head: memory must appear as the *target* of a store verb (or a
-# "Memory:" paste header). A bare "memory" mention — "rewrite the text and
-# mention the memory" + a long paste — used to hijack the whole turn into
-# MEMORY STORE TASK and the model mutated stored beliefs instead of
-# rewriting the text.
-_BULK_STORE_HEAD_RE = re.compile(
-    r"(?is)"
-    r"\b(?:add|save|store|put|write|ingest|persist)\b.{0,60}\b(?:memor(?:y|ies)|ذاكر|جراف|graph)\b"
-    r"|"
-    r"\bmemor(?:y|ies)\s*[:\-–—]\s*\S"
-)
-
 
 def is_short_continuation(text: str) -> bool:
     """True for short same-session continuations like 'Proceed' / 'try now'.
@@ -283,9 +256,8 @@ def classify_turn_intent(
       ``continue`` | ``store`` | ``cleanup`` | ``multi_part`` |
       ``shift_explicit`` | ``shift_inferred`` | ``normal``
 
-    Priority (first match wins after mutual exclusions in helpers):
-      cleanup > multi_part/store > continue > explicit/heuristic shift
-      > embedding drift (optional) > normal
+    Priority: explicit memory work, continuation, explicit/heuristic
+    shift, optional embedding drift, normal.
 
     S2-1 split: regex/heuristic pivots return ``shift_explicit`` (recall may
     be suppressed, task superseded); embedding drift returns
@@ -298,12 +270,9 @@ def classify_turn_intent(
         return "normal"
 
     # Specialized memory work — already has focused recall paths.
-    if is_memory_graph_cleanup_intent(t):
-        return "cleanup"
-    if is_multi_part_memory_work(t):
-        return "multi_part"
-    if is_memory_store_intent(t):
-        return "store"
+    mode, _ = _memory_work(t)
+    if mode:
+        return mode
 
     # True same-session continuations only when an open task is plausible.
     if is_short_continuation(t):
@@ -434,107 +403,25 @@ def is_bulk_document_message(text: str, *, min_chars: int = 600) -> bool:
     return len((text or "").strip()) >= min_chars
 
 
-# User wants graph/entity hygiene: merge, link, delete junk — NOT memory_store.
-# Keep patterns *exclusive* enough that multi-part tasks mentioning hierarchy
-# as a *storage shape* (user → kazma → facts) are not forced into cleanup-only.
-_GRAPH_CLEANUP_RE = re.compile(
-    r"(?is)"
-    r"("
-    r"\b(?:entities?|beliefs?|graph|nodes?)\b.{0,80}\b(?:messy|missy|clutter|cleanup|clean\s*up|align|restructur|organiz|organise|duplicate)\b"
-    r"|"
-    r"\b(?:merge|align|restructur|cleanup|clean\s*up)\b.{0,80}\b(?:entities?|beliefs?|graph|nodes?|kazma)\b"
-    r"|"
-    r"\b(?:aligned|structure)\b.{0,40}\b(?:this way|like|as)\b.{0,40}\b(?:entities?|graph|nodes?)\b"
-    r"|"
-    # Hierarchy alone is not cleanup — require hygiene verbs nearby
-    r"\buser\b.{0,20}(?:→|->|—>|>).{0,20}\bkazma\b.{0,120}\b(?:merge|cleanup|clean\s*up|delete|junk|messy|duplicate)\b"
-    r"|"
-    r"\b(?:merge|cleanup|clean\s*up|delete|junk|messy|duplicate)\b.{0,120}\buser\b.{0,20}(?:→|->|—>|>).{0,20}\bkazma\b"
-    r"|"
-    r"\bjunk\b.{0,40}\b(?:entities?|nodes?|true|false|graph)\b"
-    r"|"
-    r"\bdelete\b.{0,40}\b(?:entities?|entity|true|false)\b"
-    r")"
-)
+def _memory_work(text: str) -> tuple[str, bool]:
+    from kazma_core.agent.memory_work import memory_work
 
-# Multi-part research / ingest tasks that *also* mention graph shape or junk.
-# These must NOT be treated as exclusive MEMORY GRAPH CLEANUP (which disables
-# store intent and steers the model away from GitHub/read/compare work).
-_MULTI_PART_WORK_RE = re.compile(
-    r"(?is)"
-    r"("
-    r"\b(?:github|ghp_|pat\b|personal\s+access\s+token)\b"
-    r"|"
-    r"\b(?:read|fetch|clone|pull)\b.{0,40}\b(?:repo|repos|repositories|projects?)\b"
-    r"|"
-    r"\b(?:compare|analy[sz]e|analysis)\b.{0,60}\b(?:projects?|repos?|jobs?|email)\b"
-    r"|"
-    r"\b(?:job|career|resume|cv|hiring)\b"
-    r"|"
-    # Arabic cues used in multi-step PAT / read / save / compare asks
-    r"(?:تقرأ|تقرا|قارن|تقارن|تحفظ|تحفض|احفظ|جيت\s*هب|غيت\s*هب|ايميل|إيميل|توكن)"
-    r"|"
-    r"\b(?:save|store|remember)\b.{0,40}\b(?:memory|graph)\b"
-    r"|"
-    r"\b(?:read|fetch).{0,40}(?:github|repo)\b"
-    r")"
-)
+    return memory_work(text, bulk=is_bulk_document_message(text))
 
 
 def is_multi_part_memory_work(text: str) -> bool:
-    """True for compound tasks (read GitHub + store + shape graph + analyze)."""
-    t = (text or "").strip()
-    if not t:
-        return False
-    return bool(_MULTI_PART_WORK_RE.search(t))
+    """True for explicit compound work or in-depth career research."""
+    return _memory_work(text)[0] == "multi_part"
 
 
 def is_memory_graph_cleanup_intent(text: str) -> bool:
-    """True when the user wants *primarily* to restructure/clean the belief graph.
-
-    Returns False for multi-part work that only *mentions* hierarchy as the
-    desired storage shape (e.g. read PAT repos then save under user→kazma).
-    """
-    t = (text or "").strip()
-    if not t:
-        return False
-    if not _GRAPH_CLEANUP_RE.search(t):
-        return False
-    # Compound research/store tasks win — inject store + structure notes instead
-    if is_multi_part_memory_work(t):
-        return False
-    return True
+    """True for an explicit graph operation on its own."""
+    return _memory_work(text)[0] == "cleanup"
 
 
 def is_memory_store_intent(text: str) -> bool:
-    """True when the user is asking to *save* content into memory this turn.
-
-    Distinguishes store tasks from "what do you remember about X?" questions so
-    we do not let session-boosted prior topics (e.g. reminders) hijack a bulk
-    "add this to ShipX memory" paste.
-    """
-    t = (text or "").strip()
-    if not t:
-        return False
-    # Pure graph cleanup wins over store (users say "memory is messy" without meaning store)
-    if is_memory_graph_cleanup_intent(t):
-        return False
-    if _STORE_INTENT_RE.search(t):
-        return True
-    # Arabic / multi-part "save to memory" without English store phrasing
-    if re.search(
-        r"(?is)(?:تحفظ|تحفض|احفظ|بالذاكر|بالذاكرة|في الذاكر|في الذاكرة|save|store).{0,40}"
-        r"(?:memory|ذاكر|graph|جراف)",
-        t,
-    ):
-        return True
-    # Long paste whose FIRST lines name memory as the storage target (store
-    # verb nearby, or a "Memory:" header). A mere mention ("rewrite the
-    # text and mention the memory" + paste) is NOT a store task.
-    head = t[:400]
-    if is_bulk_document_message(t) and _BULK_STORE_HEAD_RE.search(head):
-        return True
-    return False
+    """True for a save request, including one step in a larger task."""
+    return _memory_work(text)[1]
 
 
 def extract_store_focus_query(text: str) -> str:
@@ -553,13 +440,16 @@ def extract_store_focus_query(text: str) -> str:
         subj = (m.group(1) or "").strip(" .:-")
         if subj and subj.lower() not in ("your", "the", "my", "our"):
             parts.append(subj)
-    # First non-empty line often "Now read this…" or "Overview of ShipX"
-    for line in t.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parts.append(line[:120])
-        break
+    # Keep the heading and include a later request in the user's own spelling.
+    parts.append(t.splitlines()[0][:120])
+    if "\n" in t[:800] and not is_bulk_document_message(t):
+        from kazma_core.memory.own_words import own_words
+        from kazma_core.memory.remember_request import is_remember_request
+
+        for line in own_words(t, questions=True).splitlines():
+            if is_remember_request(line):
+                parts.append(line.strip()[:120])
+                break
     m2 = _NAMED_PROJECT_RE.search(t[:800])
     if m2:
         name = (m2.group(1) or m2.group(2) or "").strip()
@@ -645,41 +535,23 @@ def latest_turn_priority_note(
     if multi_part and not graph_cleanup:
         focus_bit = f" Focus: {focus}." if focus else ""
         base += (
-            " MULTI-PART TASK — complete *every* step the user asked, in order; "
-            "do not stop after only graph cleanup or only listing entities."
-            f"{focus_bit} Typical steps may include: (1) use the stored GitHub "
-            "PAT/token to read the named repos/projects; (2) save *new* facts "
-            "into memory with clean hierarchy "
-            "user → has_project → <project> → has_part → details "
-            "(no junk true/false shells); (3) compare projects and answer any "
-            "analysis/job/email question. Prefer memory_link_entities + "
-            "memory_store over endless list/merge loops. If a step fails "
-            "(e.g. missing token), report it and continue the rest."
+            " MULTI-PART TASK — complete the requested steps in order. "
+            "If a step fails, report it and continue independent steps. "
+            f"Use only the actions the user requested.{focus_bit}"
         )
     elif graph_cleanup:
         base += (
-            " MEMORY GRAPH CLEANUP TASK: The user wants the entity/belief graph "
-            "restructured or cleaned — NOT a new free-text memory_store note. "
-            "Use memory_list_entities / memory_list_beliefs, then "
-            "memory_merge_entities (collapse duplicates into one canonical id), "
-            "memory_link_entities (hierarchy edges e.g. user has_project kazma; "
-            "kazma has_part …), memory_delete_entity (junk shells like true/false), "
-            "memory_invalidate (bad beliefs). Target shape often: "
-            "user → has_project → <project> → has_part → related entities. "
-            "Do NOT write new notes or re-save existing ones unless they asked. "
-            "Finish in a bounded number of tool rounds — do not loop list→merge forever."
+            " MEMORY GRAPH CLEANUP TASK: Inspect the relevant entities or beliefs "
+            "and perform only the requested graph changes. Ask if the target is "
+            "unclear. Finish in a bounded number of tool rounds."
         )
         if focus:
             base += f" Focus keywords: {focus}."
     elif store_intent:
         focus_bit = f" Subject focus: {focus}." if focus else ""
         base += (
-            " MEMORY STORE TASK: The user wants the content of their latest "
-            "message saved into long-term memory (use memory_store / belief "
-            "tools as appropriate). Extract structured facts from *that* "
-            f"payload{focus_bit} Prefer structured links "
-            "(memory_link_entities) for project trees over one giant noted blob. "
-            "Do not answer as if they asked about unrelated prior conversation topics."
+            " MEMORY STORE TASK: Save only the information the user asked to "
+            f"remember.{focus_bit} Ask for clarification if the scope is unclear."
         )
     return base
 

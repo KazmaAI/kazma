@@ -66,6 +66,8 @@ def _cases(store: SQLiteCronStore) -> list[tuple[str, str, object]]:
     is a group of writes in one BEGIN IMMEDIATE, and each is called here. The
     alert outbox (2026-10-15) added its reads and marks.
     """
+    from dataclasses import replace
+
     from kazma_core.cron.store import FireResult
     from kazma_core.tools.send_message import SendResult
 
@@ -101,6 +103,8 @@ def _cases(store: SQLiteCronStore) -> list[tuple[str, str, object]]:
         ("mark_alert_sent", "already marked", lambda: store.mark_alert_sent(1)),
         ("pending_alert_count", "", lambda: store.pending_alert_count()),
         ("deliveries_for", "", lambda: store.deliveries_for("a")),
+        ("prior_task_answer", "read a previous result after a missed run", lambda: store.prior_task_answer(
+            replace(_job("a"), timing="daily at 9am", last_outcome="missed"))),
         ("pending_delivery_count", "", lambda: store.pending_delivery_count()),
         ("outcome_counts", "", lambda: store.outcome_counts(since=0.0)),
         ("lateness", "", lambda: store.lateness(since=0.0)),

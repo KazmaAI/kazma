@@ -230,6 +230,7 @@ def _old_copies(names: list[str], pattern: re.Pattern[str], current: str, keep: 
 
 async def _prune_offsite(
     list_names: Any, delete_one: Any, *, pattern: re.Pattern[str], current: str, keep: int,
+    complete: bool = True,
 ) -> dict[str, Any]:
     """Delete the offsite copies past the newest ``keep`` (2026-11-03).
 
@@ -241,6 +242,8 @@ async def _prune_offsite(
     """
     if keep <= 0:
         return {}
+    if not complete:
+        return {"prune_skipped": "incomplete backup"}
     try:
         return await _prune_offsite_steps(list_names, delete_one, pattern, current, keep)
     except _prune_errors() as exc:  # a prune must never fail the backup
@@ -698,6 +701,9 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
         logger.warning("[universal-backup] %s", refused)
         return {"ok": False, "error": refused, "refused": "plain_copy"}
     _set_progress("offsite", detail="Zipping + uploading to cloud…")
+    # Both remote listings carry names only. The local manifest describes
+    # the copy going up, so no remote download is needed.
+    complete = _backup_complete(dest)
 
     async def _rclone(reason: str = "") -> dict[str, Any]:
         """Copy the backup out with rclone. The independent second path.
@@ -755,7 +761,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
             out.update(await _prune_offsite(
                 lambda: _rclone_list_copies(base_remote),
                 lambda name: _rclone_delete_copy(base_remote, name),
-                pattern=_RCLONE_COPY, current=f"{dest.name}/", keep=offsite_keep(cfg.get("keep")),
+                pattern=_RCLONE_COPY, current=f"{dest.name}/", keep=offsite_keep(cfg.get("keep")), complete=complete,
             ))
             return out
         err = _copy_message(proc.stderr)
@@ -798,7 +804,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                     result.update(await _prune_offsite(
                         getattr(provider, "list_backups", _cannot_list),
                         getattr(provider, "delete_backup", _cannot_delete),
-                        pattern=_NATIVE_COPY, current=zip_path.name, keep=offsite_keep(cfg.get("keep")),
+                        pattern=_NATIVE_COPY, current=zip_path.name, keep=offsite_keep(cfg.get("keep")), complete=complete,
                     ))
                     return result
                 primary_error = _copy_message(result.get("error"))
@@ -1574,6 +1580,8 @@ def _alert_on_backup_gaps(
     try:
         from kazma_core.observability.ops_alerts import alert
 
+        growing = (" Old copies on the other server are deleted only after a complete backup: until then every "
+                   "run adds one.") if offsite.get("prune_skipped") else ""
         if db_fail:
             alert(
                 "backup.databases_failed",
@@ -1581,7 +1589,7 @@ def _alert_on_backup_gaps(
                 (
                     "The local backup is incomplete. A database written "
                     "continuously can starve the copy — check for a long-held "
-                    "write lock on the named store, then disk space."
+                    "write lock on the named store, then disk space." + growing
                 ),
                 severity="critical",
             )
@@ -1600,7 +1608,7 @@ def _alert_on_backup_gaps(
                 details.append(
                     "The copy could not read them (a lock held by another "
                     "program, or permissions). The backup is incomplete until "
-                    "they copy; the newest complete backup is kept meanwhile."
+                    "they copy; the newest complete backup is kept meanwhile." + growing
                 )
             if links_out:
                 titles.append(f"The backup leaves out {len(links_out)} link(s): {named(links_out, most=3)}.")

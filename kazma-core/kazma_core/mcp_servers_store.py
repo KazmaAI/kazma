@@ -36,8 +36,12 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 __all__ = [
     "CONFIG_KEY",
@@ -53,6 +57,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+_editing_servers = ContextVar("editing_mcp_servers", default=False)
 CONFIG_KEY = "mcp.servers"
 #: Servers removed from a page that kazma.yaml still lists (module docstring).
 REMOVED_KEY = "mcp.removed_servers"
@@ -413,7 +418,8 @@ def _write_everywhere(
     stored = {str(s.get("name")): s for s in before if isinstance(s, dict)}
     with secrets_follow_the_row() as row:
         servers = [_canonical_server(externalize(s, stored.get(str(s.get("name"))))) for s in servers]
-        _cs_set(servers, removed)
+        with editing_servers():
+            _cs_set(servers, removed)
         row.kept()
     _sync_config_raw(config_raw, servers)
     if not rewrite_yaml:
@@ -548,6 +554,9 @@ def upsert_mcp_server(
         servers[existing_idx] = merged
         server = merged
     else:
+        if not forget_unused_logins({name}, yaml_path=yaml_path):
+            from kazma_core.config_store import _said
+            raise ValueError(_said("settings.mcp_previous_login", "The previous sign-in could not be cleared, so the server was not added."))
         servers.append(server)
 
     removed = _removed_names()
@@ -558,12 +567,71 @@ def upsert_mcp_server(
     return next((s for s in written if s.get("name") == name), server)
 
 
+@contextmanager
+def editing_servers():
+    token = _editing_servers.set(True)
+    try:
+        yield
+    finally:
+        _editing_servers.reset(token)
+
+def _checked_names(value: Any, markers: bool = False) -> set[str]:
+    value = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(value, list):
+        raise ValueError("Expected an MCP list")
+    names = value if markers else [item.get("name") if isinstance(item, dict) else None for item in value]
+    if not all(isinstance(name, str) and name.strip() for name in names):
+        raise ValueError("Invalid MCP entry")
+    return set(names)
+
+def _used_names(store, yaml_path, edits=None, include=None) -> set[str]:
+    from kazma_core.config_store import base_key
+    from kazma_core.spaces.identity import OWNER_SPACE_ID, REGISTRY_KEY, _live_space
+    from kazma_core.tenant_isolation import tenant_key
+
+    rows = store.mcp_rows() | (edits or {})
+    registry = rows.pop(REGISTRY_KEY, {"spaces": {}})
+    lists = {key: _checked_names(raw, base_key(key) == REMOVED_KEY) for key, raw in rows.items()}
+    used = {name for key, names in lists.items() if base_key(key) == CONFIG_KEY for name in names}
+    path = _resolve_yaml_path(yaml_path if yaml_path is not None else getattr(store, "_yaml_path", None))
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        document = None
+    section = document.get("mcp") if document is not None else None
+    seed = section.get("servers") if section is not None else None
+    if seed is not None and (seed := _checked_names(seed)):
+        spaces = registry["spaces"]
+        if not isinstance(spaces, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, dict) for k, v in spaces.items()):
+            raise ValueError("Invalid spaces")
+        active = {k for k in spaces if _live_space(registry, k)}
+        for space in active | {OWNER_SPACE_ID, include or OWNER_SPACE_ID}:
+            used.update(seed - lists.get(tenant_key(REMOVED_KEY, tenant_id=space), set()))
+    return used
+
+def cleanup_errors():
+    from kazma_core.db.pg_helpers import store_errors
+    return (*store_errors(), LookupError, AttributeError, ArithmeticError, yaml.YAMLError)
+
+def forget_unused_logins(names: set[str], store=None, *, yaml_path=None) -> bool:
+    from kazma_core.config_store import get_config_store
+    from kazma_core.mcp.oauth import _config_key as login_key, clear_oauth
+    try:
+        used = _used_names(store if store is not None else get_config_store(), yaml_path)
+        kept = {login_key(n) for n in used}
+        dropped = {login_key(n): n for n in names if login_key(n) not in kept}
+        return all([clear_oauth(n, store=store) for n in dropped.values()])
+    except cleanup_errors() as exc:
+        logger.warning("MCP sign-in cleanup failed (%s)", type(exc).__name__)
+        return False
+
+
 def delete_mcp_server(
     name: str,
     *,
     config_raw: dict[str, Any] | None = None,
     yaml_path: str | Path | None = None,
-) -> None:
+) -> bool:
     """Remove *name* from the settings store + optional config.raw.
 
     kazma.yaml is not written: a server it lists is recorded in
@@ -575,6 +643,7 @@ def delete_mcp_server(
     if config_raw is not None:
         yaml_in_mem = (config_raw.get("mcp") or {}).get("servers", [])
 
+    valid = forget_unused_logins(set(), yaml_path=yaml_path)
     current = list_mcp_servers(yaml_servers=yaml_in_mem, yaml_path=yaml_path)
     servers = [s for s in current if s.get("name") != name]
     in_yaml = any(str(s.get("name")) == name for s in _read_yaml_servers(yaml_path))
@@ -586,6 +655,7 @@ def delete_mcp_server(
 
     for gone in (s for s in current if s.get("name") == name):
         forget(gone)
+    return valid and forget_unused_logins({name}, yaml_path=yaml_path)
 
 
 def set_mcp_server_enabled(

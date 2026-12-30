@@ -146,6 +146,62 @@ def _assistant_rows(store):
     return [m for m in store.session.messages if m.get("role") == "assistant"]
 
 
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(("words", "answer"), [
+    ("Checking the folder.", "Your note is ready."),
+    ("أفحص المجلد الآن.", "الملاحظة جاهزة."),
+])
+async def test_resume_drains_the_last_batch_before_closing(store, split, words, answer):
+    """The graph can finish while delivery is yielding the first tool result."""
+    import json
+
+    from kazma_core.llm_stream import emit_token_delta, emit_tool_activity
+
+    tid = "thread-batch"
+    release = asyncio.Event()
+
+    class Graph(_Graph):
+        async def ainvoke(self, *args, **kwargs):
+            self.producer = asyncio.current_task()
+            for tool in ("file_write", "file_list"):
+                if tool == "file_list":
+                    if split:
+                        await asyncio.wait_for(release.wait(), 5)
+                    emit_token_delta(words, thread_id=tid)
+                emit_tool_activity("start", tool, call_id=tool, inputs={"path": "x"}, thread_id=tid)
+                emit_tool_activity("end", tool, call_id=tool, result="ok", thread_id=tid)
+            emit_token_delta(answer, thread_id=tid)
+            result = await super().ainvoke(*args, **kwargs)
+            self.snap.values["messages"][-1]["content"] = answer
+            return result
+
+    graph = Graph()
+    config = {"configurable": {"thread_id": tid, "checkpoint_ns": ""}}
+    params = dict(thread_id=tid, session_id="sess-1", reply_turn_id=reply_sink.open_reply_turn(tid))
+    frames = []
+    try:
+        await _drain(_stream_langgraph_events(graph, {"messages": []}, config, **params))
+        async for frame in _stream_langgraph_events(graph, Command(resume={"approved": True}), config, **params):
+            frames.append(frame)
+            if "event: tool_result" in frame and not release.is_set():
+                release.set()
+                await asyncio.wait_for(asyncio.shield(graph.producer), 5)
+    finally:
+        mark_thread_unpaused(tid)
+
+    assert release.is_set()
+
+    def data(event):
+        return [json.loads(f.split("data: ", 1)[1]) for f in frames if f"event: {event}\n" in f]
+
+    for event in ("tool_call", "tool_result"):
+        assert [d["tool_name"] for d in data(event)] == ["file_write", "file_list"]
+    assert [d["content"].strip() for d in data("token") if d["content"].strip()] == [words, answer]
+    parts = _assistant_rows(store)[0]["parts"]
+    assert [p["name"] for p in parts if p["type"] == "tool"] == ["file_write", "file_list"]
+    assert [p["text"].strip() for p in parts if p["type"] == "text"] == [NARRATION, words, answer]
+
+
 def test_pause_then_approve_leaves_one_bubble_holding_the_final_answer(store):
     config = {"configurable": {"thread_id": "thread-1", "checkpoint_ns": ""}}
     graph = _Graph()

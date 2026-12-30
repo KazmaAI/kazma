@@ -1837,7 +1837,7 @@ def test_a_stopped_run_ends_every_process_it_started(tmp_path, monkeypatch):
 
     def runs(pid: int) -> bool:
         with contextlib.suppress(psutil.Error):
-            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+            return psutil.Process(pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
         return False
 
     ended, deadline = stopped(prepush.end_tree), time.monotonic() + 20

@@ -122,6 +122,16 @@ def test_the_shared_team_switch_still_opens_it(monkeypatch):
 # ── through the command, as each sender ──────────────────────────────────
 
 
+@pytest.mark.parametrize("title", ["New York", "Start مراجعة", "This Week", "Here We Go", "Current Events"])
+def test_switch_uses_the_full_title_in_the_senders_directory(title, monkeypatch):
+    _seed(title, "web-aaaa1111")
+    _, bound, sessions = _run("/switch " + title, STRANGER, monkeypatch, admin=False)
+    assert not bound and not sessions
+    _, bound, sessions = _run("/switch " + title, OWNER, monkeypatch, admin=True)
+    assert bound == [(OWNER, "web-aaaa1111")]
+    assert sessions == {OWNER: "web-aaaa1111"}
+
+
 def test_a_stranger_cannot_list_or_take_the_operators_chat(monkeypatch):
     _seed_all()
     listing, _, _ = _run("/sessions", STRANGER, monkeypatch, admin=False)

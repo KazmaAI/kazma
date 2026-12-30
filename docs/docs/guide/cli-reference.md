@@ -753,7 +753,7 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 | `verify` | Validate bundle structure, sha256 hashes, manifest, vault-key fingerprint |
 | `import` | Restore into this machine: staging → path-rewrite → backup → atomic swap |
 
-**Postgres sources**: set `KAZMA_DB_CONTAINER` so `pg_dump` is discovered via `docker exec`. See [Migration → Postgres](../ops/migration#postgres-migration).
+**Postgres sources** require a database dump. If the dump fails, check the logged reason, install compatible Postgres client tools or set `KAZMA_DB_CONTAINER` for `docker exec`, then export again. Tools on `PATH` take precedence. See [Migration → Postgres](../ops/migration#postgres-migration).
 
 **Vault-key mismatch**: if the bundle's vault key differs from the target's, import aborts. Pass `--reset-vault-key` to overwrite (the existing target `vault.db` is backed up first).
 

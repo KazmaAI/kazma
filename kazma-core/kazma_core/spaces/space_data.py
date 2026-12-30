@@ -178,6 +178,7 @@ TABLE_RULES: dict[tuple[str, str], TableRule] = {
     # deletes queue to take the space's rows out of the graph copy.
     ("*", "memory_mirror_outbox"): _keep("ids only: what the Postgres copy is sent next"),
     ("*", "memory_graph_outbox"): _keep("ids only: what the Neo4j copy is sent next (the erased facts' edges go)"),
+    ("memory_forget_journal.db", "forget_journal_origin"): _keep("one opaque identifier for this install's journal"),
     ("*", "memory_forget_applied"): _keep("the install's forget journal marks: sequence numbers only"),
     ("*", "memory_reconcile_state"): _keep("the install's reconcile cursors, by chat store row: no words"),
     ("*", "memory_incidents"): _keep("the install's open memory incidents: a name, a time and counts"),
@@ -1379,12 +1380,18 @@ def _erase_rows(found: list[_Found], ctx: _Context) -> int:
 
 
 def _erase_settings(space: str, threads: list[str]) -> int:
+    from kazma_core import mcp_servers_store as mcp
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
-    gone = 0
-    for key in _settings_keys(space, threads):
-        gone += int(bool(store.delete(key)))
+    try:
+        names = mcp._used_names(store, None, include=space)
+    except mcp.cleanup_errors():
+        names = None
+    with mcp.editing_servers():
+        gone = sum(bool(store.delete(key)) for key in _settings_keys(space, threads))
+    if names is None or not mcp.forget_unused_logins(names, store):
+        logger.warning("An MCP sign-in could not be cleared during space erasure")
     for key in _mapping_entries(space):
         inside = dict(_BY_SPACE_MAPPINGS)[key]
 

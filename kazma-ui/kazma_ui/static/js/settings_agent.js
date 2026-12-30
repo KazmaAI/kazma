@@ -69,6 +69,7 @@
             const keys = {
                 not_found: 'settings.soul_not_found',
                 not_confirmed: 'settings.soul_not_confirmed',
+                turn_forgotten: 'settings.soul_turn_forgotten',
                 not_applied: 'settings.soul_not_applied',
                 apply_failed: 'settings.soul_apply_failed',
             };

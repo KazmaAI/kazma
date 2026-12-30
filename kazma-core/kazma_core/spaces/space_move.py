@@ -257,6 +257,7 @@ MOVE_RULES: dict[tuple[str, str], MoveRule] = {
     ("memory_ops.db", "commitments"): _out("the old install's pending decisions and their record"),
     ("memory_ops.db", "commitment_events"): _out(_LEDGER),
     ("memory_forget_journal.db", "forget_journal"): _out(_LEDGER),
+    ("memory_forget_journal.db", "forget_journal_origin"): _out("the source install's journal identity"),
     ("memory_forget_journal.db", "forget_remote_pending"): _out("the old install's pending remote deletes"),
     # chats
     (CHECKPOINTS, "checkpoints"): _moves(),

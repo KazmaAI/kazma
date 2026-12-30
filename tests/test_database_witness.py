@@ -199,6 +199,7 @@ def test_backup_by_hand_says_it_did_not_run(server, monkeypatch, lang):
     assert seen["phase"] == "error" and seen["error"] == db._state.wrong[lang] and "result" not in seen
 
 def test_the_question_is_no_step_of_a_document_operation(server, monkeypatch):
+    pytest.importorskip("psycopg")
     with points.installed(monkeypatch, admin_dsn="unused"), points.running(points.Plan()) as plan, server[0].connection() as conn:
         assert server[2].exists() and not plan.seen["run"]
         assert db.renew_witness.__wrapped__(db.sample.__wrapped__(conn), accept=True)

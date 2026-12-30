@@ -46,6 +46,8 @@ __all__ = [
     "apply_pending",
     "chat_entries",
     "chat_forget_pending",
+    "copy_invalidated_since",
+    "copy_origin",
     "entries_of",
     "entry_keys",
     "forgotten_since",
@@ -77,6 +79,9 @@ KINDS = ("turn", "chat", "keep_out", "remember", "summary", "rewind", "entry", "
 _KEYED_KINDS = ("turn", "chat", "keep_out", "remember")
 
 _SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS forget_journal_origin (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1), origin TEXT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS forget_journal (
       seq           INTEGER PRIMARY KEY AUTOINCREMENT,
       at            REAL NOT NULL,
@@ -764,6 +769,44 @@ def chat_forget_pending(tenant_id: str, keys: list[str]) -> bool:
     conn = _open()
     try:
         return any(e.kind == "chat" and e.tenant_id == tenant_id and e.session_key in keys for e in pending(conn))
+    finally:
+        conn.close()
+
+
+def copy_origin(*, initialize: bool) -> str:
+    """Keep a replacement journal from clearing copies bound to its predecessor."""
+    from uuid import uuid4
+
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.paths import memory_forget_journal_db
+
+    conn = _connect() if initialize else connect_read_only(memory_forget_journal_db())
+    try:
+        if initialize:
+            conn.execute("INSERT OR IGNORE INTO forget_journal_origin VALUES (1, ?)", (uuid4().hex,))
+        row = conn.execute("SELECT origin FROM forget_journal_origin WHERE singleton = 1").fetchone()
+        return str(row[0]) if row else ""
+    finally:
+        conn.close()
+
+
+def copy_invalidated_since(tenant_id: str, *, since: float, origin: str) -> bool:
+    """Whether an unlabelled copy from this space could include forgotten data.
+
+    The journal records identifiers, not the original words. An answer without
+    source IDs must be withheld as a whole. Propagate read failures to the caller.
+    """
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.memory.tenant_view import ledger_reach, sees_every_tenant
+    from kazma_core.paths import memory_forget_journal_db
+
+    conn = connect_read_only(memory_forget_journal_db())
+    try:
+        return conn.execute(
+            "SELECT 1 FROM forget_journal_origin WHERE singleton = 1 AND origin = ? AND NOT EXISTS ("
+            "SELECT 1 FROM forget_journal WHERE (? OR tenant_id IN (?, ?)) AND at >= ? AND kind != 'remember')",
+            (origin, sees_every_tenant(tenant_id), *ledger_reach(tenant_id), since),
+        ).fetchone() is None
     finally:
         conn.close()
 

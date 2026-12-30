@@ -113,6 +113,7 @@ CHECKOUTS: dict[str, tuple[str, ...]] = {
         "ConfigStore._stored_raw", "ConfigStore._stored_row", "ConfigStore._swap_db_value",
         "ConfigStore._write_db_value", "ConfigStore.atomic_update",
         "ConfigStore.batch_set", "ConfigStore.delete", "ConfigStore.get_all", "ConfigStore.get_category",
+        "ConfigStore.mcp_rows",
         "ConfigStore.reconcile_from_yaml", "ConfigStore.reset_all", "ConfigStore.set", "ConfigStore.set_if_absent",
         "ConfigStore.snapshot",
     ),

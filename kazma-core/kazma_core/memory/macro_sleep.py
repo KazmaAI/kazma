@@ -259,20 +259,26 @@ def run_macro_sleep(
                         stats["moves_skipped"])
 
         # ── Archive old superseded beliefs ──
-        old_superseded = primary_conn.execute(
-            """SELECT id, tenant_id, agent_id, visibility, subject, predicate, predicate_type, object, confidence,
+        expired_sql = """SELECT id, tenant_id, agent_id, visibility, subject, predicate, predicate_type, object, confidence,
                       structural_importance, source_trust_weight, valid_from,
                       valid_until, ingested_at, invalidated_at, supersedes_id,
                       source_session, source_turn, extraction_method,
                       embedding_model_version, metadata_json
                FROM beliefs
                WHERE tenant_id=? AND valid_until IS NOT NULL
-                 AND valid_until < ?""",
-            (tenant_id, now - archive_after),
-        ).fetchall()
+                 AND valid_until < ?"""
+        cutoff = now - archive_after
+        old_superseded = primary_conn.execute(expired_sql, (tenant_id, cutoff)).fetchall()
         archived_facts: list[str] = []
-        for b in old_superseded:
-            bid = b["id"]
+        if old_superseded and not primary_conn.in_transaction:
+            primary_conn.execute("BEGIN IMMEDIATE")
+        for candidate in old_superseded:
+            bid = candidate["id"]
+            b = primary_conn.execute(
+                expired_sql + " AND id = ?", (tenant_id, cutoff, bid)
+            ).fetchone()
+            if b != candidate:
+                continue
             blob = json.dumps(
                 {k: b[k] for k in b.keys() if k != "id"}, ensure_ascii=False, default=str
             )
@@ -281,10 +287,12 @@ def run_macro_sleep(
                    VALUES (?, ?, ?, ?)""",
                 (bid, tenant_id, blob, now),
             )
-            primary_conn.execute("DELETE FROM beliefs WHERE id=?", (bid,))
-            stats["archived_beliefs"] += 1
             archived_facts.append(str(bid))
 
+        # Deleting a predecessor clears its successor's supersedes_id. Compare all rows first.
+        for bid in archived_facts:
+            primary_conn.execute("DELETE FROM beliefs WHERE id=? AND tenant_id=?", (bid, tenant_id))
+            stats["archived_beliefs"] += 1
         primary_conn.commit()
         # Mirror hard-delete (M-04): the rows left the SQLite SoT -- the mirror
         # must not keep serving them live. After the commit: a Postgres round

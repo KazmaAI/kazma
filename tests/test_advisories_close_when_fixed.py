@@ -33,7 +33,7 @@ def stored(monkeypatch):
 
 def test_only_what_the_installed_versions_still_have_is_open(stored):
     ids = [a["id"] for a in aw.open_advisories()]
-    assert ids == ["GHSA-still-open", "GHSA-no-fix-yet"]
+    assert ids == ["GHSA-still-open, GHSA-no-fix-yet"]
     # Negative control: the stored list, as it was read before.
     assert len(stored) == 4
 

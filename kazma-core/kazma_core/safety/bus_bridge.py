@@ -40,6 +40,7 @@ MCP server contains none of it (architecture note H-8).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
@@ -47,6 +48,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +226,7 @@ async def request_approval_via_registry(
     timeout: float = 300.0,
     origin: str = "bus_bridge",
     on_refusal: Callable[[str], object] | None = None,
+    card: dict[str, Any] | None = None,
 ) -> bool:
     """Register a gate, wait for a human, return their decision.
 
@@ -290,6 +293,7 @@ async def request_approval_via_registry(
                 # of the real call (register_gate); the dashboard's text is
                 # the masked view, never the raw arguments.
                 args_json=tool_args or "",
+                payload_json=json.dumps(card or {}),
                 message=(redacted_arguments_json(tool_name, tool_args or "") or "")[:500],
             ),
             ttl_seconds=timeout,
