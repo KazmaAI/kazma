@@ -28,6 +28,40 @@ def _facts(text: str) -> set[tuple[str, str]]:
     return {(f["predicate"], f["object"]) for f in extract_beliefs_heuristic(text)}
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("I live in Tokyo. Correction: I live in Osaka.", {("lives_in", "Osaka")}),
+    ("أنا ساكن بالسالمية. لا، أنا ساكن في حولي.", {("lives_in", "حولي")}),
+    ("I live in Lyon. Correction: أسكن في عمان. No, I live in Madrid.", {("lives_in", "Madrid")}),
+    ("أسكن في حائل. Correction: I live in Lyon. لا، أسكن في عمان.", {("lives_in", "عمان")}),
+    ("I work at Tree. تصحيح: أعمل في شركة النور.", {("works_at", "شركة النور")}),
+    ("شغال في شركة النور. Correction: I work at Tree.", {("works_at", "Tree")}),
+    ("My name is Lisa, I mean my name is Sara.", {("name_is", "Sara")}),
+    ("اسمي سعاد، أقصد اسمي سلمى.", {("name_is", "سلمى")}),
+    ("I am allergic to dust. No, I'm allergic to pollen.", {("allergic_to", "pollen")}),
+    ("لدي حساسية من القمح. لا، عندي حساسية من الغبار.", {("allergic_to", "الغبار")}),
+    ("I prefer cats, I meant I prefer dogs.", {("prefers", "dogs")}),
+    ("أحب القطط، قصدي أحب الكلاب.", {("prefers", "الكلاب")}),
+    ("I live in Cannes, I mean Nice.", set()),
+    ("أنا ساكن في الفنطاس، أقصد الرقة.", set()),
+    ("I live in Dublin. No, that's wrong.", set()),
+    ("أسكن في طوكيو. لا، هذا غلط.", set()),
+    ("I live in Hamburg. My name is Jill. No, my name is Joy.", {("lives_in", "Hamburg"), ("name_is", "Joy")}),
+    ("أسكن في الخور. اسمي سعد. لا، اسمي سالم.", {("lives_in", "الخور"), ("name_is", "سالم")}),
+    ("I live in Milan. No, my sister lives in Cairo.", {("lives_in", "Milan")}),
+    ("أعيش في الدمام. لا، أختي ساكنة في الرياض.", {("lives_in", "الدمام")}),
+    ("I work at Orbit. I work at Gleam too.", {("works_at", "Orbit")}),
+    ("أشتغل في بنك السلام. وأشتغل في بنك النور أيضا.", {("works_at", "بنك السلام")}),
+    ("I live in Boston. No, I don't like the snow.", {("lives_in", "Boston")}),
+    ("أسكن في صنعاء. لا، ما أحب الزحمة.", {("lives_in", "صنعاء")}),
+    ("I work at Orbit. Rather boring, honestly.", {("works_at", "Orbit")}),
+    ("I work at Orbit. Rather, I work at Gleam.", {("works_at", "Gleam")}),
+])
+def test_only_the_statement_left_standing_is_filed(text, expected):
+    facts = extract_beliefs_heuristic(text)
+    assert len(facts) == len(expected)
+    assert {(f["predicate"], f["object"]) for f in facts if not f.get("reading")} == expected
+
+
 #: (English, Arabic): each states nothing of the user's present.
 NOT_NOW = [
     ("I no longer live in Dubai.", "لم أعد أسكن في دبي."),
