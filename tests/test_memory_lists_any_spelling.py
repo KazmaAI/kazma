@@ -537,6 +537,7 @@ DECLARED = {
     ("kazma-core/kazma_core/memory/forget.py", "_scrub_legacy_copies"): "the same text copied, never a typed query",
     ("kazma-core/kazma_core/memory/v1_copies.py", "_repeated"): "the same text copied, never a typed query",
     ("kazma-core/kazma_core/memory/entity_resolution.py", "resolve_entity"): "an alias's hash, folded before hashing",
+    ("kazma-core/kazma_core/memory/entity_resolution.py", "join_entities"): "the same hash",
 }
 
 

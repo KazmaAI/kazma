@@ -124,7 +124,7 @@ Dedicated ops page (not the chat sidebar). Expand **Clean up memory** for the fo
 | Memory map / Health and maintenance | Belief canvas, KPIs, **Search memory** probe, refresh/export; truncation banner when capped (nodes **and** hidden connections) |
 | Things | **Rename** (the display name), **Protect** or **Delete** a name (the facts about it stay); **From** and **To** pick two names to connect or join under the map; **click row → focus graph**. Pagination + diacritic-insensitive/alias-aware search. Inspect: **Place under…** / **Unplace** (view-only) |
 | Facts | Search (FTS5), **Edit** triple (single modal), invalidate batch with **[Undo]**; click row → focus edge endpoints + see "recalled N times" history |
-| Suggested joins | Two names Kazma thinks are one thing: **Join them** (cannot be undone) or **Keep apart** |
+| Suggested joins | Two names Kazma thinks are one thing: **Join them** (you can undo it for a few seconds) or **Keep apart** |
 | Tidy up | Delete names that hold no facts, remove notes that repeat another, move ended facts to the archive (preview counts before run) |
 | Hub identity | Person **User** / `ent_…` rename to **Mubder** updates canvas hub (not a second “You” node) |
 

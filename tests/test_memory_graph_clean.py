@@ -230,42 +230,44 @@ def _live_entities(p) -> set[str]:
 
 
 def test_a_fact_about_a_merged_name_is_filed_under_the_kept_entity(dbs, monkeypatch):
-    """A vector merge folds "qudrax" into "qudrax_ai": one entity, one subject."""
     from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
+    from kazma_core.memory.entity_resolution import decide_entity_merge, list_pending_merges
 
     p, o = dbs
     _fake_vectors(monkeypatch)
     _qudrax_ai(p)
     _apply_beliefs_to_v2([_raw("qudrax", "status", "fully_clean")], p, o)
+    assert _subjects(p) == {"qudrax"}
+    [row] = list_pending_merges(p)
+    assert decide_entity_merge(p, row["id"], approve=True)["ok"]
     assert _subjects(p) == {"qudrax_ai"}
     assert _live_entities(p) == {"user", "qudrax_ai"}
     # The merged name is a redirect the next write follows, and the merge is
     # in the ledger.
     meta = p.execute("SELECT metadata_json FROM entities WHERE id='qudrax'").fetchone()[0]
-    assert '"merged_into": "qudrax_ai"' in meta
-    assert p.execute("SELECT status FROM entity_merges").fetchone()[0] == "auto_merged"
+    assert '"merged_into":"qudrax_ai"' in meta
+    assert p.execute("SELECT status FROM entity_merges").fetchone()[0] == "approved"
 
 
-def test_the_old_merge_broke_on_the_ledger_and_left_a_duplicate(dbs, monkeypatch):
-    """Negative control: the old _auto_merge (alias only, then the ledger row
-    naming an entity that does not exist) under the enforced foreign key."""
-    import json as _json
-
+def test_control_a_proposal_requires_both_entities(dbs, monkeypatch):
+    """A missing source trips the ledger foreign key and leaves the fact separate."""
     from kazma_core.memory import entity_resolution
     from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
 
-    def old_auto_merge(conn, new_id, target_id, name, ahash, tenant_id, entity_type):
-        row = conn.execute("SELECT aliases_json FROM entities WHERE id=?", (target_id,)).fetchone()
-        aliases = _json.loads(row[0] or "[]") + [name]
-        conn.execute("UPDATE entities SET aliases_json=? WHERE id=?", (_json.dumps(aliases), target_id))
-        entity_resolution._record_merge(conn, new_id, target_id, tenant_id, confidence=0.88,
-                                        tier="tier2_vector", status="auto_merged")
+    create = entity_resolution._create_entity
+    calls = []
+
+    def delayed(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) > 1:
+            create(*args, **kwargs)
 
     p, o = dbs
     _fake_vectors(monkeypatch)
     _qudrax_ai(p)
-    monkeypatch.setattr(entity_resolution, "_auto_merge", old_auto_merge)
+    monkeypatch.setattr(entity_resolution, "_create_entity", delayed)
     _apply_beliefs_to_v2([_raw("qudrax", "status", "fully_clean")], p, o)
+    assert calls == ["qudrax", "qudrax"] and not entity_resolution.list_pending_merges(p)
     assert _live_entities(p) == {"user", "qudrax_ai", "qudrax"}
     assert _subjects(p) == {"qudrax"}
 

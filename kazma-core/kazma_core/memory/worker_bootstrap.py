@@ -197,11 +197,7 @@ def _handle_macro_sleep_sync(payload: dict[str, Any]) -> bool:
 
 
 def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
-    """Resolve a pending entity merge (approve/reject via configured policy).
-
-    ``entity_merges`` lives on the primary memory DB (not ops). Auto-approves
-    tier1_exact always and tier2_vector above 0.85; else leaves pending.
-    """
+    """Approve only exact matches. Similar names wait for a person."""
     try:
         merge_id = payload.get("merge_id")
         if not merge_id:
@@ -225,7 +221,7 @@ def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
                 return True  # already resolved / gone
             conf = float(row["confidence"])
             tier = row["merge_tier"]
-            if tier == "tier1_exact" or (tier == "tier2_vector" and conf >= 0.85):
+            if tier == "tier1_exact":
                 result = decide_entity_merge(conn, merge_id, approve=True, tenant_id=tenant)
                 logger.info(
                     "[memory_worker] auto-approved merge %s (conf=%.2f ok=%s)",
@@ -233,7 +229,7 @@ def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
                 )
             else:
                 logger.info(
-                    "[memory_worker] merge %s left pending (tier=%s conf=%.2f < 0.85)",
+                    "[memory_worker] merge %s left pending (tier=%s conf=%.2f)",
                     merge_id, tier, conf,
                 )
             return True

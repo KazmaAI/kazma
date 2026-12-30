@@ -116,9 +116,7 @@ def _would_orphan(
 # invalidate-batch, link, unlink, edit, delete-entity. NOT durability: the
 # window is 60s, the cap is 50, and entries are lost on restart. The point is
 # the "Undo" affordance on the toast — for true safety, restore from a backup
-# (Maintenance deck). Merge is intentionally NOT undoable (an identity rewrite
-# across many beliefs is not reliably reversible); it returns a full receipt
-# instead so the operator can see exactly what moved.
+# (Maintenance deck). Of the joins, only an approved proposal has one, while unchanged.
 _UNDO_TTL_SECONDS = 60.0
 _UNDO_CAP = 50
 _undo_store: dict[str, dict[str, Any]] = {}
@@ -1172,6 +1170,56 @@ def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
         return {"ok": False, "error": safe_error(exc)}
 
 
+def approve_proposal(conn: sqlite3.Connection, mid: str, tenant: str | None) -> dict[str, Any]:
+    """Join in the caller's write transaction; keep the affected endpoints for the page's single-use Undo."""
+    from kazma_core.memory.entity_counts import recompute_entity_counts
+    from kazma_core.memory.entity_resolution import canonical_entity_id, decide_entity_merge
+
+    row = conn.execute(
+        "SELECT tenant_id,source_entity_id,target_entity_id FROM entity_merges WHERE id=? "
+        "AND status='pending' AND (? IS NULL OR tenant_id=?)", (mid, tenant, tenant)).fetchone()
+    if not row:
+        return {"ok": False, "error": "not_found_or_resolved"}
+    owner, source, target = pair = (row[0], *(canonical_entity_id(conn, eid, tenant_id=row[0]) for eid in row[1:]))
+    entities = ("SELECT s.name,s.metadata_json,t.aliases_json,t.metadata_json FROM entities s "
+                "JOIN entities t ON t.tenant_id=s.tenant_id WHERE s.tenant_id=? AND s.id=? AND t.id=?")
+    name, meta, aliases, _ = conn.execute(entities, pair).fetchone()
+    ends = {source, name}
+    before = [(s if s in ends else None, o if o in ends else None, bid, owner) for bid, s, o in conn.execute(
+        "SELECT id,subject,object FROM beliefs WHERE tenant_id=? AND (subject IN (?,?) OR object IN (?,?))",
+        (owner, source, name, source, name))]
+    result = decide_entity_merge(conn, mid, approve=True, tenant_id=owner)
+    if not result["ok"]:
+        return result
+
+    def state(c):
+        facts = c.execute("SELECT * FROM beliefs WHERE tenant_id=? AND "
+                          "(subject IN (?,?,?) OR object IN (?,?,?)) ORDER BY id",
+                          (owner, source, name, target, source, name, target))
+        return (c.execute(entities, pair).fetchone(), tuple(map(belief_version, facts)),
+                c.execute("SELECT COUNT(*) FROM memory_forget_applied").fetchone()[0])
+
+    written = state(conn)
+    conn.commit()
+
+    def restore_join():
+        with committed_and_closed(_conn()) as c:
+            c.execute("BEGIN IMMEDIATE")
+            if state(c) != written or not c.execute(
+                "UPDATE entity_merges SET status='rejected', resolved_at=? "
+                "WHERE tenant_id=? AND id=? AND status='approved'", (time.time(), owner, mid)).rowcount:
+                return {"skipped": 1}
+            c.executemany("UPDATE beliefs SET subject=COALESCE(?,subject), object=COALESCE(?,object) "
+                          "WHERE id=? AND tenant_id=?", before)
+            c.execute("UPDATE entities SET metadata_json=? WHERE tenant_id=? AND id=?", (meta, owner, source))
+            c.execute("UPDATE entities SET aliases_json=? WHERE tenant_id=? AND id=?", (aliases, owner, target))
+            recompute_entity_counts(c, [source, target], tenant_id=owner, neighbours=True)
+            return {"restored": mid}
+
+    result["undo_token"] = register_undo(lambda: asyncio.to_thread(restore_join), label="approved join", kind="merge")
+    return result
+
+
 @router.post("/api/memory/v2/entities/merge")
 async def merge_entities(request: Request) -> dict[str, Any]:
     """Merge *source_id* into *target_id* (beliefs rewired, source retired)."""
@@ -1189,7 +1237,12 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
         return {"ok": False, "error": "source_id and target_id required"}
     if source_id == target_id:
         return {"ok": False, "error": "source and target must differ"}
-    conn = _conn()
+    with committed_and_closed(_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _join_by_hand(conn, source_id, target_id)
+
+
+def _join_by_hand(conn: sqlite3.Connection, source_id: str, target_id: str) -> dict[str, Any]:
     # Both entities are one tenant's (keyed by (tenant_id, id), Memory audit
     # M21): the source's owner, and the target must be that tenant's too --
     # a merge across tenants is refused, and so is one into another tenant's
@@ -1201,10 +1254,8 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
     if kind == "member_entry":
         # A member's entry (a shared space's hub too) takes facts only as
         # their speaker says them: a merge would make others' words theirs.
-        conn.close()
         return {"ok": False, "error": kind, "code": kind, "protected": kind}
     if kind:
-        conn.close()
         return {"ok": False, "error": f"cannot merge protected source {source_id}", "protected": kind}
     try:
         src = conn.execute(
@@ -1216,51 +1267,10 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             (target_id, src_tid),
         ).fetchone() if src_tid else None
         if not src or not tgt:
-            conn.close()
             return {"ok": False, "error": "source or target not found"}
 
-        try:
-            src_aliases = json.loads(src["aliases_json"] or "[]")
-        except Exception:
-            src_aliases = []
-        try:
-            tgt_aliases = json.loads(tgt["aliases_json"] or "[]")
-        except Exception:
-            tgt_aliases = []
-        for a in list(src_aliases) + [src["name"], source_id]:
-            if a and a not in tgt_aliases:
-                tgt_aliases.append(a)
-        conn.execute(
-            "UPDATE entities SET aliases_json=? WHERE id=? AND tenant_id=?",
-            (json.dumps(tgt_aliases, ensure_ascii=False), target_id, src_tid),
-        )
-        # Rewire beliefs (slug + display name) and count how many moved so the
-        # receipt can show "N beliefs rewired" (undo is intentionally NOT
-        # offered — an identity rewrite across many beliefs is not reliably
-        # reversible; restore from a backup if needed).
-        beliefs_rewired = 0
-        for old in {source_id, src["name"]}:
-            if not old:
-                continue
-            cur = conn.execute(
-                "UPDATE beliefs SET subject=? WHERE subject=? AND tenant_id=?",
-                (target_id, old, src_tid),
-            )
-            beliefs_rewired += int(cur.rowcount or 0)
-            cur = conn.execute(
-                "UPDATE beliefs SET object=? WHERE object=? AND tenant_id=?",
-                (target_id, old, src_tid),
-            )
-            beliefs_rewired += int(cur.rowcount or 0)
-        conn.execute(
-            """UPDATE entities
-               SET metadata_json = json_set(
-                 COALESCE(NULLIF(metadata_json,''), '{}'),
-                 '$.merged_into', ?
-               )
-               WHERE id = ? AND tenant_id = ?""",
-            (target_id, source_id, src_tid),
-        )
+        from kazma_core.memory.entity_resolution import join_entities
+        receipt = join_entities(conn, src, tgt, src_tid)
         mid = "m_" + uuid.uuid4().hex[:16]
         now = time.time()
         conn.execute(
@@ -1278,18 +1288,7 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
                 json.dumps({"via": "memory_ui"}),
             ),
         )
-        # Phase 3: the merge rewired beliefs (source → target), so recompute
-        # the materialized counts for BOTH entities -- source's drops to 0,
-        # target's rises -- and their neighbours': one that linked to both
-        # has one neighbour fewer.
-        try:
-            from kazma_core.memory.entity_counts import recompute_entity_counts
-
-            recompute_entity_counts(conn, [source_id, target_id], tenant_id=src_tid, neighbours=True)
-        except Exception:
-            logger.debug("[memory_api] merge count recompute failed", exc_info=True)
         conn.commit()
-        conn.close()
         return {
             "ok": True,
             "merge_id": mid,
@@ -1298,11 +1297,12 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             "status": "approved",
             # No undo_token — identity rewrite is not reliably reversible.
             "receipt": {
-                "beliefs_rewired": beliefs_rewired,
+                **receipt,
                 "note": "merge is not reversible; restore from a backup if needed",
             },
         }
     except Exception as exc:
+        conn.rollback()
         logger.exception("[memory_api] merge failed")
         return {"ok": False, "error": safe_error(exc)}
 

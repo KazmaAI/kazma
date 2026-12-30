@@ -36,10 +36,28 @@ REPO = Path(__file__).resolve().parents[1]
 AR_NAME = "زوربلاكسين"
 
 
+def historical_merges(monkeypatch):
+    """Plant the redirect, aliases and ledger of an automatic vector join."""
+    from kazma_core.memory import entity_resolution as er
+
+    propose = er._quarantine_merge
+
+    def plant(conn, source, target, tenant, distance, *, tier):
+        propose(conn, source, target, tenant, distance, tier=tier)
+        [row] = er.list_pending_merges(conn)
+        assert er.decide_entity_merge(conn, row["id"], approve=True)["ok"]
+        conn.execute("UPDATE entity_merges SET status='auto_merged' WHERE id=?", (row["id"],))
+        conn.execute("UPDATE entities SET aliases_json='[]', embedding=NULL WHERE id=?", (source,))
+        if source != row["source_name"]:
+            conn.execute("UPDATE entities SET aliases_json=json_remove(aliases_json, '$[#-1]') WHERE id=?", (target,))
+        conn.commit()
+
+    monkeypatch.setattr(er, "_quarantine_merge", plant)
+
+
 @pytest.fixture()
 def mem(tmp_path, monkeypatch):
-    # Every name embeds to the plant's one vector, so each new name is the
-    # nearest to the first entity: an automatic merge.
+    historical_merges(monkeypatch)
     yield from open_mem(tmp_path, monkeypatch)
 
 

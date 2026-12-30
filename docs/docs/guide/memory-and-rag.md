@@ -107,12 +107,16 @@ Legacy deep-links: `?tab=embedder` → Memory (scroll to embedder); `?tab=connec
 > time); until a memory is, recall finds it by its words only. The Knowledge
 > Library's meaning search is off until it has re-embedded its documents, and
 > a pgvector table keeps the old size until Settings names a new one. Topic
-> drift, the entity merge and the roll-ups' bar floor read their values on the
-> running model's scale: the entity merge and the roll-ups on its similarity
+> drift, join suggestions and the roll-ups' bar floor read their values on the
+> running model's scale: join suggestions and the roll-ups on its similarity
 > scale (`embedder._SIMILARITY_SCALES`), topic drift on its own measured one
 > (`embedder._DISTANCE_SCALES`).
 
 ---
+
+Kazma reuses exact names and known spellings. Similar names (a distance below
+`memory.v2.entity_vector_merge_threshold`, default 0.12) wait under **Memory →
+Suggested joins** for you to decide. Facts with only a shared name stay in place.
 
 ## Recall & post-turn
 
@@ -1083,7 +1087,7 @@ in view once settled. On a phone, two fingers pinch to zoom.
 | **Pagination + real counts** | every list in Clean up memory | "Showing 1–150 of 3,412" + **Load more**. The graph reports `total_nodes`/`truncated` and shows an amber banner when capped — including **connections hidden by slicing**. No more silent 200-row cap. |
 | **Diacritic-insensitive search** | Entities, Beliefs search boxes | Routes through `beliefs_fts` / `entities_fts` (FTS5) — `francais` matches `Français`, aliases are searchable. Falls back to `LIKE` if FTS is unavailable. |
 | **"Why recalled"** | belief drawer | Click a belief → see `Recalled N× · last <date> · source <method>` and the original episode or session if recorded, plus a **What would Kazma recall with this?** button. Endpoint: `GET /api/memory/v2/beliefs/{id}/recall-trail`. |
-| **Undo** | action toast | Invalidate-batch, link, edit, delete-entity return a receipt + a 60s single-use undo token; the page offers **[Undo]** for batch removal, edits and deleted names. Undo skips changed facts after a group removal and declines to undo an edit after any intervening forget. Merge shows a "N beliefs rewired" receipt (not undoable — restore from backup). |
+| **Undo** | action toast | Invalidate-batch, link, edit, delete-entity return a receipt + a 60s single-use undo token; the page offers **[Undo]** for batch removal, edits and deleted names. Undo skips changed facts after a group removal and declines to undo an edit after any intervening forget. Direct map joins cannot be undone. Suggested joins offer Undo while the facts are unchanged. |
 | **Single belief edit** | belief row **Edit** | One modal form (subject/predicate/object), not a multi-step prompt. |
 | **Single ops bar** | graph Ops bar | The duplicate Link/merge slots card was removed — graph Ops bar is the one source of truth; row **From**/**To** buttons + Shift-click sync to it. |
 | **Multi-tenant** | env flag + posture | Tenants are enforced with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production (`KAZMA_PRODUCTION=1`), with multi-user on and with Spaces on. Then every `/api/memory` route reads, counts and changes only the request tenant's rows -- another tenant's id reads as not found -- including health, quality, hygiene, undo tokens and **graph-clear**; the engine's task queue, reconsolidation and golden eval cover the whole install and are admin-only. With Spaces off, a user bound to no tenant sees the install (single-tenant `default`); with Spaces on, a request without a space is refused. There is no all-tenants wipe. Entities are keyed by tenant and id (2026-10-15): each tenant has its own row of a name and its own hub; a database made earlier keeps one shared key until `scripts/memory_entity_key.py apply` changes it over (health: `entity_key`). |
