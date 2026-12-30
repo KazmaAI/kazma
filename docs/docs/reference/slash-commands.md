@@ -650,7 +650,7 @@ Lists all available commands grouped by category, then points to the Kazma Guide
 • `/steer <text>` — Add context to the running task (applies next step)
 • `/steer! <text>` — Pause the task, inject a requirement, then resume
 • `/abort` or `/stop` — Stop and abandon the running task (won't continue unless re-asked)
-• `/hitl approve` · `/hitl deny` — Answer a pending approval (`/hitl approve_task` — every approval of this task)
+• `/hitl approve <id>` · `/hitl deny <id>` — Answer a card by the id it shows (`/hitl approve_task <id>` — also this task's later local steps, files and the like, until your next message, at most 10 minutes)
 • `/runs` — Running work: what is stalled, failed or waiting for you (`/runs all`, `/runs show <id>`, `/runs act <incident> <action>`)
 
 ⚡ *Capacity & YOLO*
