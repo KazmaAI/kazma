@@ -247,7 +247,8 @@ def _child_env(work: Path, database_url: str | None) -> dict[str, str]:
     work folder, no shared secret (sign-in is not measured), no model."""
     # A process of the soak runs as an install does, also when the soak is
     # started by a test: pytest's variables put the chat store in test mode.
-    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not k.startswith("PYTEST_")}
+    # KAZMA_MEMORY_STATE_DB and its like move one store out of the data folder, the only one the check reads.
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not re.match(r"PYTEST_|KAZMA_\w+_DB$", k)}
     data = work / DATA
     env.update({
         "KAZMA_DATA_DIR": str(data), "KAZMA_USER_HOME": str(data / "home"),
@@ -1064,8 +1065,7 @@ def _store_rule(path: Path, data: Path) -> tuple[str, str]:
     return name, store_registry.space_rule(name).kind
 
 
-# The chat and its checkpoints echo the tools: only a write's own table proves it.
-# memory_list_beliefs reads the local beliefs even beside a Postgres mirror.
+# Only a write's own table proves it (chats and checkpoints echo the tools). Beliefs are local on Postgres too.
 _STORED_IN = {
     "chat": {("chat_sessions.db", "sessions"), ("postgres:kazma_chat_sessions", "kazma_chat_sessions")},
     "memory": {("memory_state.db", "beliefs")},

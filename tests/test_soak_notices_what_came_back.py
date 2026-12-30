@@ -175,10 +175,7 @@ def test_last_restart(tmp_path, monkeypatch, leak, capsys):
         result = json.dumps(dict(found={OLD: leak}, recall_ms=[1, 2]))
         return SimpleNamespace(returncode=0, stdout="SOAK-RESULT " + result)
 
-    def execute(sql):
-        return _Rows([("ok",)]) if "integrity_check" in sql else []
-
-    db = SimpleNamespace(execute=execute, close=lambda: None)
+    db = SimpleNamespace(execute=lambda sql: _Rows([("ok",)] if "integrity_check" in sql else []), close=lambda: None)
     monkeypatch.setattr(memory, "sqlite3", SimpleNamespace(connect=lambda *_: db, Row=dict))
     monkeypatch.setattr(memory, "subprocess", SimpleNamespace(run=run))
     monkeypatch.setattr(memory, "os", SimpleNamespace(environ={}))
