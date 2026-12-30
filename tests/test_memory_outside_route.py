@@ -248,6 +248,30 @@ def test_a_value_is_held_by_whole_words_only(value, said, held):
     assert users_words_hold(value, said) is held
 
 
+@pytest.mark.parametrize(("said", "held", "outside"), [
+    ("I ordered three copper lamps.", "3 copper lamps", "4 copper lamps"),
+    ("طلبت ثلاث لمبات نحاسية.", "٣ لمبات نحاسية", "٤ لمبات نحاسية"),
+    ("I get my keys on June 2.", "2 June keys", "2 May keys"),
+    ("آخذ المفاتيح يوم ٢ يونيو.", "المفاتيح 2 يونيو", "المفاتيح 2 مايو"),
+    ("The local book club meets on Sunday.", "Sunday book club", "Saturday book club"),
+    ("نادي الكتاب يجتمع يوم الأحد.", "نادي الكتاب الأحد", "نادي الكتاب السبت"),
+    ("My yoga teacher is Sara Byron.", "yoga teacher Sara Byron", "yoga teacher Sara Bryan"),
+    ("مدرسة اليوغا عندي سارة سالم.", "مدرسة اليوغا سارة سالم", "مدرسة اليوغا سارة صالح"),
+    ("I live in Kyoto. No, I mean Osaka.", "Osaka", "Kyoto"),
+    ("ساكن في كيوتو. لا، قصدي أوساكا.", "أوساكا", "كيوتو"),
+    ("i live in seattle.", "Seattle", "Sea"),
+    ("ما أشتغل في الجهراء. أشتغل في حولي.", "حولي", "الجهراء"),
+])
+def test_a_page_cannot_supply_part_of_a_personal_value(said, held, outside):
+    from kazma_core.memory.belief_extractor import _outside_method
+    from kazma_core.memory.provenance import LLM_INFERRED
+
+    for value, expected in ((outside, None), (held, LLM_INFERRED)):
+        fact = _users(value, "noted")[0]
+        assert _outside_method(fact, LLM_INFERRED, said, {}, ["page"]) == expected, value
+        assert _outside_method(fact, LLM_INFERRED, said, {}) == LLM_INFERRED
+
+
 def test_a_gulf_arabic_statement_beside_a_file_is_the_users(mem):
     from kazma_core.agent.attached_text import AttachedText, model_text
 
