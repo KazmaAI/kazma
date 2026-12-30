@@ -355,7 +355,10 @@ def classify_turn_intent(
             try:
                 from kazma_core.agent.topic_drift import semantic_topic_drift
 
-                if semantic_topic_drift(t, ref):
+                said = next((m["content"] for m in reversed(messages or [])
+                             if isinstance(m, dict) and m.get("role") == "assistant"
+                             and isinstance(m.get("content"), str) and m["content"].strip()), "")
+                if semantic_topic_drift(t, ref, said=said):
                     return "shift_inferred"
             except Exception:
                 logger.debug("[turn_input] embedding drift skipped", exc_info=True)

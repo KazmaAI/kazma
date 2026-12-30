@@ -1667,6 +1667,7 @@ async def ingest_url(
     *,
     document_title: str = "",
     name: str = "",
+    only_named: bool = False,
 ) -> IngestResult:
     """Ingest a single page into a library.
 
@@ -1681,13 +1682,15 @@ async def ingest_url(
     fetched, it is neither made again nor replaced by one made again under
     its id -- the page is not stored and the answer says so. Every write
     and every removal of the add (the old address's text, when the page
-    redirected) is for that generation alone.
+    redirected) is for that generation alone. *only_named*: a library made
+    meanwhile under another name than *name* does not take the page.
     """
     from kazma_core.errors import validation_error
     from kazma_core.stores.knowledge import (
         KnowledgeLibraryGone,
         KnowledgeStorageFull,
         KnowledgeUrlRefused,
+        names_library,
         validate_web_url,
     )
 
@@ -1758,7 +1761,10 @@ async def ingest_url(
                     f"knowledge library {library_id!r} was deleted while the page was fetched")
             return False, admitted
         created = False
-        if store.get_library(library_id) is None:
+        library = store.get_library(library_id)
+        if library and only_named and not names_library(name, library):
+            raise KnowledgeLibraryGone(f"library {library_id!r} got another name while the page was fetched")
+        if library is None:
             store.create_library(library_id, (name or "").strip() or library_id,
                                  description="", seed_url=url)
             created = True

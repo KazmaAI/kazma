@@ -123,7 +123,7 @@ def test_pilot_output_membership(fake, monkeypatch):
     b, pilot, _ = fake
     folder = Path("cache/facts-pilot/fake/done")
     folder.mkdir(parents=True)
-    (folder / "r.json").write_text("{}")
+    (folder / "r.json").write_text('{"written_with": {}}')
 
     def load(_):
         assert json.loads(b.LOOKS.read_text())["looks"][0]["reason"] == "audit"

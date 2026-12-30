@@ -434,7 +434,7 @@ def _libpq_env(parts: _DsnParts) -> dict[str, str]:
     libpq reads PGPASSWORD so we don't expose it on the command line (which
     would leak via process listings). Inherits the rest of os.environ.
     """
-    env = dict(os.environ)
+    env = {**os.environ, "LC_ALL": "C"}  # its messages in English: what an alert may not name is found by them
     if parts.password:
         env["PGPASSWORD"] = parts.password
     return env

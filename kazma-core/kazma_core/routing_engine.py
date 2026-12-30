@@ -6,12 +6,15 @@ fallback routing in a single cohesive execution path.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kazma_core.router import AgentRequest, DialectRouter
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.language_lock import language_by_words
+from kazma_core.memory.query_terms import closed_word, normalised_word, text_words
+from kazma_core.router import DialectRouter
 
 # The swarm package imports this module (swarm/__init__ -> engine ->
 # routing_engine), so nothing under kazma_core.swarm may be imported here at
@@ -31,9 +34,8 @@ class NoCapableWorkersError(ValueError):
 
 
 def _tokenize(text: str) -> set[str]:
-    """Lowercase and split text into word tokens, normalizing underscores/hyphens."""
-    normalized = text.lower().replace("_", " ").replace("-", " ")
-    return set(re.findall(r"[a-z0-9]+", normalized))
+    """Keep worker and tool name separators, including hyphens."""
+    return set(text_words(fold_for_search(text).replace("-", " ")))
 
 
 @dataclass
@@ -58,7 +60,7 @@ class UnifiedRouter:
        in a thread, within :data:`SEMANTIC_DEADLINE_S`.
     2. Keyword fallback when no profile stands out, or the embedder is
        unavailable (said in the routing diagnostics and logged once).
-    3. Dialect boosting (Arabic dialects detected: matching workers first).
+    3. Break equal keyword scores by the worker's declared Arabic capability.
 
     The candidates are kept in ``task.metadata["routing_diagnostics"]``; the
     engine stores in ``task.workers`` only the workers that run.
@@ -80,8 +82,6 @@ class UnifiedRouter:
     async def _semantic(self, prompt: str, profiles: list[dict[str, Any]]) -> Any:
         """The embedder's verdict, off the loop and within the deadline; a
         reason to route by keywords otherwise. Never raises."""
-        import asyncio
-
         from kazma_core.swarm.semantic_router import SemanticUnavailable, note_outcome
 
         try:
@@ -134,14 +134,11 @@ class UnifiedRouter:
 
         # ── 1. Dialect Detection ──
         try:
-            req = AgentRequest(text=task.prompt)
-            token_result = self._dialect_router.tokenizer.tokenize(req.text)
+            token_result = await asyncio.to_thread(self._dialect_router.tokenizer.tokenize, task.prompt)
             dialect_detected = token_result.dialect.dialect
             dialect_confidence = float(token_result.dialect.confidence)
         except Exception as exc:
             logger.debug("[UnifiedRouter] Dialect tokenization for diagnostics failed: %s", exc)
-
-        dialect_boosts = self._calculate_dialect_boosts(task.prompt, worker_profiles)
 
         # ── 2. Semantic routing: Kazma's embedder, off the loop (SW-E07, SW-E10) ──
         semantic = await self._semantic(task.prompt, worker_profiles)
@@ -161,34 +158,21 @@ class UnifiedRouter:
             keyword_overlaps[name] = int(overlap)
 
         # ── 3. Keyword fallback: no profile stands out, or no embedder ──
-        if not scored_names:
-            scored_workers = [_ScoredWorker(name=name, score=score) for name, score in keyword_overlaps.items() if score > 0]
-            scored_workers.sort(key=lambda item: item.score, reverse=True)
-            scored_names = [item.name for item in scored_workers]
-
-        # Add any workers that got a dialect boost to the scored_names so they aren't lost
-        if dialect_boosts:
-            for name in dialect_boosts:
-                if name not in scored_names:
-                    scored_names.append(name)
-
-        # ── 4. Apply Dialect Boosts & Final Sort ──
-        base_score_map = {name: (len(scored_names) - i) * 10 for i, name in enumerate(scored_names)}
-
-        if dialect_boosts:
-            logger.info("[UnifiedRouter] Applying dialect boosts: %s", dialect_boosts)
-
-            final_scored = []
-            for name in scored_names:
-                boost = dialect_boosts.get(name, 0)
-                final_scored.append(_ScoredWorker(name=name, score=base_score_map[name] + boost))
-
-            final_scored.sort(key=lambda x: x.score, reverse=True)
-            scored_names = [item.name for item in final_scored]
+        dialect_boosts: dict[str, int] = {}
+        if scored_names:
+            # The embedder owns both admission and order, even for close scores.
+            base_score_map = {name: (len(scored_names) - i) * 10 for i, name in enumerate(scored_names)}
+        else:
+            base_score_map = {name: overlap * 10 for name, overlap in keyword_overlaps.items() if overlap}
+            if dialect_confidence >= 0.3 and language_by_words(" ".join(text_words(task.prompt))) == "ar":
+                candidates = [p for p in worker_profiles if p["name"] in base_score_map]
+                dialect_boosts = self._calculate_dialect_boosts(dialect_detected, candidates)
+            scored_names = sorted(base_score_map, key=lambda name: (
+                base_score_map[name], dialect_boosts.get(name, 0)), reverse=True)
 
         selected_names = scored_names[:top_n]
 
-        # ── 5. Routing diagnostics: every candidate and why (SW-E10) ──
+        # ── 4. Routing diagnostics: every candidate and why (SW-E10) ──
         # Written before a refusal too: why a task went to the autoscaler is
         # read here. The engine names in task.workers only what runs.
         diagnostics: dict[str, Any] = {
@@ -287,42 +271,24 @@ class UnifiedRouter:
             })
         return profiles
 
-    def _calculate_dialect_boosts(self, prompt: str, worker_profiles: list[dict[str, Any]]) -> dict[str, int]:
-        """Determine if dialect boosts should be applied, and return worker score boosts."""
+    @staticmethod
+    def _calculate_dialect_boosts(dialect: str | None, candidates: list[dict[str, Any]]) -> dict[str, int]:
+        """An exact dialect breaks a tie first, general Arabic second."""
+        if dialect not in ("kw", "msa"):
+            return {}
         boosts = {}
-        try:
-            req = AgentRequest(text=prompt)
-            token_result = self._dialect_router.tokenizer.tokenize(req.text)
-            dialect = token_result.dialect.dialect  # e.g., "kw" (Kuwaiti) or "msa"
-            confidence = token_result.dialect.confidence
-
-            if dialect not in ("kw", "msa") or confidence < 0.3:
-                return boosts
-
-            logger.debug("[UnifiedRouter] Detected dialect: %s (confidence: %.2f)", dialect, confidence)
-
-            for p in worker_profiles:
-                score = 0
-                expertise_set = {e.lower() for e in p["expertise"]}
-                role = " ".join(p["roles"]).lower()
-
-                if dialect == "kw":
-                    if any(kw in role for kw in ("kuwait", "gulf", "colloquial", "kw")):
-                        score += 150
-                    if any("kuwait" in e or "gulf" in e or "kw" in e for e in expertise_set):
-                        score += 100
-                elif dialect == "msa":
-                    if any(kw in role for kw in ("msa", "standard", "formal")):
-                        score += 150
-                    if any("msa" in e or "standard" in e or "arabic" in e for e in expertise_set):
-                        score += 100
-                
-                if score > 0:
-                    boosts[p["name"]] = score
-
-        except Exception as exc:
-            logger.warning("[UnifiedRouter] Dialect analysis failed: %s", exc)
-
+        for profile in candidates:
+            for label in (*profile["roles"], *profile["expertise"]):
+                words = {normalised_word(w) if not w.isascii() else w for w in _tokenize(label)}
+                arabic = bool(words & {"arabic", "عربي", "عربيه"})
+                gulf = bool(words & {"kw", "kuwaiti", "gulf", "كويتي", "كويتيه", "خليجي", "خليجيه"})
+                formal = bool(words & {"msa", "فصحي"}) or (arabic and bool(words & {"standard", "formal"}))
+                gulf_dialect = gulf and (arabic or len(words) == 1 or words & {"dialect", "لهجه", "kw"})
+                if (dialect == "msa" and formal) or (dialect == "kw" and gulf_dialect):
+                    boosts[profile["name"]] = 2
+                    break
+                if arabic and not (formal or gulf):
+                    boosts[profile["name"]] = 1
         return boosts
 
     def _keyword_route(self, task: SwarmTask, available_workers: list[dict[str, Any]]) -> list[str]:
@@ -380,4 +346,7 @@ class UnifiedRouter:
         for tool in capabilities.tools:
             capability_tokens |= _tokenize(tool)
 
-        return len(requirement_tokens & capability_tokens)
+        # Count a capability once even if the prompt uses several article forms.
+        topics = {normalised_word(w) if not w.isascii() else w for w in capability_tokens}
+        matches = {closed_word(w, topics)[1] for w in requirement_tokens}
+        return len(matches - {""})
