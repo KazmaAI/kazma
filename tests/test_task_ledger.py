@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from kazma_core.agent.task_ledger import (
+    LedgerStep,
     TaskLedger,
     TaskLedgerStore,
     extract_next_action,
@@ -246,3 +247,62 @@ def test_clarify_directive_demands_clean_prose() -> None:
     led2 = TaskLedger(thread_id="t", goal="g", next_action="", clarify_pending=True)
     res2 = resolve_continuation("go", led2, is_continuation=True)
     assert "never" in res2["directive"] and "JSON" in res2["directive"]
+
+
+# ── "Continue" after an answer in words (2026-12-30) ───────────────────
+
+STORY = {"en": ("Write a long story about an old pearl diver from Kuwait", "He dived once more, and then", "continue",
+                "He came up with a pearl in his hand.", "Shall I save the story to a file?\nJust say so."),
+         "ar": ("اكتب لي قصة طويلة عن غواص لؤلؤ قديم من الكويت", "ثم غاص مرة ثانية و", "كمل",
+                "وطلع بلؤلؤة في يده.", "تبيني أحفظ القصة في ملف؟\nقل لي.")}
+
+
+async def _turn(thread: str, messages: list[dict[str, str]], reply: str) -> tuple[list[dict], list]:
+    """One real supervisor turn: what the model was sent, and the tools it had."""
+    from unittest.mock import Mock
+
+    from kazma_core.agent.graph_supervisor import supervisor_node
+    from tests.test_plan_fence import _Response, _ScriptedLLM
+
+    llm = _ScriptedLLM([_Response(content=reply)])
+    tool = {"type": "function", "function": {"name": "file_write", "parameters": {"type": "object", "properties": {}}}}
+    await supervisor_node(
+        {"messages": messages, "iteration": 0, "max_iterations": 15, "plan_only_continues": 0, "thread_id": thread},
+        llm=llm, system_prompt="You are Kazma.", tool_definitions=[tool], tool_executor=None, tracer=Mock(),
+        cost_breaker=Mock(should_halt=lambda: False), authority=Mock(counter=Mock(should_compact=lambda _: False)))
+    return llm.chat_calls[0]["messages"], llm.chat_calls[0]["tools"] or []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lang", ["en", "ar"])
+async def test_continue_goes_on_with_a_story_and_acts_only_after_a_question(tmp_path, monkeypatch, lang):
+    from kazma_core.agent import task_ledger as tl
+    from tests._no_models import keep_models_out
+
+    keep_models_out(monkeypatch)
+    monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
+    ledgers = TaskLedgerStore(tmp_path / "ledgers.db")
+    monkeypatch.setattr("kazma_core.agent.graph_supervisor._get_ledger_store", lambda: ledgers)
+    ask, part, go_on, more, question = STORY[lang]
+    said = [{"role": "user", "content": ask}]
+    _, tools = await _turn("t-story", said, part)
+    assert tools  # an ordinary turn has them
+    for reply, waits in ((more, False), (question, True)):
+        said += [{"role": "assistant", "content": part}, {"role": "user", "content": go_on}]
+        sent, tools = await _turn("t-story", said, reply)
+        notes = "\n".join(str(m["content"]) for m in sent if m["role"] == "system")
+        assert not tools, "a turn without a recorded next step acted by itself"
+        assert "go on with it" in notes and "CONTINUITY:" not in notes
+        assert ledgers.active_for("t-story").clarify_pending is waits
+        part = reply
+    said += [{"role": "assistant", "content": part}, {"role": "user", "content": go_on}]
+    sent, tools = await _turn("t-story", said, more)
+    assert tools and any("KAZMA TASK CONTINUATION:" in str(m["content"]) for m in sent)  # the question was answered
+    assert not ledgers.active_for("t-story").clarify_pending
+    assert tl.asks_at_the_end(question) and not tl.asks_at_the_end(more)
+
+
+def test_a_plan_that_has_ended_still_asks() -> None:
+    led = TaskLedger(thread_id="t", goal="g", task_id="p", steps=[LedgerStep("Send", id="s1", status="done")])
+    question = resolve_continuation("continue", led, is_continuation=True)["question"]
+    assert "go on with it" not in question and "Do not run any tools this turn" in question

@@ -36,6 +36,9 @@ from kazma_core.agent.plan_fence import (
 from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import NodeName, PendingToolCall, SupervisorState
 from kazma_core.agent.task_ledger import (
+    asks_at_the_end as _asks_at_the_end,
+)
+from kazma_core.agent.task_ledger import (
     extract_next_action as _extract_next_action,
 )
 from kazma_core.agent.task_ledger import (
@@ -1019,7 +1022,9 @@ async def supervisor_node(
                                 + ("\n" + _format_ledger_block(_ledger) if _ledger else "")
                             ), False, False, 0
                         if _led_res["mode"] == "clarify":
-                            if _ledger is not None and not _ledger.clarify_pending:
+                            # Without a plan the turn may go on in words: it
+                            # waits for an answer only if it asked (below).
+                            if _ledger is not None and _ledger.steps and not _ledger.clarify_pending:
                                 _ledger.clarify_pending = True
                                 _led_store.save(_ledger)
                             logger.info(
@@ -1043,6 +1048,10 @@ async def supervisor_node(
                         ]
                         if _keep_out_sg > int(state.get("ledger_stop_gen") or 0):
                             breaker_reset = {**breaker_reset, "ledger_stop_gen": _keep_out_sg}
+                    if _ledger_clarify:  # "do not ask what to do" is for a turn with tools
+                        from kazma_core.turn_notes import note_kind as _note_kind
+
+                        messages = [m for m in messages if _note_kind(m) != "continuity"]
                     if _led_block:
                         _ins2 = (
                             1 if messages and messages[0].get("role") == "system" else 0
@@ -2526,6 +2535,8 @@ async def supervisor_node(
                     _nxt = _extract_next_action(_led_content)
                     if _nxt:
                         _ledger.declare_next(_nxt)
+                    if _ledger_clarify and _asks_at_the_end(_led_content):
+                        _ledger.clarify_pending = True
                     _led_store.save(_ledger)
 
                 await asyncio.to_thread(_persist_plan_fence)

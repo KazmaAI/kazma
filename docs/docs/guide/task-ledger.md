@@ -61,11 +61,12 @@ When your message is a short continuation ("proceed", "next", "continue",
   'the social sweep for potensfit, acerfit, voimfit'"* — with an explicit
   escape clause so a genuinely-new task still overrides it. The running step
   comes first, then the next one not begun.
-- **A task on record, but no open step → STRUCTURAL CLARIFY.** The turn is
-  locked to a single clarifying question and **all tools are removed for that
-  turn** — the agent physically cannot act on a guess. A misread costs
-  one question, never an action. A short "go ahead" to that question takes the
-  option Kazma recommended.
+- **A task on record, but no open step → STRUCTURAL CLARIFY.** **All tools are
+  removed for that turn** — the agent physically cannot act on a guess. A
+  misread costs one question, never an action. When the task never had a plan,
+  Kazma goes on with its last answer (a story, an explanation) and asks only if
+  going on needs a tool. When the plan has ended, it asks. A short "go ahead" to
+  that question takes the option Kazma recommended.
 - **A step waits for you → ANSWER, CONTINUE or SKIP.** When the last open
   step needs something only you can give, the plan shows "Waiting" and stays
   open. Your answer, or "continue" (كمّل), goes on with that step; "skip"

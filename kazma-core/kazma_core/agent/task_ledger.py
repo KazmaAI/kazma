@@ -28,8 +28,9 @@ Resolution contract (see :func:`resolve_continuation`):
   turn context states exactly which step "next" means (with an escape clause
   for genuinely-new tasks — mirrors the long-task continue protocol).
 * continuation reply but NO declared next step → CLARIFY: the supervisor
-  locks the turn to clarification-only (tools filtered out) so a misread
-  costs a question, never an action.
+  takes every tool from the turn, so a misread costs a question, never an
+  action. A record without a plan may go on with the last answer (a story,
+  an explanation) and asks only for what needs a tool.
 * anything else → PASS THROUGH to the model unchanged.
 """
 
@@ -64,6 +65,7 @@ __all__ = [
     "TaskLedgerStore",
     "TaskOfAnotherPerson",
     "another_persons_task",
+    "asks_at_the_end",
     "extract_next_action",
     "format_ledger_block",
     "get_ledger_store",
@@ -1671,6 +1673,12 @@ def format_ledger_block(ledger: TaskLedger, *, binding: str = "") -> str:
 # ── Resolution ────────────────────────────────────────────────────────
 
 
+def asks_at_the_end(reply: str) -> bool:
+    """Whether *reply* leaves a question open: one stands in its last two lines."""
+    last = [line for line in str(reply or "").splitlines() if line.strip()][-2:]
+    return any(mark in line for line in last for mark in "?؟")
+
+
 def resolve_continuation(
     user_text: str,
     ledger: TaskLedger | None,
@@ -1717,6 +1725,19 @@ def resolve_continuation(
     # if present, shapes the question; the supervisor locks tools off so
     # the ONLY sensible reply is a one-line question back to the user.
     goal = ledger.goal or "the current task"
+    if not ledger.steps:
+        # No plan to have ended: most often an answer in words with more to say.
+        return {
+            "mode": "clarify",
+            "mark_pending": True,
+            "question": (
+                f"The user asked to go on, and no next step is on record for: {goal}. You have no tools this turn. "
+                "If your last answer is unfinished or has more to say, go on with it in the same form and language, "
+                "from where it ended, without repeating it. If going on needs a tool or changes something, ask the user "
+                "ONE short clarifying question that names that step, in PLAIN PROSE ONLY — no code blocks, no JSON, no "
+                "tool-call markup of any kind. Never say that you did something this turn."
+            ),
+        }
     return {
         "mode": "clarify",
         "mark_pending": True,
