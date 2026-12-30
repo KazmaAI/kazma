@@ -54,9 +54,8 @@ def test_semantic_drift_detects_dissimilar_with_mock_embedder():
             return [self.encode(x) for x in texts]
 
     with patch("kazma_core.memory.embedder.get_embedder", return_value=_Emb()):
-        # S2-2: interrogatives are gated BEFORE the embedder — a question is
-        # categorically not a drift shift ("what going on?" incident class).
-        # Drift mechanics are therefore exercised with declarative text.
+        # A question with a subject of its own reaches the same comparison
+        # as a statement. Only a progress check bypasses the embedder.
         assert (
             semantic_topic_drift(
                 "Kuwait weather forecast: sunny and humid all week long",
@@ -73,7 +72,7 @@ def test_semantic_drift_detects_dissimilar_with_mock_embedder():
                 threshold=0.55,
                 enabled=True,
             )
-            is False  # interrogative gate wins over a maximally distant embedder
+            is True
         )
         assert (
             semantic_topic_drift(
