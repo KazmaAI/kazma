@@ -570,13 +570,11 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 msg.attachments = []  # Help reads its words alone: nothing fetched or transcribed
             else:
                 msg = await self._maybe_transcribe_audio(msg)
-            from kazma_gateway.adapters.voice_helpers import VOICE_OFF, tell_voice_off
+            from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
 
-            words = msg.context_metadata.get(VOICE_OFF)
-            if words:
-                # Their "Images and voice" is off (People): not transcribed,
-                # told once, not handed on.
-                self._note_drop(VOICE_OFF, raw)
+            reason, words = voice_stop(msg)
+            if reason:
+                self._note_drop(reason, raw)
                 where = meta.get("discord_thread_id") or meta.get("channel_id")
                 await tell_voice_off(self, f"discord:{where}", msg.context_metadata, words)
                 return

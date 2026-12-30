@@ -35,6 +35,7 @@ from kazma_core.documents import backup, backup_pg
 
 from tests.test_document_backup_counts_only_proven import _pg_backup
 from tests.test_document_backup_digests import pg_store  # noqa: F401
+from tests.test_process_start import linux_rule, other_process  # noqa: F401 - fixtures
 
 REPO = Path(__file__).resolve().parents[1]
 _DAY = 24 * 3600
@@ -268,6 +269,21 @@ def test_control_a_dead_writers_partial_folder_still_goes(tmp_path):
     (partial / IN_USE_MARKER).write_text(json.dumps(_dead_writer()), encoding="utf-8")
     backup._sweep_leftovers(tmp_path, "document-store-", time.time())
     assert not partial.exists()
+
+
+def test_a_dead_writers_number_goes_to_no_later_process(linux_rule, other_process):
+    """The dead writer of these tests named a free number that Linux could
+    still give: a process got it while the failure matrix ran, and the folder
+    that had to go stayed (the merge queue, 2026-12-29). Control: the same
+    mark with a number a process has reads as a run still going."""
+    from kazma_core.migration.bundle import owner_in_use
+
+    from tests.test_document_failure_matrix import _dead_writer
+
+    dead = _dead_writer()
+    assert dead["pid"] > 1 << 22, "Linux can give this number to a process that starts later"
+    assert not owner_in_use(dead)
+    assert owner_in_use({**dead, "pid": other_process[0].pid})
 
 
 def test_a_writers_new_partial_folder_stays_before_its_mark_is_written(tmp_path):

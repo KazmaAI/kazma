@@ -201,6 +201,8 @@ CATALOG: tuple[_Entry, ...] = (
     _ops("llm.failover_drill_failed", "warn", "The backup-model drill failed",
          "فشل تمرين النموذج الاحتياطي", page=_AGENT),
     # -- the database and the settings store --------------------------------------
+    _ops("database.wrong", "critical", "Kazma is connected to an older or different database. Writes are paused.",
+         "اتصلت كاظمه بنسخة أقدم أو بقاعدة بيانات مختلفة. توقفت الكتابة حتى تُحل المشكلة.", page=_SYSTEM),
     _ops("database.away", "error", "Kazma's database is not answering", "قاعدة بيانات كاظمه لا تستجيب",
          page=_SYSTEM, closed_by="database.back", condition="database_away"),
     _ops("database.back", "success", "Kazma's database answers again", "عادت قاعدة بيانات كاظمه تستجيب",
@@ -279,8 +281,10 @@ CATALOG: tuple[_Entry, ...] = (
          page=_BACKUP),
     _ops("backup.pg_base_backup", "warn", "The weekly database base backup failed",
          "فشلت النسخة الأساسية الأسبوعية لقاعدة البيانات", page=_BACKUP),
-    _ops("backup.wal_archive_stale", "warn", "The database's WAL archive is not current",
-         "أرشيف WAL لقاعدة البيانات غير محدّث", page=_BACKUP),
+    _ops("backup.wal_archive_stale", "warn", "The database archive is behind",
+         "أرشيف قاعدة البيانات غير محدّث", page=_BACKUP, closed_by="backup.wal_archive_stale.resolved"),
+    _ops("backup.wal_archive_stale.resolved", "info", "The database archive is current again",
+         "أصبح أرشيف قاعدة البيانات محدّثًا من جديد", page=_BACKUP),
     # Document backups retention keeps instead of deleting: unreadable, or
     # piling up because none can be proven complete (documents/backup.py).
     _ops("backup.documents_kept", "warn", "Document backups are kept that cannot be read or proven complete",
@@ -559,6 +563,12 @@ def entry_for(key: str) -> _Entry | None:
     recent alerts its severity, titles and page (``as_dict``)."""
     return _entry_for(key)
 
+
+def database_advice(entry: _Entry, local: bool) -> dict[str, str]:
+    cmd = "kazma setup postgres --keep-this-database"
+    en, ar = ("the original data folder", "مجلد البيانات الأصلي") if local else ("the original database", "قاعدة البيانات الأصلية")
+    return dict(en=f"{entry.title} If you moved or restored it on purpose, run {cmd}. Otherwise return PostgreSQL to {en}.",
+                ar=f"{entry.title_ar} إن نقلتها أو استعدتها عن قصد، شغّل {cmd} وإلا فأعد PostgreSQL إلى {ar}.")
 
 def opens_incident(entry: _Entry | None) -> bool:
     """An inside page that opens an incident: one a recovery closes, or one

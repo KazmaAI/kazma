@@ -17,6 +17,8 @@ _LABELS = {
         unknown='unavailable', none='none', usage='Reported service-response tokens',
         charges='Request charges', reservations='Reserved request upper bounds (not charges)',
         day='UTC day', job='Job', balance='Cached account credits', observed='observed', fresh='fresh',
+        space='This space today (UTC)', remaining='Remaining', exhausted='The shared daily limit has been reached.',
+        ready='Research is ready.', unavailable='Research is unavailable.',
         jobs='Retained jobs', status='status', fetched='fetched', failed='failed', ambiguous='uncertain',
         errors='Readiness errors', local='Local status read; no provider call or balance refresh.',
         capacity='Live capacity belongs to this Python process only.', pending='pending', service='Last service', error='Last acquisition error'),
@@ -24,6 +26,8 @@ _LABELS = {
         unknown='غير متاح', none='لا يوجد', usage='الرموز المبلّغ عنها لاستجابة الخدمة',
         charges='تكلفة الطلبات', reservations='الحد الأعلى للطلبات المحجوزة (ليس تكلفة)',
         day='اليوم بتوقيت UTC', job='المهمة', balance='رصيد الحساب المحفوظ', observed='وقت الرصد', fresh='حديث',
+        space='هذه المساحة اليوم بتوقيت UTC', remaining='المتبقي', exhausted='تم بلوغ الحد اليومي المشترك.',
+        ready='البحث جاهز.', unavailable='البحث غير متاح.',
         jobs='المهام المحتفظ بها', status='الحالة', fetched='تم جلبه', failed='فشل', ambiguous='غير مؤكد',
         errors='أخطاء الجاهزية', local='قراءة محلية؛ لا اتصال بمزود ولا تحديث للرصيد.',
         capacity='السعة المباشرة تخص عملية Python الحالية فقط.', pending='قيد الانتظار', service='آخر خدمة', error='آخر خطأ في الجلب'),
@@ -56,6 +60,9 @@ def _cached_status(job_id, within):
         journal = next(check for check in report['checks'] if check['id'] == 'durable_crawls')
         if journal['ok']:
             raise AcquisitionError(FetchErrorCode.INVALID_URL, 'Retained acquisition job was not found; check its ID or retention.')
+    if acquisition.get('scope') == 'space':
+        acquisition['status_read'] = 'cached_only'
+        return report
     allowance = accounting.snapshot(job_id)
     balances = credits.snapshot()
     from kazma_core.web_acquire.artifact_storage import snapshot as artifact_snapshot
@@ -87,7 +94,15 @@ def format_cached_status(report, *, language='en'):
     if not usage:
         lines.append(f"{labels['usage']}: {unknown}")
     lines.append(f"{labels['charges']}: {unknown}")
-    if allowance:
+    if allowance.get('space_reserved') and 'space_remaining' in allowance and 'space_limit' in allowance:
+        reserved = next(iter(allowance['space_reserved'].values()))
+        lines.append(f"{labels['space']}: {reserved}/{allowance['space_limit']} · "
+                     f"{labels['remaining']} {allowance['space_remaining']}")
+        if allowance.get('install_day_exhausted'):
+            lines.append(labels['exhausted'])
+        if allowance.get('job_limit') is not None:
+            lines.append(f"{labels['reservations']}: {labels['job']}={allowance['job_reserved']}/{allowance['job_limit']}")
+    elif 'day_reserved' in allowance and 'day_limit' in allowance:
         job_reserved = allowance.get('job_reserved')
         job_limit = allowance.get('job_limit')
         lines.append(f"{labels['reservations']}: {labels['job']}="
@@ -117,7 +132,10 @@ def format_cached_status(report, *, language='en'):
     if retained:
         title = 'التخزين المحجوز للتقارير' if language == 'ar' else 'Retained report storage reservation'
         lines.append(f"{title}: {retained['reserved_bytes']}/{retained['limit_bytes']} bytes; {retained['retained_directories']} reports")
-    lines.append(labels['capacity'])
+    if evidence.get('scope') == 'space':
+        lines.append(labels['ready' if report.get('ready') else 'unavailable'])
+    else:
+        lines.append(labels['capacity'])
     errors = [check['message'] for check in report.get('checks', []) if check.get('level') == 'error']
     if errors:
         lines.append(labels['errors'] + ':\n' + '\n'.join(errors))

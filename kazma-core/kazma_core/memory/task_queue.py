@@ -729,6 +729,11 @@ class _MemoryWorker:
                         success = await handler(payload)
                         if not success and task_type == "native_backup":
                             task["retry_payload"] = payload
+                        elif task_type in ("native_backup", "universal_backup"):
+                            # Health counts completed rows as the last successful backup.
+                            task["backup_status"] = {"success": "completed", "skipped": "skipped"}.get(
+                                payload.get("backup_status"), "incomplete",
+                            )
                 finally:
                     _FAILURE_REASONS.reset(reasons_token)
                 await asyncio.to_thread(
@@ -818,9 +823,9 @@ class _MemoryWorker:
                 elif success:
                     conn.execute(
                         """UPDATE memory_task_queue
-                           SET status='completed', updated_at=?, lease_token=NULL
+                           SET status=?, updated_at=?, lease_token=NULL
                            WHERE id=? AND lease_token=?""",
-                        (now, task["id"], token),
+                        (task.get("backup_status", "completed"), now, task["id"], token),
                     )
                 else:
                     # The count is the row's, incremented in SQL: the claimed
@@ -969,7 +974,7 @@ def retry_failed_task(task_id: str) -> bool:
 
 
 def purge_completed_tasks(retention_days: int = 7) -> int:
-    """Delete completed tasks older than retention_days (M2).
+    """Delete finished tasks older than retention_days (M2).
 
     Never a dead letter (``failed``): it is an operation memory gave up on,
     kept until the operator retries or clears it (Memory audit M12 -- dead
@@ -984,7 +989,7 @@ def purge_completed_tasks(retention_days: int = 7) -> int:
         apply_sqlite_pragmas(conn)
         cur = conn.execute(
             """DELETE FROM memory_task_queue
-               WHERE status = 'completed' AND updated_at < ?""",
+               WHERE status IN ('completed', 'skipped', 'incomplete') AND updated_at < ?""",
             (cutoff,),
         )
         conn.commit()

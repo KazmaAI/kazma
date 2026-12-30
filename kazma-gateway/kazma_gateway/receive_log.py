@@ -51,6 +51,7 @@ COMMON_REASONS: dict[str, str] = {
     # A voice note of a person whose "Images and voice" is off (Spaces S2-11,
     # adapters/voice_helpers.voice_refusal): told so, never transcribed.
     "voice_off": "was a voice note not listened to: Images and voice is off for its author (Settings → People)",
+    "voice_unread": "was a voice note the local speech service could not transcribe: its sender was told",
     "queue_full": "was dropped: Kazma's message queue was full",
     "processing_failed": "failed while being prepared (a voice note or file that could not be read?)",
     # Left by the gateway after the adapter handed it on (its flood guard).

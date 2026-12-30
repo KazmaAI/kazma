@@ -28,6 +28,9 @@
                     <span class="label">{{ t('mcp.url_label') }}</span>
                     <code>{{ server.url }}</code>
                 </div>
+                {% if server.oauth_required %}
+                <p class="notice tone-warning">{{ server.connection_error }}</p>
+                {% endif %}
                 {% endif %}
             </div>
             <div class="mcp-card-actions">

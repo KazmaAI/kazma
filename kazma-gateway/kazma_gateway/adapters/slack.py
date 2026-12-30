@@ -787,12 +787,12 @@ class SlackAdapter(SenderGate, BaseAdapter):
         """Whether *msg* was a voice note its sender's "Images and voice"
         keeps from being listened to (People): recorded and told once, in
         the channel or thread it came from; it is not handed on."""
-        from kazma_gateway.adapters.voice_helpers import VOICE_OFF, tell_voice_off
+        from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
 
-        words = msg.context_metadata.get(VOICE_OFF)
-        if not words:
+        reason, words = voice_stop(msg)
+        if not reason:
             return False
-        self._note_drop(VOICE_OFF, event)
+        self._note_drop(reason, event)
         await tell_voice_off(self, f"slack:{msg.context_metadata.get('channel_id')}", msg.context_metadata, words)
         return True
 

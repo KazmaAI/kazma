@@ -157,6 +157,7 @@ def test_copy_and_retention(children, monkeypatch, tmp_path):
     monkeypatch.setattr(universal, "_offsite_config", lambda: cfg)
     dest = tmp_path / "1790000000"
     dest.mkdir()
+    (dest / "manifest.json").write_text("{}", encoding="utf-8")
     universal._offsite_sync(dest)
     asyncio.run(universal._rclone_delete_copy("demo:path", "1780000000/"))
     assert set(children) == {"copy", "lsf", "purge"}

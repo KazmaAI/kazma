@@ -703,15 +703,18 @@
       if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const resp = await fetch('/api/system/memory/backup', { method: 'POST' });
       const res = await resp.json().catch(() => ({}));
-      if (resp.ok && res.status === 'success') {
-        // The files the backup wrote (it answered "undefined" here before).
-        const files = ((res.manifest && res.manifest.files) || []).join(', ');
-        window.kazmaAlert({ title: _mt('memory.console.backup_complete', 'Backup complete'), message: _mt('memory.page.backup_made', 'Backed up: {files}', { files: files }) });
+      if (resp.ok && (res.status === 'success' || res.status === 'partial')) {
+        const title = res.status === 'partial'
+          ? _mt('memory.page.backup_partial', 'Partial backup')
+          : _mt('memory.console.backup_complete', 'Backup complete');
+        window.kazmaAlert({ title, message: res.message });
         loadBackups();
         pollMemoryStatus();
+      } else if (resp.ok && res.status === 'skipped') {
+        window.kazmaAlert({ title: backupBtn.textContent.trim(), message: res.message });
       } else {
-        const why = res.detail === 'nothing_backed_up'
-          ? _mt('memory.page.backup_nothing', 'Nothing was backed up.')
+        const why = resp.ok && res.message
+          ? res.message
           : I18N.backupFailed + ': ' + window.kazmaErrorText(res, 'HTTP ' + resp.status);
         window.kazmaAlert({ title: _mt('memory.console.error', 'Error'), message: why, variant: 'btn-danger' });
       }
@@ -1244,18 +1247,23 @@
         pending: ['memory.console.queue_pending', 'pending'],
         processing: ['memory.console.queue_processing', 'running'],
         completed: ['memory.console.queue_completed', 'completed'],
+        skipped: ['memory.page.backup_skipped', 'Backup skipped'],
+        memory_empty: ['memory.page.backup_empty', 'No memory to back up yet.'],
+        incomplete: ['memory.page.backup_partial', 'Partial backup'],
         failed: ['memory.console.queue_failed', 'failed'],
       };
       el.innerHTML = tasks.map(function(t) {
         const st = t.status || '';
-        const label = QUEUE_STATUS[st];
+        const label = QUEUE_STATUS[st === 'skipped' && t.task_type === 'native_backup' ? 'memory_empty' : st];
         const stHtml = label ? _esc(_mt(label[0], label[1])) : '<span translate="no">' + _esc(st) + '</span>';
         const retry = st === 'failed'
           ? ' <button type="button" data-retry="' + _attr(t.id) + '" class="btn btn-xs btn-outline v2-queue-retry">' + _esc(_mt('memory.console.retry', 'retry')) + '</button>'
           : '';
         return '<div class="mem-row" style="padding:3px 0;">' +
           '<span translate="no">' + _esc(t.task_type) + '</span> · ' + stHtml + ' · ' +
-          _esc(window.kazmaCount('memory.console.attempts', t.attempts || 0)) + retry + '</div>';
+          _esc(window.kazmaCount('memory.console.attempts', t.attempts || 0)) + retry +
+          (t.task_type === 'native_backup' && (st === 'pending' || st === 'failed') && t.error_log
+            ? '<div dir="auto" translate="no">' + _esc(t.error_log) + '</div>' : '') + '</div>';
       }).join('');
       el.querySelectorAll('.v2-queue-retry').forEach(function(btn) {
         btn.addEventListener('click', async function() {

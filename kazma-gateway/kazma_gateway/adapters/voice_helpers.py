@@ -52,6 +52,7 @@ __all__ = [
     "voice_refusal",
     "voice_refused",
     "voice_reply_refused",
+    "voice_stop",
 ]
 
 #: The People switch a voice note and a spoken reply belong to.
@@ -60,6 +61,14 @@ VOICE_FEATURE = "images_voice"
 #: context key that carries what its sender is told
 #: (:func:`transcribe_inbound_message`).
 VOICE_OFF = "voice_off"
+_UNREAD = "voice_unread"
+
+
+def voice_stop(msg: IncomingMessage) -> tuple[str, str]:
+    """Why a voice note is not handed on, and what its sender is told ("" twice: it is)."""
+    meta = msg.context_metadata or {}
+    reason = next((key for key in (VOICE_OFF, _UNREAD) if key in meta), "")
+    return reason, meta.get(reason, "")
 
 
 def _as_bool(val: Any, default: bool = False) -> bool:
@@ -94,6 +103,8 @@ def live_voice_settings() -> dict[str, str | bool]:
         "tts_voice": "default",
         "tts_output_format": "mp3",
     }
+    from kazma_core.voice.stt import UNREADABLE
+
     try:
         from kazma_core.config_store import get_config_store
 
@@ -120,6 +131,7 @@ def live_voice_settings() -> dict[str, str | bool]:
                 continue
             out[attr] = sval
     except Exception:
+        out["stt_provider"] = UNREADABLE  # a recording goes to no service that nobody chose
         logger.debug("[voice] live settings unavailable", exc_info=True)
     return out
 
@@ -160,10 +172,13 @@ def _their_language(platform: str, user_id: Any, user_text: str | None) -> str:
 
 def voice_failure_words(platform: str, user_id: Any, caption: str | None, *, downloaded: bool) -> str:
     """Describe the step that failed in the sender's language."""
+    from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
     from kazma_gateway.approval_words import say_key
 
     lang = _their_language(platform, user_id, caption)
     if downloaded:
+        if get_last_error() == LOCAL_UNAVAILABLE:
+            return say_key(LOCAL_UNAVAILABLE, lang)
         return say_key("chat.voice_transcription_failed", lang)
     return say_key("chat.voice_download_failed", lang)
 
@@ -249,7 +264,7 @@ async def tell_voice_off(adapter: Any, target_id: str, context_metadata: dict[st
     import httpx
 
     meta = {k: v for k, v in (context_metadata or {}).items()
-            if k not in (VOICE_OFF, "voice_transcribed", "native_reply_id")}
+            if k not in (VOICE_OFF, _UNREAD, "voice_transcribed", "native_reply_id")}
     why = "not taken"
     try:
         sent = bool(await adapter.send(OutboundMessage(target_id=target_id, text=words,
@@ -317,7 +332,7 @@ async def transcribe_audio(
     """Transcribe audio via the configured STT provider (full core pipeline).
 
     ``kazma_core.voice.stt.transcribe_preferring``, as the web's: the chosen
-    provider with its key, then OpenAI and Groq with their own. Silence is
+    provider with its key, then, if allowed, OpenAI and Groq with their own. Silence is
     None and is asked of nobody else.
     """
     if not audio_bytes:
@@ -391,7 +406,8 @@ async def transcribe_inbound_message(
     - Downloads with size caps
     - Transcribes with language + provider from ConfigStore
     - Tags ``voice_transcribed``, ``stt_provider``, ``stt_language``, byte size
-    - Never drops the turn on STT failure
+    - Never drops the turn on STT failure, but a recording a local service could
+      not transcribe goes no further (``voice_stop``)
     """
     audio = find_audio_attachment(msg)
     if audio is None:
@@ -422,6 +438,13 @@ async def transcribe_inbound_message(
         transcript = await transcribe_audio(
             data, api_key=api_key, filename=filename
         )
+        from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
+
+        if not transcript and get_last_error() == LOCAL_UNAVAILABLE:
+            msg.attachments = [a for a in msg.attachments if a is not audio]
+            msg.context_metadata = {**meta_in, _UNREAD: voice_failure_words(
+                msg.platform, meta_in.get("user_id"), said, downloaded=True)}
+            return msg
         if transcript:
             # Prefer transcript; keep original text as caption if non-empty
             caption = (msg.text or "").strip()

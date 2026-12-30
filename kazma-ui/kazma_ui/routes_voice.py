@@ -95,7 +95,7 @@ async def speech_to_text(
     import time
 
     from kazma_core.metrics import record_voice_stt, record_voice_utterance
-    from kazma_core.voice.stt import get_last_error, sanitize_transcript, transcribe_preferring
+    from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error, sanitize_transcript, transcribe_preferring
 
     from kazma_ui.routes_voice_ws import _public_stt_hint
 
@@ -147,7 +147,9 @@ async def speech_to_text(
             "[STT] provider '%s' returned no text (format=%s bytes=%d)",
             provider, ext, len(audio_bytes),
         )
-        raise HTTPException(status_code=502, detail=f"STT provider '{provider}' failed: {_public_stt_hint(get_last_error() or '')}")
+        err = get_last_error() or ""
+        hint = _public_stt_hint(err)
+        raise HTTPException(status_code=502, detail=hint if err == LOCAL_UNAVAILABLE else f"STT provider '{provider}' failed: {hint}")
 
     cleaned = sanitize_transcript(text)
     if not cleaned:

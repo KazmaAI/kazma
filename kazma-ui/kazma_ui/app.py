@@ -29,6 +29,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from kazma_core.db import availability
 from kazma_core.security.boot_guard import env_flag, secret_refusal
 
 logger = logging.getLogger(__name__)
@@ -261,11 +262,18 @@ class KazmaAppBuilder:
             print(refusal, file=sys.stderr)
             raise SystemExit(1)
 
+        from kazma_core.db.backend import is_postgres
+        from kazma_core.db.postgres_pool import PostgresUnreachable
         from kazma_core.paths import data_dir
         from kazma_core.runtime_ownership import RuntimeOwnership
+        from kazma_ui.read_only_mode import ReadOnlyStart
 
+        availability._state.watching = is_postgres()
         self._server_lease = RuntimeOwnership(data_dir())
-        self._server_lease.acquire()
+        try:
+            self._server_lease.acquire()
+        except PostgresUnreachable as exc:
+            raise ReadOnlyStart(time.time()) from exc
         self._bootstrap_services()
 
     @staticmethod
@@ -381,11 +389,12 @@ class KazmaAppBuilder:
         # that is away first (FA-259): a boot during an outage gave up after
         # five pool attempts and exited, and the guard's growing wait between
         # boots kept Kazma down 4.5 min after a 12-min outage had ended.
-        from kazma_ui.read_only_mode import read_only_after
+        from kazma_ui.read_only_mode import _restart_normally, read_only_after
 
         boot_wall = time.time()
         wait_for_settings_store(get_config_store,
                                 on_wait=lambda waited: read_only_after(waited, since=boot_wall))
+        availability._state.on_wrong = _restart_normally
 
         # Ensure KAZMA_SECRET and KAZMA_VAULT_KEY are configured
         import sys

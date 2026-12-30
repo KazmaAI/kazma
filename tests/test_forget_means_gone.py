@@ -908,8 +908,7 @@ LEDGER_READERS = {
     ("kazma-core/kazma_core/memory/schema_v2.py", "_ledger_keyed_by_turn_uid"): "rebuilds the ledger with its turn ids",
     ("kazma-core/kazma_core/memory/file_turn_copies.py", "_forgets"):
         "the forgets of a chat's turns from before ids: an old file turn's copies are forgotten when one names it",
-    ("kazma-core/kazma_core/memory/recall.py", "_facts_forgotten_here"):
-        "the forgotten turns of the shared store's facts, read before recall shows them",
+    ("kazma-core/kazma_core/memory/forget.py", "forgotten_in_copy"): "shared turns and facts before recall",
     ("kazma-ui/kazma_ui/memory_api.py", "<module>"): "the export's 'forgotten' section",
     ("kazma-core/kazma_core/memory/old_turn_damage.py", "_records"):
         "the old turn damage pass: the forgets and keep-outs of turns from before ids, to prove a write-back",
@@ -919,6 +918,7 @@ LEDGER_READERS = {
         "the question and time of each forgotten turn: a copy the first memory system kept of one goes too",
 }
 KEEPOUT_READERS = {
+    ("kazma-core/kazma_core/memory/forget.py", "forgotten_in_copy"): "shared facts before recall",
     ("kazma-core/kazma_core/memory/forget.py", "fact_kept_out"): "the writer's question: is this fact kept out",
     ("kazma-core/kazma_core/memory/forget.py", "_keep_facts_out"): "writes them",
     ("kazma-core/kazma_core/memory/forget.py", "_inherit_fact_keepouts"): "a fork's share",

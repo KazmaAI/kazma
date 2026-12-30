@@ -46,6 +46,8 @@ _FILE = "outage_pages.json"
 #: run again. The oldest page goes first.
 _MAX_MARKS = 100
 _lock = threading.Lock()
+#: Marks the disk refused (it is full), by file: this process still knows what it told.
+_unsaved: dict[Path, dict[str, dict[str, Any]]] = {}
 
 
 def _file() -> Path:
@@ -56,6 +58,8 @@ def _file() -> Path:
 
 def _read() -> dict[str, dict[str, Any]]:
     path = _file()
+    if path in _unsaved:
+        return dict(_unsaved[path])
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -80,7 +84,9 @@ def _write(marks: dict[str, dict[str, Any]]) -> None:
         marks = {k: marks[k] for k in keep}
     try:
         atomic_write_text(path, json.dumps(marks, sort_keys=True, ensure_ascii=False))
+        _unsaved.pop(path, None)
     except OSError as exc:
+        _unsaved[path] = marks
         logger.warning("[outage] the owed recovery notes in %s cannot be written: %s", path, exc)
 
 

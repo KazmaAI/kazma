@@ -71,6 +71,7 @@ out of order under the other. With Kazma stopped, dump the whole database
 from the old container (`pg_dump -Fc`), restore it with `pg_restore` into a
 pgvector container on a **new** volume, point `KAZMA_DATABASE_URL` at it and
 start Kazma. Keep the old volume until the new one has run for a while.
+At the same address, verify the restored copy and run `kazma setup postgres --keep-this-database`.
 (`scripts/pg_backup.py` dumps only Kazma's own tables — right for a shared
 database, not for moving a whole one.)
 
@@ -355,7 +356,7 @@ the new database; once it is seen signed in there, the container is stopped
 and kept (it does not start again by itself). If Kazma is not seen signed in,
 the container is left running and the command says so. If Kazma was not
 running, the container is stopped at once and you start Kazma yourself. The container is the
-way back (start it, put the old address back); remove it with `docker rm`
+way back (start it, put the old address back). Kazma checks each host, port and database name against its own history, keeping the current address and the last eight others. Remove the container with `docker rm`
 once you are sure. A Kazma running with no guard to stop it is refused before
 anything is done: stop it yourself, then run the command.
 
@@ -485,8 +486,18 @@ The maintenance sweep "WAL archive" reads the server's own numbers
 uses the newest finished segment's modification time in the archive folder
 before it calls the archive stale (15 minutes). The folder is the data
 folder's `postgres-<major>/wal_archive` when one is chosen, otherwise the
-absolute archive path from setup. The page says which of the two it used.
-An empty or missing folder still reports that nothing has been archived.
+absolute archive path from setup. The log says which source it used.
+
+If the last copy is over 15 minutes old, Kazma warns you only when a full
+log file still waits to be copied at two sweeps in a row. A database that
+just started, slept or wrote nothing causes no warning. Archiving turned
+off or a failed copy triggers an immediate warning. The warning gives the
+latest known restore time and repeats every 12 hours until it is solved, or
+at once when the cause changes. Kazma tells you once when the archive catches
+up, even after a restart. If archiving had been off, the time in between cannot
+be restored: Kazma then makes a new base backup, and tries again at each sweep
+until it has one.
+
 With the saved superuser password, it takes a base backup every week
 (`pg_basebackup` into `kazma-data/backups/pg/base-18/`, two kept; `base/`
 on an install made before 18), prunes the

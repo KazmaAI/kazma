@@ -112,9 +112,11 @@ class SubAgentManager:
         # outside text, with the hosts the real user named
         # (safety.outside_text_fetch.delegation_state). Read here, in the
         # delegating call's context.
+        from kazma_core.agent.turn_input import SEND_LIMITS, get_active_turn_context, parse_hard_constraints
         from kazma_core.safety.outside_text_fetch import delegation_state
 
         carried = delegation_state()
+        limits = [c for c in get_active_turn_context().get("hard_constraints", []) if c in SEND_LIMITS]
 
         async with self._semaphore:
             logger.info("[SubAgent] Spawning %s: %s", task_id, words_for_log(goal))
@@ -141,6 +143,8 @@ class SubAgentManager:
                         {"role": "user", "content": goal},
                     ],
                 }
+                if limits:
+                    initial_state["hard_constraints"] = list(dict.fromkeys(limits + parse_hard_constraints(goal)))
                 if carried is not None:
                     initial_state["outside_text"] = carried
 

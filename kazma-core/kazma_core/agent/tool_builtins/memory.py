@@ -301,16 +301,17 @@ _NOT_ASKED_TO_REMEMBER = (
 
 def _asked_to_remember() -> bool:
     """Whether the running turn's latest user message, in the user's own
-    words, asks Kazma to remember something (``remember_request``, English
-    and Arabic). memory_store wrote a note whenever the model chose to, so a
-    fact the user simply told was kept twice -- the turn and the note -- and
-    forgetting one left the other (the memory plan's finding 1). Work with no
-    user message (a swarm worker, no turn) asks nothing."""
-    from kazma_core.memory.provenance import latest_user_message
+    words, asks Kazma to remember something: with the words of
+    ``remember_request`` ("don't forget that ..."), or as the chat reads it
+    when it plans a save ("save this to memory", also inside several steps).
+    A fact the user simply tells asks nothing: the turn already keeps it, and
+    a note would be a second copy. Work with no user message (a swarm worker,
+    no turn) asks nothing."""
+    from kazma_core.agent.turn_input import is_memory_store_intent
     from kazma_core.memory.remember_request import is_remember_request
-    from kazma_core.tools.export_session import get_current_session_messages
 
-    return is_remember_request(latest_user_message(get_current_session_messages() or []))
+    said = _turn_question()
+    return is_remember_request(said) or is_memory_store_intent(said)
 
 
 #: What a memory tool answers when its write would replace the user's own fact.
