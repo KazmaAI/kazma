@@ -2519,7 +2519,8 @@ class UnifiedToolExecutor:
         except Exception as exc:  # noqa: BLE001 -- the server still connects
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
-        return await self._mcp.connect_from_config([dict(server_config)], root=root)
+        pinned = {"root": root} if root is not None else {}
+        return await self._mcp.connect_from_config([dict(server_config)], **pinned)
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return status info for all managed MCP servers."""
