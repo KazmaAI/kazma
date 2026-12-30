@@ -209,9 +209,30 @@ def _confirmed(state: dict[str, Any], told: set[str]) -> dict[str, dict[str, Any
     return confirmed
 
 
+def _removed(package: str) -> bool:
+    """Whether *package* is gone for sure. A record that can't be read is not."""
+    try:
+        metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return True
+    except (ValueError, OSError, TypeError, KeyError):
+        logger.debug("[advisories] cannot read installed version")
+    return False
+
+
+def _newer(version: str, than: str) -> bool:
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        return Version(version) > Version(than)
+    except InvalidVersion:
+        return False
+
+
 def _solutions(confirmed, current, report, now) -> list[dict[str, Any]]:
-    """The told packages without an open notice, and why. One whose installed
-    version can't be read wasn't asked about: it waits for a later check."""
+    """The told packages without an open notice, and why. Only the version OSV
+    was asked about counts: an installed package this check could not read
+    waits for a later one."""
     affected = {item["package"]: item["version"] for item in current.values()}
     reviewed = {v.package for v in report.vulnerabilities}
     solved = []
@@ -222,17 +243,14 @@ def _solutions(confirmed, current, report, now) -> list[dict[str, Any]]:
             else:
                 receipt["last_affected"] = affected[package]
             continue
-        try:
-            installed = (metadata.version(package) or "").split("+", 1)[0]
-        except metadata.PackageNotFoundError:
-            installed, reason = "", "removed"
-        except (ValueError, OSError, TypeError, KeyError):
-            continue
+        installed = report.asked.get(package, "")
+        if installed:
+            repaired = package not in reviewed and _newer(installed, receipt.get("last_affected") or receipt["version"])
+            reason = "repaired" if repaired else "inapplicable"
+        elif _removed(package):
+            reason = "removed"
         else:
-            if not installed:
-                continue
-            changed = installed not in (receipt["version"], receipt.get("last_affected"))
-            reason = "repaired" if changed and package not in reviewed else "inapplicable"
+            continue
         receipt.setdefault("ended", now)
         solved.append(dict(receipt, package=package, reason=reason, installed=installed))
     return solved
@@ -343,7 +361,7 @@ def _notify(state, current, pending, told, confirmed, solved):
         else:
             for item in solved:
                 del confirmed[item["package"]]
-    state["told"] = sorted(told.intersection(current))[:_KEEP_OPEN]
+    state["told"] = sorted(told.intersection(current))  # whole: one cut off is told again every day
     state["confirmed"] = dict(list(confirmed.items())[:_KEEP_OPEN])
     _write_state(state)
     if failed:
