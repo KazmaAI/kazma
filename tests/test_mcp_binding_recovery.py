@@ -156,3 +156,40 @@ async def test_every_change_of_the_folder_moves_the_server(roots, tmp_path, monk
         assert binding.get_bound_mcp_root() == folder == manager._servers["git"].workspace_root
     assert started == [("git", "--repository", str(f), "--read", str(f)) for f in folders]
     assert ex._server_configs["git"] == manager._server_templates["git"] == stored
+
+
+@pytest.mark.asyncio
+async def test_after_two_changes_everyone_gets_the_right_folder(roots, tmp_path, monkeypatch):
+    """A task for another folder gets a server there, a server that could not
+    start at one change starts at the next, and one that follows no folder
+    keeps running."""
+    from kazma_core.mcp.manager import UnifiedToolExecutor
+    from kazma_core.observability import ops_alerts
+
+    monkeypatch.setattr(ops_alerts, "alert", lambda *_, **__: None)
+    manager, down, started = AsyncMCPManager(), [], []
+
+    async def start(name, cfg):
+        folder = cfg["command"][-1]
+        if folder in down:
+            raise ConnectionError("no start here")
+        started.append((name.partition("__")[0], folder))
+        manager._servers[name] = MCPServerHandle(name=name, transport="stdio", connected=True)
+        return 1
+
+    monkeypatch.setattr(manager, "_connect_stdio", start)
+    monkeypatch.setattr(mcp_rebind, "install_mcp_workspace_rebind", lambda *_: None)
+    monkeypatch.setattr(mcp_rebind, "_executor_ref", None)
+    monkeypatch.setattr(binding, "resolve_active_root", lambda: roots[0])
+    monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", None)
+    ex = UnifiedToolExecutor(mcp=manager)
+    await ex.connect_server({"name": "git", "command": ["git-server", "${KAZMA_ACTIVE_WORKSPACE}"]})
+    await ex.connect_server({"name": "notes", "command": ["notes-server", "fixed"]})
+    old, second, third, task = roots[0], roots[1], tmp_path / "third", tmp_path / "task"
+    down.append(str(second))
+    assert await mcp_rebind.rebind_workspace_mcp_servers(second, executor=ex) == 0
+    assert "git" not in manager._servers and binding.get_bound_mcp_root() is None
+    assert await mcp_rebind.rebind_workspace_mcp_servers(third, executor=ex) == 1
+    assert await mcp_rebind.rebind_workspace_mcp_servers(old, executor=ex) == 1
+    assert (await manager._get_or_spawn_scoped("git", task)).workspace_root == task
+    assert started == [("git", str(old)), ("notes", "fixed"), ("git", str(third)), ("git", str(old)), ("git", str(task))]
