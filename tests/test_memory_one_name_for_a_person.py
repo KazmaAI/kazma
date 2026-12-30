@@ -484,6 +484,7 @@ def test_a_names_kind_of_list(name, kind):
 
 #: (file, function): why one exact name is right for it.
 ONE_NAME = {
+    ("tidy_propose.py", "_cloud_graph"): "the same row read twice: only whether its words changed meanwhile",
     ("tidy_propose.py", "validate"): "a proposed link's predicate held to the tidy-up's fixed structural list "
                                      "(LINK_PREDICATES); no stored fact is read by its name",
     ("belief_mutation.py", "_established_kind"): "the kind of one name's own entries, after the name is chosen",
