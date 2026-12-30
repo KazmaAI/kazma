@@ -4,8 +4,9 @@ from __future__ import annotations
 import pytest
 
 from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
+from kazma_core.safety.outside_text_fetch import outside_text_scope
 from tests.test_memory_outside_route import _deep_pass, _users
-from tests.test_memory_provenance import _current, _user_says, mem  # noqa: F401
+from tests.test_memory_provenance import _call, _current, _user_says, _waiting, mem  # noqa: F401
 
 HOMES = [
     ("Dubai", "I moved to Dubai last month.", "I just moved to Dubai, which area is best for families?", "Remember that I moved to Dubai.", "I'm living in Dubai now.", "I live in Dubai\nMy sister lives in Rome."), ("Salmiya", "We moved to Salmiya in October.", "We live in Salmiya.", "I live in Salmiya, Kuwait.", "As I said, I live in Salmiya.", "Home for me is Salmiya."), ("Doha", "I am living in Doha these days.",
@@ -48,44 +49,77 @@ NOT_HOMES = [
 ]
 
 
+def _link(said, city, **kwargs):
+    return _call("memory_link_entities", user_said=said, subject="User", predicate="home_city",
+                 object=city, predicate_type="functional", **kwargs)
+
+
+@pytest.mark.parametrize("route", ["extract", "link"])
 @pytest.mark.parametrize("said,city,held", [
     (said, city, held) for held, table in [(True, HOMES), (False, NOT_HOMES)] for city, *examples in table for said in examples
 ])
-def test_home_in_own_words(mem, said, city, held):
-    _deep_pass(mem, said, _users(city), ["page"])
+def test_home_in_own_words(mem, route, said, city, held):
+    if route == "extract":
+        _deep_pass(mem, said, _users(city), ["page"])
+    else:
+        with outside_text_scope(said, inherited={"read": True}):
+            out = _link(said, city)
+        if not held:
+            assert "Ask the user" in out and "only the page" not in out, out
+        if said in {"Remember that I moved to Dubai.", "تذكري أني انتقلت إلى دبي."}:
+            assert _current(mem.db)["lives_in"] == (city, "user_explicit")
     assert [v for v, _ in _current(mem.db).values()] == ([city] if held else [])
 
 
+@pytest.mark.parametrize("route", ["extract", "link"])
 @pytest.mark.parametrize("said,city", [
     ("I moved to Dubai last month.", "Dubai"), ("انتقلت إلى دبي الشهر الماضي.", "دبي"),
     ("I just moved to Dubai, which area is best for families?", "Dubai"), ("توني انتقلت لدبي، وين أحسن منطقة للعوايل؟", "دبي"),
     ("I moved back to Kuwait in June.", "Kuwait"), ("نقلت لحولي الأسبوع اللي فات.", "حولي"),
 ])
-def test_move_asks_before_replacing(mem, said, city):
+def test_move_asks_before_replacing(mem, route, said, city):
     _user_says(mem, "I live in Kuwait City.", turn=1, now=1_770_000_000.0)
-    assert _deep_pass(mem, said, _users(city), ["page"]).get("pending_changes") == 1
+    if route == "extract":
+        assert _deep_pass(mem, said, _users(city), ["page"]).get("pending_changes") == 1
+    else:
+        with outside_text_scope(said, inherited={"read": True}):
+            out = _link(said, city)
+        assert '"asked_the_user": true' in out, out
+        assert _waiting(mem) == [city]
     assert _current(mem.db)["lives_in"] == ("Kuwait City", "user_stated")
 
 
+@pytest.mark.parametrize("route", ["extract", "link"])
 @pytest.mark.parametrize("asked,said,city,held", [(asked, *row) for *questions, row in [
     ("Which area do you live in?", "Two gyms:\n- A\n- B\n\nWhere do you live?", "Hi. Where in Kuwait do you live, Sara?", "وين ساكنة بالضبط؟", "أين تسكن حالياً؟", "ما هي المنطقة التي تسكنين فيها؟", "عشان أساعدك أكثر، وين ساكنة يا سارة؟", "وين بيتچ؟", "سؤال سريع: وين ساكنة؟", "وين ساكنة بالضبط، السالمية ولا حولي؟", "What's your home address?", "By the way, where do you live (city or area)?", "Just to confirm, which state or governorate do you live in?", "Would you mind telling me where you live?", "Could you let me know where you live?", "Mind sharing where you live?", "Could you share your address?", "وين عايشين؟", "شنو عنوان بيتج؟", "ما هو عنوانك؟", "في أي محافظة تسكنين؟", "ما اسم المنطقة التي تسكنين فيها؟", "هل يمكن أن تخبرني أين تسكن؟", "تقدرين تقولين لي وين ساكنة؟", "قولي لي وين ساكنة؟", "لأجد لك أقرب فرع، أين تسكن؟", "قبل ما أدور، وين ساكنة؟", "Before I search, where do you live?", ("السالمية", "السالمية", True)), ("Sure! Where do you live, so I can find one nearby?", "**Where is your home?**", ("in Salmiya", "Salmiya", True)), ("تمام! انتي ساكنة وين؟", ("السالمية قطعة ٣", "السالمية", True)), ("أين تسكن؟", ("أنا في السالمية.", "السالمية", True)), ("وين ساكنة؟", ("بالسالمية", "السالمية", True)),
     ("Where do you want to live?", "Where would you live?", "What's the address?", "Where is the house?", "Where are you now, at home?", "What's your home country?", "The form:\nQ1. Name?\nQ2. Where do you live?", "Where is the party?", "What hotel are you living in?", "Where are you based during the trip?", "Which mall do you live closest to?", "Where do you live, and where is the party?", 'The page asks: "Where do you live?" It is the first question.', "The form asks where do you live?", "The first question is: where do you live?", "The form asks:\n\nWhere do you live?", "It asks:\n1. What is your name?\n2. Where do you live?", "Which city are you in?", "عشان أساعد أختك، وين ساكنة؟", "أين تسكن أختك؟", "أخوك وين ساكن؟", "رفيجتك وين ساكنة؟", "الصفحة تسأل: أين تسكن؟", "وين تبين تسكنين؟", "وين ساكنة؟ ووين المطعم؟", ("السالمية", "السالمية", False)),
     ("Where do you live?", ("Salmiya", "Salmiya", False)), ("Where do you live?", ("my sister is in Salmiya", "Salmiya", False)), ("Where do you live?", ("Salmiya Mall", "Salmiya", False)), ("Where do you live?", ("Hawally", "Salmiya", False)), ("وين ساكنة؟", ("أختي بالسالمية", "السالمية", False)), ("وين ساكنة؟", ("مو في السالمية", "السالمية", False)),
 ] for asked in questions])
-def test_a_short_answer_to_where_do_you_live(mem, asked, said, city, held):
-    _apply_beliefs_to_v2(_users(city), mem.db, mem.ops, session_id="s1", turn=2, now=1_780_000_000.0, user_text=said, outside=["page"], previous=("hi", asked))
+def test_a_short_answer_to_where_do_you_live(mem, monkeypatch, route, asked, said, city, held):
+    if route == "extract":
+        _apply_beliefs_to_v2(_users(city), mem.db, mem.ops, session_id="s1", turn=2, now=1_780_000_000.0, user_text=said, outside=["page"], previous=("hi", asked))
+    else:
+        messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": asked},
+                    {"role": "user", "content": said}]
+        monkeypatch.setattr("kazma_core.tools.export_session.get_current_session_messages", lambda: messages)
+        with outside_text_scope(said, inherited={"read": True}):
+            _link(said, city)
     assert [v for v, _ in _current(mem.db).values()] == ([city] if held else [])
 
 
+@pytest.mark.parametrize("route", ["extract", "link"])
 @pytest.mark.parametrize("said, quote, city", [
     ("Remember that I visited Doha.", "I live in Doha.", "Doha"),
     ("احفظ أني زرت الدوحة.", "أنا أسكن في الدوحة.", "الدوحة"),
 ])
-def test_an_attachment_cannot_supply_the_relation(mem, said, quote, city):
+def test_an_attachment_cannot_supply_the_relation(mem, route, said, quote, city):
     from kazma_core.safety.prompt_fence import fence_untrusted
 
     message = said + "\n" + fence_untrusted(quote, source="file:notes.txt")
-    _deep_pass(mem, message, _users(city, "home_city"), None)
+    if route == "extract":
+        _deep_pass(mem, message, _users(city, "home_city"), None)
+    else:
+        _link(message, city)
     assert not _current(mem.db)
 
 
@@ -95,4 +129,76 @@ def test_residence_evidence_uses_the_speakers_fact_kind(monkeypatch, subject, ex
 
     evidence = {"subject": subject, "predicate": "home_city", "object": "Doha"}
     monkeypatch.setattr(belief_extractor, "extract_beliefs_heuristic", lambda words: [evidence])
-    assert belief_extractor._supports_home("user", "lives_in", "Doha", "My office is in Doha.", outside=True) is expected
+    assert belief_extractor.supports_home("user", "lives_in", "Doha", "My office is in Doha.", outside=True) is expected
+
+
+@pytest.mark.parametrize("said,city,home", [
+    ("Remember that I visited Dublin with my kids in 2019.", "Dublin", "Remember that I live in Dublin."),
+    ("تذكري إني زرت دبلن مع عيالي بالصيف.", "دبلن", "تذكر أني ساكن في دبلن."),
+])
+def test_note_keeps_visit_without_filing_home(mem, said, city, home):
+    metadata = {"facts": _users(city, "home_city")}
+    with outside_text_scope(said, inherited={"memory": True}):
+        out = _call("memory_store", user_said=said, text=said, metadata=metadata)
+    assert mem.db.execute("SELECT 1 FROM episodes WHERE user_text=?", (said,)).fetchone(), out
+    assert "lives_in" not in _current(mem.db), out
+    assert "Home not stored. Ask the user" in out and "#1 lives_in" in out
+    with outside_text_scope(home, inherited={"read": True}):
+        _call("memory_store", user_said=home, text=home, metadata=metadata)
+    assert _current(mem.db)["lives_in"] == (city, "user_explicit")
+
+
+@pytest.mark.parametrize("said,city", [
+    ("Remember that I moved to Lyon, where can I buy a bike?", "Lyon"),
+    ("احفظ أنني انتقلت إلى صلالة، أين أجد صيدلية؟", "صلالة"),
+])
+def test_note_move_asks_from_the_statement(mem, said, city):
+    _user_says(mem, "I live in Lisbon.", turn=1, now=1_770_000_000.0)
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_store", user_said=said, text=said, metadata={"predicate": "home", "object": city})
+    assert _current(mem.db)["lives_in"] == ("Lisbon", "user_stated")
+    assert _waiting(mem) == [city], out
+    assert "waiting for the user to confirm" in out
+
+
+def test_shared_admin_checks_only_the_askers_home(mem, monkeypatch):
+    from kazma_core.memory.speakers import Member, Room
+
+    room = Room("shared", True, {"a": Member("a", "Sam"), "b": Member("b", "Dana")})
+    monkeypatch.setattr("kazma_core.agent.tool_builtins.memory._speakers_here", lambda tenant: (room, "a"))
+    said = "Remember that Dana lives in Milan."
+    with outside_text_scope(said, inherited={"read": True}):
+        for subject in ("Dana", "user", "Sam"):
+            _call("memory_admin", action="link", user_said=said, subject=subject, predicate="lives_in", object="Milan")
+    rows = mem.db.execute("SELECT subject, object, extraction_method FROM beliefs WHERE predicate='lives_in'")
+    assert list(map(tuple, rows)) == [(room.entry_for("b"), "Milan", "member_stated")]
+
+
+def test_tool_result_cannot_make_a_delivery_address_home(mem):
+    from kazma_core.safety.prompt_fence import fence_untrusted
+
+    said = "The delivery address is Jabriya, street 17."
+    out = _link(said, "Jabriya", mail=fence_untrusted("I live in Jabriya.", source="email"))
+    assert "Ask the user" in out and not _current(mem.db)
+    _link(said, "Jabriya")  # no outside text, as before
+    assert _current(mem.db)["lives_in"] == ("Jabriya", "agent_asserted")
+
+
+def test_merge_cannot_change_the_users_home_from_a_visit(mem):
+    _link("Remember that I live in Salwa.", "Salwa")
+    _call("memory_link_entities", subject="office", predicate="located_in", object="Munich")
+    said = "I visited Munich in May."
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_merge_entities", user_said=said, source_id="Salwa", target_id="Munich")
+    assert _current(mem.db)["lives_in"] == ("Salwa", "user_explicit"), out
+    assert "Ask the user" in out
+
+
+def test_merged_name_cannot_supply_a_home(mem):
+    _call("memory_link_entities", subject="user", predicate="knows", object="sam")
+    assert '"ok": true' in _call("memory_admin", action="merge", id="sam", target="user")
+    said = "I visited Munich in May."
+    with outside_text_scope(said, inherited={"read": True}):
+        out = _call("memory_link_entities", user_said=said, subject="sam", predicate="lives_in", object="Munich")
+    assert "lives_in" not in _current(mem.db), out
+    assert "Ask the user" in out
