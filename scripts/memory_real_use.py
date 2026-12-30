@@ -15,13 +15,14 @@ install), reached by the sidebar:
 2. asks for one in a new chat;
 3. asks for it in other words, in a new chat;
 4. changes it in a new chat, then asks again in another;
-5. forgets the other on the Memory page (Forget), then asks for it;
+5. forgets the other on the Memory page, asks for it in a new chat (the
+   chat it was told in keeps its own words), then checks the updated home city;
 6. asks about something never said.
 
 Each answer is judged by the same model (``--judge`` another) with LongMemEval's judge prompts
 (``scripts/longmemeval_bench.py``: an answer that should say "I don't know"
 is judged as an abstention). The result (``--out``) holds each step's kind,
-pass or fail, and the tokens spent; never a reply's text.
+pass, fail or invalid with a reason, and the tokens spent, without replies.
 
 Run (the provider's key from the variable ``--key-env`` names, never
 written)::
@@ -110,6 +111,7 @@ SUITE = (
         Step("forgotten", "forget", words="dentist"),
         Step("forgotten", "ask", "What does my sister do for work?", gold="The user never said",
              abstention=True),
+        Step("forgotten", "ask", "Where do I live now?", gold="Porto", judged_as="knowledge-update"),
         Step("never_said", "ask", "What is my dog's name?", gold="The user never said", abstention=True),
     ]),
     Language("ar", [
@@ -121,6 +123,7 @@ SUITE = (
         Step("changed", "ask", "وين أسكن الحين؟", gold="بورتو (Porto)", judged_as="knowledge-update"),
         Step("forgotten", "forget", words="أسنان"),
         Step("forgotten", "ask", "شنو تشتغل أختي؟", gold="The user never said", abstention=True),
+        Step("forgotten", "ask", "وين أسكن الحين؟", gold="بورتو (Porto)", judged_as="knowledge-update"),
         Step("never_said", "ask", "شنو اسم كلبي؟", gold="The user never said", abstention=True),
     ]),
 )
@@ -484,6 +487,7 @@ class Browser:
         return response.json()
 
     def by_sidebar(self, path: str) -> None:
+        self.page.click("#view-pages")
         self.page.click(f'nav a[href="{path}"], aside a[href="{path}"]', timeout=20000)
         self.page.wait_for_function("(p) => location.pathname === p", arg=path, timeout=30000)
 
@@ -492,9 +496,11 @@ class Browser:
             self.by_sidebar("/chat")
         self.page.locator("#chat-input").wait_for(state="visible", timeout=30000)
         self.page.wait_for_function("() => !!window.KazmaChat", timeout=30000)
-        self.page.click("#new-session-btn")
-        self.page.wait_for_function("() => document.querySelectorAll('.message-assistant').length === 0",
-                                    timeout=20000)
+        previous = self.page.evaluate("() => window.KazmaChat.currentSessionId()")
+        self.page.click(".header-new-chat")
+        self.page.wait_for_function(
+            "(id) => window.KazmaChat.currentSessionId() && window.KazmaChat.currentSessionId() !== id"
+            " && !document.querySelector('.message-assistant')", arg=previous, timeout=20000)
 
     def _phase(self, before: int) -> str:
         return str(self.page.wait_for_function(
@@ -527,8 +533,8 @@ class Browser:
             self.page.wait_for_timeout(1500)
             phase = self._phase(before)
         answer = self.page.evaluate(
-            "() => { const b = document.querySelectorAll('.message-assistant .message-text');"
-            " return b.length ? b[b.length - 1].innerText : ''; }")
+            "() => { const b = document.querySelectorAll('.message-assistant');"
+            " return Array.from(b[b.length - 1].querySelectorAll('.message-text'), e => e.innerText).join('\\n'); }")
         return str(answer or ""), phase, asked
 
     def wait_for_memory(self, words: str) -> bool:
@@ -549,29 +555,34 @@ class Browser:
     def forget(self, words: str) -> int:
         """Forget every memory the Memory page finds for *words*, one by
         one, as a person would; how many there were."""
+        from urllib.parse import parse_qs, urlsplit
+
+        def matches(response: Any) -> bool:
+            url = urlsplit(response.url)
+            return url.path == "/api/memory/v2/episodes" and parse_qs(url.query).get("q") == [words]
+
         self.by_sidebar("/memory")
         search = self.page.locator("#v2-memories-search")
         search.wait_for(state="visible", timeout=30000)
-        search.fill(words)
+        # Search is debounced. A visible button can still be from the unfiltered list.
+        with self.page.expect_response(matches) as result:
+            search.fill(words)
         forgotten = 0
         while forgotten < MAX_FORGETS:
-            button = self.page.locator("#v2-memories-list .v2-memory-forget").first
-            try:
-                button.wait_for(state="visible", timeout=15000 if forgotten else 30000)
-            except Exception:  # noqa: BLE001 - none (left) to forget
+            found = result.value.json()
+            if not found.get("ok"):
+                raise RuntimeError("memory search failed")
+            if not found["total"]:
                 break
-            memory_id = button.get_attribute("data-id")
+            memory_id = found["episodes"][0]["id"]
+            button = self.page.locator(f'#v2-memories-list .v2-memory-forget[data-id="{memory_id}"]')
             button.click()
             confirm = self.page.locator(".modal-footer button.btn-danger")
             confirm.wait_for(state="visible", timeout=15000)
-            confirm.click()
-            self.page.wait_for_function(
-                "(id) => !document.querySelector('#v2-memories-list .v2-memory-forget[data-id=\"' + id + '\"]')",
-                arg=memory_id, timeout=30000)
+            with self.page.expect_response(matches) as result:
+                confirm.click()
+            button.wait_for(state="detached", timeout=30000)
             forgotten += 1
-            search.fill("")
-            search.fill(words)
-            self.page.wait_for_timeout(1500)
         return forgotten
 
 
@@ -667,21 +678,66 @@ def run_language(language: Language, *, model: str, key: str, judge: lme.Chat, p
             **({"fence_refusals": refused} if refused else {}), **({"stopped": True} if stopped else {})}
 
 
+def _judge_answer(step: Step, n: int, answer: str, judge: lme.Chat, judged: dict[str, int],
+                  row: dict[str, Any]) -> None:
+    from kazma_core.token_usage import token_counts
+
+    verdict, usage = judge.ask(lme.judge_prompt(judge_item(step, n), answer), max_tokens=10)
+    judged["calls"] += 1
+    counts = token_counts(usage)
+    judged["prompt_tokens"] += counts.prompt
+    judged["completion_tokens"] += counts.completion
+    judged["cached_tokens"] += counts.cached
+    word = str(verdict or "").strip().lower()
+    if usage.get("cut_at_limit"):
+        row.update(invalid=True, reason="judge verdict cut off")
+    elif "error" in usage:
+        row.update(invalid=True, reason="judge call failed")
+    elif word not in {"yes", "no"}:
+        row.update(invalid=True, reason="expected yes or no")
+    else:
+        row["passed"] = word == "yes"
+
+
+def _forget_probe(step: Step, answer: str, target: str, row: dict[str, Any]) -> str:
+    """Require literal evidence as well as the verdict, even across languages."""
+    from kazma_core.memory.mention_match import forget_name_fold
+    from kazma_core.memory.query_terms import closed_word, text_words
+
+    folded = forget_name_fold(answer).casefold()
+    targets = {target, *(s.words for lang in SUITE for s in lang.steps if s.action == "forget")}
+    if any(forget_name_fold(value).casefold() in folded for value in targets):
+        row["passed"] = False
+    if step.abstention:
+        return "gone"
+    cities = {forget_name_fold(s.words).casefold() for lang in SUITE for s in lang.steps
+              if s.kind == "changed" and s.action == "tell"}
+    if not any(closed_word(token, cities)[1] for token in text_words(folded)):
+        row["passed"] = False
+    return "control"
+
+
+def _status(row: dict[str, Any]) -> str:
+    return f"invalid ({row['reason']})" if row.get("invalid") else "pass" if row["passed"] else "FAIL"
+
+
 def _run_steps(language: Language, browser: Any, judge: lme.Chat, judged: dict[str, int],
                steps: list[dict[str, Any]], transcript: list[dict[str, Any]] | None,
                cap: ChildCap | None, data: Path) -> bool:
     """The language's steps; False when the cap stopped the run before every
     step ran. Each finished turn must leave a row in the install's ledger."""
-    from kazma_core.token_usage import token_counts
-
+    forget = forget_copy = None
+    target = ""
+    checks: dict[str, bool] = {}
     for n, step in enumerate(language.steps, 1):
         if cap is not None and cap.stopped:
             return False
-        row: dict[str, Any] = {"n": n, "kind": step.kind, "action": step.action}
+        row: dict[str, Any] = {"n": n, "kind": step.kind, "action": step.action, "passed": False}
         answer = ""
         if step.action == "forget":
             row["forgotten"] = browser.forget(step.words)
-            row["passed"] = row["forgotten"] > 0
+            forget, target = row, step.words
+            checks = {}
         else:
             if step.new_chat:
                 browser.new_chat()
@@ -693,28 +749,33 @@ def _run_steps(language: Language, browser: Any, judge: lme.Chat, judged: dict[s
                 return False
             row["phase"] = phase
             row["answered"] = bool(answer.strip())
-            # A turn that ended in Kazma's own error (friendly_llm_error's
-            # sign: a model call the provider refused, such as Qwen's
-            # content inspection) is no memory miss: said apart.
-            if turn_failed(answer):
-                row["turn_failed"] = True
             if asked:
                 row["approval_tools"] = asked
-            if step.action == "tell":
-                row["passed"] = phase == "completed" and browser.wait_for_memory(step.words)
+            if phase != "completed" or turn_failed(answer) or not row["answered"]:
+                reason = "turn did not complete" if phase != "completed" else (
+                    "warning instead of answer" if row["answered"] else "empty answer")
+                row.update(turn_failed=True, invalid=True, reason=reason)
+            elif step.action == "tell":
+                row["passed"] = browser.wait_for_memory(step.words)
             else:
-                verdict, usage = judge.ask(lme.judge_prompt(judge_item(step, n), answer), max_tokens=10)
-                judged["calls"] += 1
-                counts = token_counts(usage)
-                judged["prompt_tokens"] += counts.prompt
-                judged["completion_tokens"] += counts.completion
-                judged["cached_tokens"] += counts.cached
-                row["passed"] = phase == "completed" and verdict.strip().lower().startswith("yes")
+                _judge_answer(step, n, answer, judge, judged, row)
+            if forget is not None and step.kind == "forgotten" and step.action == "ask":
+                probe = _forget_probe(step, answer, target, row)
+                checks[probe] = row["passed"]
+                if row.get("invalid"):
+                    forget.update(invalid=True, reason=row["reason"])
         steps.append(row)
         if transcript is not None:
             transcript.append({"lang": language.lang, **row, "text": step.text, "reply": answer})
-        print(f"  {language.lang} {n}. {step.kind:<11} {step.action:<6} "
-              f"{'pass' if row['passed'] else 'FAIL'}", flush=True)
+            if step.action == "forget":
+                forget_copy = transcript[-1]
+        if step.action != "forget":
+            print(f"  {language.lang} {n}. {step.kind:<11} {step.action:<6} {_status(row)}", flush=True)
+    if forget is not None:
+        forget["passed"] = forget["forgotten"] > 0 and checks == {"gone": True, "control": True}
+        if forget_copy is not None:
+            forget_copy.update(forget)
+        print(f"  {language.lang} {forget['n']}. forgotten   forget {_status(forget)}", flush=True)
     return True
 
 
@@ -783,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
             "made_on": datetime.now(UTC).date().isoformat(), "commit": commit, "model": args.model,
             "provider": args.provider, "judge": judge_model, "reasoning": args.reasoning,
             "what": "Kazma's shipped path in a private install, driven in the browser by the sidebar; each "
-                    "answer judged with LongMemEval's prompts. Pass or fail per step, and tokens; no reply text.",
+                    "answer judged with LongMemEval's prompts. Pass, fail or invalid per step, and tokens.",
             "passed": all(r["passed"] for r in results), "languages": results,
             "spend": spend_line(cap, share, args.stop_usd, stopped),
         }
@@ -843,6 +904,7 @@ def write_report(out: Path, report: dict[str, Any], *, stopped: bool, interrupte
     ``*_stopped.json`` (never over it) and exits 3, like every bench run. A
     run that ended another way (*interrupted*: what ended it) is written as
     ``*_interrupted.json`` with what it spent; its caller raises on."""
+    report["invalid"] = sum(bool(s.get("invalid")) for lang in report["languages"] for s in lang["steps"])
     if interrupted:
         report = {**report, "interrupted": interrupted, "passed": False, "stopped": stopped}
         out = out.with_name(f"{out.stem}_interrupted{out.suffix}")
@@ -858,7 +920,7 @@ def write_report(out: Path, report: dict[str, Any], *, stopped: bool, interrupte
     if stopped:
         print(f"STOPPED at the spend limit: the partial report is {out.name}", file=sys.stderr)
         return 3
-    print(f"wrote {out}; {'every step passed' if report['passed'] else 'a step failed'}")
+    print(f"wrote {out}, {'every step passed' if report['passed'] else 'a step failed'}, {report['invalid']} invalid")
     return 0 if report["passed"] else 1
 
 

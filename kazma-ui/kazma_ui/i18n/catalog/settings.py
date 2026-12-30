@@ -2776,6 +2776,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "حقن مكتبة المعرفة في كل دور محادثة (مع الذاكرة الشخصية)",
         "en": "Inject Knowledge Library into every chat turn (with personal memory)",
     },
+    "settings.memory_kb_load_failed": {
+        "ar": "تعذّر تحميل إعدادات المعرفة وذاكرة المحادثة المحفوظة.",
+        "en": "Could not load the saved Knowledge and chat memory settings.",
+    },
     "settings.memory_kb_merge_hint": {
         "ar": "دمج مكتبة المعرفة في مسار المحادثة (حقن موسوم). المخازن تبقى منفصلة: لا يُحفظ نص المكتبة في ذاكرة المحادثة، والنتائج مسيّجة كمستندات غير موثوقة.",
         "en": "Merge Knowledge Library into the chat path (labeled inject). Stores stay separate: library text is never saved into chat memory, and hits are fenced as untrusted docs.",

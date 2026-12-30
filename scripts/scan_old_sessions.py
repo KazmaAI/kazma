@@ -13,9 +13,8 @@ a shared space files a fact under its speaker, and a first-person fact whose
 speaker is not known is not filed. It used to file every space's chats under
 one ``--tenant-id``, the owner's when none was named.
 
-Idempotent: beliefs are tagged with ``extraction_method='retroactive_scan'``
-so re-running never duplicates. Uses the same ``_NEVER_SUPERSEDE_PATTERNS``
-protection as the live pipeline so reminder beliefs won't be lost again.
+Each turn keeps its original time and outside sources; one that already yielded scan facts is skipped.
+A saved step has no times, so a chat the store holds is read from the store alone.
 
 Usage:
 
@@ -47,8 +46,9 @@ import logging
 import sqlite3
 import sys
 from collections import deque
+from collections.abc import Container
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                     handlers=[logging.StreamHandler(sys.__stderr__)])
@@ -77,11 +77,12 @@ def resolve_memory_dbs() -> tuple[str, str]:
 
 def load_snapshots_sessions(
     db_path: str, *, max_sessions: int | None = None, since: str | None = None,
-    tenant_id: str | None = None,
+    tenant_id: str | None = None, stored: Container[str] = (),
 ) -> list[dict[str, Any]]:
     """Load latest snapshot state for each thread from snapshots.db, with the
     space the thread's record names (a thread with none is from before
-    Spaces: its state's, else the owner's)."""
+    Spaces: its state's, else the owner's). The threads in *stored* are left
+    to the chat store, which knows when each message was said."""
     from kazma_core.spaces.scope import space_of_record
     from kazma_core.spaces.threads import record_of
 
@@ -122,7 +123,7 @@ def load_snapshots_sessions(
                 st, messages = {}, []
             record = record_of(r["thread_id"])
             space = record.space_id if record is not None else space_of_record(st.get("tenant_id"))
-            if tenant_id not in (None, space):
+            if tenant_id not in (None, space) or r["thread_id"] in stored:
                 continue
             if max_sessions and len(sessions) >= max_sessions:
                 break
@@ -143,17 +144,19 @@ def load_snapshots_sessions(
 
 def load_sessions(
     db_path: str | None = None, *, max_sessions: int | None = None, since: str | None = None,
-    tenant_id: str | None = None,
+    tenant_id: str | None = None, seen: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The chats of the store in use (Postgres, or ``chat_sessions.db``; a save
     the store refused counts), each with its space; *db_path* reads that
-    SQLite file instead. Newest first."""
+    SQLite file instead. Newest first. *seen* gets every thread it passes."""
     from kazma_core.memory.chat_history import sessions_changed_since
 
     sessions: deque[dict[str, Any]] = deque(maxlen=max_sessions or None)  # the newest: they come oldest first
     after = (since or "", "")
     while page := sessions_changed_since(after, limit=200, sqlite_path=Path(db_path) if db_path else None):
         after = (page[-1]["updated_at"], page[-1]["session_id"])
+        if seen is not None:
+            seen.update(row["thread_id"] or row["session_id"] for row in page)
         sessions.extend(
             {**row, "thread_id": row["thread_id"] or row["session_id"], "title": ""}
             for row in page
@@ -163,63 +166,49 @@ def load_sessions(
 
 
 def extract_turn_pairs(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """Extract (user_text, assistant_text) pairs from a message list."""
-    return [(user, answer) for user, answer, _author, _uid in extract_turns(messages)]
+    """The same questions and final replies for the dry run as for extraction."""
+    return [(turn.user, turn.answer) for turn in extract_turns(messages)]
 
 
-def extract_turns(messages: list[dict[str, Any]]) -> list[tuple[str, str, str, str]]:
-    """Extract (user_text, assistant_text, author, turn id) from a message
-    list: the account that asked, as the chat store recorded it (Spaces
-    S1-08), or ""; the id its user row carries (``agent/turn_identity.py``,
-    2026-12), or "" for a row from before ids.
+#: ``pair``: its number among the answered questions, 0 when it has no answer.
+_Turn = NamedTuple("_Turn", [("user", str), ("answer", str), ("author", str), ("uid", str), ("number", int),
+                             ("when", float | None), ("outside", list[str]), ("forms", tuple[str, ...]), ("pair", int)])
 
-    Groups consecutive user→assistant turns. Skips slash commands and
-    system/tool messages.
-    """
+
+def _pair_numbers(messages: list[dict[str, Any]]) -> dict[int, int]:
+    """``turn number -> its number among the answered questions``: a fact scanned before 2026-12-30 has that one."""
     from kazma_core.agent.steer import is_steer_row, opens_turn
-    from kazma_core.agent.turn_identity import uid_of
+    from kazma_core.memory.chat_history import normalize_message
+    from kazma_core.memory.consolidator import message_text
 
-    turns: list[tuple[str, str, str, str]] = []
-    user_text = author = uid = ""
-    for msg in messages:
-        if is_steer_row(msg):
-            continue  # part of the turn it steers, never a turn of its own (2026-12)
-        role = msg.get("role", "")
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            # Multimodal: take first text part
-            content = " ".join(
-                p.get("text", "") for p in content
-                if isinstance(p, dict) and p.get("type") in (None, "text")
-            )
-        content = str(content or "").strip()
-        if not content:
-            continue
-
-        if opens_turn(msg):
-            # Skip slash commands
-            if content.startswith("/"):
-                continue
-            user_text = content
-            author = str(msg.get("author") or "")
-            uid = uid_of(msg)
-        elif role == "assistant" and user_text:
-            turns.append((user_text, content, author, uid))
-            user_text = author = uid = ""
-    return turns
+    pairs: dict[int, int] = {}
+    number = asked = 0
+    for msg in map(normalize_message, messages or []):
+        opens, text = opens_turn(msg), message_text(msg.get("content")).strip()
+        number += 1 if opens or is_steer_row(msg) else 0
+        if opens and text and not text.startswith("/"):
+            asked = number
+        elif asked and text and msg.get("role") == "assistant":
+            pairs[asked], asked = len(pairs) + 1, 0
+    return pairs
 
 
-def turns_said_here(session: dict[str, Any], copied: dict[str, float]) -> list[tuple[int, str, str, str, str]]:
-    """``(turn number, user text, assistant text, author, turn id)`` of the session's
-    turns. A chat copied here from another space (Spaces S2-12; *copied*:
-    ``threads.copied_threads``) gives only the turns asked since, as turn
-    reconcile does: the rest was said there."""
-    from kazma_core.memory.chat_history import said_since
+def extract_turns(messages: list[dict[str, Any]]) -> list[_Turn]:
+    """Use reconciliation's numbering and sources, with the live writer's wording."""
+    from kazma_core.memory.turn_reconcile import _read_turns
 
-    every = extract_turns(session["messages"])
+    pairs = _pair_numbers(messages)
+    # steer.turn_forms: the original question first, then the one with the steers' words when present.
+    return [_Turn(forms[1] if len(forms) > 1 else question, answer, author or "", uid, number, when, outside, forms,
+                  pairs.get(number, 0))
+            for number, question, answer, when, author, outside, uid, forms in _read_turns(messages)]
+
+
+def turns_said_here(session: dict[str, Any], copied: dict[str, float]) -> list[_Turn]:
+    """A copied chat contributes only turns known to have opened here."""
     since = copied.get(str(session.get("thread_id") or session["session_id"]))
-    turns = every if since is None else extract_turns(said_since(session["messages"], since))
-    return [(number, *turn) for number, turn in enumerate(turns, start=1 + len(every) - len(turns))]
+    return [turn for turn in extract_turns(session["messages"])
+            if since is None or (turn.when is not None and turn.when >= since)]
 
 
 def run_heuristic_extraction(
@@ -230,9 +219,7 @@ def run_heuristic_extraction(
     *,
     session_id: str,
     turn: int,
-    tenant_id: str,
-    said_by: str | None = None,
-    turn_uid: str = "",
+    **source: Any,
 ) -> int:
     """Run heuristic belief extraction on one turn (named by its id,
     *turn_uid*, when its stored row has one). Returns count of beliefs extracted."""
@@ -246,10 +233,8 @@ def run_heuristic_extraction(
             assistant_text,
             session_id=session_id,
             turn=turn,
-            turn_uid=turn_uid,
-            tenant_id=tenant_id,
-            said_by=said_by,
             extraction_method="retroactive_scan",
+            **source,
         )
         return stats.get("applied", 0)
     except Exception as e:
@@ -265,10 +250,8 @@ async def run_llm_extraction(
     *,
     session_id: str,
     turn: int,
-    tenant_id: str,
-    said_by: str | None = None,
     ignore_filler: bool = False,
-    turn_uid: str = "",
+    **source: Any,
 ) -> int:
     """Run LLM belief extraction on one turn (named by its id, as
     :func:`run_heuristic_extraction`). Returns count of beliefs extracted."""
@@ -282,10 +265,8 @@ async def run_llm_extraction(
             assistant_text,
             session_id=session_id,
             turn=turn,
-            turn_uid=turn_uid,
-            tenant_id=tenant_id,
-            said_by=said_by,
             extraction_method="retroactive_scan",
+            **source,
             use_llm=True,
             ignore_filler=ignore_filler,
         )
@@ -308,6 +289,53 @@ def _binding(space: str, author: str) -> Any:
     return _persons_binding("micro_consolidation", space, author)
 
 
+def _facts_of(conn: sqlite3.Connection, space: str, keys: list[str]) -> list[sqlite3.Row]:
+    """Every fact of the chat *keys* (``here``), and each of the space's facts that is ``over``: when it was
+    forgotten, or removed or ended with no later value in its place. The archived ones too."""
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    names = ("supersedes_id", "source_turn", "extraction_method", "metadata_json", "subject", "predicate", "object",
+             "source_session", "valid_until")
+    archived = ", ".join(f"json_extract(o, '$.{name}')" for name in names)
+    return cursor.execute(
+        f"WITH facts AS (SELECT id, {', '.join(names)} FROM beliefs WHERE tenant_id = :space "  # nosec B608 - fixed names
+        f"UNION ALL SELECT id, {archived} FROM (SELECT id, CASE WHEN json_valid(original_belief_json) "
+        "THEN original_belief_json END AS o FROM beliefs_archive WHERE tenant_id = :space)) "
+        "SELECT *, COALESCE(json_extract(meta, '$.turn_uid'), '') AS uid, COALESCE(json_extract(meta, '$.turn_sha'), "
+        "'') AS sha, COALESCE(json_extract(meta, '$.forgotten.at'), CASE WHEN id NOT IN (SELECT supersedes_id FROM "
+        "facts WHERE supersedes_id IS NOT NULL) THEN valid_until END) AS over FROM (SELECT *, source_session IN "
+        "(SELECT value FROM json_each(:chat)) AS here, CASE WHEN json_valid(metadata_json) THEN metadata_json END "
+        "AS meta FROM facts) WHERE here OR over IS NOT NULL", {"space": space, "chat": json.dumps(keys)}).fetchall()
+
+
+def _passes(conn: sqlite3.Connection, space: str, session_id: str, keys: list[str], turn: _Turn,
+            facts: list[sqlite3.Row]) -> tuple[str, set[tuple[str, ...]]]:
+    """What the turn still needs: ``""`` nothing (forgotten, or scanned under either of its numbers), ``"quick"``
+    when it has outside facts alone (the person's own may be missing), else ``"all"``; and the facts that were
+    over after it was said, which it does not give back."""
+    from kazma_core.memory.forget import question_shas, refuses_write
+    from kazma_core.memory.forget_by_text import fact_marks
+    from kazma_core.memory.tenant_view import ledger_reach
+
+    hashes, when = tuple(sha for form in turn.forms for sha in question_shas(form)), turn.when or 0.0
+    over = [fact for fact in facts if (fact["over"] or 0.0) > when]
+    # A forgotten fact holds no value: its question's hash and the marks of the forgotten words are left.
+    marks = {row[0] for row in conn.execute("SELECT fact_key FROM memory_fact_keepouts WHERE tenant_id IN (?, ?) "
+                                            "AND forgotten_at > ?", (*ledger_reach(space), when))}
+    sizes = {int(mark[1:mark.index(":")]) for mark in marks if mark.startswith("w")}
+    if (marks & fact_marks(turn.forms, sizes=sizes, salt=space)
+            or {fact["sha"] for fact in over if not fact["object"]} & ({*hashes} - {*question_shas("")})
+            or refuses_write(conn, tenant_id=space, session_id=session_id, turn_number=turn.number, user_text=turn.user,
+                             keys=keys, turn_uid=turn.uid, question_hashes=() if turn.uid else hashes)):
+        return "", set()
+    # Before ids: a fact with no question hash has the number among answered questions.
+    held = {fact["extraction_method"] for fact in facts if fact["here"] and fact["uid"] == turn.uid and (
+        turn.uid or (fact["sha"] in hashes and fact["source_turn"] in (turn.number, turn.pair) if fact["sha"]
+                     else fact["extraction_method"] == "retroactive_scan" and fact["source_turn"] == turn.pair))}
+    need = next((n for method, n in (("retroactive_scan", ""), ("outside_text", "quick")) if method in held), "all")
+    return need, {(f["subject"], f["predicate"], str(f["object"]).casefold()) for f in over if f["object"]}
+
+
 async def scan_session(
     primary_conn: sqlite3.Connection,
     ops_conn: sqlite3.Connection,
@@ -316,63 +344,46 @@ async def scan_session(
     use_llm: bool = False,
     ignore_filler: bool = False,
 ) -> dict[str, int]:
-    """Scan one session, in its own space. Returns stats dict."""
-    from kazma_core.memory.forget import chat_keys, refuses_write
+    """Scan one session in its space, using connections opened with check_same_thread=False."""
+    from kazma_core.memory.forget import chat_keys
     from kazma_core.memory.task_queue import _task_space
     from kazma_core.spaces.scope import space_of_record
     from kazma_core.spaces.threads import copied_threads
 
     space = space_of_record(session.get("tenant_id"))
-    turns = turns_said_here(session, copied_threads())
-    if not turns:
-        return {"turns": 0, "beliefs": 0}
-
+    session_id = session["session_id"]
+    turns = turns_said_here(session, await asyncio.to_thread(copied_threads))
     total_beliefs = 0
     keys: list[str] | None = None
-    for turn_idx, user_text, assistant_text, author, uid in turns:
-        binding = _binding(space, author)
+    facts: list[sqlite3.Row] = []
+    for turn in turns:
+        binding = await asyncio.to_thread(_binding, space, turn.author)
         if binding.dropped or binding.wait:
-            logger.info("  a turn of %s is left out: %s", session["session_id"][:12], binding.dropped or binding.wait)
+            logger.info("  a turn of %s is left out: %s", session_id[:12], binding.dropped or binding.wait)
             continue
         with _task_space(binding):
-            keys = keys if keys is not None else chat_keys(session["session_id"])
-            # A turn the user forgot, or a chat they keep out of memory, gives
-            # no facts -- the snapshots and transcripts still hold the words
-            # (Memory audit M08; Time Travel TT-05). A stored turn with an id
-            # is asked by it (2026-12): a question asked again after the first
-            # was forgotten is a turn of its own.
-            if refuses_write(primary_conn, tenant_id=space, session_id=session["session_id"],
-                             turn_number=turn_idx, user_text=user_text, keys=keys, turn_uid=uid):
+            if keys is None:
+                keys = await asyncio.to_thread(chat_keys, session_id)
+                facts = await asyncio.to_thread(_facts_of, primary_conn, space, keys)
+            passes, over = await asyncio.to_thread(_passes, primary_conn, space, session_id, keys, turn, facts)
+            if not passes:
                 continue
-            # Skip already-scanned turns that actually produced beliefs
-            # (idempotency), in this space: the same id elsewhere is another's.
-            # A turn with an id by it, whatever number it was scanned under.
-            existing = primary_conn.execute(
-                "SELECT COUNT(*) FROM beliefs WHERE tenant_id=? AND source_session=? "
-                "AND extraction_method='retroactive_scan' AND (CASE WHEN ? != '' THEN "
-                "COALESCE(json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.turn_uid'), "
-                "'') = ? ELSE source_turn = ? END)",
-                (space, session["session_id"], uid, uid, turn_idx),
-            ).fetchone()[0]
-            if existing > 0:
-                continue
-            if use_llm:
+            # Zero is an unknown statement day (said_on_iso). None means now.
+            source = dict(session_id=session_id, turn=turn.number, tenant_id=space, said_by=turn.author or None,
+                          turn_uid=turn.uid, now=turn.when or 0.0, outside=turn.outside, not_again=over)
+            if use_llm and passes == "all":
                 total_beliefs += await run_llm_extraction(
-                    primary_conn, ops_conn, user_text, assistant_text,
-                    session_id=session["session_id"], turn=turn_idx, tenant_id=space,
-                    said_by=author or None, ignore_filler=ignore_filler, turn_uid=uid,
+                    primary_conn, ops_conn, turn.user, turn.answer, ignore_filler=ignore_filler, **source,
                 )
             else:
-                total_beliefs += run_heuristic_extraction(
-                    primary_conn, ops_conn, user_text, assistant_text,
-                    session_id=session["session_id"], turn=turn_idx, tenant_id=space,
-                    said_by=author or None, turn_uid=uid,
+                total_beliefs += await asyncio.to_thread(
+                    run_heuristic_extraction, primary_conn, ops_conn, turn.user, turn.answer, **source,
                 )
 
     return {"turns": len(turns), "beliefs": total_beliefs}
 
 
-async def main_async() -> None:
+def _prepare() -> tuple[argparse.Namespace, list[dict[str, Any]], str, str]:
     parser = argparse.ArgumentParser(description="Retroactive V2 belief scanner")
     parser.add_argument("--dry-run", action="store_true", help="Report sessions without extracting")
     parser.add_argument("--use-llm", action="store_true", help="Run LLM deep-pass (slower)")
@@ -384,7 +395,7 @@ async def main_async() -> None:
         "--source",
         choices=["all", "chat_sessions", "snapshots"],
         default="all",
-        help="Source database to scan (default: all)",
+        help="Source database to scan (default: all). A chat the chat store holds is read from there alone",
     )
     args = parser.parse_args()
 
@@ -416,9 +427,10 @@ async def main_async() -> None:
             logger.warning("⚠️ Error checking ModelRegistry LLM client: %s", exc)
 
     sessions: list[dict[str, Any]] = []
+    stored: set[str] = set()
+    cs_sessions = load_sessions(max_sessions=args.max_sessions, since=args.since, tenant_id=args.tenant_id, seen=stored)
 
     if args.source in ("all", "chat_sessions"):
-        cs_sessions = load_sessions(max_sessions=args.max_sessions, since=args.since, tenant_id=args.tenant_id)
         logger.info("Loaded %d sessions from the chat store", len(cs_sessions))
         sessions.extend(cs_sessions)
 
@@ -427,11 +439,16 @@ async def main_async() -> None:
         logger.info("Checking Snapshots DB: %s", snapshots_db)
         if Path(snapshots_db).exists():
             sn_sessions = load_snapshots_sessions(
-                snapshots_db, max_sessions=args.max_sessions, since=args.since, tenant_id=args.tenant_id)
-            logger.info("  Loaded %d threads from snapshots.db", len(sn_sessions))
+                snapshots_db, max_sessions=args.max_sessions, since=args.since, tenant_id=args.tenant_id, stored=stored)
+            logger.info("  Loaded %d threads the chat store does not hold from snapshots.db", len(sn_sessions))
             sessions.extend(sn_sessions)
 
     logger.info("Total sessions/threads found to scan: %d", len(sessions))
+    return args, sessions, primary_db, ops_db
+
+
+async def main_async() -> None:
+    args, sessions, primary_db, ops_db = await asyncio.to_thread(_prepare)
 
     if not sessions:
         logger.info("Nothing to do.")
@@ -448,22 +465,23 @@ async def main_async() -> None:
         return
 
     # Open memory DBs
-    primary_conn = sqlite3.connect(primary_db, check_same_thread=False, isolation_level=None)
+    primary_conn = await asyncio.to_thread(sqlite3.connect, primary_db, check_same_thread=False, isolation_level=None)
     primary_conn.row_factory = sqlite3.Row
-    ops_conn = sqlite3.connect(ops_db, check_same_thread=False, isolation_level=None)
-
+    ops_conn = None
     try:
         from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
 
-        ensure_primary_schema(primary_conn)
-        ensure_ops_schema(ops_conn)
+        ops_conn = await asyncio.to_thread(sqlite3.connect, ops_db, check_same_thread=False, isolation_level=None)
+        await asyncio.to_thread(ensure_primary_schema, primary_conn)
+        await asyncio.to_thread(ensure_ops_schema, ops_conn)
 
         total_sessions = 0
         total_turns = 0
         total_beliefs = 0
         skipped = 0
 
-        for s in sessions:
+        # Oldest first: of two statements with no time, the later chat's stands.
+        for s in sorted(sessions, key=lambda s: str(s["updated_at"] or "")):
             stats = await scan_session(
                 primary_conn, ops_conn, s,
                 use_llm=args.use_llm,
@@ -489,14 +507,14 @@ async def main_async() -> None:
 
         # Show what was extracted
         if total_beliefs > 0:
-            rows = primary_conn.execute(
+            rows = await asyncio.to_thread(lambda: primary_conn.execute(
                 """SELECT subject, predicate, object, predicate_type
                    FROM beliefs
                    WHERE extraction_method='retroactive_scan'
                      AND valid_until IS NULL AND invalidated_at IS NULL
                    ORDER BY valid_from DESC
                    LIMIT 20"""
-            ).fetchall()
+            ).fetchall())
             if rows:
                 logger.info("Recent extracted beliefs:")
                 for r in rows:
@@ -504,8 +522,9 @@ async def main_async() -> None:
                     logger.info("  %s / %s / %s (%s)", d["subject"], d["predicate"], d["object"], d["predicate_type"])
 
     finally:
-        primary_conn.close()
-        ops_conn.close()
+        await asyncio.to_thread(primary_conn.close)
+        if ops_conn is not None:
+            await asyncio.to_thread(ops_conn.close)
 
 
 def main() -> None:

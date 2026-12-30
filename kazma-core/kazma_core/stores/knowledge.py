@@ -55,6 +55,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 import zlib
 from collections.abc import Callable, Iterator
@@ -91,7 +92,9 @@ __all__ = [
     "library_ceiling",
     "library_name_part",
     "library_of_space",
+    "names_library",
     "reset_knowledge_store",
+    "valid_library_name",
     "validate_web_url",
 ]
 
@@ -255,6 +258,32 @@ def library_ceiling() -> int:
     return ceiling()
 
 
+def _letter_or_number(char: str) -> bool:
+    return char.isalnum()
+
+
+def valid_library_name(text: str) -> bool:
+    return any(map(_letter_or_number, text)) and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def _name_key(text: str) -> str:
+    """*text* as a person reads it: case, width, extra spaces and unseen marks do not count."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").split())
+
+
+def names_library(name: str, library: dict[str, Any]) -> bool:
+    """Whether a person who types *name* means *library*: its name or its id."""
+    return _name_key(name) in (_name_key(library["name"]), library["id"], library["id"].partition(_SPACE_MARK)[0])
+
+
+def _ascii_slug(raw: str) -> str:
+    """The rule for every name until 2026-12-30: all but a-z, 0-9, _ and - is lost."""
+    s = _SLUG_RE.sub("_", raw.strip().lower())
+    s = re.sub(r"_+", "_", s).strip("_")
+    return s[:MAX_LIBRARY_ID].strip("_-") or "library"
+
+
 def _slugify_library_id(raw: str) -> str:
     """Normalize a user-provided library ID into a ChromaDB-safe slug.
 
@@ -269,11 +298,14 @@ def _slugify_library_id(raw: str) -> str:
       ``"ShipX-API"``                       → ``"shipx-api"``
       ``"  foo / bar!!"``                   → ``"foo_bar"``
     """
-    s = (raw or "").strip().lower()
-    s = _SLUG_RE.sub("_", s)
-    s = re.sub(r"_+", "_", s).strip("_")
-    s = s[:MAX_LIBRARY_ID].strip("_-")
-    return s or "library"
+    text = unicodedata.normalize("NFC", raw or "").strip()
+    if not valid_library_name(text):
+        return ""  # no id, never the existing library named "library"
+    # Keep the old ASCII spelling. If filtering would lose a letter or
+    # number, use the whole name (vowel marks too) before either cap.
+    if any(not c.isascii() and _letter_or_number(c) for c in text):
+        return "lib_" + hashlib.sha256(_name_key(text).encode("utf-8")).hexdigest()[:32]
+    return _ascii_slug(text)
 
 
 #: Between a library's slug and its space's mark (Spaces S1-13). A slug never
@@ -289,7 +321,7 @@ def _space_suffix(space_id: str) -> str:
     return hashlib.sha256(space_id.encode("utf-8")).hexdigest()[:_SPACE_SUFFIX_CHARS]
 
 
-def _library_id_in_space(raw: str, space_id: str) -> str:
+def _library_id_in_space(raw: str, space_id: str, slugify: Callable[[str], str] = _slugify_library_id) -> str:
     """The id of the library *raw* names in *space_id* (Spaces S1-13).
 
     A library's id is its Chroma collection's name and a path segment, one
@@ -305,12 +337,14 @@ def _library_id_in_space(raw: str, space_id: str) -> str:
 
     text = (raw or "").strip()
     if space_id == OWNER_SPACE_ID:
-        return _slugify_library_id(text)
+        return slugify(text)
     suffix = _space_suffix(space_id)
     mark = _SPACE_MARK + suffix
     base = text[: -len(mark)] if text.endswith(mark) else text
-    slug = _slugify_library_id(base)[: MAX_LIBRARY_ID - len(mark)].strip("_-") or "library"
-    return slug + mark
+    slug = slugify(base)
+    if not slug:
+        return ""
+    return (slug[: MAX_LIBRARY_ID - len(mark)].strip("_-") or "library") + mark
 
 
 def library_name_part(library_id: str) -> str:
@@ -328,7 +362,7 @@ def library_name_part(library_id: str) -> str:
     of dots alone (never an id) is ``library``: it must not name a folder
     above its own.
     """
-    part = "".join(c if c.isalnum() or c in "-_" + _SPACE_MARK else "_" for c in str(library_id))
+    part = "".join(c if _letter_or_number(c) or c in "-_" + _SPACE_MARK else "_" for c in str(library_id))
     part = part[:80]
     return part if part.strip(_SPACE_MARK) else "library"
 
@@ -1206,6 +1240,8 @@ class KnowledgeStore:
     @staticmethod
     def _checked_text(value: str, what: str) -> str:
         text = (value or "").strip()
+        if what == "name" and text and not valid_library_name(text):
+            raise ValueError("Use at least one letter or number in the library name.")
         if len(text) > MAX_LIBRARY_TEXT:
             raise ValueError(f"The library {what} is longer than {MAX_LIBRARY_TEXT} characters.")
         return text
@@ -1213,12 +1249,17 @@ class KnowledgeStore:
     def library_id_for(self, raw: str) -> str:
         """The id a library made from *raw* gets in the caller's space
         (:func:`_library_id_in_space`). Not enforced: the slug, exactly as
-        before Spaces."""
-        from kazma_core.spaces.scope import spaces_enforced
+        before Spaces. A library made under this very name by the old rule
+        (:func:`_ascii_slug`) is still the one it names. Reads the store."""
+        from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
-        if not spaces_enforced():
-            return _slugify_library_id(raw)
-        return _library_id_in_space(raw, self._current_tenant())
+        space = self._current_tenant() if spaces_enforced() else OWNER_SPACE_ID
+        lib_id, old = (_library_id_in_space(raw, space, rule) for rule in (_slugify_library_id, _ascii_slug))
+        if lib_id == old:
+            return lib_id
+        with self._lock:
+            row = self._get_conn().execute("SELECT name FROM knowledge_libraries WHERE id = ?", (old,)).fetchone()
+        return old if row and _name_key(row[0]) == _name_key(raw or "") else lib_id
 
     def own_library_id(self, raw: str) -> str:
         """The id *raw* names when it is looked up, in the caller's space.
@@ -1231,7 +1272,7 @@ class KnowledgeStore:
 
         if not spaces_enforced():
             return str(raw or "")
-        return _library_id_in_space(raw, self._current_tenant())
+        return self.library_id_for(raw)
 
     def create_library(
         self,
@@ -1255,7 +1296,7 @@ class KnowledgeStore:
         # space for a space other than the owner's (Spaces S1-13).
         lib_id = self.library_id_for(library_id)
         if not lib_id:
-            raise ValueError("library_id must not be empty")
+            raise ValueError("Use at least one letter or number in the library ID.")
         seed = validate_web_url(seed_url, allow_empty=True)
         display = self._checked_text(name, "name") or lib_id
         about = self._checked_text(description, "description")
@@ -1353,20 +1394,11 @@ class KnowledgeStore:
         found = self.get_library(library_id)
         if found is None:
             return False
-        library_id = found["id"]
         with self._lock:
-            conn = self._get_conn()
-            try:
-                conn.execute("BEGIN")
-                cur = conn.execute(
-                    "UPDATE knowledge_libraries SET archived = ?, updated_at = ? WHERE id = ?",
-                    (1 if archived else 0, _now_iso(), library_id),
-                )
-                conn.execute("COMMIT")
-                return cur.rowcount > 0
-            except Exception:
-                self._rollback_or_discard(conn)
-                raise
+            return self._get_conn().execute(
+                "UPDATE knowledge_libraries SET archived = ?, updated_at = ? WHERE id = ? AND created_at = ?",
+                (int(archived), _now_iso(), found["id"], found["created_at"]),
+            ).rowcount > 0
 
     def library_exists(self, library_id: str) -> bool:
         """Whether a library of this id exists, whatever its tenant (a crawl
@@ -1632,10 +1664,12 @@ class KnowledgeStore:
         lib = self.get_library(library_id)
         if lib is None:
             raise KeyError(library_id)
-        library_id = lib["id"]
         with self._lock:
-            self._get_conn().execute(
-                "UPDATE knowledge_libraries SET crawl_page_limit = ? WHERE id = ?", (limit, library_id))
+            changed = self._get_conn().execute(
+                "UPDATE knowledge_libraries SET crawl_page_limit = ? WHERE id = ? AND created_at = ?",
+                (limit, lib["id"], lib["created_at"]))
+            if not changed.rowcount:
+                raise KeyError(library_id)
 
     def take_revisit_turns(self, library_id: str, earned: float, *, most: int) -> int:
         """How many held pages this refresh of *library_id* asks the site for
@@ -1691,29 +1725,29 @@ class KnowledgeStore:
         if existing is None:
             return None
         library_id = existing["id"]  # the id in the caller's space (S1-13)
-        new_name = self._checked_text(name, "name") if name is not None else existing["name"]
-        new_desc = (self._checked_text(description, "description")
-                    if description is not None else existing["description"])
-        new_seed = (validate_web_url(seed_url, allow_empty=True)
-                    if seed_url is not None else existing["seed_url"])
-        new_auto = 1 if auto_inject else 0 if auto_inject is not None else existing["auto_inject"]
+        fields: dict[str, str | int] = {}
+        if name is not None and name.strip():
+            fields["name"] = self._checked_text(name, "name")
+        if description is not None:
+            fields["description"] = self._checked_text(description, "description")
+        if seed_url is not None:
+            fields["seed_url"] = validate_web_url(seed_url, allow_empty=True)
+        if auto_inject is not None:
+            fields["auto_inject"] = int(auto_inject)
+        if not fields:
+            return existing
+        # Only the literal column names above enter the SQL. The single
+        # autocommit statement checks the generation as it writes.
+        assignments = ", ".join(f"{key} = ?" for key in fields)
         with self._lock:
-            conn = self._get_conn()
-            try:
-                conn.execute("BEGIN")
-                conn.execute(
-                    """UPDATE knowledge_libraries
-                       SET name = ?, description = ?, seed_url = ?,
-                           auto_inject = ?, updated_at = ?
-                       WHERE id = ?""",
-                    (new_name or existing["name"], new_desc, new_seed, int(new_auto),
-                     _now_iso(), library_id),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                self._rollback_or_discard(conn)
-                raise
-        return self.get_library(library_id)
+            changed = self._get_conn().execute(
+                f"UPDATE knowledge_libraries SET {assignments}, updated_at = ? WHERE id = ? AND created_at = ?",
+                (*fields.values(), _now_iso(), library_id, existing["created_at"]),
+            )
+        if not changed.rowcount:
+            return None
+        updated = self.get_library(library_id)
+        return updated if updated and updated["created_at"] == existing["created_at"] else None
 
     def delete_library(self, library_id: str, generation: str | None = None) -> bool:
         """Delete a library and all its chunks, in bounded batches (KB-E06).

@@ -166,7 +166,7 @@ def register_knowledge_tools(registry: Any) -> None:
             page = (url or "").strip()
             if not lib_id or not page:
                 raise RefusedBeforeEffect("Error: library_id and url are required.")
-            display = (name or "").strip() or lib_id.replace("_", " ")
+            display = (name or "").strip() or library_id.strip().replace("_", " ")
             result = await ingest_url(
                 lib_id, page, document_title=(document_title or "").strip(), name=display
             )
@@ -245,7 +245,7 @@ def register_knowledge_tools(registry: Any) -> None:
 
             def _ensure_library() -> None:
                 if store.get_library(lib_id) is None:
-                    store.create_library(lib_id, (name or "").strip() or lib_id.replace("_", " "),
+                    store.create_library(lib_id, (name or "").strip() or library_id.strip().replace("_", " "),
                                          description="created by knowledge_ingest_site", seed_url=seed)
 
             try:

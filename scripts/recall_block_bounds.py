@@ -31,7 +31,6 @@ cache in the data folder.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -352,12 +351,9 @@ class _NoModel:
 
 
 def _load_lme() -> Any:
-    spec = importlib.util.spec_from_file_location("longmemeval_bench", ROOT / "scripts" / "longmemeval_bench.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    sys.modules["longmemeval_bench"] = module
-    spec.loader.exec_module(module)
-    return module
+    import longmemeval_bench
+
+    return longmemeval_bench
 
 
 def _norm(text: str) -> str:
@@ -456,7 +452,10 @@ def _answer(lme: Any, data: Path, by_id: dict[str, Any], blocks: dict[str, dict[
     key = os.environ.get("DEEPSEEK_API_KEY", "")
     if not key:
         raise SystemExit("set DEEPSEEK_API_KEY to answer")
-    cache_path = data / "cache" / f"bounds-answers-{model}.json"
+    legacy = data / "cache" / f"bounds-answers-{model}.json"
+    if legacy.exists():
+        print("Leaving the old bounds cache unchanged and using a separate prompt-checked cache.", file=sys.stderr)
+    cache_path = data / "cache" / f"bounds-v2-{model}.json"
     cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
     chat = lme.Chat(model=model, base_url=DEEPSEEK, key=key)
     def job_key(qid: str, block: str) -> str:
@@ -465,34 +464,50 @@ def _answer(lme: Any, data: Path, by_id: dict[str, Any], blocks: dict[str, dict[
     jobs = {job_key(qid, block): (qid, block) for per_q in blocks.values() for qid, block in per_q.items()}
     fresh = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
-    def run(job_key: str) -> None:
+    def run(job_key: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         qid, block = jobs[job_key]
         item = by_id[qid]
-        entry = cache.setdefault(job_key, {})
-        if "hypothesis" not in entry:
-            text, usage = chat.ask(lme.READER.format(block, item["question_date"], item["question"]), max_tokens=800)
+        entry = dict(cache.get(job_key, {}))
+        calls = []
+        prompt = lme.READER.format(block, item["question_date"], item["question"])
+        lme._fresh_entry(entry, prompt)
+        if not lme.usable_verdict(entry.get("hypothesis"), entry.get("reader_usage", {})):
+            text, usage = chat.ask(prompt, max_tokens=800)
+            calls.append(usage)
+            if not lme.usable_verdict(text, usage):
+                return {}, calls
+            entry = {"prompt_sha": lme._prompt_digest(prompt)}
             entry.update({"hypothesis": text, "reader_usage": usage})
-        if "verdict" not in entry and entry["hypothesis"]:
-            verdict, usage = chat.ask(lme.judge_prompt(item, entry["hypothesis"]), max_tokens=10)
-            entry.update({"verdict": verdict, "judge_usage": usage})
+        prompt = lme.judge_prompt(item, entry["hypothesis"])
+        if (entry.get("judge_sha") != lme._prompt_digest(prompt)
+                or not lme.usable_verdict(entry.get("verdict"), entry.get("judge_usage", {}))):
+            entry.pop("verdict", None)
+            verdict, usage = chat.ask(prompt, max_tokens=10)
+            calls.append(usage)
+            if lme.usable_verdict(verdict, usage):
+                entry.update(verdict=verdict, judge_usage=usage, judge_sha=lme._prompt_digest(prompt))
+        return entry, calls
 
-    todo = [k for k in jobs if "verdict" not in cache.get(k, {})]
+    usages = []
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for n, _ in enumerate(pool.map(run, todo), 1):
+        for n, (k, (entry, calls)) in enumerate(zip(jobs, pool.map(run, jobs), strict=True), 1):
+            cache[k] = entry
+            usages.extend(calls)
             if n % 25 == 0:
                 cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-                print(f"  {n} of {len(todo)} answered and judged", flush=True)
+                print(f"  {n} of {len(jobs)} checked", flush=True)
     cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-    for k in todo:
-        for part in ("reader_usage", "judge_usage"):
-            usage = cache[k].get(part) or {}
-            if usage and "error" not in usage:
-                fresh["calls"] += 1
-                fresh["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
-                fresh["completion_tokens"] += int(usage.get("completion_tokens", 0))
+    for usage in usages:
+        if "error" not in usage:
+            fresh["calls"] += 1
+            fresh["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
+            fresh["completion_tokens"] += int(usage.get("completion_tokens", 0))
     result: dict[str, Any] = {"model": model, "new_calls": fresh, "variants": {}}
+    missing = sum("verdict" not in cache[k] for k in jobs)
+    if missing or not jobs or lme.SPEND.stopped:
+        return {**result, "incomplete": True, "missing": missing}
     for name, per_q in blocks.items():
-        right = {qid: str(cache[job_key(qid, block)].get("verdict", "")).strip().lower().startswith("yes")
+        right = {qid: lme._says_yes(cache[job_key(qid, block)]["verdict"])
                  for qid, block in per_q.items()}
         result["variants"][name] = {"answered": round(sum(right.values()) / len(right), 4),
                                     "right": sorted(q for q, ok in right.items() if ok)}
@@ -568,6 +583,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     report = (_cmd_main(names) if args.cmd == "main"
               else _cmd_longmemeval(args.data, names, answer_with=args.answer))
+    if report.get("answers", {}).get("incomplete"):
+        print("incomplete: resume to finish judging the answers.", file=sys.stderr)
+        return 3
     text = json.dumps(report, indent=1, ensure_ascii=False)
     if args.out:
         args.out.write_text(text + "\n", encoding="utf-8")

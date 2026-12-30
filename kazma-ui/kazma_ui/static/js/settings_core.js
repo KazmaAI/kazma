@@ -126,12 +126,9 @@
         },
         memoryBackendsStateCap: { detail: '' },
         memoryBackendsGraphCap: { detail: '' },
-        memoryMergeKb: true,
-        memorySmartSearch: false,
-        knowledgeMaxPages: null,
-        knowledgePageCeiling: null,
-        invalidKnowledgeLimit: false,
-        memoryExplainRecall: true,
+        memoryKb: {},
+        memoryKbSaved: null,
+        memoryKbBusy: false,
         // "About me" (plan C1): the user's own words, shown to the model on
         // every call. Saved = what the server holds, so the page can tell.
         aboutMe: '',
@@ -762,6 +759,7 @@
                     self._fetch('/api/settings/agent/safety'),
                     self._fetch('/api/settings/appearance'),
                     self._fetch('/api/settings/agent/nonstop'),
+                    self.loadMemoryKbMerge(),
                 ]);
                 if (typeof self.loadFailoverBackup === 'function') self.loadFailoverBackup();
 
@@ -819,18 +817,6 @@
                 if (window.ProvidersManager && typeof ProvidersManager.setCatalog === 'function') {
                     ProvidersManager.setCatalog(catalog);
                 }
-
-                try {
-                    const cfg = await self._fetch('/api/settings/memory/merge-kb');
-                    if (cfg) {
-                        if (cfg.merge_knowledge_into_chat != null) self.memoryMergeKb = !!cfg.merge_knowledge_into_chat;
-                        self.invalidKnowledgeLimit = cfg.max_pages === null;
-                        self.knowledgeMaxPages = cfg.max_pages;
-                        self.knowledgePageCeiling = cfg.page_ceiling;
-                        if (cfg.smart_search != null) self.memorySmartSearch = !!cfg.smart_search;
-                        if (cfg.explain_recall != null) self.memoryExplainRecall = !!cfg.explain_recall;
-                    }
-                } catch (e) { /* optional */ }
 
                 try {
                     const mb = await self._fetch('/api/settings/memory/backends');

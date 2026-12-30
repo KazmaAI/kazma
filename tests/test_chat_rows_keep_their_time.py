@@ -88,11 +88,14 @@ def test_a_look_at_the_page_as_the_first_turn_runs_keeps_the_time(world, monkeyp
     assert _play(world, monkeypatch, lambda say: say(EN)) == [(EN, T0)]
 
 
-@pytest.mark.parametrize(("earlier", "messages"), [("Look", 1), ("Look here", 2)])
-def test_a_message_after_one_with_a_picture(earlier, messages):
-    held = [q(1, [{"type": "text", "text": earlier}, {"type": "image_url", "image_url": {}}])]
+@pytest.mark.parametrize(("earlier", "uid", "messages"), [("Look", "u", 1), ("Look", "", 2), ("Look here", "", 2)])
+def test_a_message_after_one_with_a_picture(earlier, uid, messages):
+    held = [q(1, [{"type": "text", "text": earlier}, {"type": "image_url", "image_url": {}}], turn_uid=uid)]
     graph = SimpleNamespace(checkpointer=1, aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": held})))
-    assert len(asyncio.run(turn_input.build_turn_messages(graph, {}, user_text="Look", turn_uid="u"))) == messages
+    rows = asyncio.run(turn_input.build_turn_messages(graph, {}, user_text="Look", turn_uid="u"))
+    assert len(rows) == messages and rows[0] == held[0]
+    if messages == 2:
+        assert rows[1] == {"role": "user", "content": "Look", "turn_uid": "u"}
 
 
 @pytest.mark.parametrize(("way", "left"), [

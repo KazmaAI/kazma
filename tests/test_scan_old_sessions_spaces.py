@@ -252,8 +252,8 @@ def test_control_one_tenant_for_all_files_everyone_s_under_the_owner(install, mo
     monkeypatch.setattr(scan, "_binding", lambda space, _author: TaskBinding(space=space))
     install.chat(install.reem["personal_space"], (install.reem["id"], _said("en", "Salalah")))
     (session,) = scan.load_sessions()
-    with closing(sqlite3.connect(str(install.data / "memory_state.db"), isolation_level=None)) as primary, \
-            closing(sqlite3.connect(str(install.data / "memory_ops.db"), isolation_level=None)) as ops:
+    with closing(sqlite3.connect(install.data / "memory_state.db", isolation_level=None, check_same_thread=False)) as primary, \
+            closing(sqlite3.connect(install.data / "memory_ops.db", isolation_level=None, check_same_thread=False)) as ops:
         from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
 
         primary.row_factory = sqlite3.Row

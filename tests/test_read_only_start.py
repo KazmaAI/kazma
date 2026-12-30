@@ -256,9 +256,15 @@ async def test_a_help_request_whose_words_are_dropped_is_told_so(tmp_path, monke
         monkeypatch.setattr(gateway, "GatewayManager", lambda: fake)
         monkeypatch.setattr(chat_adapters, "ChatAdapters", lambda *_: SimpleNamespace(build=Mock()))
         await rom._start_gateway(None, {"since": 1.0})
+        assert (tmp_path / f"{label}.db").is_file(), "the inbox must be ready before the first message"
         handler = fake.on_message.call_args.args[0]
-        for text in texts:
+        async def receive(text):
             await handler(gateway.IncomingMessage("telegram", "telegram:42", text, context_metadata={"chat_id": 42}))
+        if label == "together":
+            await asyncio.gather(*(receive(text) for text in texts))
+        else:
+            for text in texts:
+                await receive(text)
         notices = [call.args[0].text for call in fake.send.call_args_list]
         assert await rom.drain_inbox(fake) == len(texts)
         return notices, [fake.queue.get_nowait().text for _ in texts]
@@ -270,6 +276,8 @@ async def test_a_help_request_whose_words_are_dropped_is_told_so(tmp_path, monke
     assert notices[2:] == [not_kept, not_kept], "every dropped request is told, after the ordinary notice too"
     assert kept == ["/help", question, "/help", "/help"], kept
     # Controls: an ordinary message, and a bare /help, are kept whole and promised an answer.
+    notices, kept = await outage("together", ["one", "two"])
+    assert len(notices) == 1 and sorted(kept) == ["one", "two"]
     notices, kept = await outage("ordinary", [question])
     assert len(notices) == 1 and promise in notices[0] and kept == [question]
     notices, kept = await outage("bare", ["/help", question])
