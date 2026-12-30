@@ -76,14 +76,14 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         try:
             async with asyncio.timeout(timeout):  # the lookup and every address together
                 pins = await self._addresses(host)
-                # As anyio does for a name: the next address starts after 250 ms, or when one fails.
                 stream, index, failed = await staggered_race([
                     partial(self.backend.connect_tcp, pin, port, local_address=local_address, socket_options=socket_options)
-                    for pin in pins], 0.25)
+                    for pin in pins], 0.25)  # as anyio: the next address starts after 250 ms, or when one fails
         except TimeoutError:
             raise httpcore.ConnectTimeout("The server did not answer in time.") from None
-        if index is None:
-            raise next(exc for exc in failed if exc is not None)
+        for exc in failed if index is None else ():
+            if exc is not None:
+                raise exc
         return _PinnedStream(stream, pins[index])
 
     async def _addresses(self, host: str) -> tuple[str, ...]:
