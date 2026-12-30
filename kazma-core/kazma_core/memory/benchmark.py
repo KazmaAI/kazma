@@ -44,6 +44,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sqlite3
 import statistics
 import tempfile
@@ -326,7 +327,8 @@ def words(text: str) -> str:
     from kazma_core.documents.arabic import fold_for_search
     from kazma_core.memory.query_terms import text_words
 
-    return " " + " ".join(text_words(fold_for_search(text))) + " "
+    # A number stays one word: "8" is not in "5.8" or "8:10", and "1,025" is "1025".
+    return " " + " ".join(text_words(re.sub(r"(?<=\d)[.,:\u066b\u066c](?=\d)", "", fold_for_search(text)))) + " "
 
 
 def missing_words(question: dict[str, Any], text: str) -> list[str]:
@@ -526,7 +528,6 @@ def _seeded_store(data: dict[str, Any]) -> Iterator[tuple[sqlite3.Connection, di
 def _ask_questions(
     conn: sqlite3.Connection, refs: dict[str, str], covers: dict[str, set[str]],
     questions: list[dict[str, Any]], *, limit: int = 5, keep_results: bool = False,
-    blocks: list | None = None,
 ) -> tuple[list[dict[str, Any]], list[float]]:
     """Ask each question of a seeded store the way the supervisor asks it;
     each question's score and how long recall took."""
@@ -547,8 +548,6 @@ def _ask_questions(
                          local_only=True, now=asked_on)
         latencies.append(time.perf_counter() - started)
         block = "" if res.empty else format_recall_block(res)
-        if blocks is not None:
-            blocks.append((res, block, latencies[-1]))
         # Preserve the original retrieval order and IDs before display cuts.
         injected = [h.id for h in res.beliefs] + [h.id for h in res.episodes] + [h.id for h in res.summaries]
         # A fact's line shows the value it replaced ("before that:

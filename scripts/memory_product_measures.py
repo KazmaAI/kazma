@@ -134,7 +134,7 @@ def recall_block(conn: Any, query: str, *, tenant_id: str, now: float) -> tuple[
     return res, ("" if res.empty else format_recall_block(res)), seconds
 
 
-def block_tokens(conn: Any, questions: list[dict[str, Any]], *, blocks: list | None = None,
+def block_tokens(conn: Any, questions: list[dict[str, Any]], *,
                  by_evidence: dict[str, list[int]] | None = None) -> tuple[dict[str, list[int]], list[float]]:
     """Each question's recall block as the supervisor adds it, in tokens, by
     language; and recall's time per question. *by_evidence*, when given, is
@@ -145,11 +145,10 @@ def block_tokens(conn: Any, questions: list[dict[str, Any]], *, blocks: list | N
 
     tokens: dict[str, list[int]] = {lang: [] for lang in LANGS}
     seconds: list[float] = []
-    for i, q in enumerate(questions):
+    for q in questions:
         query = standalone_query(q["text"], q.get("context"))
         now = benchmark.BASE_TIME + float(q.get("now_day", benchmark._ASKED_ON_DAY)) * 86400
-        res, block, took = blocks[i] if blocks is not None else recall_block(
-            conn, query, tenant_id=benchmark.BENCH_TENANT, now=now)
+        res, block, took = recall_block(conn, query, tenant_id=benchmark.BENCH_TENANT, now=now)
         seconds.append(took)
         n = estimate_tokens([{"role": "system", "content": block}]) if block else 0
         tokens["ar" if _arabic(q["text"]) else "en"].append(n)
@@ -267,11 +266,11 @@ def token_summary(tokens: dict[str, list[int]]) -> dict[str, Any]:
 
 
 def scores_by_language(conn: Any, refs: dict[str, str], covers: dict[str, set[str]],
-                       questions: list[dict[str, Any]], *, blocks: list | None = None) -> dict[str, Any]:
+                       questions: list[dict[str, Any]]) -> dict[str, Any]:
     """Kazma's benchmark, English and Arabic apart."""
     from kazma_core.memory import benchmark
 
-    results, _ = benchmark._ask_questions(conn, refs, covers, questions, blocks=blocks)
+    results, _ = benchmark._ask_questions(conn, refs, covers, questions)
     by_id = {q["id"]: q for q in questions}
     out: dict[str, Any] = {}
     for lang in LANGS:
@@ -341,10 +340,9 @@ def measure(*, real_embedder: bool = False, small: bool = True, scale: bool = Tr
         patched.enter_context(mock.patch("kazma_core.memory.reranker.get_reranker", lambda: scorer))
     with _replayed(replay), passages.used(with_passages), reranker.used(with_rerank), patched:
         with benchmark._seeded_store(data) as (conn, refs, covers):
-            blocks = []
-            report["benchmark"] = scores_by_language(conn, refs, covers, questions, blocks=blocks)
+            report["benchmark"] = scores_by_language(conn, refs, covers, questions)
             by_evidence: dict[str, list[int]] = {}
-            tokens, seconds = block_tokens(conn, questions, by_evidence=by_evidence, blocks=blocks)
+            tokens, seconds = block_tokens(conn, questions, by_evidence=by_evidence)
             report["block_tokens"] = {"store": token_summary(tokens)}
             report["block_tokens_by_evidence"] = {"store": evidence_summary(by_evidence)}
             report["recall_ms"] = {"p50": round(_pct(seconds, 0.5) * 1000, 1),
