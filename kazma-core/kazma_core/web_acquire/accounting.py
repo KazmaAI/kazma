@@ -323,14 +323,17 @@ def record_response(reservation, status):
 def status_space(within):
     """The space whose figures to show, or None for the full report.
 
-    As for the journal, within=None declares the install's own work.
+    As for the journal, within=None declares the install's own work. The admin
+    gets the full report in their own space: what a shared space's chat keeps,
+    its members read.
     """
     from kazma_core.runs.spaces import install_notices_here
-    from kazma_core.spaces.scope import require_scope
+    from kazma_core.spaces.scope import OWNER_SPACE_ID, require_scope, spaces_enforced
 
-    if within is None or install_notices_here():
+    if within is None or not spaces_enforced():
         return None
-    return require_scope().space_id
+    space = require_scope().space_id
+    return None if space == OWNER_SPACE_ID and install_notices_here() else space
 
 
 def space_snapshot(space, within, job_id):

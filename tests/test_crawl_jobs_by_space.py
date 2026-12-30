@@ -469,11 +469,19 @@ def test_space_off_bytes(requests_by_space, monkeypatch):
     assert _status(w).body == expected.body
 
 
+def test_the_admin_sees_a_shared_spaces_own_figures_there(requests_by_space):
+    w = requests_by_space
+    for job in ("", w["a"]):
+        _check_space_status(w, _tool_as(scope.bind_scope(Matrix.SPACE_A, OWNER_ACCOUNT_ID), job_id=job))
+    text = _tool_as(scope.bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID))
+    assert w["a"] in text and w["b"] in text and "8612357" in text
+
+
 def test_space_status_control(requests_by_space, monkeypatch):
-    from kazma_core.runs import spaces
+    from kazma_core.web_acquire import accounting
 
     w = requests_by_space
-    monkeypatch.setattr(spaces, "install_notices_here", lambda: True)
+    monkeypatch.setattr(accounting, "status_space", lambda within: None)
     text = _status(w).body.decode()
     assert w["b"] in text and "8295431" in text
     with pytest.raises(AssertionError, match="only A's receipts"):
