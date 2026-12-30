@@ -7,6 +7,7 @@ here is a stand-in: nothing leaves this computer.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import threading
@@ -251,6 +252,8 @@ async def test_the_next_service_is_asked_with_the_key_saved_for_it(services, for
     assert await voice_helpers.transcribe_audio(AUDIO) == ARABIC
     assert _asked(services) == [(WRITERS["cohere"][0], "Bearer demo-key-of-cohere"),
                                 (WRITERS["openai"][0], f"Bearer {TYPED}")]
+    store = await asyncio.to_thread(get_config_store)
+    await asyncio.to_thread(store.set, "safety.cloud_when_local_unavailable", True, "safety")
     assert await stt.transcribe(AUDIO, provider="a service Kazma does not know") == ARABIC
     assert _asked(services)[-1] == (WRITERS["openai"][0], f"Bearer {TYPED}")
 

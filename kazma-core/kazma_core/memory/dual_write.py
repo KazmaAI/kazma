@@ -338,6 +338,7 @@ class DualWriteMirror:
         eid = row["id"]
         now = row["created_at"]
         meta = row["meta"]
+        local_model = meta.pop("local_model", None) or None
         effective_tier = row["tier"]
         effective_importance = row["importance"]
         try:
@@ -393,8 +394,11 @@ class DualWriteMirror:
                         id, tenant_id, session_id, turn_number,
                         user_text, assistant_text, summary_text,
                         tier, structural_importance, created_at, metadata_json,
-                        embedding_model_version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        embedding_model_version, local_model
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET local_model=excluded.local_model
+                    WHERE episodes.local_model IS NULL AND excluded.local_model IS NOT NULL
+                      AND episodes.tenant_id=excluded.tenant_id AND episodes.tier!='forgotten'
                     """,
                     (
                         eid,
@@ -408,7 +412,7 @@ class DualWriteMirror:
                         effective_importance,
                         now,
                         json.dumps(meta, ensure_ascii=False),
-                        row["embedding_model_version"],
+                        row["embedding_model_version"], local_model,
                     ),
                 )
 

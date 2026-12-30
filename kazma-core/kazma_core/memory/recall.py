@@ -1311,6 +1311,8 @@ def _recall(
 
                 if is_space_refusal(exc):
                     raise  # refused, not away: this recall fails and says so (S4-01 0b delta L-a)
+                if isinstance(exc, _ForgetCheckError):
+                    logger.warning("[recall] shared copy left out: forget ledger unreadable", exc_info=True)
                 # Away (§44: the mirror's connect said the outage once): this
                 # install's memories stand, and the answer says what it lacks.
                 logger.debug("[recall] remote state merge skipped", exc_info=True)
@@ -1354,7 +1356,9 @@ def _connect_existing(path: str) -> sqlite3.Connection | None:
     from pathlib import Path
 
     target = Path(path)
-    if not target.is_file():
+    try:
+        target.stat()
+    except FileNotFoundError:
         return None
     return sqlite3.connect(
         f"{target.resolve().as_uri()}?mode=rw", uri=True, check_same_thread=False
@@ -1366,13 +1370,10 @@ _RECALL_TABLES = frozenset({"episodes", "beliefs"})
 
 
 def _memory_schema_present(conn: sqlite3.Connection) -> bool:
-    try:
-        rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
-            tuple(sorted(_RECALL_TABLES)),
-        ).fetchall()
-    except sqlite3.Error:
-        return False
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+        tuple(sorted(_RECALL_TABLES)),
+    ).fetchall()
     return {r[0] for r in rows} >= _RECALL_TABLES
 
 
@@ -1425,8 +1426,9 @@ def _recall_postgres_primary(
             pass
         return _failed_recall("primary_unavailable")
 
-    local = _local_reader()
+    local = None
     try:
+        local = _local_reader()
         episodes = _pg_primary_episodes(
             query,
             tenant_id=tenant_id,
@@ -1471,16 +1473,10 @@ def _local_reader() -> sqlite3.Connection | None:
     """This install's memory database, read-only use, for the Postgres-primary
     path's steps that read it (what the user took back, a fact's earlier
     values, a recalled turn's follow-ups, the chat's own turns): the local
-    database is the truth for this install's memories. None when there is
-    none yet, or it cannot be opened (a WARNING: those steps are skipped)."""
+    database is the truth for this install's memories. None on a fresh install."""
     from kazma_core.paths import primary_memory_db
 
-    try:
-        conn = _connect_existing(primary_memory_db())
-    except sqlite3.Error:
-        logger.warning("[recall] the local memory database could not be opened for the primary path",
-                       exc_info=True)
-        return None
+    conn = _connect_existing(primary_memory_db())
     if conn is not None:
         conn.row_factory = sqlite3.Row
     return conn
@@ -1565,42 +1561,44 @@ def _state_episode_texts(row: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return match_text(*sides), _shown(*sides, metadata=row.get("metadata_json"))
 
 
-def _locally_forgotten(rows: dict[str, dict[str, Any]], *, tenant_id: str) -> set[str]:
-    """Ids among the shared store's *rows* this install forgot: its own copy
-    is a tombstone, or the forget ledger refuses the row's turn (Memory audit
-    M06). The local database is the truth for what the user took back."""
+class _ForgetCheckError(Exception):
+    """The local ledger could not verify the shared rows."""
+
+
+def _locally_forgotten(rows: dict[str, dict[str, Any]], *, tenant_id: str,
+                       local_conn: sqlite3.Connection | None = None, facts: bool = False) -> set[str]:
+    """Shared rows forgotten here. Top-ups pass their connection and also exclude rows already judged there."""
+    from kazma_core.memory import forget
+
     if not rows:
         return set()
-    from kazma_core.memory.forget import FORGOTTEN_TIER, forgotten_turn_uids, forgotten_turns, held_question, turn_uid_of
-    from kazma_core.paths import primary_memory_db
-
-    gone: set[str] = set()
-    conn = None
+    conn = local_conn or _local_reader()
+    if conn is None:
+        return set()
     try:
-        conn = _connect_existing(primary_memory_db())
-        if conn is None:
-            return gone
-        ids = list(rows)
-        marks = ",".join("?" for _ in ids)
-        gone |= {str(r[0]) for r in conn.execute(
-            f"SELECT id FROM episodes WHERE id IN ({marks}) AND tier = ?", (*ids, FORGOTTEN_TIER))}
-        uids = forgotten_turn_uids(conn, tenant_id=tenant_id, keys=(r.get("session_id") for r in rows.values()))
-        for eid, row in rows.items():
-            session = str(row.get("session_id") or "")
-            if not session or eid in gone:
-                continue
-            _whole, turns = forgotten_turns(conn, tenant_id=tenant_id, keys=[session])
-            # By its question, whatever number a copy carries (2026-12).
-            uid = turn_uid_of(row.get("metadata_json"))
-            if (uid in uids if uid else held_question(turns, row.get("user_text"))):
-                gone.add(eid)
-    except sqlite3.Error:
-        logger.warning("[recall] could not check the shared store's memories against this install's forgets",
-                       exc_info=True)
+        marks = ",".join("?" * len(rows))
+        candidates = list(rows.items())
+        if facts:
+            here = conn.execute(
+                "SELECT id, subject, predicate, object, source_session, source_turn, ingested_at, metadata_json "
+                f"FROM beliefs WHERE +tenant_id = ? AND id IN ({marks})", (tenant_id, *rows))
+            gone = set()
+            for bid, sub, pred, obj, chat, turn, at, raw in here:
+                if local_conn is not None or not (sub or pred or obj):
+                    gone.add(bid)
+                else:
+                    candidates.append((bid, dict(rows[bid], source_session=chat, source_turn=turn,
+                                                 ingested_at=at, metadata_json=raw)))
+        else:
+            gone = {str(r[0]) for r in conn.execute(
+                f"SELECT id, tier FROM episodes WHERE +tenant_id = ? AND id IN ({marks})",
+                (tenant_id, *rows)) if local_conn is not None or r[1] == forget.FORGOTTEN_TIER}
+        return gone | forget.forgotten_in_copy(conn, candidates, tenant_id=tenant_id, facts=facts)
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, RuntimeError, OverflowError) as exc:
+        raise _ForgetCheckError("local forget check failed") from exc
     finally:
-        if conn is not None:
+        if local_conn is None:
             conn.close()
-    return gone
 
 
 def _pg_primary_episodes(
@@ -1893,83 +1891,9 @@ def _pg_primary_beliefs(
     return hits
 
 
-def _facts_forgotten_here(rows: dict[str, dict[str, Any]], *, tenant_id: str) -> set[str]:
-    """Ids among the shared store's fact *rows* this install forgot
-    (2026-12), as :func:`_locally_forgotten` answers for its turns: the
-    local copy is a tombstone (a forgotten fact keeps no subject, predicate
-    or value), or the forget ledger names the fact's turn -- by the turn's id
-    (``metadata.turn_uid``, also on a fact only the shared store holds), or,
-    for a fact from before ids, by its chat and question as long as it was
-    written by the time of that forget -- before the convergence pass empties
-    the copy. The local database is the truth for what the user took back."""
-    if not rows:
-        return set()
-    import json
-
-    from kazma_core.memory.forget import TURN_SHA, TURN_UID
-    from kazma_core.memory.tenant_view import ledger_reach
-    from kazma_core.paths import primary_memory_db
-
-    def _meta(raw: Any) -> dict[str, Any]:
-        if isinstance(raw, dict):
-            return raw
-        try:
-            meta = json.loads(raw or "{}")
-        except (TypeError, ValueError):
-            return {}
-        return meta if isinstance(meta, dict) else {}
-
-    gone: set[str] = set()
-    conn = None
-    try:
-        conn = _connect_existing(primary_memory_db())
-        if conn is None:
-            return gone
-        ids = list(rows)
-        marks = ",".join("?" for _ in ids)
-        here = {str(r[0]): tuple(r) for r in conn.execute(
-            "SELECT id, subject, predicate, object, source_session, ingested_at, metadata_json FROM beliefs "
-            f"WHERE +tenant_id = ? AND id IN ({marks})", (tenant_id, *ids))}
-        reach = ledger_reach(tenant_id)
-        uids: dict[str, str] = {}
-        # A fact from before ids: (its chat, its question, when it was written).
-        older: dict[str, tuple[str, str, float]] = {}
-        for bid, row in rows.items():
-            local = here.get(bid)
-            meta = _meta(local[6] if local is not None else _field(row, "metadata_json"))
-            if local is not None and (not (local[1] or local[2] or local[3]) or "forgotten" in meta):
-                gone.add(bid)
-                continue
-            uid, sha = str(meta.get(TURN_UID) or ""), str(meta.get(TURN_SHA) or "")
-            if uid:
-                uids[bid] = uid
-            elif local is not None and local[4] and sha:
-                older[bid] = (str(local[4]), sha, float(local[5] or 0))
-        if uids:
-            wanted = sorted(set(uids.values()))
-            held = {str(r[0]) for r in conn.execute(
-                f"SELECT DISTINCT turn_uid FROM memory_forgotten WHERE tenant_id IN (?, ?) "
-                f"AND turn_uid IN ({','.join('?' for _ in wanted)})", (*reach, *wanted))}
-            gone |= {bid for bid, uid in uids.items() if uid in held}
-        if older:
-            # One statement for them all: each (chat, question)'s latest forget
-            # of a turn from before ids; a fact written by then is its turn's.
-            chats = sorted({chat for chat, _sha, _at in older.values()})
-            shas = sorted({sha for _chat, sha, _at in older.values()})
-            last = {(str(r[0]), str(r[1])): float(r[2] or 0) for r in conn.execute(
-                f"SELECT session_key, question_sha, MAX(forgotten_at) FROM memory_forgotten "
-                f"WHERE tenant_id IN (?, ?) AND turn_uid = '' AND session_key IN ({','.join('?' for _ in chats)}) "
-                f"AND question_sha IN ({','.join('?' for _ in shas)}) GROUP BY session_key, question_sha",
-                (*reach, *chats, *shas))}
-            gone |= {bid for bid, (chat, sha, at) in older.items()
-                     if (chat, sha) in last and last[(chat, sha)] >= at}
-    except sqlite3.Error:
-        logger.warning("[recall] could not check the shared store's facts against this install's forgets",
-                       exc_info=True)
-    finally:
-        if conn is not None:
-            conn.close()
-    return gone
+def _facts_forgotten_here(rows: dict[str, dict[str, Any]], *, tenant_id: str,
+                          local_conn: sqlite3.Connection | None = None) -> set[str]:
+    return _locally_forgotten(rows, tenant_id=tenant_id, local_conn=local_conn, facts=True)
 
 
 def _primary_belief_rows(rows: dict[str, Any], local: sqlite3.Connection | None,
@@ -2147,22 +2071,6 @@ def _merge_remote_state_hits(
 
     terms = _without_time_words(content_terms(query))
 
-    def _held_locally(table: str, ids: list[str]) -> set[str]:
-        wanted = [i for i in ids if i]
-        if not wanted:
-            return set()
-        try:
-            return {
-                str(r[0])
-                for r in local_conn.execute(
-                    f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(wanted))})",
-                    wanted,
-                )
-            }
-        except sqlite3.Error:
-            logger.debug("[recall] local id check failed; no remote top-up", exc_info=True)
-            return set(wanted)  # cannot tell: add nothing rather than re-add judged rows
-
     # Fill-ins rank AFTER what local recall found: they only top up a thin
     # result, and their own scores are on another scale.
     ep_floor = min((h.score for h in episodes), default=1.0)
@@ -2172,11 +2080,14 @@ def _merge_remote_state_hits(
     if len(episodes) < limit:
         remote = search_state_episodes(" ".join(_search_words(query, asked=query)), tenant_id=tenant_id,
                                        limit=limit * 2, strict=True)
-        held = _held_locally("episodes", [str(r.get("id") or "") for r in remote])
+        held = _locally_forgotten({str(r["id"]): r for r in remote if r.get("id")},
+                                   tenant_id=tenant_id, local_conn=local_conn)
         for i, row in enumerate(remote):
             eid = str(row.get("id") or "")
+            if not eid or eid in seen_ep or eid in held or not written_elsewhere(row):
+                continue
             text, shown = _state_episode_texts(row)
-            if not eid or eid in seen_ep or eid in held or not text or not written_elsewhere(row):
+            if not text:
                 continue
             if is_small_talk(row.get("user_text"), row.get("assistant_text")):
                 continue
@@ -2211,7 +2122,8 @@ def _merge_remote_state_hits(
         # A fact's words as asked: its "my" is read by its own tables (C3).
         remote_b = search_state_beliefs(" ".join(_search_words(query, asked="")), tenant_id=tenant_id,
                                         limit=limit * 2, strict=True)
-        held_b = _held_locally("beliefs", [str(r.get("id") or "") for r in remote_b])
+        held_b = _facts_forgotten_here({str(r["id"]): r for r in remote_b if r.get("id")},
+                                        tenant_id=tenant_id, local_conn=local_conn)
         for i, row in enumerate(remote_b):
             bid = str(row.get("id") or "")
             if not bid or bid in seen_b or bid in held_b or not written_elsewhere(row):

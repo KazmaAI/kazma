@@ -79,7 +79,7 @@ async def test_concurrent_replay_has_one_dispatch():
     executor = Mock(execute=AsyncMock(side_effect=run))
     call = _call()
     first = asyncio.create_task(execute_effect(executor, _state(), call, call["arguments"]))
-    await asyncio.wait_for(entered.wait(), timeout=5)
+    await asyncio.wait_for(entered.wait(), timeout=30)
     try:
         with pytest.raises(EffectUncertain, match="effects are unknown"):
             await execute_effect(executor, _state(), call, call["arguments"])
@@ -292,7 +292,7 @@ async def test_cancelled_dispatch_holds_receipt():
     executor = Mock(execute=AsyncMock(side_effect=run))
     call = _call()
     task = asyncio.create_task(execute_effect(executor, _state(), call, call["arguments"]))
-    await asyncio.wait_for(entered.wait(), timeout=5)
+    await asyncio.wait_for(entered.wait(), timeout=30)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

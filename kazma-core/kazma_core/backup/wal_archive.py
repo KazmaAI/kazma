@@ -25,7 +25,8 @@ stop at any minute.
   modification time in the archive folder before it calls the archive stale.
   The folder is the data folder's ``postgres-<major>/wal_archive``
   (``kazma_core.data_folder``), or the record's absolute path when no data
-  folder is chosen. The page names which of the two it used. Listing that
+  folder is chosen. The log names the source and the alert gives the last
+  known restore time. A current archive closes an open alert. Listing that
   folder on the event loop is refused; the sweep runs through
   ``asyncio.to_thread``. The sweep also takes the weekly base backup when
   one is due and pushes offsite.
@@ -48,6 +49,7 @@ setup record names no WAL archive (``kazma setup postgres`` was not run).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -57,6 +59,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -75,11 +78,12 @@ __all__ = [
     "wal_sweep",
 ]
 
-#: No segment archived for this long while the server writes: a page.
+#: Age at which a segment needs a second look.
 STALE_AFTER_S = 15 * 60.0
 #: A base backup is taken this often; two are kept.
 BASE_EVERY_S = 7 * 86400.0
 BASE_KEEP = 2
+_OFF = "Database archiving is off."
 _SEGMENT = re.compile(r"^[0-9A-F]{24}$")
 _START = re.compile(r"START WAL LOCATION: [0-9A-F/]+ \(file ([0-9A-F]{24})\)")
 
@@ -161,7 +165,7 @@ def prepare_steps(platform: Any, archive_dir: Path) -> list[Any]:
 
 
 def archiver_status(dsn: str) -> dict[str, Any]:
-    """``pg_stat_archiver`` and ``archive_mode``, read with Kazma's own sign-in."""
+    """Read archive health and the last segment the server finished writing."""
     import psycopg
 
     with psycopg.connect(dsn, connect_timeout=5, autocommit=True) as conn:
@@ -170,7 +174,10 @@ def archiver_status(dsn: str) -> dict[str, Any]:
         row = conn.execute(
             "SELECT archived_count, last_archived_wal, extract(epoch FROM last_archived_time), "
             "failed_count, last_failed_wal, extract(epoch FROM last_failed_time), "
-            "extract(epoch FROM stats_reset) FROM pg_stat_archiver"
+            "extract(epoch FROM stats_reset), "
+            "CASE WHEN NOT pg_is_in_recovery() THEN pg_walfile_name(pg_current_wal_insert_lsn() "
+            "- pg_size_bytes(current_setting('wal_segment_size'))) END "
+            "FROM pg_stat_archiver"
         ).fetchone()
     return {
         "mode": mode, "archived_count": int(row[0] or 0), "last_archived_wal": row[1],
@@ -178,6 +185,7 @@ def archiver_status(dsn: str) -> dict[str, Any]:
         "failed_count": int(row[3] or 0), "last_failed_wal": row[4],
         "last_failed_at": float(row[5]) if row[5] is not None else None,
         "stats_reset_at": float(row[6]) if row[6] is not None else None,
+        "finished_wal": row[7],
     }
 
 
@@ -274,7 +282,7 @@ def _statistics_untrusted(status: dict[str, Any]) -> bool:
     return status.get("archived_count") == 0 and status.get("stats_reset_at") is not None
 
 
-def _newest_segment_mtime(archive_dir: Path) -> float | None:
+def _newest_segment_mtime(archive_dir: Path, evidence: _ArchiveEvidence | None = None) -> float | None:
     """Modification time of the newest finished segment, or None.
 
     A ``.part`` copy still in progress and a ``.backup`` history file are
@@ -286,6 +294,8 @@ def _newest_segment_mtime(archive_dir: Path) -> float | None:
     for path in archive_dir.iterdir():
         if not path.is_file() or _SEGMENT.fullmatch(path.name) is None:
             continue
+        if evidence:
+            evidence.last_wal = max(evidence.last_wal, path.name)
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -295,11 +305,11 @@ def _newest_segment_mtime(archive_dir: Path) -> float | None:
     return newest
 
 
-def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
+def _folder_witness(archive_dir: Path, evidence: _ArchiveEvidence | None = None) -> tuple[float | None, str]:
     """The newest finished segment's mtime, and why there is none.
 
     A relative path is not opened. ``OSError`` from the listing is a note
-    the page carries; one file vanishing between the listing and its stat
+    the log carries; one file vanishing between the listing and its stat
     is skipped inside :func:`_newest_segment_mtime`.
     """
     if not archive_dir.is_absolute():
@@ -308,7 +318,7 @@ def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
     try:
         if not archive_dir.is_dir():
             return None, "the archive folder is missing"
-        mtime = _newest_segment_mtime(archive_dir)
+        mtime = _newest_segment_mtime(archive_dir, evidence)
     except OSError:
         return None, "the archive folder could not be read"
     if mtime is None:
@@ -316,41 +326,56 @@ def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
     return mtime, ""
 
 
+@dataclass
+class _ArchiveEvidence:
+    """The same restore time for the age check and the message, even after a reset."""
+    last_at: float | None = None
+    cause: str = ""
+    age_only: bool = False
+    last_wal: str = ""  # the highest segment in the folder, when the server names none
+
+
 def archive_problem(
     status: dict[str, Any],
     now: float | None = None,
     *,
     archive_dir: Path | str | None = None,
+    evidence: _ArchiveEvidence | None = None,
 ) -> str | None:
     """Why the archive is not current, in words, or None.
 
     *archive_dir* is read only when the statistics are empty or were reset.
     Omit it to judge from the statistics alone: no folder is opened. The
-    words name which source decided.
+    words name which source decided. The sweep supplies *evidence* to get
+    the restore time and kind of failure without a second folder scan.
     """
     now = time.time() if now is None else now
+    evidence = evidence or _ArchiveEvidence()
+    evidence.last_at = status.get("last_archived_at")
     stats = "judged from the server's archive statistics (pg_stat_archiver)"
     folder_src = "judged from the newest segment in the archive folder"
     if status.get("mode") != "on":
+        evidence.cause = _OFF
         return f"archive_mode is off: the server keeps no WAL; {stats}"
     if _archiver_failing(status):
+        evidence.cause = "The last copy failed."
         return f"the last copy failed (segment {status.get('last_failed_wal')}); {stats}"
-    done_at = status.get("last_archived_at")
+    source = stats
     if _statistics_untrusted(status) and archive_dir is not None:
-        mtime, note = _folder_witness(archive_dir if isinstance(archive_dir, Path) else Path(archive_dir))
+        mtime, note = _folder_witness(archive_dir if isinstance(archive_dir, Path) else Path(archive_dir), evidence)
         if mtime is not None:
-            age = now - mtime
-            if age > STALE_AFTER_S:
-                minutes = int(age // 60)
-                return f"no segment archived for {minutes} minutes; {folder_src}"
-            return None
-        if done_at is None:
-            return f"nothing has been archived yet; {note}; {stats}"
-    if done_at is None:
-        return f"nothing has been archived yet; {stats}"
-    if now - done_at > STALE_AFTER_S:
-        minutes = int((now - done_at) // 60)
-        return f"no segment archived for {minutes} minutes; {stats}"
+            evidence.last_at = mtime
+            source = folder_src
+        elif evidence.last_at is None:
+            source = f"{note}; {stats}"
+    if evidence.last_at is None:
+        evidence.cause = "Kazma cannot read the archive folder." if "not be read" in source else "No archived copy was found."
+        evidence.age_only = True  # a new server copies its first segment within minutes
+        return f"nothing has been archived yet; {source}"
+    if now - evidence.last_at > STALE_AFTER_S:
+        evidence.age_only = True
+        minutes = int((now - evidence.last_at) // 60)
+        return f"no segment archived for {minutes} minutes; {source}"
     return None
 
 
@@ -660,6 +685,100 @@ def _superuser_password() -> str:
         return ""
 
 
+#: An open alert is told again this often, and at once when its cause changes.
+REMIND_S = 12 * 3600.0
+RETRY_S = 6 * 3600.0  # while chat apps refuse it, the bell has it: they are asked again this often
+#: The last archived segment at a sweep that saw a later, finished one wait.
+_waiting_after: str | None = None
+_STALE = "backup.wal_archive_stale"
+#: Kept until a base backup follows: archiving was off, and what was written meanwhile was never copied.
+_GAP = "backup.wal_archive_gap"
+
+
+def _keep_receipt(owed: dict[str, Any] | None) -> Any:
+    """The alert's delivery receipt. One no chat app took is sent again (:data:`RETRY_S`), also after a restart:
+    the first leaves no mark (nobody heard of it), a repeat a mark without its cause. Without a chat app the bell
+    has it, and the mark stays."""
+    from kazma_core.observability.ops_alerts import _has_any_sink
+    from kazma_core.observability.outage_pages import note_outage_page, settle_outage_page
+
+    def write() -> None:
+        if _has_any_sink():
+            note_outage_page(_STALE, since=owed["since"], cause="not sent") if owed else settle_outage_page(_STALE)
+
+    def receipt(result: bool | None) -> None:
+        if result is not False:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            write()
+        else:
+            from kazma_core.background import spawn_background
+            spawn_background(asyncio.to_thread(write), name="wal-archive-receipt")
+
+    return receipt
+
+
+def _segment_waits(status: dict[str, Any], evidence: _ArchiveEvidence) -> str | None:
+    """The last archived segment when the server finished a later one, else None."""
+    last = str(status.get("last_archived_wal") or "")[:24] or evidence.last_wal
+    return last if str(status.get("finished_wal") or "") > last else None
+
+
+def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict[str, Any], now: float) -> bool:
+    """Say what changed. True when the archive is current but archiving was off before: a restore to a later time
+    needs a new base backup."""
+    from kazma_core.observability.alerts import AlertDispatcher
+    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX, _has_any_sink, alert
+    from kazma_core.observability.outage_pages import note_outage_page, outage_page_owed, settle_outage_page
+
+    global _waiting_after
+    owed, gap, bell = outage_page_owed(_STALE), outage_page_owed(_GAP), f"{UNDELIVERED_PREFIX}{_STALE}"
+    if evidence.cause == _OFF and not gap:
+        note_outage_page(_GAP, since=evidence.last_at or now)
+    previous, _waiting_after = _waiting_after, None
+    if evidence.age_only:
+        # Age alone counts only when a finished segment waits for its copy at two sweeps in a row: a server that
+        # just started, slept or has nothing to write has none waiting.
+        _waiting_after = _segment_waits(status, evidence)
+        if _waiting_after is None:
+            problem = None
+        elif not owed and previous != _waiting_after:
+            return False
+    if not problem:
+        if owed:
+            detail = (f"Archiving is on again, but you cannot restore to a time after {_at(gap['since'])} until a new "
+                      "base backup is made." if gap else
+                      f"It was behind from {_at(owed['since'])}. You can restore the database up to now again.")
+            if not _has_any_sink() or alert("backup.wal_archive_stale.resolved", "The database archive is current again",
+                                            detail, severity="info", cooldown_s=0):
+                settle_outage_page(_STALE)
+        AlertDispatcher.resolve_alerts_for_subsystem(bell)  # solved: no "Not sent" stays
+        return bool(gap)
+    # Told means: a chat app took it or, without one, the bell still has it (a restart empties the bell).
+    held = [a.reason for a in AlertDispatcher.get_recent_alerts() if a.subsystem == bell]
+    told, same = _has_any_sink() != bool(held), bool(owed) and owed.get("cause") == evidence.cause
+    if told and same and now - float(owed.get("paged_at") or 0) < REMIND_S:
+        return False
+    refused = held and not same and held[0].startswith(evidence.cause)
+    detail = "The latest restore time is unknown." if evidence.last_at is None else \
+        f"You can restore the database only up to {_at(evidence.last_at)}."
+    logger.warning("[backup] WAL archive: %s", problem)
+    receipt = _keep_receipt(owed)
+    note_outage_page(_STALE, since=owed["since"] if owed else evidence.last_at or now, cause=evidence.cause)
+    if not alert("backup.wal_archive_stale", "The database archive is behind",
+                 f"{evidence.cause} {detail} What to do: check that the disk is not full, then run kazma setup "
+                 "postgres on this computer. Kazma tells you when it is solved.".strip(),
+                 severity="warn", cooldown_s=RETRY_S if refused else 0, on_delivery=receipt):
+        receipt(False)
+    return False
+
+
+def _at(when: float) -> str:
+    return time.strftime("%H:%M on %Y-%m-%d", time.localtime(when))
+
+
 def wal_sweep(now: float | None = None) -> str:
     """The maintenance sweep "WAL archive" (see the module docstring)."""
     if availability.is_away():
@@ -676,6 +795,7 @@ def wal_sweep(now: float | None = None) -> str:
     import psycopg
 
     from kazma_core.observability.ops_alerts import alert
+    from kazma_core.observability.outage_pages import settle_outage_page
 
     from kazma_core.db.postgres_pool import PostgresUnreachable
 
@@ -685,20 +805,19 @@ def wal_sweep(now: float | None = None) -> str:
         return "database_away_read_only"
     except (psycopg.Error, OSError) as exc:
         return f"not read ({type(exc).__name__})"
-    problem = archive_problem(status, now, archive_dir=archive_dir)
-    if problem:
-        logger.warning("[backup] WAL archive: %s", problem)
-        alert("backup.wal_archive_stale", "The database's WAL archive is not current",
-              f"{problem}. Point-in-time restore covers only up to the last archived segment.",
-              severity="warn", cooldown_s=6 * 3600.0)
+    evidence = _ArchiveEvidence()
+    problem = archive_problem(status, now, archive_dir=archive_dir, evidence=evidence)
+    gap = _archive_alert(problem, evidence, status, now)
     root = _base_root(record)
     newest = _base_backups(root)
-    if not newest or now - int(newest[0].name) >= BASE_EVERY_S:
+    if gap or not newest or now - int(newest[0].name) >= BASE_EVERY_S:
         password = _superuser_password()
         if password:
             try:
                 base = _base_backup(record, password, now=now, root=root)
                 logger.info("[backup] base backup taken: %s", base.name)
+                if gap:
+                    settle_outage_page(_GAP)
             except StoppedByKazma as exc:
                 logger.info("[backup] %s; the next sweep takes it", exc)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:

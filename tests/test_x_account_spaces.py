@@ -770,3 +770,28 @@ def test_control_with_the_admin_only_rule_a_member_cannot_connect_x(target, matr
     monkeypatch.setattr(platform_rbac, "_connects_a_spaces_own_account",
                         lambda path: False if path.startswith("/api/x/") else real(path))
     _fails(target, matrix)
+
+
+def test_a_space_shows_itself_the_same_after_midnight(matrix, monkeypatch) -> None:
+    """The matrix compares B's X pages before and after A's request. The day
+    of the counters changes at 00:00 UTC, which is no request of A's; a count
+    that moves is still seen."""
+    from datetime import datetime, timedelta
+
+    from kazma_core.x_api import ai_budget
+
+    import tests._x_space_cases as x_cases
+
+    class _Tomorrow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=1)
+
+    with x_cases.world(matrix) as w:
+        before = w.views("b")
+        monkeypatch.setattr(ai_budget, "datetime", _Tomorrow)
+        assert w.views("b") == before
+        assert '"calls": 0' in before["/api/x/status"]
+        assert x_cases._steady('{"usage": {"day": "2026-12-30", "calls": 1}, "day": 4}') == \
+            x_cases._steady('{"usage": {"day": "2026-12-31", "calls": 1}, "day": 4}') != \
+            x_cases._steady('{"usage": {"day": "2026-12-31", "calls": 2}, "day": 4}')

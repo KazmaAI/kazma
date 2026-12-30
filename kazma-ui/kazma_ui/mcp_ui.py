@@ -170,7 +170,15 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
 
     def _get_configured_servers() -> list[dict[str, Any]]:
         """Get MCP servers from the agent via the facade method."""
-        return agent.get_mcp_servers()
+        from kazma_core.mcp.oauth import oauth_status, sign_in_message
+
+        servers = agent.get_mcp_servers()
+        for server in servers:
+            status = oauth_status(str(server.get("name", "")), resource_url=server.get("url"))
+            server["oauth_status"] = status
+            if server.get("status") != "running" and (message := sign_in_message(status)):
+                server.update(oauth_required=True, connection_error=message)
+        return servers
 
     @router.get("/mcp", response_class=HTMLResponse)
     async def mcp_page(request: Request) -> HTMLResponse:
@@ -192,11 +200,6 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         """List configured MCP servers, annotated with OAuth status."""
         servers = await asyncio.to_thread(_get_configured_servers)
         try:
-            from kazma_core.mcp.oauth import oauth_status
-
-            # Each server's stored token is a settings/vault read: off the loop.
-            names = [str(s.get("name", "")) for s in servers]
-            statuses = await asyncio.to_thread(lambda: {n: oauth_status(n) for n in names})
             manager = getattr(agent.tools, "_mcp", None)
             # Audit M5: surface per-server connection failures so the UI can
             # badge them instead of silently showing a disconnected server.
@@ -208,11 +211,10 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
                     conn_errors = {}
             for s in servers:
                 name = s.get("name", "")
-                s["oauth_status"] = statuses.get(str(name), "none")
                 if manager is not None and manager.oauth_challenge(name):
                     s["oauth_required"] = True
                 if name in conn_errors:
-                    s["connection_error"] = conn_errors[name]
+                    s.setdefault("connection_error", conn_errors[name])
                     s["connected"] = False
         except Exception as exc:  # noqa: BLE001
             logger.debug("[mcp_api] oauth status annotation skipped: %s", exc)

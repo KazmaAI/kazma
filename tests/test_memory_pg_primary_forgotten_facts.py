@@ -193,9 +193,6 @@ FORGET_CHECKS = frozenset({"_locally_forgotten", "_facts_forgotten_here"})
 #: A reader whose rows reach a check elsewhere, and why.
 DECLARED = {
     "_primary_period_rows": "its rows join _pg_primary_episodes' candidates before _locally_forgotten",
-    "_merge_remote_state_hits": "the local path's top-up reads only rows this install does not hold "
-                                "(a row it forgot is held here as its tombstone and skipped) and another "
-                                "install wrote (state_backend.written_elsewhere)",
 }
 
 
@@ -230,7 +227,7 @@ def test_every_reader_of_the_shared_copy_checks_this_installs_forgets():
     source = RECALL.read_text(encoding="utf-8")
     readers = {n.name for n in _functions(source) if _names_in(n) & SHARED_READS}
     # The readers today, so a new one is seen (a stale declaration too).
-    assert {"_pg_primary_episodes", "_pg_primary_beliefs"} <= readers, sorted(readers)
+    assert {"_pg_primary_episodes", "_pg_primary_beliefs", "_merge_remote_state_hits"} <= readers, sorted(readers)
     assert set(DECLARED) <= readers, sorted(set(DECLARED) - readers)
     assert _unchecked_readers(source) == []
 

@@ -281,8 +281,10 @@ CATALOG: tuple[_Entry, ...] = (
          page=_BACKUP),
     _ops("backup.pg_base_backup", "warn", "The weekly database base backup failed",
          "فشلت النسخة الأساسية الأسبوعية لقاعدة البيانات", page=_BACKUP),
-    _ops("backup.wal_archive_stale", "warn", "The database's WAL archive is not current",
-         "أرشيف WAL لقاعدة البيانات غير محدّث", page=_BACKUP),
+    _ops("backup.wal_archive_stale", "warn", "The database archive is behind",
+         "أرشيف قاعدة البيانات غير محدّث", page=_BACKUP, closed_by="backup.wal_archive_stale.resolved"),
+    _ops("backup.wal_archive_stale.resolved", "info", "The database archive is current again",
+         "أصبح أرشيف قاعدة البيانات محدّثًا من جديد", page=_BACKUP),
     # Document backups retention keeps instead of deleting: unreadable, or
     # piling up because none can be proven complete (documents/backup.py).
     _ops("backup.documents_kept", "warn", "Document backups are kept that cannot be read or proven complete",

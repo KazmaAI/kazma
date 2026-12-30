@@ -64,6 +64,7 @@ KAZMA_KEYS: dict[str, str] = {
     "result_status": "a stored result's status",
     "orphan_results": "an older run's result kept beside the current one",
     "step_journal": "a pipeline's journaled steps",
+    "pipeline_step": "the step that produced a worker's result",
     "recovery_count": "how often recovery picked the task up",
     "recovery_error": "why recovery could not",
     "checkpoint": "a paused pipeline's checkpoint",

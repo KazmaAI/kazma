@@ -136,7 +136,9 @@ def _steady(text: str) -> str:
     def walk(value: Any) -> Any:
         if isinstance(value, dict):
             return {k: walk(v) for k, v in value.items()
-                    if not (k.endswith(_MOVING_KEYS) or k in ("now", "age", "expires_in"))}
+                    if not (k.endswith(_MOVING_KEYS) or k in ("now", "age", "expires_in")
+                            # The date a counter belongs to changes at midnight UTC; a limit per day is a number.
+                            or (k == "day" and isinstance(v, str)))}
         if isinstance(value, list):
             return [walk(v) for v in value]
         return value
