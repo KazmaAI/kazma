@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sqlite3
 import threading
 import uuid
@@ -331,8 +332,8 @@ async def start(*, subject: str, seats: list[Any], max_rounds: int = 0, cap_usd:
     except SeatRefused as exc:
         raise CouncilRefused("seat_refused", exc.code, why=exc.code) from exc
     reserve_usd, reserve_tokens = spend.close_reserve(prices, prompts.close_prompt_bound(), [m for _p, m in chosen])
-    if not unlimited and (usd <= reserve_usd or tokens <= reserve_tokens):
-        raise CouncilRefused("cap_too_low", need_usd=round(reserve_usd, 4), need_tokens=reserve_tokens)
+    if not unlimited and (low := _too_low(usd, tokens, reserve_usd, reserve_tokens)):
+        raise low
     council_id = "c" + uuid.uuid4().hex[:12]
     token = store.new_driver_token()
     try:
@@ -687,9 +688,10 @@ def _passing(exc: BaseException, llm_error: type[Exception]) -> bool:
     return isinstance(exc, _CALL_FAULTS)
 
 
-async def _ask(d: _Driver, state: dict[str, Any], seat: dict[str, Any], client: Any, round_no: int,
-               kind: str, question_id: str, llm_error: type[Exception]) -> str:
-    cid, token, letter = d.council_id, d.token, str(seat["letter"])
+def _planned_call(state: dict[str, Any], seat: dict[str, Any], price: spend.Price | None,
+                  round_no: int, kind: str, question_id: str = "") -> tuple[list[dict[str, str]], int, float, int]:
+    """The same prompt and reservation for the driver and the paused page."""
+    letter = str(seat["letter"])
     summaries = points.point_summaries(state["points"], state["positions"], state["seats"])
     read_up_to = max((int(m["seq"]) for m in state["messages"]), default=0)
     n = len(state["seats"])
@@ -704,10 +706,17 @@ async def _ask(d: _Driver, state: dict[str, Any], seat: dict[str, Any], client: 
     else:
         messages = prompts.turn_messages(state, summaries, letter, round_no, read_up_to)
         max_tokens = spend.FULL_MAX_TOKENS
-    price = price_of(client)
     model_id = str(seat["model"])
     usd, tokens = spend.reservation(price, prompts.prompt_chars(messages), max_tokens,
                                     thinks_outside=spend.thinking_outside(model_id))
+    return messages, max_tokens, usd, tokens
+
+
+async def _ask(d: _Driver, state: dict[str, Any], seat: dict[str, Any], client: Any, round_no: int,
+               kind: str, question_id: str, llm_error: type[Exception]) -> str:
+    cid, token, letter = d.council_id, d.token, str(seat["letter"])
+    price = price_of(client)
+    messages, max_tokens, usd, tokens = _planned_call(state, seat, price, round_no, kind, question_id)
     try:
         info = await asyncio.to_thread(
             store.begin_turn, cid, token, kind=kind, round_no=round_no, seat=letter,
@@ -931,14 +940,82 @@ def _room(council: dict[str, Any]) -> tuple[float, int]:
             + int(council.get("share_left_tokens") or 0))
 
 
-def _short_of_room(council: dict[str, Any], need_usd: float, need_tokens: int) -> bool:
-    return not council["cap_unlimited"] and (
-        float(council["cap_usd"]) < need_usd - store.USD_EPSILON or int(council["cap_tokens"]) < need_tokens
-    )
+def _short_of_room(council: dict[str, Any], need_usd: float, need_tokens: int) -> CouncilRefused | None:
+    """An unchanged cap can fit exactly. Its replacement must leave room."""
+    usd, tokens = float(council["cap_usd"]), int(council["cap_tokens"])
+    if not council["cap_unlimited"] and (usd < need_usd - store.USD_EPSILON or tokens < need_tokens):
+        return _too_low(usd, tokens, need_usd + store.USD_EPSILON, need_tokens)
+    return None
 
 
-def _too_low(need_usd: float, need_tokens: int) -> CouncilRefused:
-    return CouncilRefused("cap_too_low", need_usd=round(need_usd + 0.00005, 4), need_tokens=need_tokens)
+def _too_low(usd: float, tokens: int, floor_usd: float, floor_tokens: int) -> CouncilRefused | None:
+    """A new cap must strictly exceed both floors. Give the first usable cent and token."""
+    detail = {}
+    if usd <= floor_usd:
+        cents = math.ceil(floor_usd * 100)
+        detail["need_usd"] = (cents + 1 if cents / 100 <= floor_usd else cents) / 100
+    if tokens <= floor_tokens:
+        detail["need_tokens"] = floor_tokens + 1
+    return CouncilRefused("cap_too_low", **detail) if detail else None
+
+
+def _next_room(state: dict[str, Any], usd: float, tokens: int) -> tuple[float, int]:
+    """A refused reservation leaves no message. Replay the pending step from
+    the rows, pricing it as the picker does without opening provider clients."""
+    from kazma_core.council import choice
+    from kazma_core.model_registry import get_model_registry
+
+    c = state["council"]
+    status = "closing" if c["closing"] else "running"
+    resumed = {**state, "council": {**c, "status": status}}
+    step = steps.next_step(resumed)
+    if step.kind == "advance":
+        resumed["council"]["round"] = step.round
+        step = steps.next_step(resumed)
+    if not step.letters:
+        return usd, tokens
+    registry = get_model_registry()
+    calls_usd, calls_tokens = 0.0, 0
+    for seat in state["seats"]:
+        if seat["letter"] in step.letters:
+            price = choice._price(registry, seat["provider"], seat["model"])
+            _, _, cost, count = _planned_call(state, seat, price, step.round, step.kind)
+            calls_usd += cost
+            calls_tokens += count
+    if step.kind == "close":
+        # Final views draw from the closing share, not on top of it.
+        calls_usd = max(0.0, calls_usd - c["share_left_usd"])
+        calls_tokens = max(0, calls_tokens - c["share_left_tokens"])
+    return usd + calls_usd, tokens + calls_tokens
+
+
+def _raise_info(state: dict[str, Any]) -> dict[str, Any]:
+    """Which caps need raising and the finite requests the page can offer."""
+    c = state["council"]
+    usd, tokens = _room(c)
+    short = _short_of_room(c, usd, tokens) is not None
+    at_cap = c["pause_reason"] in ("cap", "overrun")
+    next_usd, next_tokens = _next_room(state, usd, tokens) if at_cap else (usd, tokens)
+    floor = usd + store.USD_EPSILON
+
+    def fits_usd(value: float) -> bool:
+        return value > floor and value >= next_usd - store.USD_EPSILON
+
+    min_tokens = max(tokens + 1, next_tokens)
+    money = not fits_usd(c["cap_usd"])
+    token = c["cap_tokens"] < min_tokens
+    limit = "both" if money and token else "tokens" if token else "usd" if money else "clear"
+    # Keep the optional dollar raise on Costs after an ordinary Stop.
+    dollars = [v for v in (2, 3, 4, 6, 10, 20) if c["cap_usd"] < v <= spend.MAX_CAP_USD and fits_usd(v)]
+    counts = [v for v in (250_000, 500_000, 1_000_000, 2_000_000, 3_000_000, 4_000_000, 5_000_000)
+              if c["cap_tokens"] < v <= spend.MAX_CAP_TOKENS and v >= min_tokens]
+    if limit == "both":
+        raises = [{"cap_usd": d, "cap_tokens": n} for d, n in zip(dollars, counts)]
+    elif token:
+        raises = [{"cap_tokens": n} for n in counts]
+    else:
+        raises = [{"cap_usd": d} for d in dollars] if money or not at_cap else []
+    return {"short_of_room": short, "cap_limit": limit, "raises": raises}
 
 
 async def continue_council(council_id: str, *, cap_usd: Any = None, cap_tokens: Any = None,
@@ -966,10 +1043,10 @@ async def continue_council(council_id: str, *, cap_usd: Any = None, cap_tokens: 
         new_unlimited = False
         new_usd, new_tokens = _bounded_cap(cap_usd if cap_usd not in (None, "") else council["cap_usd"],
                                            cap_tokens if cap_tokens not in (None, "") else council["cap_tokens"])
-        if new_usd <= need_usd + store.USD_EPSILON or new_tokens <= need_tokens:
-            raise _too_low(need_usd, need_tokens)
-    elif _short_of_room(council, need_usd, need_tokens):
-        raise _too_low(need_usd, need_tokens)
+        if low := _too_low(new_usd, new_tokens, need_usd + store.USD_EPSILON, need_tokens):
+            raise low
+    elif low := _short_of_room(council, need_usd, need_tokens):
+        raise low
     await _admit(space, asker)
     if await asyncio.to_thread(_install_over):
         raise CouncilRefused("daily_limit")
@@ -1018,9 +1095,7 @@ async def _not_resumed(space: str, asker: str, council_id: str, seen_stops: int)
     if council["status"] != "paused":
         return CouncilRefused("busy" if council["status"] in store.LIVE else "ended")
     need_usd, need_tokens = _room(council)
-    if _short_of_room(council, need_usd, need_tokens):
-        return _too_low(need_usd, need_tokens)
-    return CouncilRefused("busy")
+    return _short_of_room(council, need_usd, need_tokens) or CouncilRefused("busy")
 
 
 async def close(council_id: str, *, final_views: bool = True) -> None:
@@ -1087,7 +1162,11 @@ async def read(council_id: str, *, after: int = 0) -> dict[str, Any] | None:
         return None
     shown = await asyncio.to_thread(_thinking_shown)
     labels = await asyncio.to_thread(_provider_labels)
-    return view.page_state(state, after=after, thinking_shown=shown, running=running(council_id), labels=labels)
+    page = view.page_state(state, after=after, thinking_shown=shown, running=running(council_id), labels=labels)
+    council = page["council"]
+    if council["status"] == "paused" and not council["cap_unlimited"]:
+        council.update(await asyncio.to_thread(_raise_info, state))
+    return page
 
 
 async def listing() -> list[dict[str, Any]]:
