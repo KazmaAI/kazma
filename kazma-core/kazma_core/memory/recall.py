@@ -1552,13 +1552,19 @@ def _candidate_shown(user_text: Any, assistant_text: Any, summary_text: Any, *, 
     """:func:`_shown` as a :class:`_Candidate`'s fields."""
     who = _who(metadata, user_text or assistant_text)
     text, more = display_parts(user_text, assistant_text, summary_text, who=who)
-    return {"display": text, "more": more, "who": who, "outside": bool(_outside_flag(user_text))}
+    return {"display": text, "more": more, "who": who,
+            "outside": bool(outside_source.episode_sources(metadata, user_text))}
 
 
 def _state_episode_texts(row: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """(match text, display fields) of a mirrored episode, as :func:`_episode_texts` locally."""
     sides = (row.get("user_text"), row.get("assistant_text"), row.get("summary_text"))
-    return match_text(*sides), _shown(*sides, metadata=row.get("metadata_json"))
+    metadata = row.get("metadata_json") or row.get("metadata")
+    shown = _shown(*sides, metadata=metadata)
+    # _mark_outside can add local stamps, but has no row for a mirror-only hit.
+    if outside_source.episode_sources(metadata):
+        shown["outside"] = True
+    return match_text(*sides), shown
 
 
 class _ForgetCheckError(Exception):
@@ -1708,7 +1714,7 @@ def _pg_primary_episodes(
                 content=match_text(row.get("user_text"), row.get("assistant_text"),
                                    row.get("summary_text")),
                 **_candidate_shown(row.get("user_text"), row.get("assistant_text"),
-                                   row.get("summary_text"), metadata=row.get("metadata_json")),
+                                   row.get("summary_text"), metadata=row.get("metadata_json") or row.get("metadata")),
                 # The reranker reads what the local path gives it (W3), as it
                 # read it before lines were labelled by source (C1: a label
                 # moves no line).

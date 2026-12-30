@@ -264,6 +264,9 @@ ROWS: dict[str, tuple[str, tuple[str, ...]]] = {
     "kazma-core/kazma_core/memory/state_backend.py::PostgresStateBackend.delete_belief": (
         "statements: the removed fact's own tenant, which its caller names",
         ("row_statements(named)",)),
+    "kazma-core/kazma_core/memory/state_backend.py::reconcile_state_beliefs": (
+        "statements: the tenant read from the mirror fact whose writer and removal were verified",
+        ("row_statements(space)",)),
     "kazma-core/kazma_core/memory/backends.py::PgvectorBackend.upsert": (
         "statements: the vector's own row's tenant, where Kazma writes it itself",
         ("row_statements(tenant_id)",)),

@@ -534,13 +534,17 @@ Postgres mirror drift (dead facts still live in `kazma_beliefs`): the backup han
 python scripts/reconcile_memory_mirror.py --dry-run
 ```
 
-It prints the database it read (`SoT:`) and `deleted_mirror_only`: how many facts only the mirror holds. The repair deletes those from the mirror for good, also the ones another install wrote there, and sends it this install's facts. Run it only when `SoT:` names this install's own database and you want those facts gone. Both commands stop when that database holds fewer than ten facts, a sign of the wrong folder (`--force` skips this check). The repair:
+Check that `SoT:` names this install's own database. Both commands stop below ten local facts, a sign of the wrong folder. `--force` skips only that check.
+
+Both runs report `planned_deletions` and `kept_mirror_only`. A fact missing locally qualifies for deletion only if this install stamped it and recorded a forget, archive or queued removal. The dry run lists the IDs it will keep. Check those IDs on the install that wrote them and use Forget there if needed. Leave unidentified facts in place.
+
+Run the repair to send missing facts, correct which facts are current and clear stale text from forgotten facts. Only confirmed removals count toward `deleted_mirror_only`. If the command exits with an error, check the connection and permissions and repeat the dry run.
 
 ```bash
 python scripts/reconcile_memory_mirror.py
 ```
 
-Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until that check is clean — cutover would otherwise resurrect tombstoned facts.
+Before setting `KAZMA_MEMORY_STATE_ROLE=primary`, repeat the dry run. Resolve outstanding repairs and errors and verify that every retained fact belongs in the shared store.
 
 ---
 
@@ -1297,7 +1301,7 @@ in Postgres and Neo4j keep cursors of their own.
 
 | Need | Tracking |
 |------|----------|
-| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py` is clean |
+| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py --dry-run` reports no pending repairs or errors |
 | Multi-region + conflicts | [#77](https://github.com/KazmaAI/kazma/issues/77) |
 | Hosted embed-only fleet | [#78](https://github.com/KazmaAI/kazma/issues/78) |
 

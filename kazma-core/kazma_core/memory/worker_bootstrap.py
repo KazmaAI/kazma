@@ -2127,19 +2127,22 @@ async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
         try:
             import sqlite3 as _sq
 
-            from kazma_core.memory.state_backend import mirror_drift_summary
+            from kazma_core.memory.state_backend import mirror_drift_summary, reconcile_state_beliefs
             from kazma_core.paths import primary_memory_db
 
             def _drift() -> dict[str, Any]:
                 conn = _sq.connect(primary_memory_db(), timeout=10)
                 conn.row_factory = _sq.Row
                 try:
-                    return mirror_drift_summary(conn)
+                    found = mirror_drift_summary(conn)
+                    if found.get("only_in_mirror"):  # another install's, or one removed here: the repair can tell
+                        found["planned_deletions"] = reconcile_state_beliefs(conn, dry_run=True)["planned_deletions"]
+                    return {k: found.get(k, 0) for k in ("dead_mismatch", "planned_deletions")}
                 finally:
                     conn.close()
 
             drift = await asyncio.to_thread(_drift)  # connect + scan: off the loop
-            if drift.get("only_in_mirror") or drift.get("dead_mismatch"):
+            if any(drift.values()):
                 logger.warning(
                     "[memory_worker] MIRROR DRIFT detected — run "
                     "scripts/reconcile_memory_mirror.py: %s", drift,
