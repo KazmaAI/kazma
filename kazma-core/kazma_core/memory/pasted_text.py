@@ -31,7 +31,7 @@ only text whose SHAPE says it is not the user telling.
   themself saying ("I emailed my landlord: "I paid the rent"", "My caption:
   ...", "كلامي بالضبط: ...");
 * the text an instruction works on ("Translate to French: ...", "صحح النص:
-  ..."), to its line's end or the blank line under it -- unless the head says
+  ..."), to its line's end or, for multiple lines, the next blank line -- unless the head says
   it is the user's own ("Improve my sentence:", "لخص اللي سويته:").
 
 In doubt it is the user's (the re-check of f68b21ae5, 2026-11-25): a paste
@@ -289,7 +289,7 @@ class _Message:
         self.pasted = bytearray(len(body))
         self.lines: list[tuple[int, int]] = []
         self.headers: dict[int, bool] = {}
-        self._signed: int | None = None
+        self._signed: list[int] | None = None
         at = 0
         for line in body.split("\n"):
             self.lines.append((at, at + len(line)))
@@ -332,12 +332,19 @@ class _Message:
 
         return bisect_right(self.lines, (at, len(self.body) + 1)) - 1
 
-    def signed_after(self, number: int) -> bool:
-        """Whether a sign-off stands at or after line *number*."""
+    def signed_after(self, number: int, *, by_name: bool = False) -> bool:
+        """Whether a sign-off stands at or after line *number*; *by_name*, with
+        a name under it: a last "Thanks" alone may be the user's to Kazma."""
         if self._signed is None:
-            self._signed = max((n for n in range(len(self.lines))
-                                if _SIGN_OFF.fullmatch(_own._fold(self.text(n)).strip().lower())), default=-1)
-        return self._signed >= number
+            self._signed = [n for n in range(len(self.lines))
+                            if _SIGN_OFF.fullmatch(_own._fold(self.text(n)).strip().lower())]
+        at = next((n for n in self._signed if n >= number), None)
+        return at is not None and (not by_name or self.names(self.next_text(at + 1)))
+
+    def names(self, number: int) -> bool:
+        """Whether line *number* may be the name under a sign-off."""
+        line = "" if self.blank(number) else self.text(number).rstrip()
+        return bool(line) and len(line.split()) <= 3 and not line.endswith((".", "?", "؟"))
 
     def parted(self) -> tuple[str, str]:
         told = "".join(" " if gone else ch for ch, gone in zip(self.body, self.pasted, strict=True))
@@ -365,6 +372,26 @@ def _aside(line: str) -> bool:
                              (*_own._ASIDES_AR, *_MORE_ASIDES_AR))
 
 
+_POSTSCRIPT = re.compile(r"(?:p\.? ?s\.?|postscript|ملاحظه|ملحوظه|تذييل|هامش)(?!\w)")
+
+
+def _signature_end(msg: _Message, number: int) -> int:
+    """Include a name on its own and postscripts, but no following personal aside."""
+    end = number + 1
+    while end < len(msg.lines):
+        at = msg.next_text(end)
+        if at == len(msg.lines):
+            break
+        line = msg.text(at).strip()
+        if not _POSTSCRIPT.match(_own._fold(line)):
+            if _aside(line):
+                break
+            if at > end and not (end == number + 1 and msg.blank(at + 1) and msg.names(at)):
+                break
+        end = at + 1
+    return end
+
+
 def _letter_end(msg: _Message, first: int) -> int:
     """Where the letter that starts at line *first* ends (a line number): after
     its sign-off and the name under it, before an aside or the paragraph that
@@ -374,44 +401,75 @@ def _letter_end(msg: _Message, first: int) -> int:
     while number < len(msg.lines):
         line = msg.text(number)
         starts = number > first and msg.blank(number - 1) and bool(line.strip())
-        if starts and _aside(line):
+        if starts and _aside(line) and not msg.signed_after(number + 1, by_name=True):
             return number
         if starts and written and _asks_kazma(msg.text(msg.paragraph_end(number) - 1)):
             return number
         written = written or (number > first and bool(line.strip()) and not _is_header(msg, number))
         if number > first and _SIGN_OFF.fullmatch(_own._fold(line).strip().lower()):
-            end = msg.paragraph_end(number)
-            name = msg.next_text(end)
-            if end == number + 1 and name < len(msg.lines) and msg.paragraph_end(name) == name + 1 \
-                    and len(msg.text(name).split()) <= 3 and not msg.text(name).rstrip().endswith((".", "?", "؟")):
-                return name + 1  # "Best," and the name a paragraph below
-            return end
+            return _signature_end(msg, number)
         number += 1
     return number
 
 
 def _code_fences(msg: _Message) -> None:
     fence = ""
-    closes = {mark: max((n for n in range(len(msg.lines)) if len(msg.text(n).strip()) >= 3
-                         and set(msg.text(n).strip()) == {mark}), default=-1) for mark in "`~"}
     for number in range(len(msg.lines)):
         line = msg.text(number)
         mark = line.lstrip(" \t")[:3]
         if fence:
             msg.mark_lines(number, number + 1)
-            if line.strip().startswith(fence) and set(line.strip()) <= {fence[0]}:
+            if line.rstrip().endswith(fence):
                 fence = ""
         elif mark in ("```", "~~~"):
-            if closes[mark[0]] <= number:
-                msg.mark_lines(number, msg.paragraph_end(number))  # never closed
-                return
             msg.mark_lines(number, number + 1)
-            fence = mark
+            if mark not in line.strip().lstrip(mark[0]):  # "```npm run build```" is closed already
+                fence = mark
+
+
+_WHAT_AR = frozenset({"ما", "اللي", "الذي", "التي", "شنو", "وش", "ايش", "شو", "ماذا"})
+
+
+def _wrote_it_themself(head: str) -> bool:
+    """Whether *head* hands over what the user said: "what I told Omar", "the
+    message I sent", "ما كتبته لعمر" -- never "ما كتبته سهى", which is hers."""
+    said = _I_SAID_EN.search(head.lower().replace("’", "'"))
+    if said:
+        return bool({*_own._words(head[:said.start()])[-1:]} & (_TEXT_NOUNS_EN | {"what", "that", "note"}))
+    folded = _own._ar_words(head)
+    for at, word in enumerate(folded[1:], 1):
+        if folded[at - 1] in _WHAT_AR and _of_mine(word):
+            whose = "".join(folded[at + 1:at + 2])
+            return whose not in _TO_ME_AR and (whose[:1] == "ل" or not _somebody(whose))
+    return False
+
+
+def _keeps_quote(head: str, *, inline: bool = False) -> bool:
+    """A personal reminder, unless the request names someone else's text."""
+    from kazma_core.memory.remember_request import asks_to_remember
+
+    if _wrote_it_themself(head):
+        return True
+    if asks_to_remember(head):
+        words = _own._words(head)
+        folded = _own._ar_words(head)
+        # Read the object of the request, without its polite lead-in. The
+        # existing readers recognise up to six English or four Arabic words.
+        if (any(_own._names_someones_text_en(words[-n:]) for n in range(1, min(7, len(words))))
+                or any(_own._names_someones_text_ar(folded[-n:]) for n in range(1, min(5, len(folded))))
+                or _own._remembers_pasted_text_en(words) or _own._remembers_pasted_text_ar(folded)):
+            return False
+        # "ما كتبته هدى": the object is attached to the reporting verb.
+        for at, verb in enumerate(folded[1:-1], 1):
+            if (folded[at - 1] in {"ما", "اللي", "الذي"} and verb.endswith("ه")
+                    and verb[:-1] in _own.REPORTING_AR and _somebody(folded[at + 1])):
+                return False
+        if not _own._reports(head):
+            return True
+    return inline and _says_so_themself(head)
 
 
 def _quote_lines(msg: _Message) -> None:
-    from kazma_core.memory.remember_request import asks_to_remember
-
     keeps = False
     for number in range(len(msg.lines)):
         line = msg.text(number)
@@ -419,7 +477,7 @@ def _quote_lines(msg: _Message) -> None:
             if not keeps:
                 msg.mark_lines(number, number + 1)
         elif line.strip():
-            keeps = asks_to_remember(line) and not _own._reports(line)
+            keeps = _keeps_quote(line)
 
 
 def _is_forward(line: str) -> bool:
@@ -502,18 +560,8 @@ def _chats(msg: _Message) -> None:
     while number < len(msg.lines):
         line = msg.text(number)
         if not msg.taken(number) and line.strip():
-            if _own._EXPORT_LINE_RE.match(line):
-                # A line between two exported ones is the first's; after the
-                # last it is the user's ("[...] Me: thanks / I sold my car").
-                end = last = number
-                while not msg.blank(end):
-                    if _own._EXPORT_LINE_RE.match(msg.text(end)):
-                        last = end
-                    end += 1
-                msg.mark_lines(number, last + 1)
-                number = end
-                continue
-            if _copy_header(msg, number):
+            # Exports have speaker labels too, including "Me:".
+            if not _own._EXPORT_LINE_RE.match(line) and _copy_header(msg, number):
                 end = msg.paragraph_end(msg.next_text(number + 1))
                 msg.mark_lines(number, end)
                 number = end
@@ -525,29 +573,51 @@ def _chats(msg: _Message) -> None:
 _BULLET = re.compile(r"[ \t]{0,8}[*•\-–][ \t]")
 
 
+def _speaker_line(line: str) -> tuple[str, str, bool] | None:
+    """The label, message and whether the format alone proves this is a chat."""
+    from kazma_core.memory.name_alphabets import is_a_name
+
+    export = _own._EXPORT_LINE_RE.match(line)
+    if export:
+        # The export reader has already checked the timestamp and colon.
+        label = export[0][:-1].rsplit("]", 1)[-1].lstrip(" \t-–—")
+        label = re.split(r"[ \t][-–—][ \t]?", label, maxsplit=1)[-1]
+        return label.strip(), line[export.end():], True
+    if _BULLET.match(line):
+        return None  # a list's field ("* Type: Boots"), never a chat's line
+    lead = _own._LABEL_LEAD_RE.match(line.lstrip(" \t"))
+    bare = line.lstrip(" \t")[lead.end():] if lead else line
+    match = _own._SPEAKER_LINE_RE.match(bare)
+    if match:
+        label, rest = match.group(2), bare[match.end():]
+        certain = _own._copied_label(match) or _certain_speaker(label)
+    elif angle := _own._ANGLE_LINE_RE.match(line):
+        label, rest, certain = angle.group(1), line[angle.end():], False
+    else:
+        return None
+    # A name can look like a heading with a suffix ("ليلى" folds to "ليلي").
+    if certain or _own._fold(label) in _ME or _somebody(label) or is_a_name(label):
+        return label, rest, certain
+    return None
+
+
 def _speaker_lines(msg: _Message) -> None:
     spoken: list[tuple[int, str, str, bool]] = []  # line, label, what follows, certain
+    own_lines: set[int] = set()
     mine = False
     for number in range(len(msg.lines)):
         line = msg.text(number)
         if msg.taken(number) or not line.strip():
             continue
-        lead = _own._LABEL_LEAD_RE.match(line.lstrip(" \t"))
-        bare = line.lstrip(" \t")[lead.end():] if lead else line
-        if _BULLET.match(line):
-            continue  # a list's field ("* Type: Boots"), never a chat's line
-        match = _own._SPEAKER_LINE_RE.match(bare)
-        angle = _own._ANGLE_LINE_RE.match(line)
-        if match is not None:
-            label, rest = match.group(2), bare[match.end():]
-            if _own._fold(label).strip().lower() in _ME:
-                mine = mine or bool(spoken)  # "Omar: ... / Me: ...", not "Me: tired / Toyota: ..."
-            elif _own._copied_label(match):
-                spoken.append((number, label, rest, True))
-            elif _certain_speaker(label) or _somebody(label):
-                spoken.append((number, label, rest, _certain_speaker(label)))
-        elif angle is not None and _somebody(angle.group(1)):
-            spoken.append((number, angle.group(1), line[angle.end():], False))
+        speaker = _speaker_line(line)
+        if speaker is None:
+            continue
+        label, rest, certain = speaker
+        if _own._fold(label) in _ME:
+            mine = mine or bool(spoken)  # "Omar: ... / Me: ...", not "Me: tired / Toyota: ..."
+            own_lines.add(number)
+        else:
+            spoken.append((number, label, rest, certain))
     if not spoken:
         return
     labels = [_own._fold(label).strip().lower() for _n, label, _r, _c in spoken]
@@ -555,10 +625,19 @@ def _speaker_lines(msg: _Message) -> None:
         len(set(labels)) > 1 and any(_ANSWERS.match(_own._fold(rest)) for _n, _l, rest, _c in spoken))
     lines = {number for number, *_rest in spoken}
     asked = set() if chat else _asked_about(msg, lines)
-    for (number, label, _rest, certain), name in zip(spoken, labels, strict=True):
+    # Only what stands between two speakers is surely the first one's. What
+    # follows the last is the user's ("Omar: great / / I sold my car today").
+    speakers = sorted(lines | own_lines)
+    following = dict(zip(speakers, speakers[1:], strict=False))
+    for (number, label, rest, certain), name in zip(spoken, labels, strict=True):
         if chat or certain or (asked and (asked & set(_own._WORD_RE.findall(name))
                                           or _my_person(_own._WORD_RE.findall(_own._fold(label).lower())))):
-            msg.mark_lines(number, number + 1)
+            end = following.get(number, number + 1)
+            if not chat and _own._CLOCK_RE.match(msg.text(number).lstrip()):
+                end = number + 1  # "10:30 Dentist: fine": the user's own log
+            if number not in following and not rest.strip():
+                end = msg.paragraph_end(number + 1)  # "Omar:" over what he said
+            msg.mark_lines(number, end)
 
 
 def _comes_back(labels: list[str]) -> bool:
@@ -715,7 +794,7 @@ def _heads(msg: _Message) -> None:
         kind = _clear_kind(head, window[stop], inline)
         if kind is None:
             continue
-        end = _text_end(msg, number, after, inline, kind)
+        end = _text_end(msg, number, after, inline, kind, head)
         msg.mark(after, end)
         done = max(done, end)
 
@@ -732,27 +811,46 @@ def _open_instruction(msg: _Message, start: int, window: str) -> int:
     return end
 
 
-def _text_end(msg: _Message, number: int, after: int, inline: bool, kind: str) -> int:
+_TWO_LINES = frozenset({"سطرين", "سطران", "السطرين", "السطران", "جملتين", "جملتان", "الجملتين", "الجملتان"})
+_MANY_LINES = frozenset({"lines", "sentences", "اسطر", "الاسطر", "سطور", "السطور", "جمل", "الجمل"})
+_SENTENCES = frozenset({"sentences", "جمل", "الجمل", "جملتين", "جملتان", "الجملتين", "الجملتان"})
+
+
+def _line_count(head: str) -> int | None:
+    """A single line by default. Only an explicit plural extends an inline instruction."""
+    words = set(_own._ar_words(head))
+    if words & _TWO_LINES or (words & _MANY_LINES and (words & {"two", "both"} or "2" in _own._fold(head).split())):
+        return 2
+    return None if words & _MANY_LINES else 1
+
+
+def _text_end(msg: _Message, number: int, after: int, inline: bool, kind: str, head: str) -> int:
     """Where the text a head introduces ends (a place in the body)."""
     body = msg.body
     if inline and kind == _own._REPORTED:
         return _own._sentence_end(body, after)
     if inline:
-        end = msg.lines[number][1]  # the line after it is the user's
+        end = msg.lines[number][1]
         for place in _own._head_starts(body[after:end])[1:]:
             if _own._is_aside(body, after + place) or _aside(body[after + place:after + place + 40]) \
                     or _ALSO_I.match(_own._fold(body[after + place:after + place + 40]).replace("’", "'")):
                 return after + place
-        return end
-    first = msg.next_text(number + 1)
+        count = _line_count(head)
+        if count == 1 or msg.blank(number + 1) or (
+                _SENTENCES & set(_own._ar_words(head)) and len(_own._sentences(body[after:end])) > 1):
+            return end
+        first = number
+    else:
+        first = msg.next_text(number + 1)
+        count = None
     if first >= len(msg.lines) or msg.taken(first):
         return after  # the text is the quote under it, marked already
-    if _aside(msg.text(first)):
+    if not inline and _aside(msg.text(first)):
         return after
-    if _LETTER_OPENS.fullmatch(_own._fold(msg.text(first))):
+    if not inline and _LETTER_OPENS.fullmatch(_own._fold(msg.text(first))):
         last = _letter_end(msg, first)
     else:
-        last = msg.paragraph_end(first)
+        last = first + count if count else msg.paragraph_end(first)
         for n in range(first + 1, last):
             if _aside(msg.text(n)) or _own._is_aside(body, msg.lines[n][0]):
                 last = n
@@ -781,7 +879,10 @@ def _whole_sentence(span: str) -> bool:
         long = [w for w in words[1:] if len(w) > 3]
         titled = bool(long) and sum(w[0].isupper() for w in long) * 2 > len(long)
         return not titled and _own.speaks_in_first_person(span)
-    first = _own._fold(words[0])
+    folded = _own._WORD_RE.findall(_own._fold(span))
+    first = folded[0] if folded else ""
+    if first in {"قد", "لقد"} and len(folded) >= 3:
+        first = folded[1]
     return _own.speaks_in_first_person(span) or (
         bool(_VERB_OF_I_AR.fullmatch(first)) and first not in _NOUNS_IN_T and not first.startswith("ال"))
 
@@ -813,8 +914,6 @@ def _of_mine(word: str) -> bool:
 
 
 def _quotations(msg: _Message) -> None:
-    from kazma_core.memory.remember_request import asks_to_remember
-
     body = msg.body
     for match in _own._QUOTED_SPAN_RE.finditer(body):
         if msg.pasted[match.start()] or not _whole_sentence(match.group(0)):
@@ -822,7 +921,7 @@ def _quotations(msg: _Message) -> None:
         before = body[max(0, match.start() - 2 * _own._HEAD_MAX):match.start()]
         cut = max((m.end() for m in re.finditer(r"[.!?؟]\s|\n", before)), default=0)
         before = before[cut:]
-        if _says_so_themself(before) or (asks_to_remember(before) and not _own._reports(before)):
+        if _keeps_quote(before, inline=True):
             continue
         msg.mark(match.start(), match.end())
 
@@ -830,9 +929,32 @@ def _quotations(msg: _Message) -> None:
 #: A sentence that ends by naming who says it, and nothing more: "..., he
 #: says.", "..., says the mayor", "..., قالت أختي".
 _SAYS_WHO_EN = re.compile(r"(?:he|she|they) (?:says|said|writes|wrote|adds|added)|(?:says|said) (?:the|his|her) [\w-]+")
-_SAYS_WHO_AR = re.compile(r"(?:قال|قالت|يقول|تقول) (\w{1,20})")
+_SAYS_WHO_AR = re.compile(r"(قال|قالت|يقول|تقول|كتب|كتبت|يكتب|تكتب) (.+)")
 _SAYERS_AR = frozenset({"المدير", "المديره", "الدكتور", "الدكتوره", "الطبيب", "العمده", "المحافظ", "الوزير", "الرئيس", "الرييس",
                         "الرجل", "المراه", "الولد", "البنت", "الكاتب", "المتحدث", "الممثل", "اللاعب", "المحامي"})
+
+
+def _names_who_spoke(tail: str) -> bool:
+    """Keep case for names. A lower-case object in 'wrote poetry' is no speaker.
+    Arabic marks the subject on the verb. كتبت can mean 'I wrote' too.
+    """
+    from kazma_core.memory.name_alphabets import is_a_name
+
+    if _SAYS_WHO_EN.fullmatch(tail.lower()):
+        return True
+    parts = tail.split(maxsplit=1)
+    if len(parts) == 2 and parts[0].lower() in {"said", "says", "wrote", "writes"}:
+        return (parts[1][0].isupper() and _somebody(parts[1])) or (
+            parts[0].lower() in {"said", "says"} and _own._names_a_role(parts[1].split()))
+    who = _SAYS_WHO_AR.fullmatch(_own._fold(tail))
+    if not who:
+        return False
+    # Arabic has no capitals: "قال أكيد" and "قالت مبروك" tell what was said.
+    # So a name is one Kazma knows, with a family name or without.
+    name, kin = who[2].split(), {"بن", "بنت", "ابو", "بو", "ام"}
+    return who[2] in _SAYERS_AR or _my_person([who[2]]) or (
+        (is_a_name(name[0]) or (name[0] in kin and any(map(is_a_name, name)))) and len(name) <= 4
+        and all(is_a_name(w) or w in kin or (w.startswith("ال") and w.endswith("ي")) for w in name[1:]))
 
 
 def _direct_speech(msg: _Message) -> None:
@@ -842,10 +964,8 @@ def _direct_speech(msg: _Message) -> None:
         comma = max(sentence.rfind(","), sentence.rfind("،"))
         if comma <= 0 or msg.pasted[start]:
             continue
-        tail = sentence[comma + 1:].strip().rstrip(".!؟?").lower()
-        who = _SAYS_WHO_AR.fullmatch(_own._fold(tail))
-        if _SAYS_WHO_EN.fullmatch(tail) or (who is not None and (
-                who[1] in _SAYERS_AR or _my_person([who[1]]))):
+        tail = sentence[comma + 1:].strip().rstrip(".!؟?")
+        if _names_who_spoke(tail):
             msg.mark(start, at)
 
 
