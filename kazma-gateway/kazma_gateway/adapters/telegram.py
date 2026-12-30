@@ -716,6 +716,9 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 )
                 return
 
+            from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+            words = msg.context_metadata.pop(VOICE_KEPT, "")
             try:
                 # The record's id for it, so a message the gateway leaves (its
                 # flood guard) is recorded under the same id.
@@ -728,6 +731,8 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                     msg.context_metadata.get("chat_id", 0),
                     logged_text(msg.text),
                 )
+                place = self._notice_place(msg.context_metadata)
+                tell_voice_kept(self, f"telegram:{place['chat_id']}", place, words)
                 # Fire 👀 reaction on the user's message
                 if msg.context_metadata.get("message_id"):
                     self._spawn(
@@ -782,6 +787,12 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                     message_id=f"{(message.get('chat') or {}).get('id')}:{message.get('message_id')}",
                     author_id=(message.get("from") or {}).get("id"),
                 )
+
+    @staticmethod
+    def _notice_place(meta: dict[str, Any]) -> dict[str, Any]:
+        """The chat and topic of a notice, without the message's id: a sent
+        reply to that id marks the message as answered (✅)."""
+        return {"chat_id": meta.get("chat_id"), "message_thread_id": meta.get("message_thread_id"), "parse_mode": ""}
 
     def _already_seen_message(self, msg: IncomingMessage) -> bool:
         """True if this (chat_id, message_id) was already enqueued recently."""
@@ -938,9 +949,8 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             if transcript == "":
                 from kazma_gateway.adapters.voice_helpers import VOICE_UNREAD, voice_stop
 
-                # Never let the media reader download the same recording as a file.
-                rest = message.copy()
-                rest.pop("voice" if message.get("voice") else "audio", None)
+                # Never let the media reader download a recording as a file.
+                rest = {k: v for k, v in message.items() if k not in ("voice", "audio")}
                 msg = await self._handle_media_message(rest, update) if self._detect_media_message(rest) else None
                 if msg is None:
                     meta = message_metadata(update, message)
@@ -951,10 +961,9 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 meta = msg.context_metadata
                 meta[VOICE_UNREAD] = True
                 reason, words = voice_stop(msg)
-                target = {"chat_id": meta["chat_id"], "message_thread_id": meta.get("message_thread_id"), "parse_mode": ""}
-                await tell_voice_off(self, f"telegram:{meta['chat_id']}", target, words)
                 if reason:
                     self._note_drop(reason, message)
+                    await tell_voice_off(self, f"telegram:{meta['chat_id']}", self._notice_place(meta), words)
                     return None
                 return msg
             if transcript is not None:

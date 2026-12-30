@@ -236,16 +236,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
               "أرسلها مرة أخرى بعد قليل.",
     },
     "gateway.voice.keep_text": {
-        "en": "I couldn't read the recording. I'll continue with what you wrote.",
-        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بما كتبتَ.",
+        "en": "I couldn't read the recording. I'll continue with the text of your message.",
+        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بنص رسالتك.",
     },
     "gateway.voice.keep_files": {
         "en": "I couldn't read the recording. I'll continue with your other attachments.",
         "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بالمرفقات الأخرى.",
     },
     "gateway.voice.keep_both": {
-        "en": "I couldn't read the recording. I'll continue with what you wrote and your other attachments.",
-        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بما كتبتَ وبالمرفقات الأخرى.",
+        "en": "I couldn't read the recording. I'll continue with the text of your message and your other attachments.",
+        "ar": "تعذّر عليّ قراءة التسجيل. سأتابع بنص رسالتك وبالمرفقات الأخرى.",
     },
     "gateway.press.needs_admin": {
         "en": "Not authorized: approving a danger tool requires admin. {hint}",

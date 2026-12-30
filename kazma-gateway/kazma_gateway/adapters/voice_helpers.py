@@ -29,6 +29,7 @@ import logging
 import re
 from typing import Any
 
+from kazma_core.background import spawn_background
 from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import TURN_OF_KEY, Attachment, IncomingMessage, OutboundMessage
 from kazma_gateway.receive_log import logged_text
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "MAX_VOICE_BYTES",
     "VOICE_FEATURE",
+    "VOICE_KEPT",
     "VOICE_OFF",
     "VOICE_UNREAD",
     "download_audio_bytes",
@@ -46,6 +48,7 @@ __all__ = [
     "prepare_tts_text",
     "should_send_tts_reply",
     "synthesize_speech",
+    "tell_voice_kept",
     "tell_voice_off",
     "transcribe_audio",
     "transcribe_inbound_message",
@@ -63,13 +66,18 @@ VOICE_FEATURE = "images_voice"
 #: (:func:`transcribe_inbound_message`).
 VOICE_OFF = "voice_off"
 VOICE_UNREAD = "voice_unread"
+#: What the sender is told once the rest is queued: each adapter takes it off
+#: the message as it queues it (:func:`tell_voice_kept`).
+VOICE_KEPT = "voice_kept"
 
 
 def voice_stop(msg: IncomingMessage) -> tuple[str, str]:
-    """Return a reason only for a drop, and a notice even when the rest goes on.
+    """Why the whole message is dropped, and what its sender is told ("" twice: it goes on).
 
     On local failure the adapter supplies only the caption and remaining files.
     Consume the marker here so the agent receives an ordinary text or file turn.
+    Its notice waits under ``VOICE_KEPT``: a message then left (a duplicate, a
+    full queue) was never continued.
     """
     meta = msg.context_metadata or {}
     if VOICE_OFF in meta:
@@ -89,9 +97,11 @@ def voice_stop(msg: IncomingMessage) -> tuple[str, str]:
     meta["media"] = bool(msg.attachments)
     if not caption:
         msg.text = f"[{msg.attachments[0].kind}]"
-        return "", say_key("gateway.voice.keep_files", lang)
-    key = "gateway.voice.keep_both" if msg.attachments else "gateway.voice.keep_text"
-    return "", say_key(key, lang)
+        key = "gateway.voice.keep_files"
+    else:
+        key = "gateway.voice.keep_both" if msg.attachments else "gateway.voice.keep_text"
+    meta[VOICE_KEPT] = say_key(key, lang)
+    return "", ""
 
 
 def _as_bool(val: Any, default: bool = False) -> bool:
@@ -293,6 +303,12 @@ async def tell_voice_off(adapter: Any, target_id: str, context_metadata: dict[st
                        target_id.split(":", 1)[0], why)
 
 
+def tell_voice_kept(adapter: Any, target_id: str, context_metadata: dict[str, Any], words: str) -> None:
+    """Say what goes on, after it was queued: a slow or failed notice holds nothing back."""
+    if words:
+        spawn_background(tell_voice_off(adapter, target_id, dict(context_metadata), words), name="voice-notice")
+
+
 def find_audio_attachment(msg: IncomingMessage) -> Attachment | None:
     """Return the first audio attachment (or video treated as voice note)."""
     for a in msg.attachments:
@@ -458,7 +474,9 @@ async def transcribe_inbound_message(
         from kazma_core.voice.stt import LOCAL_UNAVAILABLE, get_last_error
 
         if not transcript and get_last_error() == LOCAL_UNAVAILABLE:
-            msg.attachments = [a for a in msg.attachments if a is not audio]
+            # Every recording stays here, not only the one that was tried.
+            while (audio := find_audio_attachment(msg)) is not None:
+                msg.attachments = [a for a in msg.attachments if a is not audio]
             msg.text = said or ""
             msg.context_metadata = {**meta_in, VOICE_UNREAD: True}
             return msg

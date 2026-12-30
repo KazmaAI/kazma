@@ -429,10 +429,9 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
 
             msg = await transcribe_inbound_message(msg)
             reason, words = voice_stop(msg)
-            if words:
-                await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
             if reason:
                 self._note_drop(reason, m)
+                await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
                 return
             if m.forwarded and msg.context_metadata.get("voice_transcribed") and msg.text:
                 # A forwarded voice note is someone else speaking: its
@@ -448,6 +447,9 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         if self._queue is None:
             self._note_drop("processing_failed", m)
             return
+        from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+        words = msg.context_metadata.pop(VOICE_KEPT, "")
         try:
             self._queue.put_nowait(msg)
         except asyncio.QueueFull:
@@ -455,6 +457,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             return
         self._receive.note_passed_on(m.message_id)
         logger.info("[whatsapp] Enqueued from %s: %s", m.name or m.from_id, logged_text(msg.text))
+        tell_voice_kept(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
 
     async def _button(self, m: WaInbound) -> None:
         """A press on one of Kazma's buttons: the callback scheme every chat app shares."""
