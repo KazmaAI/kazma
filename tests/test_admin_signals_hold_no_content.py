@@ -355,8 +355,8 @@ def test_control_today_s_digest_names_the_member_s_chat(two_people, monkeypatch)
 # ── the one rule for words in a log line ─────────────────────────────────
 
 
-def _quoted_words(source):
-    names = set("text prompt question query message transcript content last_user_content _recall_query task_description "
+def _quoted_words(source, more=()):
+    names = {*more} | set("text prompt question query message transcript content last_user_content _recall_query task_description "
                 "goal command arguments user_message final_url predicate lesson fact".split())
     safe = {"words_for_log", "args_for_log", "logged_text", "len"}
 
@@ -364,7 +364,8 @@ def _quoted_words(source):
         # A comparison is a boolean, e.g. prompt is not None.
         if isinstance(node, ast.Compare) or (isinstance(node, ast.Call) and getattr(node.func, "id", "") in safe):
             return False
-        named = getattr(node, "id", "") in names or getattr(node, "attr", "") in names
+        named = (getattr(node, "id", "") in names or getattr(node, "attr", "") in names
+                 or (isinstance(node, ast.Constant) and node.value in names))  # found["predicate"]
         return named or any(quoted(child) for child in ast.iter_child_nodes(node))
 
     return [call.lineno for call in ast.walk(ast.parse(source))
@@ -372,6 +373,10 @@ def _quoted_words(source):
             and call.func.attr in {"log", "info", "warning", "warn", "error", "exception", "critical"}
             and getattr(call.func.value, "id", "") in {"logger", "_logger", "log", "logging"}
             and any(quoted(arg) for arg in call.args)]
+
+
+#: An entity's id is its name, and a kept undo's label quotes what it undoes.
+_NAMES = ("eid", "entity_id", "entity_ids", "removed", "label")
 
 
 def test_log_arguments_use_lengths():
@@ -388,11 +393,13 @@ def test_log_arguments_use_lengths():
         for path in folder.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             lines = source.splitlines() if path.name in allowed else []
-            for line in _quoted_words(source) if "log" in source else ():
+            more = _NAMES if path.name.startswith("entity_") or path.name == "memory_api.py" else ()
+            for line in _quoted_words(source, more) if "log" in source else ():
                 if path.name not in allowed or allowed[path.name] not in lines[line - 1]:
                     found.append(f"{path.relative_to(root)}:{line}")
     assert found == _quoted_words('logger.info("recall %s", words_for_log(query))') == []
     assert _quoted_words('logger.warning("recall %s", query[:80])') == _quoted_words('logger.info(f"said {msg.text}")') == [1]
+    assert _quoted_words('logger.info("%s", row["predicate"])') == _quoted_words('logger.info("%s", removed[:10])', _NAMES) == [1]
 
 
 def test_a_log_line_says_how_long_words_are_once_enforced(monkeypatch) -> None:
