@@ -529,8 +529,57 @@ def pending(conn: sqlite3.Connection) -> list[Entry]:
     return [e for e in _entries() if e.seq not in applied]
 
 
-def _apply(conn: sqlite3.Connection, e: Entry) -> None:
-    """One entry's local effect on *conn* (idempotent); raises when it fails."""
+def confirm_departure(seq: int, generation: str, cutoff: float) -> None:
+    """Copy the membership event's receipt to its intent, never another attempt."""
+    intent = json.dumps({"departure": generation})
+    receipt = json.dumps({"departure": generation, "committed_at": cutoff})
+    conn = _connect()
+    try:
+        changed = conn.execute(
+            "UPDATE forget_journal SET detail = ? WHERE seq = ? AND kind = 'entry' AND detail IN (?, ?)",
+            (receipt, seq, intent, receipt))
+        if not changed.rowcount:
+            raise sqlite3.IntegrityError("departure intent changed")
+    finally:
+        conn.close()
+
+
+def departure_cutoffs(entries: list[Entry], registry: dict[str, Any]) -> dict[tuple[str, str], float]:
+    """Match intents to atomic membership events by space, person and generation.
+    The event survives a crash before confirmation. Sequence numbers alone
+    are unsuitable because restoring a journal can renumber them."""
+    from kazma_core.memory.speakers import account_of_entry
+
+    published = {
+        (space, event["account"], generation): float(event["left_at"])
+        for event in registry["events"]
+        if event.get("kind") in ("member_left", "member_removed", "account_deleted")
+        for space, generation in event.get("departures", {}).items()
+    }
+    cutoffs: dict[tuple[str, str], float] = {}
+    for e in entries:
+        if not e.detail:
+            continue
+        try:
+            data = json.loads(e.detail)
+        except ValueError:
+            logger.warning("[forget] unreadable departure intent %d", e.seq)
+            continue
+        generation = data.get("departure") if isinstance(data, dict) else None
+        if not isinstance(generation, str) or not generation:
+            continue
+        cutoff = published.get((e.tenant_id, account_of_entry(e.session_key), generation))
+        if cutoff is None:
+            continue
+        if "committed_at" not in data:
+            confirm_departure(e.seq, generation, cutoff)
+        key = (e.tenant_id, e.session_key)
+        cutoffs[key] = max(cutoffs.get(key, cutoff), cutoff)
+    return cutoffs
+
+
+def _apply(conn: sqlite3.Connection, e: Entry) -> bool:
+    """One local effect. False means skipped and retryable. Failures raise."""
     from kazma_core.memory import forget
 
     if e.kind == "turn":
@@ -551,12 +600,20 @@ def _apply(conn: sqlite3.Connection, e: Entry) -> None:
     elif e.kind == "mentions":
         forget.replay_mentions(conn, e)
     elif e.kind == "entry":
-        if _still_a_member(e):
-            # Journaled before a membership change that did not happen (it
-            # was refused, or the store went away), or the person is back:
-            # a current member's facts are theirs (the S2-12 review).
-            return
-        out = forget.forget_entry(e.session_key, tenant_id=e.tenant_id, conn=conn, journal=False)
+        from kazma_core.spaces import identity
+
+        registry = identity.read_registry()
+        if (registry["spaces"].get(e.tenant_id) or {}).get("personal_of"):
+            return False
+        cutoff = departure_cutoffs([e], registry).get((e.tenant_id, e.session_key))
+        if cutoff is None:
+            # Legacy entries require absence. Bound this pass to writes
+            # before the check, in case the person rejoins during cleanup.
+            cutoff = time.time()
+            if e.detail or _still_a_member(e):
+                return False
+        out = forget.forget_entry(e.session_key, tenant_id=e.tenant_id, conn=conn, journal=False,
+                                  before=cutoff)
         if not out.get("ok"):
             raise RuntimeError(f"forget of entry {e.session_key} failed: {out}")
     elif e.kind == "summary":
@@ -565,6 +622,7 @@ def _apply(conn: sqlite3.Connection, e: Entry) -> None:
         out = forget_summary(e.summary_id, tenant_id=e.tenant_id, conn=conn, journal=False)
         if not out.get("ok") and out.get("error") != "not_found":
             raise RuntimeError(f"forget of summary {e.summary_id} failed: {out}")
+    return True
 
 
 def _still_a_member(e: Entry) -> bool:
@@ -604,7 +662,7 @@ def apply_pending(conn: sqlite3.Connection | None = None, *, limit: int | None =
 
     own = conn is None
     conn = conn or _open()
-    applied = 0
+    applied = skipped = 0
     failed: list[int] = []
     waiting: set[str] = set()
     try:
@@ -618,7 +676,9 @@ def apply_pending(conn: sqlite3.Connection | None = None, *, limit: int | None =
                 continue
             tried += 1
             try:
-                _apply(conn, e)
+                if not _apply(conn, e):
+                    skipped += 1
+                    continue
                 mark_applied(conn, e.seq)
                 conn.commit()
                 applied += 1
@@ -631,10 +691,15 @@ def apply_pending(conn: sqlite3.Connection | None = None, *, limit: int | None =
                 _FAILURES[e.seq] = (type(exc).__name__, time.time())
                 failed.append(e.seq)
                 waiting |= keys
-        left = len(todo) - applied
+        # A skipped intent remains unmarked for the next pass, but must
+        # not permanently block a restore on an abandoned departure.
+        left = len(todo) - applied - skipped
         if applied:
             logger.info("[forget_journal] applied %d forget(s); %d pending", applied, left)
-        return {"applied": applied, "pending": left, "failed": failed}
+        result = {"applied": applied, "pending": left, "failed": failed}
+        if skipped:
+            result["skipped"] = skipped
+        return result
     finally:
         if own:
             conn.close()

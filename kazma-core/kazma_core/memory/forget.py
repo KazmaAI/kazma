@@ -2843,7 +2843,8 @@ def finish_old_tombstones(conn: sqlite3.Connection, *, limit: int = 500) -> int:
 
 
 def forget_entry(entry_id: str, *, tenant_id: str, conn: sqlite3.Connection | None = None,
-                 journal: bool = True, journal_seq: int | None = None) -> dict[str, Any]:
+                 journal: bool = True, journal_seq: int | None = None,
+                 before: float | None = None) -> dict[str, Any]:
     """Forget every fact filed under a member's entry in a shared space, then
     the entry itself (Spaces S1-11, decision N36): what the member said about
     themself and what others said about them. Their turns stay -- the
@@ -2857,7 +2858,8 @@ def forget_entry(entry_id: str, *, tenant_id: str, conn: sqlite3.Connection | No
     mirror and the remote vectors follow, and the graph copy through its
     outbox. Idempotent. *journal_seq*: the entry the caller journaled
     before it changed the membership (the S2-12 review, finding 4), marked
-    applied here instead of a second one."""
+    applied here instead of a second one. A completed departure bounds both
+    stores by ingestion time, independent of the dates the facts describe."""
     from kazma_core.memory import forget_journal
     from kazma_core.memory.speakers import account_of_entry
 
@@ -2877,18 +2879,20 @@ def forget_entry(entry_id: str, *, tenant_id: str, conn: sqlite3.Connection | No
         now = time.time()
         rows = conn.execute(
             "SELECT id, tenant_id, metadata_json, invalidated_at, valid_until FROM beliefs "
-            "WHERE tenant_id = ? AND subject = ?",
-            (owner, entry_id),
+            "WHERE tenant_id = ? AND subject = ? AND (? IS NULL OR ingested_at <= ?)",
+            (owner, entry_id, before, before),
         ).fetchall()
         _forget_fact_rows(conn, rows, now=now)
         archived = conn.execute(
             "UPDATE beliefs_archive SET original_belief_json = '{}' WHERE tenant_id = ? "
-            "AND json_extract(original_belief_json, '$.subject') = ?",
-            (owner, entry_id),
+            "AND json_extract(original_belief_json, '$.subject') = ? AND (? IS NULL OR "
+            "COALESCE(json_extract(original_belief_json, '$.ingested_at'), archived_at) <= ?)",
+            (owner, entry_id, before, before),
         ).rowcount if _table_columns(conn, "beliefs_archive") >= {"tenant_id", "original_belief_json"} else 0
-        # The entry itself: no fact is filed under it now. A member who comes
-        # back starts from nothing.
-        conn.execute("DELETE FROM entities WHERE tenant_id = ? AND id = ?", (owner, entry_id))
+        # Never drop the entry underneath a returning member's new facts.
+        conn.execute("DELETE FROM entities WHERE tenant_id = ? AND id = ? AND NOT EXISTS "
+                     "(SELECT 1 FROM beliefs WHERE tenant_id = ? AND subject = ?)",
+                     (owner, entry_id, owner, entry_id))
         if rows:
             # FTS5 keeps a changed row's words until a merge (2026-12: an
             # entry's forget left them in the index).
@@ -2927,14 +2931,14 @@ def entry_forgotten(entry_id: str, *, tenant_id: str) -> bool:
 
 
 def _forget_departed_entries(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
-    """Forget every member's entry in a space whose account is no longer a
-    member of it (the S2-12 review, finding 4): a leave or a removal whose
-    forget failed or was cut off, and a deleted account. Never in a space an
-    import is writing, whose owner is recorded last (S4-06's second review:
+    """Forget absent members' entries and pre-departure facts restored
+    after a return. Skip spaces being imported, whose owner is recorded
+    last (S4-06's second review:
     the new owner's own facts were forgotten as they arrived). Part of
     "forget convergence". Only once Spaces is enforced (no entry is filed
     before); an identity store that cannot be read forgets nothing (it
     raises, and the pass is tried again)."""
+    from kazma_core.memory import forget_journal
     from kazma_core.memory.speakers import MEMBER_PREFIX, account_of_entry
     from kazma_core.spaces.scope import spaces_enforced
 
@@ -2947,22 +2951,43 @@ def _forget_departed_entries(conn: sqlite3.Connection | None = None) -> dict[str
     conn = conn or _open()
     try:
         pattern = MEMBER_PREFIX.replace("_", "\\_") + "%"
+        # The oldest write tells us whether a returning member needs any work.
         held = conn.execute(
-            "SELECT DISTINCT tenant_id, subject FROM beliefs WHERE subject LIKE ? ESCAPE '\\' "
-            "UNION SELECT DISTINCT tenant_id, id FROM entities WHERE id LIKE ? ESCAPE '\\'",
+            "SELECT tenant_id, subject, MIN(ingested_at) FROM beliefs WHERE subject LIKE ? ESCAPE '\\' "
+            "GROUP BY tenant_id, subject UNION ALL "
+            "SELECT tenant_id, id, NULL FROM entities WHERE id LIKE ? ESCAPE '\\'",
             (pattern, pattern),
         ).fetchall()
+        if _table_columns(conn, "beliefs_archive") >= {"tenant_id", "original_belief_json"}:
+            held.extend(conn.execute(
+                "SELECT tenant_id, json_extract(original_belief_json, '$.subject') AS subject, "
+                "MIN(COALESCE(json_extract(original_belief_json, '$.ingested_at'), archived_at)) "
+                "FROM beliefs_archive WHERE json_valid(original_belief_json) AND subject LIKE ? ESCAPE '\\' "
+                "GROUP BY tenant_id, subject",
+                (pattern,)).fetchall())
         # In this order: what is held, the spaces being imported, the people
         # (``importing_spaces`` says why).
         arriving = importing_spaces()
+        checked_at = time.time()  # an absent member may rejoin before the delete
         registry = identity.read_registry()
         members = {(str(m.get("account")), str(m.get("space"))) for m in registry["memberships"]}
-        gone = [(str(t), str(s)) for t, s in held
-                if account_of_entry(s) is not None and t and str(t) not in arriving
-                and (account_of_entry(s), str(t)) not in members]
-        for tenant, subject in gone:
-            forget_entry(subject, tenant_id=tenant, conn=conn)
-            logger.info("[forget] the entry %s of a person no longer in %s was forgotten", subject, tenant)
+        cutoffs = forget_journal.departure_cutoffs(forget_journal.entries_of("entry"), registry)
+        gone: dict[tuple[str, str], float | None] = {}
+        for tenant, subject, oldest in held:
+            account = account_of_entry(subject)
+            if (not tenant or not account or tenant in arriving
+                    or (registry["spaces"].get(tenant) or {}).get("personal_of")):
+                continue
+            key = (tenant, subject)
+            if (account, tenant) not in members:
+                gone[key] = None
+            elif oldest is not None and key in cutoffs and oldest <= cutoffs[key]:
+                gone[key] = cutoffs[key]
+        for (tenant, subject), before in gone.items():
+            out = forget_entry(subject, tenant_id=tenant, conn=conn, journal=before is None,
+                               before=checked_at if before is None else before)
+            if not out.get("ok"):
+                raise RuntimeError("departed entry could not be forgotten")
         return {"forgotten": len(gone)}
     finally:
         if own:
