@@ -81,7 +81,6 @@ def main(argv: list[str] | None = None) -> int:
     import longmemeval_bench as policy
 
     ids = policy.authorize(args.split, args.look, "blocks", limit=args.limit)
-    split = policy.split_name(ids, args.split)
     if checkout != REPO:
         sys.modules.pop("longmemeval_bench", None)
     bench = use_checkout(checkout)
@@ -110,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                             text=True, check=False).stdout.strip()
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps({"commit": commit, "split": split, "made_on": datetime.now(UTC).isoformat(),
+    tmp.write_text(json.dumps({"commit": commit, "split": args.split, "made_on": datetime.now(UTC).isoformat(),
                                "passages": bool(args.passages or args.rerank), "rerank": bool(args.rerank),
                                "blocks": blocks}, ensure_ascii=False),
                    encoding="utf-8")

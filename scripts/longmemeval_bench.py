@@ -2398,7 +2398,6 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         yield from _file_ids(cache_path)
 
     asked = authorize(split, look, command, limit=limit, extra=inputs(), subset=ids)
-    split = split_name(asked, split)
     _private_data_folder()
     _limit_cpu_threads()
     endpoint = open_endpoint(provider=provider, base_url=base_url, key_env=key_env, model=model)
@@ -2941,10 +2940,10 @@ def parallel_shortfall(ids: list[str], oracle: dict[str, dict[str, Any]]) -> dic
     }
 
 
-def parallel_pool(oracle: dict[str, dict[str, Any]], dev: list[str] | None = None) -> tuple[list[str], dict[str, Any]]:
+def parallel_pool(oracle: dict[str, dict[str, Any]]) -> tuple[list[str], dict[str, Any]]:
     """The parallel set, drawn from dev, and the shortfall when dev has fewer
     than :data:`PARALLEL_SIZE` answerable non-preference questions."""
-    ids = dev if dev is not None else question_ids("dev")
+    ids = question_ids("dev")
     return parallel_ids(ids, oracle), parallel_shortfall(ids, oracle)
 
 
@@ -3173,7 +3172,7 @@ def _save_translations(path: Path, held: dict[str, Any]) -> None:
     path.write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
 
 
-def _cmd_translate(data: Path, dev: list[str], model: str, base_url: str, workers: int, key_env: str = "DEEPSEEK_API_KEY",
+def _cmd_translate(data: Path, model: str, base_url: str, workers: int, key_env: str = "DEEPSEEK_API_KEY",
                    provider: str = "", stop_usd: float | None = None) -> int:
     """Translate the parallel set. ``--model`` and ``--base-url`` name the
     provider: Qwen (qwen3.7-plus) turns thinking off with ``enable_thinking``.
@@ -3188,7 +3187,7 @@ def _cmd_translate(data: Path, dev: list[str], model: str, base_url: str, worker
     from concurrent.futures import ThreadPoolExecutor
 
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, shortfall = parallel_pool(oracle, dev)
+    ids, shortfall = parallel_pool(oracle)
     _say_shortfall(shortfall)
     path = data / "arabic" / "translations.json"
     held: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -3357,12 +3356,12 @@ def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str,
     return body
 
 
-def _cmd_parallel(data: Path, dev: list[str] | None = None) -> int:
+def _cmd_parallel(data: Path) -> int:
     _private_data_folder()
     _limit_cpu_threads()
 
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, shortfall = parallel_pool(oracle, dev)
+    ids, shortfall = parallel_pool(oracle)
     _say_shortfall(shortfall)
     held = json.loads((data / "arabic" / "translations.json").read_text(encoding="utf-8"))
     scope = parallel_scope(ids, oracle, held)
@@ -3516,8 +3515,7 @@ def _in_repo(path: Path) -> bool:
     return REPO in path.resolve().parents
 
 
-def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_by: str,
-                       dev: list[str] | None = None) -> int:
+def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_by: str) -> int:
     """Write the reading sheet, or fold a labels file into the result as counts."""
     if labels is None:
         dest = out or (data / "arabic" / "reading_sheet.md")
@@ -3525,7 +3523,7 @@ def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_b
             print("the reading sheet holds the dataset's text: write it outside the repository", file=sys.stderr)
             return 2
         oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-        ids, _shortfall = parallel_pool(oracle, dev)
+        ids, _shortfall = parallel_pool(oracle)
         path = data / "arabic" / "translations.json"
         if not path.is_file():
             print("not translated yet: run translate", file=sys.stderr)
@@ -3544,7 +3542,7 @@ def _cmd_reading_check(data: Path, out: Path | None, labels: Path | None, read_b
         print("the labels file stays outside the repository", file=sys.stderr)
         return 2
     oracle = {str(x["question_id"]): x for x in load(data, ORACLE_FILE)}
-    ids, _shortfall = parallel_pool(oracle, dev)
+    ids, _shortfall = parallel_pool(oracle)
     raw = json.loads(labels.read_text(encoding="utf-8"))
     try:
         counts = reading_counts(new_parallel_ids(ids), raw, read_by)
@@ -4069,7 +4067,6 @@ def _cmd_retrieve(data: Path, limit: int | None, split: str = "sample", look: st
         print("--rerank writes its own result (--out): the recorded retrieval stays today's", file=sys.stderr)
         return 2
     ids = authorize(split, look, "retrieve", limit=limit)
-    split = split_name(ids, split)
     _private_data_folder()
     _limit_cpu_threads()
     from kazma_core.memory.embedder import get_embedder, get_embedding_model_name
@@ -4137,7 +4134,6 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     verdicts = {r["id"]: r.get("kazma") for r in read_answer_run(answers)["results"]} if answers else {}
     ids = authorize(split, look, "kept" + (f" --written {written}" if written else ""),
                     extra=itertools.chain(verdicts, _file_ids(cache)))
-    split = split_name(ids, split)
     _private_data_folder()
     _limit_cpu_threads()
     from unittest import mock
@@ -4418,7 +4414,7 @@ def main(argv: list[str] | None = None) -> int:
         if (labels or args.cmd == "parallel") and PARALLEL.is_file():
             rows = read_answer_run(PARALLEL).get("results", [])
             other = itertools.chain(other, (row["id"] for row in rows))
-        dev = authorize("dev", args.look, args.cmd, extra=other)
+        authorize("dev", args.look, args.cmd, extra=other)
     if args.cmd == "noise":
         return _cmd_noise(args.first, args.second, args.out, args.look)
     if args.cmd == "reading-sheet":
@@ -4426,7 +4422,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "model-read":
         return _cmd_model_read(args.answers, args.labels, args.found, args.look)
     if args.cmd == "reading-check":
-        return _cmd_reading_check(args.data, args.out, args.labels, args.read_by, dev)
+        return _cmd_reading_check(args.data, args.out, args.labels, args.read_by)
     if args.cmd == "tag-judges":
         return _cmd_tag_judges(args.cache, args.judge, args.judge2, args.look)
     if args.cmd == "rejudge":
@@ -4460,10 +4456,10 @@ def main(argv: list[str] | None = None) -> int:
                            judge_model=args.judge, key_env=args.key_env, blocks=blocks, ids=args.ids,
                            written=args.written, provider=args.provider, stop_usd=args.stop_usd)
     if args.cmd == "translate":
-        return _cmd_translate(args.data, dev, args.model, args.base_url, args.workers, args.key_env, args.provider,
+        return _cmd_translate(args.data, args.model, args.base_url, args.workers, args.key_env, args.provider,
                               stop_usd=args.stop_usd)
     if args.cmd == "parallel":
-        return _cmd_parallel(args.data, dev)
+        return _cmd_parallel(args.data)
     return _cmd_retrieve(args.data, args.limit, args.split, args.look, args.rerank, args.out)
 
 

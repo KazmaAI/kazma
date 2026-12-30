@@ -70,12 +70,13 @@ SEED = "kazma-facts-pilot-2026-11-23"
 QUESTION_SETS = ("pilot", "dev", "report")
 
 
-def pick(items: dict[str, dict[str, Any]], dev: list[str]) -> list[str]:
+def pick(items: dict[str, dict[str, Any]]) -> list[str]:
     """The pilot's ids: each type's quota of dev, ordered by a hash of the
     id with :data:`SEED` (the same draw on every machine)."""
     def rank(qid: str) -> str:
         return hashlib.sha256(f"{SEED}:{qid}".encode()).hexdigest()
 
+    dev = bench.question_ids("dev")
     out: list[str] = []
     for kind, n in QUOTAS.items():
         out += sorted((q for q in dev if str(items[q]["question_type"]) == kind), key=rank)[:n]
@@ -840,9 +841,9 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--stats", type=Path, default=None, help="the counts, for the evidence folder")
     args = p.parse_args(argv)
     if args.cmd == "pick":
-        dev = bench.authorize("dev", args.look, "facts-pilot pick")
+        bench.authorize("dev", args.look, "facts-pilot pick")
         items = {str(x["question_id"]): x for x in bench.load(args.data)}
-        ids = pick(items, dev)
+        ids = pick(items)
         PILOT.write_text(json.dumps({"seed": SEED, "split": bench.split_name(ids), "quotas": QUOTAS, "size": len(ids),
                                      "what": "The memory plan's W4 pilot of dated event lines: a quarter of dev, "
                                              "multi-session and temporal reasoning weighted in.",
