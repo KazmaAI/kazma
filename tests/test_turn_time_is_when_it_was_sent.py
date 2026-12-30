@@ -246,6 +246,37 @@ def test_a_later_word_from_another_chat_stands(mem, world, monkeypatch):  # noqa
     assert [r["object"] for r in current] == ["Oslo"]
 
 
+@pytest.mark.parametrize(("first", "home", "then", "now"), [
+    ("Remember that I live in Milan now.", "Milan", "Sorry, I live in Oslo now.", "Oslo"),
+    ("تذكر أني ساكن في صلالة الحين.", "صلالة", "أنا ساكن في مسقط الحين.", "مسقط"),
+])
+def test_a_message_that_waited_behind_the_turn_stands(chat_world, first, home, then, now):  # noqa: F811
+    """Sent before a tool of the running turn saved its fact, answered after it: the later word."""
+    from tests import _tt_graph
+    from tests.test_chat_edit_forgets_the_old_answer import _chat
+
+    fact = json.dumps({"subject": "user", "predicate": "lives_in", "object": home}, ensure_ascii=False)
+    script, waiting = retirement._Script("memory_store", {"text": first, "metadata": fact}), []
+
+    async def run():
+        async with _chat(chat_world, build=lambda _saver: retirement._graph(script)) as say:
+            async def chat(real=script.chat, **kwargs):
+                if not waiting:
+                    waiting.append(asyncio.create_task(say(then)))
+                    await asyncio.sleep(0.05)
+                return await real(**kwargs)
+
+            script.chat = chat
+            await say(first)
+            await waiting[0]
+
+    _tt_graph.run(run())
+    rows = chat_world.db.execute("SELECT object, extraction_method, valid_until FROM beliefs WHERE predicate='lives_in' "
+                                 "ORDER BY valid_from, ingested_at").fetchall()
+    assert [r[0] for r in rows if r[2] is None] == [now]
+    assert (home, "user_explicit") in {(r[0], r[1]) for r in rows}, "the tool did save it"
+
+
 @pytest.mark.parametrize("action", ["forget", "reopen", "already_on"])
 def test_memory_page_during_answer(mem, world, monkeypatch, action):  # noqa: F811
     from kazma_core.memory import chat_history, forget

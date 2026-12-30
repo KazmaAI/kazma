@@ -31,6 +31,7 @@ question, as before.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import time
 import uuid
@@ -41,10 +42,12 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "KEY",
+    "TURN_SENT",
     "carry",
     "new_turn_uid",
     "open_turn",
     "running_uid",
+    "sent_at",
     "stamp",
     "turn_time",
     "uid_of",
@@ -109,6 +112,16 @@ def turn_time(value: Any, *, now: float) -> float:
     if isinstance(value, (float, int)) and 1_577_836_800 <= value <= now:
         return float(value)
     return now
+
+
+#: ``(id, time sent)`` of the turn whose tools run now (the tool worker's).
+TURN_SENT: contextvars.ContextVar[tuple[str, Any]] = contextvars.ContextVar("kazma_turn_sent", default=("", None))
+
+
+def sent_at(uid: str) -> float | None:
+    """When the running turn *uid*'s message was sent; None for any other."""
+    running, at = TURN_SENT.get()
+    return turn_time(at, now=time.time()) if uid and uid == running else None
 
 
 def open_turn(graph_input: Any) -> str:

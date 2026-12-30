@@ -70,6 +70,14 @@ def _turn_uid() -> str:
     return running_uid(get_current_session_messages() or [])
 
 
+def _stated_at() -> float | None:
+    """When the running turn's message was sent: a fact a memory tool writes
+    is stated then, never later than a message sent while the turn ran."""
+    from kazma_core.agent.turn_identity import sent_at
+
+    return sent_at(_turn_uid())
+
+
 def _with_turn_uid(meta: dict[str, Any], turn: int) -> dict[str, Any]:
     """A note's chat metadata with its turn's id (``forget.TURN_UID``): a
     forget of the turn takes the note by it, whatever its number."""
@@ -955,6 +963,7 @@ def register_memory_tools(registry: Any) -> None:
                 source_turn=turn or None,
                 source_question=_turn_question(),
                 source_turn_uid=_turn_uid(),
+                now=_stated_at(),
                 replaces_users_fact=False,
                 said_by=people.said_by(asker),
             )
@@ -1227,6 +1236,7 @@ def register_memory_tools(registry: Any) -> None:
                             source_turn=turn or None,
                             source_question=_turn_question(),
                             source_turn_uid=_turn_uid(),
+                            now=_stated_at(),
                             cfg=None,
                             replaces_users_fact=False,
                             said_by=people.said_by(asker),
@@ -1254,6 +1264,7 @@ def register_memory_tools(registry: Any) -> None:
                         source_turn=turn or None,
                         source_question=_turn_question(),
                         source_turn_uid=_turn_uid(),
+                        now=_stated_at(),
                         cfg=None,
                         said_by=people.said_by(asker),
                     )

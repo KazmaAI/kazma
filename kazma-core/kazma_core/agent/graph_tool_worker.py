@@ -1191,6 +1191,7 @@ async def tool_worker_node(
     # arguments.  We publish the state's messages into a ContextVar so
     # each concurrent graph invocation sees its own messages (no shared
     # module-global list).  The token restores the prior value on exit.
+    from kazma_core.agent.turn_identity import TURN_SENT
     from kazma_core.tools.export_session import (
         reset_current_session_messages,
         set_current_session_messages,
@@ -1198,6 +1199,8 @@ async def tool_worker_node(
 
     session_messages = [_normalize_msg(m) for m in state.get("messages", [])]
     _messages_token = set_current_session_messages(session_messages)
+    # A fact a memory tool writes is stated when the turn's message was sent.
+    _sent_token = TURN_SENT.set((str(state.get("turn_uid") or ""), state.get("turn_sent_at")))
     # The model whose call asked for these tools (the name the reply's footer
     # shows), for a tool that tells the turn which model it is on
     # (runtime/running_model). context_info read the install's default and a
@@ -2661,6 +2664,7 @@ async def tool_worker_node(
         # Always restore prior ContextVar values, even if a tool raised or
         # the graph was interrupted by HITL.
         reset_current_session_messages(_messages_token)
+        TURN_SENT.reset(_sent_token)
         reset_answered_model(_answered_token)
         reset_turn(_proposal_turn_token)
         if _state_tid_token is not None:
