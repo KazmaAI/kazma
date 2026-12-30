@@ -1566,9 +1566,7 @@ def _home_sentence(sentence: str) -> str:
     words = [_fold(t) for t in raw]
     kept = list(sentence)
     for i, word in enumerate(words):
-        if word in _UNCERTAIN or (word in {"when", "اذا", "لو"} and (not i or words[i - 1] == ":")):
-            return "\n"
-        if word in {"saying", "للزياره"} or words[i:i + 3] == ["for", "a", "visit"]:
+        if word in _UNCERTAIN or (word in {"when", "اذا", "لو"} and (not i or words[i - 1] == ":")) or word in {"saying", "للزياره"} or words[i:i + 3] == ["for", "a", "visit"]:
             return "\n"
         if _reporting(word):
             own = named[i] == SPEAKER and word.isascii() and words[i - 1] not in {"was", "were", "been", "got", "am"}
@@ -1765,18 +1763,19 @@ def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, 
 
 
 _PURPOSE = _home_terms("so to because عشان علشان حتي لكي")
-_YOUR_HOME = _home_terms("live living based home house address ساكن ساكنه ساكنين تسكن تسكنين عايش عايشه تعيش تعيشين مقيم مقيمه تقيم تقيمين بيتك بيتج بيتچ بيتكم سكنك سكنج منزلك عنوانك عنوانج منطقتك منطقتج")
-_ASKS_HOME = _YOUR_HOME | _home_terms("where where's which what what's وين ووين وينك وينج فين اين اي باي ما شنو do are is you your in of the part area city town country neighborhood neighbourhood district now currently exactly right at moment these days can could may i please tell me ask know if don't mind asking telling sorry again sure ok okay great and so but first , ، — – kuwait في منطقه مدينه حي بلد دوله المدينه المنطقه الدوله هي التي اللي فيها يقع مكان انت انتي حاليا الحين الان بالضبط الكويت بالكويت ممكن اقدر اعرف تقول تقولي تقولين لي هل يمكنك اخباري تخبرني تخبريني طيب تمام زين اكيد هلا بس حبيبتي حبيبي لو سمحت سمحتي من فضلك")  # the whole question: "where are you based for the trip" and «رفيجتك وين ساكنه» hold more
+_YOUR_HOME = _home_terms("live living based ساكن ساكنه ساكنين تسكن تسكنين عايش عايشه عايشين تعيش تعيشين مقيم مقيمه تقيم تقيمين بيتك بيتج بيتچ بيتكم سكنك سكنج منزلك عنوانك عنوانج منطقتك منطقتج")
+_ASKS_HOME = _YOUR_HOME | _home_terms("let share sharing or ( ) state governorate where where's which what what's وين ووين وينك وينج فين اين اي باي ما شنو do are is you your in of the part area city town country neighborhood neighbourhood district now currently exactly right at moment these days can could may i please tell me ask know if don't mind asking telling sorry again sure ok okay great and so but first , ، — – kuwait في منطقه مدينه حي بلد دوله محافظه عنوان اسم المدينه المنطقه الدوله هو هي التي اللي فيها يقع مكان انت انتي حاليا الحين الان بالضبط الكويت بالكويت ممكن اقدر اعرف تقول تقولي تقولين قولي ان لي هل يمكن يمكنك اخباري تخبرني تخبريني طيب تمام زين اكيد هلا بس حبيبتي حبيبي لو سمحت سمحتي من فضلك")  # the whole question: "where are you based for the trip" and «رفيجتك وين ساكنه» hold more
 
 
 def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, str] | None) -> bool:
     """"Where do you live?" "Salmiya": Kazma's last question asked for the home, and the message is that place alone."""
     from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, names_a_person
     asked = (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0][-400:].replace("**", "").replace("’", "'")
-    asked = re.split(r"(?<![:\n])[.!\n]", re.sub(r"(?m)^[ \t]{0,8}\d{1,2}[.)]", "#", asked))[-1]  # a line after ":" and a numbered one are a form's
-    asked = re.sub(r"(?:quick question|سوال سريع):|[,،] \w+ (?:ولا|ام|او) \w+ ?$", "", _fold(asked))
+    asked = re.split(r"(?<![:\n])[.!\n]", re.sub(r"(?m)^[ \t]{0,8}Q?\d{1,2}[.)]", "#", asked))[-1]  # a line after ":" and a numbered one are a form's
+    asked = re.sub(r"(?:quick question|سوال سريع):|would you mind |(?<!\w)تقدرين? (?=تقول|تخبر)|[,،] \w+ (?:ولا|ام|او) \w+ ?$", "", _fold(asked))
+    asked = re.sub(r"\byour (?:(?:home |house )?address|home|house)\b(?! (?:country|town|city)\b)", "based", asked)  # "What's the address?" may be a shop's
     words = re.findall(r"[\w'-]+|[^\w\s\u2600-\u27bf\U0001f000-\U0001faff\u200b-\u200f\ufe0f]", asked)
-    comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE else 0  # "To find a branch, where do you live"
+    comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE | {"by", "just", "before", "قبل", "لاجد"} else 0  # "By the way, where do you live"
     end = next((k for k, w in enumerate(words) if k > comma and w in _PURPOSE), len(words) - 2 * (words[-2:-1] in (["يا"], [","])))
     if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or set(words[comma:end]) - _ASKS_HOME or not _YOUR_HOME & set(words[comma:end]) or any(map(names_a_person, set(words) - _ASKS_HOME)):
         return False
