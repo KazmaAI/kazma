@@ -67,7 +67,7 @@ from kazma_core.config_store import (
     is_vault_ref,
 )
 from kazma_core.security.url_credentials import mask_url_credentials, url_has_credentials
-from kazma_core.settings_validation import SettingRejected, base_key, validate_setting
+from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 
 __all__ = [
     "BACKUP_MARKER",
@@ -310,6 +310,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("registry.active_model", SETTING, "the model chosen"),
     KeyRule("registry.active_provider", SETTING, "the provider chosen"),
     KeyRule("safety.", SETTING, "approval and safety settings"),
+    KeyRule("safety.cloud_when_local_unavailable", SETTING, "permission to use cloud services"),
     KeyRule("shortcuts", SETTING, "keyboard shortcuts"),
     KeyRule("skills.", SETTING, "skills switched on or off, and their settings"),
     KeyRule("swarm.output_target", SETTING, "where swarm results go"),
@@ -857,7 +858,9 @@ class _Planner:
         try:
             merged, category = validate_setting(key, merged)
         except SettingRejected as exc:
-            plan.refused[key] = str(exc)
+            from kazma_ui.i18n import current_language, t
+
+            plan.refused[key] = t("settings.restore_offsite", current_language()) if exc.message == OFFSITE_NEW_SERVER else exc.message
             return
         if current is not _MISSING and _same_setting(key, merged, current):
             if len(plan.kept_keys) == kept_before:
@@ -1134,6 +1137,12 @@ def _plan_undo(store: Any) -> UndoPlan | None:
             continue
         if now is _MISSING or not same_value(now, entry.get("after")):
             plan.changed_since.append(key)
+            continue
+        # A password can be saved after the restore, with the address unchanged.
+        try:
+            check_offsite_server(base_key(key), before if existed else None)
+        except SettingRejected:
+            plan.kept_keys.append(key)
             continue
         if existed:
             plan.reverts.append((key, before, categories.get(key) or "general"))

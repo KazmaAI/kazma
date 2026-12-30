@@ -563,13 +563,14 @@ def latest_turn_priority_note(
 WORKING_MEMORY_MARKER = "[KAZMA_WORKING_MEMORY]"
 
 # Constraint tags placed into SupervisorState.hard_constraints at iter 0.
+SEND_LIMITS = frozenset({"no_send", "no_email"})
 AUDIT_ONLY_CONSTRAINTS = frozenset(
     {
         "audit_only",
         "read_only",
         "no_code_change",
         "no_writes",
-        "no_send",
+        *SEND_LIMITS,
     }
 )
 
@@ -697,8 +698,152 @@ _AUDIT_ONLY_RE = re.compile(
     r")\b"
 )
 _NO_SEND_RE = re.compile(
-    r"(?is)\b(don'?t\s+send|do\s+not\s+send|no\s+telegram|no\s+email\s+send)\b"
+    r"\b(?:"
+    r"(?:(?:dont|do\s+not|never)\s+(?:(?:ever|actually)\s+)?|"
+    r"(?:i|we)\s+(?:dont|do\s+not)\s+want\s+you\s+to\s+)(?:send|e-?mail)|"
+    r"no\s+(?:telegram|email\s+send|sending)|without\s+sending|"
+    r"[وف]?(?:"
+    r"(?:لا\s*|بلاش\s+|(?:ب?دون|من\s+غير)\s+(?:ما|[أا]ن)\s+|"
+    r"ما\s*[أا]بي[كج]\s+|لا\s+[أا]ريد[كج]?\s+[أا]ن\s+)"
+    r"(?:ترسل|تدز|تطرش|تبعث|تبعت)(?:ي|ين|و|وا|ون|ن)?(?:ه|ها|هم|هما|هن|نا|لي|له|لها|لهم|لنا)?|"
+    r"(?:عدم|ب?دون|ممنوع|لا|لا\s+تق(?:م|ومي|وم|ومين|وموا)\s+ب)\s*(?:ال)?[إا]رسال(?:ه|ها|هم)?"
+    r")"
+    r")\b"
 )
+
+# A quoted order cannot authorize sending. Only an introduced example can
+# hide a prohibition. Exclude openers inside each quote for linear matching.
+_SEND_QUOTE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|‘[^‘'\r\n]*'|“[^“”\r\n]*”|«[^«»\r\n]*»|`[^`\r\n]*`)"""
+_SEND_EXAMPLE = re.compile(
+    r"\b(?:translate|explain|example|phrase|wording|what does|meaning of|mean by|how do (?:i|you) say|"
+    r"ترجمي?|اشرحي?|مثال|مثلا|[بل]?(?:عبارة|جملة|كلمة)|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)"
+    r"(?:[ \t]+(?:this|the following|the sentence|the phrase|هذه|التالي|الجملة|العبارة))?[ \t:،,：]*"
+    + _SEND_QUOTE
+)
+_SEND_MENTION = re.compile(
+    r"\b(?:what does|meaning of|how do (?:i|you) say|(?:وش|شو|شنو|ما) (?:يعني|معنى)|كيف [أا]قول)$"
+)
+_SEND_DESCRIBED = re.compile(r"""["'”»`]\s+(?:means?|is an example|is a phrase|تعني|يعني|مثال|عبارة)\b""")
+_SEND_REPORT = re.compile(
+    r"(?:^|[.!?؟] )(?:i|we|they|why do you|(?:our|my) \w+s|هي|الشركة|المدرسة|المنصة|"
+    r"(?:شركة|إدارة) \w+|(?:لماذا|ليش)(?: دايما)?)$"
+)
+_SEND_OR = re.compile(r"(?<!لا )\b(?:[أات]رسل|تدز|تطرش|تبعث|تبعت)[^.!؟?]*$")
+_SEND_QUESTION = re.compile(r"[^.!؟?\n]{0,200}[؟?]")
+_SEND_DEFERRED = re.compile(r"\b(?:when|once|(?<!even )if|until|unless|after|[إا]ذا|لما|بعد ما|عقب ما|إلا|later|بعدين)\b")
+#: How a request opens; "the first email", "why would you send" and "إي أرسلها علي" (he sent it) are none.
+_SEND_LEAD = (
+    r"(?:^|[,،] ?)(?:(?:please|kindly|also|first|ok|okay|yes|yeah|sure|thanks|hey|hi|kazma|let's|so|now|and|then|عادي|ثم|بس|من فضلك|رجاء"
+    r"|لو سمحتي?|يلا|هلا|كاظم[ةه]?|[أا]ول شي|(?:نعم|[إا]يه?|[أا]يوه|تمام|زين|طيب|خلاص)(?= ت| \S+ي| \S+ (?:ل|ال|[إا]لى))) )*"
+)
+_SEND_ORDER = re.compile(
+    r"(?:(?:\b(?:please|then|and|now|but|just|so) |" + _SEND_LEAD
+    + r"(?:(?:(?:can|could|will|would) you|you (?:can|may)|i(?: want| need|'d like) you to) (?:please |kindly |also |just )?)?)"
+    r"(?:send|forward|(?<!first )e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
+    r"|(?:\b(?:عادي|ثم|بس|من فضلك|لو سمحتي?) |\b[وف]|" + _SEND_LEAD + r")(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت)"
+    r"|" + _SEND_LEAD + r"(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?) ت(?:رسل|دز|طرش|بعث|بعت))"
+    r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
+)
+#: Where what a stop is about ends.
+_SEND_STOP = re.compile(
+    r"[.,،!?؟:;؛…()\n]|\s[-–—]|\b(?:until|unless|before|because|since|and|but|قبل|لين|حتى|لأن|لان|بس|إلا إذا|الا اذا)\b"
+)
+#: Words that add nothing to "don't send it": what is left names something more.
+_SEND_NOTHING_MORE = frozenset(
+    "it this that them these those anything any out yet now today tonight just right still anymore after all at for the "
+    "moment please thanks actually ok okay to my your anyone anybody "
+    "شي شيء شيئا أي اي لي الحين هالحين هاللحين الآن الان اليوم الليلة أبدا ابدا خلاص رجاء لو سمحت سمحتي من فضلك إلى الى "
+    "أحد احد لأحد لاحد شخص لأي لاي هذا هذه هذي ذلك الإيميل الايميل هالإيميل هالايميل الرسالة هالرسالة رسالتي المسودة الرد".split()
+)
+_SEND_THE_MESSAGE = re.compile(
+    r"\b(?:(?:the|this|that|my|your) (?:e-?mail|message|mail|reply|draft|letter)|(?:it|this|that|them) any more)\b"
+)
+_SEND_TO_THEM = frozenset("him her them له لها لهم إليه اليه إليها اليها إليهم اليهم".split())
+#: A label a list or a remark opens with; any other colon hands over a text.
+_SEND_LABEL = re.compile(
+    r"(?:\b(?:(?:two|three|a few|\d) things|https?|شيئين|شغلتين|أمرين)|(?:^|(?<=[.!?؟\n]))[ \t]*(?:notes?|ps|to[- ]?do|tasks?|reminder"
+    r"|important|update|next|steps?|ملاحظة|مهم|المطلوب|المهام|تذكير|تحديث))[ \t]?[:：]"
+)
+_SEND_ASKED = re.compile(
+    _SEND_LEAD + r"(?:(?:can|could|will) you|would you (?:please|kindly|(?:send|e-?mail) me))\b(?! send e-?mails?\b)"
+    r"|" + _SEND_LEAD + r"(?:ممكن|تقدر(?:ين)?) ت\w+(?! [إا]يميلات)"
+)
+
+
+def _bare(words: str) -> set[str]:
+    """The words of *words*, an Arabic "to" and "the" written onto them left out."""
+    return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
+
+
+_SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
+_SEND_BY_MAIL = re.compile(r"\be-?mail|[إا]يميل|بريد")
+
+
+def _requests_delivery(text: str) -> tuple[bool, set[str], int]:
+    """Chat delivery, the words of external orders and where the first one stands, read once for all stops."""
+    here = False
+    ordered: set[str] = set()
+    first = len(text)
+    text = re.sub(_SEND_QUOTE, lambda m: "…" * len(m[0]), text)
+    text = _SEND_LABEL.sub(lambda m: " " * (len(m[0]) - 1) + ".", text)
+    text = re.split(r"[:：](?!\d)", text, maxsplit=1)[0]
+    for part in re.finditer(r"[^.!?؟;؛\n]+[?؟]?", text):
+        sentence = " ".join(part[0].split())
+        order = _SEND_ORDER.search(sentence)
+        if not order or re.match(r"(?:dear|hi|hello|السلام عليكم)\b(?! (?:kazma|كاظم))", sentence):
+            continue
+        limit = _NO_SEND_RE.search(sentence, order.end())
+        end = limit.start() if limit else len(sentence)
+        if _SEND_DEFERRED.search(sentence, 0, end):
+            continue
+        wanted = sentence[order.start():end]
+        question = sentence.endswith(("?", "؟")) and not _SEND_ASKED.search(sentence)
+        if _SEND_HERE.search(wanted) and not _SEND_BY_MAIL.search(wanted):
+            here |= not question or limit is not None
+        elif not question:
+            ordered |= _bare(wanted)
+            first = min(first, part.start())
+    return here, ordered, first
+
+
+def _send_limit(text: str) -> str:
+    from kazma_core.safety.prompt_fence import outside_fences
+
+    text = outside_fences(text)
+    # The apostrophe in "don't" does not end a single-quoted example.
+    text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
+    text = _SEND_EXAMPLE.sub(" … ", text)
+    ordered = None
+    here = False
+    first = 0
+    for match in _NO_SEND_RE.finditer(text):
+        # Bound the context per match even in a long list of examples.
+        before = text[max(0, match.start() - 96):match.start()]
+        prefix = " ".join(before.split())
+        if _SEND_MENTION.search(prefix) or _SEND_DESCRIBED.match(text, match.end()):
+            continue
+        if _SEND_REPORT.search(prefix):
+            continue
+        if match[0] == "لا ترسل" and re.fullmatch(r"\w+ة", prefix) and text.startswith(" لي ", match.end()):
+            continue
+        if match[0].startswith("ولا") and _SEND_OR.search(prefix) and _SEND_QUESTION.match(text, match.end()):
+            continue
+        if ordered is None:
+            here, ordered, first = _requests_delivery(text)
+        # A plain stop also retracts an earlier order. An outward-only stop
+        # still permits a file explicitly requested in this chat.
+        if "telegram" in match[0]:
+            continue
+        rest = _SEND_STOP.split(text[match.end():match.end() + 200], maxsplit=1)[0]
+        words = set(re.findall(r"\w+", _SEND_THE_MESSAGE.sub("it", rest)))
+        if first < match.start() and not (ordered & _SEND_TO_THEM) - words:
+            words -= _SEND_TO_THEM  # "Send it to Ali. No, don't send it to him."
+        if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
+                ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
+            return "no_send"
+    if ordered is None or ordered:
+        return ""
+    return "no_email" if here else "no_send"
 
 
 _OUTSIDE_SCOPE = re.compile(r"(?:(?:files?|code|anything)\s+)?(?:outside|beyond)\b|خارج(?:\s|$)", re.I)
@@ -779,7 +924,7 @@ def pin_read_only(state: dict[str, Any]) -> None:
     state["read_only_pinned"] = True
 
 
-def parse_hard_constraints(text: str) -> list[str]:
+def parse_hard_constraints(text: str, *, full_message: str | None = None) -> list[str]:
     """Parse structural hard constraints from the user message (iter 0)."""
     t = (text or "").strip()
     if not t:
@@ -787,16 +932,10 @@ def parse_hard_constraints(text: str) -> list[str]:
     found: list[str] = []
     if _has_global_audit_instruction(t):
         found.extend(["audit_only", "read_only", "no_code_change", "no_writes"])
-    if _NO_SEND_RE.search(t):
-        found.append("no_send")
-    # Dedupe preserving order
-    seen: set[str] = set()
-    out: list[str] = []
-    for c in found:
-        if c not in seen:
-            seen.add(c)
-            out.append(c)
-    return out
+    # A long draft can end with a no-send instruction beyond the goal preview.
+    if limit := _send_limit(t if full_message is None else full_message):
+        found.append(limit)
+    return found
 
 
 def extract_active_attachments(
@@ -1005,7 +1144,7 @@ def build_turn_working_memory(
     return {
         "active_goal": goal,
         "active_attachments": deduped,
-        "hard_constraints": parse_hard_constraints(goal),
+        "hard_constraints": parse_hard_constraints(goal, full_message=user_text),
     }
 
 
@@ -1244,7 +1383,9 @@ def is_tool_allowed_under_constraints(
                 return False
             return "read" in n.lower() or "list" in n.lower() or "get" in n.lower()
         return False
-    if "no_send" in cons and n in ("send_file", "send_email", "email_send"):
+    if n in ("send_email", "email_send") and cons.intersection(SEND_LIMITS):
+        return False
+    if n == "send_file" and "no_send" in cons:
         return False
     if _is_write_execute_tool(n) and cons.intersection(
         {"audit_only", "read_only", "no_code_change", "no_writes"}
@@ -1266,7 +1407,7 @@ def filter_tools_for_constraints(
     if not tools:
         return tools
     cons = {str(c).lower() for c in (hard_constraints or []) if c}
-    if not cons.intersection(AUDIT_ONLY_CONSTRAINTS) and "no_send" not in cons:
+    if not cons.intersection(AUDIT_ONLY_CONSTRAINTS):
         return tools
 
     filtered: list[dict[str, Any]] = []

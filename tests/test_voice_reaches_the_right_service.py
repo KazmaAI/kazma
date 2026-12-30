@@ -109,6 +109,8 @@ async def test_a_failed_service_hands_the_recording_on_without_its_key(services,
 
 
 async def test_a_service_kazma_does_not_know_never_gives_its_key_to_openai(services) -> None:
+    store = await asyncio.to_thread(get_config_store)
+    await asyncio.to_thread(store.set, "safety.cloud_when_local_unavailable", True, "safety")
     services.answers[WRITERS["openai"][0]] = _heard(ENGLISH)
     assert await stt.transcribe(AUDIO, provider="another-company", api_key=CHOSEN) == ENGLISH
     assert _asked(services) == [(WRITERS["openai"][0], "Bearer demo-key-of-openai")]

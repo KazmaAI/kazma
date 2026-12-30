@@ -135,6 +135,7 @@ VALIDATED = {
     "notifications.lifecycle.events": "an event nothing sends",
     "notifications.ops.channels": "a route no sender answers to",
     "notifications.ops.notices_to_chats": "a switch that is neither yes nor no",
+    "safety.cloud_when_local_unavailable": "cloud access without a clear yes",
     "notifications.ops.telegram_bot": "a choice no sender reads",
     "notifications.ops.telegram_bot_chat": "a chat the alerts bot cannot send to",
     "notifications.ops.telegram_bot_token": "a token that is no bot's",

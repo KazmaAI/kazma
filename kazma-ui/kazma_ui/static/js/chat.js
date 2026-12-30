@@ -10888,10 +10888,13 @@
     if (!answer) return paint();
     var words = document.createRange();
     var place = function() { words.selectNodeContents(answer); return words.getBoundingClientRect(); };
-    var was = place(), view = messagesEl.getBoundingClientRect(), chat = messagesEl.style;
-    // Else Chromium remembers the place before and goes back to it once there is room (a block is opened).
+    var was = place(), view = messagesEl.getBoundingClientRect(), chat = messagesEl.style, top = messagesEl.scrollTop;
+    // Else Chromium remembers the place before and goes back to it once there is room (a block is opened, the
+    // keyboard comes). 'none' stops it from taking a place while this paints; one it has, only a real scroll ends.
     chat.overflowAnchor = 'none';
     requestAnimationFrame(function() { chat.overflowAnchor = ''; });
+    messagesEl.scrollTop = top - 1;
+    messagesEl.scrollTop = top;
     paint();
     if (!answer.isConnected || was.bottom <= view.top || was.top >= view.bottom) return;
     // A reader at the end reads the last line, one who scrolled up the first.

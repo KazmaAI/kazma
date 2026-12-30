@@ -21,6 +21,7 @@ import time
 from contextlib import nullcontext
 from typing import Any, Protocol, runtime_checkable
 
+from kazma_core.db import availability
 from kazma_core.spaces.row_work import door_hides, install_statements, row_statements
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record, spaces_enforced
 
@@ -752,10 +753,9 @@ class PgvectorBackend:
             # by address" is asked again, by address alone with no I/O (delta
             # review N1). None: not told; armed, refused (_armed_door).
             from kazma_core.db import row_security
-            from kazma_core.db.availability import kazma_database
 
             told = row_security.armed()
-            kazmas = kazma_database(self._dsn, timeout=self._timeout)
+            kazmas = availability.kazma_database(self._dsn, timeout=self._timeout)
             if kazmas is not None and (told or kazmas):
                 self._kazmas_database = kazmas
         from kazma_core.memory.state_backend import _armed_door
@@ -772,11 +772,14 @@ class PgvectorBackend:
         try:
             import psycopg
 
-            return psycopg.connect(self._dsn, connect_timeout=int(self._timeout))
+            conn = psycopg.connect(self._dsn, connect_timeout=int(self._timeout))
         except ImportError:
             import psycopg2
 
-            return psycopg2.connect(self._dsn, connect_timeout=int(self._timeout))
+            conn = psycopg2.connect(self._dsn, connect_timeout=int(self._timeout))
+        if kazmas:
+            availability.check_connection(conn, borrowed=True)
+        return conn
 
     def probe(self, *, force: bool = False) -> str:
         """Whether this Postgres can hold vectors: cached 60 s, or fresh with ``force``.

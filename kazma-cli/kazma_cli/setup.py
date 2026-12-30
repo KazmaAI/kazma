@@ -43,6 +43,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from kazma_core.db.availability import renew_witness, sample
 
 def _say(text: str = "") -> None:
     print(text, flush=True)
@@ -317,6 +318,7 @@ def run(args: list[str]) -> int:
     pg.add_argument("--move-from-container", metavar="NAME",
                     help="copy the data of this Docker container (Kazma's database today) into the new server")
     pg.add_argument("--no-env", action="store_true", help="do not write KAZMA_DATABASE_URL into .env")
+    pg.add_argument("--keep-this-database", action="store_true", help="accept the configured database after a move or restore")
     pg.add_argument("--upgrade", action="store_true",
                     help="move Kazma's database to the current PostgreSQL major (the old server is kept, stopped)")
     system = sub.add_parser("system", help="OCR, LibreOffice, ClamAV, the Arabic fonts, Node.js and Docker")
@@ -380,6 +382,16 @@ def run(args: list[str]) -> int:
         from kazma_cli.install import install
 
         return install(options)
+    if options.keep_this_database:
+        from kazma_core.db import backend, postgres_pool
+        def accept(conn):
+            name, folder = conn.execute("SELECT pg_catalog.current_database(), (SELECT setting FROM pg_catalog.pg_settings WHERE name='data_directory')").fetchone()
+            _say(f"Database {name!r}" + (f" in {folder!r}" if folder else ""))
+            return options.check or options.dry_run or renew_witness(sample(conn), accept=True)
+        url = backend.get_database_url() if backend.is_postgres() else None
+        reason = postgres_pool.refusal_reason(url, check=accept) if url else "No PostgreSQL database is configured."
+        _say(reason or ("Nothing was changed." if options.check or options.dry_run else "Kazma accepts this database now."))
+        return int(bool(reason))
     if options.upgrade:
         from kazma_cli.postgres_upgrade import upgrade_postgres
 
@@ -1565,7 +1577,7 @@ def _where_said(where: _Where) -> str:
 
 
 def _record_server(platform, service: str, major: int, port: int, archive_dir: Path, rec: dict, where: _Where,
-                   *, keep: bool, installed: bool, run=subprocess.run) -> None:
+                   *, keep: bool, installed: bool, options, run=subprocess.run) -> None:
     """The record of the server set up, with where its data really is (an
     installed Windows service: its own command line says)."""
     from kazma_core import postgres_service as pgs
@@ -1576,6 +1588,8 @@ def _record_server(platform, service: str, major: int, port: int, archive_dir: P
     _write_setup_record(platform, service, major, port, archive_dir, rec,
                         keep=keep or (where.reattach and bool(rec)), data_dir=data_dir,
                         base_dir=where.layout.base_backups(major) if where.placed else None)
+    if not options.no_env and (options.move_from_container or not installed and not where.reattach):
+        renew_witness(dsn=pgs.database_url("", port))
     if where.reattach:
         _say(f"-> The database kept in {data_dir} is attached to the {service} service again. The "
              "installer's own empty one is left under Program Files, unused.")
@@ -1772,7 +1786,7 @@ def _setup_postgres(options, *, run=subprocess.run, hold: _MoveHold | None = Non
             _say(f"   {key} names the container and is stored in plain text: set it to the new server in "
                  "Settings -> Memory.")
     _record_server(platform, service, major, options.port, archive_dir, rec, where, keep=keep,
-                   installed=installed, run=run)
+                   installed=installed, options=options, run=run)
 
     if not container:
         _say("Done. Reload Kazma when it is idle to use the new database:")
@@ -1988,6 +2002,7 @@ def run_restore(args: list[str]) -> int:
     _say("Laid out. What is left:")
     for i, step in enumerate(steps, 1):
         _say(f"  {i}. {step}")
+    _say("Once the restored server is running, run kazma setup postgres --keep-this-database")
     return 0
 
 

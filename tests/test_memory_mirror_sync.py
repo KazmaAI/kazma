@@ -65,7 +65,7 @@ class _Mirror:
 
     def mirror_belief(self, row: dict) -> bool:
         self.writes += 1
-        self.beliefs[str(row["id"])] = {k: row.get(k) for k in ("object", "valid_until", "invalidated_at")}
+        self.beliefs[str(row["id"])] = dict(row)
         return True
 
     def episode_digest(self) -> dict:
@@ -75,13 +75,7 @@ class _Mirror:
         }
 
     def belief_digest(self) -> dict:
-        import hashlib
-
-        return {
-            bid: (r["valid_until"] is None and r["invalidated_at"] is None,
-                  hashlib.md5(str(r["object"] or "").encode(), usedforsecurity=False).hexdigest())
-            for bid, r in self.beliefs.items()
-        }
+        return {bid: sb._belief_digest(r) for bid, r in self.beliefs.items()}
 
     def row_regions(self, table: str) -> dict:
         rows = self.episodes if table == "kazma_episodes" else self.beliefs

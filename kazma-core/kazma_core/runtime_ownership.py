@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from kazma_core.db import availability
 from kazma_core.runtime_writer import RuntimeWriterBusy, RuntimeWriterLease
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ class _PostgresRuntimeLease:
                                  (_LOCK_NAMESPACE, _LOCK_SLOT)).fetchone()
             if not owned or not owned[0]:
                 raise RuntimeWriterBusy("Another Kazma runtime owns this Postgres database; wait for fenced failover")
+            availability.check_connection(conn)
             identity = _volume_identity(self.root)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS kazma_runtime_volume "

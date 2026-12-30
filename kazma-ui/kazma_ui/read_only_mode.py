@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 # Module level: FastAPI resolves the routes' string annotations here.
 from fastapi import Request
 
+from kazma_core.db import availability
 from kazma_core.settings_snapshot import SettingsReadOnly
 
 if TYPE_CHECKING:
@@ -70,6 +71,8 @@ def read_only_after(elapsed_s: float, *, since: float) -> None:
     with a copy to start from, stop waiting (raise :class:`ReadOnlyStart`)."""
     from kazma_core.settings_snapshot import has_snapshot
 
+    if availability.cached_reason() == availability.WRONG:
+        raise ReadOnlyStart(since)
     if elapsed_s >= READ_ONLY_AFTER_S and _enabled() and has_snapshot():
         logger.warning("[read-only] the database has been away %.0f s at boot: starting read-only "
                        "from the settings' copy", elapsed_s)
@@ -201,6 +204,8 @@ def _page(since: float, lang: str) -> str:
         title, body, dir_ = "Database away", (
             f"Kazma's database has been away since {at}. Kazma runs read-only: "
             "messages are kept and answered when it is back."), "ltr"
+    if wrong := availability._state.wrong.get(lang):
+        title, body = ("للقراءة فقط" if lang == "ar" else "Read-only"), wrong
     return (f'<!doctype html><html lang="{lang}" dir="{dir_}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{title}</title><meta http-equiv="refresh" content="30"></head>'
@@ -219,13 +224,8 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
     app = FastAPI(title="Kazma (read-only)")
     state: dict[str, Any] = {"since": start.since, "probed_at": time.time(), "gateway": None, "task": None,
                              "lang": "en"}
-
     def _database_answers() -> bool:
-        from kazma_core.db.backend import get_database_url
-        from kazma_core.db.postgres_pool import refusal_reason
-
-        url = get_database_url()
-        return bool(url) and refusal_reason(url) is None
+        return not availability.is_away() and availability._sign_in()[0] is True
 
     async def _watch() -> None:
         from kazma_core.shutdown import sleep_or_shutdown
@@ -247,7 +247,7 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
                 return
 
     async def _stop_gateway() -> None:
-        gateway = state.get("gateway")
+        gateway = state.pop("gateway", None)
         if gateway is not None:
             await gateway.stop()
 
@@ -268,6 +268,7 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
             except (OSError, RuntimeError, ValueError, ImportError):
                 # The page and health still serve; the chat apps stay silent.
                 logger.exception("[read-only] the chat apps could not start from the settings' copy")
+        await asyncio.to_thread(availability.wrong_notice)
         from kazma_core.background import spawn_background
 
         state["task"] = spawn_background(_watch(), name="read-only-watch")
@@ -307,13 +308,15 @@ def create_read_only_app(start: ReadOnlyStart, *, probe: Any = None, on_back: An
 
         with read_only_diagnostic("read-only readiness"):
             return JSONResponse({"status": "not_ready", "ready": False, "read_only": True,
-                                 "checks": {"database": "away"}, "database_availability": _availability()},
+                                 **({"waits_for": {"database": "database"}} if (wrong := availability._state.wrong) else {}),
+                                 "checks": {"database": {"status": "failed", "error": wrong["en"]} if wrong else "away"},
+                                 "database_availability": _availability()},
                                 status_code=503)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def _everything(path: str, request: Request):
         if request.method != "GET" or path.startswith("api/"):
-            return JSONResponse({"ok": False, "code": CODE, "error": "Kazma's database is away: Kazma "
+            return JSONResponse({"ok": False, "code": CODE, "error": availability._state.wrong.get("en") or "Kazma's database is away: Kazma "
                                  "runs read-only until it is back."}, status_code=503)
         from kazma_ui.i18n import current_language
 
@@ -349,6 +352,6 @@ def _restart_normally() -> None:
     supervisor starts it again."""
     from kazma_core.observability.supervisor_watch import request_guard_reload
 
-    if not request_guard_reload("the database is back after a read-only start"):
+    if not request_guard_reload("the database changed, recheck before starting") and not availability._state.wrong:
         logger.warning("[read-only] no guard to reload this server: exiting for a normal start")
         os._exit(0)

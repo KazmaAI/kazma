@@ -413,6 +413,7 @@ async def supervisor_node(
             "consecutive_refusals": 0,
             "refused_signatures": [],
             "tool_argument_rechecks": 0,
+            "checked_answer": "",
             # What the last turn read from outside is not this turn's; a
             # delegated task keeps what its delegating turn carried, a
             # mission's next wave its own; an approval resume keeps it
@@ -1814,6 +1815,7 @@ async def supervisor_node(
                 logger.debug("[Supervisor] deep research route hint skipped", exc_info=True)
 
     # ── Steer: hard pause + soft drain, right before the LLM call ────
+    before_steer = len(messages)
     # HARD steer: if one is pending, fire a LangGraph interrupt so the
     # running turn pauses cleanly. The /api/chat/steer (mode=hard) / gateway
     # /steer! poller detects the pause and resumes via
@@ -1984,6 +1986,10 @@ async def supervisor_node(
         tail = next((m for m in reversed(messages) if m.get("role") != "system"), {})
         checking_answer = tail.get("role") == "assistant" and isinstance(tail.get("content"), str) and _active_task_ledger is None
 
+    checked = state.get("checked_answer") if iteration else ""
+    if checked and any(m.get("role") == "user" for m in messages[before_steer:]):
+        checked = breaker_reset["checked_answer"] = ""
+
     if _token_limit and _turn_tokens_used >= _token_limit and _active_task_ledger is None:
         from kazma_core.agent.turn_input import extract_latest_user_text as _latest_text
 
@@ -2108,7 +2114,7 @@ async def supervisor_node(
                         # S3-2: only the FIRST attempt streams live deltas —
                         # a retry after partial deltas would re-emit from
                         # token 0 and paint the duplicated-prefix incident.
-                        emit_deltas=(attempt == 1 and not checking_answer),
+                        emit_deltas=(attempt == 1 and not checking_answer and not checked),
                         thread_id=str(state.get("thread_id") or ""),
                     )
                 except retryable_exc as exc:
@@ -2260,7 +2266,7 @@ async def supervisor_node(
                     _served_by.append(fb_model)
                     _served_clients.append(client)
                     if refused:
-                        if checking_answer:  # a confirmation gets no line about the filter
+                        if checking_answer and not response.tool_calls:  # filter bare confirmations
                             response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
@@ -2472,14 +2478,22 @@ async def supervisor_node(
     # Keep the receipt above, but never publish the check's thinking or a
     # partial acknowledgement. Restore the original answer before empty
     # recovery and before any consumer reads the terminal assistant message.
-    if checking_answer:
-        response.content = answer_addition(response.content or "", tail["content"])
+    if checking_answer or (checked and response.tool_calls):
+        first = tail["content"] if checking_answer else checked
+        response.content = answer_addition(response.content or "", first, after_tool=bool(response.tool_calls))
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
                                 last_tokens=response.usage.get("total_tokens", 0), last_cost_usd=response.cost_usd)
-        # A missing part that needs a tool goes on as an ordinary step.
         if response.content:
-            emit_token_delta("\n\n" + response.content, thread_id=state.get("thread_id"))
+            suffix = "\n\n" + response.content
+            emit_token_delta(suffix, thread_id=state.get("thread_id"))
+            for i in reversed(range(len(messages))):
+                if messages[i].get("role") == "assistant" and messages[i].get("content") == first:
+                    messages[i] = {**messages[i], "content": first + suffix}
+                    break
+            first += suffix
+            response.content = ""
+        breaker_reset["checked_answer"] = first
 
     # ── Task Ledger persistence: plan steps + declared next action ────
     # Deterministic extraction — no extra LLM call. The reply's plan fence
@@ -2625,6 +2639,7 @@ async def supervisor_node(
                 nudge_response = await invoke_llm_chat(
                     turn_llm,
                     messages=with_source_grounding(pruned_nudge_msgs),
+                    emit_deltas=not checked,
                     tools=[],
                     model=routed_model,
                     **(await chat_reasoning_kwargs(turn_llm)),

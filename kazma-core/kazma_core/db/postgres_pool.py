@@ -12,8 +12,8 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import closing, contextmanager
 from typing import Any
 
 from kazma_core.db import availability as _availability
@@ -178,12 +178,6 @@ class PostgresPool:
 
     @contextmanager
     def connection(self, *, timeout: float | None = None) -> Generator[Any, None, None]:
-        # The pool's answers feed the one availability state: a lost server
-        # marks the database away (once, for every caller), an answer after
-        # that marks it back. Never refused here: psycopg's own timeout
-        # bounds a checkout while the database is away.
-        # Which door the statements go through, counted (Spaces S4-01 step
-        # 1, report mode): nothing is sent and nothing is refused.
         space_doors.checkout("shared")
         if row_security.armed():
             # The second lock (S4-01): whose statements these are decides the
@@ -196,6 +190,7 @@ class PostgresPool:
         start = _availability.now()
         try:
             with self._pool.connection(timeout=timeout) as conn:
+                _availability.check_connection(conn, getattr(self, "_dsn", ""))
                 yield conn
         except self._driver_errors as exc:
             _availability.note_failure("pool", exc)
@@ -252,6 +247,7 @@ class PostgresPool:
         start = _availability.now()
         try:
             with half.connection(timeout=timeout) as conn:
+                _availability.check_connection(conn, getattr(self, "_dsn", ""))
                 row_security.begin_space(conn, space)
                 with row_security.holding(space):
                     yield conn
@@ -467,7 +463,7 @@ def _word_refusal(message: str, *, host: str = "", port: int | None = None) -> s
     return mask_urls_in_text(text)[:240] or "Postgres gave no reason"
 
 
-def refusal_reason(dsn: str, *, timeout_s: int = 5) -> str | None:
+def refusal_reason(dsn: str, *, timeout_s: int = 5, check: Callable[[Any], bool] | None = None) -> str | None:
     """Why Postgres will not let Kazma in at *dsn*, or None when it does.
 
     The pool reports only ``PoolTimeout``; Postgres's own answer went to
@@ -490,11 +486,10 @@ def refusal_reason(dsn: str, *, timeout_s: int = 5) -> str | None:
     except ValueError:
         host, port = "", None
     try:
-        conn = psycopg.connect(dsn, connect_timeout=timeout_s, autocommit=True)
+        with closing(psycopg.connect(dsn, connect_timeout=timeout_s, autocommit=True)) as conn:
+            return _availability.WRONG if check and not check(conn) else None
     except (psycopg.Error, OSError) as exc:
         return _word_refusal(str(exc), host=host, port=port)
-    conn.close()
-    return None
 
 
 def shared_pool_max() -> int:
@@ -525,6 +520,7 @@ def get_postgres_pool() -> PostgresPool | None:
     dsn = get_database_url()
     if not dsn and not is_postgres():
         return None
+    _availability._state.watching = True
     with _lock:
         if _pool is None:
             if _availability.is_away():
@@ -577,6 +573,8 @@ def get_postgres_pool() -> PostgresPool | None:
                     if _pool is not None:
                         _pool.close()
                     _pool = None
+                    if _availability.cached_reason() == _availability.WRONG:
+                        raise
                     if attempt < attempts:
                         time.sleep(delay)
             if _pool is None:

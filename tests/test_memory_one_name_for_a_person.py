@@ -501,6 +501,7 @@ ONE_NAME = {
     ("hygiene.py", "is_blocked_belief_triple"): "the name's shape (its length, a space), not which name",
     ("forget.py", "finish_old_tombstones"): "an emptied name (''), not which one",
     ("current_facts.py", "parse_current_facts"): "one current fact a subject and name, as the store keeps it",
+    ("state_backend.py", "_write_belief"): "the shared copy of one fact, found by its id: the statement sets its name",
     ("graph_sync.py", "_plan_changes"): "the graph copy's edge against the fact's own name",
     ("recall.py", "_named_facts"): "reads by the kind (fact_kind)",
     ("belief_extractor.py", "_tells_an_undated_event"): "the reply's own name, before it is settled: is it an event",

@@ -2295,13 +2295,16 @@ class AsyncMCPManager:
         # OAuth 2.1 (MCP authorization spec): when no static token is set,
         # reuse a stored OAuth token (auto-refreshed when expired). A static
         # token always wins so operators can pin a PAT when preferred.
+        sign_in_again = ""
         if "Authorization" not in headers:
             try:
-                from kazma_core.mcp.oauth import get_valid_token
+                from kazma_core.mcp.oauth import get_valid_token, oauth_status, sign_in_message
 
                 oauth_token = await get_valid_token(name, resource_url=url)
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
+                else:  # said when the server refuses: its 401 holds what the login needs
+                    sign_in_again = sign_in_message(await asyncio.to_thread(oauth_status, name, resource_url=url))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
@@ -2337,6 +2340,9 @@ class AsyncMCPManager:
                 www_auth = resp.headers.get("www-authenticate", "")
                 if "bearer" in www_auth.lower():
                     self._oauth_challenges[name] = handle.mask.text(www_auth)
+                if sign_in_again:
+                    await http.aclose()
+                    raise MCPBridgeError(sign_in_again) from None
             await http.aclose()
             raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
