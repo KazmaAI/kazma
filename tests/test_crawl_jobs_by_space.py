@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -344,3 +345,160 @@ def test_control_without_the_rule_the_member_reads_the_owner_s_seed(world, monke
 
     monkeypatch.setattr(crawl_jobs, "jobs_here", lambda: None)
     assert world["owner_seed"] in _tool_as_a(world["matrix"], job_id=world["owner_job"])
+
+
+@pytest.fixture
+def requests_by_space(world, monkeypatch):
+    from kazma_core.web_acquire import accounting, crawl_jobs, credits, provider_usage
+    from kazma_core.web_acquire.result import FetchResult
+
+    mode = "local_first_with_remote_fallback"
+    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", mode)
+    monkeypatch.setenv("KAZMA_ACQUISITION_REMOTE_PROVIDERS", "jina")
+    monkeypatch.setenv("KAZMA_REMOTE_DAY_REQUESTS", "9")
+    monkeypatch.setenv("KAZMA_REMOTE_SPACE_DAY_REQUESTS", "7")
+    monkeypatch.setattr(credits, "snapshot", lambda: [dict(provider="fixture", account="team-mark",
+                        remaining=8612357, fresh=True, observed_at=7531246, status="observed")])
+    matrix = world["matrix"]
+    for name, bound, units, tokens in (
+        ("a", matrix.as_a(), 2, 1549326), ("b", matrix.as_b(), 4, 8295431),
+        ("owner", scope.bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID), 3, 9824765),
+    ):
+        with bound:
+            url = f"https://{name}-receipt.example/"
+            job = crawl_jobs.start(name, url, dict(mode=mode, providers=["jina"], configuration="config-mark", robots=False,
+                                   max_pages=1, scope="tree", delay_ms=0))
+            job.frontier([url])
+            job.begin_page(url)
+            with accounting.remote_scope(job.job_id):
+                request = accounting.reserve("jina", accounting.account_fingerprint("jina", name), units=units)
+                accounting._response_received(request, 200, usage={**provider_usage._FIXED, "reported": tokens})
+            job.receipt(FetchResult(ok=True, url=url, backend="jina"))
+            job.end_page(url)
+            job.finish("completed")
+            world[name] = job.job_id
+    rows = accounting.snapshot()["recent"]
+    world["private"] = [world["b"], world["owner"], world["owner_job"], Matrix.SPACE_B,
+                        "b-receipt.example", "owner-receipt.example", "8295431", "9824765",
+                        "config-mark", "team-mark", "8612357", "7531246", *(row["account"] for row in rows),
+                        *(str(row["created"]) for row in rows if row["job_id"] != world["a"])]
+    return world
+
+
+def _status(w, query="", *, admin=False):
+    headers = {"x-kazma-secret": SECRET, space_binding.SPACE_HEADER: OWNER_SPACE_ID} if admin else w["member"]
+    return call(w["app"], "GET", "/api/research/acquisition", query=query.encode(), headers=headers)
+
+
+def _check_space_status(w, text):
+    assert w["a"] in text and "1549326" in text
+    assert not [mark for mark in w["private"] if mark in text], "only A's receipts belong in the answer"
+    for key in ("provider_balances", "retained_storage", "provider_reserved", "day_reserved", "resources"):
+        assert f'"{key}"' not in text
+
+
+def test_space_status(requests_by_space, monkeypatch):
+    w = requests_by_space
+    monkeypatch.setenv("KAZMA_REMOTE_SPACE_DAY_REQUESTS", "9")
+    for language in ("en", "ar"):
+        for job in ("", "&job_id=" + w["a"]):
+            answer = _status(w, "language=" + language + job)
+            assert answer.status == 200
+            _check_space_status(w, answer.body.decode())
+            data = answer.json()
+            allowance = data["report"]["acquisition"]["allowances"]
+            assert allowance["space_reserved"] == {Matrix.SPACE_A: 2}
+            assert allowance["space_limit"] == 7 and allowance["space_remaining"] == 5
+            assert allowance["install_day_exhausted"] is True
+            assert [row["job_id"] for row in allowance["recent"]] == [w["a"]]
+            assert ("Remaining" if language == "en" else "المتبقي") in data["text"]
+            assert ("shared daily limit" if language == "en" else "الحد اليومي المشترك") in data["text"]
+            assert ("Cached account credits" if language == "en" else "رصيد الحساب المحفوظ") not in data["text"]
+            if job:
+                assert allowance["job_reserved"] == 2 and "a-receipt.example" in answer.body.decode()
+            else:
+                assert "1549326" in data["text"]
+
+
+def test_space_tool(requests_by_space):
+    w = requests_by_space
+    for job in ("", w["a"]):
+        text = _tool_as_a(w["matrix"], job_id=job)
+        _check_space_status(w, text)
+        assert json.loads(text)["acquisition"]["allowances"]["space_remaining"] == 5
+
+
+def test_space_unknown_job(requests_by_space, monkeypatch):
+    from kazma_core.web_acquire import accounting
+
+    w = requests_by_space
+    monkeypatch.setattr(accounting, "_read_evidence", lambda: pytest.fail("unexpected counter read"))
+    answers = [_status(w, "job_id=" + job) for job in (w["b"], "f" * 32)]
+    assert [answer.status for answer in answers] == [503, 503]
+    assert len({answer.json()["error"].split(" (ref")[0] for answer in answers}) == 1
+    assert all(set(answer.json()) == {"ok", "error"} for answer in answers)
+    assert _tool_as_a(w["matrix"], job_id=w["b"]) == _tool_as_a(w["matrix"], job_id="f" * 32)
+
+
+def test_space_admin_and_command(requests_by_space, capsys):
+    from kazma_cli.acquisition import run
+
+    w = requests_by_space
+    evidence = _status(w, admin=True).json()["report"]["acquisition"]
+    assert evidence["allowances"]["day_reserved"] == 9
+    assert evidence["allowances"]["space_reserved"] == {Matrix.SPACE_A: 2, Matrix.SPACE_B: 4, OWNER_SPACE_ID: 3}
+    assert evidence["provider_balances"][0]["remaining"] == 8612357
+    assert {row["job_id"] for row in evidence["allowances"]["recent"]} == {w["a"], w["b"], w["owner"]}
+    assert all(row["account"] and "space" not in row for row in evidence["allowances"]["recent"])
+    assert "retained_storage" in evidence
+    assert run(["status", "--json"]) == 0
+    full = json.loads(capsys.readouterr().out)["acquisition"]
+    assert full["allowances"] == evidence["allowances"]
+    assert {w["a"], w["b"], w["owner"]} <= {row["job_id"] for row in full["crawl_jobs"]}
+
+
+def test_space_off_bytes(requests_by_space, monkeypatch):
+    from starlette.responses import JSONResponse
+    from kazma_core.web_acquire import operations
+
+    w = requests_by_space
+    with scope.install_work("operator's acquisition report"):
+        full = operations.cached_status()
+    expected = JSONResponse(dict(ok=True, report=full, text=operations.format_cached_status(full), report_url=None))
+    monkeypatch.setattr(scope, "_enforced", False)
+    assert _status(w).body == expected.body
+
+
+def test_space_status_control(requests_by_space, monkeypatch):
+    from kazma_core.runs import spaces
+
+    w = requests_by_space
+    monkeypatch.setattr(spaces, "install_notices_here", lambda: True)
+    text = _status(w).body.decode()
+    assert w["b"] in text and "8295431" in text
+    with pytest.raises(AssertionError, match="only A's receipts"):
+        _check_space_status(w, text)
+
+
+def test_space_request_history(world, monkeypatch):
+    from kazma_core.web_acquire import accounting, origins
+
+    w = world
+    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_first_with_remote_fallback")
+    monkeypatch.setenv("KAZMA_ACQUISITION_REMOTE_PROVIDERS", "jina")
+    monkeypatch.setattr(origins.origin_scheduler(), "snapshot", lambda: dict(active=8756021, waiting=0, cooling=0))
+    with monkeypatch.context() as before, accounting.remote_scope(w["member_job"]):
+        before.setattr(scope, "_enforced", False)
+        accounting.reserve("jina", "c" * 24)  # a receipt from before Spaces
+    with w["matrix"].as_a():
+        own = accounting.reserve("jina", "d" * 24)
+    with w["matrix"].as_b():
+        other = accounting.reserve("jina", "e" * 24)
+    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_only")
+    answer = _status(w)
+    assert "8756021" not in answer.body.decode() and other not in answer.body.decode()
+    allowance = answer.json()["report"]["acquisition"]["allowances"]
+    assert allowance["install_day_exhausted"] is False
+    assert allowance["space_reserved"] == {Matrix.SPACE_A: 1}
+    assert allowance["recent"][0]["job_id"] == w["member_job"]
+    assert allowance["recent"][1]["id"] == own
