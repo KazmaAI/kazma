@@ -775,6 +775,37 @@ def test_a_review_that_ends_while_the_page_reads_is_not_called_cut(mem) -> None:
     assert _overview_sync()["run"]["status"] == "done"
 
 
+def test_a_review_that_is_beginning_is_not_taken_for_cut(mem) -> None:
+    """Its row is written and its task has not begun: the page says "running", and no second one begins."""
+    from kazma_core.memory import tidy_propose, tidy_store
+    from kazma_ui.memory_tidy_api import _overview_sync
+
+    _seed(mem.db, OWNER_SPACE_ID, "en")
+    real, seen = tidy_store.supersede_open, []
+
+    def meanwhile(tenant: str) -> int:
+        if not seen:
+            seen.append(_overview_sync()["run"]["status"])
+            second = tidy_propose.start(tenant, OWNER_ACCOUNT_ID, client=StubModel(ANSWERS["en"]))
+            seen.append(asyncio.run(second).get("error"))
+        return real(tenant)
+
+    mem.mp.setattr(tidy_store, "supersede_open", meanwhile)
+    run = _review(StubModel(ANSWERS["en"]))
+    assert seen == ["running", "run_already_running"] and run["status"] == "done"
+
+
+def test_a_start_that_failed_leaves_no_review_running(mem) -> None:
+    from kazma_core.memory import tidy_store
+    from kazma_ui.memory_tidy_api import _overview_sync
+
+    with mem.mp.context() as patch, pytest.raises(sqlite3.OperationalError):
+        patch.setattr(tidy_store, "supersede_open", lambda tenant: mem.db.execute("SELECT * FROM no_such_table"))
+        _review(StubModel(ANSWERS["en"]))
+    assert _overview_sync()["run"]["status"] == "interrupted"
+    assert _review(StubModel(ANSWERS["en"]))["status"] == "done"
+
+
 def test_a_review_start_keeps_the_records_to_their_retention(mem) -> None:
     from kazma_core.memory import tidy_store
 

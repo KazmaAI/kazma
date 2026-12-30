@@ -84,6 +84,8 @@ MAJOR_MAX = 25
 
 #: Runs this process drives: run id -> its task (the supervisor's owner).
 _RUNNING: dict[str, asyncio.Task[Any]] = {}
+#: Runs this process is starting: from before the row is written until the task is in _RUNNING.
+_STARTING: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -483,7 +485,9 @@ def _client_and_model() -> tuple[Any, str]:
 
 
 def running(run_id: str) -> bool:
-    """Whether this process drives run *run_id* now."""
+    """Whether this process drives run *run_id* now, or is starting it."""
+    if run_id in _STARTING:  # asked first: start() enters the task before it takes this away
+        return True
     task = _RUNNING.get(run_id)
     return task is not None and not task.done()
 
@@ -523,16 +527,20 @@ async def start(tenant: str, asker: str, *, language: str = "en", caps: Caps | N
     # The records grow only when a review runs: each start keeps them to
     # their retention (decided proposals 30 days, 20 ended runs a space).
     await asyncio.to_thread(tidy_store.prune)
-    run_id = await asyncio.to_thread(tidy_store.start_run, tenant, asker, model=model,
-                                     max_tokens=caps.max_tokens, max_cost_usd=caps.max_cost_usd)
-    if run_id is None:
-        return {"ok": False, "error": "run_already_running"}
-    await asyncio.to_thread(tidy_store.supersede_open, tenant)
     from kazma_core.background import spawn_background
 
-    task = spawn_background(_drive(run_id, tenant, asker, client, caps, language), name=f"memory-tidy:{run_id}")
-    _RUNNING[run_id] = task
-    task.add_done_callback(lambda _t: _RUNNING.pop(run_id, None))
+    run_id = tidy_store.new_run_id()
+    _STARTING.add(run_id)  # its row says "running" before its task runs: nobody may take it for cut
+    try:
+        if not await asyncio.to_thread(tidy_store.start_run, tenant, asker, model=model, run_id=run_id,
+                                       max_tokens=caps.max_tokens, max_cost_usd=caps.max_cost_usd):
+            return {"ok": False, "error": "run_already_running"}
+        await asyncio.to_thread(tidy_store.supersede_open, tenant)
+        task = spawn_background(_drive(run_id, tenant, asker, client, caps, language), name=f"memory-tidy:{run_id}")
+        _RUNNING[run_id] = task
+        task.add_done_callback(lambda _t: _RUNNING.pop(run_id, None))
+    finally:
+        _STARTING.discard(run_id)
     return {"ok": True, "run_id": run_id}
 
 
