@@ -709,8 +709,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Keep cloud copies",
     },
     "settings.offsite_keep_hint": {
-        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد كل رفع ناجح تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
-        "en": "How many copies Kazma keeps in the cloud. After every upload that succeeds it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
+        "ar": "عدد النسخ التي تبقيها كاظمه في السحابة. بعد رفع كل نسخة احتياطية مكتملة تحذف نسخها الأقدم من هذا العدد من مجلد النسخ الاحتياطي (Google Drive وS3 وWebDAV وFTP تحذف فوراً؛ OneDrive ينقلها إلى سلة المحذوفات، وتبقى محسوبة من مساحتك حتى تُفرغ). 0 يحتفظ بكل النسخ. استخدم مجلداً سحابياً واحداً لكل تثبيت: تعدّ كاظمه كل نسخة تجدها فيه.",
+        "en": "How many copies Kazma keeps in the cloud. After every complete backup it uploads, it deletes its copies older than this from the backup folder (Google Drive, S3, WebDAV and FTP delete at once; OneDrive moves them to its recycle bin, which counts against your storage until emptied). 0 keeps every copy. Use one cloud folder per install: Kazma counts every backup it finds there.",
     },
     # The backup folder on this computer (backup.folder_copy).
     "settings.bkf.heading": {
@@ -910,6 +910,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The folder cannot be used ({code}).",
     },
     # The encrypted cloud copy in the S3 card's bucket (backup.encrypted_cloud).
+    "settings.migrate.offsite": {
+        "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
+    },
+    "settings.restore_offsite": {
+        "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
+        "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
+    },
     "settings.migrate.failed": {
         "ar": "فشل الاستيراد",
         "en": "Import failed",
@@ -5724,6 +5732,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
     "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.check_failed": {
+        "en": "Nothing was saved. Kazma could not check the saved off-site password.",
+        "ar": "لم يُحفظ شيء. تعذّر على كاظمه التحقق من كلمة المرور المحفوظة للنسخ الخارجي.",
+    },
+    "settings.bk.new_server": {
+        "en": "Nothing was saved. This is a new server. Enter its password or S3 secret key again.",
+        "ar": "لم يُحفظ شيء. هذا خادم جديد. أدخل كلمة المرور أو مفتاح S3 السري من جديد.",
+    },
     "settings.bk.address_password": {
         "en": "Nothing was saved. Enter the whole address again, with its password.",
         "ar": "لم يُحفظ شيء. أدخل العنوان كاملًا مع كلمة المرور.",

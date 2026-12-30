@@ -360,6 +360,11 @@ MEMORY_TABLES: tuple[MemoryStore, ...] = (
         retention="append-only", bound="one row per forget the user makes",
     ),
     MemoryStore(
+        "forget_journal_origin", "journal", "no_turn_text", "ids_only",
+        forget="identifies the journal that must be present before reusing a scheduled answer",
+        export="", excluded="install metadata", retention="lifetime of the journal", bound="one row",
+    ),
+    MemoryStore(
         "forget_remote_pending", "journal", "no_turn_text", "ids_only",
         forget="remote vectors of forgotten memories still to delete, retried every pass",
         export="", excluded="work in flight", retention="until deleted",

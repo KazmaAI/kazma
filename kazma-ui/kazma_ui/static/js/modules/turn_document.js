@@ -715,6 +715,7 @@
             return;
           }
           if (out[at].settled) return;
+          if (finalNumber != null && sameStretchText(out[at].text, part.text)) { out[at] = part; return; }
           if (!!out[at].placed !== !!part.placed && !sameStretchText(out[at].text, part.text)) {
             if (part.placed) { moved = String(part.text || ''); return; }
             moved = String(out[at].text || '');
@@ -751,7 +752,7 @@
       seen[key] = 1;
       // A late tool closes the narration just before a provisional final.
       if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
-          && (stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
+          && (out[out.length - 1].notice || stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
         out.splice(out.length - 1, 0, part);
         return;
       }
@@ -796,6 +797,7 @@
       if (bit) earlier.push(bit);
     }
     var prefix = earlier.join('\n\n');
+    if ([' ', '\n\n'].some(function (gap) { return ('\n\n' + prefix + gap + String(out[last].text || '').trim()).endsWith('\n\n' + bare); })) return out;
     var use = bare;
     if (prefix && bare.indexOf(prefix + '\n\n') === 0) use = bare.slice(prefix.length).trim();
     if (!use) return out;
@@ -807,7 +809,7 @@
       if (cur && use.indexOf(cur) === 0) {
         var rest = use.slice(cur.length);
         if (!rest.trim()) return out;
-        if (rest.indexOf('\n\n') < 0) {
+        if (rest.indexOf('\n\n') < 0 && !out.slice(last + 1).some(function (p) { return p.type === 'hitl'; })) {
           var grown = {};
           var gk;
           for (gk in out[last]) {
@@ -1395,6 +1397,7 @@
       if (bit) earlier.push(bit);
     }
     var prefix = earlier.join('\n\n');
+    if ([' ', '\n\n'].some(function (gap) { return ('\n\n' + prefix + gap + String(parts[last].text || '').trim()).endsWith('\n\n' + finalText); })) return;
     var use = finalText;
     if (prefix && finalText.indexOf(prefix + '\n\n') === 0) use = finalText.slice(prefix.length).trim();
     if (!use) return;

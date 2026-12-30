@@ -551,8 +551,30 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "memory.page.backup_made": {"en": "Backed up: {files}", "ar": "نُسخت احتياطيًا: {files}"},
     "memory.page.backup_nothing": {
-        "en": "Nothing was backed up: memory has no database yet, or the copy failed. See the log.",
-        "ar": "لم يُنسخ شيء: لا قاعدة بيانات للذاكرة بعد، أو فشل النسخ. راجع السجل.",
+        "en": "Could not back up memory or the task queue.",
+        "ar": "تعذّر نسخ الذاكرة وقائمة المهام.",
+    },
+    "memory.page.backup_empty": {
+        "en": "No memory to back up yet.",
+        "ar": "لا توجد ذاكرة لنسخها بعد.",
+    },
+    "memory.page.backup_partial": {"en": "Partial backup", "ar": "نسخة احتياطية جزئية"},
+    "memory.page.backup_skipped": {"en": "Backup skipped", "ar": "تم تخطّي النسخ الاحتياطي"},
+    "memory.page.backup_state_only": {
+        "en": "Memory saved. The task queue could not be copied.",
+        "ar": "حُفظت الذاكرة. تعذّر نسخ قائمة المهام.",
+    },
+    "memory.page.backup_queue_only": {
+        "en": "Only the task queue was copied. Memory could not be backed up.",
+        "ar": "نُسخت قائمة المهام فقط. تعذّر نسخ الذاكرة.",
+    },
+    "memory.page.backup_state_failed": {
+        "en": "Could not back up memory. There is no task queue yet.",
+        "ar": "تعذّر نسخ الذاكرة. لا توجد قائمة مهام بعد.",
+    },
+    "memory.page.backup_queue_failed": {
+        "en": "Could not copy the task queue. There is no memory yet.",
+        "ar": "تعذّر نسخ قائمة المهام. لا توجد ذاكرة بعد.",
     },
     "memory.page.optimize_done": {"en": "Both databases were compacted.", "ar": "ضُغطت قاعدتا البيانات كلتاهما."},
     "memory.page.optimize_partial": {

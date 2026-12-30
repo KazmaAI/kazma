@@ -567,6 +567,8 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
         reason="it names this install's own pages; on another machine, or restored from an "
                "older copy, it would announce a recovery of an outage nobody was told of",
         backed_up=False),
+    "pg_witness.json": DataDirEntry("Postgres identity and latest WAL position", "machine",
+                                    reason="a restored copy cannot attest to its own freshness", backed_up=False),
     "pg_tables_seen.json": DataDirEntry(
         "Kazma's tables this install has found in its Postgres", "machine",
         reason="it describes this install's own Postgres: the boot check tells a "
@@ -1050,6 +1052,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "outage_pages.json": _install("the install's own outage pages"),
     "restored_from_backup.json": _install("a restore's note to the install's next start: when and what "
                                           "was restored, no space's content"),
+    "pg_witness.json": _install("the install's own Postgres history"),
     "pg_tables_seen.json": _install("the install's own Postgres tables"),
     "space_doors.json": _install("function names and counts of the install's own code: no space's content"),
     "second_lock.json": _install("whether the install's second lock is armed, and why not: no space's content"),
