@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from kazma_core.errors import described_error
+from kazma_core.errors import described_error, redact_secrets
 from kazma_core.language_lock import operator_message
 from kazma_core.migration.bundle import (
     IN_USE_MARKER,
@@ -741,6 +741,10 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
     def refused(key: str) -> None:
         report.error(f"Settings import refused {key!r}. The previous value was kept.")
 
+    def missing_folder(key: str, folder: str) -> None:
+        report.warn(f"Skipped {key!r}. The folder {redact_secrets(folder)} belongs to another system. "
+                    "Choose a folder in Settings.")
+
     paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
     try:
@@ -750,7 +754,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             rows = json.loads(rows_path.read_text(encoding="utf-8"))
             items = [(str(r["key"]), r["value"], str(r.get("category") or "general"))
                      for r in rows if isinstance(r, dict) and _carried_in_migration(str(r.get("key", "")))]
-            n = get_config_store().batch_set(validate_import_rows(items, refused, with_passwords=paired))
+            n = get_config_store().batch_set(validate_import_rows(
+                items, refused, with_passwords=paired, missing_folder=missing_folder))
             left = len(rows) - len(items)
             log(f"  restored {n} settings row(s); {left} row(s) of runtime state and sessions stayed behind")
             return
@@ -764,7 +769,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             except yaml.YAMLError as exc:
                 raise ValueError(f"config.yaml is not readable YAML: {exc}") from exc
             items = [row for row in import_leaves(data) if _carried_in_migration(row[0])]
-            n = get_config_store().batch_set(validate_import_rows(items, refused, with_passwords=paired))
+            n = get_config_store().batch_set(validate_import_rows(
+                items, refused, with_passwords=paired, missing_folder=missing_folder))
             log(f"  imported {n} config keys")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         # An error, not a warning: the target would run without the source's
