@@ -201,6 +201,7 @@ def _pg_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _backend_mod, "get_database_url",
         lambda: "postgresql://u:p@127.0.0.1:5433/kazma",
     )
+    monkeypatch.setattr(pg_backup.availability, "_sign_in", lambda: (True, None))
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
     return tmp_path
 
@@ -220,6 +221,10 @@ def test_perform_pg_backup_writes_atomic_validated_dump(
     # No .tmp leftovers after the atomic rename.
     assert not list(out_dir.glob(".*.tmp"))
     assert len(list(out_dir.glob("pg_shared_*.dump"))) == 1
+
+    # Lose the database only once the dump exists, before it can replace a good copy.
+    monkeypatch.setattr(pg_backup.availability, "is_away", lambda: any(out_dir.glob(".*.tmp")))
+    assert pg_backup.perform_pg_backup() is None and not list(out_dir.glob(".*.tmp"))
 
 
 def test_perform_pg_backup_discards_corrupt_dump(

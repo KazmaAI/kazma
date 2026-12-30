@@ -688,11 +688,6 @@ DECLARED: dict[tuple[str, str, str], str] = {
         "the mirror of a result to the operator's output routes: False also means no route "
         "is configured, and every route that refuses is logged at WARNING by "
         "swarm_output._send_via_manager or the direct Telegram send",
-    # ── the Web UI ──
-    ("kazma-ui/kazma_ui/routes_direct/backup.py", "register_backup_routes._backup_now._run",
-     "backup.universal.perform_universal_backup"):
-        "the outcome is the progress record's result (_set_progress('done', result=summary)), "
-        "which the Settings page polls and shows (settings_ops.js backupResult)",
 }
 
 
