@@ -56,7 +56,7 @@ from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values, stdio_command
 from kazma_core.mcp.spec_client import not_here, request_address, with_the_other_slash
 from kazma_core.security.url_credentials import mask_urls_in_text
 
@@ -1769,18 +1769,7 @@ class AsyncMCPManager:
         mask = ReplyMask(cfg, env=env)
         working_dir = cfg.get("working_dir")
 
-        # ── MCP stdio auth: inject auth into environment ────────────────
-        # MCP stdio servers can receive auth via environment variables
-        # or via command-line arguments (e.g. --api-key)
-        auth = cfg.get("auth", {})
-        if auth.get("type") == "env" and auth.get("name") and auth.get("value"):
-            # Already applied in _build_child_env.
-            pass
-        elif auth.get("type") == "arg" and auth.get("name") and auth.get("value"):
-            # Inject as command-line argument (--arg value)
-            # Find insertion point after executable, before other args
-            command = [command[0]] + [auth["name"], auth["value"]] + command[1:]
-
+        command = stdio_command(cfg)
         logger.info(
             "[MCP] Starting stdio server '%s': %s", name, redacted_argv(command, secret_values(cfg)),
         )
@@ -1808,7 +1797,7 @@ class AsyncMCPManager:
                 import shutil as _shutil
                 import os as _os  # must be bound before `if resolved:` (PATH prepend)
 
-                resolved = _shutil.which(command[0])
+                resolved = await asyncio.to_thread(lambda: _shutil.which(command[0]))
                 if not resolved and command[0].lower() in ("npx", "npx.cmd"):
                     # Node updates can leave PATH pointing at a removed
                     # install dir (2026-09-03: npx vanished machine-wide
@@ -1860,7 +1849,7 @@ class AsyncMCPManager:
                 f"Command not found: {command[0]}{hint}"
             ) from exc
         except OSError as exc:
-            raise MCPBridgeError(f"Failed to start process: {exc}") from exc
+            raise MCPBridgeError(mask.text(f"Failed to start process: {exc}")) from exc
 
         # Keep one timeout for the handshake and every later request.  A
         # server-specific setting must not silently revert to the generic 60s
