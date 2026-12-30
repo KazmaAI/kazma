@@ -345,7 +345,8 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
                            "secret; it is dropped, never read", name)
             _set(out, path, "")
             continue
-        vault = vault if vault is not None else _vault()
+        if vault is None and not moved:  # with moved keys it was asked above, once for the whole save
+            vault = _vault()
         if vault is None:
             _set(out, path, value)
             if not _warned_no_vault:

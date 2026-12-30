@@ -6,8 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 from kazma_core import config_store
+from kazma_core.agent_runner import KazmaAgent
 from kazma_core.mcp import secrets
 from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError
+from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
+from kazma_core.settings_validation import SettingRejected
+from kazma_ui.i18n import t
 from kazma_ui.mcp_ui import _probe_server
 
 FAKE = "made-up-456"
@@ -96,8 +100,6 @@ def test_a_hidden_key_follows_its_option(vault, edited):
 @pytest.mark.parametrize("edited", [["pkg", "--secret", "****"], ["pkg", "--api-key", "****", "--api-key", "****"]],
                          ids=["another option", "one more key"])
 def test_a_hidden_key_is_never_guessed(vault, edited):
-    from kazma_core.settings_validation import SettingRejected
-
     stored = secrets.externalize(TWO_KEYS)
     before = dict(vault)
     with pytest.raises(SettingRejected, match="Enter that key again"):
@@ -108,9 +110,15 @@ def test_a_hidden_key_is_never_guessed(vault, edited):
     assert vault.items() <= before.items()
 
 
-def test_a_change_keeps_a_switched_off_server_off(machine, vault):
-    from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
+def test_a_vault_that_opens_in_the_middle_of_a_save_mixes_no_keys(vault, monkeypatch):
+    stored = secrets.externalize(TWO_KEYS)
+    monkeypatch.setattr(secrets, "_vault", iter([None, vault]).__next__)
+    edited = ["npx", "-y", "pkg", "--verbose", "--api-key", "****", "--token=****"]
+    saved = secrets.externalize({"name": "a", "command": edited}, stored)
+    assert secrets.resolve(saved)["command"][-3:] == ["--api-key", "made-up-1", "--token=made-up-2"]
 
+
+def test_a_change_keeps_a_switched_off_server_off(machine, vault):
     store, _ = machine
     store.set("mcp.servers", json.dumps([dict(ARG, enabled=False)]))
     upsert_mcp_server({"name": "a", "command": ["other"]}, yaml_path=store._yaml_path)
@@ -118,8 +126,6 @@ def test_a_change_keeps_a_switched_off_server_off(machine, vault):
 
 
 def test_the_change_dialog_gets_the_masked_template_and_auth():
-    from kazma_core.agent_runner import KazmaAgent
-
     server = dict(ARG, command=["runner", "--token=" + FAKE], trust="trusted", auth=dict(ARG["auth"], other=FAKE))
     agent = SimpleNamespace(get_mcp_servers_config=lambda: [server],
                             tools=SimpleNamespace(is_server_connected=lambda _: False))
@@ -129,8 +135,6 @@ def test_the_change_dialog_gets_the_masked_template_and_auth():
 
 
 def test_change_words_in_both_languages():
-    from kazma_ui.i18n import t
-
     for key in ("settings.mcp_change", "settings.mcp_key_retype", "settings.mcp_remove_arg"):
         assert len({key, t(key, "ar"), t(key, "en")}) == 3
 
@@ -146,9 +150,6 @@ def test_a_resolved_key_stays_hidden_under_a_generic_option(vault):
 @pytest.fixture
 def opened(machine, monkeypatch):
     """Save a server with its keys in a vault; what the change dialog gets for it, and what a start would use."""
-    from kazma_core.agent_runner import KazmaAgent
-    from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
-
     monkeypatch.setenv("KAZMA_VAULT_KEY", "0f" * 32)
     monkeypatch.setattr("kazma_core.security.vault._vault_init_attempted", False)
     store, _ = machine
