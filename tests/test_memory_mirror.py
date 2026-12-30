@@ -370,11 +370,13 @@ class TestReconcile:
         assert summary["dead_mismatch"] == 1
         assert summary["only_in_mirror"] == 0
 
-    @pytest.mark.parametrize(("dead", "said"), [(0, False), (1, True)])
-    def test_the_nightly_check_names_only_what_the_repair_mends(self, monkeypatch, caplog, dead, said):
+    @pytest.mark.parametrize(("dead", "removed", "said"), [(0, 0, False), (1, 0, True), (0, 1, True)])
+    def test_the_nightly_check_names_only_what_the_repair_mends(self, monkeypatch, caplog, dead, removed, said):
         from kazma_core.memory import export, worker_bootstrap
 
         monkeypatch.setattr(export, "export_nightly_snapshots", lambda **_: [])
         monkeypatch.setattr(sb, "mirror_drift_summary", lambda conn: {"only_in_mirror": 3, "dead_mismatch": dead})
+        monkeypatch.setattr(sb, "reconcile_state_beliefs",  # it looks, and never repairs by itself
+                            lambda conn, dry_run=False: {"planned_deletions": removed if dry_run else 0})
         assert asyncio.run(worker_bootstrap._handle_nightly_export({}))
         assert ("MIRROR DRIFT" in caplog.text) is said
