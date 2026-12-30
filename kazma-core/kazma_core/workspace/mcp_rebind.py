@@ -218,11 +218,12 @@ async def rebind_workspace_mcp_servers(
             try:
                 if hasattr(ex, "disconnect_server"):
                     await ex.disconnect_server(name)
-                new_cfg = await asyncio.to_thread(apply_workspace_to_server_config, cfg, root)  # audit 2026-10-26 AUD-111
+                # The config as it is stored, and the folder beside it: a config with
+                # the folder written into it would be kept, and stay there for good.
                 if hasattr(ex, "connect_server"):
-                    await ex.connect_server(new_cfg)
+                    await ex.connect_server(cfg, root=root)
                 elif hasattr(ex, "_mcp") and hasattr(ex._mcp, "connect_from_config"):
-                    await ex._mcp.connect_from_config([new_cfg], raise_on_error=True)
+                    await ex._mcp.connect_from_config([cfg], raise_on_error=True, root=root)
                 else:
                     raise RuntimeError("Executor has no MCP connection method")
                 if hasattr(ex, "is_server_connected") and not ex.is_server_connected(name):

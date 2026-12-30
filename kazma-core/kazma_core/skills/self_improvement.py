@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.config_store import get_config_store
+from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, read_turn
 from kazma_core.observability.llm_ledger import ledgered_chat
 
 __all__ = [
@@ -1543,7 +1544,7 @@ async def analyze_and_apply_chat_turn(
     source: dict[str, Any] | None = None,
     space: str | None = None,
     signal: Any = None,
-    previous_answer: str = "",
+    previous_answer: str = "", local_model: str = "",
 ) -> dict[str, Any]:
     """Ask the refiner what a main-agent chat turn teaches and keep it in the
     Soul of *space* (:func:`soul_space`).
@@ -1571,11 +1572,10 @@ async def analyze_and_apply_chat_turn(
     snapshot: dict = {}
     lessons = await asyncio.to_thread(_held_lessons, agent_id, space, snapshot)
     try:
-        provider = await asyncio.to_thread(_llm_for_delta)  # the registry's settings
-        if provider is None:
-            return {"action": "skip", "reason": "refiner unavailable"}
-        response = await ledgered_chat(provider, _refiner_prompt(signal, msg, output_snippet, previous_answer, lessons),
-                                       work="lessons")
+        prompt = _refiner_prompt(signal, msg, output_snippet, previous_answer, lessons)
+        response = await read_turn(local_model, lambda client: ledgered_chat(client, prompt, work="lessons"), _llm_for_delta)
+    except WaitForLocal:
+        raise
     except Exception as exc:
         # No refiner, no lesson: a template line said nothing and took a
         # place among the twelve in every later prompt (FA-212).
@@ -1672,6 +1672,8 @@ def learn_from_finished_turn(values: dict[str, Any] | None, *, thread_id: str = 
          if m.get("role") == "assistant" and message_text(m.get("content")).strip()),
         "",
     )
+    if post.get("previous_local") and not post.get("local_model"):
+        previous = ""
     key = (session, turn, question[:512])
     with _learned_lock:
         if key in _learned:
@@ -1691,7 +1693,8 @@ def learn_from_finished_turn(values: dict[str, Any] | None, *, thread_id: str = 
     asker = bound.asker if bound is not None and bound.space_id == tenant else None
     spawn_background(
         _learn_from_turn(question, answer, session=session, turn=turn, tenant_id=tenant, asker=asker,
-                         signal=signal, previous=previous, turn_uid=str(post.get("turn_uid") or "")),
+                         signal=signal, previous=previous, turn_uid=str(post.get("turn_uid") or ""),
+                         **({"local_model": post["local_model"]} if post.get("local_model") else {})),
         name=f"self-improvement:{session[:12]}",
     )
     return True
@@ -1708,7 +1711,7 @@ def _before_question(messages: list[Any]) -> list[Any]:
 
 async def _learn_from_turn(
     question: str, answer: str, *, session: str, turn: int, tenant_id: str, asker: str | None = None,
-    signal: Any = None, previous: str = "", turn_uid: str = "",
+    signal: Any = None, previous: str = "", turn_uid: str = "", local_model: str = "", retry: bool = False,
 ) -> dict[str, Any]:
     source = {"chat": session, "turn": turn, **({"turn_uid": turn_uid} if turn_uid else {})}
     if await asyncio.to_thread(_kept_out, source, tenant_id, question):
@@ -1725,14 +1728,24 @@ async def _learn_from_turn(
     from kazma_core.spaces.scope import bind_scope, spaces_enforced
 
     async def learn() -> dict[str, Any]:
-        return await analyze_and_apply_chat_turn(
-            user_message=question, success=True, output_snippet=answer[:600],
-            # The turn's id: a forget of the turn takes the lesson,
-            # and a forget of another turn of the same number does not.
-            source=source,
-            space=tenant_id,
-            signal=signal, previous_answer=previous,
-        )
+        try:
+            return await analyze_and_apply_chat_turn(
+                user_message=question, success=True, output_snippet=answer[:600],
+                # The turn's id: a forget of the turn takes the lesson,
+                # and a forget of another turn of the same number does not.
+                source=source,
+                space=tenant_id,
+                signal=signal, previous_answer=previous, local_model=local_model,
+            )
+        except WaitForLocal:
+            if retry:
+                raise
+            from kazma_core.memory.task_queue import enqueue_task
+
+            payload = dict(tenant_id=tenant_id, asker=asker, turn_uid=turn_uid, kind=signal.kind)
+            if not turn_uid or not await asyncio.to_thread(enqueue_task, "turn_lesson", payload, wait=WAIT_REASON):
+                logger.warning("[SelfImprovement] local lesson could not be queued")
+            return {"action": "wait", "reason": WAIT_REASON}
 
     if spaces_enforced():
         who = asker or await asyncio.to_thread(acting_account, tenant_id)
@@ -1741,6 +1754,29 @@ async def _learn_from_turn(
     # Not enforced: the context close_turn handed the task, as before Spaces
     # (the older multi-user mode's tenants included).
     return await learn()
+
+
+async def resume_lesson(payload: dict) -> bool:
+    """The queue holds only the turn's identity and signal kind. Read the still-kept episode."""
+    from contextlib import closing
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.memory.forget import _EPISODE_TURN_UID
+    from kazma_core.paths import primary_memory_db
+    from kazma_core.skills.lesson_signal import LessonSignal
+
+    def read():
+        with closing(connect_read_only(primary_memory_db())) as conn:
+            return conn.execute("SELECT user_text, assistant_text, session_id, turn_number, local_model FROM episodes "
+                                f"WHERE tenant_id=? AND {_EPISODE_TURN_UID}=? "
+                                "AND tier!='forgotten' AND local_model IS NOT NULL",
+                                (payload["tenant_id"], payload["turn_uid"])).fetchone()
+
+    row = await asyncio.to_thread(read)
+    if row:
+        await _learn_from_turn(row[0], row[1] or "", session=row[2], turn=row[3], tenant_id=payload["tenant_id"],
+                               asker=payload.get("asker"), turn_uid=payload["turn_uid"], local_model=row[4],
+                               signal=LessonSignal(payload["kind"], row[0][:300]), retry=True)
+    return True
 
 
 def get_self_improvement() -> SelfImprovementSkill:

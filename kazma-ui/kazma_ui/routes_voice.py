@@ -16,6 +16,7 @@ from fastapi.responses import Response
 from kazma_core.http_tls import shared_ssl_context
 from pydantic import BaseModel
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.upload_limits import MAX_STT_BYTES
 
@@ -65,7 +66,7 @@ def _audio_ext(filename: str | None, content_type: str | None) -> str:
         ext = content_type.split("/")[-1].split(";")[0]
     ext = ext.strip().lower()
     ext = _AUDIO_ALIASES.get(ext, ext)
-    return ext if ext in _AUDIO_EXTS else "ogg"
+    return next((known for known in _AUDIO_EXTS if known == ext), "ogg")
 
 
 def _read_settings(*keys: str) -> dict[str, Any]:
@@ -134,8 +135,9 @@ async def speech_to_text(
 
         record_voice_stt(provider, "error", time.monotonic() - started)
         record_voice_utterance("rest", "error")
-        logger.exception("[STT] endpoint failure (provider=%s format=%s bytes=%d)", provider, ext, len(audio_bytes))
-        raise HTTPException(status_code=500, detail=str(safe_error(e))) from e
+        info = safe_error(e, log=False)
+        logger.error("[STT] endpoint failure (%s %s %d bytes) ref=%s code=%s: %s", db_provider or "as asked", ext, len(audio_bytes), info.ref, info.code, error_for_log(e))
+        raise HTTPException(status_code=500, detail=str(info)) from e
 
     elapsed = time.monotonic() - started
     if text is None:

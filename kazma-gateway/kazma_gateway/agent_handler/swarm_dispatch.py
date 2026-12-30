@@ -15,6 +15,7 @@ from kazma_core.constants import (
     VALID_OUTPUT_PLATFORMS,
 )
 from kazma_core.exceptions import sanitize_error
+from kazma_core.observability.log_words import words_for_log
 from kazma_gateway.gateway import IncomingMessage, OutboundMessage, SessionStore
 from kazma_gateway.telegram_format import format_swarm_task_result, md_to_tg_html
 from .store import _build_target_id
@@ -293,7 +294,7 @@ def _parse_output_target_suffix(task: str) -> tuple[str, dict[str, Any] | None]:
         if platform not in VALID_OUTPUT_PLATFORMS:
             logger.info(
                 "[agent-handler] Invalid output platform %r in suffix; "
-                "valid: %s; task left untouched", platform, VALID_OUTPUT_PLATFORMS
+                "valid: %s; task left untouched", words_for_log(platform), VALID_OUTPUT_PLATFORMS
             )
             return task, None
         
@@ -304,7 +305,7 @@ def _parse_output_target_suffix(task: str) -> tuple[str, dict[str, Any] | None]:
             except ValueError:
                 logger.info(
                     "[agent-handler] Ignoring malformed output-target suffix %r "
-                    "(telegram chat_id not an integer); task left untouched", raw,
+                    "(telegram chat_id not an integer); task left untouched", words_for_log(raw),
                 )
                 return task, None
             if not (TELEGRAM_MIN_CHAT_ID <= chat_id <= TELEGRAM_MAX_CHAT_ID or chat_id > 0):
@@ -319,7 +320,7 @@ def _parse_output_target_suffix(task: str) -> tuple[str, dict[str, Any] | None]:
             if not re.fullmatch(r"[CGD][A-Z0-9]+", chat_id_str):
                 logger.info(
                     "[agent-handler] Ignoring malformed slack channel id %r "
-                    "in output-target suffix; task left untouched", chat_id_str,
+                    "in output-target suffix; task left untouched", words_for_log(chat_id_str),
                 )
                 return task, None
             chat_id = chat_id_str
@@ -327,7 +328,7 @@ def _parse_output_target_suffix(task: str) -> tuple[str, dict[str, Any] | None]:
             if not re.fullmatch(r"\d{17,20}", chat_id_str):
                 logger.info(
                     "[agent-handler] Ignoring malformed discord snowflake %r "
-                    "in output-target suffix; task left untouched", chat_id_str,
+                    "in output-target suffix; task left untouched", words_for_log(chat_id_str),
                 )
                 return task, None
             chat_id = chat_id_str
@@ -341,7 +342,7 @@ def _parse_output_target_suffix(task: str) -> tuple[str, dict[str, Any] | None]:
     logger.info(
         "[agent-handler] Unrecognized output-target suffix %r "
         "(expected platform:chat_id, e.g. telegram:-100123); task left untouched",
-        raw,
+        words_for_log(raw),
     )
     return task, None
 

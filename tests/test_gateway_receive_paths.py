@@ -528,5 +528,6 @@ async def test_control_ordinary_words_with_a_file_reach_the_media_step(path, cha
     caplog.set_level(1)
     handed = await _DRIVERS[path](chat_world, "please read this " + QUESTION)
     assert chat_world.reached() > 0, "the driver reaches the media step"
-    assert QUESTION in rendered_log(caplog), "an ordinary message's start is logged"
+    assert QUESTION not in rendered_log(caplog)
+    assert any(QUESTION in m.text and f"<{len(m.text)} chars>" in rendered_log(caplog) for m in handed)
     assert all(not guide_command.is_help(m.text) for m in handed)

@@ -114,7 +114,7 @@ def test_the_benchmark_on_pgvector_exact_and_approximate(tmp_path, monkeypatch):
         pytest.skip("no Postgres configured")
     from kazma_core.memory import state_backend as sb
     from kazma_core.memory.backends import PgvectorBackend
-    from kazma_core.memory.recall import recall
+    from kazma_core.memory.recall import format_recall_block, recall
     from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
 
     state = sb.PostgresStateBackend(dsn)
@@ -184,7 +184,7 @@ def test_the_benchmark_on_pgvector_exact_and_approximate(tmp_path, monkeypatch):
                 res = recall(q["text"], tenant_id=benchmark.BENCH_TENANT, limit=5)
                 injected = ([h.id for h in res.beliefs[:5]] + [h.id for h in res.episodes[:5]]
                             + [h.id for h in res.summaries])
-                results.append(benchmark._score(q, refs, injected, covers))
+                results.append(benchmark._score(q, refs, injected, covers, block=format_recall_block(res)))
             return results
 
         for mode, backend in (("approximate", vectors), ("exact", exact)):

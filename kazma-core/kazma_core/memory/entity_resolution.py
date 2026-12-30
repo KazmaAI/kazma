@@ -1,18 +1,4 @@
-"""3-tier entity resolution cascade with high-stakes quarantine.
-
-Resolves duplicate entity references (e.g. "John Smith", "J. Smith",
-"john_smith") into canonical entities via a three-tier cascade:
-
-  - **Tier 1 (exact)** — alias hash or canonical-slug exact match → auto-merge.
-  - **Tier 2 (vector)** — embedding distance < threshold → candidate pair.
-  - **Tier 3 (LLM)** — disambiguate tier-2 candidates.
-
-High-stakes entities (``is_high_stakes = 1``, e.g. people, projects) are
-quarantined: a merge candidate is written to ``entity_merges`` with
-``status='pending'`` for human review instead of being auto-merged.
-
-Low-stakes entities (tools, concepts) auto-merge at tier-2 confidence.
-"""
+"""Reuse exact names and offer similar names for human review."""
 
 from __future__ import annotations
 
@@ -163,7 +149,7 @@ def resolve_entity(
 
     Returns::
 
-        {"canonical_id": str, "action": "create"|"exact_match"|"auto_merge"|"quarantined"}
+        {"canonical_id": str, "action": "create"|"exact_match"|"quarantined"}
 
     Never raises — logs and creates a fresh entity on any failure.
     """
@@ -205,37 +191,14 @@ def resolve_entity(
         try:
             best_id, best_dist = _nearest_entity(conn, tenant_id, query_vector, candidate_vectors)
             if best_id is not None and best_dist < threshold:
-                # High-stakes: quarantine for human review. A model call
-                # deciding the merge (tier 3) was removed on 2026-11-22: it
-                # never ran (its client's chat was a coroutine never awaited,
-                # so every answer was "skip" and the merge was quarantined,
-                # as now), was off by default, and a model call per
-                # resolution is cost Kazma does not take (the memory plan's
-                # finding 6, the main session's decision).
-                if is_high_stakes:
-                    # The new entity exists first: the ledger row names it,
-                    # and entity_merges enforces that foreign key.
-                    _create_entity(
-                        conn, canonical, norm_name, ahash, entity_type, tenant_id,
-                        is_high_stakes, vector=query_vector,
-                    )
-                    _quarantine_merge(
-                        conn,
-                        canonical,
-                        best_id,
-                        tenant_id,
-                        best_dist,
-                        tier="tier2_vector",
-                    )
-                    # ... and it is created again below (idempotent) pending review.
-                else:
-                    _auto_merge(conn, canonical, best_id, norm_name, ahash, tenant_id, entity_type)
-                    return {"canonical_id": best_id, "action": "auto_merge"}
+                best_id = canonical_entity_id(conn, best_id, tenant_id=tenant_id)
+                _create_entity(conn, canonical, norm_name, ahash, entity_type, tenant_id,
+                               is_high_stakes, vector=query_vector)
+                _quarantine_merge(conn, canonical, best_id, tenant_id, best_dist, tier="tier2_vector")
+                return {"canonical_id": canonical, "action": "quarantined"}
         except ImportError:
             pass  # numpy absent — skip tier 2
         except Exception:
-            # WARNING: at DEBUG this hid every auto-merge failing on the
-            # merge ledger's foreign key, each leaving a duplicate entity.
             logger.warning("[entity_resolve] tier-2 vector match failed", exc_info=True)
 
     # ── No match: create a new canonical entity ──
@@ -377,59 +340,6 @@ def _create_entity(
     conn.commit()
 
 
-def _auto_merge(
-    conn: sqlite3.Connection,
-    new_id: str,
-    target_id: str,
-    name: str,
-    ahash: str,
-    tenant_id: str,
-    entity_type: str,
-) -> None:
-    """Low-stakes auto-merge: fold *name* into the target entity.
-
-    The target gains the name and its alias hash (so tier 1 finds it next
-    time), and *new_id* is written as a retired shell pointing at the target
-    (``metadata.merged_into``) -- the shape every merge leaves, which
-    ``canonical_entity_id`` follows. Without the shell the ledger row below
-    broke ``entity_merges``' foreign key on every connection that enforces
-    it (``ensure_primary_schema`` turns it on): the merge raised, the caller
-    created a second entity for the same thing, and the target kept a
-    half-written alias.
-    """
-    # Ensure the target exists
-    conn.execute(
-        """INSERT OR IGNORE INTO entities
-           (id, tenant_id, type, name, aliases_json, is_high_stakes)
-           VALUES (?, ?, ?, ?, '[]', 0)""",
-        (target_id, tenant_id, entity_type, target_id),
-    )
-    # Append the new alias
-    row = conn.execute(
-        "SELECT aliases_json FROM entities WHERE id=? AND tenant_id=?", (target_id, tenant_id)
-    ).fetchone()
-    try:
-        aliases = json.loads(row["aliases_json"] if row else "[]")
-    except Exception:
-        aliases = []
-    for alias in (name, ahash):
-        if alias and alias not in aliases:
-            aliases.append(alias)
-    conn.execute(
-        "UPDATE entities SET aliases_json=? WHERE id=? AND tenant_id=?",
-        (json.dumps(aliases), target_id, tenant_id),
-    )
-    if new_id and new_id != target_id:
-        conn.execute(
-            """INSERT OR IGNORE INTO entities
-               (id, tenant_id, type, name, aliases_json, is_high_stakes, metadata_json)
-               VALUES (?, ?, ?, ?, '[]', 0, ?)""",
-            (new_id, tenant_id, entity_type, name, json.dumps({"merged_into": target_id})),
-        )
-    _record_merge(conn, new_id, target_id, tenant_id, confidence=1.0 - 0.12, tier="tier2_vector", status="auto_merged")
-    conn.commit()
-
-
 def _quarantine_merge(
     conn: sqlite3.Connection,
     source_id: str,
@@ -439,49 +349,55 @@ def _quarantine_merge(
     *,
     tier: str,
 ) -> None:
-    """High-stakes: write a pending merge to the quarantine ledger."""
+    """Keep the first proposal or refusal in either direction, atomically."""
     import uuid
 
-    mid = "m_" + uuid.uuid4().hex[:20]
     conn.execute(
-        """INSERT OR IGNORE INTO entity_merges
+        """INSERT INTO entity_merges
            (id, tenant_id, source_entity_id, target_entity_id, status,
             merge_tier, confidence, requested_at)
-           VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)""",
-        (mid, tenant_id, source_id, target_id, tier, max(0.0, 1.0 - distance), time.time()),
+           SELECT ?, ?, ?, ?, 'pending', ?, ?, ?
+           WHERE NOT EXISTS (
+               SELECT 1 FROM entity_merges WHERE tenant_id = ? AND status IN ('pending','rejected')
+               AND (source_entity_id, target_entity_id) IN (VALUES (?, ?), (?, ?))
+           )""",
+        ("m_" + uuid.uuid4().hex[:20], tenant_id, source_id, target_id, tier,
+         max(0.0, 1.0 - distance), time.time(), tenant_id, source_id, target_id, target_id, source_id),
     )
     conn.commit()
-    # Wake the durable worker to resolve this merge under the auto-policy
-    # (tier1_exact always; tier2_vector >= 0.85). Without this enqueue the
-    # pending row sat forever — the "entity_merge" handler had no producer.
-    try:
-        from kazma_core.memory.task_queue import enqueue_task
-
-        enqueue_task("entity_merge", {"merge_id": mid, "tenant_id": tenant_id})
-    except Exception:
-        logger.debug("[entity_resolution] entity_merge enqueue failed", exc_info=True)
 
 
-def _record_merge(
-    conn: sqlite3.Connection,
-    source_id: str,
-    target_id: str,
-    tenant_id: str,
-    *,
-    confidence: float,
-    tier: str,
-    status: str,
-) -> None:
-    import uuid
+def join_entities(conn: sqlite3.Connection, src: sqlite3.Row, tgt: sqlite3.Row, tenant: str) -> dict[str, int]:
+    """Move references in the caller's transaction. A name that another entry, not joined into these two, answers
+    to (as :func:`resolve_entity` finds it: case and Arabic spelling aside) identifies neither namesake."""
+    from kazma_core.memory.entity_counts import recompute_entity_counts
+    from kazma_core.memory.self_hub import parse_aliases
 
-    mid = "m_" + uuid.uuid4().hex[:20]
-    conn.execute(
-        """INSERT OR IGNORE INTO entity_merges
-           (id, tenant_id, source_entity_id, target_entity_id, status,
-            merge_tier, confidence, requested_at, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (mid, tenant_id, source_id, target_id, status, tier, confidence, time.time(), time.time()),
-    )
+    source, target, name = src["id"], tgt["id"], src["name"]
+    others = conn.execute(
+        "SELECT id FROM entities WHERE tenant_id=? AND id NOT IN (?,?) AND (name=? OR id=? OR aliases_json LIKE ?)",
+        (tenant, source, target, name, name, f"%{alias_hash(name)}%")).fetchall()
+    shared = name and name != source and any(
+        canonical_entity_id(conn, r[0], tenant_id=tenant) not in (source, target) for r in others)
+    skipped, aliases = 0, parse_aliases(src["aliases_json"]) + [name, source]
+    if shared:
+        skipped = conn.execute(
+            "SELECT COUNT(*) FROM beliefs WHERE tenant_id=? AND (subject=? OR object=?) "
+            "AND valid_until IS NULL AND invalidated_at IS NULL", (tenant, name, name)).fetchone()[0]
+        aliases = [a for a in aliases if a not in (name, alias_hash(name))]
+    kept = parse_aliases(tgt["aliases_json"])
+    kept.extend(a for a in aliases if a and a not in kept)
+    conn.execute("UPDATE entities SET aliases_json=? WHERE tenant_id=? AND id=?",
+                 (json.dumps(kept, ensure_ascii=False), tenant, target))
+    conn.execute("UPDATE entities SET metadata_json=json_set(COALESCE(NULLIF(metadata_json,''),'{}'),"
+                 " '$.merged_into', ?) WHERE tenant_id=? AND id=?", (target, tenant, source))
+    moved = conn.execute(
+        """UPDATE beliefs SET subject=CASE WHEN subject IN (?1,?2) THEN ?3 ELSE subject END,
+                              object=CASE WHEN object IN (?1,?2) THEN ?3 ELSE object END
+           WHERE tenant_id=?4 AND (subject IN (?1,?2) OR object IN (?1,?2))""",
+        (source, source if shared or name in (None, "", target) else name, target, tenant)).rowcount
+    recompute_entity_counts(conn, [source, target], tenant_id=tenant, neighbours=True)
+    return {"beliefs_rewired": moved, "ambiguous_facts": skipped}
 
 
 def list_pending_merges(
@@ -502,10 +418,10 @@ def list_pending_merges(
         # ``tenant_id`` None: every tenant's (the install's own view).
         rows = conn.execute(
             """
-            SELECT id, tenant_id, source_entity_id, target_entity_id,
-                   status, merge_tier, confidence, requested_at, metadata_json
-            FROM entity_merges
-            WHERE status = 'pending' AND (? IS NULL OR tenant_id = ?)
+            SELECT m.*, s.name AS source_name, t.name AS target_name FROM entity_merges m
+            LEFT JOIN entities s ON s.id=m.source_entity_id AND s.tenant_id=m.tenant_id
+            LEFT JOIN entities t ON t.id=m.target_entity_id AND t.tenant_id=m.tenant_id
+            WHERE m.status = 'pending' AND (? IS NULL OR m.tenant_id = ?)
             ORDER BY requested_at DESC
             LIMIT ? OFFSET ?
             """,
@@ -547,7 +463,12 @@ def decide_entity_merge(
     tenant's (entities are keyed by ``(tenant_id, id)``, Memory audit M21).
     *tenant_id*, when given, is the caller's: another tenant's row reads as
     not found. ``None``: the install's own view (the memory worker)."""
+    from kazma_core.memory.entity_protection import merge_refusal
+
+    own = not conn.in_transaction
     try:
+        if own:
+            conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM entity_merges WHERE id=? AND status='pending' AND (? IS NULL OR tenant_id = ?)",
             (merge_id, tenant_id or None, tenant_id or None),
@@ -555,91 +476,33 @@ def decide_entity_merge(
         if not row:
             return {"ok": False, "error": "not_found_or_resolved"}
         merge_tenant = space_of_record(row["tenant_id"])
-        # M-13: explicit self-merge guard (API/tool layers had one; this
-        # decision path did not).
-        if str(row["source_entity_id"] or "") == str(row["target_entity_id"] or ""):
-            conn.execute(
-                "UPDATE entity_merges SET status='rejected', resolved_at=? WHERE id=? AND tenant_id=?",
-                (time.time(), merge_id, merge_tenant),
-            )
-            conn.commit()
-            return {"ok": False, "error": "self_merge_refused", "merge_id": merge_id}
-        now = time.time()
-        if approve:
-            source_id = row["source_entity_id"]
-            target_id = row["target_entity_id"]
-            # Merge aliases + redirect beliefs (same as worker path)
-            src = conn.execute(
-                "SELECT aliases_json, name FROM entities WHERE id=? AND tenant_id=?", (source_id, merge_tenant)
-            ).fetchone()
-            tgt = conn.execute(
-                "SELECT aliases_json FROM entities WHERE id=? AND tenant_id=?", (target_id, merge_tenant)
-            ).fetchone()
-            if src and tgt:
-                try:
-                    src_aliases = json.loads(src["aliases_json"] or "[]")
-                except Exception:
-                    src_aliases = []
-                try:
-                    tgt_aliases = json.loads(tgt["aliases_json"] or "[]")
-                except Exception:
-                    tgt_aliases = []
-                for a in src_aliases:
-                    if a not in tgt_aliases:
-                        tgt_aliases.append(a)
-                if src["name"] and src["name"] not in tgt_aliases:
-                    tgt_aliases.append(src["name"])
-                conn.execute(
-                    "UPDATE entities SET aliases_json=? WHERE id=? AND tenant_id=?",
-                    (json.dumps(tgt_aliases), target_id, merge_tenant),
-                )
-                # Every redirect is THIS merge's tenant's: an unscoped
-                # ``UPDATE beliefs SET subject=? WHERE subject=?`` rewrote
-                # every tenant's beliefs naming the id (audit finding).
-                conn.execute(
-                    "UPDATE beliefs SET subject=? WHERE subject=? AND tenant_id=?",
-                    (target_id, source_id, merge_tenant),
-                )
-                conn.execute(
-                    "UPDATE beliefs SET object=? WHERE object=? AND tenant_id=?",
-                    (target_id, source_id, merge_tenant),
-                )
-                # Soft-retire source (keep row — entity_merges FKs still reference it)
-                conn.execute(
-                    """UPDATE entities
-                       SET metadata_json = json_set(
-                         COALESCE(NULLIF(metadata_json,''), '{}'),
-                         '$.merged_into', ?
-                       )
-                       WHERE id = ? AND tenant_id = ?""",
-                    (target_id, source_id, merge_tenant),
-                )
-                # M-06: the rewire moved N beliefs between source and target —
-                # refresh both entities' materialized counts (they are sticky
-                # until the next touch otherwise).
-                try:
-                    from kazma_core.memory.entity_counts import recompute_entity_counts
-
-                    recompute_entity_counts(
-                        conn, [source_id, target_id], tenant_id=merge_tenant, neighbours=True
-                    )
-                except Exception:
-                    logger.debug("[entity_resolve] merge count recompute skipped", exc_info=True)
-            conn.execute(
-                "UPDATE entity_merges SET status='approved', resolved_at=? WHERE id=? AND tenant_id=?",
-                (now, merge_id, merge_tenant),
-            )
-            conn.commit()
-            return {"ok": True, "status": "approved", "merge_id": merge_id}
+        source, target = (canonical_entity_id(conn, row[k], tenant_id=merge_tenant)  # where each leads by now
+                          for k in ("source_entity_id", "target_entity_id"))
+        result = {"ok": True, "merge_id": merge_id, "status": "approved" if approve else "rejected"}
+        if row["source_entity_id"] == row["target_entity_id"]:
+            result.update(ok=False, error="self_merge_refused", status="rejected")
+        elif approve and source != target:
+            if refusal := merge_refusal(conn, source, target, tenant_id=merge_tenant):
+                return {"ok": False, "error": refusal, "protected": refusal}
+            entities = {e["id"]: e for e in conn.execute(
+                "SELECT id,name,aliases_json FROM entities WHERE tenant_id=? AND id IN (?,?)",
+                (merge_tenant, source, target))}
+            if len(entities) != 2:
+                return {"ok": False, "error": "not_found_or_resolved"}
+            result["receipt"] = join_entities(conn, entities[source], entities[target], merge_tenant)
         conn.execute(
-            "UPDATE entity_merges SET status='rejected', resolved_at=? WHERE id=? AND tenant_id=?",
-            (now, merge_id, merge_tenant),
+            "UPDATE entity_merges SET status=?, resolved_at=? WHERE id=? AND tenant_id=?",
+            (result["status"], time.time(), merge_id, merge_tenant),
         )
-        conn.commit()
-        return {"ok": True, "status": "rejected", "merge_id": merge_id}
-    except Exception as exc:
-        logger.debug("[entity_resolve] decide failed", exc_info=True)
-        return {"ok": False, "error": str(exc)[:200]}
+        if own:
+            conn.commit()
+        return result
+    except sqlite3.Error:
+        logger.warning("[entity_resolve] decide failed", exc_info=True)
+        return {"ok": False, "error": "merge_failed"}
+    finally:
+        if own and conn.in_transaction:
+            conn.rollback()
 
 
 def preserve_merge_ledger(

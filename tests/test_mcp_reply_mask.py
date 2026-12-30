@@ -113,7 +113,7 @@ HTTP = {"name": "notes", "transport": "http", "url": "https://notes.invalid/mcp"
 
 def _mock_http(monkeypatch, reply):
     client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
+    monkeypatch.setattr(manager, "_MCPClient", lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
 
 
 @pytest.mark.parametrize("transport, signed_in", [("http", True), ("http", False), ("sse", False)])

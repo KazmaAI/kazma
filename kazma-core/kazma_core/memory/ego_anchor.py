@@ -35,6 +35,7 @@ import re
 import sqlite3
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,6 @@ __all__ = [
     "object_should_mint_entity",
     "subject_should_mint_entity",
     "subject_reaches_hub",
-    "subject_has_entity_link",
     "anchor_leaf_subject",
     "anchor_orphan_leaf_concepts",
 ]
@@ -245,11 +245,6 @@ def subject_reaches_hub(
         return True  # fail-closed: never fabricate anchors on uncertainty
 
 
-def subject_has_entity_link(conn: sqlite3.Connection, subject: str) -> bool:
-    """Deprecated alias of :func:`subject_reaches_hub` (hub, not any-entity)."""
-    return subject_reaches_hub(conn, subject)
-
-
 def anchor_leaf_subject(
     conn: sqlite3.Connection,
     subject: str,
@@ -302,7 +297,7 @@ def anchor_leaf_subject(
     if result.get("action") not in ("noop", None):
         logger.info(
             "[ego_anchor] anchored leaf subject '%s' (%s)",
-            subject[:48], result.get("action"),
+            words_for_log(subject), result.get("action"),
         )
     return result
 

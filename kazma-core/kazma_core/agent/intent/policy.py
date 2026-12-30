@@ -13,6 +13,7 @@ the document never made.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 from kazma_core.agent.intent.heuristics import has_several_asks
@@ -197,7 +198,15 @@ def decide(
         return RouteKind.LOOP, None, f"focus_{focus}", ""
 
     # 3. Drop GENERAL acts; if none left → loop
-    non_general = tuple(a for a in acts if a.kind != ActKind.GENERAL)
+    # A refinement may narrow the request. It cannot turn a mention or a refusal into an
+    # instruction, and what it does not repeat (the file format) stands. Research depth
+    # and library hints have their own policies.
+    first = {a.kind: a for a in first_pass_acts}
+    own = (ActKind.RESEARCH, ActKind.RESEARCH_DEEP, ActKind.DOCUMENT_INTEL)
+    non_general = tuple(
+        replace(a, slots={**first[a.kind].slots, **a.slots}) if a.kind in first else a
+        for a in acts if a.kind != ActKind.GENERAL and (a.source != "llm" or a.kind in first or a.kind in own)
+    )
     if not non_general:
         return RouteKind.LOOP, None, "no_act", ""
 

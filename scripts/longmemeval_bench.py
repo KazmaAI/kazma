@@ -117,6 +117,7 @@ import statistics
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -595,10 +596,12 @@ def kept_summary(rows: list[dict[str, Any]], *, verdict: str | None = None) -> d
         out["cut"] = {k: sum(1 for r in cut if r["cut"] == k) for k in CUT_KINDS}
         out["cut"]["all"] = len(cut)
         if verdict:
-            judged = [r for r in cut if r.get(verdict) is not None]
+            judged = [r for r in cut if _measured(r, verdict)]
+            out.update(cut_comparison=_comparison(len(judged), len(cut)), cut_judged=len(judged))
+            if not judged:
+                return out
             out["cut_wrong"] = {k: sum(1 for r in judged if r["cut"] == k and not r[verdict]) for k in CUT_KINDS}
             out["cut_wrong"]["all"] = sum(1 for r in judged if not r[verdict])
-            out["cut_judged"] = len(judged)
         return out
 
     return {"overall": part(rows), "lists": part([r for r in rows if r.get("listing")]),
@@ -1937,7 +1940,7 @@ def judged_by(judged: dict[str, Any] | None, model: str | None) -> Any:
 def verdict_of(entry: dict[str, Any], model: str | None) -> str | None:
     """The verdict *model* gave the answer *entry* holds, or None."""
     held = judged_by(entry.get("judged"), model)
-    return None if held is None else str(held.get("verdict", ""))
+    return None if not held or "error" in (held.get("usage") or {}) else str(held.get("verdict", ""))
 
 
 def judge_entry(entry: dict[str, Any], item: dict[str, Any], *, judge: Any, second: Any = None) -> None:
@@ -1945,17 +1948,18 @@ def judge_entry(entry: dict[str, Any], item: dict[str, Any], *, judge: Any, seco
     verdict is kept under the model that gave it: a run naming the same
     judges in another order asks nothing again, and never hands one judge's
     verdict to the other."""
-    if not entry.get("hypothesis"):
+    if not str(entry.get("hypothesis") or "").strip():
         return
     if untagged(entry):
         raise ValueError("a verdict kept by place names no judge: run tag-judges on this cache first")
     judged = entry.setdefault("judged", {})
     for chat in (judge, second):
-        if chat is None or chat.model in judged:
+        held = judged_by(judged, chat.model) if chat else None
+        if chat is None or held and (_judge_word(held.get("verdict")) is not None or "asked_twice" in held):
             continue
         verdict, usage = chat.ask(judge_prompt(item, entry["hypothesis"]), max_tokens=VERDICT_TOKENS + THINKING_ROOM)
         if usable_verdict(verdict, usage):
-            judged[chat.model] = {"verdict": verdict, "usage": usage}
+            judged[chat.model] = {"verdict": verdict, "usage": usage, **({"asked_twice": True} if held else {})}
 
 
 def usable_verdict(verdict: str, usage: dict[str, Any]) -> bool:
@@ -1991,8 +1995,22 @@ def tag_judges(cache: dict[str, Any], judge: str, judge2: str | None) -> int:
     return moved
 
 
+def _judge_word(verdict: str | None) -> bool | None:
+    """The judge's first word: "**Yes.**" and "Yes, no doubt" are a yes, "yesterday" and "yes and no" no verdict."""
+    found = re.match(r"[\W\d_]*(yes|no)\b(?![^\w/]*(?:/|and|or|but)[^\w/]*(?:yes|no)\b)", str(verdict or "").lower())
+    return found[1] == "yes" if found else None
+
+
 def _says_yes(verdict: str | None) -> bool:
-    return str(verdict or "").strip().lower().startswith("yes")
+    return _judge_word(verdict) is True
+
+
+def _measured(row: dict[str, Any], *conditions: str) -> bool:
+    return all(isinstance(row.get(c), bool) and not row.get(f"{c}_unasked") for c in conditions)
+
+
+def _comparison(n: int, total: int) -> dict[str, Any]:
+    return {"questions": n, "unmatched": total - n, **({} if n else {"status": "nothing to compare"})}
 
 
 def condition_columns(entry: dict[str, Any], condition: str, judge: str, judge2: str | None) -> dict[str, Any]:
@@ -2001,10 +2019,10 @@ def condition_columns(entry: dict[str, Any], condition: str, judge: str, judge2:
     counted unasked (no answer, or an answer and no verdict of the first
     judge) or cut at the reader's limit, the second judge's verdict when
     one is named, and a turn's own counts."""
-    first = verdict_of(entry, judge)
-    out: dict[str, Any] = {condition: _says_yes(first),
+    first = _judge_word(verdict_of(entry, judge))
+    out: dict[str, Any] = {condition: first is True,
                            f"{condition}_prompt_tokens": int((entry.get("reader_usage") or {}).get("prompt_tokens", 0))}
-    if "hypothesis" not in entry or (entry["hypothesis"] and first is None):
+    if not str(entry.get("hypothesis") or "").strip() or first is None or "reader_error" in entry:
         out[f"{condition}_unasked"] = True
     elif (entry.get("reader_usage") or {}).get("cut_at_limit"):
         out[f"{condition}_cut"] = True
@@ -2012,7 +2030,7 @@ def condition_columns(entry: dict[str, Any], condition: str, judge: str, judge2:
         # A verdict the second judge never gave is no verdict, never a "no":
         # it is left out of the judges' agreement (the review of A0).
         second = verdict_of(entry, judge2)
-        out[f"{condition}_judge2"] = None if second is None else _says_yes(second)
+        out[f"{condition}_judge2"] = _judge_word(second)
     if condition == TURN and entry.get("reader_usage"):
         out.update(turn_row(entry))
     return out
@@ -2033,10 +2051,13 @@ def load_blocks(path: Path, ids: list[str]) -> dict[str, Any]:
 def pair_changes(results: list[dict[str, Any]], new: str, old: str) -> dict[str, Any]:
     """A change judged question by question (*new* against *old*, the same
     reader and judges): the answers it gained and lost."""
-    rows = [r for r in results if new in r and old in r]
+    rows = [r for r in results if _measured(r, new, old)]
+    counts = _comparison(len(rows), len(results))
+    if not rows:
+        return counts
     gained = [r["id"] for r in rows if r[new] and not r[old]]
     lost = [r["id"] for r in rows if r[old] and not r[new]]
-    return {"questions": len(rows), "gained": len(gained), "lost": len(lost), "net": len(gained) - len(lost),
+    return {**counts, "gained": len(gained), "lost": len(lost), "net": len(gained) - len(lost),
             "gained_ids": gained, "lost_ids": lost}
 
 
@@ -2551,6 +2572,7 @@ def run_summary(results: list[dict[str, Any]], conditions: tuple[str, ...], *, j
     each block another build made against Kazma's, the judges' agreement,
     and the answers left unasked or cut."""
     summary = summarise_answers(results, conditions)
+    summary["measurement_version"] = 2
     if TURN in conditions:
         summary["turn"] = summarise_turns(results)
     for name in block_names:
@@ -2560,7 +2582,7 @@ def run_summary(results: list[dict[str, Any]], conditions: tuple[str, ...], *, j
         summary["judges_agree"] = judges_agree(results)
     # Answers the reader never gave (a refused call) or gave cut at its limit:
     # a score with any of these is not the reader's.
-    summary["unanswered"] = {c: sum(1 for r in results if r.get(f"{c}_unasked")) for c in conditions}
+    summary["unanswered"] = {c: sum(not _measured(r, c) for r in results) for c in conditions}
     summary["cut_at_limit"] = {c: sum(1 for r in results if r.get(f"{c}_cut")) for c in conditions}
     return summary
 
@@ -2651,7 +2673,8 @@ def _condition_column(key: str, conditions: set[str]) -> bool:
 def _lacking_verdicts(cache: dict[str, Any], run: dict[str, Any], model: str) -> int:
     """How many of *run*'s answers *model* holds no verdict on."""
     return sum(1 for r in run["results"] for c in run["conditions"]
-               if (cache[r["id"]][c].get("hypothesis") and verdict_of(cache[r["id"]][c], model) is None))
+               if str(cache[r["id"]][c].get("hypothesis") or "").strip()
+               and verdict_of(cache[r["id"]][c], model) is None)
 
 
 def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, judge2: str | None, base_url: str,
@@ -2717,12 +2740,14 @@ def judges_agree(results: list[dict[str, Any]]) -> dict[str, Any]:
     judged = sorted({k[: -len("_judge2")] for r in results for k in r if k.endswith("_judge2")})
     for c in judged:
         pairs = [(r[c], r[f"{c}_judge2"]) for r in results
-                 if r.get(f"{c}_judge2") is not None and not r.get(f"{c}_unasked")]
+                 if _measured(r, c, f"{c}_judge2")]
+        out.setdefault("comparisons", {})[c] = _comparison(len(pairs), len(results))
         if pairs:
             same = sum(1 for a, b in pairs if a == b)
             out[c] = round(same / len(pairs), 4)
             pairs_all += len(pairs)
             same_all += same
+    out.update(_comparison(pairs_all, len(results) * len(judged)) if judged else {})
     if pairs_all:
         out["overall"] = round(same_all / pairs_all, 4)
         out["n"] = pairs_all
@@ -2735,8 +2760,10 @@ def noise(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     W0: no change is accepted on a difference smaller than this)."""
     rows_a = {r["id"]: r for r in a["results"]}
     rows_b = {r["id"]: r for r in b["results"]}
-    common = sorted(set(rows_a) & set(rows_b))
-    out: dict[str, Any] = {"questions": len(common), "conditions": {}}
+    shared = sorted(rows_a.keys() & rows_b.keys())
+    total = len(rows_a.keys() | rows_b.keys())
+    out: dict[str, Any] = {"version": 2, "conditions": {}}
+    compared: set[str] = set()
     def asked(run: dict[str, Any]) -> list[str]:
         # The base conditions, and a block another build made (``--blocks``):
         # the before-and-after of a change is judged against its own flips.
@@ -2744,14 +2771,19 @@ def noise(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
     both = [c for c in asked(a) if c in asked(b)]
     for c in both:
-        if not all(c in rows_a[q] and c in rows_b[q] for q in common):
+        common = [q for q in shared if _measured(rows_a[q], c) and _measured(rows_b[q], c)]
+        counts = _comparison(len(common), total)
+        if not common:
+            out["conditions"][c] = counts
             continue
+        compared.update(common)
         flipped = [q for q in common if rows_a[q][c] != rows_b[q][c]]
         out["conditions"][c] = {
-            "flips": len(flipped), "flipped": flipped,
-            "a": round(sum(rows_a[q][c] for q in common) / len(common), 4) if common else 0.0,
-            "b": round(sum(rows_b[q][c] for q in common) / len(common), 4) if common else 0.0,
+            **counts, "flips": len(flipped), "flipped": flipped,
+            "a": round(sum(rows_a[q][c] for q in common) / len(common), 4),
+            "b": round(sum(rows_b[q][c] for q in common) / len(common), 4),
         }
+    out.update(_comparison(len(compared), total))
     return out
 
 
@@ -2762,11 +2794,11 @@ def pick_model_read(results: list[dict[str, Any]], size: int = MODEL_READ_SIZE) 
     disagree: list[dict[str, str]] = []
     agree: list[dict[str, str]] = []
     for r in results:
-        for c in CONDITIONS:
+        for c in [k.removesuffix("_judge2") for k in r if k.endswith("_judge2")]:
             # A second verdict held as None was never given (a run stopped
             # at its spend cap): no pair to read, never a disagreement, as in
             # judges_agree (the review of 2 Dec). An unasked answer neither.
-            if r.get(f"{c}_judge2") is None or r.get(c) is None or r.get(f"{c}_unasked"):
+            if not _measured(r, c, f"{c}_judge2"):
                 continue
             pair = {"id": str(r["id"]), "condition": c}
             (disagree if r[c] != r[f"{c}_judge2"] else agree).append(pair)
@@ -2781,11 +2813,14 @@ def pick_model_read(results: list[dict[str, Any]], size: int = MODEL_READ_SIZE) 
 def model_read_summary(labels: list[dict[str, Any]]) -> dict[str, Any]:
     """How often each judge gives the reading's verdict, over the answers read
     and over those the judges disagree on."""
-    def share(rows: list[dict[str, Any]], judge: str) -> float:
-        return round(sum(1 for r in rows if r[judge] == r["read"]) / len(rows), 4) if rows else 0.0
+    def share(rows: list[dict[str, Any]], judge: str) -> float | None:
+        return round(sum(r[judge] == r["read"] for r in rows) / len(rows), 4) if rows else None
 
+    total = len(labels)
+    labels = [r for r in labels if _measured(r, "judge", "judge2", "read")]
     split = [r for r in labels if r["judge"] != r["judge2"]]
-    return {"n": len(labels), "judge": share(labels, "judge"), "judge2": share(labels, "judge2"),
+    return {**_comparison(len(labels), total), "n": len(labels),
+            "judge": share(labels, "judge"), "judge2": share(labels, "judge2"),
             "disagreements": len(split), "judge_on_disagreements": share(split, "judge"),
             "judge2_on_disagreements": share(split, "judge2")}
 
@@ -2832,8 +2867,9 @@ def _cmd_model_read(answers: Path, labels: Path, found: str = "", look: str | No
             return 2
         row = rows[pair["id"]]
         c = pair["condition"]
-        out.append({**pair, "judge": bool(row[c]), "judge2": bool(row[f"{c}_judge2"]), "read": bool(read[key])})
-    MODEL_READ.write_text(json.dumps({
+        out.append({**pair, "judge": row[c], "judge2": row[f"{c}_judge2"],
+                    "read": read[key] if isinstance(read[key], bool) else None})
+    MODEL_READ.write_text(json.dumps({"version": 2,
         "answers": answers.name, "split": run["split"], "judge": run["judge"], "judge2": run["judge2"],
         "read_by": "Claude (a model), labelled model-read until the owner has checked them by hand",
         "what": "The answers read beside the two judges: every answer the judges disagree on first, then a fixed "
@@ -2856,12 +2892,12 @@ def summarise_answers(results: list[dict[str, Any]],
     def part(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out: dict[str, Any] = {"n": len(rows)}
         for c in conditions:
-            held = [r for r in rows if not r.get(f"{c}_unasked")]
+            held = [r for r in rows if _measured(r, c)]
             out[f"{c}_n"] = len(held)
             out[c] = round(sum(1 for r in held if r[c]) / len(held), 4) if held else 0.0
         return out
 
-    tokens = {c: round(statistics.fmean(r[f"{c}_prompt_tokens"] for r in results)) if results else 0
+    tokens = {c: round(statistics.fmean(r.get(f"{c}_prompt_tokens", 0) for r in results)) if results else 0
               for c in conditions}
     return {"overall": {**part(results), "prompt_tokens_mean": tokens},
             "types": {t: part([r for r in results if r["type"] == t])
@@ -3011,6 +3047,51 @@ def note_translator(held: dict[str, Any], model: str, *, had_questions: bool) ->
     held["translators"] = models
 
 
+def _numbers(text: str) -> Counter[str]:
+    text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    text = re.sub(r"(?<=\d) (?:thousand|ألف|الف|آلاف|الاف)\b", "000", text)
+    return Counter(re.findall(r"\d+", re.sub(r"(?<=\d)[,٬،](?=\d{3}(?!\d))", "", text)))
+
+
+def _translation_issue(source: Any, target: Any, review: set[str] | None = None, *, partial: bool = False) -> str:
+    """Why a fresh or a cached translation is not whole ("" when it is).
+    With *review* (before scoring) its numbers and names are read too: one changed
+    in the question, its answer or the evidence is a reason, another is only marked."""
+    if isinstance(source, list):
+        if not isinstance(target, list) or len(target) != len(source):
+            return "message count changed"
+        for i, (a, b) in enumerate(zip(source, target, strict=True)):
+            if not isinstance(b, dict) or (a["role"], bool(a.get("has_answer"))) != (b.get("role"), bool(b.get("has_answer"))):
+                return f"message {i}: role or evidence flag changed"
+            if why := _translation_issue(a, b, review):
+                return f"message {i}: {why}"
+        return ""
+    if not isinstance(target, dict) or target.get("cut_at_limit"):
+        return "invalid or truncated translation"
+    msa = [] if partial else ["question_msa"]
+    for field in ["content"] if "role" in source else ["question", "answer", *msa]:
+        original, text = str(source[field.removesuffix("_msa")]), target.get(field)
+        if not isinstance(text, str) or (original.strip() and not text.strip()):
+            return f"{field}: missing text"
+        if review is None:
+            continue
+        before, after = _numbers(original), _numbers(text)
+        if before - after and after - before and source.get("has_answer", "role" not in source):
+            return f"{field}: number changed"
+        if before - after:
+            review.add("a number may stand in words")
+        if not re.search(r"[ء-ي]", text) and any(
+                name not in text for name in re.findall(r"@\w+|(?<=\s)[A-Z][a-z]+\b", original)):
+            return f"{field}: name missing"
+    return ""
+
+
+def _quarantine(held: dict, kind: str, key: str, why: str) -> bool:
+    held.setdefault("invalid_" + kind, {})[key] = why
+    print(f"  {key}: {why}", flush=True)
+    return True
+
+
 def translate_question(q: str, oracle: dict[str, dict[str, Any]], held: dict[str, Any], chat: Chat, *,
                        lock: Any = None) -> bool:
     """Ask for what *q* lacks. Returns whether a call was made. A stored
@@ -3018,7 +3099,10 @@ def translate_question(q: str, oracle: dict[str, dict[str, Any]], held: dict[str
     gate = lock or contextlib.nullcontext()
     with gate:
         current = (held.get("questions") or {}).get(q)
-        if current and "question_msa" in current:
+        if current is not None and _translation_issue(oracle[q], current, partial=True):
+            del held["questions"][q]
+            current = None
+        if current and str(current.get("question_msa") or "").strip():
             return False
         msa_only = current is not None
         fields = {"question": str(oracle[q]["question"])}
@@ -3035,26 +3119,16 @@ def translate_question(q: str, oracle: dict[str, dict[str, Any]], held: dict[str
         try:
             got = _json_reply(text)
         except (ValueError, KeyError, TypeError):
-            print(f"  {q}: the question did not come back whole", flush=True)
-            return True
-        held.setdefault("questions", {})
-        if msa_only:
-            if "question_msa" not in got:
-                print(f"  {q}: the MSA question did not come back whole", flush=True)
-                return True
-            current["question_msa"] = str(got["question_msa"])
-            return True
-        if "question" in got and "answer" in got:
-            # A Gulf wording that came back is kept, so the next run asks
-            # only for an MSA wording the reply left out.
-            stored = {"question": str(got["question"]), "answer": str(got["answer"])}
-            if "question_msa" in got:
-                stored["question_msa"] = str(got["question_msa"])
-            else:
-                print(f"  {q}: the MSA question did not come back; it will be asked on its own", flush=True)
-            held["questions"][q] = stored
-            return True
-        print(f"  {q}: the question did not come back whole", flush=True)
+            return _quarantine(held, "questions", q, "invalid question JSON")
+        stored = {**current, "question_msa": got.get("question_msa")} if msa_only else {
+            k: str(got[k]) for k in ("question", "answer", "question_msa") if str(got.get(k) or "").strip()}
+        why = _translation_issue(oracle[q], stored, partial=not msa_only)
+        if usage.get("cut_at_limit") or why:
+            return _quarantine(held, "questions", q, why or "truncated question reply")
+        held.setdefault("questions", {})[q] = stored
+        held.get("invalid_questions", {}).pop(q, None)
+        if "question_msa" not in stored:
+            print(f"  {q}: the MSA question did not come back; it will be asked on its own", flush=True)
         return True
 
 
@@ -3104,6 +3178,8 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
     """
     gate = lock or contextlib.nullcontext()
     with gate:
+        if _translation_issue(messages, (held.get("sessions") or {}).get(sid)):
+            (held.get("sessions") or {}).pop(sid, None)
         if sid in (held.get("sessions") or {}) or sid in (held.get("refused") or {}):
             return False
     out: list[str | None] = [None] * len(messages)
@@ -3121,7 +3197,8 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
                 got = _json_reply(text)["messages"]
             except (ValueError, KeyError, TypeError):
                 continue
-            if isinstance(got, list) and len(got) == len(part):
+            if (not usage.get("cut_at_limit") and isinstance(got, list) and len(got) == len(part)
+                    and all(str(t or "").strip() or not messages[i]["content"].strip() for i, t in zip(part, got))):
                 for i, translated in zip(part, got, strict=True):
                     out[i] = str(translated)
                 break
@@ -3132,16 +3209,23 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
                     with gate:
                         held.setdefault("refused", {})[str(sid)] = REFUSED_TRANSLATION
                     print(f"  {sid}: {REFUSED_TRANSLATION}", flush=True)
-                else:
+                elif "error" in usage:  # an outage or a spent cap: work not done yet, never a bad translation
                     print(f"  {sid}: a part did not come back whole; ask again later", flush=True)
+                else:
+                    with gate:
+                        return _quarantine(held, "sessions", sid, "a part did not come back whole")
                 return True
             for i, translated in zip(part, alone, strict=True):
                 out[i] = translated
     with gate:
         held.setdefault("sessions", {})
-        held["sessions"][sid] = [
+        translated = [
             {"role": m["role"], "content": t, **({"has_answer": True} if m.get("has_answer") else {})}
             for m, t in zip(messages, out, strict=True)]
+        if why := _translation_issue(messages, translated):
+            return _quarantine(held, "sessions", sid, why)
+        held["sessions"][sid] = translated
+        held.get("invalid_sessions", {}).pop(sid, None)
     return True
 
 
@@ -3169,6 +3253,7 @@ def _json_reply(text: str) -> dict[str, Any]:
 def _save_translations(path: Path, held: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     held["split"] = split_name(held["questions"])
+    held["format_version"] = 2
     path.write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
 
 
@@ -3292,13 +3377,14 @@ def parallel_scope(ids: list[str], oracle: dict[str, dict[str, Any]],
 
     A question that needs a session the content filter refused is left out,
     named, with the reason. A session that is neither translated nor refused,
-    and a question with no MSA wording, are listed and the run is refused.
+    or a question not asked, stops the run; one not whole is left out too.
     ``kept`` is empty when the run is refused, so a caller cannot measure it.
     """
     questions = held.get("questions") or {}
     sessions = held.get("sessions") or {}
     refused = held.get("refused") or {}
-    missing_questions = [q for q in ids if "question_msa" not in (questions.get(q) or {})]
+    bad_q, bad_s = held.get("invalid_questions", {}), held.get("invalid_sessions", {})
+    missing_questions = [q for q in ids if q not in questions and q not in bad_q]
     needed: list[str] = []
     seen: set[str] = set()
     for q in ids:
@@ -3307,18 +3393,27 @@ def parallel_scope(ids: list[str], oracle: dict[str, dict[str, Any]],
             if sid not in seen:
                 seen.add(sid)
                 needed.append(sid)
-    missing = [s for s in needed if s not in sessions and s not in refused]
+    missing = [s for s in needed if s not in sessions and s not in refused and s not in bad_s]
     if missing or missing_questions:
         return {"kept": [], "left_out": [], "missing": missing, "missing_questions": missing_questions}
     left: list[dict[str, str]] = []
     kept: list[str] = []
+    review = {}
     for q in ids:
         sids = [str(s) for s in oracle[q]["haystack_session_ids"]]
+        flags: set[str] = set()
+        why = bad_q.get(q) or _translation_issue(oracle[q], questions.get(q), flags)
         if any(s in refused and s not in sessions for s in sids):
-            left.append({"id": q, "why": REFUSED_TRANSLATION})
+            why = REFUSED_TRANSLATION
+        for sid, original in zip(sids, oracle[q]["haystack_sessions"], strict=True):
+            why = why or bad_s.get(sid) or _translation_issue(original, sessions.get(sid), flags)
+        if why:
+            left.append({"id": q, "why": why})
         else:
             kept.append(q)
-    return {"kept": kept, "left_out": left, "missing": [], "missing_questions": []}
+            if flags:
+                review[q] = sorted(flags)
+    return {"kept": kept, "left_out": left, "review": review, "missing": [], "missing_questions": []}
 
 
 def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str, Any],
@@ -3330,7 +3425,7 @@ def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str,
     could not be translated are named, with the reason."""
     translators = list(held.get("translators") or ["deepseek-flash"])
     body: dict[str, Any] = {
-        "source": SOURCE, "questions": len(ids), "sessions": sessions, "embedding_model": model,
+        "format_version": 2, "source": SOURCE, "questions": len(ids), "sessions": sessions, "embedding_model": model,
         "translator": translators[-1], "translators": translators, "limit": LIMIT,
         # The translation's version and what was fixed in it (ids and fields
         # only; the text stays in the data folder): C3, 2 Dec.
@@ -3351,6 +3446,8 @@ def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str,
     }
     if left_out:
         body["left_out"] = {"n": len(left_out), "why": left_out[0]["why"], "ids": [row["id"] for row in left_out]}
+        if len({row["why"] for row in left_out}) > 1:
+            body["left_out"].update(why="invalid or refused translations", reasons=left_out)
     if reading:
         body["reading"] = reading
     return body
@@ -3408,6 +3505,7 @@ def _cmd_parallel(data: Path) -> int:
     payload = parallel_document(kept, len(en_sessions), model, held, summary, shortfall, reading=reading,
                                 left_out=scope["left_out"])
     payload["split"] = split_name(kept)
+    payload["translation_review"] = scope["review"]
     payload["results"] = results
     PARALLEL.write_text(dump_result(payload), encoding="utf-8", newline="\n")
     print(json.dumps(summary["overall"], indent=1))
@@ -3603,7 +3701,8 @@ def _cmd_noise(first: Path, second: Path, out: Path, look: str | None) -> int:
     report["runs"] = [first.name, second.name]
     out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8", newline="\n")
     for c, row in report["conditions"].items():
-        print(f"  {c:<12} flips {row['flips']:>3} of {report['questions']}  ({row['a']} / {row['b']})")
+        detail = row.get("status") or f"flips {row['flips']:>3} of {row['questions']}  ({row['a']} / {row['b']})"
+        print(f"  {c:<12} {detail}, {row['unmatched']} unmatched")
     return 0
 
 
@@ -4131,7 +4230,8 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     saved). With *answers*, each row carries that run's first-judge verdict
     on the block (``kazma``); with *cache*, that run's answer cache,
     whether today's block is the one its turns were shown."""
-    verdicts = {r["id"]: r.get("kazma") for r in read_answer_run(answers)["results"]} if answers else {}
+    verdicts = {r["id"]: r["kazma"] if _measured(r, "kazma") else None
+                for r in read_answer_run(answers)["results"]} if answers else {}
     ids = authorize(split, look, "kept" + (f" --written {written}" if written else ""),
                     extra=itertools.chain(verdicts, _file_ids(cache)))
     _private_data_folder()
@@ -4174,7 +4274,7 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     if turn_blocks:
         compared = [r for r in rows if "same_block" in r]
         summary["same_block"] = {"compared": len(compared), "same": sum(1 for r in compared if r["same_block"])}
-    (out or KEPT).write_text(dump_result({
+    (out or KEPT).write_text(dump_result({"measurement_version": 2,
         "source": SOURCE, "split": split, "written": written or WRITTEN_EPISODES, "limit": LIMIT,
         "answers": answers.name if answers is not None else None,
         "made_on": datetime.now(UTC).date().isoformat(),
@@ -4192,6 +4292,13 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
 TURN_TOOLS = FIXTURES / "turn_tools.json"
 
 
+def _export_call(call: dict[str, Any]) -> dict[str, Any]:
+    return {"tool": call.get("tool"), "arguments": sorted(call.get("arguments") or {}),
+            "error": bool(call.get("error")), "refused": bool(call.get("refused")),
+            "characters": call.get("characters", call.get("found")),
+            **{k: 0 if call.get("error") or call.get("refused") else call.get(k) for k in ("matching_ids", "new_passages")}}
+
+
 def turn_tools(cache: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Each question's turn's tool calls from a run's *cache* (tool names and
     counts; each call's arguments only where the cache kept them: runs after
@@ -4204,12 +4311,12 @@ def turn_tools(cache: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
         usage = entry.get("reader_usage") or {}
         calls = usage.get("tool_calls")
         out_rows.append({
-            "id": str(row["id"]), "type": row.get("type"), "kazma": row.get("kazma"),
-            "kazma_turn": row.get(TURN), "tool_requests": int(usage.get("tool_requests") or 0),
+            "id": str(row["id"]), "type": row.get("type"),
+            **{c: row[c] if _measured(row, c) else None for c in ("kazma", TURN)},
+            "tool_requests": int(usage.get("tool_requests") or 0),
             "tools": dict(usage.get("tools") or {}),
             # A call's kind, never its words (the words are the dataset's).
-            **({"calls": [{"tool": c.get("tool"), "arguments": sorted(c.get("arguments") or {}),
-                           "found": c.get("found")} for c in calls]} if isinstance(calls, list) else {}),
+            **({"calls": [_export_call(c) for c in calls]} if isinstance(calls, list) else {}),
         })
 
     def part(held: list[dict[str, Any]]) -> dict[str, Any]:
@@ -4222,14 +4329,17 @@ def turn_tools(cache: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
                 "tool_requests": {str(k): sum(1 for r in held if r["tool_requests"] == k)
                                   for k in sorted({r["tool_requests"] for r in held})}}
 
-    judged = [r for r in out_rows if r["kazma"] is not None and r["kazma_turn"] is not None]
+    judged = [r for r in out_rows if _measured(r, "kazma", TURN)]
+    summary = {"version": 2, **_comparison(len(judged), len(rows)), "results": out_rows,
+               "arguments_kept": sum(1 for r in out_rows if "calls" in r), "overall": part(judged)}
+    if not judged:
+        return summary
     groups = {"lost": [r for r in judged if r["kazma"] and not r["kazma_turn"]],
               "gained": [r for r in judged if not r["kazma"] and r["kazma_turn"]],
               "both_right": [r for r in judged if r["kazma"] and r["kazma_turn"]],
               "both_wrong": [r for r in judged if not r["kazma"] and not r["kazma_turn"]]}
-    return {"arguments_kept": sum(1 for r in out_rows if "calls" in r), "overall": part(out_rows),
-            **{name: {**part(held), "ids": [r["id"] for r in held]} for name, held in groups.items()},
-            "results": out_rows}
+    return {**summary,
+            **{name: {**part(held), "ids": [r["id"] for r in held]} for name, held in groups.items()}}
 
 
 def _cmd_turn_tools(answers: Path, cache: Path, out: Path | None, look: str | None = None) -> int:
@@ -4241,12 +4351,12 @@ def _cmd_turn_tools(answers: Path, cache: Path, out: Path | None, look: str | No
         return 2
     entries = _cache(cache)
     missing = [str(r["id"]) for r in run["results"]
-               if r.get(TURN) is not None and not ((entries.get(str(r["id"])) or {}).get(TURN) or {}).get("reader_usage")]
+               if _measured(r, TURN) and not ((entries.get(str(r["id"])) or {}).get(TURN) or {}).get("reader_usage")]
     # The cache's own verdict on each turn is the result file's: else it is
     # another run's cache (the same questions, another build or reader).
     judge = run.get("judge")
-    differ = [str(r["id"]) for r in run["results"] if r.get(TURN) is not None and str(r["id"]) not in missing
-              and _says_yes(verdict_of((entries.get(str(r["id"])) or {}).get(TURN) or {}, judge)) != bool(r[TURN])]
+    differ = [str(r["id"]) for r in run["results"] if _measured(r, TURN) and str(r["id"]) not in missing
+              and _judge_word(verdict_of(entries[str(r["id"])][TURN], judge)) != r[TURN]]
     if missing or differ:
         print(f"{len(missing)} judged turns are not in {cache.name} and {len(differ)} hold another verdict "
               f"(e.g. {(missing or differ)[0]}): not that run's cache", file=sys.stderr)
@@ -4408,6 +4518,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in ("translate", "parallel", "reading-check"):
         labels = getattr(args, "labels", None)
         other = _file_ids(args.data / "arabic" / "translations.json", "questions")
+        other = itertools.chain(other, _file_ids(args.data / "arabic" / "translations.json", "invalid_questions"))
         if labels:
             keys = set(_file_ids(labels))
             other = _file_ids(labels, "labels") if "labels" in keys else iter(keys)

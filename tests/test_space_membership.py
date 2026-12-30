@@ -192,9 +192,11 @@ def test_crash_after_journaling_leaves_no_connection_for_replay(team, vault, mon
     with pytest.raises(SystemExit):
         people.leave_space(TEAM, by=SARA)
     assert any(e.kind == "entry" and e.tenant_id == TEAM for e in forget_journal.pending(team.db))
-    forget.converge(team.db)
+    replay = forget.converge(team.db)["journal"]
     team.db.commit()
-    assert not any(e.kind == "entry" for e in forget_journal.pending(team.db))
+    assert replay["applied"] == 0 and replay["skipped"] == 1
+    assert any(e.kind == "entry" for e in forget_journal.pending(team.db))
+    assert forget_journal.apply_pending(team.db)["skipped"] == 1
     assert SARA in _members() and _entry_facts(team.db, SARA) == 1
     with bind_scope(TEAM, OMAR):
         assert not credentials.vault_retrieve(token)

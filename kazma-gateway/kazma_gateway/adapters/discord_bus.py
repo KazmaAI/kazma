@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.swarm.bus import (
     ApprovalRequest,
     BusAdapter,
@@ -116,7 +117,7 @@ class DiscordBusAdapter(BusAdapter):
             resp = await send_async(lambda: http.post(f"/channels/{self._channel_id}/messages", json=payload),
                                     what="Discord message")
             if resp.status_code >= 400:
-                logger.warning("[DiscordBus] sendMessage %d: %s", resp.status_code, resp.text[:200])
+                logger.warning("[DiscordBus] sendMessage %d: %s", resp.status_code, words_for_log(resp.text))
                 return None
             return resp.json()
         except Exception as exc:
@@ -137,11 +138,11 @@ class DiscordBusAdapter(BusAdapter):
                 json=payload,
             )
             if resp.status_code >= 400:
-                logger.warning("[DiscordBus] editMessage %d: %s", resp.status_code, resp.text[:200])
+                logger.warning("[DiscordBus] editMessage %d: %s", resp.status_code, words_for_log(resp.text))
                 return False
             return True
         except Exception as exc:
-            logger.warning("[DiscordBus] editMessage failed: %s", exc)
+            logger.warning("[DiscordBus] editMessage failed: %s", error_for_log(exc))
             return False
 
     # ── BusAdapter interface ────────────────────────────────────────

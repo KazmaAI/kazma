@@ -266,6 +266,12 @@ def _report_in_topic_language(topic: str) -> bool:
     return report_language(topic) == detect_user_language(topic)
 
 
+def _citation_direction(case: tuple[str, str]) -> str:
+    from kazma_core.tools.research_citations import _compare, _page
+
+    return _compare(case[0], case[0], _page(case[1]))
+
+
 def _one_paragraph(text: str) -> bool:
     from kazma_core.agent.answer_format import _requests_one_paragraph
 
@@ -1746,6 +1752,9 @@ PAIRS: list[Pair] = [
          "Where is the market?", "وين السوق؟", _document_request, [("general", None)]),
     Pair("report_language", (M + "tools/research_synthesize.py",),
          "History of Kuwait before oil", "تاريخ الكويت قبل النفط", _report_in_topic_language, True),
+    Pair("citation_direction", (M + "tools/research_citations.py",),
+         ("Local rules allow overnight parking", "Local rules forbid overnight parking"),
+         ("يسمح النظام بوقوف السيارات ليلا", "يمنع النظام بوقوف السيارات ليلا"), _citation_direction, "opposite"),
     Pair("one_paragraph", (M + "agent/answer_format.py",),
          "Answer in one paragraph: what is DNS?", "جاوب في فقرة وحدة: شنو هو DNS؟", _one_paragraph, True),
     Pair("json_echo", (M + "agent/json_echo_format.py",),
@@ -2750,6 +2759,7 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
     (M + "memory/question_shape.py", "_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_FOLLOWS_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_WORD_EN"): "as _AMOUNT_EN",
+    (M + "memory/speakers.py", "_EN_ASKS"): "a name in small letters after 'does'; Arabic has no capital letters",
     (M + "memory/time_words.py", "TIME_AFTER_EN"): "Arabic's present after a statement is present_ar_words()",
     (M + "memory/time_words.py", "_AGO_EN"): "Arabic's is _AR_AGO (and _AR_AGO_SINCE)",
     (M + "memory/time_words.py", "_BEFORE_EN"): "Arabic's 'before we moved' is in _HISTORY_AR ('قبل ما', 'قبل لا')",

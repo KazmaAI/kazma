@@ -120,12 +120,14 @@ def register_v2_handlers() -> None:
     if _registered:
         return
     from kazma_core.memory.task_queue import register_handler
+    from kazma_core.skills.self_improvement import resume_lesson
 
     register_handler("macro_sleep", _handle_macro_sleep)
     register_handler("entity_merge", _handle_entity_merge)
     # micro_consolidation awaits an LLM call, so it cannot be offloaded
     # wholesale: its SQLite halves (prepare, apply) run in threads inside it.
     register_handler("micro_consolidation", _handle_micro_consolidation)
+    register_handler("turn_lesson", resume_lesson)
     register_handler("global_reconsolidation", _handle_global_reconsolidation)
     # A turn the post-turn pool could not take (Stage 2, W2).
     register_handler("post_turn_memory", _handle_post_turn_memory)
@@ -197,11 +199,7 @@ def _handle_macro_sleep_sync(payload: dict[str, Any]) -> bool:
 
 
 def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
-    """Resolve a pending entity merge (approve/reject via configured policy).
-
-    ``entity_merges`` lives on the primary memory DB (not ops). Auto-approves
-    tier1_exact always and tier2_vector above 0.85; else leaves pending.
-    """
+    """Approve only exact matches. Similar names wait for a person."""
     try:
         merge_id = payload.get("merge_id")
         if not merge_id:
@@ -225,7 +223,7 @@ def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
                 return True  # already resolved / gone
             conf = float(row["confidence"])
             tier = row["merge_tier"]
-            if tier == "tier1_exact" or (tier == "tier2_vector" and conf >= 0.85):
+            if tier == "tier1_exact":
                 result = decide_entity_merge(conn, merge_id, approve=True, tenant_id=tenant)
                 logger.info(
                     "[memory_worker] auto-approved merge %s (conf=%.2f ok=%s)",
@@ -233,7 +231,7 @@ def _handle_entity_merge_sync(payload: dict[str, Any]) -> bool:
                 )
             else:
                 logger.info(
-                    "[memory_worker] merge %s left pending (tier=%s conf=%.2f < 0.85)",
+                    "[memory_worker] merge %s left pending (tier=%s conf=%.2f)",
                     merge_id, tier, conf,
                 )
             return True
@@ -2131,19 +2129,22 @@ async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
         try:
             import sqlite3 as _sq
 
-            from kazma_core.memory.state_backend import mirror_drift_summary
+            from kazma_core.memory.state_backend import mirror_drift_summary, reconcile_state_beliefs
             from kazma_core.paths import primary_memory_db
 
             def _drift() -> dict[str, Any]:
                 conn = _sq.connect(primary_memory_db(), timeout=10)
                 conn.row_factory = _sq.Row
                 try:
-                    return mirror_drift_summary(conn)
+                    found = mirror_drift_summary(conn)
+                    if found.get("only_in_mirror"):  # another install's, or one removed here: the repair can tell
+                        found["planned_deletions"] = reconcile_state_beliefs(conn, dry_run=True)["planned_deletions"]
+                    return {k: found.get(k, 0) for k in ("dead_mismatch", "planned_deletions")}
                 finally:
                     conn.close()
 
             drift = await asyncio.to_thread(_drift)  # connect + scan: off the loop
-            if drift.get("only_in_mirror") or drift.get("dead_mismatch"):
+            if any(drift.values()):
                 logger.warning(
                     "[memory_worker] MIRROR DRIFT detected — run "
                     "scripts/reconcile_memory_mirror.py: %s", drift,

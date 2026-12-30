@@ -72,6 +72,7 @@ from typing import Any
 
 from kazma_core.memory import config as memory_config
 from kazma_core.memory.chat_history import STORE_ERRORS, epoch_of
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.spaces.row_work import install_statements
 
 logger = logging.getLogger(__name__)
@@ -473,12 +474,12 @@ def _extract_facts(
             if failed < _FACT_ATTEMPTS:
                 attempts[str(episode_id)] = failed
                 logger.info("[memory] facts of reconciled turn %s failed (pass %d of %d): %s",
-                            episode_id, failed, _FACT_ATTEMPTS, error)
+                            episode_id, failed, _FACT_ATTEMPTS, error_for_log(exc))
                 return report  # the cursor stays before it
             attempts.pop(str(episode_id), None)
             _set_aside(conn, str(episode_id), error)
             logger.warning("[memory] facts of reconciled turn %s set aside after %d failed passes: %s",
-                           episode_id, failed, error)
+                           episode_id, failed, error_for_log(exc))
             report["facts_set_aside"] += 1
             report["facts_after"] = rowid
             continue

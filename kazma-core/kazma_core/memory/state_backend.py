@@ -1951,20 +1951,21 @@ def last_mirror_sync() -> dict[str, Any]:
 
 
 @install_statements("the mirror's facts compared with the local store's, of every space")
-def reconcile_state_beliefs(conn: Any, *, dry_run: bool = False) -> dict[str, int]:
-    """One-shot heal: make the mirror match the SQLite SoT exactly.
+def reconcile_state_beliefs(conn: Any, *, dry_run: bool = False) -> dict[str, Any]:
+    """Repair local facts. Only remove this writer's recorded deletions."""
+    from contextlib import closing
 
-    - ids only in the mirror            → hard-deleted
-    - shared ids with divergent flags   → re-pushed from the local row
-    - ids only in SQLite                → inserted (full row)
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.memory import forget
 
-    Returns stats. Safe to run while the server is up (short transactions).
-    """
-    stats = {
+    stats: dict[str, Any] = {
         "sqlite_rows": 0,
         "mirror_rows": 0,
         "inserted": 0,
         "tombstoned": 0,
+        "updated": 0,
+        "kept_mirror_only": 0,
+        "planned_deletions": 0,
         "deleted_mirror_only": 0,
         "errors": 0,
         "dry_run": 1 if dry_run else 0,
@@ -1974,42 +1975,92 @@ def reconcile_state_beliefs(conn: Any, *, dry_run: bool = False) -> dict[str, in
         if not getattr(backend, "available", False):
             stats["errors"] = 1
             return stats
-        lite = {
-            r["id"]: dict(r)
-            for r in conn.execute("SELECT * FROM beliefs").fetchall()
-        }
+        mirror = backend.belief_digest()
+        stats["mirror_rows"] = len(mirror)
+        # Read the queue first so a concurrent insert cannot look like a
+        # queued deletion just because it missed the local scan.
+        queued = {r[0] for r in conn.execute(
+            "SELECT row_id FROM memory_mirror_outbox WHERE kind = 'belief'")}
+        columns = (*_FACT_FIELDS, "source_session", "source_turn", "ingested_at")
+        lite = {r[0]: dict(zip(columns, r, strict=True))
+                for r in conn.execute(f"SELECT {', '.join(columns)} FROM beliefs")}
         stats["sqlite_rows"] = len(lite)
 
-        mirror = getattr(backend, "mirror_belief_snapshot", None)
-        mirror = mirror() if callable(mirror) else {}
-        stats["mirror_rows"] = len(mirror)
+        # The digest deliberately omits the writer. Read the missing rows
+        # with their stamps and the fields needed by the shared forget check.
+        only = sorted(mirror.keys() - lite.keys())
+        install = _this_install_id()
+        remove: dict[str, dict[str, Any]] = {}
+        if only and install:
+            # Like the outbox drain, a queued fact no longer in beliefs
+            # represents a delete. The archive survives an expired queue.
+            archived = {(bid, space_of_record(tenant)) for bid, tenant in conn.execute(
+                "SELECT id, tenant_id FROM beliefs_archive")}
+            policy, here = state_conflict_policy(), state_region()
+            for start in range(0, len(only), _PUSH_BATCH):
+                batch = only[start:start + _PUSH_BATCH]
+                marks = ",".join(["%s"] * len(batch))
+                with closing(backend._connect()) as pg, closing(pg.cursor()) as cur:
+                    cur.execute("SELECT id, tenant_id, subject, predicate, object, metadata_json "
+                                f"FROM kazma_beliefs WHERE id IN ({marks})", batch)
+                    fields = [d[0] for d in cur.description]
+                    rows = [dict(zip(fields, r, strict=True)) for r in cur.fetchall()]
+                owned: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+                for row in rows:
+                    meta = _parse_meta(row["metadata_json"])
+                    if meta.get("install") != install or not should_apply_remote_write(
+                            meta, region=here, policy=policy)[0]:
+                        continue
+                    space = space_of_record(row["tenant_id"])
+                    owned.setdefault(space, []).append((row["id"], row))
+                for space, facts in owned.items():
+                    gone = forget.forgotten_in_copy(conn, facts, tenant_id=space, facts=True)
+                    for bid, row in facts:
+                        if bid in gone or bid in queued or (bid, space) in archived:
+                            remove[bid] = row
 
-        for bid in list(mirror.keys()):
-            if bid in lite:
-                continue
-            stats["deleted_mirror_only"] += 1
-            if not dry_run:
-                unmirror_belief_to_state(bid)
+        stats["planned_deletions"] = len(remove)
+        stats["kept_mirror_only"] = len(only) - len(remove)
+        if dry_run:
+            stats["kept_mirror_only_ids"] = [bid for bid in only if bid not in remove]
+        else:
+            for bid, row in remove.items():
+                # Another writer can replace the row between comparison and
+                # repair. Require the exact stamp we checked, even with Spaces off.
+                space = space_of_record(row["tenant_id"])
+                try:
+                    with row_statements(space), closing(backend._connect()) as pg, closing(pg.cursor()) as cur:
+                        cur.execute("DELETE FROM kazma_beliefs WHERE id = %s AND tenant_id = %s "
+                                    "AND metadata_json = %s RETURNING id",
+                                    (bid, row["tenant_id"], row["metadata_json"]))
+                        deleted = cur.fetchone()
+                        pg.commit()
+                    if deleted and deleted[0] == bid:
+                        stats["deleted_mirror_only"] += 1
+                    else:
+                        stats["errors"] += 1
+                        logger.warning("[state_backend] mirror deletion was not confirmed")
+                except store_errors():
+                    stats["errors"] += 1
+                    logger.warning("[state_backend] mirror deletion failed", exc_info=True)
 
         for bid, row in lite.items():
-            live_mirror = mirror.get(bid)
-            live_local = (
-                row.get("invalidated_at") is None and row.get("valid_until") is None
-            )
-            needs_push = (
-                bid not in mirror
-                or (live_mirror != live_local)
-            )
-            if not needs_push:
+            # As in _compare_in_full, a dead row can still hold forgotten text.
+            local = _belief_digest(row)
+            if bid in mirror and (mirror[bid] == local or (local[0] and mirror[bid][0])):
                 continue
-            if live_mirror is not None and live_mirror != live_local:
+            if bid not in mirror:
+                stats["inserted"] += 1
+            elif not local[0]:
                 stats["tombstoned"] += 1
             else:
-                stats["inserted"] += 1
+                stats["updated"] += 1
             if dry_run:
                 continue
-            ok = mirror_belief_to_state(row)
-            if not ok:
+            # A forget during the scan must not be undone by a stale push.
+            current = conn.execute(f"SELECT {', '.join(columns)} FROM beliefs WHERE id = ? AND tenant_id = ?",
+                                   (bid, row["tenant_id"])).fetchone()
+            if current is None or not backend.mirror_belief(dict(zip(columns, current, strict=True))):
                 stats["errors"] += 1
     except Exception:
         logger.warning("[state_backend] reconcile failed", exc_info=True)

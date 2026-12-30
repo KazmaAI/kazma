@@ -436,8 +436,8 @@
             </template>
             <template x-for="m in merges" :key="m.id">
               <tr>
-                <td translate="no"><bdi x-text="m.source_entity_id || m.source_id"></bdi></td>
-                <td translate="no"><bdi x-text="m.target_entity_id || m.target_id"></bdi></td>
+                <td translate="no"><bdi x-text="m.source_name || m.source_entity_id || m.source_id"></bdi></td>
+                <td translate="no"><bdi x-text="m.target_name || m.target_entity_id || m.target_id"></bdi></td>
                 <td :translate="tOr('memory.page.merge_tier_' + (m.merge_tier || ''), '') ? null : 'no'"
                     x-text="tOr('memory.page.merge_tier_' + (m.merge_tier || ''), m.merge_tier || '')"></td>
                 <td x-text="m.confidence != null ? Math.round(Number(m.confidence) * 100) + '%' : ''"></td>

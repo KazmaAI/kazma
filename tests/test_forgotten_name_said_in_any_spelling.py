@@ -29,12 +29,12 @@ from kazma_core.memory import entity_retire, forget
 from kazma_core.memory.mention_match import Needle, look_text, loose, _loose_text
 
 from tests._memory_plant import open_mem
+from tests.test_forgotten_turn_takes_its_merges import historical_merges
 
 
 @pytest.fixture()
 def mem(tmp_path, monkeypatch):
-    # Every name embeds to the plant's one vector, so each new name is the
-    # nearest to the first entity: an automatic merge.
+    historical_merges(monkeypatch)
     yield from open_mem(tmp_path, monkeypatch)
 
 

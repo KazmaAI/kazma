@@ -129,7 +129,7 @@ CATALOG = {
     "opt.memory.v2.archive_after_days": ("Archive after (days)", "الأرشفة بعد عدد من الأيام"),
     "opt.memory.v2.extraction_every_n_turns": ("LLM extraction every N turns", "عدد الأدوار بين عمليات الاستخراج"),
     "opt.memory.v2.ppr_alpha": ("PPR alpha (restart)", "معامل إعادة البدء PPR"),
-    "opt.memory.v2.entity_vector_merge_threshold": ("Entity merge threshold", "عتبة دمج الكيانات"),
+    "opt.memory.v2.entity_vector_merge_threshold": ("Distance threshold for suggesting a join", "حدّ المسافة لاقتراح الدمج"),
     "settings.admin_web": ("Manage administration and approvals on the web (/settings).", "أدِر إعدادات النظام والموافقات على الويب (/settings)."),
     "settings.refused": ("Save not confirmed. Restored the previous display.", "لم يتأكد الحفظ. أُعيد عرض القيمة السابقة."),
     "settings.loaded": ("Server settings · r to refresh", "إعدادات الخادم · r للتحديث"),

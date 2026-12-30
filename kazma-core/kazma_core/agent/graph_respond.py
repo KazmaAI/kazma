@@ -23,6 +23,7 @@ from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import saw_turn, turn_route
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.summarizer import _normalize_msg
 
 
@@ -534,7 +535,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         summary="asking for a final summary got an empty answer",
                     )})
             except Exception as exc:
-                logger.warning("[Respond] Could not synthesize final answer: %s", exc)
+                logger.warning("[Respond] Could not synthesize final answer: %s", error_for_log(exc))
                 from kazma_core.agent.content_refusal import person_text
                 from kazma_core.retry import friendly_llm_error
 
@@ -636,6 +637,9 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
         "next_node": "end",
         "memory_route": route,
         "_post_turn_memory": {
+            # The turn before, also one that was cut off and so has no record of its own.
+            **({"previous_local": True} if (state.get("_post_turn_memory") or {}).get("local_model")
+               or route.get("after_local") else {}),
             **({"local_model": route["local_model"]} if route.get("local_model") else {}),
             "session_id": state.get("thread_id"),
             "turn": user_turn_index(messages),

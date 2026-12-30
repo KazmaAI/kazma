@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.safety.prompt_fence import format_untrusted_block
 from kazma_core.tools.research_synthesize import report_language
 
@@ -222,7 +223,7 @@ async def plan_research_queries(
             raw=raw[:2000],
         )
     except Exception as exc:
-        logger.info("[research_planner] LLM plan failed (%s) — fallback", exc)
+        logger.info("[research_planner] LLM plan failed (%s) — fallback", error_for_log(exc))
         qs = fallback_queries(topic, language=language, max_queries=n)
         return ResearchPlan(
             sub_questions=qs[:5],
@@ -311,5 +312,5 @@ async def critique_synthesis_gaps(
             raw=raw[:2000],
         )
     except Exception as exc:
-        logger.info("[research_planner] critic failed (%s)", exc)
+        logger.info("[research_planner] critic failed (%s)", error_for_log(exc))
         return GapReport(method="fallback", needs_more=False, raw=str(exc)[:200])

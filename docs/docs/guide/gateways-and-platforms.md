@@ -88,7 +88,7 @@ Telegram is the **most feature-complete** adapter.
 
 ### 2.4 Every message accounted for, and a Test that diagnoses {#connector-test}
 
-Each adapter keeps a record of what its connection received (`kazma_gateway/receive_log.py`): the connection's state and its last problem, and what became of each message — handed to Kazma, or left with a reason (the sender is not an allowed user, the message came from a bot, it carried nothing Kazma can read, the queue was full). A message left for a reason you can fix, such as an empty allowed-users list, is a WARNING in the log, at most every ten minutes per reason; a bot's message is logged at DEBUG, the rest at INFO.
+Each adapter keeps a record of what its connection received (`kazma_gateway/receive_log.py`): the connection's state and its last problem, and what became of each message — handed to Kazma, or left with a reason (the sender is not an allowed user, the message came from a bot, it carried nothing Kazma can read, the queue was full). A message left for a reason you can fix, such as an empty allowed-users list, is a WARNING in the log, at most every ten minutes per reason; drops from bots are logged at DEBUG and other drops at INFO. For a message handed to Kazma, the INFO line shows its character count. For `/help` it shows only the command. Read the message or voice transcript in the chat.
 
 **Settings → Providers & Connectors → Platform Connectors → Test** asks the platform and joins its answer with that record:
 
