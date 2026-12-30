@@ -157,7 +157,7 @@ def test_solved_words_and_routes(alerts, monkeypatch, lang):
         assert "Kazma now has version 2" in text and "no longer installed" in text
         assert text.count("The notice no longer applies to your version.") == 3
     else:
-        assert "كاظمه" in text and "الإصدار 2" in text and "لم يعد هذا الجزء مثبّتًا" in text
+        assert "كاظمه" in text and "أُصلحت فيه المشكلة: 2." in text and "لم يعد هذا الجزء مثبّتًا" in text
         assert text.count("لم يعد التنبيه ينطبق على إصدارك.") == 3
         assert "من 23 ديسمبر إلى 29 ديسمبر" in text and "و2" in text
 

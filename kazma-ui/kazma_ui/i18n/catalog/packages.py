@@ -123,7 +123,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "packages.advisory.solved": {"en": "Security notice solved", "ar": "حُلّت مشكلة التنبيه الأمني"},
     "packages.advisory.happened": {"en": "What happened: {reason}", "ar": "ما حدث: {reason}"},
     "packages.advisory.repaired": {"en": "Kazma now has version {version}, which is repaired.",
-                                   "ar": "تستخدم كاظمه الآن الإصدار {version} الذي أُصلحت فيه المشكلة."},
+                                   "ar": "تستخدم كاظمه الآن إصدارًا أُصلحت فيه المشكلة: {version}."},
     "packages.advisory.removed": {"en": "This part is no longer installed.", "ar": "لم يعد هذا الجزء مثبّتًا."},
     "packages.advisory.inapplicable": {"en": "The notice no longer applies to your version.",
                                        "ar": "لم يعد التنبيه ينطبق على إصدارك."},
