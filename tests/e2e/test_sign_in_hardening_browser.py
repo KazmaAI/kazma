@@ -34,10 +34,13 @@ from __future__ import annotations
 from tests.e2e._shell_navigation import open_settings
 import os
 import time
+from urllib.parse import urlsplit
 
 import pytest
 
 pytest.importorskip("playwright.sync_api")
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeout  # noqa: E402
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
 from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
@@ -58,6 +61,37 @@ def _settings_loaded(pg) -> None:
     pg.wait_for_function(
         "() => { const el = document.querySelector('#settings-root');"
         " return el && el._x_dataStack && !el._x_dataStack[0].loading; }", timeout=30000)
+
+
+def _told(page) -> list[str]:
+    """What *page* asks from now on, how each was answered or lost, and what
+    its script threw, with the second it happened: for a failure's text. The
+    link's token rides after the '#' and is never in it."""
+    told: list[str] = []
+    began = time.monotonic()
+
+    def note(what: str, url: str = "") -> None:
+        told.append(f"{time.monotonic() - began:.1f}s {what} {urlsplit(url).path}".rstrip())
+
+    page.on("request", lambda r: note(r.method, r.url))
+    page.on("response", lambda r: note(str(r.status), r.url))
+    page.on("requestfailed", lambda r: note(f"lost ({r.failure})", r.url))
+    page.on("pageerror", lambda e: note(f"script error: {e}"))
+    return told
+
+
+def _opens_in(page, language: str, told: list[str]) -> None:
+    """The page comes to be in *language*; if not, what it says instead, its
+    cookies and what it asked are the failure's text (it ran out once on CI,
+    2026-12-30, and nothing told why)."""
+    try:
+        page.wait_for_function("(l) => document.documentElement.lang === l", arg=language, timeout=20000)
+    except PlaywrightTimeout as late:
+        says = page.evaluate("""() => { let cookies = 'not readable';
+            try { cookies = document.cookie; } catch (e) { /* the browser's own error page */ }
+            return { at: location.protocol + location.pathname, lang: document.documentElement.lang,
+                     state: document.readyState, cookies, text: document.body.innerText }; }""")
+        raise AssertionError(f"the page never opened in {language!r}: {says}; it asked: {told}") from late
 
 
 def _t(key: str, lang: str, **values: str) -> str:
@@ -373,8 +407,9 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             expect(gp.locator("#invite-again")).to_have_text(_t("invite.open_again", shown), use_inner_text=True)
             stays_hidden(gp.locator("#invite-closed"))
             gp.goto("about:blank")
+            told = _told(gp)
             gp.goto(h.base + box.path(), wait_until="domcontentloaded")
-            gp.wait_for_function("(l) => document.documentElement.lang === l", arg=other, timeout=20000)
+            _opens_in(gp, other, told)
             gp.locator("#inviteForm").wait_for(state="visible", timeout=20000)
             assert gp.evaluate("() => document.documentElement.dir") == ("rtl" if other == "ar" else "ltr")
             assert gp.evaluate("() => location.pathname + location.hash") == "/invite"

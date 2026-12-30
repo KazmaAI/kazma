@@ -25,6 +25,7 @@ Design
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -40,7 +41,7 @@ __all__ = [
     "DESTINATIONS", "MCP_DESTINATION_FIELDS", "REACH", "destination_defaults",
     "command_segments", "git_write_call", "destination_fields", "is_plain_read", "is_read_only", "reach",
     "read_only_arguments", "requires_semantic_check",
-    "requires_security_approval", "writes_only_working_state",
+    "requires_security_approval", "without_write_arguments", "writes_only_working_state",
 ]
 
 
@@ -111,6 +112,23 @@ def read_only_arguments(tool_name: str, arguments: dict | None) -> dict:
     out = dict(arguments or {})
     if forced:
         out.update(forced)
+    return out
+
+
+def without_write_arguments(definition: dict[str, Any]) -> dict[str, Any]:
+    """*definition* as a read set offers it: without the arguments that make
+    a read tool write (:data:`READ_ONLY_ARGUMENTS`), so the model is
+    not offered what the executor would set aside."""
+    fn = definition.get("function", definition)
+    forced = READ_ONLY_ARGUMENTS.get(str(fn.get("name", definition.get("name", "")) or ""))
+    if not forced:
+        return definition
+    out = copy.deepcopy(definition)
+    params = out.get("function", out).get("parameters") or {}
+    for name in forced:
+        (params.get("properties") or {}).pop(name, None)
+        if isinstance(params.get("required"), list) and name in params["required"]:
+            params["required"].remove(name)
     return out
 
 

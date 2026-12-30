@@ -149,7 +149,7 @@ def test_an_entity_merge_is_judged_on_the_running_model_s_scale(tmp_path, runnin
         return struct.pack(f"{len(vec)}f", *vec)
 
     a, b = _pair(1 - 0.1 ** 2 / 2)  # L2 distance 0.10
-    for model, action in ((BGE, "auto_merge"), (LIGHT, "create")):
+    for model, action in ((BGE, "quarantined"), (LIGHT, "create")):
         running(model)
         conn = sqlite3.connect(str(tmp_path / f"{model.replace('/', '_')}.db"))
         conn.row_factory = sqlite3.Row

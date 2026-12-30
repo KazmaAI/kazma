@@ -31,6 +31,10 @@
         var secure = window.location.protocol === 'https:' ? ';secure' : '';
         document.cookie = 'kazma-lang=' + lang + ';path=/;max-age=31536000;samesite=lax' + secure;
         document.cookie = 'kazma-lang-pressed=1;path=/;max-age=1800;samesite=lax' + secure;
+        // A write can return before the browser has stored the cookie. Reading it waits, so the reload carries it.
+        if (document.cookie.indexOf('kazma-lang=' + lang) === -1) {
+            console.warn('The browser did not keep the language cookie.');
+        }
         window.location.reload();
     }
 

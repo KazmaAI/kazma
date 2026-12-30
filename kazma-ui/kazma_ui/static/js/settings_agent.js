@@ -264,22 +264,57 @@
             }
         },
 
-        async saveMemoryKbMerge(pagesOnly = false) {
+        applyMemoryKbMerge(cfg) {
+            if (!cfg || cfg.ok === false ||
+                typeof cfg.merge_knowledge_into_chat !== 'boolean' ||
+                typeof cfg.smart_search !== 'boolean' || typeof cfg.explain_recall !== 'boolean' ||
+                !Number.isInteger(cfg.page_ceiling) || cfg.page_ceiling < 1 ||
+                (cfg.max_pages !== null && (!Number.isInteger(cfg.max_pages) ||
+                    cfg.max_pages < 1 || cfg.max_pages > cfg.page_ceiling))) {
+                this.memoryKbSaved = null;
+                return;
+            }
+            this.memoryKbSaved = cfg;
+            this.memoryKb = { ...cfg };
+        },
+
+        async loadMemoryKbMerge() {
+            if (this.memoryKbBusy) return;
+            this.memoryKbBusy = true;
             try {
-                await window.kazmaSave('/api/settings/memory/merge-kb', {
+                this.applyMemoryKbMerge(await this._fetch('/api/settings/memory/merge-kb'));
+            } finally {
+                this.memoryKbBusy = false;
+            }
+        },
+
+        async saveMemoryKbMerge(field) {
+            const saved = this.memoryKbSaved;
+            if (!saved || this.memoryKbBusy || this.memoryKb[field] === saved[field]) return;
+            this.memoryKbBusy = true;
+            // The limit is submitted by itself: what is typed before or during a save stays a draft.
+            const untyped = field === 'max_pages' ? this.memoryKb.max_pages : saved.max_pages;
+            let reply;
+            try {
+                reply = await window.kazmaSave('/api/settings/memory/merge-kb', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                    body: JSON.stringify(pagesOnly ? { max_pages: this.knowledgeMaxPages } : {
-                        merge_knowledge_into_chat: !!this.memoryMergeKb,
-                        smart_search: !!this.memorySmartSearch,
-                        explain_recall: !!this.memoryExplainRecall,
-                    }),
+                    body: JSON.stringify({ [field]: this.memoryKb[field] }),
                 });
-                if (pagesOnly) this.invalidKnowledgeLimit = false;
-                showToast(_k('settings.agentjs.memory_knowledge_settings_saved', 'Memory / Knowledge settings saved'), 'success');
             } catch (e) {
-                showToast(_k('settings.agentjs.save_failed_2', 'Save failed'), 'error');
+                // Saved but not read back, or no answer from Kazma: only a new load can tell.
+                if (!e.body || e.body.saved) this.memoryKbSaved = null;
+                else this.memoryKb[field] = saved[field];
+                if (e.body?.saved) showToast(_k('settings.agentjs.memory_knowledge_settings_saved', 'Memory / Knowledge settings saved'), 'success');
+                else showToast(_k('settings.agentjs.save_failed_2', 'Save failed'), 'error');
+                return;
+            } finally {
+                this.memoryKbBusy = false;
             }
+            const pages = this.memoryKb.max_pages;
+            this.applyMemoryKbMerge(reply);
+            if (this.memoryKbSaved && pages !== untyped) this.memoryKb.max_pages = pages;
+            showToast(_k('settings.agentjs.memory_knowledge_settings_saved', 'Memory / Knowledge settings saved'), 'success');
         },
 
         async saveMemoryBackends() {

@@ -17,6 +17,9 @@ import struct
 from types import SimpleNamespace
 
 import pytest
+from kazma_core.memory import entity_resolution as er
+from kazma_core.memory.entity_retire import retire_empty_entities
+from kazma_core.memory.worker_bootstrap import _handle_entity_merge_sync
 
 
 class _Embedder:
@@ -102,6 +105,103 @@ def test_the_old_candidate_scan_grew_with_the_entities(mem):
     assert len(mem.emb.calls) == 60
 
 
+@pytest.mark.parametrize(("new", "held"), [("Hamad", "Hamed"), ("حمد", "حامد")])
+@pytest.mark.parametrize("kind", ["concept", "person"])
+def test_similar_names_wait_for_a_person(mem, new, held, kind):
+    db = mem.db
+    er.resolve_entity(db, held, entity_type=kind, tenant_id="t", query_vector=struct.pack("ff", 1, 0))
+    vector = struct.pack("ff", .995, math.sqrt(1 - .995**2))
+    for turn in range(11):
+        out = er.resolve_entity(db, new, entity_type=kind, tenant_id="t", query_vector=vector)
+        assert out == {"canonical_id": er.slug(new), "action": "exact_match" if turn else "quarantined"}
+    [row] = er.list_pending_merges(db, tenant_id="t")
+    assert row["confidence"] == pytest.approx(.90)
+    assert _handle_entity_merge_sync({"merge_id": row["id"], "tenant_id": "t"})
+    assert er.list_pending_merges(db, tenant_id="t") == [row]
+    assert all(er.canonical_entity_id(db, er.slug(n), tenant_id="t") == er.slug(n) for n in (new, held))
+    assert db.execute("SELECT count(*) FROM entity_merges").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_one_proposal_in_either_order(mem, refused):
+    db = mem.db
+    for name in ("Hamed", "Hamad"):
+        er.resolve_entity(db, name, tenant_id="t")
+    er._quarantine_merge(db, "hamad", "hamed", "t", .1, tier="tier2_vector")
+    [row] = er.list_pending_merges(db, tenant_id="t")
+    if refused:
+        assert er.decide_entity_merge(db, row["id"], approve=False, tenant_id="t")["ok"]
+    er._quarantine_merge(db, "hamed", "hamad", "t", .01, tier="tier2_vector")
+    assert er.list_pending_merges(db, tenant_id="t") == ([] if refused else [row])
+    assert db.execute("SELECT count(*) FROM entity_merges").fetchone()[0] == 1
+    assert retire_empty_entities(db, ["hamad"], tenant_id="t") == ["hamad"]  # it held no fact: gone with its row
+    assert not db.execute("SELECT 1 FROM entity_merges").fetchall()
+
+
+def test_facts_follow_a_name_that_was_joined_meanwhile(mem):
+    for name, x in (("Hamed", 0), ("Hamad", .10), ("Hammad", .19)):
+        er.resolve_entity(mem.db, name, tenant_id="t", query_vector=struct.pack("ff", math.cos(x), math.sin(x)))
+    mem.db.execute("INSERT INTO beliefs(id,tenant_id,subject,predicate,predicate_type,object,valid_from,ingested_at) "
+                   "VALUES ('x','t','hammad','likes','set','tea',1,1)")
+    for row in reversed(er.list_pending_merges(mem.db)):  # Hamad into Hamed, then Hammad into Hamad
+        assert er.decide_entity_merge(mem.db, row["id"], approve=True)["ok"]
+    assert mem.db.execute("SELECT subject FROM beliefs").fetchone()[0] == "hamed"
+
+
+def test_exact_spelling_and_exact_queue_entry(mem):
+    er.resolve_entity(mem.db, "أحمد", tenant_id="t")
+    assert er.resolve_entity(mem.db, "احمد", tenant_id="t") == {"action": "exact_match", "canonical_id": "أحمد"}
+    er.resolve_entity(mem.db, "Ahmad", tenant_id="t")
+    er._quarantine_merge(mem.db, "ahmad", "أحمد", "t", 0, tier="tier1_exact")
+    [row] = er.list_pending_merges(mem.db)
+    assert _handle_entity_merge_sync({"merge_id": row["id"], "tenant_id": "t"})
+    assert er.canonical_entity_id(mem.db, "ahmad", tenant_id="t") == "أحمد"
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "changed", "protected"])
+def test_review_two_people(mem, action):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_ui.memory_api import mount_memory_api
+    from kazma_ui.routes_direct.memory import register_memory_routes
+    app = FastAPI()
+    register_memory_routes(SimpleNamespace(app=app))
+    mount_memory_api(app)
+    client = TestClient(app)
+    db = mem.db
+    for name in ("Hamed", "Hamad"):
+        er.resolve_entity(db, name, entity_type="person", query_vector=struct.pack("ff", 1, 0))
+    db.execute("INSERT INTO beliefs(id,subject,predicate,predicate_type,object,valid_from,ingested_at) "
+               "VALUES ('x','hamad','knows','set','hamed',1,1),('y','hamed','knows','set','Hamad',1,1)")
+    db.commit()
+    path = "/api/memory/v2/entity-merges"
+    [row] = client.get(path).json()["merges"]
+    assert (row["source_name"], row["target_name"]) == ("Hamad", "Hamed")
+    url = path + "/" + row["id"]
+    assert not client.post(url, json={}).json()["ok"]
+    if action == "protected":
+        db.execute("UPDATE entities SET is_protected=1 WHERE id='hamad'")
+        db.commit()
+    result = client.post(url, json={"action": "reject" if action == "reject" else "approve"}).json()
+    assert result["ok"] == (action != "protected")
+    assert client.get(path).json()["total"] == int(action == "protected")
+    facts = "SELECT subject,object FROM beliefs ORDER BY id"
+    if action in ("approve", "changed"):
+        assert er.canonical_entity_id(db, "hamad") == "hamed"
+        assert [tuple(r) for r in db.execute(facts)] == [("hamed", "hamed")] * 2
+        if action == "changed":
+            db.execute("UPDATE beliefs SET object='elsewhere' WHERE id='y'")
+            db.commit()
+        undo = client.post("/api/memory/v2/undo/" + result["undo_token"]).json()
+        if action == "changed":
+            assert not undo["ok"] and db.execute(facts).fetchall()[1][1] == "elsewhere"
+            return
+        assert undo["ok"]
+    assert er.canonical_entity_id(db, "hamad") == "hamad"
+    assert [tuple(r) for r in db.execute(facts)] == [("hamad", "hamed"), ("hamed", "Hamad")]
+    assert er.alias_hash("Hamad") not in db.execute("SELECT aliases_json FROM entities WHERE id='hamed'").fetchone()[0]
+
+
 def test_a_name_resolves_onto_an_entity_by_its_stored_vector(mem):
     from kazma_core.memory.entity_resolution import resolve_entity
 
@@ -113,7 +213,8 @@ def test_a_name_resolves_onto_an_entity_by_its_stored_vector(mem):
     assert mem.db.execute("SELECT embedding IS NOT NULL FROM entities WHERE id = ?",
                           (first["canonical_id"],)).fetchone()[0]
     second = resolve_entity(mem.db, "Acme Corporation", tenant_id="t", query_vector=vec("acme corporation"))
-    assert second == {"canonical_id": first["canonical_id"], "action": "auto_merge"}
+    assert second == {"canonical_id": "acme_corporation", "action": "quarantined"}
+    assert mem.db.execute("SELECT target_entity_id FROM entity_merges").fetchone()[0] == first["canonical_id"]
     other = resolve_entity(mem.db, "Lisbon", tenant_id="t", query_vector=vec("lisbon"))
     assert other["action"] == "create"  # far from Acme: a new entity
 

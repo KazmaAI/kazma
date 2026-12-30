@@ -222,9 +222,8 @@ def _check_home_merge(conn: sqlite3.Connection, tenant: str, source: str, name: 
     entry = people.entry_for(asker)
     if not entry:
         return
-    # Check under the same write lock as the redirects. A merge cannot
+    # The caller holds the write lock of the redirects. A merge cannot
     # confirm a move or transfer someone else's statement to the asker.
-    conn.execute("BEGIN IMMEDIATE")
     for (predicate,) in conn.execute(
         "SELECT predicate FROM beliefs WHERE tenant_id=? "
         "AND valid_until IS NULL AND invalidated_at IS NULL "
@@ -883,6 +882,7 @@ def register_memory_tools(registry: Any) -> None:
             raise RefusedBeforeEffect("Error: source_id and target_id required")
         if src_id == tgt_id:
             raise RefusedBeforeEffect("Error: source and target must differ")
+        conn = None
         try:
             conn = sqlite3.connect(primary_memory_db(), check_same_thread=False)
             conn.row_factory = sqlite3.Row
@@ -897,13 +897,13 @@ def register_memory_tools(registry: Any) -> None:
             from kazma_core.safety.hitl import get_current_tenant_id
 
             caller = get_current_tenant_id()
+            conn.execute("BEGIN IMMEDIATE")
             tenant = entity_owner(conn, src_id, caller)
             # The page's rule (memory/entity_protection.py): the hub, the
             # agent, the owner's own names (which may go INTO the hub) and the
             # operator's flag. This tool kept a list of its own, user and
             # assistant only.
             if merge_refusal(conn, src_id, tgt_id, tenant_id=tenant or caller):
-                conn.close()
                 raise RefusedBeforeEffect(f"Error: cannot merge protected source {src_id}")
             src = conn.execute(
                 "SELECT id, name, aliases_json FROM entities WHERE id=? AND tenant_id=?", (src_id, tenant)
@@ -912,59 +912,14 @@ def register_memory_tools(registry: Any) -> None:
                 "SELECT id, name, aliases_json FROM entities WHERE id=? AND tenant_id=?", (tgt_id, tenant)
             ).fetchone() if tenant else None
             if not src or not tgt:
-                conn.close()
                 raise RefusedBeforeEffect(json.dumps(
                     {"ok": False, "error": "source or target not found"},
                     ensure_ascii=False,
                 ))
-            try:
-                _check_home_merge(conn, tenant, src_id, src["name"], tgt_id)
-            except RefusedBeforeEffect:
-                conn.close()
-                raise
-            try:
-                src_aliases = _json.loads(src["aliases_json"] or "[]")
-            except Exception:
-                src_aliases = []
-            try:
-                tgt_aliases = _json.loads(tgt["aliases_json"] or "[]")
-            except Exception:
-                tgt_aliases = []
-            if not isinstance(src_aliases, list):
-                src_aliases = []
-            if not isinstance(tgt_aliases, list):
-                tgt_aliases = []
-            for a in list(src_aliases) + [src["name"], src_id]:
-                if a and a not in tgt_aliases:
-                    tgt_aliases.append(a)
-            conn.execute(
-                "UPDATE entities SET aliases_json=? WHERE id=? AND tenant_id=?",
-                (_json.dumps(tgt_aliases, ensure_ascii=False), tgt_id, tenant),
-            )
-            # The belief redirects below are the entities' tenant's: unscoped,
-            # they rewrote every tenant's beliefs naming the id, and the merge
-            # audit row was misattributed to the 'default' tenant (audit
-            # finding).
-            for old in {src_id, src["name"]}:
-                if not old:
-                    continue
-                conn.execute(
-                    "UPDATE beliefs SET subject=? WHERE subject=? AND tenant_id=?",
-                    (tgt_id, old, tenant),
-                )
-                conn.execute(
-                    "UPDATE beliefs SET object=? WHERE object=? AND tenant_id=?",
-                    (tgt_id, old, tenant),
-                )
-            conn.execute(
-                """UPDATE entities
-                   SET metadata_json = json_set(
-                     COALESCE(NULLIF(metadata_json,''), '{}'),
-                     '$.merged_into', ?
-                   )
-                   WHERE id = ? AND tenant_id = ?""",
-                (tgt_id, src_id, tenant),
-            )
+            from kazma_core.memory.entity_resolution import join_entities
+
+            _check_home_merge(conn, tenant, src_id, src["name"], tgt_id)
+            receipt = join_entities(conn, src, tgt, tenant)
             mid = "m_" + _uuid.uuid4().hex[:16]
             now = _time.time()
             conn.execute(
@@ -982,15 +937,7 @@ def register_memory_tools(registry: Any) -> None:
                     _json.dumps({"via": "memory_merge_entities"}),
                 ),
             )
-            # M-06: rewire invalidated the source's counts — refresh both.
-            try:
-                from kazma_core.memory.entity_counts import recompute_entity_counts
-
-                recompute_entity_counts(conn, [src_id, tgt_id], tenant_id=tenant, neighbours=True)
-            except Exception:
-                logger.debug("[memory_merge] count recompute skipped", exc_info=True)
             conn.commit()
-            conn.close()
             return json.dumps(
                 {
                     "ok": True,
@@ -998,7 +945,9 @@ def register_memory_tools(registry: Any) -> None:
                     "source_id": src_id,
                     "target_id": tgt_id,
                     "status": "approved",
-                    "hint": "Beliefs rewired; refresh /memory graph",
+                    "receipt": receipt,
+                    "hint": (f"{receipt['ambiguous_facts']} facts kept their bare name because other entities "
+                             "share it." if receipt["ambiguous_facts"] else "Beliefs rewired; refresh /memory graph"),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -1008,6 +957,10 @@ def register_memory_tools(registry: Any) -> None:
         except Exception as exc:
             logger.warning("[memory_merge_entities] failed: %s", exc)
             return f"Error: memory_merge_entities failed — {exc}"
+        finally:
+            if conn is not None:
+                conn.rollback()
+                conn.close()
     def _mem_link_entities(
         subject: str, predicate: str, obj: str, *, predicate_type: str = "set"
     ) -> str:

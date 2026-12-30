@@ -2776,6 +2776,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "حقن مكتبة المعرفة في كل دور محادثة (مع الذاكرة الشخصية)",
         "en": "Inject Knowledge Library into every chat turn (with personal memory)",
     },
+    "settings.memory_kb_load_failed": {
+        "ar": "تعذّر تحميل إعدادات المعرفة وذاكرة المحادثة المحفوظة.",
+        "en": "Could not load the saved Knowledge and chat memory settings.",
+    },
     "settings.memory_kb_merge_hint": {
         "ar": "دمج مكتبة المعرفة في مسار المحادثة (حقن موسوم). المخازن تبقى منفصلة: لا يُحفظ نص المكتبة في ذاكرة المحادثة، والنتائج مسيّجة كمستندات غير موثوقة.",
         "en": "Merge Knowledge Library into the chat path (labeled inject). Stores stay separate: library text is never saved into chat memory, and hits are fenced as untrusted docs.",
@@ -2929,6 +2933,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.platform_users_load_failed": {"en": "Could not load platform users.", "ar": "تعذّر تحميل مستخدمي المنصة."},
     "settings.tenants_load_failed": {"en": "Could not load tenants.", "ar": "تعذّر تحميل المستأجرين."},
     "settings.email_accounts_load_failed": {"en": "Could not load email accounts.", "ar": "تعذّر تحميل حسابات البريد الإلكتروني."},
+    "settings.voice_load_failed": {
+        "en": "Could not load the saved voice settings.",
+        "ar": "تعذّر تحميل إعدادات الصوت المحفوظة.",
+    },
+    "settings.voice_store_failed": {
+        "en": "The voice settings store is unavailable.",
+        "ar": "مخزن إعدادات الصوت غير متاح.",
+    },
+    "settings.voice_save_unknown": {
+        "en": "It’s unclear whether the change was saved. Checking the voice settings again.",
+        "ar": "لا نعرف إن كان التغيير قد حُفظ. نتحقّق من إعدادات الصوت مجددًا.",
+    },
     "settings.voices_load_failed": {"en": "Could not load voices.", "ar": "تعذّر تحميل الأصوات."},
     "settings.packages_load_failed": {"en": "Could not load packages.", "ar": "تعذّر تحميل الحزم."},
     "settings.no_active_sessions": {
