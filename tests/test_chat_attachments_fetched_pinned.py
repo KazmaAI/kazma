@@ -248,6 +248,22 @@ def test_a_file_sent_on_discord_is_kept_with_its_bytes(tmp_path, monkeypatch, na
     assert path in content
 
 
+@pytest.mark.parametrize(("name", "mime"), [("contract.txt", "text/plain"), ("عقد.pdf", "application/pdf"), ("photo.png", "image/png")])
+def test_slacks_sign_in_page_is_never_taken_for_the_file(tmp_path, monkeypatch, name, mime) -> None:
+    """Without the bot's token Slack answers with its sign-in page."""
+    from kazma_gateway.adapters.slack_parse import parse_message_event
+
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "attachments")
+    page = Answer(200, b"<html>Sign in to Slack</html>", {"Content-Type": "text/html"})
+    seen = install(monkeypatch, dns={"files.slack.com": [PUBLIC_IP]}, routes={("files.slack.com", "/1"): page})
+    sent = parse_message_event({"type": "message", "user": "U1", "channel": "C1", "ts": "1.0", "text": "read this", "files": [
+        {"id": "F1", "name": name, "mimetype": mime, "url_private": "https://files.slack.com/1"}]})
+    received: list = []
+    content = attachments.build_user_content(sent.text, sent.attachments, vision_capable=True, received=received)
+    assert content == f"read this\n[Attached: {name} — fetch failed]" and received == [] and seen.requests == []
+    assert not (tmp_path / "attachments").exists()
+
+
 def test_an_attachment_that_was_not_downloaded_is_never_kept(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "attachments")
     with pytest.raises(ValueError, match="not been downloaded"):

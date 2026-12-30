@@ -376,7 +376,11 @@ def build_user_content(
         data = att.data
         # Fetch on demand if only a URL was provided.
         if data is None and att.url:
+            from kazma_gateway.adapters.downloads import slack_owned_url
+
             try:
+                if slack_owned_url(att.url):  # the adapter's own download, with the token, failed
+                    raise ValueError("Slack gives a file only to the bot")  # others get its sign-in page
                 data = _fetch_attachment_url(att.url)
             except Exception as exc:  # noqa: BLE001 — network is best-effort
                 logger.warning(
