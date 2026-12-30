@@ -37,8 +37,8 @@ merge (``longmemeval_written.py`` writes them for LongMemEval's stores only).
 the ten nearest messages, each plain method's nearest messages read whole
 while they fit Kazma's block at its median and its 95th percentile over the
 run's questions (``bge_p50``, ``bge_p95``, ``bm25_p50``, ``bm25_p95``); the
-free proxies on every row, with no model (an evidence message is shown, from
-LoCoMo's ``evidence`` ids; every evidence session is shown; the answer's
+free proxies on every row, with no model (an evidence message is returned,
+every evidence session is represented, and the original answer's
 text is in what the reader reads); and ``kazma_turn``, Kazma's own chat turn
 asked by the asker on the fixed sample of 300 questions drawn by category
 before any run (``tests/fixtures/locomo/turn_sample.json``, ``sample``).
@@ -479,15 +479,15 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 # ── Answering ───────────────────────────────────────────────────────────────
 
 
-def kazma_block(q: dict[str, Any], conv: dict[str, Any], store: Path) -> tuple[str, dict[str, int]]:
+def kazma_block(q: dict[str, Any], conv: dict[str, Any], store: Path) -> tuple[str, dict[str, Any]]:
     """The recall block a chat turn's model is shown for *q*, asked in the
     conversation's shared space by its asker, from a copy of its store."""
     block, shown, _ids = kazma_recall(q, conv, store)
     return block, shown
 
 
-def kazma_recall(q: dict[str, Any], conv: dict[str, Any], store: Path) -> tuple[str, dict[str, int], list[str]]:
-    """:func:`kazma_block`, and the ids of the messages recall showed: each
+def kazma_recall(q: dict[str, Any], conv: dict[str, Any], store: Path) -> tuple[str, dict[str, Any], list[str]]:
+    """:func:`kazma_block`, and the ids of the messages recall returned: each
     line's own and those joined to it (``bench.shown_ids``)."""
     from unittest import mock
 
@@ -506,7 +506,8 @@ def kazma_recall(q: dict[str, Any], conv: dict[str, Any], store: Path) -> tuple[
             result = recall(q["question"], conn=conn, tenant_id=tenant_of(q["conv"]), limit=bench.LIMIT,
                             local_only=True, now=asked_at(conv), asker=ASKER)
             block = format_recall_block(result) if not result.empty else ""
-        shown = {"turns": len(result.episodes), "facts": len(result.beliefs)}
+        shown = {"turns": len(result.episodes), "facts": len(result.beliefs),
+                 "reader": bench.reader_trace(result, block, conn, tenant_of(q["conv"]))}
         ids = bench.shown_ids(result)
     finally:
         conn.close()
@@ -525,7 +526,8 @@ def contexts(q: dict[str, Any], conv: dict[str, Any], rows: list[dict[str, Any]]
     and the messages each retrieval condition showed."""
     block, shown, ids = kazma_recall(q, conv, store)
     by_id = {e["row"]["id"]: e for e in rows}
-    out: dict[str, Any] = {"kazma": block, "shown": shown, "block_tokens": bench.shown_tokens(block),
+    out: dict[str, Any] = {"kazma": block, "reader": shown.pop("reader"), "shown": shown,
+                           "block_tokens": bench.shown_tokens(block),
                            "full": conversation_text(conv),
                            "oracle": conversation_text(conv, only=evidence_sessions(q["evidence"]))
                            or bench.NO_MEMORIES,
@@ -547,12 +549,15 @@ def fill_equal_size(shown: dict[str, dict[str, Any]], budgets: dict[str, int]) -
 
 
 def row_proxies(q: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
-    """A result row's free proxies: each retrieval condition's, and whether
-    the answer's text is in the messages Kazma's recall showed, read whole
-    (against the block, the difference is what the block cut)."""
+    """Legacy original-key proxies and separate stage checks against the audited key."""
     words = bench.phrase_words(q["original"])
     shown_text = " ".join(e["row"]["user_text"] for e in ctx["entries"]["kazma"])
-    return {"proxies": {c: proxies(q, ctx["entries"][c], ctx[c]) for c in RETRIEVED if c in ctx["entries"]},
+    wanted = evidence_ids(q["evidence"])
+    current = bench.phrase_words(q.get("audited", q["original"]))
+    return {**bench.reader_stages(ctx, current, old=words if q.get("changed", current != words) else None,
+                                  source=(lambda e: e["dia_id"] in wanted) if wanted else None,
+                                  sessions=evidence_sessions(q["evidence"])),
+            "proxies": {c: proxies(q, ctx["entries"][c], ctx[c]) for c in RETRIEVED if c in ctx["entries"]},
             "kazma_answer_in_shown": bench.holds_answer(shown_text, words) if words else None}
 
 
@@ -785,7 +790,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                 "the ten nearest messages by bge-m3 and BM25, and from each method's nearest messages that fit "
                 "Kazma's median and 95th-percentile block (size_budgets); kazma_turn asks Kazma's own chat turn "
                 "on the fixed sample. LongMemEval's judge scores each answer against the original and the "
-                "audited answer. The free proxies (no model) are on every row. Ids, categories and scores only.",
+                "audited answer. Stages check the audited answer and label the original old_value when changed. "
+                "Legacy proxies use returned messages and the original answer.",
         "turn_sample": len(sample) if bench.TURN in conditions else 0,
         "usage": usage_of(cache, [q["id"] for q in asked], conditions), "spend": bench.say_spend(), **summary,
         "results": [compact(r, conditions) for r in results],
@@ -801,7 +807,7 @@ def compact(row: dict[str, Any], conditions: tuple[str, ...]) -> dict[str, Any]:
     the per-question token counts (their means are in the summary); the free
     proxies, a ``bench.PROXY_FIELDS`` list a retrieval condition."""
     out = {k: row[k] for k in ("id", "conv", "category", "answer_audited", "kazma_shown", "block_tokens")}
-    for key in ("proxies", "kazma_answer_in_shown"):
+    for key in ("proxies", "kazma_answer_in_shown", "reader", "stages"):
         if key in row:
             out[key] = row[key]
     for c in conditions:
@@ -848,9 +854,9 @@ def _cmd_proxies(args: argparse.Namespace) -> int:
     out.write_text(bench.dump_result({
         "source": SOURCE, "questions": len(rows), "label": args.label, "limit": bench.LIMIT,
         "made_on": datetime.now(UTC).date().isoformat(), "size_budgets": budgets,
-        "what": "The free proxies (no model): an evidence message shown, every evidence session shown, the "
-                "answer's text in what each condition shows; Kazma's recall and the plain methods at ten "
-                "messages and at Kazma's sizes. Ids and booleans only.",
+        "what": "Legacy proxies use returned IDs, all evidence sessions and the original answer. Stages use "
+                "the audited answer, with the original as old_value when changed. Reader spans index "
+                "the supplied block by character, end exclusive.",
         "overall": bench.proxy_rates(rows, list(RETRIEVED)),
         "categories": {c: bench.proxy_rates([r for r in rows if str(r["category"]) == c], list(RETRIEVED))
                        for c in cats},
