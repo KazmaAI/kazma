@@ -902,13 +902,10 @@ class ModelRegistry:
         entry = self.get_provider(provider_name)
         if not entry or not entry.get("enabled", True):
             return None
-        # A worker or task default can name this row in the model too.
-        # Resolve it before looking up prices and applying local routing tags.
-        # get_model may already have split the reference. A listed ID is literal.
+        # A task default can name this row in the model too: resolved before
+        # its price is looked up and the local routing tag is added.
         if model:
-            named, bare = self.split_model_ref(model, [entry])
-            if named and model not in self.get_visible_models(entry["name"]):
-                model = bare
+            model = self.name_in_row(entry, model)
         effective_model = model or str(entry.get("model", "") or "")
         if not effective_model:
             # A model of THIS provider -- never another vendor's. The active
@@ -927,6 +924,24 @@ class ModelRegistry:
         base_url, api_key = self._row_credentials(entry)
         config = self._client_config(provider_name, base_url, api_key, effective_model, entry)
         return self._track(build_client(provider_name, config, entry), provider_name)
+
+    def name_in_row(self, entry: dict[str, Any], ref: str, *, reference: bool = False) -> str:
+        """The name *entry*'s row has for *ref*: without the row's own name in
+        front, unless its models are written so (``llama3:8b`` on a row named
+        ``llama3``), hidden ones too. A name the row doesn't list stays as it
+        is, or is split when *reference* says no one has split it yet."""
+        from kazma_core.providers import row_serves
+
+        named, bare = self.split_model_ref(ref, [entry])
+        if not named:
+            return ref
+        listed = {*self._normalize_models(entry.get("models", [])),
+                  *self.get_discovered_models(named), *self.get_visible_models(named)}
+        known = {m for m in listed if row_serves(entry, m)}
+        if ref in known or bare in known:
+            return ref if ref in known else bare
+        own = any(self.split_model_ref(m, [entry])[0] for m in known)
+        return bare if reference and not own else ref
 
     def _client_config(
         self, provider_name: str, base_url: str, api_key: str, model: str,

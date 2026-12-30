@@ -91,6 +91,9 @@ async def _stream(client, messages, **kwargs):
     ("row", "openai/gpt-oss-20b", "row", "openai/gpt-oss-20b"),
     ("row", "row:openai/gpt-oss-20b", "row", "openai/gpt-oss-20b"),
     ("", "row:row:m-1", "row", "row:m-1"),
+    ("llama3", "llama3:8b", "llama3", "llama3:8b"),  # a row named like its models
+    ("", "llama3:8b", "llama3", "llama3:8b"),
+    ("gone", "row:m-1", "row", "m-1"),
     ("", "", "row", "m-1"),
 ])
 def test_worker_request(endpoint, monkeypatch, provider, written, row, model, stream, rounds):
@@ -145,6 +148,25 @@ def test_disabled_explicit_provider_never_switches_to_the_prefix(endpoint):
     result = asyncio.run(probe.dispatch("Tell me a story"))
     assert endpoint.calls == []
     assert result["status"] == "error"
+
+
+def test_a_switched_off_row_named_like_the_model_does_not_stop_the_worker(endpoint):
+    endpoint.configure("mistral", "mistral-large")
+    endpoint.configure("ollama", "mistral:7b")
+    registry = get_model_registry()
+    registry.set_active_model("ollama:mistral:7b")
+    registry.toggle_provider("mistral", False)
+    result = asyncio.run(worker.InProcessWorker("probe", model="mistral:7b").dispatch("Tell me a story"))
+    assert result["status"] == "success" and endpoint.calls[0][:2] == ("ollama", "mistral:7b")
+
+
+@pytest.mark.parametrize("typed", ["llama3:8b", "llama3:70b"], ids=["hidden", "unlisted"])
+def test_a_row_named_like_its_models_is_asked_by_their_names(endpoint, typed):
+    endpoint.configure("llama3", "llama3:8b")
+    registry = get_model_registry()
+    registry.set_selected_models("llama3", ["another"])
+    assert registry.get_model(f"llama3:{typed}").config.model == f"openai/{typed}"
+    assert registry.name_in_row(registry.get_provider("llama3"), typed, reference=True) == typed
 
 
 def test_registry_keeps_a_row_model_after_splitting_once(endpoint):

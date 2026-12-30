@@ -434,20 +434,21 @@ class InProcessWorker(SwarmWorker):
         return "in-process"
 
     def _pinned_client(self, registry: Any) -> tuple[Any, str | None]:
-        """Resolve a worker pin off-loop. Keep the call override free of the
-        client's local routing tag, just as for a bare model name."""
-        model = self.model or None
-        named, bare = registry.split_model_ref(model) if model and ":" in model else ("", model)
-        row = self.provider or named
-        if not row:
-            return None, model
-        client = registry.get_client_by_provider(row, model=model)
-        if named and client is None:
-            # Searching again by reference could override a disabled worker pin.
-            raise RuntimeError("No provider available")
-        if named and named == getattr(client, "provider_name", row):
-            model = bare
-        return client, model
+        """The client of the provider this worker names, and its model by the
+        name that row has for it (without the client's local routing tag, as
+        for a bare name). No client: the registry looks for one. Blocking."""
+        model, row = self.model or None, self.provider
+        named = registry.split_model_ref(model)[0] if model and ":" in model else ""
+        if named:
+            entry = registry.get_provider(row) if row else None
+            if entry is None:  # none given, or deleted since
+                row, entry = named, registry.get_provider(named) or {}
+            elif not entry.get("enabled", True):
+                # Searching again by reference could override a disabled worker pin.
+                raise RuntimeError("No provider available")
+            if entry.get("enabled", True):
+                model = registry.name_in_row(entry, model, reference=True)
+        return (registry.get_client_by_provider(row, model=model) if row else None), model
 
     def _own_ref(self, registry: Any, client: Any) -> str:
         """The worker's own model as a reference, from the client it runs
