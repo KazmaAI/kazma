@@ -893,6 +893,13 @@ _UNTIL = re.compile(r"\b(?:before|by|until|till|قبل|لين|لحد|حتي|ال
 _IN_YEARS = re.compile(r"\b(?:in|between|during|في|بين|خلال) $")
 _THROUGH_TODAY = re.compile(
     r" (?:until|to|through|till) (?:today|now)\b| (?:ل|الي|حتي|لين|لحد) (?:اليوم|الان|الحين)\b", re.I)
+_FROM = re.compile(r"\b(?:from|between|من|بين) (?:the |يوم )?$")
+# "The week of 3 March", "from Eid to 3 March", "booked for 3 March", "the third of March": more than that day.
+_WIDER = re.compile(r"(?<=\S )(?:for|to|through|and|around|(?:week|weekend|days) of|ل|لي|و|حوالي|اسبوع) (?:the |يوم )?$|"
+                    r"(?:يوم|اسبوع|ايام|(?:اول|ثان|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر|حادي|عشر|ثلاث)\w{0,3}(?: عشر)?) من $|\bليوم $")
+#: What may stand between "tell" and its day. After any other word ("told you about my flight on") it is the flight's.
+_TO_WHOM = frozenset("you me us him her them it to with about on from between the of لك لي لنا له لها لهم معك عن شنو عنه في "
+                     "يوم من بين ب تاريخ anything something شي".split())
 _DATE_TOPIC = re.compile(
     r"\b(?:about|عن|part|version|project|phone|number|الجزء|النسخه|مشروع|رقم) (?:the |يوم |شهر )?$", re.I
 )
@@ -965,6 +972,38 @@ def _bounds(m: re.Match[str], year: int, month: int, day: int, today: datetime) 
     return None
 
 
+def _dates(text: str) -> Any:
+    """Each date, the last one joined to it ("on 3, 5 and 10 March"), a join that no date follows, and where they end."""
+    stop = 0
+    for m in _POINT.finditer(text):
+        if m.start() >= stop:
+            other, stop = None, m.end()
+            while (join := _JOIN.match(text, stop)) and (point := _POINT.match(text, join.end())):
+                other, stop = point, point.end()
+            yield m, other, join, stop
+
+
+def _asks_wider(before: str, one_day: bool) -> bool:
+    told = [m.end() for p in (_SAID_EN, _SAID_AR) for m in p.finditer(before)]
+    between = re.findall(r"[^\W\d]+", _YEAR_CONTEXT.sub("", before[max(told):])) if told else ()
+    return bool(_WIDER.search(before)) or one_day and any(
+        w not in _TO_WHOM and w not in _WEEKDAYS_EN and not is_weekday(w) for w in between)
+
+
+def _shared(m: re.Match[str], first: tuple[int, int, int], last: tuple[int, int, int], today: datetime) -> tuple[int, ...]:
+    """Year and month of both ends. Each end supplies what the other leaves out."""
+    (y, month, day), (y2, month2, day2) = first, last
+    month, month2 = month or month2, month2 or month
+    # Month ranges run forward. For reversed days use the shorter span.
+    wrap = month - month2 > (6 if day else 0)
+    if (y, y2) == (0, 0) and (2, 29) in ((month, day), (month2, day2)):
+        leap = _bounds(m, 0, 2, 29, today)
+        assert leap is not None
+        y2 = datetime.fromtimestamp(leap[0], today.tzinfo).year
+    y2 = y2 or (y + wrap if y else today.year - (month2 > today.month))
+    return y or y2 - wrap, month, y2, month2
+
+
 def _take_specific(original: str, text: str, today: datetime, now: float, took: Any) -> str:
     """Read both ends before interpreting 'من' as 'since'. Leave loose periods to the ordinary readers."""
     cut = min(c for c in (_topic_cut(text, arabic=False), _topic_cut(text, arabic=True), len(text)) if c is not None)
@@ -972,13 +1011,10 @@ def _take_specific(original: str, text: str, today: datetime, now: float, took: 
     prior = _YEAR_CONTEXT.search(text, 0, cut)
     relative = any(not _YEAR_CONTEXT.fullmatch(r[1])
                    for p in (_RELATIVE_EN, _AR_RELATIVE) for r in p.finditer(text, 0, cut))
-    for m in _POINT.finditer(text):
-        join = _JOIN.match(text, m.end())
-        other = _POINT.match(text, join.end()) if join else None
+    for m, other, join, stop in _dates(text):
         y, month, day = _point(m, today, arabic, prior)
         y2, month2, day2 = _point(other, today, arabic, prior) if other else (0, 0, 0)
         head = _SINCE.search(text, max(0, m.start() - 16), m.start())
-        stop = other.end() if other else m.end()
         tail = _THROUGH_TODAY.match(text, stop)
         years = y and y2 and _IN_YEARS.search(text, max(0, m.start() - 9), m.start())
         if not any((month, month2, head and m["year"], years)):
@@ -986,35 +1022,30 @@ def _take_specific(original: str, text: str, today: datetime, now: float, took: 
         if not day and not other:
             if not head or (head[1] == "from" and not tail):
                 continue
-            if head[1] == "من" and next(_counted_spans(text, arabic=True), None):
+            if head[1] == "من" and (next(_counted_spans(text, arabic=True), None) or _WIDER.search(text[:m.start()])):
                 return text
         before, after = text[:m.start()], text[stop:]
+        open_end = not other and (tail or (head and head[1] != "from") or (join and _FROM.search(before)))
         if not other and _UNTIL.search(before):  # it ends there, and nothing says where it starts
-            return before + after
+            return _UNTIL.sub("", before) + after  # "قبل يوم ٣ مارس" is not "a day ago"
         if (_direct_topic(text, m) or re.search(r"[?؟]|[$+./\[-]$", before)
                 or re.match(r"(?:['’]s|[-/]|[.,،] ?\d| \d{4}\b)", after)):
             return before + after
-        if m.start() >= cut and any((relative, not before.endswith(("on ", "في ", "يوم ")),
+        if m.start() >= cut and any((relative, not head and not before.endswith(("on ", "في ", "يوم ")),
+                                     any(next(_counted_spans(before, arabic=ar), None) for ar in (False, True)),
                                      _WHEN_MONTH_EN.search(text, 0, cut), _when_month_ar().search(text, 0, cut))):
             return text
-        if m[4] and relative:
+        if m[4] and relative or _asks_wider(
+                before, bool(day and not (tail or (head and head[1] in ("since", "منذ"))))):
             return text
         if other:
-            month, month2 = month or month2, month2 or month
-            # Month ranges run forward. For reversed days use the shorter span.
-            wrap = month - month2 > (6 if day else 0)
-            if (y, y2) == (0, 0) and (2, 29) in ((month, day), (month2, day2)):
-                leap = _bounds(m, 0, 2, 29, today)
-                assert leap is not None
-                y2 = datetime.fromtimestamp(leap[0], today.tzinfo).year
-            y2 = y2 or (y + wrap if y else today.year - (month2 > today.month))
-            y = y or y2 - wrap
+            y, month, y2, month2 = _shared(m, (y, month, day), (y2, month2, day2), today)
         left = _bounds(m, y, month, day, today)
         right = _bounds(other, y2, month2, day2, today) if other else left
         if not left or not right:
             return before + after if y > today.year else text
         start, end = min(left[0], right[0]), max(left[1], right[1])
-        if not other and (tail or (head and head[1] != "from")):
+        if open_end:
             end = now + 1
         at = head.start() if head else m.start() - (4 if before.endswith("يوم ") else 0)
         stop = tail.end() if tail else stop
@@ -1039,8 +1070,7 @@ def read_time(question: str, *, now: float, zone: Any, past: bool | None = None)
         past = bool(_PAST_EN.search(text) or _PAST_AR.search(folded))
         if not past:
             clause = re.split(r"[?؟]", folded, maxsplit=1)[0]
-            past = bool((_ACTIVITY.search(clause) or _TOLD_DONE.search(clause) or _THROUGH_TODAY.search(clause)
-                         or clause.startswith(("from ", "between ", "من ", "بين ", "on ", "يوم ")))
+            past = bool((_ACTIVITY.search(clause) or _TOLD_DONE.search(clause) or _THROUGH_TODAY.search(clause))
                         and (_YEAR_EN.search(clause) or _YEAR_CONTEXT.search(clause)
                              or any(not m["year"] or _JOIN.match(clause, m.end()) for m in _POINT.finditer(clause)))
                         and not (_TO_COME.search(clause) or _PRESENT_ASK.search(clause)))
