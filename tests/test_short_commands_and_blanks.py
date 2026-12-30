@@ -68,10 +68,13 @@ def test_blanks(text, expected):
 
 @pytest.mark.parametrize("text, expected", _cases(
     "continue from step 3|proceed with option B|continue where you left off|continue in Arabic|continue and finish|"
-    "yes, continue|ok go on|yes please|continue writing the story|go on with the story|retry without the cache|"
-    "نعم كمل|يلا كمل|كمل من وين وقفت|كمل الخطوة ٢|كمل على نفس الطريقة|استمر في العمل|كمل بالعربي|كمل واخلص",
+    "yes, continue|ok go on|good, continue|continue and let me know when done|continue and don't stop|"
+    "continue writing the story|go on with the story|retry without the cache|"
+    "نعم كمل|يلا كمل|كمل من وين وقفت|كمل الخطوة ٢|كمل على نفس الطريقة|استمر في العمل|كمل بالعربي|كمل واخلص|"
+    "ايه كمل|ماشي، كمل|كمل شغلك|كمل باقي الخطوات|تابع المهمه|واصل البحث",
     "go on vacation ideas|carry on luggage size|resume template for a nurse|continue vs break in C|continue?|"
-    "تابع أسعار الذهب|تابع أخبار الكويت|تابع حسابي على تويتر|كمل الجملة: الصبر مفتاح|استمر المطر يومين",
+    "go on to a new topic|كمل في موضوع ثاني|yes please|Yes.|OK!|ok same|thanks again|continue the essay about the old ships of Kuwait|"
+    "كمل من هنا ولا أوقف|واصل المطار|تابع أسعار الذهب|تابع أخبار الكويت|تابع حسابي على تويتر|كمل الجملة: الصبر مفتاح|استمر المطر يومين",
 ))
 def test_a_continuation_leads_on_and_names_nothing_new(text, expected):
     assert is_short_continuation(text) is expected, text
@@ -81,7 +84,12 @@ def test_a_continuation_leads_on_and_names_nothing_new(text, expected):
     "Explain {{topic}} to a child|Translate {{text}} to Arabic|Rewrite <insert text here> in formal tone|"
     "Explain the history of {{city}}|Why is {{city}} famous?|What does <enter company> do?|Edit the file {{path}}|"
     "Proofread the following: [FILL IN]|اشرح {{الموضوع}} لطفل|ترجم {{النص}} للإنجليزي|صحح النص: <أدخل النص>|"
-    "اشرح تاريخ {{المدينة}}|ليش {{المدينة}} مشهورة؟|عدل الملف <اكتب المسار>"
+    "اشرح تاريخ {{المدينة}}|ليش {{المدينة}} مشهورة؟|عدل الملف <اكتب المسار>|"
+    "Edit my CV:\nJob: {{job}}\nCompany: {{company}}|Rewrite my bio.\nName: {{name}}\nTone: friendly|"
+    "Rewrite this message:\nShop: <your shop>\nTone: friendly|Find the meaning of {{word}}|Explain the text below.\n\nText: {{text}}\nLevel: easy|"
+    "Edit the photo as follows: background {{color}}|What does {{word}} mean in {{language}}?|Explain it.\n1. Area: `[TODO]`|"
+    "عدل سيرتي:\nالوظيفة: {{الوظيفة}}\nاللغة: العربية|صحح الخطة كالتالي: المدينة {{المدينة}} واليوم الأحد|"
+    "عيد صياغة الإعلان:\nالمحل: <اكتب اسم المحل>\nاللغة: العربية|شنو معنى {{الكلمة}} باللغة {{اللغة}}؟"
 ).split("|"))
 def test_a_template_with_an_editing_verb_still_waits_for_its_values(text):
     assert unfilled_blanks(text), text
@@ -89,8 +97,15 @@ def test_a_template_with_an_editing_verb_still_waits_for_its_values(text):
 
 @pytest.mark.parametrize("text, expected", _cases(
     "Search for flights and book the cheapest|Download the file, unzip it, and count the lines|"
-    "What is 5+5, and then multiply by 3",
-    "Open and close times of the mall|Explain copy and paste|Find the address and email of Ali|find and replace in Word",
+    "What is 5+5, and then multiply by 3|Make a chart and add it to the report|Download, unzip and count the lines|"
+    "Could you find a hotel and book it?|Open sales report and send it|"
+    "افتح الملف وشغل البرنامج|افتح الملف ودور على الاسم|سوي جدول وحطه في ملف",
+    "Open and close times of the mall|Explain copy and paste|Find the address and email of Ali|find and replace in Word|"
+    "Explain how to create and send invoices|Write a script to download a file and unzip it|Explain read and write permissions|"
+    "Explain how to record and edit videos|Read and write speed of SSDs|Do you read the mail and answer it?|"
+    "Show me the edit and delete buttons|Check my sent and draft mails|شوف وضع الطقس اليوم|ابحث عن مطاعم وكافيهات وغيرها|"
+    "اكتب عن المرأة ودورها في المجتمع|اكتب عن الأسرة ودور المدرسة|اكتب عن قراءة وكتابة الأطفال|"
+    "ابحث عن دراسة وشغل في دبي|اكتب وصفة شاي وسكر|اكتب عن الرياضة وغير ذلك",
 ))
 def test_two_verbs_can_name_one_thing(text, expected):
     assert has_several_asks(text) is expected, text
@@ -100,6 +115,9 @@ def test_recall_and_plan():
     history = [{"role": "user", "content": t} for t in ("continue is a keyword", "تابعوا الشرح!")]
     assert prior_substantive_user_texts(history) == ["continue is a keyword"]
     assert classify_turn_intent("Continue.", task_status="in_progress") == "continue"
+    # After a short answered question the task is "completed": every form of the word still goes on.
+    for text, mode in _cases("continue|Continue.|go on|yes, continue|كمل!|كملي|نعم كمل|استمري", "yes|ok|again"):
+        assert classify_turn_intent(text, task_status="completed") == ("continue" if mode else "normal"), text
     assert should_request_plan("اقرأه ولخصه")
     assert not should_request_plan("What happened then?")
 

@@ -92,7 +92,9 @@ _MORE_ORDERS = frozenset(
     "inspect tell recommend identify improve revise shorten answer clean search count unzip call book multiply".split()
 )
 #: As often a thing: "the address and email of Ali", "read and write speed".
-_ALSO_A_THING = frozenset("email list test report update answer review print book call count search close run copy".split())
+_ALSO_A_THING = frozenset("email list test report update answer review print book call count search close run copy draft set use move export".split())
+#: Its Arabic twin: «وضع السوق», «تاريخ ودور الكويت», «شاي وسكر», «مطاعم وغيرها».
+_AR_ALSO_A_THING = frozenset("ضع دور شغل نظم عدل سكر حمل حدث جدول غير".split())
 _TAKES = re.compile(
     r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b"
 )
@@ -124,14 +126,26 @@ def _order(word: str) -> tuple[str, bool]:
     return joined, bool(verb) and not needs
 
 
+def _names_a_thing(word: str, before: str, after: str) -> bool:
+    """Whether an Arabic word that can be "and" with an order is a noun here."""
+    stem = word[1:]
+    if stem not in _AR_ALSO_A_THING:
+        return stem.startswith(("غيره", "دوره"))
+    # An order comes after a finished object: «افتح الملف وشغل البرنامج».
+    told = after in ("ذلك", "كذا") or (stem == "دور" and after not in ("علي", "عن", "لي"))
+    return told or not before.startswith(("ال", "هال"))
+
+
 def _joined_orders(sentence: str) -> bool:
     if _TIME_QUESTION.match(sentence):
         return False
-    words = re.findall(r"\w+", _START_ORDER.sub("", sentence))
+    words = re.findall(r"\w+|[,،]", _START_ORDER.sub("", sentence))
     if not words or not _order(words[0])[1]:
         return False
+    aim = False  # "how to open and close a file", "a script to fetch a page and save it": one ask
     for i, word in enumerate(words[1:], 1):
         before = words[i - 1]
+        aim = aim or (before == "to" and (words[i - 2] == "how" or _order(word)[1]))
         if before not in ("and", "و") and not word.startswith("و"):
             continue
         joined, order = _order(word)
@@ -139,6 +153,12 @@ def _joined_orders(sentence: str) -> bool:
             continue
         # "Open and close times", "copy and paste shortcut" name one thing.
         after = words[i + 1] if i + 1 < len(words) else ""
+        if (joined and _names_a_thing(word, before, after)) or (before == "and" and aim):
+            continue
+        # So do "read and write permissions" and "the edit and delete buttons", not "Make a chart and add it".
+        if before == "and" and i > 2 and words[i - 3] not in (",", "and") and words[i - 2] not in _ALSO_A_THING:
+            if _order(words[i - 2])[1] and not (_TAKES.match(words[i - 3]) and _TAKES.match(after)):
+                continue
         if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING):
             if not _TAKES.match(after):
                 continue
