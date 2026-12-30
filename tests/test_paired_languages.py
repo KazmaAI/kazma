@@ -2735,6 +2735,7 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
     (M + "memory/question_shape.py", "_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_FOLLOWS_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_WORD_EN"): "as _AMOUNT_EN",
+    (M + "memory/speakers.py", "_EN_ASKS"): "a name in small letters after 'does'; Arabic has no capital letters",
     (M + "memory/time_words.py", "TIME_AFTER_EN"): "Arabic's present after a statement is present_ar_words()",
     (M + "memory/time_words.py", "_AGO_EN"): "Arabic's is _AR_AGO (and _AR_AGO_SINCE)",
     (M + "memory/time_words.py", "_BEFORE_EN"): "Arabic's 'before we moved' is in _HISTORY_AR ('قبل ما', 'قبل لا')",

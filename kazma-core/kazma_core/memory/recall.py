@@ -1013,8 +1013,8 @@ def _whose_facts(people: Any, asker: str | None, query: str) -> Any:
     identified subject keep every fact."""
     from kazma_core.memory.speakers import account_of_entry, refers_to_asker
 
-    first_person = asker if asker and refers_to_asker(query, people.all_names()) else None
-    wanted = people.named_in(query, first_person=first_person)
+    first_person = asker if asker and refers_to_asker(*people.asker_words(query)) else None
+    wanted = people.asked_about(query, first_person)
     if not wanted:
         return None
     return lambda subject: (account := account_of_entry(subject)) is None or account in wanted
