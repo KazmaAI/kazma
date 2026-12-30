@@ -1936,21 +1936,131 @@ def kb_smart_search_enabled() -> bool:
     return False
 
 
-_TECHNICAL_RE = re.compile(
-    r"\b("
-    r"api|sdk|endpoint|webhook|oauth|jwt|http|rest|graphql|"
-    r"how\s+do\s+i|how\s+to|documentation|docs|configure|"
-    r"error|exception|parameter|payload|schema|tutorial|"
-    r"install|authenticate|authorization|rate\s*limit"
-    r")\b",
-    re.I,
-)
+def _forms(rows: str, *, acts: bool = False) -> frozenset[str]:
+    """The words of *rows*, "English | Arabic" on one line, as the search fold
+    leaves them, with the endings each language writes onto them. An act also
+    gets the persons of its Arabic verb, which is written as "I" says it."""
+    out: set[str] = set()
+    for row in rows.strip().splitlines():
+        english, arabic = row.split("|")
+        for word in english.split():
+            stem = word.removesuffix("e")
+            out |= {word, word + "es", word.removesuffix("y") + "ies"}
+            out |= {base + end for base in (stem, word + word[-1]) for end in ("ed", "ing")}
+        for word in arabic.split():
+            out |= {word, word + "ي", word + "ا", word + "ه", word.removesuffix("ه") + "ات"}
+            if acts and word[0] == "ا":
+                out |= {who + word[1:] + it for who in "ايتن" for it in ("", "ه", "ها")}
+    return frozenset(out)
+
+
+# These name software by themselves: one is enough.
+_TECHNICAL_NAMES = _forms("""
+    api apis endpoint webhook sdk middleware ratelimit signin login password username user admin | ويبهوك باسورد مستخدم
+    http https url web html css json xml yaml csv pdf regex sql graphql grpc query | ويب استعلام
+    oauth oauth2 jwt authentication authenticate encryption | مصادقه توكن تشفير
+    tcp udp ip dns vpn ssh ssl tls ftp smtp proxy firewall nginx protocol hostname | بروكسي بروتوكول
+    wifi bluetooth internet router usb printer | وايفاي بلوتوث انترنت راوتر
+    webcam keyboard cpu gpu ssd vm | طابعه كيبورد ماوس
+    docker kubernetes k8s linux ubuntu macos android ios bash | دوكر دوكير لينكس لينوكس اوبنتو ويندوز اندرويد باش
+    git github repository repo python java php javascript | جيتهاب بايثون
+    typescript pip npm nodejs ci cli cron | جافا جافاسكريبت
+    database sqlite postgres postgresql mysql redis localhost backup spreadsheet | بوستجرس بوستغرس اكسل
+    parameter param payload config configure configuration settings notification | بارامتر باراميتر اعدادات اشعار
+    documentation docs debug traceback compiler | برمجي برمجيه برمجه
+    compile syntax algorithm recursion | خوارزميه سكربت سكريبت
+    app browser laptop computer software firmware | متصفح لابتوب كمبيوتر حاسوب
+    plugin sync bot uninstall installer reboot | سيرفر مزامنه بوت
+""")
+# These do in a question: "who changed this file last?".
+_ASKED_THINGS = _forms("file folder website script variable module desktop disk upload download cache | ملف مجلد متغير")
+# These have an everyday meaning too. One counts beside something done to it
+# or wrong with it, and never beside an everyday word: "the build failed" is
+# technical, "the city will build a hospital" and "the bus service failed" are not.
+_TECHNICAL_THINGS = _ASKED_THINGS | _forms("""
+    program application package driver | برنامج هالبرنامج برامج تطبيق حزمه
+    extension system windows model | حزم تعريف اضافه نظام نموذج
+    server service network connection device container memory data | خادم خدمه شبكه اتصال جهاز حاويه ذاكره بيانات
+    build update upgrade version release migration installation instance | بناء تحديث اصدار نسخه تثبيت تنصيب
+    command function flag option code token column commit | امر اوامر داله خيار هالخيار كود شفره رمز سطر عمود
+    log page link port terminal screen dashboard | سجل كاش صفحه موقع رابط منفذ منافذ شاشه لوحه
+    process queue branch schema deployment worker permission | عمليه طابور فرع مخطط صلاحيه مستودع
+    telegram whatsapp discord slack | تيليجرام تلغرام واتساب ديسكورد سلاك
+""")
+_TECHNICAL_ACTS = _forms("""
+    install reinstall setup launch execute deploy | اثبت تثبيت انصب تنصيب اركب تركيب اعداد اضبط ضبط انفذ
+    upgrade update download upload restart expose schedule | احدث تحديث انزل تنزيل احمل تحميل اعيد اجدول
+    migrate merge export import restore rollback | اربط ربط ادمج اصدر استورد استرجع استعيد ارجع ترحيل
+    enable disable delete clear edit explain | افعل تفعيل احذف حذف امسح مسح اعدل اشرح
+    error exception fail failure crash hang notwork | خطا اخطاء استثناء فشل افشل عطل خربان
+    broken blank stuck offline down slow timeout expired exit | متوقف اوقف معلق اعلق بطيء اطفي منتهي
+""", acts=True)
+# Everyday about a thing ("the program starts at nine") unless somebody asks
+# how or why, or says that it does not.
+_NEUTRAL_ACTS = _forms("""
+    start run stop open connect load save | اشغل تشغيل اشتغل افتح اتصل احفظ
+    use write read send reply answer show | استخدم اكتب اقرا ارسل ارد اعرض
+    add get change create make rename remove move set see find sort | اضيف اغير انشي اسوي انقل احدد احط اعرف القي ارتب
+""", acts=True)
+_ASKS = {"how", "why", "which", "where", "not", "كيف", "شلون", "ليش", "لماذا", "وين", "ما", "مو"}
+_ASKED_FOR_MEANING = (_forms("command function flag option | امر داله خيار هالخيار"),
+                      _forms("does mean use | افعل اعني استخدم معني", acts=True))
+_EVERYDAY = _forms("""
+    tv television radio film movie | تلفزيون تلفزيوني تلفاز اذاعي اذاعه
+    cinema concert song door cabinet | قناه فيلم حفله باب خزانه
+    bus taxi train car flight hotel bank customs invoice bill | باص تاكسي قطار سياره رحله فندق بنك جمارك فاتوره
+    hospital clinic doctor school army restaurant lunch dinner food | مستشفي عياده طبيب دكتور مدرسه جيش مطعم غدا عشا اكل
+""")
+_TECHNICAL_PHRASES = {
+    ("access", "denied"), ("permission", "denied"), ("connection", "refused"), ("اتصال", "مرفوض"), ("رمز", "مميز"),
+    ("access", "token"), ("رمز", "وصول"), ("exit", "code"), ("رمز", "خروج"), ("source", "code"), ("stack", "trace"),
+    ("command", "line"), ("سطر", "اوامر"), ("log", "file"), ("ملفات", "سجل"), ("unit", "test"), ("اختبار", "وحده"),
+    ("environment", "variable"), ("متغير", "بييه"), ("متغيرات", "بييه"), ("virtual", "machine"), ("اله", "افتراضيه"),
+    ("control", "panel"), ("لوحه", "تحكم"), ("سطح", "مكتب"), ("حد", "طلبات"), ("نقطه", "نهايه"), ("واجهه", "برمجه"),
+    ("قاعده", "بيانات"), ("قواعد", "بيانات"), ("تسجيل", "دخول"), ("اسجل", "دخولي"), ("كلمه", "مرور"), ("كلمه", "سر"),
+    ("رقم", "سري"), ("دليل", "استخدام"), ("جدار", "ناري"), ("نسخه", "احتياطيه"), ("نسخ", "احتياطي"),
+}
+_STATUS_WORDS = {"error", "خطا", "status", "حاله"}
+_SEARCH_WORDS = _TECHNICAL_NAMES.union(_TECHNICAL_THINGS, _TECHNICAL_ACTS, _NEUTRAL_ACTS, _EVERYDAY, _ASKS,
+                                       _STATUS_WORDS, *_ASKED_FOR_MEANING, *_TECHNICAL_PHRASES)
+
+
+def _acted_on(words: set[str], *, asked: bool) -> bool:
+    """Whether *words* say what to do with a technical thing, or what is wrong with it."""
+    if words & _EVERYDAY:
+        return False
+    asks = bool(words & _ASKS)
+    if words & _ASKED_THINGS and (asks or asked):
+        return True
+    things = words & _TECHNICAL_THINGS
+    acts = words & (_TECHNICAL_ACTS | _NEUTRAL_ACTS if asks else _TECHNICAL_ACTS)
+    # One word can be both ("update"): it needs a second one.
+    return bool(things and acts and len(things | acts) > 1) or all(words & side for side in _ASKED_FOR_MEANING)
 
 
 def _looks_technical(msg: str) -> bool:
-    if not msg or len(msg.strip()) < 8:
-        return False
-    return bool(_TECHNICAL_RE.search(msg))
+    """Whether smart search should ask the other active libraries too."""
+    from itertools import pairwise
+
+    from kazma_core.memory.query_terms import closed_word, normalised_word, text_words
+    from kazma_core.memory.word_search import fold
+
+    # Separate scripts for short names like بـAPI and joined codes like خطأ٤٠٤.
+    text = re.sub(r"(?<=[\u0621-\u064a])(?=[a-z0-9])", " ", fold(msg)).replace("-", " ")
+    words = [closed_word(token, _SEARCH_WORDS)[1] or normalised_word(token) for token in text_words(text)]
+    pairs, said = set(pairwise(words)), set(words)
+    if pairs & _TECHNICAL_PHRASES or any(
+            _STATUS_WORDS & set(pair) and re.fullmatch("[45][0-9]{2}", min(pair)) for pair in pairs):
+        return True
+    # A named error: "TypeError", "ConnectionException".
+    if any(word.endswith(("error", "exception")) for word in said - {"error", "exception", "terror"}):
+        return True
+    seen = said | {left + right for left, right in pairs}  # "set up", "wi-fi", "roll back"
+    if seen & _TECHNICAL_NAMES or _acted_on(seen, asked="?" in msg or "؟" in msg):
+        return True
+    if "how" in said:
+        return said - {"how", "do", "i", "to", "can", "it"} == {"install"}
+    return bool(said & {"كيف", "شلون"}) and said - {"كيف", "شلون"} in ({"اثبت"}, {"اثبته"}, {"تثبيت"})
 
 
 # Per-injection top-k.  Keeps the prompt footprint bounded; 3 chunks of
