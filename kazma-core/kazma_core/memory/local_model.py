@@ -35,7 +35,9 @@ def _local_ref(client: Any, model: str = "") -> str:
 def turn_route(state: dict) -> dict:
     route = state.get("memory_route") or {}
     uid = state.get("turn_uid", "")
-    return dict(route) if route.get("uid") == uid else {"uid": uid}
+    if route.get("uid") == uid:
+        return dict(route)
+    return {"uid": uid, **({"after_local": "yes"} if route.get("local_model") else {})}
 
 
 def begin_turn(state: dict) -> None:
