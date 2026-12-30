@@ -8,11 +8,12 @@ for (const script of ["mcp", "settings_integrations"]) {
 }
 (async () => {
     const settings = page.KazmaSettingsMixins.integrations();
-    settings.mcpServers = [{ name: "a", transport: "stdio", command: ["runner", "--api-key=****"] }];
+    settings.mcpServers = [{ name: "a", transport: "stdio", command: ["runner", "--api-key=****"],
+        auth: { type: "env" }, trust: "trusted", working_dir: "D:\\work" }];
 
     // The change dialog keeps every argument whole, and a wrong box saves nothing.
     const saved = [];
-    const command = ["C:\\my tools\\runner.exe", 'say "hi"', "--api-key=****"];
+    const command = ["C:\\my tools\\new\\", 'say "hi"', "one\n\ttwo\\\\three", "--api-key=****"];
     page.kazmaSave = async (url, options) => { saved.push(JSON.parse(options.body)); return {}; };
     settings._fetch = () => {};
     settings._loadList = async (list, request, done) => done(true);
@@ -33,14 +34,22 @@ for (const script of ["mcp", "settings_integrations"]) {
     assert.equal(settings.showMcpModal, true);
     settings.newMcpServer.env = '{"A_KEY": "x"}';
     await settings.saveMcpServer();
-    assert.deepEqual([saved[0].command, saved[0].env], [command, { A_KEY: "x" }]);
+    assert.deepEqual(saved[0], { name: "a", transport: "stdio", command, env: { A_KEY: "x" },
+        auth: { type: "env" }, trust: "trusted", working_dir: "D:\\work" });
     assert.equal(settings.showMcpModal, false);
     settings.openAddMcpServer();
     assert.equal(settings.editingMcp, false);
 
+    // A path typed as Windows writes it is saved as typed, and a number is an argument too.
+    assert.equal(page.parseCommand('C:\\new\\run.exe "D:\\my files\\x" a\\ b').join("|"), "C:\\new\\run.exe|D:\\my files\\x|a b");
+    settings.mcpServers[0].template = ["runner", 8080];
+    settings.changeMcpServer("a");
+    assert.equal(settings.newMcpServer.command, '"runner" "8080"');
+
     const templates = "kazma-ui/kazma_ui/templates/";
-    assert.ok(fs.readFileSync(templates + "settings.html", "utf8").includes(
-        `x-show="s.transport === 'stdio'" x-cloak @click="changeMcpServer(s.name)"`));
+    const settingsPage = fs.readFileSync(templates + "settings.html", "utf8");
+    for (const part of [`x-show="s.transport === 'stdio'" x-cloak @click="changeMcpServer(s.name)"`, "/static/js/mcp.js?",
+        '<textarea id="f-new-mcp-server-command"', ':readonly="editingMcp"', '@click="newMcpServer.auth = {}"']) assert.ok(settingsPage.includes(part), part);
     assert.ok(fs.readFileSync(templates + "mcp.html", "utf8").includes(
         "/settings?tab=mcp&amp;edit={{ server.name|urlencode }}"));
 })().catch(error => { console.error(error); process.exitCode = 1; });

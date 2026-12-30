@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from kazma_core import config_store
 from kazma_core.mcp import secrets
-from kazma_core.mcp.manager import AsyncMCPManager
+from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError
 from kazma_ui.mcp_ui import _probe_server
 
 FAKE = "made-up-456"
@@ -22,7 +22,7 @@ def machine(tmp_path, monkeypatch):
 
     async def spawn(command, **kwargs):
         calls.append((command[1:], kwargs["env"]))
-        raise FileNotFoundError()
+        raise OSError(f"cannot start {command}")
 
     monkeypatch.setattr("kazma_core.security.low_integrity.low_command", lambda cmd, **kw: cmd)
     monkeypatch.setattr("kazma_core.security.process_budget.start_process_async", spawn)
@@ -39,10 +39,11 @@ def machine(tmp_path, monkeypatch):
 async def test_start_and_test_use_the_same_arguments(machine, cfg, caplog):
     _, calls = machine
     server = dict(cfg, name="a")
-    await AsyncMCPManager().connect_from_config([server], quiet=True)
-    await _probe_server(server, "a")
+    with pytest.raises(MCPBridgeError, match="cannot start") as start:
+        await AsyncMCPManager().connect_from_config([server], quiet=True, raise_on_error=True)
+    test = await _probe_server(server, "a")
     assert len(calls) == 2 and calls[0][0] == calls[1][0] and FAKE in str(calls[0][0])
-    assert FAKE not in caplog.text
+    assert FAKE not in f"{start.value} {test} {caplog.text}"
 
 
 async def test_saved_arguments_and_environment(machine, monkeypatch):
@@ -119,7 +120,7 @@ def test_a_change_keeps_a_switched_off_server_off(machine, vault):
 def test_the_change_dialog_gets_the_masked_template_and_auth():
     from kazma_core.agent_runner import KazmaAgent
 
-    server = dict(ARG, command=["runner", "--token=" + FAKE], trust="trusted")
+    server = dict(ARG, command=["runner", "--token=" + FAKE], trust="trusted", auth=dict(ARG["auth"], other=FAKE))
     agent = SimpleNamespace(get_mcp_servers_config=lambda: [server],
                             tools=SimpleNamespace(is_server_connected=lambda _: False))
     (row,) = KazmaAgent.get_mcp_servers(agent)
@@ -140,3 +141,53 @@ def test_a_resolved_key_stays_hidden_under_a_generic_option(vault):
     resolved = secrets.resolve(server)
     assert resolved["command"] == ["runner", "--input=" + FAKE]
     assert secrets.masked(resolved)["command"] == ["runner", "--input=****"]
+
+
+@pytest.fixture
+def opened(machine, monkeypatch):
+    """Save a server with its keys in a vault; what the change dialog gets for it, and what a start would use."""
+    from kazma_core.agent_runner import KazmaAgent
+    from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
+
+    monkeypatch.setenv("KAZMA_VAULT_KEY", "0f" * 32)
+    monkeypatch.setattr("kazma_core.security.vault._vault_init_attempted", False)
+    store, _ = machine
+
+    def save(server):
+        upsert_mcp_server({"name": "a", **server}, yaml_path=store._yaml_path)
+        listed = list_mcp_servers(yaml_path=store._yaml_path)
+        agent = SimpleNamespace(get_mcp_servers_config=lambda: listed,
+                                tools=SimpleNamespace(is_server_connected=lambda _: False))
+        (row,) = KazmaAgent.get_mcp_servers(agent)
+        return {"command": row["template"], "env": row["env"]}
+
+    return save, lambda: {k: secrets.resolve(list_mcp_servers(yaml_path=store._yaml_path)[0])[k] for k in ("command", "env")}
+
+
+MONGO = {"command": ["pkg", "--api-key=made-up-1", "--token=made-up-2", "mongodb://u:made-up-3@h/a", "--to=mongodb://u:made-up-4@h/b"],
+         "env": {"MDB_MCP_CONNECTION_STRING": "mongodb://u:made-up-5@h/db"}}
+
+
+def test_a_hidden_value_under_an_ordinary_name_stays_and_the_change_is_saved(opened):
+    save, used = opened
+    shown = save(MONGO)
+    assert "made-up" not in str(shown)
+    save({**shown, "command": ["pkg", "-v", *shown["command"][1:]]})
+    assert used() == {**MONGO, "command": ["pkg", "-v", *MONGO["command"][1:]]}
+
+
+@pytest.mark.parametrize("edit", [
+    {"env": {"OTHER": "****"}}, {"env": {"OTHER_KEY": "****"}},
+    {"command": ["pkg", "-v", "--api-key=****", "--token=****", "--more ****"]},
+], ids=["renamed", "renamed to a key's name", "stars inside an argument"])
+def test_a_refused_change_leaves_every_key_as_it_was(opened, edit):
+    save, used = opened
+    shown = save(MONGO)
+    with pytest.raises(ValueError, match="Enter that key again"):
+        save({**shown, **edit})
+    assert used() == MONGO
+
+
+def test_the_change_dialog_keeps_the_folder_a_server_follows(opened):
+    follows = {"command": ["pkg", "${KAZMA_ACTIVE_WORKSPACE}"], "env": {"ROOT": "${KAZMA_ACTIVE_WORKSPACE}"}}
+    assert opened[0](follows) == follows

@@ -24,7 +24,7 @@
             if (!s || s.transport !== 'stdio') return;
             this.newMcpServer = { name, transport: s.transport, working_dir: s.working_dir, auth: s.auth,
                 trust: s.trust, env: JSON.stringify(s.env || {}),
-                command: (s.template || s.command).map(arg => JSON.stringify(arg)).join(' ') };
+                command: (s.template || s.command).map(arg => '"' + String(arg).replace(/["\\]/g, '\\$&') + '"').join(' ') };
             this.editingMcp = true;
             this.showMcpModal = true;
         },

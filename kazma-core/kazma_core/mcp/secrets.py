@@ -58,6 +58,7 @@ __all__ = [
     "resolve",
     "secret_values",
     "stdio_command",
+    "unmatched_key",
 ]
 
 logger = logging.getLogger(__name__)
@@ -154,7 +155,7 @@ def _secret_paths(server: dict[str, Any]) -> list[FieldPath]:
     if isinstance(env, dict):
         for key, value in env.items():
             if isinstance(key, str) and (_secret_name(key) or _url_has_password(value) or _is_ref(value)
-                                         or _holds_token(value)):
+                                         or _holds_token(value) or value == MASK):
                 paths.append(("env", key))
     auth = server.get("auth")
     if isinstance(auth, dict):
@@ -254,6 +255,15 @@ def _vault() -> Any:
     return _try_get_vault()
 
 
+def unmatched_key() -> Exception:
+    """The refusal of a hidden key (``****``) Kazma can't tell the saved value of."""
+    from kazma_core.config_store import _said
+    from kazma_core.settings_validation import SettingRejected
+
+    return SettingRejected(_said("settings.mcp_key_retype", "Kazma could not match a hidden key (****) to the "
+                                 "saved one. Enter that key again."))
+
+
 def _stored_places(command: Any, previous: Any) -> dict[FieldPath, FieldPath]:
     """Where each secret of an edited *command* stands in the stored one: found by its
     option (``--api-key``), never by its position, which every argument put in or taken
@@ -279,7 +289,7 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
 
     *previous* is what is stored for the same server now (pointers
     unresolved): a masked (``****``) or empty secret keeps it, one in the command
-    by its option (:func:`_stored_places`); a masked one with no match there is
+    by its option (:func:`_stored_places`); a masked one with no match is
     refused, never guessed. Without a vault
     a secret stays as it is, with one warning; a pointer to another server's
     secret (a copied configuration) is copied to this server's own name.
@@ -293,10 +303,8 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
         ForeignVaultPointer,
         _store_config_secret,
         _vault_entry_name,
-        _said,
         is_masked_secret_placeholder,
     )
-    from kazma_core.settings_validation import SettingRejected
 
     global _warned_no_vault
     out = copy.deepcopy(server)
@@ -317,9 +325,9 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
             continue
         if not isinstance(value, str) or not value or is_masked_secret_placeholder(value):
             at = places.get(path) if path[0] == "command" else path
-            if previous and value and (at is None or (vault is not None and moved.get(_get(previous, at)) == "")):
-                raise SettingRejected(_said("settings.mcp_key_retype", "Kazma could not match a hidden key (****) "
-                                            "in the command to the saved one. Enter that key again."))
+            if previous and value and (at is None or not _get(previous, at)
+                                       or (vault is not None and moved.get(_get(previous, at)) == "")):
+                raise unmatched_key()
             kept = _get(previous, at) if previous and at else None
             if not (isinstance(kept, str) and kept and not is_masked_secret_placeholder(kept)):
                 _set(out, path, "")  # never store the stars

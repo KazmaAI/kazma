@@ -706,17 +706,18 @@ class KazmaAgent:
             # The MCP page showed the stored `kazma-data/workspace` of an old
             # config over a server running on the install folder (2026-10-02).
             shown = masked(apply_workspace_to_server_config(s) if is_workspace_bound_server(s) else s)
+            stored = masked(s)  # what the change dialog edits: the folder's placeholder stays
             result.append(
                 {
                     "name": name,
                     "transport": shown.get("transport", "stdio"),
                     "command": shown.get("command", []),
-                    "template": masked(s).get("command", []),
+                    "template": stored.get("command", []),
                     "auth": {k: v for k, v in (shown.get("auth") or {}).items() if k in ("type", "name", "value")}
                     if shown.get("transport", "stdio") == "stdio" else {},
                     "trust": s.get("trust", "approval_required"),
                     "url": shown.get("url", ""),
-                    "env": shown.get("env", {}),
+                    "env": stored.get("env", {}),
                     "working_dir": s.get("working_dir"),
                     # Settings' switch shows it; without it the switch read
                     # every server as on, and "off, then on" sent off twice.

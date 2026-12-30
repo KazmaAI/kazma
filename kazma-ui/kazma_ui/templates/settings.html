@@ -2180,7 +2180,7 @@
                 </div>
                 <div class="form-group" x-show="newMcpServer.transport === 'stdio'" x-cloak>
                     <label for="f-new-mcp-server-command">{{ t('settings.command_space_separated') }}</label>
-                    <input id="f-new-mcp-server-command" type="text" class="form-input" x-model="newMcpServer.command" translate="no" placeholder="npx -y @modelcontextprotocol/server-filesystem /tmp">
+                    <textarea id="f-new-mcp-server-command" rows="3" class="form-textarea" x-model="newMcpServer.command" translate="no" placeholder="npx -y @modelcontextprotocol/server-filesystem /tmp"></textarea>
                 </div>
                 <div class="form-group" x-show="newMcpServer.transport === 'sse'" x-cloak>
                     <label for="f-new-mcp-server-url">{{ t('settings.url') }}</label>
