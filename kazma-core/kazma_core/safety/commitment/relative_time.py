@@ -907,10 +907,11 @@ def parse_time_expressions(
             ))
 
     if delays and exprs and exprs[0].kind == "calendar":  # "remind me to buy milk for tomorrow in an hour": the day is the errand's
-        folded = fold_for_search(norm)
-        left, _, right = folded.partition(fold_for_search(exprs[0].phrase))
-        *told, left = _RE_ASKED.split(left)
-        if _RE_TO_ASK.fullmatch(folded.partition(delays[0].phrase)[2] + " remind") and not _RE_TO_ASK.match(left + (" remind" if told else right)):
+        left, _, right = (folded := fold_for_search(norm)).partition(fold_for_search(exprs[0].phrase))
+        *told, left = _RE_ASKED.split(left)  # "Remind me for tomorrow", "Thanks! Tomorrow at 9 remind me", "set an alarm for tomorrow": the reminder's own day
+        beside = left if told else re.split(r"[.!?؟:;؛،,]", left)[-1] + "|" + _RE_ASKED.split(right)[0] if _RE_ASKED.search(right) else ""
+        beside = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b|\b[وف]?ت?$", "", beside)
+        if _RE_TO_ASK.fullmatch(folded.partition(delays[0].phrase)[2] + " remind") and not _RE_TO_ASK.fullmatch(beside + " remind"):
             return delays + exprs + lengths
     return exprs + delays + lengths
 
