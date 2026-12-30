@@ -121,7 +121,8 @@ _PAST_EN = re.compile(
 )
 _PAST_AR = re.compile(
     r"(?:^|\s)(?:قلت|قلتلك|قلنا|كان|كانت|كنت|كنا|كانو|كانوا|سولفنا|تكلمنا|حكيت|ذكرت|سالت|طلبت|"
-    r"قررنا|قررت|غيرنا|غيرت|حجزنا|اشترينا|امس|امبارح|مبارح|البارحه|البارح|الماضي|اللي فات|اللي طاف|قبل|منذ)"
+    r"قررنا|قررت|غيرنا|غيرت|حجزنا|اشترينا|امس|امبارح|مبارح|البارحه|البارح|الماضي|السنه الماضيه|"
+    r"اللي (?:فات|طاف|راح)ت?|قبل|منذ)"
     r"(?=\s|$|[؟?.,،])"
 )
 #: About what was said, not what was true: "what did I tell you".
@@ -279,11 +280,18 @@ _THIS_YEAR = frozenset({
     "this year", "هالسنه", "هذي السنه", "هذه السنه", "السنه هذي", "السنه هذه",
     "هذا العام", "العام هذا", "هالعام",
 })
+_LAST_WEEK_AR = ("الاسبوع الماضي", "الاسبوع اللي فات", "الاسبوع اللي طاف", "الاسبوع اللي راح", "الاسبوع السابق")
+_LAST_MONTH_AR = ("الشهر الماضي", "الشهر اللي فات", "الشهر اللي طاف", "الشهر اللي راح", "الشهر السابق")
+_LAST_YEAR_AR = (
+    "العام الماضي", "العام اللي طاف", "العام اللي راح", "العام اللي فات",
+    "السنه الماضيه", "السنه اللي طافت", "السنه اللي راحت", "السنه اللي فاتت",
+    "السنه الماضي", "السنه اللي طاف", "السنه اللي راح", "السنه اللي فات",
+)
 _AR_RELATIVE = re.compile(
     r"(?:^|\s)(اول امس|امس الاول|اول امبارح|قبل امس|قبل امبارح|اول البارحه|قبل البارحه|اول البارح|"
-    r"قبل البارح|امس|امبارح|مبارح|البارحه|البارح|الاسبوع الماضي|الاسبوع اللي فات|الاسبوع اللي طاف|الاسبوع السابق|"
-    r"الشهر الماضي|الشهر اللي فات|الشهر اللي طاف|الشهر السابق|السنه الماضيه|السنه اللي فاتت|"
-    r"العام الماضي|هالاسبوع|هذا الاسبوع|هالشهر|هذا الشهر|هالسنه|هذي السنه|هذه السنه|"
+    r"قبل البارح|امس|امبارح|مبارح|البارحه|البارح|"
+    rf"{'|'.join((*_LAST_WEEK_AR, *_LAST_MONTH_AR, *_LAST_YEAR_AR))}|"
+    r"هالاسبوع|هذا الاسبوع|هالشهر|هذا الشهر|هالسنه|هذي السنه|هذه السنه|"
     r"السنه هذي|السنه هذه|هذا العام|العام هذا|هالعام)(?=\s|$|[؟?.,،])"
 )
 #: A counted stretch ending today: "آخر عشر أيام", "الأيام العشرة الماضية",
@@ -315,9 +323,6 @@ _SPAN_AR_FEW = (
 )
 #: "آخر خمس أيام من الشهر الماضي": the stretch is tied to the previous month.
 #: The same phrases :func:`_last_month_phrases` skips when they only close it.
-_LAST_MONTH_AR = (
-    "الشهر الماضي", "الشهر اللي فات", "الشهر اللي طاف", "الشهر اللي راح", "الشهر السابق",
-)
 _OF_LAST_MONTH_AR = re.compile(r"\sمن\s(?:" + "|".join(_LAST_MONTH_AR) + ")" + _SPAN_EDGE)
 #: "آخر كم أسبوع من المدرسة": كم-as-a-few tied to a noun that is not a time.
 _OF_A_THING_AR = re.compile(r"\sمن(?=\s|$)")
@@ -459,17 +464,16 @@ def _relative(phrase: str, today: datetime, now: float, zone: Any) -> tuple[floa
         return (start_today - timedelta(days=2)).timestamp(), (start_today - timedelta(days=1)).timestamp()
     if p in ("yesterday", "امس", "امبارح", "مبارح", "البارحه", "البارح"):
         return (start_today - timedelta(days=1)).timestamp(), start_today.timestamp()
-    if p in ("last week", "past week", "الاسبوع الماضي", "الاسبوع اللي فات", "الاسبوع اللي طاف",
-             "الاسبوع السابق"):
+    if p in ("last week", "past week") or p in _LAST_WEEK_AR:
         return (start_today - timedelta(days=7)).timestamp(), start_today.timestamp()
     if p in ("this week", "هالاسبوع", "هذا الاسبوع"):
         return (start_today - timedelta(days=6)).timestamp(), now + 1.0
-    if p in ("last month", "past month", "الشهر الماضي", "الشهر اللي فات", "الشهر اللي طاف", "الشهر السابق"):
+    if p in ("last month", "past month") or p in _LAST_MONTH_AR:
         year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
         return _month_span(year, month, zone)
     if p in ("this month", "هالشهر", "هذا الشهر"):
         return _month_span(today.year, today.month, zone)[0], now + 1.0
-    if p in ("last year", "السنه الماضيه", "السنه اللي فاتت", "العام الماضي"):
+    if p == "last year" or p in _LAST_YEAR_AR:
         return datetime(today.year - 1, 1, 1, tzinfo=zone).timestamp(), datetime(
             today.year, 1, 1, tzinfo=zone).timestamp()
     # This year: the phrases in _THIS_YEAR ("هالسنه", "السنة هذي", "هذه السنة",
@@ -778,11 +782,11 @@ def _note_loose_years(
     en_cut = _topic_cut(text, arabic=False)
     ar_cut = _topic_cut(folded, arabic=True)
     for match in _YEAR_EN.finditer(text):
-        if _before_topic(match.start(), en_cut):
+        if _before_topic(match.start(), en_cut) or _direct_topic(text, match):
             continue
         took(*_year_span(int(match.group(1)), zone), match.group(0))
     for match in _YEAR_AR.finditer(folded):
-        if _before_topic(match.start(), ar_cut):
+        if _before_topic(match.start(), ar_cut) or _direct_topic(folded, match):
             continue
         took(*_year_span(int(match.group(1)), zone), match.group(0).strip())
 
@@ -798,12 +802,24 @@ def _take_when_said(
     names that month's last days."""
     en_ties = _last_month_tie_spans(text, arabic=False)
     ar_ties = _last_month_tie_spans(folded, arabic=True)
+    # In "آخر خمس أيام من الأسبوع الماضي", من means "of".
+    ties_with_min = {m.end() + 1 for m, _ in _counted_spans(folded, arabic=True)} if " من " in folded else set()
+
+    def relative(m: re.Match[str], ties: list[tuple[int, int]]) -> None:
+        first, last = m.span(1)
+        closes = _span_inside(first, last, ties)
+        start, end = _relative(m[1].lower(), today, now, zone)
+        head = _SINCE.search(m.string, max(0, first - 16), first)
+        tail = _THROUGH_TODAY.match(m.string, last)
+        if not closes and head and head.start() not in ties_with_min and (head[1].lower() != "from" or tail):
+            first, last = head.start(), tail.end() if tail else last
+            end = now + 1
+        took(start, end, m.string[first:last], window=not closes)
+
     for m in _RELATIVE_EN.finditer(text):
-        closes = _span_inside(m.start(1), m.end(1), en_ties)
-        took(*_relative(m.group(1).lower(), today, now, zone), m.group(1), window=not closes)
+        relative(m, en_ties)
     for m in _AR_RELATIVE.finditer(folded):
-        closes = _span_inside(m.start(1), m.end(1), ar_ties)
-        took(*_relative(m.group(1), today, now, zone), m.group(1), window=not closes)
+        relative(m, ar_ties)
     for m in _AGO_EN.finditer(text):
         raw = m.group(1).lower()
         count = float(raw) if raw.isdigit() else float(_EN_NUMBERS.get(raw, 1))
@@ -854,7 +870,7 @@ def _take_months(
         at = _month_name_at(m, (1, 3, 6, 7))
         if stretch_owns and not _closes_counted_stretch(at, tied_en):
             continue
-        if _recorded_when_said(_WHEN_MONTH_EN, m.start(), en_cut, text):
+        if _recorded_when_said(_WHEN_MONTH_EN, m.start(), en_cut, text) or _direct_topic(text, m):
             continue
         name = next(g for g in (m.group(1), m.group(3), m.group(6), m.group(7)) if g)
         year = m.group(2) or m.group(4)
@@ -863,11 +879,142 @@ def _take_months(
     for m in _ar_month_re().finditer(folded):
         if stretch_owns and not _closes_counted_stretch(m.start(1), tied_ar):
             continue
-        if _recorded_when_said(when_ar, m.start(), ar_cut, folded):
+        if _recorded_when_said(when_ar, m.start(), ar_cut, folded) or _direct_topic(folded, m):
             continue
         took(*_latest_month(_AR_MONTH_CACHE[m.group(1)], int(m.group(2)) if m.group(2) else None,
                             today, zone), m.group(0).strip())
     _note_loose_years(text, folded, zone, took, stretch_owns=stretch_owns)
+
+
+_ACTIVITY = re.compile(r"\b(?:my (?:trips|purchases|visits)|رحلاتي|مشترياتي|زياراتي|صرفت|visited|met|since)\b")
+_PRESENT_ASK = re.compile(r"\b(?:do i|do we|can i|can we|عندي|عندنا)\b")
+_SINCE = re.compile(r"\b(since|from|منذ|من) (?:the |يوم )?$", re.I)
+_EXTRA_YEAR = re.compile(r"(?:[,،] ?| (?:of|in|عام|سنه) )(\d{4})\b")
+_THROUGH_TODAY = re.compile(
+    r" (?:until|to|through|till) (?:today|now)\b| (?:ل|الي|حتي|لين|لحد) (?:اليوم|الان|الحين)\b", re.I)
+_MONTH_NAMES = _MONTH_WORDS + "|" + "|".join(k for k in _AR_MONTHS_RAW if not set(k) & _FOLDED_AWAY)
+_CALENDAR = re.compile(rf"\b(?:{_MONTH_NAMES})\b|\d[./-]\d")
+_OPEN_MONTH = re.compile(
+    rf"\b(since|from|منذ|من) (?:(?:شهر )?({_MONTH_NAMES})\b(?: ((?:19|20)\d\d)\b)?"
+    r"|(?:the year |عام |سنه )?((?:19|20)\d\d)\b)"
+)
+_DATE_TOPIC = re.compile(
+    r"\b(?:about|عن|part|version|project|phone|number|الجزء|النسخه|مشروع|رقم) (?:the |يوم |شهر )?$", re.I
+)
+
+
+def _direct_topic(text: str, match: re.Match[str]) -> bool:
+    """'About March 2024' names the topic. 'Talk about in June' names the time."""
+    if match[0].lstrip().lower().startswith(("in ", "during ", "في ", "خلال ")):
+        return False
+    at = match.start() + int(match[0].startswith(" "))
+    return bool(_DATE_TOPIC.search(text, max(0, at - 24), at))
+
+
+def _question_days(text: str):
+    """Share the written forms with facts. A question needs a single reading."""
+    if not re.search(r"\d", text):
+        return
+    ar = _said_words()
+    assert ar.num_month is not None
+    for pattern, months, day, month in (
+        (_NUM_MONTH_EN, _EN_MONTHS, 1, 2), (_MONTH_NUM_EN, _EN_MONTHS, 2, 1),
+        (ar.num_month, ar.months, 1, 2),
+    ):
+        for m in pattern.finditer(text):
+            if not m.start() or not text[m.start() - 1].isalnum():
+                yield m, m[3], months[m[month]], int(m[day])
+    arabic = _ARABIC_RUN.search(text)
+    for m in _NUMERIC_DAY.finditer(text):
+        if m[1]:
+            if m[3]:
+                yield m, m[1], int(m[2]), int(m[3])
+            continue
+        if "." in m[0] and not m[6]:  # a decimal amount
+            continue
+        first, second = int(m[4]), int(m[5])
+        if arabic or first > 12 or first == second:
+            yield m, m[6], second, first
+        elif second > 12:
+            yield m, m[6], first, second
+        else:
+            yield m, m[6], 0, 0
+
+
+def _latest_day(year: str | None, month: int, day: int, today: datetime) -> datetime | None:
+    """The latest local midnight, including leap days across a skipped century."""
+    if year:
+        years = (int(year),) if len(year) == 4 else ()
+    else:
+        years = range(today.year, today.year - 9, -1)
+    for y in years:
+        try:
+            start = datetime(y, month, day, tzinfo=today.tzinfo)
+        except ValueError:
+            if (month, day) != (2, 29):
+                break
+        else:
+            if start <= today:
+                return start
+    return None
+
+
+def _take_specific(original: str, text: str, today: datetime, now: float, took: Any) -> str:
+    """Consume a written day or an open period before reading broader periods.
+
+    A doubtful day still owns its month and year. Keep dates that name
+    the topic out of the time words, leaving other periods available.
+    """
+    days = _question_days(text)
+    item = next(days, None)
+    if item:
+        m, year, month, day = item
+        cut = min(c for c in (_topic_cut(text, arabic=False), _topic_cut(text, arabic=True), len(text)) if c is not None)
+        if next(days, None):
+            # Only the dates before the topic compete for the window.
+            text = text[:cut]
+            days = _question_days(text)
+            item = next(days, None)
+            if not item or next(days, None):
+                return text if not item else ""
+            m, year, month, day = item
+        stop = m.end()
+        extra = _EXTRA_YEAR.match(text, stop)
+        if extra and not year:
+            year, stop = extra[1], extra.end()
+        before, after = text[:m.start()], text[stop:]
+        head = _SINCE.search(before)
+        if (_DATE_TOPIC.search(before) or "?" in before or "؟" in before
+                or before.endswith(("$", "+", "-", "/", ".", "["))
+                or after.startswith(("'s", "’s", "-", "/"))
+                or re.match(r"(?:[.,،] ?\d| \d{4}\b)", after)
+                or m.start() >= cut):
+            return before + after
+        start = _latest_day(year, month, day, today)
+        at = head.start() if head else m.start()
+        if not head and before.endswith("يوم "):
+            at -= len("يوم ")
+        prefix = head[1] if head else ""
+    else:
+        m = _OPEN_MONTH.search(text)
+        if not m or (m[1] == "من" and next(_counted_spans(text, arabic=True), None)):
+            return text
+        before, after = text[:m.start()], text[m.end():]
+        if _DATE_TOPIC.search(before) or not _before_topic(m.start(), _topic_cut(text, arabic=False)):
+            return text
+        month = _EN_MONTHS.get(m[2]) or _said_words().months.get(m[2], 1)
+        start = _latest_day(m[3] or m[4], month, 1, today)
+        at, prefix = m.start(), m[1]
+        stop = m.end()
+    tail = _THROUGH_TODAY.match(after)
+    if not item and prefix == "from" and not tail:
+        return text
+    end = stop + (tail.end() if tail else 0)
+    if start:
+        opened = prefix in ("since", "منذ", "من") or tail
+        until = now + 1 if opened else (start + timedelta(days=1)).timestamp()
+        took(start.timestamp(), until, original[at:end] if original.isascii() else text[at:end])
+    return text[:at] + text[end:]
 
 
 def read_time(question: str, *, now: float, zone: Any, past: bool | None = None) -> TimeAsk | None:
@@ -884,8 +1031,14 @@ def read_time(question: str, *, now: float, zone: Any, past: bool | None = None)
     today = datetime.fromtimestamp(now, zone)
     if past is None:
         past = bool(_PAST_EN.search(text) or _PAST_AR.search(folded))
+        if not past:
+            clause = re.split(r"[?؟]", folded, maxsplit=1)[0]
+            past = bool((_ACTIVITY.search(clause) or _TOLD_DONE.search(clause) or _THROUGH_TODAY.search(clause))
+                        and (_CALENDAR.search(clause) or _OPEN_MONTH.search(clause))
+                        and not (_TO_COME.search(clause) or _PRESENT_ASK.search(clause)))
     said = bool(_SAID_EN.search(text) or _SAID_AR.search(folded))
     spans: list[str] = []
+    calendar_words = None
     start = end = None
 
     def took(a: float, b: float, words: str, *, window: bool = True) -> None:
@@ -900,11 +1053,14 @@ def read_time(question: str, *, now: float, zone: Any, past: bool | None = None)
         # then a month or year that is the period. A "last month" that only
         # closes a stretch does not set the window (_take_when_said). A
         # month or year the stretch overrode stays a search word.
-        _take_when_said(text, folded, today, now, zone, took)
-        _take_when_said_calendar(text, folded, today, zone, took)
+        rest = _take_specific(text, folded, today, now, took)
+        calendar_words = spans[0] if spans else None
+        plain = text if rest == folded else rest
+        _take_when_said(plain, rest, today, now, zone, took)
+        _take_when_said_calendar(plain, rest, today, zone, took)
         held = start is not None
-        _note_counted(text, folded, today, now, zone, took)
-        _take_months(text, folded, today, zone, took, stretch_owns=not held and start is not None)
+        _note_counted(plain, rest, today, now, zone, took)
+        _take_months(plain, rest, today, zone, took, stretch_owns=not held and start is not None)
     history = bool(_HISTORY_EN.search(text) or _HISTORY_AR.search(folded))
     for m in _HISTORY_EN.finditer(text):
         spans.append(m.group(0))
@@ -922,7 +1078,7 @@ def read_time(question: str, *, now: float, zone: Any, past: bool | None = None)
         return None
     from kazma_core.memory.query_terms import closed_word, content_terms
 
-    words = {w for span in (*spans, *now_words) for w in content_terms(span)}
+    words = {w for span in (*spans, *now_words) for w in content_terms(span, digits=span == calendar_words)}
     # A time word as the question wrote it, behind its prefix ("باكتوبر"):
     # the question's content word recall leaves out is that one.
     vocabulary = _ar_time_words()
