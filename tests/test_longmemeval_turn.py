@@ -173,7 +173,8 @@ def test_the_turn_opens_a_cut_memory_whole_with_memory_read(scripts, quiet):
     # a run that kept only the names could not say what a turn looked for).
     [call] = outcome.usage["tool_calls"]
     assert call["tool"] == "memory_read" and call["arguments"] == {"id": re.search(
-        r"memory_read\(\"(e_[0-9a-f]{8,})\"\)", seen["block"]).group(1)} and call["found"] > 0
+        r"memory_read\(\"(e_[0-9a-f]{8,})\"\)", seen["block"]).group(1)} and call["characters"] > 0
+    assert call["matching_ids"] == call["new_passages"] == 1
     assert outcome.usage["prompt_tokens"] == 220 and outcome.usage["prompt_cache_hit_tokens"] == 120
     assert outcome.usage["reasoning_tokens"] == 4 and outcome.usage["failed_calls"] == 0
     # Nothing is left behind: the store, its address, the setting.

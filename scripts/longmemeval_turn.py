@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -176,6 +178,32 @@ class CountingClient:
             raise
 
 
+def _passages(tool: str, text: str) -> Iterator[tuple[str, str]]:
+    """Read only the product's result fields, never ids mentioned inside a search hit."""
+    from kazma_core.safety.prompt_fence import fence_spans
+
+    spans = fence_spans(text)
+    body = text[slice(*spans[0][2:])] if spans else text
+    if tool == "memory_search":
+        try:
+            hits = json.loads(body[body.index("["):])
+        except (ValueError, RecursionError):
+            return
+        for hit in hits:
+            if isinstance(hit, dict):
+                yield str(hit.get("id")), str(hit.get("content") or "")
+    elif tool == "memory_read" and spans:
+        header = re.match(r"(?:Memory|الذاكرة) (\S+):", text)
+        if header:
+            yield header[1], body
+    elif tool == "memory_list":
+        for line in body.splitlines():
+            passage, _, tail = line.rpartition(" (")
+            kind, _, mid = tail.removesuffix(")").partition(" ")
+            if line.startswith("- [") and kind in ("conversation", "fact"):
+                yield mid, passage.partition("] ")[2]
+
+
 class MemoryTools:
     """Kazma's memory tools (``register_memory_tools``), offering and running
     only ``TOOLS``; each call counted by name, and kept with its arguments and
@@ -184,7 +212,7 @@ class MemoryTools:
     step 0, 2026-12: a run that recorded only the names could not say what a
     turn looked for)."""
 
-    def __init__(self) -> None:
+    def __init__(self, client: CountingClient | None = None) -> None:
         from kazma_core.agent.tool_builtins.memory import register_memory_tools
         from kazma_core.agent.tool_registry import LocalToolRegistry
 
@@ -192,6 +220,9 @@ class MemoryTools:
         register_memory_tools(self.registry)
         self.used: Counter[str] = Counter()
         self.calls: list[dict[str, Any]] = []
+        self.client = client
+        self.known: set[str] = set()
+        self.seen: set[str] = set()
 
     def definitions(self) -> list[dict[str, Any]]:
         return [d for d in self.registry.get_tool_definitions() if d["function"]["name"] in TOOLS]
@@ -200,15 +231,21 @@ class MemoryTools:
         call: dict[str, Any] = {"tool": tool_name, "arguments": dict(arguments or {})}
         self.calls.append(call)
         if tool_name not in TOOLS:
-            call["refused"] = True
-            return {"content": f"Error: {tool_name} is not offered in this turn.", "is_error": True,
+            reply = {"content": f"Error: {tool_name} is not offered in this turn.", "is_error": True,
                     "refused": True}
-        self.used[tool_name] += 1
-        reply = await self.registry.execute(tool_name, arguments)
+        else:
+            self.used[tool_name] += 1
+            reply = await self.registry.execute(tool_name, arguments)
         content = reply.get("content") if isinstance(reply, dict) else reply
-        call["found"] = len(str(content or ""))
-        if isinstance(reply, dict) and reply.get("is_error"):
-            call["error"] = True
+        text = str(content or "")
+        flags = reply if isinstance(reply, dict) else {}
+        call.update(characters=len(text), error=bool(flags.get("is_error")), refused=bool(flags.get("refused")))
+        hits = [] if call["error"] or call["refused"] else [
+            (mid, words.strip()) for mid, words in _passages(tool_name, text) if mid in self.known]
+        block = self.client.recall_block if self.client else ""
+        new = {s for _, s in hits if s and s not in block and s not in self.seen}
+        call.update(matching_ids=len({mid for mid, _ in hits}), new_passages=len(new))
+        self.seen.update(new)
         return reply
 
 
@@ -249,7 +286,7 @@ def reader_client(*, model: str, base_url: str, key: str, preset: str | None = N
 
 
 @contextlib.contextmanager
-def _private_memory(seed: Callable[[sqlite3.Connection], Any]) -> Iterator[str]:
+def _private_memory(seed: Callable[[sqlite3.Connection], Any], tools: MemoryTools) -> Iterator[str]:
     """A memory database of the turn's own, seeded, as ``primary_memory_db``;
     removed afterwards."""
     from kazma_core.memory.schema_v2 import ensure_primary_schema
@@ -262,6 +299,8 @@ def _private_memory(seed: Callable[[sqlite3.Connection], Any]) -> Iterator[str]:
     try:
         ensure_primary_schema(conn)
         seed(conn)
+        tools.known.update(row[0] for row in conn.execute(
+            "SELECT id FROM episodes UNION ALL SELECT id FROM beliefs UNION ALL SELECT id FROM memory_summaries"))
         conn.commit()
     finally:
         conn.close()
@@ -377,9 +416,9 @@ async def run_turn(question: str, *, now: float, tenant: str, seed: Callable[[sq
 
     async with _ONE_TURN:
         client.reset()
-        tools = MemoryTools()
+        tools = MemoryTools(client)
         started = time.perf_counter()
-        with _private_memory(seed), _at_the_questions_time(now, client), _reasoning_setting(reasoning):
+        with _private_memory(seed, tools), _at_the_questions_time(now, client), _reasoning_setting(reasoning):
             graph = build_supervisor_graph(
                 llm=client, system_prompt=system_prompt, tool_definitions=tools.definitions(),
                 tool_executor=tools, cost_breaker=cost_breaker or create_cost_breaker(),
@@ -395,7 +434,7 @@ async def run_turn(question: str, *, now: float, tenant: str, seed: Callable[[sq
             **{k: int(v) for k, v in client.usage.items()},
             "failed_calls": len(client.errors),
             "tools": dict(sorted(tools.used.items())),
-            "tool_calls": tools.calls,
+            "tool_calls": tools.calls, "tool_calls_version": 2,
             "seconds": round(time.perf_counter() - started, 2),
         }
         # A call the supervisor retried and got past is counted, not the

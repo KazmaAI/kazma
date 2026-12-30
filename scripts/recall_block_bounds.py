@@ -437,6 +437,7 @@ def _cmd_longmemeval(data: Path, variants: list[str], *, answer_with: str | None
         out["answers"] = _answer(lme, data, by_id, blocks, answer_with)
         for name, row in out["answers"]["variants"].items():
             report[name]["answered"] = row["answered"]
+            report[name].update(out["answers"]["comparison"])
     return out
 
 
@@ -490,11 +491,15 @@ def _answer(lme: Any, data: Path, by_id: dict[str, Any], blocks: dict[str, dict[
                 fresh["calls"] += 1
                 fresh["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
                 fresh["completion_tokens"] += int(usage.get("completion_tokens", 0))
-    result: dict[str, Any] = {"model": model, "new_calls": fresh, "variants": {}}
+    verdicts = {k: lme._judge_word(entry.get("verdict")) for k, entry in cache.items()
+                if str(entry.get("hypothesis") or "").strip() and "error" not in (entry.get("judge_usage") or {})}
+    ids = {qid for by_q in blocks.values() for qid in by_q}
+    paired = [q for q in ids if all(q in v and verdicts.get(job_key(q, v[q])) is not None for v in blocks.values())]
+    result: dict[str, Any] = {"model": model, "new_calls": fresh, "variants": {}, "version": 2,
+                              "comparison": lme._comparison(len(paired), len(ids))}
     for name, per_q in blocks.items():
-        right = {qid: str(cache[job_key(qid, block)].get("verdict", "")).strip().lower().startswith("yes")
-                 for qid, block in per_q.items()}
-        result["variants"][name] = {"answered": round(sum(right.values()) / len(right), 4),
+        right = {q: verdicts[job_key(q, per_q[q])] for q in paired}
+        result["variants"][name] = {"answered": round(sum(right.values()) / len(right), 4) if right else None,
                                     "right": sorted(q for q, ok in right.items() if ok)}
     return result
 
