@@ -772,6 +772,8 @@ def test_write_scenarios_only_improve(writes_report):
         "the write scenarios changed: python scripts/memory_bench.py lock --rebaseline")
     assert writes_report["llm_recording"]["sha256"] == locked["recording"]["sha256"], (
         "the recording changed: python scripts/memory_bench.py lock --new-recording \"why\"")
+    # A case taken out leaves every share at 1.0, so the number of cases is held too.
+    assert writes_report["groups"]["overall"]["scenarios"] >= 67
     why = {r["id"]: r["problems"] for r in writes_report["results"]}
     newly = sorted(set(writes_report["failing"]) - set(locked["failing"]))
     fixed = sorted(set(locked["failing"]) - set(writes_report["failing"]))
