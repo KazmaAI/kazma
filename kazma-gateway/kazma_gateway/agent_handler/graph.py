@@ -2401,7 +2401,8 @@ def create_graph_handler(
                     graph, config, list(state.get("messages") or []), msg.text or "", new_turn_uid()
                 )
                 if rebuilt:
-                    state = {**state, "messages": rebuilt}
+                    state = {**state, "messages": rebuilt, "turn_uid": uid_of(rebuilt[-1]),
+                             "turn_sent_at": msg.timestamp}
             except Exception as _e:
                 logger.debug("[agent-handler] history restore skipped: %s", _e)
                 # Legacy fallback

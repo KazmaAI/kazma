@@ -1508,6 +1508,8 @@ def create_sse_chat_router(
             )
         )
         input_state["messages"] = messages
+        input_state["turn_uid"] = _turn_uid
+        input_state["turn_sent_at"] = datetime.fromisoformat(_ts).timestamp()
         # Web has no inbound telegram chat_id. Stamp operator Telegram on
         # `_gateway` so schedule_task captures a deliverable target (the
         # gateway path already writes this block; SSE used not to).

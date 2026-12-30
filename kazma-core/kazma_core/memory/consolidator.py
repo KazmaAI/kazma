@@ -243,6 +243,8 @@ def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool
     # Which turn it is (2026-12): the id its user message was given when it
     # was accepted; "" for a checkpoint from before ids.
     turn_uid = str(post.get("turn_uid") or "")
+    if values.get("turn_uid") and values["turn_uid"] != turn_uid:
+        return False  # a trimmed history can reuse the previous turn's number
     key = (session, turn, turn_uid or question[:512])
     with _remembered_lock:
         if key in _remembered:
@@ -263,6 +265,7 @@ def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool
         # fix): stamped on its episode, so its facts and its recall know.
         outside=turn_sources(messages, values.get("outside_text")),
         turn_uid=turn_uid,
+        **({"at": post["at"]} if "at" in post else {}),
         **({"local_model": post["local_model"]} if post.get("local_model") else {}),
     )
     return True
@@ -271,6 +274,7 @@ def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool
 def _schedule_post_turn_memory(
     messages: list[dict[str, Any]],
     *,
+    at: float | None = None,
     session_id: str | None = None,
     turn: int | None = None,
     tenant_id: str | None = None,
@@ -311,9 +315,11 @@ def _schedule_post_turn_memory(
         asyncio.get_running_loop()
     except RuntimeError:
         return
-    # When the turn happened: its episode and every fact it states carry this
-    # time, however long the pool or the queue takes to get to it (W1).
-    at = time.time()
+    from kazma_core.agent.turn_identity import turn_time
+
+    # Old checkpoints have no send time. Choose their fallback once, before
+    # any of the three paths to the durable queue.
+    at = turn_time(at, now=time.time())
 
     # V2 path runs in a DEDICATED OS thread (not the loop's executor) so
     # blocking sync calls cannot starve or gate V2 writes. A plain Thread
@@ -341,7 +347,8 @@ def _schedule_post_turn_memory(
     # extracted, and only turn reconcile brought the episode back (Stage 2, W2).
     if not _v2_extract_sem.acquire(blocking=False):
         _defer_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
-                           why="extraction pool full", said_by=said_by, outside=outside, turn_uid=turn_uid, local_model=local_model)
+                           why="extraction pool full", at=at, said_by=said_by, outside=outside,
+                           turn_uid=turn_uid, local_model=local_model)
         return
     try:
         t = threading.Thread(target=_run_v2_bounded, daemon=True, name="kazma-v2-extract")
@@ -351,7 +358,8 @@ def _schedule_post_turn_memory(
         logger.warning("[post_turn] could not start V2 thread: %s", exc, exc_info=True)
         _metric_fail("thread", exc)
         _defer_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
-                           why="no thread", said_by=said_by, outside=outside, turn_uid=turn_uid, local_model=local_model)
+                           why="no thread", at=at, said_by=said_by, outside=outside,
+                           turn_uid=turn_uid, local_model=local_model)
 
 
 def _defer_turn_memory(

@@ -1411,7 +1411,7 @@ def _mutate_functional_locked(
     # stale value of it.
     lists_kept = "" if kazma_classifies(pred) else "AND COALESCE(predicate_type, '') != 'set'"
     current = conn.execute(
-        f"""SELECT id, object, extraction_method, valid_from, source_session, source_turn, predicate_type
+        f"""SELECT id, object, extraction_method, valid_from, source_session, source_turn, predicate_type, metadata_json
            FROM beliefs
            WHERE subject=? AND predicate=? AND tenant_id=?
              {lists_kept}
@@ -1446,7 +1446,8 @@ def _mutate_functional_locked(
             except sqlite3.Error:
                 conn.rollback()  # nothing is open; the caller's finally needs no transaction
                 raise
-    if existing is not None and now < float(_col(existing, "valid_from", 3) or 0.0):
+    began_at = float(_col(existing, "valid_from", 3) or 0.0) if existing is not None else 0.0
+    if now < began_at and not _of_this_turn(existing):
         # Said before the current fact was: history, never a replacement.
         return _record_earlier_statement(conn, ops_conn, sub, pred, obj, began=began, **kw)
     superseded_id = None
@@ -1520,7 +1521,7 @@ def _mutate_functional_locked(
         beliefs_write(
             conn,
             "UPDATE beliefs SET valid_until=?, invalidated_at=? WHERE id=?",
-            (now, kw.get("recorded") or now, superseded_id),
+            (max(now, began_at), kw.get("recorded") or now, superseded_id),
         )
         for row in held_list:
             beliefs_write(conn, "UPDATE beliefs SET valid_until=?, invalidated_at=? WHERE id=? AND tenant_id=?",
@@ -1563,6 +1564,18 @@ def _mutate_functional_locked(
     )
     return {"action": "supersede", "belief_id": bid, "superseded_id": superseded_id,
             "superseded_object": str(state_before["object"] or "") if state_before else None}
+
+
+def _of_this_turn(row: Any) -> bool:
+    """Whether *row* is this very turn's: a memory tool wrote it while the
+    turn ran, so after its message was sent. It is no later statement."""
+    from kazma_core.memory.forget import TURN_UID
+
+    uid = _TURN_UID.get()
+    try:
+        return bool(uid) and json.loads(_col(row, "metadata_json", 7) or "{}").get(TURN_UID) == uid
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _gate_refuses(existing_method: Any, kw: dict[str, Any], gate_cfg: dict[str, Any], may_overrule: Any) -> bool:
