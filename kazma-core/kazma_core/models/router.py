@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 _VISION = frozenset("""
     image photo picture screenshot diagram ocr photograph
-    صوره صور صورتين صورتان هالصوره هالصور سكرينشوت مخطط
+    صوره صور صورتين صورتان سكرينشوت مخطط
 """.split())
 _REASONING = frozenset("""
     why explain compare analyze analyse architecture design plan strategy research evaluate assess think reason
@@ -62,7 +63,20 @@ _CODE_ACTION = frozenset("""
     اكتب انشي ابني نفذ صلح اصلح اصلحوا عدل شغل اختبر راجع حسن سو سوي
 """.split())
 _TEST = frozenset({"test", "اختبار", "اختبارات"})
-_VOCABULARY = _VISION | _REASONING | _FAST | _SOFTWARE | _CODING_CONTEXT | _CODE_OBJECT | _CODE_ACTION | _TEST
+_WRONG = frozenset("error exception bug problem issue خطا اخطاء خلل مشكله".split())
+# One alone may be everyday ("a bank error", "my swift code"). Two are code.
+_AMBIGUOUS = frozenset("error exception bug code function import commit script compile".split())
+_PROGRAM_PART = frozenset(
+    "variable attribute constructor callback console loop undefined null localhost runtime متغير مصفوفه".split())
+# What only code looks like, in either language: an exception's name, a
+# source file, a call, an operator, a block, a query.
+_CODE_SHAPE = re.compile(
+    r"(?<![A-Za-z])[A-Z][A-Za-z]*(?:Error|Exception)(?![A-Za-z])|(?<=\w)\(\)|\w [=!+]= \w|\)\s?\{|```"
+    r"|(?<=\w)\.(?:py|ipynb|jsx?|tsx?|java|kt|go|rs|rb|cs|cpp|sql|sh|ps1|css|json|ya?ml|toml)(?![\w.])"
+    r"|\bSELECT (?:\*|\w+,|\w+ FROM\b)"
+)
+_VOCABULARY = frozenset().union(_VISION, _REASONING, _FAST, _SOFTWARE, _CODING_CONTEXT, _CODE_OBJECT, _CODE_ACTION, _TEST,
+                                _WRONG, _AMBIGUOUS, _PROGRAM_PART)
 
 
 def _term(word: str) -> str:
@@ -72,11 +86,25 @@ def _term(word: str) -> str:
     if word.isascii():
         singular = normalised_word(word)
         return singular if singular in _VOCABULARY else word
+    if word.startswith("هال"):  # Gulf "this": هالكود is "this code"
+        word = word[1:]
     return closed_word(word, _VOCABULARY)[1] or normalised_word(word)
 
 
-def _coding(tokens: list[str], words: set[str], phrase: str) -> bool:
-    if words & _SOFTWARE:
+def _coding(raw: list[str], tokens: list[str], words: set[str], phrase: str) -> bool:
+    # "Implement dark mode" is an order for code, "the law they implement" is not.
+    order = next((w for w in raw if w not in {"please", "can", "could", "you", "now"}), "")
+    if words & _SOFTWARE or {"fix", "bug"} <= words or order in {"implement", "commit", "compile"}:
+        return True
+    signals = words & (_AMBIGUOUS | _PROGRAM_PART)
+    if words & _CODING_CONTEXT and (signals or "class" in words) or words & _PROGRAM_PART and "class" in words:
+        return True
+    if len(signals) > 1 and " error code " not in phrase:
+        return True
+    # An English "error" or "function" inside an Arabic sentence is shop talk,
+    # and الكود is "the code" where كود الخصم is a discount.
+    if (any(w.isascii() for w in signals) and any("ء" <= w[0] <= "ي" for w in raw)
+            or any(w.endswith(("الكود", "للكود")) for w in raw)):
         return True
     # Qualifiers belong to the test itself. "Failing my maths test"
     # and "test the heating unit" are both ordinary requests.
@@ -92,7 +120,7 @@ def _coding(tokens: list[str], words: set[str], phrase: str) -> bool:
             "اللي يفشل", "اللي تفشل", "معطل", "معطله",
         )):
             return True
-    if words & _CODING_CONTEXT and words & (_CODE_ACTION | {"error", "exception", "خطا", "اخطاء", "bug"}):
+    if words & _CODING_CONTEXT and words & (_CODE_ACTION | _WRONG):
         return True
     if words & _CODE_OBJECT:
         action = ""
@@ -103,7 +131,7 @@ def _coding(tokens: list[str], words: set[str], phrase: str) -> bool:
                 return True
             action = token if token in _CODE_ACTION else ""
     return any(f" {part} " in phrase for part in (
-        "source code", "this code", "this function", "syntax error", "pull request",
+        "source code", "this code", "this function", "my code", "my function", "our code", "syntax error", "pull request",
         "code review", "code snippet", "bug fix", "stack trace", "قاعده بيانات",
         "هذا كود", "هذه شفره", "هذه داله", "في كود", "في شفره",
     ))
@@ -176,17 +204,21 @@ class ModelRouter:
         Returns:
             TaskProfile enum value.
         """
-        tokens = [_term(w) for w in text_words(fold_for_search(message).replace("-", " "))]
+        raw = text_words(fold_for_search(message).replace("-", " "))
+        tokens = [_term(w) for w in raw]
+        for i, w in enumerate(raw):  # "بصورة عامة" is "in general", "بصورة الفاتورة" a picture
+            if w.endswith("بصوره") and not "".join(raw[i + 1:i + 2]).startswith("ال"):
+                tokens[i] = w
         words = set(tokens)
         phrase = " " + " ".join(tokens) + " "
 
         # Read images before other work, e.g. "analyze this screenshot".
-        if words & _VISION or any(f" {part} " in phrase for part in (
-            "what does this show", "look at this", "لقطه شاشه", "رسم بياني",
-        )):
+        if words & _VISION or " لقطه شاشه " in phrase or " رسم بياني " in phrase:
             return TaskProfile.VISION
-        if _coding(tokens, words, phrase):
+        if _CODE_SHAPE.search(message) or _coding(raw, tokens, words, phrase):
             return TaskProfile.CODING
+        if " what does this show " in phrase or " look at this " in phrase:
+            return TaskProfile.VISION
         if words & _REASONING or " trade off " in phrase or " trade offs " in phrase or " pros and cons " in phrase:
             return TaskProfile.REASONING
         if len(tokens) <= 2 and tokens and tokens[0] in {"yes", "no", "نعم", "اي", "لا"}:

@@ -12,7 +12,7 @@ from functools import cache
 
 from kazma_core.arabic.kuwaiti_lexicon import CANONICAL_KUWAITI_MARKERS
 from kazma_core.documents.arabic import fold_for_search
-from kazma_core.memory.query_terms import closed_word, text_words
+from kazma_core.memory.query_terms import closed_word, text_words, without_prefix
 
 __all__ = ["DialectDetector", "DialectResult"]
 
@@ -101,6 +101,7 @@ _MAGHREBI_MARKERS: set[str] = {
 
 
 _GULF_QUESTIONS = frozenset("چم جم شكثر شلون شنو وين ليش".split())
+_MARKER_WORDS = frozenset(map(fold_for_search, (*_KUWAITI_MARKERS, *_EGYPTIAN_MARKERS, *_LEVANTINE_MARKERS, *_MAGHREBI_MARKERS)))
 
 
 @cache
@@ -112,9 +113,11 @@ def _marker_phrase(marker: str) -> str:
 def _rule_based_detect(text: str) -> DialectResult:
     """Rule-based dialect detection using keyword/pattern matching."""
     tokens = text_words(fold_for_search(text).replace("-", " "))
-    # Questions also occur after a conjunction. Short particles like عم
-    # must stay standalone, even when the preceding letter could be a prefix.
-    words = " " + " ".join(closed_word(t, _GULF_QUESTIONS)[1] or t for t in tokens) + " "
+    # A marker also stands after "and" (وشلونك), a question after any prefix.
+    # Short particles like عم must stay standalone.
+    words = " " + " ".join(closed_word(t, _GULF_QUESTIONS)[1] or (
+        t if t in _MARKER_WORDS or without_prefix(t, "وف") not in _MARKER_WORDS else without_prefix(t, "وف"))
+        for t in tokens) + " "
     scores: dict[str, float] = {d: 0.0 for d in ("kw", "eg", "lb", "ma", "msa")}
     total_hits = 0
 

@@ -97,7 +97,7 @@ async def test_semantic_order():
 def test_dialect_words():
     for prompt in ("اشرح مفهوم العمل", "كيف أرتب موعدي مع العميل؟", "المطبعَة قرب المنزل.", "Please reserve a room."):
         assert _rule_based_detect(prompt).dialect == "msa", prompt
-    for prompt in ("چم سعره؟", "وچم باقي على الرحلة؟", "شِنُو نطلب حق العشا؟"):
+    for prompt in ("چم سعره؟", "وچم باقي على الرحلة؟", "شِنُو نطلب حق العشا؟", "وشلونك اليوم؟"):
         assert _rule_based_detect(prompt).dialect == "kw", prompt
     assert _rule_based_detect("شو عم تعمل؟").dialect == "lb"
 
@@ -120,6 +120,16 @@ def test_dialect_words():
     ("general", "What is the postal code for this street?", "ما الرمز البريدي للحي؟"),
     ("general", "I am failing my math test", "أنا أرسب في اختبار الحساب"),
     ("general", "Did I pass the eye test?", "هل نجحت في اختبار النظر؟"),
+    # What only code looks like, two software words, or one in an Arabic sentence.
+    ("coding", "What does this error mean? KeyError: 'x'", "شنو معنى هذا الخطأ: KeyError: 'x'"),
+    ("coding", "Please implement dark mode", "أصلح الخطأ في ملف login.py"),
+    ("coding", "There's an error in my code", "ليش الكود ما يشتغل"),
+    ("coding", "Look at this code, what is wrong?", "شوف هالكود، شنو الغلط فيه؟"),
+    ("coding", "My variable is null inside the callback", "عندي bug بالصفحة"),
+    ("general", "The washing machine shows error code E21", "كود الخصم ما اشتغل، شنو أسوي؟"),
+    ("general", "In general, are the buses on time?", "بصورة عامة، هل الباصات تلتزم بالوقت؟"),
+    ("general", "Is the weather variable today?", "هل الجو متغير هذا اليوم؟"),
+    ("vision", "How much is due in the picture of the bill?", "كم المبلغ المكتوب بصورة الفاتورة؟"),
 ])
 def test_task_kind(profile, english, arabic):
     for prompt in (english, arabic):
