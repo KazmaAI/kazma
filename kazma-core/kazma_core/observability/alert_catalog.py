@@ -385,6 +385,8 @@ CATALOG: tuple[_Entry, ...] = (
          "يتوفر تحديث", page=_SYSTEM),
     _ops("security.advisories_new", "warn", "A dependency advisory affects this install",
          "تنبيه أمني لإحدى الاعتماديات يخص هذا التثبيت"),
+    _ops("security.advisories_solved", "success", "Security notice solved",
+         "حُلّت مشكلة التنبيه الأمني", page=_PACKAGES),
     _ops("security.service_exposed", "warn", "A service of Kazma's is reachable beyond this machine",
          "إحدى خدمات كاظمه متاحة خارج هذا الجهاز"),
     # The vault refuses every write while KAZMA_VAULT_KEY does not open its key check
