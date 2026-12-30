@@ -1378,9 +1378,10 @@ shorter than the bounds before.
 **In English and in Arabic**: 40 of the sample's questions and the 84
 conversations holding their answers, in one memory, in English and
 translated into Arabic (the user's messages in Gulf Arabic, the replies in
-Modern Standard Arabic, by deepseek-flash; kept with the data). The round
-holding the answer is shown for 85.0 % in English and 87.5 % in Arabic, a
-memory from the right conversation for 97.5 % in both.
+Modern Standard Arabic, by deepseek-flash; kept with the data). That first
+run also counted rounds from other questions' conversations. The newest run,
+181 questions counted from their own conversations alone, is on
+[the benchmarks page](../reference/benchmarks.md#longmemeval).
 
 Spend (deepseek-flash, 2026-11-21): the end-to-end run 800 calls,
 10,684,738 prompt and 36,646 completion tokens; the translation 392 calls,
