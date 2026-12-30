@@ -87,7 +87,7 @@ def test_citations_are_not_history(lme, trip, digest, monkeypatch):
     fact = RecallHit("b1", trip, 1, "belief", metadata={
         "before": "old", "before_id": "b0", "stated_in": "e_demo0", "before_in": "e_old"})
     hits = [RecallHit(f"e_{i}", trip + " " + "garden " * 83, 1) for i in range(4)]
-    hits.append(RecallHit("e_demo0", "NEED999 " + "garden " * 83, 1))
+    hits.append(RecallHit("e_demo0", "NEED999 " + "garden " * 83, 1, metadata={"joined": ["e_old"]}))
     result = RecallResult([fact], hits)
     block = _block(result, 850)
     assert "(memory e_demo0)" in block and "NEED999" not in block
@@ -101,10 +101,10 @@ def test_citations_are_not_history(lme, trip, digest, monkeypatch):
     monkeypatch.setattr(bench, "recall_on", lambda *_: (result, block, back, trace))
     row = bench.block_lines({**_lme_item(trip), "answer": "NEED999"}, [])
     assert row["every_answer_session"] and not row["every_answer_session_kept"]
-    assert row["cut"] == "strong_left_out" and row["reader"] == trace
+    assert row["cut"] == "strong_left_out" and row["reader"] == {"lines": 2, "joined": 0, "only_cited": 2}
     wide = _block(result, 8000)
     assert "NEED999" in wide and "e_demo0" in bench.kept_ids(result, wide)
-    assert bench.reader_trace(result, wide)["only_cited"] == ["e_old"]
+    assert bench.reader_trace(result, wide)["only_cited"] == []
     with pytest.raises(ValueError, match="different block"):
         bench.kept_ids(result, block)
     assert bench.reader_trace(result, format_recall_block(result, max_beliefs=0))["fact_sources"] == {}
@@ -124,7 +124,8 @@ def test_uncited_fact_source_is_neither_history_nor_citation(lme, monkeypatch):
         conn.execute("INSERT INTO beliefs (id, tenant_id, subject, predicate, object, source_session, source_turn, "
                      "predicate_type, valid_from, ingested_at) VALUES ('b', ?, 'user', 'visited', 'France', ?, ?, 'set', 1, 1)",
                      (bench.TENANT, source["session_id"], source["turn_number"]))
-        result = RecallResult([RecallHit("b", "visited France", 1, "belief")], [])
+        ended = RecallHit("b", "visited France", 1, "belief", metadata={"until": "May", "before": "Rome", "stated_in": "e"})
+        result = RecallResult([ended], [])
         trace = bench.reader_trace(result, _block(result), conn)
         assert trace["fact_sources"]["b"] == {"source_id": source["id"]}
         assert trace["line_ids"] == trace["only_cited"] == []
@@ -159,7 +160,8 @@ def test_retained_spans_follow_display_order_and_only_kept_joins(lme):
         conn.execute("CREATE TABLE memory_summary_sources(summary_id, episode_id)")
         conn.execute("INSERT INTO memory_summary_sources VALUES ('week', 'absent')")
         assert bench.reader_trace(result, block, conn)["summary_sources"] == {"week": ["absent"]}
-    assert bench.kept_ids(result, _block(result, 1)) == []
+    for quiet in (result, RecallResult([], []), RecallResult([], [RecallHit("blank", " ", 1)])):
+        assert bench.kept_ids(quiet, _block(quiet, 1500 if quiet is not result else 1) or bench.NO_MEMORIES) == []
 
 
 @pytest.mark.parametrize(("old", "new", "visit"), [
@@ -182,7 +184,7 @@ def test_reader_stages(lme, monkeypatch, dataset, old, new, visit):
     else:
         question = {"answer": new} if dataset == "groupmembench" else [new]
 
-    def measure():
+    def measure(question=question):
         row = script.row_proxies(question, ctx, *([{4: 1}] if dataset == "beam" else []))
         assert "stages" in row, row["proxies"]["kazma"]
         legacy = {key: row[key] for key in ("proxies", "kazma_answer_in_shown")}
@@ -202,16 +204,20 @@ def test_reader_stages(lme, monkeypatch, dataset, old, new, visit):
         assert stages["old_value_in_returned"] is False
         ctx["kazma"] = old
         assert measure()["old_value_in_text"] and not measure()["answer_in_text"]
-        entry["dia_id"] = "D1:2"
-        assert measure()["source_returned"] and not measure()["session_only_returned"]
+        assert measure()["source_returned_without_answer"] is measure()["source_returned"] is False
+        entry["dia_id"], question["changed"] = "D1:2", False
+        assert measure()["source_returned_without_answer"] and not measure()["session_only_returned"]
+        assert measure(question | {"evidence": []})["source_returned"] == "not measured" and "old_value_in_text" not in measure()
     elif dataset == "beam":
         assert stages["source_returned_without_answer"] and not stages["session_only_returned"]
         ctx["kazma"] = new
         assert not measure()["source_returned_without_answer"]
         question["gold"] = "word " * 9
-        assert measure()["source_returned_without_answer"] == "not measured"
+        assert measure()["source_returned_without_answer"] == measure(question | {"sources": []})["source_returned"] == (
+            measure(question | {"sources": [4, 9]})["session_only_returned"]) == "not measured"
     else:
-        assert stages["session_only_returned"] == stages["source_returned"] == "not measured"
+        unknown = measure({"answer": ""} if dataset == "groupmembench" else [""])["answer_in_text"]
+        assert stages["session_only_returned"] == stages["source_returned"] == unknown == "not measured"
     assert all(stages[k] == "not measured" for k in ("write_loss", "rank_loss", "clipping_loss"))
 
 
@@ -358,7 +364,8 @@ def test_longmemeval_rows_say_the_lines_kept_and_the_cut_line(lme, monkeypatch, 
     assert row["answer_in_shown"] and row["answer_in_block"] is False and row["cut"] == "weak_cut"
     asked = bench.ask(long, bench.history_rows(long))
     assert asked["kept"] == 1 and asked["every_answer_session_kept"] is True
-    assert asked["reader"] == row["reader"]
+    assert asked["reader"] == row["reader"] == {"lines": 1, "joined": 0, "only_cited": 0}
+    assert bench.kazma_history(long, bench.history_rows(long))[2]["reader"] == row["reader"]
     translations = {"questions": {"q1": {"question": "شنو شهادتي؟", "question_msa": "ما شهادتي؟"}}}
     parallel = bench.score_parallel(["q1"], {"q1": long}, translations, {}, {}, {}, lambda *_: asked)[0]
     for language in bench.PARALLEL_LANGS:

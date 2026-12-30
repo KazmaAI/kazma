@@ -586,6 +586,11 @@ def reader_trace(result: Any, block: str, conn: sqlite3.Connection | None = None
             "summary_sources": summaries}
 
 
+def trace_counts(trace: dict[str, Any]) -> dict[str, int]:
+    """:func:`reader_trace` as LongMemEval's rows keep it: their file stays under 200,000 characters."""
+    return {"lines": len(trace["line_ids"]), "joined": len(trace["joined_ids"]), "only_cited": len(trace["only_cited"])}
+
+
 def shown_ids(result: Any) -> list[str]:
     """All returned message ids, including joins, before applying the block budget."""
     return list(dict.fromkeys(
@@ -695,7 +700,7 @@ def ask(item: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
         "abstention": is_abstention(item),
         "shown": len(shown),
         # Legacy "shown" counts returned rounds. Only the renderer knows which fit.
-        "reader": reader_trace(result, block),
+        "reader": trace_counts(reader_trace(result, block)),
         "kept": len(kept),
         "every_answer_session_kept": bool(answer_sessions) and answer_sessions <= {e["session"] for e in kept},
         "facts_shown": len(result.beliefs),
@@ -1167,7 +1172,7 @@ def kazma_history(item: dict[str, Any], rows: list[dict[str, Any]],
     whole = read_whole([back[h.id] for h in result.episodes if h.id in back])
     return (block or NO_MEMORIES, whole or NO_MEMORIES,
             {"shown": len(result.episodes), "facts": len(result.beliefs), "summaries": len(result.summaries),
-             "reader": trace})
+             "reader": trace_counts(trace)})
 
 
 def recall_on(item: dict[str, Any], rows: list[dict[str, Any]],
@@ -1228,7 +1233,7 @@ def block_lines(item: dict[str, Any], rows: list[dict[str, Any]], store: Path | 
     row: dict[str, Any] = {
         "id": str(item["question_id"]), "type": str(item["question_type"]), "abstention": is_abstention(item),
         "listing": bool(result.listing), "returned": len(result.episodes), "kept": len(kept),
-        "reader": trace,
+        "reader": trace_counts(trace),
         "facts": len(result.beliefs), "summaries": len(result.summaries),
         "every_answer_session": (answer_sessions <= sessions([h.id for h in result.episodes])
                                  if answer_sessions and not is_abstention(item) else None),
