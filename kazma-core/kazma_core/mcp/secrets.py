@@ -36,12 +36,16 @@ header value or command argument shaped like a token
 from __future__ import annotations
 
 import copy
+import json
 import logging
+from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 __all__ = [
     "MASK",
     "MCPSecretUnavailable",
+    "ReplyMask",
     "externalize",
     "forget",
     "has_plaintext_secret",
@@ -359,6 +363,85 @@ def secret_values(server: dict[str, Any]) -> tuple[str, ...]:
     """The secret values a resolved *server* holds (what a log line must not print)."""
     values = (_get(server, path) for path in _secret_paths(server))
     return tuple(v for v in values if isinstance(v, str) and v and not _is_ref(v))
+
+
+def _credentials(value: str) -> Iterator[str]:
+    """Include the credential on its own when a server receives a header or URL."""
+    from kazma_core.security.url_credentials import _QUERY_PASSWORD, _match, _password_span
+
+    if value.lower().startswith("bearer "):
+        yield value[7:].strip()
+        return
+    yield value
+    if url := _match(value):
+        if span := _password_span(url["authority"]):
+            password = url["authority"][slice(*span)]
+            yield password
+            yield unquote(password)
+        for pair in _QUERY_PASSWORD.finditer(url["rest"]):
+            yield pair["value"]
+            yield unquote_plus(pair["value"])
+
+
+class ReplyMask:
+    """The credentials of one connection, including their common wire spellings."""
+
+    def __init__(self, server: dict[str, Any] | None = None, *, headers: dict | None = None,
+                 env: dict | None = None) -> None:
+        server = server or {}
+        auth = server.get("auth") or {}
+        if headers is not None:
+            server = {"headers": headers, "url": server.get("url"),
+                      "auth": auth if auth.get("type") == "header" else {}}
+        elif env is not None:
+            server = {"env": env, "command": server.get("command"),
+                      "auth": auth if auth.get("type") in ("env", "arg") else {}}
+        forms: dict[str, bool] = {}
+        for raw in secret_values(server):
+            for value in _credentials(raw):
+                if not value:
+                    continue
+                for form in (value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1],
+                             quote(value), quote(value, safe=""), quote_plus(value)):
+                    forms[form] = len(value) < 6 and forms.get(form, True)
+        self._forms = sorted(forms.items(), key=lambda item: -len(item[0]))
+
+    def text(self, text: str) -> str:
+        for value, short in self._forms:
+            if not short:
+                text = text.replace(value, MASK)
+            elif value in text:
+                text = _whole_values(text, value)
+        return text
+
+    def __call__(self, data: Any) -> Any:
+        """Mask decoded strings before formatting or caching a JSON-RPC result."""
+        if not self._forms:
+            return data
+        if isinstance(data, str):
+            return self.text(data)
+        if isinstance(data, dict):
+            return {self.text(k): self(v) for k, v in data.items()}
+        if isinstance(data, list):
+            return [self(item) for item in data]
+        return data
+
+
+def _whole_values(text: str, value: str) -> str:
+    """Match short credentials only between non-word characters."""
+    def word(char: str) -> bool:
+        return char.isalnum() or char == "_"
+
+    parts = []
+    start = pos = 0
+    while (at := text.find(value, pos)) >= 0:
+        end = at + len(value)
+        if (at and word(text[at - 1])) or (end < len(text) and word(text[end])):
+            pos = at + 1
+            continue
+        parts.extend((text[start:at], MASK))
+        start = pos = end
+    return "".join((*parts, text[start:])) if parts else text
 
 
 def masked(server: dict[str, Any]) -> dict[str, Any]:

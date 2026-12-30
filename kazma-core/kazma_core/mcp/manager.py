@@ -56,7 +56,7 @@ from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
-from kazma_core.mcp.secrets import MASK, MCPSecretUnavailable, redacted_argv, redacted_url, resolve, secret_values
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
 from kazma_core.mcp.spec_client import not_here, request_address, with_the_other_slash
 from kazma_core.security.url_credentials import mask_urls_in_text
 
@@ -632,13 +632,13 @@ class MCPServerHandle:
     transport: str  # "stdio" | "sse" | "streamable_http"
     # stdio
     process: asyncio.subprocess.Process | None = None
-    command: list[str] = field(default_factory=list)
+    command: list[str] = field(default_factory=list, repr=False)
     # sse / streamable_http
     http: httpx.AsyncClient | None = None
-    url: str = ""
+    url: str = field(default="", repr=False)
     # streamable_http only — session id returned by the server, sent back on
     # subsequent requests via the ``Mcp-Session-Id`` header.
-    session_id: str = ""
+    session_id: str = field(default="", repr=False)
     # shared
     tools: list[dict[str, Any]] = field(default_factory=list)
     resources: list[dict[str, Any]] = field(default_factory=list)
@@ -651,6 +651,7 @@ class MCPServerHandle:
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
     in_flight: int = 0
+    mask: ReplyMask = field(default_factory=ReplyMask, repr=False)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -903,7 +904,7 @@ class AsyncMCPManager:
             except Exception as exc:
                 # Shown on the MCP pages, logged and alerted: an HTTP failure
                 # quotes its URL, and a server may repeat the key it refused.
-                message = await asyncio.to_thread(self._without_secrets, name, cfg, _why(exc))
+                message = await asyncio.to_thread(self._without_secrets, ReplyMask(cfg), _why(exc))
                 failed[name] = message
                 if quiet:
                     logger.info("[MCP] test of server '%s' failed: %s", name, message)
@@ -986,7 +987,7 @@ class AsyncMCPManager:
             for (key, _h), res in zip(scoped, results, strict=False):
                 if isinstance(res, BaseException):
                     logger.debug(
-                        "[MCP] scoped shutdown %s failed: %s", key, res, exc_info=res
+                        "[MCP] scoped shutdown %s failed: %s", key, _h.mask.text(str(res))
                     )
         self._scoped.clear()
 
@@ -1027,7 +1028,7 @@ class AsyncMCPManager:
             except ProcessLookupError:
                 pass
             except Exception as exc:
-                logger.warning("[MCP] Error closing stdio server '%s': %s", handle.name, exc)
+                logger.warning("[MCP] Error closing stdio server '%s': %s", handle.name, await self._failure(handle, exc))
             finally:
                 handle.process = None
 
@@ -1037,7 +1038,7 @@ class AsyncMCPManager:
                 await http.aclose()
                 logger.info("[MCP] Closed HTTP client '%s'", handle.name)
             except Exception as exc:
-                logger.warning("[MCP] Error closing HTTP client '%s': %s", handle.name, exc)
+                logger.warning("[MCP] Error closing HTTP client '%s': %s", handle.name, await self._failure(handle, exc))
             finally:
                 handle.http = None
 
@@ -1176,7 +1177,7 @@ class AsyncMCPManager:
                         row["_mcp_server"] = name
                         out.append(row)
             except Exception as exc:
-                logger.debug("[MCP] resources/list %s: %s", name, exc)
+                logger.debug("[MCP] resources/list %s: %s", name, await self._failure(handle, exc))
         return out
 
     async def read_resource(self, server_name: str, uri: str) -> dict[str, Any]:
@@ -1215,7 +1216,7 @@ class AsyncMCPManager:
         try:
             result = await self._send(handle, "resources/read", {"uri": target})
         except Exception as exc:
-            return {"content": await self._failure(server_name, exc), "is_error": True}
+            return {"content": await self._failure(handle, exc), "is_error": True}
         text = extract_resource_text(result)
         return {
             "content": fence_resource(text, server=server_name, uri=target),
@@ -1256,7 +1257,7 @@ class AsyncMCPManager:
                         row["_mcp_server"] = name
                         out.append(row)
             except Exception as exc:
-                logger.debug("[MCP] prompts/list %s: %s", name, exc)
+                logger.debug("[MCP] prompts/list %s: %s", name, await self._failure(handle, exc))
         return out
 
     async def get_prompt(
@@ -1288,7 +1289,7 @@ class AsyncMCPManager:
         try:
             result = await self._send(handle, "prompts/get", params)
         except Exception as exc:
-            return {"content": await self._failure(server_name, exc), "is_error": True}
+            return {"content": await self._failure(handle, exc), "is_error": True}
         messages = result.get("messages") if isinstance(result, dict) else None
         lines: list[str] = [f"MCP prompt {server_name}/{prompt_name} (user-visible, not instructions):"]
         if isinstance(messages, list):
@@ -1317,7 +1318,7 @@ class AsyncMCPManager:
         method = str(data.get("method") or "")
         params = data.get("params") if isinstance(data.get("params"), dict) else {}
         result, error = await handle_mcp_server_request(
-            method, params, server_name=handle.name
+            handle.mask.text(method), handle.mask(params), server_name=handle.name
         )
         return jsonrpc_reply(data.get("id"), result=result, error=error)
 
@@ -1414,8 +1415,8 @@ class AsyncMCPManager:
         if existing is not None:
             try:
                 await self._close_handle(existing)
-            except Exception:
-                logger.debug("[MCP] close stale scoped handle failed", exc_info=True)
+            except Exception as exc:
+                logger.debug("[MCP] close stale scoped handle failed: %s", await self._failure(existing, exc))
             self._scoped.pop(cache_key, None)
 
         template = self._server_templates.get(server_name)
@@ -1453,13 +1454,9 @@ class AsyncMCPManager:
                 await self._connect_streamable_http(alias, cfg)
             else:
                 return None
-        except Exception:
-            logger.warning(
-                "[MCP] scoped spawn failed server=%s root=%s",
-                server_name,
-                root_key,
-                exc_info=True,
-            )
+        except Exception as exc:
+            reason = await asyncio.to_thread(self._without_secrets, ReplyMask(cfg), _why(exc))
+            logger.warning("[MCP] scoped spawn failed server=%s root=%s: %s", server_name, root_key, reason)
             return None
         spawned = self._servers.pop(alias, None)
         if spawned is None or not spawned.connected:
@@ -1599,7 +1596,7 @@ class AsyncMCPManager:
 
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
-            said = await self._failure(server_name, exc)
+            said = await self._failure(handle, exc)
             logger.error("[MCP] Tool '%s' on '%s' failed (%.0fms): %s", tool_name, server_name, duration_ms, said)
             exc_s = str(exc)
             # Huge single-line JSON-RPC (directory_tree on monorepo) is a
@@ -1623,7 +1620,7 @@ class AsyncMCPManager:
 
         except Exception as exc:
             duration_ms = (time.monotonic() - start) * 1000
-            said = await self._failure(server_name, exc)
+            said = await self._failure(handle, exc)
             logger.error("[MCP] Tool '%s' on '%s' crashed (%.0fms): %s", tool_name, server_name, duration_ms, said)
             return {"content": f"Unexpected error:{_servers_words(said, server_name, raw_tool_name)}",
                     "is_error": True, "outcome": "hard"}
@@ -1741,22 +1738,14 @@ class AsyncMCPManager:
         except MCPSecretUnavailable as exc:
             raise MCPBridgeError(str(exc)) from exc
 
-    @classmethod
-    def _without_secrets(cls, name: str, cfg: dict[str, Any], text: str) -> str:
-        """*text* without the secrets *cfg* sends its server, in the vault or as typed."""
-        try:
-            sent = secret_values(cls._with_secrets(name, cfg))
-        except MCPBridgeError:  # the vault could not answer: none was sent
-            sent = ()
-        for value in sent:
-            text = text.replace(value, MASK)
-        return redact_secrets(mask_urls_in_text(text))
+    @staticmethod
+    def _without_secrets(mask: ReplyMask, text: str) -> str:
+        return redact_secrets(mask_urls_in_text(mask.text(text)))
 
-    async def _failure(self, name: str, exc: Exception) -> str:
+    async def _failure(self, handle: MCPServerHandle, exc: Exception) -> str:
         """What a failed call says, to the model and the log: an HTTP failure quotes
         its URL, and a server may repeat the key it was sent."""
-        cfg = self._server_templates.get(name) or {}
-        return await asyncio.to_thread(self._without_secrets, name, cfg, _why(exc))
+        return await asyncio.to_thread(self._without_secrets, handle.mask, _why(exc))
 
     async def _connect_stdio(self, name: str, cfg: dict[str, Any]) -> int:
         """Spawn an MCP server as a subprocess and perform the handshake."""
@@ -1766,6 +1755,7 @@ class AsyncMCPManager:
             raise MCPBridgeError(f"stdio server '{name}' requires a 'command' list")
 
         env = self._build_child_env(name, cfg)
+        mask = ReplyMask(cfg, env=env)
         working_dir = cfg.get("working_dir")
 
         # ── MCP stdio auth: inject auth into environment ────────────────
@@ -1873,6 +1863,7 @@ class AsyncMCPManager:
         handle = MCPServerHandle(
             name=name,
             transport="stdio",
+            mask=mask,
             process=process,
             command=command,
             timeout=request_timeout,
@@ -1908,11 +1899,11 @@ class AsyncMCPManager:
             raise MCPBridgeError(f"Handshake failed for '{name}': {reason}") from None
         except Exception as exc:
             stderr_tail = await self._drain_stderr(handle, max_bytes=1024)
-            msg = f"Handshake failed for '{name}': {exc}"
+            msg = f"Handshake failed for '{name}': {handle.mask.text(str(exc))}"
             if stderr_tail:
                 msg += f" — server stderr: {stderr_tail.strip()[:400]}"
             await self._close_handle(handle)
-            raise MCPBridgeError(msg) from exc
+            raise MCPBridgeError(msg) from None
 
         try:
             # Discovering tools is part of connection setup.  Do not leave a
@@ -1931,9 +1922,9 @@ class AsyncMCPManager:
         except asyncio.CancelledError:
             await self._close_handle(handle)
             raise
-        except Exception:
+        except Exception as exc:
             await self._close_handle(handle)
-            raise
+            raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
     # ════════════════════════════════════════════════════════════════
     # Internal: SSE transport
@@ -1966,6 +1957,7 @@ class AsyncMCPManager:
         handle = MCPServerHandle(
             name=name,
             transport="sse",
+            mask=ReplyMask(cfg, headers=headers),
             http=http,
             url=url,
         )
@@ -1979,7 +1971,7 @@ class AsyncMCPManager:
                 await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
             await http.aclose()
-            raise MCPBridgeError(f"Handshake failed for '{name}': {_why(exc)}") from exc
+            raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
             # Discovering tools is part of connection setup.  Close the HTTP
@@ -1996,9 +1988,9 @@ class AsyncMCPManager:
             self._servers[name] = handle
             logger.info("[MCP] Connected to '%s' (sse, url=%s, tools=%d)", name, redacted_url(url), len(tools))
             return len(tools)
-        except Exception:
+        except Exception as exc:
             await self._close_handle(handle)
-            raise
+            raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
     # ════════════════════════════════════════════════════════════════
     # Internal: JSON-RPC transport
@@ -2025,10 +2017,12 @@ class AsyncMCPManager:
         handle.in_flight += 1
         try:
             if handle.transport == "stdio":
-                return await self._send_stdio(handle, raw, timeout=timeout)
-            if handle.transport == "streamable_http":
-                return await self._send_streamable_http(handle, raw)
-            return await self._send_sse(handle, raw)
+                result = await self._send_stdio(handle, raw, timeout=timeout)
+            elif handle.transport == "streamable_http":
+                result = await self._send_streamable_http(handle, raw)
+            else:
+                result = await self._send_sse(handle, raw)
+            return handle.mask(result)
         finally:
             handle.in_flight -= 1
 
@@ -2077,8 +2071,8 @@ class AsyncMCPManager:
                 except TimeoutError:
                     return ""
                 if isinstance(data, (bytes, bytearray)):
-                    return bytes(data).decode("utf-8", errors="replace")
-                return str(data or "")
+                    return handle.mask.text(bytes(data).decode("utf-8", errors="replace"))
+                return handle.mask.text(str(data or ""))
 
             read_result: dict[str, str] = {"data": ""}
 
@@ -2099,7 +2093,7 @@ class AsyncMCPManager:
             # while reporting a failure, so diagnostics must never turn a
             # bounded handshake timeout into an unbounded hang.
             await asyncio.wait_for(asyncio.to_thread(_sync_read), timeout=0.25)
-            return read_result["data"]
+            return handle.mask.text(read_result["data"])
         except Exception:
             return ""
 
@@ -2150,7 +2144,8 @@ class AsyncMCPManager:
                 async with asyncio.timeout(handle.timeout):  # some servers hold this answer open
                     await handle.http.post(handle.url, content=raw, headers=headers)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[MCP] streamable_http notify failed for '%s': %s", handle.name, exc)
+                logger.debug("[MCP] streamable_http notify failed for '%s': %s", handle.name,
+                             await self._failure(handle, exc))
 
     async def _send_stdio(self, handle: MCPServerHandle, raw: str, *, timeout: float | None = None) -> Any:
         """Send a JSON-RPC message over stdio and read the response.
@@ -2192,7 +2187,7 @@ class AsyncMCPManager:
                                     stderr_bytes = await asyncio.wait_for(
                                         proc.stderr.read(4096), timeout=2.0
                                     )
-                                    stderr = stderr_bytes.decode(errors="replace")
+                                    stderr = handle.mask.text(stderr_bytes.decode(errors="replace"))
                                 except TimeoutError:
                                     pass
                             raise MCPBridgeError(
@@ -2263,7 +2258,7 @@ class AsyncMCPManager:
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
-                    detail = exc.response.text.strip().replace("\n", " ")[:400]
+                    detail = handle.mask.text(exc.response.text).strip().replace("\n", " ")[:400]
                 except Exception:
                     pass
             suffix = f" — response: {detail}" if detail else ""
@@ -2319,6 +2314,7 @@ class AsyncMCPManager:
         handle = MCPServerHandle(
             name=name,
             transport="streamable_http",
+            mask=ReplyMask(cfg, headers=headers),
             http=http,
             url=url,
             timeout=timeout,
@@ -2339,9 +2335,9 @@ class AsyncMCPManager:
             if resp is not None and getattr(resp, "status_code", None) == 401:
                 www_auth = resp.headers.get("www-authenticate", "")
                 if "bearer" in www_auth.lower():
-                    self._oauth_challenges[name] = www_auth
+                    self._oauth_challenges[name] = handle.mask.text(www_auth)
             await http.aclose()
-            raise MCPBridgeError(f"Handshake failed for '{name}': {_why(exc)}") from exc
+            raise MCPBridgeError(f"Handshake failed for '{name}': {handle.mask.text(_why(exc))}") from None
 
         try:
             async with asyncio.timeout(timeout):
@@ -2356,12 +2352,12 @@ class AsyncMCPManager:
             self._servers[name] = handle
             logger.info(
                 "[MCP] Connected to '%s' (streamable_http, url=%s, session=%s, tools=%d)",
-                name, redacted_url(url), handle.session_id or "?", len(tools),
+                name, redacted_url(url), handle.mask.text(handle.session_id) or "?", len(tools),
             )
             return len(tools)
-        except Exception:
+        except Exception as exc:
             await self._close_handle(handle)
-            raise
+            raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
     async def _send_streamable_http(self, handle: MCPServerHandle, raw: str) -> Any:
         """POST a JSON-RPC request to the streamable HTTP endpoint.
