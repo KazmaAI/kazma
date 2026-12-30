@@ -7,10 +7,12 @@ Uses fasttext when available, falls back to rule-based detection.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
+from functools import cache
 
 from kazma_core.arabic.kuwaiti_lexicon import CANONICAL_KUWAITI_MARKERS
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import closed_word, text_words
 
 __all__ = ["DialectDetector", "DialectResult"]
 
@@ -98,50 +100,30 @@ _MAGHREBI_MARKERS: set[str] = {
 # ── Rule-based detector ──────────────────────────────────────────────
 
 
-def _marker_present(marker: str, text_lower: str) -> bool:
-    """Return True if a dialect marker is present in already-lowercased text.
+_GULF_QUESTIONS = frozenset("چم جم شكثر شلون شنو وين ليش".split())
 
-    Latin-script (transliterated) markers such as "gal" or "rah" are short
-    enough to appear as substrings of unrelated words (e.g. "gal" inside
-    "legal"), so they're matched on word boundaries. Arabic-script markers
-    keep plain substring containment — word-boundary semantics matter far
-    less there and the script itself makes accidental collisions rare.
-    """
-    marker_lower = marker.lower()
-    if marker_lower.isascii():
-        return re.search(rf"\b{re.escape(marker_lower)}\b", text_lower) is not None
-    return marker_lower in text_lower
+
+@cache
+def _marker_phrase(marker: str) -> str:
+    """Fold only the fixed lexicon once, with the same boundaries as the prompt."""
+    return " " + " ".join(text_words(fold_for_search(marker))) + " "
 
 
 def _rule_based_detect(text: str) -> DialectResult:
     """Rule-based dialect detection using keyword/pattern matching."""
-    text_lower = text.strip().lower()
+    tokens = text_words(fold_for_search(text).replace("-", " "))
+    # Questions also occur after a conjunction. Short particles like عم
+    # must stay standalone, even when the preceding letter could be a prefix.
+    words = " " + " ".join(closed_word(t, _GULF_QUESTIONS)[1] or t for t in tokens) + " "
     scores: dict[str, float] = {d: 0.0 for d in ("kw", "eg", "lb", "ma", "msa")}
     total_hits = 0
 
-    # Kuwaiti markers
-    for marker in _KUWAITI_MARKERS:
-        if _marker_present(marker, text_lower):
-            scores["kw"] += 2.0
-            total_hits += 1
-
-    # Egyptian markers
-    for marker in _EGYPTIAN_MARKERS:
-        if _marker_present(marker, text_lower):
-            scores["eg"] += 2.0
-            total_hits += 1
-
-    # Levantine markers
-    for marker in _LEVANTINE_MARKERS:
-        if _marker_present(marker, text_lower):
-            scores["lb"] += 2.0
-            total_hits += 1
-
-    # Maghrebi markers
-    for marker in _MAGHREBI_MARKERS:
-        if _marker_present(marker, text_lower):
-            scores["ma"] += 2.0
-            total_hits += 1
+    for dialect, markers in (("kw", _KUWAITI_MARKERS.keys() | _GULF_QUESTIONS),
+                             ("eg", _EGYPTIAN_MARKERS), ("lb", _LEVANTINE_MARKERS),
+                             ("ma", _MAGHREBI_MARKERS)):
+        hits = sum(_marker_phrase(marker) in words for marker in markers)
+        scores[dialect] = 2.0 * hits
+        total_hits += hits
 
     # MSA gets a base score so dialect markers do not zero it out.
     scores["msa"] = 1.0
@@ -165,7 +147,7 @@ def _rule_based_detect(text: str) -> DialectResult:
     ]
     formal_hits = 0
     for pattern in msa_formal:
-        if pattern in text:
+        if _marker_phrase(pattern) in words:
             scores["msa"] += 0.5
             formal_hits += 1
 

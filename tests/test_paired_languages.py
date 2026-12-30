@@ -1177,7 +1177,20 @@ def _short_time(text: str) -> bool:
     return _names_a_short_time(text)
 
 
+def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
+    from kazma_core.models.router import classify_prompt
+    from kazma_core.routing_engine import UnifiedRouter, _tokenize
+    from kazma_core.swarm.task import WorkerCapabilities
+
+    prompt, topic = case
+    caps = WorkerCapabilities(expertise=[topic])
+    return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
+
+
 PAIRS: list[Pair] = [
+    Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
+         ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
+         _routing_choice, ("reasoning", 1)),
     Pair("career_request", (M + "agent/memory_work.py",),
          "Do deep research on jobs", "ابحث بعمق عن وظائف", _career_request, True),
     Pair("career_mention", (M + "agent/memory_work.py",),

@@ -12,59 +12,101 @@ Usage:
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
+
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import closed_word, normalised_word, text_words
 
 __all__ = ["ModelRouter", "ModelSpec", "TaskProfile", "classify_prompt"]
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_RE_CACHE: dict[str, re.Pattern[str]] = {}
+_VISION = frozenset("""
+    image photo picture screenshot diagram ocr photograph
+    صوره صور صورتين صورتان هالصوره هالصور سكرينشوت مخطط
+""".split())
+_REASONING = frozenset("""
+    why explain compare analyze analyse architecture design plan strategy research evaluate assess think reason
+    consider comparison analysis
+    لماذا ليش اشرح فسر وضح قارن وازن حلل قيم خطط فكر ابحث مقارنه تحليل تقييم استراتيجيه
+    ايجابيات سلبيات مفاضله
+""".split())
+_FAST = frozenset("""
+    hi hello status ok thanks bye ping
+    مرحبا اهلا هلا شكرا مشكور تمام وداعا
+""".split())
+
+# A language name can be a research topic. Generic verbs and ambiguous
+# nouns (fix, test, class, error, code) need software context too.
+_SOFTWARE = frozenset("""
+    debug debugging refactor refactoring traceback git def coding programming pytest unittest
+    برمجه برمجي برمجيه سكربت سكريبت
+""".split())
+_CODING_CONTEXT = frozenset("""
+    parser api endpoint cli module database schema
+    regex algorithm daemon sql json yaml html css python javascript typescript rust
+    golang java bash dockerfile makefile repo repository compiler software
+    داله دوال خوارزميه بايثون جافا جافاسكريبت
+""".split())
+# For nouns with everyday senses, require a direct object, e.g. "write a
+# client" versus "write an email to my client".
+_CODE_OBJECT = frozenset("""
+    script package library server client query wrapper hook shell branch patch migration
+    code function class classes bug app كود شفره استعلام مستودع تطبيق
+""".split())
+_CODE_ACTION = frozenset("""
+    write create build implement fix repair update run test testing import commit compile review
+    optimize rewrite generate modify
+    اكتب انشي ابني نفذ صلح اصلح اصلحوا عدل شغل اختبر راجع حسن سو سوي
+""".split())
+_TEST = frozenset({"test", "اختبار", "اختبارات"})
+_VOCABULARY = _VISION | _REASONING | _FAST | _SOFTWARE | _CODING_CONTEXT | _CODE_OBJECT | _CODE_ACTION | _TEST
 
 
-#: Technical nouns that turn a generic "write a …" into a coding request.
-#:
-#: Deliberately nouns-of-software, not verbs: the verb is already known (the
-#: user wants something built) and it is the OBJECT that decides which model
-#: should build it. Kept separate from ``coding_keywords`` so the two can be
-#: read for what they are — "this IS code work" versus "this MIGHT be".
-_CODING_CONTEXT = [
-    "script", "parser", "api", "endpoint", "cli", "module", "package",
-    "library", "server", "client", "database", "schema", "query",
-    "regex", "algorithm", "unit test", "wrapper", "hook", "daemon",
-    # A language's name is what a task is ABOUT, not that it is code work:
-    # "python" sat in the coding list until 2026-11-15, and "the latest Python
-    # release on python.org" picked the coding model for a fact lookup.
-    "sql", "json", "yaml", "html", "css", "python", "javascript", "typescript",
-    "rust", "golang", "java", "bash", "shell", "dockerfile", "makefile",
-    "repo", "repository", "branch", "patch", "migration",
-]
+def _term(word: str) -> str:
+    """Keep exact signals first, then read articles, prefixes and light plurals."""
+    if word in _VOCABULARY:
+        return word
+    if word.isascii():
+        singular = normalised_word(word)
+        return singular if singular in _VOCABULARY else word
+    return closed_word(word, _VOCABULARY)[1] or normalised_word(word)
 
 
-def _has_signal(text: str, keywords: list[str]) -> bool:
-    """True when any keyword hits as a word (or a multi-word phrase).
-
-    Single tokens use word boundaries so ``code`` does not match
-    ``barcode`` and ``hi`` does not match ``this``.
-    """
-    for raw in keywords:
-        kw = (raw or "").lower()
-        if not kw.strip():
-            continue
-        token = kw.strip()
-        if " " in token:
-            if token in text:
-                return True
-            continue
-        pat = _TOKEN_RE_CACHE.get(token)
-        if pat is None:
-            pat = re.compile(rf"\b{re.escape(token)}\b")
-            _TOKEN_RE_CACHE[token] = pat
-        if pat.search(text):
+def _coding(tokens: list[str], words: set[str], phrase: str) -> bool:
+    if words & _SOFTWARE:
+        return True
+    # Qualifiers belong to the test itself. "Failing my maths test"
+    # and "test the heating unit" are both ordinary requests.
+    if words & _TEST:
+        if any(f" {part} " in phrase for part in (
+            "unit test", "integration test", "regression test", "automated test", "test suite",
+            "failing test", "broken test", "test is failing", "test are failing",
+            "test that fails", "test that fail", "test that is failing",
+        )):
             return True
-    return False
+        if any(f" {noun} {qualifier} " in phrase for noun in ("اختبار", "اختبارات") for qualifier in (
+            "وحده", "وحدات", "تكامل", "تلقايي", "فاشل", "فاشله", "يفشل", "تفشل", "الذي يفشل", "التي تفشل",
+            "اللي يفشل", "اللي تفشل", "معطل", "معطله",
+        )):
+            return True
+    if words & _CODING_CONTEXT and words & (_CODE_ACTION | {"error", "exception", "خطا", "اخطاء", "bug"}):
+        return True
+    if words & _CODE_OBJECT:
+        action = ""
+        for token in tokens:
+            if token in {"a", "an", "the", "this", "my", "our", "new", "لي", "هذا", "هذه"}:
+                continue
+            if action and token in _CODE_OBJECT:
+                return True
+            action = token if token in _CODE_ACTION else ""
+    return any(f" {part} " in phrase for part in (
+        "source code", "this code", "this function", "syntax error", "pull request",
+        "code review", "code snippet", "bug fix", "stack trace", "قاعده بيانات",
+        "هذا كود", "هذه شفره", "هذه داله", "في كود", "في شفره",
+    ))
 
 
 class TaskProfile(StrEnum):
@@ -134,64 +176,22 @@ class ModelRouter:
         Returns:
             TaskProfile enum value.
         """
-        msg_lower = message.lower().strip()
+        tokens = [_term(w) for w in text_words(fold_for_search(message).replace("-", " "))]
+        words = set(tokens)
+        phrase = " " + " ".join(tokens) + " "
 
-        # Vision signals — image/photo/diagram analysis. Checked early because
-        # vision prompts often also contain analysis words ("analyze this image").
-        vision_keywords = [
-            "image", "photo", "picture", "screenshot", "diagram",
-            "what does this show", "ocr", "read the image", "look at this",
-        ]
-        if _has_signal(msg_lower, vision_keywords):
+        # Read images before other work, e.g. "analyze this screenshot".
+        if words & _VISION or any(f" {part} " in phrase for part in (
+            "what does this show", "look at this", "لقطه شاشه", "رسم بياني",
+        )):
             return TaskProfile.VISION
-
-        # Coding signals.
-        #
-        # Split in two. The first list names things that only come up in
-        # software work. The second is generic construction verbs, which say
-        # something is being MADE but nothing about what — "write a welcome
-        # email" and "create a agenda for Thursday" match "write a" / "create
-        # a" exactly as readily as "write a parser" does.
-        #
-        # They used to sit in one list, so any of them alone returned CODING
-        # and a swarm auto-spawn picked the coding model to draft an email.
-        # A generic verb now needs a real technical signal beside it; alone it
-        # falls through to REASONING/GENERAL, which is the honest answer when
-        # the only thing we know is that the user wants something produced.
-        #
-        # This is the HINT path, not the lock: an explicit user default or
-        # KAZMA_MODEL still wins in models/selection.py. Being wrong here
-        # costs a worker the wrong default model, not the user their choice.
-        coding_keywords = [
-            "code", "function", "bug", "fix", "refactor",
-            "class", "import", "def", "test",
-            "error", "traceback", "debug", "commit", "git",
-            "implement",
-        ]
-        generic_build_verbs = ["write a", "create a", "build a"]
-        if _has_signal(msg_lower, coding_keywords):
+        if _coding(tokens, words, phrase):
             return TaskProfile.CODING
-        if _has_signal(msg_lower, generic_build_verbs) and _has_signal(
-            msg_lower, _CODING_CONTEXT
-        ):
-            return TaskProfile.CODING
-
-        # Reasoning signals
-        reasoning_keywords = [
-            "why", "explain", "compare", "analyze",
-            "architecture", "design", "plan", "strategy",
-            "research", "evaluate", "assess", "think",
-            "reason", "consider", "trade-off", "pros and cons",
-        ]
-        if _has_signal(msg_lower, reasoning_keywords):
+        if words & _REASONING or " trade off " in phrase or " trade offs " in phrase or " pros and cons " in phrase:
             return TaskProfile.REASONING
-
-        # Fast signals — short messages, greetings, status checks
-        fast_keywords = [
-            "hi", "hello", "status", "ok", "thanks", "bye",
-            "yes", "no", "ping", "test",
-        ]
-        if len(message.split()) <= 5 and _has_signal(msg_lower, fast_keywords):
+        if len(tokens) <= 2 and tokens and tokens[0] in {"yes", "no", "نعم", "اي", "لا"}:
+            return TaskProfile.FAST
+        if len(message.split()) <= 5 and words & _FAST:
             return TaskProfile.FAST
 
         # Anything else with substance is general-purpose work. Threshold is
