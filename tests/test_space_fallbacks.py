@@ -437,13 +437,33 @@ def test_turn_writers_that_every_caller_names_take_no_default() -> None:
         assert inspect.signature(fn).parameters["tenant_id"].default is inspect.Parameter.empty, fn
 
 
-def test_the_v1_backfill_writes_the_owners_facts() -> None:
-    """V1 memory predates tenants: the backfill names the owner's space."""
-    import inspect
+def test_the_v1_backfill_writes_the_owners_facts(tmp_path, monkeypatch) -> None:
+    """Only schemas from before tenant columns existed imply the owner's space."""
+    import sqlite3
+    from contextlib import closing, contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     from kazma_core.memory import backfill_v2
+    from kazma_core.observability import llm_ledger
+    from tests._memory_plant import open_mem
 
-    assert "tenant_id=OWNER_SPACE_ID" in inspect.getsource(backfill_v2)
+    monkeypatch.setenv("KAZMA_FTS5_PATH", str(tmp_path / "memory.db"))
+    monkeypatch.setenv("KAZMA_KNOWLEDGE_GRAPH_DB", str(tmp_path / "knowledge_graph.db"))
+    with closing(sqlite3.connect(tmp_path / "memory.db")) as db, db:
+        db.execute("CREATE TABLE memories(id TEXT, content TEXT)")
+        db.execute("INSERT INTO memories VALUES ('m', 'I like oranges')")
+    with closing(sqlite3.connect(tmp_path / "knowledge_graph.db")) as db, db:
+        db.execute("CREATE TABLE kg_nodes(id TEXT, entity_type TEXT, label TEXT, content TEXT)")
+        db.execute("INSERT INTO kg_nodes VALUES ('n', 'memory_chunk', '', 'My name is Omar')")
+    reply = '{"beliefs":[{"predicate":"likes","object":"oranges"}]}'
+    client = SimpleNamespace(chat=AsyncMock(return_value=reply))
+    monkeypatch.setattr(backfill_v2, "_backfill_client", lambda: client)
+    monkeypatch.setattr(llm_ledger, "arecord_llm_call", AsyncMock())
+    with contextmanager(open_mem)(tmp_path, monkeypatch) as mem:
+        backfill_v2.run_backfill()
+        assert sorted(map(tuple, mem.db.execute("SELECT object, tenant_id FROM beliefs"))) == [
+            ("Omar", scope.OWNER_SPACE_ID), ("oranges", scope.OWNER_SPACE_ID)]
 
 
 # ── memory: search (recall.py is the memory session's) ─────────────────

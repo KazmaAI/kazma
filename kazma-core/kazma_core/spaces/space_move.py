@@ -105,6 +105,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from kazma_core.memory.speakers import account_of_entry, entry_id
 from kazma_core.spaces import space_data
 from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, made_space_id, spaces_enforced, valid_account_id
 
@@ -149,7 +150,6 @@ _NAME_FIELDS = frozenset({"answered_by_names"})
 #: kept (``checkpoints.db``, ``checkpoints_<space>.db``); they land in the
 #: space's own checkpoint file here (``paths.space_checkpoints_db``).
 CHECKPOINTS = "checkpoints"
-_MEMBER = "member_"
 #: How deep a value may nest (a row's JSON, a chat's state): deeper is not
 #: something Kazma writes.
 MAX_DEPTH = 200
@@ -410,11 +410,41 @@ def _people(registry: dict[str, Any]) -> set[str]:
     return known
 
 
-def _entry_of(value: Any) -> str | None:
-    """The account a member entry names (``member_<id>``), else None."""
-    if isinstance(value, str) and value.startswith(_MEMBER) and len(value) > len(_MEMBER):
-        return value[len(_MEMBER):]
+_ENTRY_FIELDS = frozenset(spec.split(":$.")[-1] for rule in MOVE_RULES.values() for spec in rule.entries)
+_JSON_COLUMNS = {
+    "sessions": "messages", "spool": "payload", "beliefs_archive": "original_belief_json",
+    "episodes": "metadata_json", "beliefs": "metadata_json",
+}
+_VAULT_STAMP = "metadata:$.stored_by"
+_CHAT_PARTS = frozenset({"messages", "parts", "payload", "view", "gate_views", "card", "interrupts"})
+
+
+def _column_key(move: MoveRule, table: str, column: str) -> str | None:
+    """Only declared entry columns, account columns and Kazma's JSON records carry identities."""
+    work = _VAULT_STAMP if table == "the vault" else move.work
+    if work.startswith(column + ":$."):
+        return work
+    if column in move.entries or column in ACCOUNT_FIELDS or column == _JSON_COLUMNS.get(table):
+        return column
     return None
+
+
+def _child_key(parent: str | None, key: str) -> str | None:
+    """Follow stored structures, never a message's content, tool arguments or arbitrary user keys."""
+    if parent and ":$." in parent:
+        return key if key == parent.split(":$.", 1)[1] else None
+    if parent == "original_belief_json":
+        return key if key in ("subject", "object", "metadata_json") else None
+    if parent == "metadata_json":
+        return key if key in ("said_by", "not_again") else None
+    if parent in ("", "channel_values") and key in ("channel_values", "_post_turn_memory", "opened", "__interrupt__"):
+        return key
+    if parent in _CHAT_PARTS or parent in ("", "channel_values", "__interrupt__"):
+        if key in _CHAT_PARTS:
+            return key
+    elif parent not in ("_post_turn_memory", "opened"):
+        return None
+    return key if key in ACCOUNT_FIELDS or key in _NAME_FIELDS else None
 
 
 def _json_value(raw: Any, path: str) -> Any:
@@ -452,23 +482,25 @@ def _strict_json(text: str | bytes) -> Any:
         raise _TooDeep("JSON nested too deep") from None
 
 
-def _rewrite(value: Any, swap: Callable[[str, str], str], key: str = "", depth: int = 0) -> tuple[bool, Any]:
-    """*value* with every person field and member entry passed through
-    *swap(key, value)*, inside JSON text too. :class:`_TooDeep` past
-    :data:`MAX_DEPTH`."""
+def _rewrite(value: Any, swap: Callable[[str, str], str], key: str | None = "", depth: int = 0) -> tuple[bool, Any]:
+    """Walk even opaque JSON for the depth limit, but swap only in identity slots."""
     if depth > MAX_DEPTH:
         raise _TooDeep("a value nested too deep")
     if isinstance(value, dict):
         changed, out = False, {}
         for k, v in value.items():
-            c, out[k] = _rewrite(v, swap, str(k), depth + 1)
+            c, out[k] = _rewrite(v, swap, _child_key(key, str(k)), depth + 1)
             changed = changed or c
         return changed, out
     if isinstance(value, list):
-        results = [_rewrite(v, swap, key, depth + 1) for v in value]
+        # Episode keep-outs are [subject, predicate, object] triples.
+        if key == "not_again" and len(value) == 3 and isinstance(value[0], str):
+            results = [_rewrite(v, swap, slot, depth + 1) for v, slot in zip(value, ("subject", None, "object"))]
+        else:
+            results = [_rewrite(v, swap, key, depth + 1) for v in value]
         return any(c for c, _ in results), [v for _, v in results]
     if isinstance(value, str):
-        if value[:1] in "{[" and len(value) <= MAX_JSON_BYTES:
+        if len(value) <= MAX_JSON_BYTES and value.lstrip().startswith(("{", "[")):
             try:
                 parsed = json.loads(value)
             except RecursionError:
@@ -476,14 +508,17 @@ def _rewrite(value: Any, swap: Callable[[str, str], str], key: str = "", depth: 
             except ValueError:
                 parsed = None
             if isinstance(parsed, dict | list):
-                changed, walked = _rewrite(parsed, swap, key, depth + 1)
+                typed = key == "metadata_json" or (
+                    depth == 0 and key is not None and (key in _JSON_COLUMNS.values() or ":$." in key))
+                changed, walked = _rewrite(parsed, swap, key if typed else None, depth + 1)
                 return (True, json.dumps(walked, ensure_ascii=False)) if changed else (False, value)
-        swapped = swap(key, value)
-        return swapped != value, swapped
+        if key is not None:
+            swapped = swap(key, value)
+            return swapped != value, swapped
     return False, value
 
 
-def _rewrite_state(value: Any, swap: Callable[[str, str], str], key: str = "",
+def _rewrite_state(value: Any, swap: Callable[[str, str], str], key: str | None = "",
                    depth: int = 0) -> tuple[bool, Any]:
     """:func:`_rewrite` through a checkpoint's own objects: an interrupt's
     card, a send's argument, a tuple."""
@@ -492,13 +527,13 @@ def _rewrite_state(value: Any, swap: Callable[[str, str], str], key: str = "",
     if depth > MAX_DEPTH:
         raise _TooDeep("a chat's state nested too deep")
     if isinstance(value, Interrupt):
-        changed, card = _rewrite_state(value.value, swap, key, depth + 1)
+        changed, card = _rewrite_state(value.value, swap, "card", depth + 1)
         return changed, replace(value, value=card) if changed else value
     if isinstance(value, Send):
-        changed, arg = _rewrite_state(value.arg, swap, key, depth + 1)
+        changed, arg = _rewrite_state(value.arg, swap, "", depth + 1)
         return changed, Send(value.node, arg) if changed else value
     if isinstance(value, dict):
-        walked = {k: _rewrite_state(v, swap, str(k), depth + 1) for k, v in value.items()}
+        walked = {k: _rewrite_state(v, swap, _child_key(key, str(k)), depth + 1) for k, v in value.items()}
         return any(c for c, _ in walked.values()), {k: v for k, (_, v) in walked.items()}
     if type(value) in (list, tuple):
         results = [_rewrite_state(v, swap, key, depth + 1) for v in value]
@@ -866,16 +901,16 @@ class _Export:
             return ""
         if key in ACCOUNT_FIELDS and value != self.exporter and value in self.people:
             return DEPARTED_ACCOUNT
-        entry = _entry_of(value)
+        entry = account_of_entry(value) if key in _ENTRY_FIELDS else None
         if entry is not None and entry != self.exporter:
-            return f"{_MEMBER}{DEPARTED_ACCOUNT}"
+            return entry_id(DEPARTED_ACCOUNT)
         return value
 
     def keeps(self, rule: MoveRule, row: dict[str, Any]) -> bool:
         """Whether *row* travels: another member's entry, work or share
         stays."""
         for spec in rule.entries:
-            entry = _entry_of(_column_value(row, spec))
+            entry = account_of_entry(_column_value(row, spec))
             if entry is not None and entry != self.exporter:
                 return False
         if rule.work:
@@ -984,7 +1019,7 @@ def export_bundle(space: str, target: Path, password: str, *, by: str) -> dict[s
             manifest["settings"] = len(settings)
             _put(zipped, plan, "settings.json", json.dumps(settings, ensure_ascii=False, default=str).encode("utf-8"))
             for row in rows:
-                _, row["metadata"] = _rewrite(row.get("metadata") or "{}", plan.swap)
+                _, row["metadata"] = _rewrite(row.get("metadata") or "{}", plan.swap, _VAULT_STAMP)
             _put(zipped, plan, "secrets.jsonl", "".join(
                 json.dumps({**row, "encrypted_value": _b64(bytes(row["encrypted_value"])),
                             "nonce": _b64(bytes(row["nonce"]))}) + "\n" for row in rows).encode("utf-8"))
@@ -1048,7 +1083,7 @@ def _write_tables(zipped: zipfile.ZipFile, plan: _Export, ctx: space_data._Conte
                             plan.left_out[f"{store}:{table}"] = plan.left_out.get(f"{store}:{table}", 0) + 1
                             continue
                     try:
-                        moved = {k: _rewrite(v, plan.swap, k)[1] for k, v in row.items()}
+                        moved = {k: _rewrite(v, plan.swap, _column_key(rule, table, k))[1] for k, v in row.items()}
                         line = json.dumps(moved, ensure_ascii=False, default=str, allow_nan=False)
                     except SpaceMoveRefused:
                         raise
@@ -1309,7 +1344,7 @@ class _Import:
 
     def check_row(self, move: MoveRule, row: dict[str, Any], table: str) -> None:
         for spec in move.entries:
-            entry = _entry_of(_column_value(row, spec))
+            entry = account_of_entry(_column_value(row, spec))
             if entry is not None and entry != self.exporter:
                 raise SpaceMoveRefused("foreign_member", 409, f"A row of {table} is another member's entry.")
         if move.work:
@@ -1324,14 +1359,14 @@ class _Import:
         def look(key: str, value: str) -> str:
             if key in ACCOUNT_FIELDS and value not in (self.exporter, self.departed) and value in self.here:
                 raise SpaceMoveRefused("foreign_person", 409, f"A row of {table} names a person of this install.")
-            entry = _entry_of(value)
+            entry = account_of_entry(value) if key in _ENTRY_FIELDS else None
             if entry is not None and entry not in (self.exporter, self.departed):
                 raise SpaceMoveRefused("foreign_member", 409, f"A row of {table} names another member's entry.")
             return value
 
         for key, value in row.items():
             try:
-                _rewrite(value, look, key)
+                _rewrite(value, look, _column_key(move, table, key))
             except _TooDeep:
                 raise SpaceMoveRefused("not_a_bundle", 400, f"A row of {table} is nested too deep.") from None
         if table in ("checkpoints", "writes"):
@@ -1347,8 +1382,8 @@ class _Import:
             return ""
         if key in ACCOUNT_FIELDS and value == self.exporter:
             return self.owner
-        if _entry_of(value) == self.exporter:
-            return f"{_MEMBER}{self.owner}"
+        if key in _ENTRY_FIELDS and account_of_entry(value) == self.exporter:
+            return entry_id(self.owner)
         return value
 
 
@@ -1803,7 +1838,8 @@ def _write_rows(bundle: _Bundle, targets: dict[tuple[str, str], _Target], people
                         continue  # an index: written by its store's own code below
                     stop = _STOPS.get((target.store, target.table)) or _ON_ARRIVAL.get((target.store, target.table))
                     for raw in bundle.lines(target.store, target.table):
-                        row = {k: _rewrite(v, people.swap, k)[1] for k, v in _decoded(raw).items()}
+                        row = {k: _rewrite(v, people.swap, _column_key(target.move, target.table, k))[1]
+                               for k, v in _decoded(raw).items()}
                         if checkpoints:
                             row = _rewrite_checkpoint(row, people.swap)
                         if stop is not None:
@@ -1892,13 +1928,13 @@ def _expire_waiting_cards(space: str, threads: list[str]) -> int:
     return expired
 
 
-def _write_settings(space: str, settings: dict[str, Any], people: _Import) -> int:
+def _write_settings(space: str, settings: dict[str, Any]) -> int:
     from kazma_core.config_store import carrying_stored_pointers, get_config_store
 
     store = get_config_store()
     for key, held in settings.items():
         category = str(held.get("category") or "general")
-        _changed, value = _rewrite(held["value"], people.swap)
+        value = held["value"]
         if key in _MAPPINGS:
             inside = _MAPPINGS[key]
 
@@ -2164,7 +2200,7 @@ def _take_in(bundle: _Bundle, *, owner: str, by: str, people_module: Any, here: 
     rows = _secret_rows(bundle, space)
     for row in rows:
         people.check_row(MoveRule("moves"), {"metadata": row.get("metadata") or "{}"}, "the vault")
-        _, row["metadata"] = _rewrite(row.get("metadata") or "{}", people.swap)
+        _, row["metadata"] = _rewrite(row.get("metadata") or "{}", people.swap, _VAULT_STAMP)
     bookmarks = bundle.json("bookmarks.json", [])
     if not isinstance(bookmarks, list) or any(
             not isinstance(row, dict) or row.get("space_id") != space or row.get("type") not in ("url", "file")
@@ -2199,7 +2235,7 @@ def _take_in(bundle: _Bundle, *, owner: str, by: str, people_module: Any, here: 
         claiming = False
         written += _write_rows(bundle, {k: t for k, t in targets.items() if k != _THREADS}, people, stop_ctx, mark)
         expired = _expire_waiting_cards(space, ctx.ids["threads"])
-        _write_settings(space, settings, people)
+        _write_settings(space, settings)
         if bookmarks:
             from kazma_core.spaces.scope import bind_scope
             from kazma_core.stores.bookmarks import BookmarkStore
