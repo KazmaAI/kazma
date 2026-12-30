@@ -1108,6 +1108,8 @@ async def _run_resume(
     finally:
         reset_plan_listener(_plan_tokens)
     if isinstance(result_state, dict):
+        if (getattr(before, "values", None) or {}).get("checked_answer") and not result_state.get("checked_answer"):
+            said_before = []  # The card went out alone. The checked answer is now final.
         result_state = {**result_state, _SAID_BEFORE: said_before}
 
     # Re-surface a chained interrupt (a second danger tool paused in
@@ -1154,7 +1156,8 @@ async def _deliver_resume(
     # every approval of the next turn whose step said nothing (live 2026-10-20).
     messages = result_state.get("messages", []) if isinstance(result_state, dict) else []
     said_before = result_state.get(_SAID_BEFORE, []) if isinstance(result_state, dict) else []
-    assistant_text = _new_assistant_text(messages, said_before)
+    held = chained is not None and isinstance(result_state, dict) and result_state.get("checked_answer")
+    assistant_text = "" if held else _new_assistant_text(messages, said_before)  # held: goes out once, at the end
 
     # The plan message the paused turn left gets its state now: done at the
     # turn's end, waiting again at a second pause (plan_message).

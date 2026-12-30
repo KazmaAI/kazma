@@ -683,6 +683,44 @@ async def _persist_hitl_pause(
         )
 
 
+async def _compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str) -> str:
+    """Shorten completed history without running the previous turn a second time."""
+    from kazma_core.agent.semantic_compact import inject_summary_of_dropped
+    from kazma_core.safety.prompt_fence import whole_fences
+    from kazma_core.summarizer import estimate_tokens
+    from kazma_ui.thread_locks import thread_busy, thread_mutation
+    from kazma_ui.thread_rewind import open_questions
+
+    if thread_busy(thread_id):
+        return "chat.compact_busy"
+    async with thread_mutation(thread_id):
+        if thread_busy(thread_id) or any(await open_questions(graph, thread_id)):
+            return "chat.compact_busy"
+        state = await graph.aget_state(config)
+        messages = list(state.values.get("messages") or []) if state else []
+        questions = [i for i, m in enumerate(messages) if _is_question(m)]
+        if len(questions) < 2:
+            return "chat.compact_small"
+        earlier = messages[:questions[-1]]
+        note = await inject_summary_of_dropped(earlier, [], llm=None, heads=40)
+        if not note or len(note) != 1 or note[0].get("role") != "system":
+            return "chat.compact_failed"
+        body = note[0].get("content") or ""
+        if whole_fences(body, source="compaction") != [(0, len(body))]:
+            return "chat.compact_failed"
+        anchors = [m for m in earlier if m.get("role") not in ("user", "assistant", "tool")]
+        shorter = anchors + note + messages[questions[-1]:]
+        if estimate_tokens(shorter) >= estimate_tokens(messages):
+            return "chat.compact_small"
+
+        saved = await graph.aupdate_state(config, {"messages": shorter}, as_node="respond")
+        checked = await graph.aget_state(config) if saved else None
+        if not checked or checked.values.get("messages") != shorter:
+            logger.warning("[agent-handler] /compact checkpoint write not confirmed")
+            return "chat.compact_failed"
+        return "chat.compact_done"
+
+
 async def _rebuild_turn_messages(
     graph: Any,
     config: dict[str, Any],
@@ -1673,37 +1711,18 @@ def create_graph_handler(
         if msg.text and msg.text.strip().lower() == "/compact":
             if await _turn_control_refused(msg, thread_id, "reset"):
                 return
-            async with cmd_lock:
-                try:
-                    state_obj = await graph.aget_state(config)
-                    if state_obj and state_obj.values:
-                        current_values = dict(state_obj.values)
-                        current_values["needs_compaction"] = True
-                        from kazma_ui.turn_runtime import invoke_turn as _invoke_compact
+            from kazma_ui.i18n import current_language, t
 
-                        await _invoke_compact(
-                            graph,
-                            current_values,
-                            config,
-                            thread_id=thread_id,
-                            persist=False,
-                            budget=False,
-                        )
-                        reply_msg = "🗜️ Context compaction completed successfully! Your conversation history has been summarized and compressed."
-                    else:
-                        reply_msg = "🗜️ No conversation history found to compact yet."
-                except Exception as exc:
-                    logger.error("[agent-handler] /compact failed for thread=%s: %s", thread_id, error_for_log(exc))
-                    reply_msg = "⚠️ Failed to compact context. (Compaction error)"
-
-                ctx = await _store.get(thread_id) or msg.context_metadata
-                out_text, out_ctx = _prepare_tg_outbound(msg, reply_msg, ctx)
-                await manager.send(OutboundMessage(
-                    target_id=_build_target_id(msg.platform, ctx),
-                    text=out_text,
-                    context_metadata=out_ctx,
-                ))
-                logger.info("[agent-handler] /compact completed for thread=%s", thread_id)
+            try:
+                result = await _compact_checkpoint(_resolve_graph(), config, thread_id)
+            except Exception as exc:
+                logger.warning("[agent-handler] /compact failed (%s)", type(exc).__name__)
+                result = "chat.compact_failed"
+            ctx = await _store.get(thread_id) or msg.context_metadata
+            out_text, out_ctx = _prepare_tg_outbound(msg, t(result, current_language()), ctx)
+            if not await manager.send(OutboundMessage(
+                target_id=_build_target_id(msg.platform, ctx), text=out_text, context_metadata=out_ctx)):
+                logger.warning("[agent-handler] /compact reply not delivered")
             return
 
         # ── /yolo: Toggle session YOLO safety bypass (TTL + audit) ─

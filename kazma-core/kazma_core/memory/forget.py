@@ -3153,16 +3153,22 @@ def _forget_rewound_turns(
     # The questions of the rewound turns, as memory records them, and each
     # turn's id (2026-12): a turn with one is taken back by it, whatever
     # number its memories were written under.
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn, row_role_and_text
     from kazma_core.agent.turn_identity import uid_of
 
     questions: dict[int, list[str]] = {}
-    seen = 0
+    seen, uid = 0, ""
     for i, m in enumerate(old_messages or []):
         r = m.get("role") if isinstance(m, dict) else getattr(m, "type", "")
         if r in ("user", "human"):
             seen += 1
+            # A line added in a turn (a steer, "continue") has its turn's id. A command has none.
+            added = not opens_turn(m) or is_graph_nudge(row_role_and_text(m)[1])
+            own = uid_of(m) or (uid if added else "")
+            uid = own or uid
             if seen >= from_turn:
-                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), uid_of(m)]
+                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), own]
     # Journaled BEFORE the memory database is opened (FA-102): it opened the
     # database first, so a locked one journaled nothing, the maintenance pass
     # had nothing to apply, and /undo said memory was cleared. Raises when
@@ -3241,16 +3247,19 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
                 (*keys, from_turn, before, *spaces),
             )
         }
-        stored = {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
-            f"AND created_at <= ?{within}{no_uid}",
-            (*keys, from_turn, before, *spaces),
-        )}
-        stored |= {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
-            f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
-            (*keys, from_turn, before, *spaces),
-        )}
+        # Compaction reuses numbers. Only an unidentified question can own pre-ID memories.
+        stored: set[int] = set()
+        if any(not (q + ["", ""])[1] for q in questions.values()):
+            stored = {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
+                f"AND created_at <= ?{within}{no_uid}",
+                (*keys, from_turn, before, *spaces),
+            )}
+            stored |= {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
+                f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
+                (*keys, from_turn, before, *spaces),
+            )}
         turns = 0
         for turn in sorted(stored | set(questions)):
             sha, uid = (list(questions.get(turn) or []) + ["", ""])[:2]

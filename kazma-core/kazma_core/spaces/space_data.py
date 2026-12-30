@@ -178,6 +178,7 @@ TABLE_RULES: dict[tuple[str, str], TableRule] = {
     # deletes queue to take the space's rows out of the graph copy.
     ("*", "memory_mirror_outbox"): _keep("ids only: what the Postgres copy is sent next"),
     ("*", "memory_graph_outbox"): _keep("ids only: what the Neo4j copy is sent next (the erased facts' edges go)"),
+    ("memory_forget_journal.db", "forget_journal_origin"): _keep("one opaque identifier for this install's journal"),
     ("*", "memory_forget_applied"): _keep("the install's forget journal marks: sequence numbers only"),
     ("*", "memory_reconcile_state"): _keep("the install's reconcile cursors, by chat store row: no words"),
     ("*", "memory_incidents"): _keep("the install's open memory incidents: a name, a time and counts"),

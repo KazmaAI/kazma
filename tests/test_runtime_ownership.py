@@ -336,7 +336,7 @@ time.sleep(30)
         import time
         deadline = time.monotonic() + 12
         ready = tmp_path / "owner-ready"
-        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+        while not (ready.exists() and ready.read_text()) and child.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ready.exists()
         pid = int(ready.read_text())

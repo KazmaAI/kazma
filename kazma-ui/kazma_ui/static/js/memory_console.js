@@ -1086,9 +1086,13 @@
     }
   }
 
-  var _openBeliefId = null;
+  var _openBelief = null, _drawerAsked = 0;
+  window.openBeliefDrawer = openBeliefDrawer;
   async function openBeliefDrawer(beliefId) {
-    _openBeliefId = beliefId;
+    const asked = ++_drawerAsked;
+    _openBelief = null;
+    const remove = document.getElementById('v2-belief-invalidate');
+    if (remove) remove.disabled = true;
     const drawer = document.getElementById('v2-belief-drawer');
     const body = document.getElementById('v2-belief-drawer-body');
     if (!drawer || !body) return;
@@ -1097,7 +1101,8 @@
     try {
       const resp = await fetch('/api/memory/v2/beliefs/' + encodeURIComponent(beliefId));
       const data = await resp.json();
-      if (!data.ok || !data.belief) {
+      if (asked !== _drawerAsked) return;
+      if (!data.ok || !data.belief || data.belief.id !== beliefId || !data.belief.version) {
         body.textContent = _errText('memory.console.not_found', 'Not found', data);
         return;
       }
@@ -1130,6 +1135,7 @@
         }
       } catch (_) { /* trail is optional */ }
 
+      if (asked !== _drawerAsked) return;
       // "Probe from this belief" — seeds the probe box with the object text so
       // the operator can see what else this belief recalls alongside.
       const probeBtn = '<button type="button" id="v2-belief-probe" class="btn btn-xs btn-outline" style="margin-top:6px;">' + _esc(_mt('memory.console.probe_from_belief', 'Probe from this belief →')) + '</button>';
@@ -1146,6 +1152,12 @@
         (chain ? '<div style="margin-top:6px;color:var(--text-muted);">' + _mt('memory.console.supersedes_chain', 'supersedes chain: {chain}', { chain: '<span translate="no">' + chain + '</span>' }) + '</div>' : '') +
         probeBtn;
 
+      const item = [b.subject, b.predicate.replace(/_/g, ' '), b.object].map(function(word) {
+        const chars = Array.from(word);
+        return chars.length > 38 ? chars.slice(0, 37).join('') + '…' : word;
+      }).join(' · ');
+      _openBelief = { id: b.id, version: b.version, item };
+      if (remove) remove.disabled = false;
       // Wire the probe button.
       const pb = document.getElementById('v2-belief-probe');
       if (pb) {
@@ -1162,38 +1174,55 @@
         });
       }
     } catch (e) {
+      if (asked !== _drawerAsked) return;
       body.textContent = _mt('memory.console.load_failed', 'Load failed');
     }
   }
   document.getElementById('v2-belief-drawer-close')?.addEventListener('click', function() {
+    ++_drawerAsked;
+    _openBelief = null;
     const d = document.getElementById('v2-belief-drawer');
     if (d) d.style.display = 'none';
   });
   document.getElementById('v2-belief-invalidate')?.addEventListener('click', async function() {
-    if (!_openBeliefId) return;
+    const shown = _openBelief;
+    if (!shown) return;
     const ok = window.kazmaConfirm
       ? await window.kazmaConfirm({
+        item: shown.item,
         title: _mt('memory.console.unlink_title', 'Unlink belief?'),
         message: _mt('memory.console.unlink_message', 'Soft-invalidate this edge from active memory.'),
         confirmText: _mt('memory.page.remove', 'Remove'),
         danger: true,
       })
-      : await window.confirm(_mt('memory.console.unlink_native', 'Unlink (invalidate) belief?'));
-    if (!ok) return;
+      : await window.confirm(shown.item + '\n' + _mt('memory.console.unlink_native', 'Unlink (invalidate) belief?'));
+    if (!ok || shown !== _openBelief) return;
     try {
-      await window.kazmaSave('/api/memory/v2/beliefs/' + encodeURIComponent(_openBeliefId) + '/invalidate', { method: 'POST' });
+      await window.kazmaSave('/api/memory/v2/beliefs/' + encodeURIComponent(shown.id) + '/invalidate?version=' + encodeURIComponent(shown.version), { method: 'POST' });
     } catch (e) {
+      if (shown !== _openBelief) return;
+      if (e.body?.code === 'fact_changed') {
+        window.kazmaAlert({ title: _mt('memory.console.unlink_failed', 'Unlink failed'),
+          message: _mt('memory.page.fact_changed', 'This fact changed. Review it before removing it.') });
+        loadV2Beliefs();
+        window.dispatchEvent?.(new CustomEvent('kazma:memory-ops-done'));
+        openBeliefDrawer(e.body.current_id || shown.id);
+        return;
+      }
       // Keep the drawer open: the belief is still active.
       window.kazmaAlert({ title: _mt('memory.console.unlink_failed', 'Unlink failed'), message: (e && e.body) ? _errText('memory.console.failed', 'Failed', e.body) : e.message, variant: 'btn-danger' });
       return;
     }
     const d = document.getElementById('v2-belief-drawer');
-    if (d) d.style.display = 'none';
+    if (shown === _openBelief) {
+      _openBelief = null;
+      if (d) d.style.display = 'none';
+    }
     loadV2Beliefs();
     pollV2Health();
     if (typeof window._v2gForceReload === 'function') window._v2gForceReload();
     try {
-      window.dispatchEvent(new CustomEvent('kazma:memory-ops-done', { detail: { op: 'unlink', beliefId: _openBeliefId } }));
+      window.dispatchEvent(new CustomEvent('kazma:memory-ops-done', { detail: { op: 'unlink', beliefId: shown.id } }));
     } catch (e) { /* ignore */ }
   });
 

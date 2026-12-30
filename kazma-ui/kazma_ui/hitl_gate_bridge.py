@@ -537,6 +537,9 @@ def worker_tip(row: Any) -> str:
     return ""
 
 
+WORKER_CARD_MECHANISMS = ("swarm_bus", "bus_bridge")
+
+
 def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
@@ -548,7 +551,11 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     if not isinstance(args, dict) or not args:  # a long call is cut there, and whole in the card
         args = next((a for a in (payload.get("args"), payload.get("arguments")) if isinstance(a, dict) and a), {})
         if not args and getattr(row, "args_cut", False):
-            payload = {**payload, "card_notes": [{"code": "text_missing"}], "yolo_allowed": False}
+            worker = getattr(row, "mechanism", "") in WORKER_CARD_MECHANISMS
+            notes = card_fields(payload).get("card_notes", []) if worker else []
+            if not any(n.get("code") == "text_missing" for n in notes):
+                notes.append({"code": "text_missing"})
+            payload = {**payload, "card_notes": notes, "yolo_allowed": False}
     item = {
         "thread_id": str(getattr(row, "thread_id", "") or ""),
         "tool_name": str(getattr(row, "tool", "") or payload.get("tool") or ""),
@@ -583,7 +590,7 @@ def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     if isinstance(payload.get("answered_by"), list):
         item["answered_by"] = list(payload["answered_by"])
         item["answered_by_names"] = list(payload.get("answered_by_names") or [])
-    if item["mechanism"] == "swarm_bus":
+    if item["mechanism"] in WORKER_CARD_MECHANISMS:
         item.update(always_ask=True, yolo_allowed=False, worker_tip=payload.get("worker_tip", ""))
     return json_card(item)
 

@@ -194,8 +194,9 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             interactive=True,
             slot="pending",
         )
-        if getattr(row, "mechanism", "") == "swarm_bus":
-            from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item_fields
+        from kazma_ui.hitl_gate_bridge import WORKER_CARD_MECHANISMS, gate_row_to_pending_item_fields
+
+        if getattr(row, "mechanism", "") in WORKER_CARD_MECHANISMS:
             item = gate_row_to_pending_item_fields(row)
             out["payload"] = dict(item, args=item["arguments"], tool=item["tool_name"])
             return out
