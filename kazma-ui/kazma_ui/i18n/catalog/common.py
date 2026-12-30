@@ -1671,8 +1671,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The chat still shows the later messages: where this step sits among them is not known, so none was removed. Kazma continues from the step.",
     },
     "replay.transcript_failed": {
-        "ar": "ما زالت الرسائل اللاحقة ظاهرة لأن حذفها تعذّر، وتُكمل كاظمه من هذه الخطوة، فجرّب الاستعادة مرة أخرى.",
-        "en": "Kazma continues from this step but couldn’t remove the later messages you still see, so try restoring this step again.",
+        "ar": "تُكمل كاظمه من هذه الخطوة، لكن تعذّر حذف الرسائل اللاحقة نهائيًا. قد تبقى ظاهرة أو تعود بعد إعادة تشغيل كاظمه، فجرّب استعادة هذه الخطوة مرة أخرى.",
+        "en": "Kazma continues from this step but couldn’t remove the later messages for good. You may still see them, or see them again after Kazma restarts, so try restoring this step again.",
     },
     "replay.steps_failed": {
         "ar": "ما زالت الخطوات اللاحقة في الجدول الزمني لأن حذفها تعذّر، فجرّب استعادة هذه الخطوة مرة أخرى.",

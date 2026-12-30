@@ -888,9 +888,6 @@ class ChatPanel(Vertical):
             data = await self._api("POST", "/api/replay/fork",
                                    {"thread_id": thread_id, "snapshot_id": snapshot_id})
             new_tid = data.get("new_thread_id")
-            if data.get("error") == "fork_unsaved":
-                self.write("error", word("replay.fork_unsaved"))
-                return
             if not new_tid or data.get("ok") is False:
                 self.write("error", handoff("session.web"))
                 return
@@ -905,7 +902,8 @@ class ChatPanel(Vertical):
             self.write("system", word("session.fork", step=snapshot_id[:8], id=new_tid))
         except Exception as exc:
             logger.warning("Fork unavailable (%s)", type(exc).__name__)
-            self.write("error", handoff("session.web"))
+            unsaved = getattr(exc, "code", "") == "fork_unsaved"
+            self.write("error", word("replay.fork_unsaved") if unsaved else handoff("session.web"))
 
     async def _cmd_export(self) -> None:
         sid = self._session_id

@@ -401,7 +401,7 @@
           var open = await window.kazmaConfirm({
             title: tx('replay.fork', 'Fork'),
             message: tx('replay.forked', 'Forked into a new chat: {title}', { title: data.title || data.new_thread_id }) +
-              (data.chat_saved === false ? ' ' + tx('replay.fork_temporary', 'It is only available temporarily.') : ''),
+              (data.chat_saved === false ? '\n' + tx('replay.fork_temporary', 'It is only available temporarily.') : ''),
             confirmText: tx('replay.fork_open', 'Open the new chat'),
             danger: false,
           });

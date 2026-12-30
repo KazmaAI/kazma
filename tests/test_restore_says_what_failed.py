@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -69,12 +70,16 @@ def _app(chat, monkeypatch, command):
 def _terminal(chat, monkeypatch, command, out, lang):
     from kazma_tui import i18n
     from kazma_tui.chat import ChatPanel
+    from kazma_tui.client import TerminalClient
 
+    client = TerminalClient()
+    client.http = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(lambda asked: httpx.Response(
+        200 if out["ok"] or asked.method == "GET" else 503, json={**out, "snapshots": [{"id": chat.step}]})))
     monkeypatch.setattr(i18n, "language", lambda: lang)
     panel = ChatPanel()
     panel._thread_id = panel._session_id = chat.thread
     panel.write = Mock()
-    panel._api = AsyncMock(side_effect=[{"snapshots": [{"id": chat.step}]}, out])
+    panel._api = client.json
     panel._load_season_messages = AsyncMock(return_value=2)
     panel._replay_season_log = Mock()
     run = panel._cmd_replay if command == "/replay" else panel._cmd_fork
@@ -152,8 +157,9 @@ def test_fork_save_failure(chat, monkeypatch, cached, surface):
     if cached:
         monkeypatch.setattr(chat.store, "_write_durably", _fail)
     if surface == "web":
-        out = chat.client.post("/api/replay/fork", json=chat.body).json()
-        assert out["ok"] == cached and out["chat_saved"] is False
+        reply = chat.client.post("/api/replay/fork", json=chat.body)
+        out = reply.json()
+        assert reply.status_code == (200 if cached else 503) and out["ok"] == cached and out["chat_saved"] is False
     else:
         answer = _app(chat, monkeypatch, "/fork")
         assert ("Forked step" in answer) == cached and "Web UI sidebar" not in answer
@@ -177,6 +183,17 @@ def test_fork_save_failure(chat, monkeypatch, cached, surface):
         key = "replay.fork_temporary" if cached else "replay.fork_unsaved"
         assert t(key, lang) != key
         assert (new_id if surface == "web" and cached else t(key, lang)) in answer
+
+
+def test_messages_not_removed_for_good_come_back(chat, monkeypatch):
+    """Refused after the cut, the web page hides the later messages until a restart: the store holds them."""
+    with monkeypatch.context() as broken:
+        broken.setattr(chat.store, "_write_durably", _fail)
+        assert chat.client.post("/api/replay/restore", json=chat.body).json()["restore_notices"] == [CUT]
+    assert [len(read(chat.thread).messages) for read in (chat.store.get, chat.store.held)] == [1, 2]
+    assert "you still see" not in t(CUT, "en") and "after Kazma restarts" in t(CUT, "en")
+    assert chat.client.post("/api/replay/restore", json=chat.body).json()["restore_notices"] == []
+    assert len(chat.store.held(chat.thread).messages) == 1
 
 
 def test_fork_leaves_the_checkpoint_when_the_chat_store_cannot_confirm_absence(chat, monkeypatch):
