@@ -57,6 +57,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Some parts got no answer from the model, so their proposals are missing. Run it again, or choose another model.",
         "ar": "لم يُرجع النموذج إجابة لبعض الأجزاء، فغابت مقترحاتها. أعد المراجعة، أو اختر نموذجًا آخر.",
     },
+    "memory.tidy.why_local_only": {
+        "en": "The cloud model wasn't shown everything: some memories come from a chat with a local model, or may come from one. Choose a local model to review them too.",
+        "ar": "لم يُعرض كل شيء على النموذج السحابي: بعض الذكريات من محادثة مع نموذج محلي، أو قد تكون منها. اختر نموذجًا محليًا لمراجعتها أيضًا.",
+    },
     "memory.tidy.why_truncated": {
         "en": "Your memory is larger than one review reads: it read the newest part.",
         "ar": "ذاكرتك أكبر مما تقرؤه مراجعة واحدة: فقرأت الجزء الأحدث.",

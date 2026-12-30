@@ -1203,6 +1203,10 @@ async def tool_worker_node(
     from kazma_core.runtime.turn_model import bind_answered_model, reset_answered_model
 
     _answered_token = bind_answered_model(state.get("last_model"))
+    # A fact that a tool stores carries the turn's local model: the turn's own row comes later, or never.
+    from kazma_core.memory.local_model import bind_route, reset_route
+
+    _route_token = bind_route(state)
     # The running turn, for save_proposal's stamp and the outbound resolver:
     # a draft is never published in the turn that wrote it (2026-10-16).
     from kazma_core.safety.commitment.proposals import bind_turn, reset_turn
@@ -2668,6 +2672,7 @@ async def tool_worker_node(
         # the graph was interrupted by HITL.
         reset_current_session_messages(_messages_token)
         reset_answered_model(_answered_token)
+        reset_route(_route_token)
         reset_turn(_proposal_turn_token)
         if _state_tid_token is not None:
             reset_current_thread_id(_state_tid_token)
