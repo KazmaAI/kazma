@@ -55,6 +55,23 @@ def _facts(text: str) -> set[tuple[str, str]]:
     ("أسكن في صنعاء. لا، ما أحب الزحمة.", {("lives_in", "صنعاء")}),
     ("I work at Orbit. Rather boring, honestly.", {("works_at", "Orbit")}),
     ("I work at Orbit. Rather, I work at Gleam.", {("works_at", "Gleam")}),
+    # A bare value, and openings that follow one another.
+    ("I live in Oslo, sorry, Bergen.", set()),
+    ("أسكن في صلالة، عفوا، مسقط.", set()),
+    ("I live in Oslo. No, in Bergen.", set()),
+    ("أسكن في صلالة. لا، في مسقط.", set()),
+    ("I live in Oslo. No wait, I live in Bergen.", {("lives_in", "Bergen")}),
+    ("أسكن في صلالة. لا عفوا، أسكن في مسقط.", {("lives_in", "مسقط")}),
+    ("I live in Oslo. No I'm not Norwegian.", {("lives_in", "Oslo")}),
+    ("أسكن في صلالة. لا أنا ولا زوجي نحب الحر.", {("lives_in", "صلالة")}),
+    ("I live in Oslo. I mean it's lovely.", {("lives_in", "Oslo")}),
+    ("I live in Oslo. Actually, suppose I live in Bergen.", set()),
+    # Somebody else named before the correction is still the one spoken of.
+    ("أنا أسكن في صلالة. أخوي ساكن في صحار، لا، ساكن في مسقط.", {("lives_in", "صلالة")}),
+    ("أشتغل في شركة النور. أبوي شغال في بنك السلام، قصدي شغال في بنك الأمل.", {("works_at", "شركة النور")}),
+    ("أخوي اسمه سالم، عفوا، سليم. ساكن في مسقط.", set()),
+    ("My brother is here, sorry, ساكن في مسقط.", set()),
+    ("أخوي ساكن في صحار، لا، أنا ساكن في مسقط.", {("lives_in", "مسقط")}),
 ])
 def test_only_the_statement_left_standing_is_filed(text, expected):
     facts = extract_beliefs_heuristic(text)

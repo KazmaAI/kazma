@@ -1132,13 +1132,13 @@ def extract_beliefs_heuristic(user_text: str) -> list[dict[str, Any]]:
     text = own_words(user_text)
     if not text:
         return []
-    from kazma_core.memory.arabic_facts import _merge_parts, _parts, extract_arabic_facts
+    from kazma_core.memory.arabic_facts import _facts_by_part, _merge_parts, _parts
 
-    parts = []
-    for mode, part in _parts(text):
+    cut, parts = _parts(text), []
+    for (mode, part), arabic in zip(cut, _facts_by_part(cut), strict=True):
         facts = _english_statements(part)
         taken = {b["predicate"] for b in facts}
-        facts.extend(f for f in extract_arabic_facts(part) if f["predicate"] not in taken)
+        facts.extend(f for f in arabic if f["predicate"] not in taken)
         parts.append((mode, part, facts))
     beliefs = _merge_parts(parts)
     # Rotating entitlement / next-reset facts (functional supersede)
@@ -1159,6 +1159,17 @@ def extract_beliefs_heuristic(user_text: str) -> list[dict[str, Any]]:
     except Exception:
         logger.debug("[belief_extract] current_facts parse skipped", exc_info=True)
     return beliefs[:5]
+
+
+def states_a_fact(user_text: str) -> bool:
+    """Whether the user's own words state a fact, also one the same message
+    corrects with a bare word: what stands then is for the slower reading."""
+    if extract_beliefs_heuristic(user_text):
+        return True
+    from kazma_core.memory.arabic_facts import _facts_by_part, _parts
+
+    parts = _parts(own_words(user_text) or "")
+    return any(_facts_by_part(parts)) or any(_english_statements(part) for _mode, part in parts)
 
 
 def _english_statements(text: str) -> list[dict[str, Any]]:

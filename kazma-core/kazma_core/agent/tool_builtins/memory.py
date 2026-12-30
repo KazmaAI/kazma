@@ -771,9 +771,9 @@ def register_memory_tools(registry: Any) -> None:
         if not approved and not is_forget_request(question):
             # A by-id retirement may accompany an update. Require evidence
             # from the speaker's own words before retaining that turn.
-            from kazma_core.memory.belief_extractor import extract_beliefs_heuristic
+            from kazma_core.memory.belief_extractor import states_a_fact
 
-            if extract_beliefs_heuristic(question):
+            if states_a_fact(question):
                 return False
         try:
             return keep_turn_out(chat, turn, question, tenant_id=get_current_tenant_id(), turn_uid=_turn_uid())

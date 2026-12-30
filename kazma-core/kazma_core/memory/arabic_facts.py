@@ -433,15 +433,20 @@ _REPAIR = re.compile(
     r"(?:correction|i meant?|i should say|make that|(?:rather|typo)$|let me correct myself|"
     r"تصحيح|اقصد|قصدي|اعني|بل|الصحيح|الصح|كنت اقصد|كنت اعني)\b"
 )
+_OPENER = (r"(?:actually|in fact|(?:i'm |انا )?(?:sorry|اسف|اسفه)|oops|wait|nope|nah|"
+           r"في الحقيقه|بالحقيقه|في الواقع|عفوا|معليش|لحظه)")
 _RESTART = re.compile(
-    r"(?:actually|in fact|sorry|oops|wait|nope|nah|"
-    r"في الحقيقه|بالحقيقه|في الواقع|اسف|اسفه|عفوا|معليش|لحظه)\b|"
-    r"(?P<no>no|لا|كلا)(?=$| (?:i meant?|اقصد|قصدي|غلط|خطا|مو صح|هذا|هذي|that|that's)\b)"
+    rf"(?:(?:oh|ah|اوه|اه) )?(?:{_OPENER}\b|"
+    rf"(?:no|لا|كلا)(?=$| (?:{_OPENER}|no|لا|i|my|انا(?!.* ولا )|اقصد|قصدي|غلط|خطا|مو صح|هذا|هذي|that|that's)\b))"
 )
+#: How the person's own English statement begins, not "tell them I live in ...".
+_OWN_START = re.compile(r"\W*(?:(?:and|but|now|so) )?(?:i|my|we|call)\b", re.IGNORECASE)
+#: What may stand before a bare value: "No, in Nice", "Sorry, it's Claire".
+_VALUE_LEADS = _IN | _EMPLOYER_PREPS | _ORG_HEADS | _PLACE_HEADS | {"in", "at", "for", "it's"}
 _WITHDRAW = re.compile(
     r"(?:(?:that|this|it)(?:'s| is| was) |i was |i got (?:it|that) )?"
     r"(?:wrong|incorrect|not (?:right|correct|true)|a mistake)|(?:that|this|it) isn'?t (?:right|correct|true)|"
-    r"scratch (?:that|it)|i take (?:that|it) back|i (?:misspoke|made a mistake|was mistaken|retract that)|"
+    r"scratch (?:that|it)|i take (?:that|it) back|i (?:misspoke|made a (?:mistake|typo)|was mistaken|retract that)|"
     r"that was (?:a )?(?:typo|mistake)|my mistake|i didn'?t mean that|"
     r"(?:forget|ignore|disregard) (?:that|what i (?:just )?said)|"
     r"(?:(?:هذا|هذي|هذا الكلام|كلامي|اللي قلته|ذلك) )?(?:غلط|خطا|(?:مو|مش|غير|ليس) (?:صح|صحيح|صحيحه))|"
@@ -465,16 +470,19 @@ def _parts(text: str) -> list[tuple[str, str]]:
         raw = clause.group().strip()
         folded = fold_for_search(raw).replace("’", "'")
         # Allow consecutive openers ("sorry I meant", "عفوا أقصد").
-        lead = _RESTART.match(folded)
-        rest = folded[lead.end():].strip() if lead else folded
+        lead, rest = 0, folded
+        for _ in range(3):
+            if not (opener := _RESTART.match(rest)):
+                break
+            lead, rest = lead + len(opener[0].split()), rest[opener.end():].strip()
         if _WITHDRAW.fullmatch(rest):
             cue, end = "withdraw", clause.end()
         else:
             repair = _REPAIR.match(rest)
             if not repair and not lead:
                 continue
-            cue = "repair" if repair else "no" if lead and lead["no"] else "restart"
-            count = (len(lead[0].split()) if lead else 0) + (len(repair[0].split()) if repair else 0)
+            cue = "repair" if repair else "restart"
+            count = lead + (len(repair[0].split()) if repair else 0)
             tail = raw.split(maxsplit=count)
             end = clause.end()
             if len(tail) > count:
@@ -510,13 +518,13 @@ def _bare_value(text: str, mode: str) -> bool:
     words = text.split()
     if not words:
         return mode == "repair"
-    if (mode == "no" and is_small_talk_words(text)) or any(names_a_person(w) for w in words):
+    if (mode == "restart" and is_small_talk_words(text)) or any(names_a_person(w) for w in words):
         return False
-    folded = fold_for_search(text).split()
+    folded = fold_for_search(text).replace("’", "'").split()
     if not folded:
         return False
     first = folded[0]
-    if mode == "repair" and (first in _FIRST_PERSON or first in {"i", "i'm", "my"}):
+    if mode == "repair" and (first in _FIRST_PERSON or first in {"i", "i'm", "my", "اني"}):
         return True  # An explicit restatement the quick reader couldn't parse.
     if any(w in {"is", "are", "was", "were"} for w in folded):
         return False
@@ -524,14 +532,16 @@ def _bare_value(text: str, mode: str) -> bool:
     # sentence ("الجو حار"), unlike an agreeing name ("الدار البيضاء").
     if len(folded) > 1 and first.startswith("ال") and not folded[1].startswith("ال"):
         return False
-    if len(words) > 4 or first in {"i", "my", "he", "she", "it", "that", "we", "they",
-                                   "انا", "هو", "هي", "احنا", "نحن", "ان", "انه", "اني", "كلامي"}:
+    # A weak opening is often an answer or an aside. Only defer for a
+    # name-shaped fragment, never for an ordinary following sentence.
+    value = words[1:] if len(words) > 1 and first in _VALUE_LEADS else words
+    if (all(_LATIN_NAME.fullmatch(w) for w in value) and value[0] != "I"
+            or len(value) == 1 and _ARABIC_LETTER.search(value[0])):
+        return True
+    if len(words) > 4 or first.partition("'")[0] in {
+            "i", "my", "he", "she", "it", "that", "we", "they",
+            "انا", "هو", "هي", "احنا", "نحن", "ان", "انه", "اني", "كلامي"}:
         return False
-    if mode == "no":
-        # A lone "no" is often an answer. Only defer for a name-shaped
-        # fragment, never for an ordinary following sentence.
-        return (all(_LATIN_NAME.fullmatch(w) for w in words)
-                or len(words) == 1 and bool(_ARABIC_LETTER.search(first)))
     return mode == "repair"
 
 
@@ -551,9 +561,13 @@ def _merge_parts(parts: list[tuple[str, str, list[dict[str, Any]]]]) -> list[dic
         if previous and (mode == "withdraw" or (not here and _bare_value(opening, mode))):
             kept.pop(previous, None)
         adding = bool(here and mode and says_once_more(opening))
+        # "Actually, suppose I live in Nice": neither place is certain.
+        unsure = mode == "restart" and opening.strip()[:1].isascii() and not _OWN_START.match(opening)
         for fact in facts:
             key = fact["predicate"].casefold()
-            if mode and fact in here and not adding:
+            if unsure and fact in here and key in kept:
+                del kept[key]
+            elif mode and fact in here and not adding:
                 kept[key] = fact
             else:
                 kept.setdefault(key, fact)
@@ -567,67 +581,83 @@ def _merge_parts(parts: list[tuple[str, str, list[dict[str, Any]]]]) -> list[dic
     return list(kept.values())
 
 
-def extract_arabic_facts(text: str) -> list[dict[str, Any]]:
+def extract_arabic_facts(text: str, named: list[str | None] | None = None) -> list[dict[str, Any]]:
     """The facts an Arabic (or mixed) message states about its writer.
 
     One fact per kind, in the shape ``extract_beliefs_heuristic`` returns.
+    ``named`` is given for one part of a message: who each word is about.
     """
     if not text or not _ARABIC_LETTER.search(text):
         return []
-    parts = []
-    for mode, part in _parts(text):
-        words = _words(part)
-        named = subjects([w.text for w in words])
-        # Said of the present: no negation before it in its sentence, no tense
-        # or modal word in its clause ("لم أعد أسكن", "كنت أسكن", "أتمنى أسكن"),
-        # no question: the one test the English pass asks too.
-        stated = asserted([w.text for w in words])
-        found: dict[str, dict[str, Any]] = {}
+    if named is None:
+        parts = _parts(text)
+        return _merge_parts([(mode, part, facts)
+                             for (mode, part), facts in zip(parts, _facts_by_part(parts), strict=True)])
+    words = _words(text)
+    # Said of the present: no negation before it in its sentence, no tense
+    # or modal word in its clause ("لم أعد أسكن", "كنت أسكن", "أتمنى أسكن"),
+    # no question: the one test the English pass asks too.
+    stated = asserted([w.text for w in words])
+    found: dict[str, dict[str, Any]] = {}
 
-        def keep(fact: dict[str, Any]) -> None:
-            if fact["object"]:
-                found.setdefault(fact["predicate"], fact)
+    def keep(fact: dict[str, Any]) -> None:
+        if fact["object"]:
+            found.setdefault(fact["predicate"], fact)
 
-        for i, w in enumerate(words):
-            if w.punct or not stated[i] or not _first_person(words, i, named):
-                continue
-            nxt = words[i + 1] if i + 1 < len(words) else None
-            if _is(w, _NAME_TRIGGERS):
-                keep(_fact("name_is", _name(words, i + 1), "functional", 0.9, 5))
-            elif _is(w, _HOME_TRIGGERS | _SETTLE_TRIGGERS) and (where := _after(words, i + 1, "ب", _IN)) is not None:
-                keep(_fact("lives_in", _place(where, 0), "functional", 0.85, 4))
-            elif (_is(w, _MOVE_HOME_TRIGGERS) and nxt is not None and nxt.folded in _HOME_NOUNS
-                  and i + 2 < len(words) and words[i + 2].folded in _TO):
-                place = _place(words, i + 3)
-                if place and _ARABIC_LETTER.search(place):
-                    keep(_fact("lives_in", place, "functional", 0.85, 4))
-            elif _is(w, _MOVE_TRIGGERS) and (where := _after(words, i + 1, "ل", _TO)) is not None:
-                place = _place(where, 0)
-                if place and _ARABIC_LETTER.search(place):  # "انتقلنا إلى Slack" is a tool
-                    fact = _fact("lives_in", place, "functional", 0.8, 4)
-                    if where[0].folded not in _PLACE_HEADS:
-                        fact["reading"] = True  # no word says it is a place: Kazma's reading
-                    keep(fact)
-            elif _is(w, _WORK_TRIGGERS):
-                keep(_fact("works_at", _employer(words, i + 1), "functional", 0.85, 4))
-            elif nxt is not None and nxt.folded in _FAVOURITE:
-                favourite = _favourite_fact(words, i)
-                if favourite is not None:
-                    keep(favourite)
-            elif _is(w, _LIKE_TRIGGERS | _USE_TRIGGERS) or w.bare == "افضل":
-                value = _phrase(words, i + 1, first_definite=True) or _latin_run(words, i + 1, _LATIN_WORD)[0]
-                if w.bare == "افضل":
-                    end = i + 1 + len(value.split()) if value else i + 1
-                    if not value or end >= len(words) or words[end].folded != "علي":
-                        continue  # "أفضل الطرق" is "the best ways"
-                keep(_fact("prefers", value, "set", 0.7, 3))
-            elif w.folded in _HAVE and nxt is not None and nxt.folded in _ALLERGY:
-                j = i + 2
-                if j < len(words) and words[j].folded in _ALLERGY_PREPS:
-                    j += 1
-                value = _phrase(words, j, first_definite=False) or _latin_run(words, j, _LATIN_WORD)[0]
-                if value.startswith("لل"):
-                    value = "ال" + value[2:]  # "حساسية للفول" -> "الفول"
-                keep(_fact("allergic_to", value, "set", 0.85, 5))
-        parts.append((mode, part, list(found.values())))
-    return _merge_parts(parts)
+    for i, w in enumerate(words):
+        if w.punct or not stated[i] or not _first_person(words, i, named):
+            continue
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if _is(w, _NAME_TRIGGERS):
+            keep(_fact("name_is", _name(words, i + 1), "functional", 0.9, 5))
+        elif _is(w, _HOME_TRIGGERS | _SETTLE_TRIGGERS) and (where := _after(words, i + 1, "ب", _IN)) is not None:
+            keep(_fact("lives_in", _place(where, 0), "functional", 0.85, 4))
+        elif (_is(w, _MOVE_HOME_TRIGGERS) and nxt is not None and nxt.folded in _HOME_NOUNS
+              and i + 2 < len(words) and words[i + 2].folded in _TO):
+            place = _place(words, i + 3)
+            if place and _ARABIC_LETTER.search(place):
+                keep(_fact("lives_in", place, "functional", 0.85, 4))
+        elif _is(w, _MOVE_TRIGGERS) and (where := _after(words, i + 1, "ل", _TO)) is not None:
+            place = _place(where, 0)
+            if place and _ARABIC_LETTER.search(place):  # "انتقلنا إلى Slack" is a tool
+                fact = _fact("lives_in", place, "functional", 0.8, 4)
+                if where[0].folded not in _PLACE_HEADS:
+                    fact["reading"] = True  # no word says it is a place: Kazma's reading
+                keep(fact)
+        elif _is(w, _WORK_TRIGGERS):
+            keep(_fact("works_at", _employer(words, i + 1), "functional", 0.85, 4))
+        elif nxt is not None and nxt.folded in _FAVOURITE:
+            favourite = _favourite_fact(words, i)
+            if favourite is not None:
+                keep(favourite)
+        elif _is(w, _LIKE_TRIGGERS | _USE_TRIGGERS) or w.bare == "افضل":
+            value = _phrase(words, i + 1, first_definite=True) or _latin_run(words, i + 1, _LATIN_WORD)[0]
+            if w.bare == "افضل":
+                end = i + 1 + len(value.split()) if value else i + 1
+                if not value or end >= len(words) or words[end].folded != "علي":
+                    continue  # "أفضل الطرق" is "the best ways"
+            keep(_fact("prefers", value, "set", 0.7, 3))
+        elif w.folded in _HAVE and nxt is not None and nxt.folded in _ALLERGY:
+            j = i + 2
+            if j < len(words) and words[j].folded in _ALLERGY_PREPS:
+                j += 1
+            value = _phrase(words, j, first_definite=False) or _latin_run(words, j, _LATIN_WORD)[0]
+            if value.startswith("لل"):
+                value = "ال" + value[2:]  # "حساسية للفول" -> "الفول"
+            keep(_fact("allergic_to", value, "set", 0.85, 5))
+    return list(found.values())
+
+
+def _facts_by_part(parts: list[tuple[str, str]]) -> list[list[dict[str, Any]]]:
+    """What each part of :func:`_parts` states about its writer. Who is
+    spoken of is read across the cuts: in "أخوي ساكن في حولي، لا، ساكن في
+    الجابرية" both homes are the brother's."""
+    if not any(_ARABIC_LETTER.search(part) for _mode, part in parts):
+        return [[] for _ in parts]
+    split = [[w.text for w in _words(part)] for _mode, part in parts]
+    named = subjects([word for words in split for word in words])
+    out, at = [], 0
+    for (_mode, part), words in zip(parts, split, strict=True):
+        out.append(extract_arabic_facts(part, named[at:at + len(words)]))
+        at += len(words)
+    return out
