@@ -174,7 +174,7 @@ _AND = frozenset("and then or و ثم او بعدين وبعدين بعدها ع
 #: "I need a …", "could I get this as …", "ابي …": a wish for a thing.
 _WISH = re.compile(
     r"\b(?:(?:i|we)(?:'d| would) (?:like|love)|(?:i|we) (?:(?!never|hardly)\w+ )?(?:need|want)|(?:can|could|may) (?:i|we) (?:get|have))"
-    r"(?= (?:an?|some|this|that|these|those|it|them|the) )|\b(?:ابي|ابغي|اريد|اود|احتاج|نحتاج|نبي)(?:ه|ها|هم)?\b"
+    r"(?= (?:an?|some|it|them|the|th(?:is|at|ese|ose)(?=[^.,؛]{0,60} (?:as|in|into|\w{1,12}ed to) )) )|\b(?:ابي|ابغي|اريد|اود|احتاج|نحتاج|نبي)(?:ه|ها|هم)?\b"
 )
 _EN_VERBS = frozenset(
     f"{_GENERATE} run execute eval organize organise move copy delete rename archive analyze analyse chart visualize"
@@ -253,7 +253,7 @@ _ASKS = re.compile(
 
 
 _HE = re.compile(
-    r"^هل |^(?:(?!علي |في |من |عن |مع |مثل )\w+ ){0,2}(?:ال\w{3,}|(?!ثاني|عادي|ضروري|يعني)\w{2,}(?:ي|نا|هم|ها)) $")
+    r"^هل |^(?:(?!علي |في |من |عن |مع |مثل )\w+ ){0,2}(?:ال\w{3,}|(?!ثاني|عادي|ضروري|يعني|بدري)\w{2,}(?:ي|نا|هم|ها)) $")
 _TOLD = re.compile(rf"{_REPORT}(?: (?:me|us|لي|لنا))? ?$")
 
 
@@ -262,7 +262,7 @@ def _is_asked(front: str, near: str, verb: str, thing: bool, needs: bool) -> boo
     None: no order here, a noun or a past tense with its subject."""
     if needs and not _ASKS.search(front):
         return None
-    time = _BOOKING_TIME_RE.search(near)
+    near = _BOOKING_TIME_RE.sub("", near)  # "الساعة خمس أخوي شغل", "أخوي الساعة خمس شغل": the subject stands without its time
     front, near = (re.sub(" +", " ", _FILLER.sub(" ", words)).lstrip() for words in (front, near))
     noun = verb in _EN_ALSO_TOLD and _NOUN_HERE.search(near)
     if noun and not thing and not (noun[2] and _FRONT.match(noun[1] or "")):
@@ -273,8 +273,8 @@ def _is_asked(front: str, near: str, verb: str, thing: bool, needs: bool) -> boo
         return False
     if verb in _AR_ALSO_TOLD and not (needs or thing):  # "هالملف حوله" names the thing first
         # Its subject stands right in front of it ("زميلي شغل", "المدير اليديد نظم"), unless
-        # that ends a time, a place or a sentence of the writer's ("خلصت التعديل").
-        told = _HE.search(near) and not (time or _FRONT.match(near) or re.match(r"(?!ال)\w{2,}[^ا\W]ت\b", near))
+        # that ends a place or a sentence of the writer's ("خلصت التعديل").
+        told = _HE.search(near) and not (_FRONT.match(near) or re.match(r"(?!ال)\w{2,}[^ا\W]ت\b", near))
         return None if told else True
     # "أخاف أحذف", "نسيت أكتب": the writer speaks of their own doing.
     own = verb.startswith("ا") and not (needs or _FRONT.match(near))
@@ -361,7 +361,7 @@ _THIS = re.compile(r"^\w+ (?:it|them|this|that|these|those|ه|ها|هم|هذا|�
 _AS_DOCUMENT = re.compile(
     rf"^(?:save|put|turn|give|get|send|wish) (?:.*\b(?:as|in|into|to) (?:an? )?(?:\w+ )?|(?:me )?(?:an?|some) (?:(?!of |the )\w+ ){{0,2}})"
     rf"(?:{_FORMAT_TOKENS.pattern})"
-    rf"|^(?:احفظ|حط|خل|عط|اعط|ارسل|دز|طرش|wish) (?:.*\b(?:في|الي|بصيغه|صيغه|شكل|بملف|كملف) (?:ملف )?|(?:(?:ه|ها|هم) (?:لي )?)?(?:ملف )?)"
+    rf"|^(?:احفظ|حط|خل|عط|اعط|ارسل|دز|طرش|wish) (?:.*\b(?:في|الي|بصيغه|صيغه|شكل|بملف|كملف) (?:ملف )?|(?:(?:ه|ها|هم) )?(?:لي )?(?:ملف )?)"
     rf"(?:{_FORMAT_TOKENS.pattern})|^wish (?:(?!ال|th(?:at|is|ese|ose) )\w+ ){{0,3}}(?:{_FORMAT_TOKENS.pattern})"
 )
 
@@ -374,11 +374,11 @@ _RECALL_ASK_RE = re.compile(
 _BOOKING_TIME_RE = re.compile(
     r"\b(?:tomorrow|tonight|later|every \w+|daily|weekly"
     r"|next (?:week|month|year)|(?:next |on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
-    r"|in (?:\d{1,3}|an?|one|two|three|half an) ?(?:min(?:ute)?s?|hours?|days?|weeks?)|(?:min(?:ute)?s?|hours?|days?) (?:before|earlier)"
-    r"|(?:on|by) (?:the )?\d{1,2}(?:st|nd|rd|th)?|at (?:\d{1,2}(?::\d{2})?|noon|midnight|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)|\d{1,2}(?::\d{2})? ?(?:am|pm)"
-    r"|بكره|با[جچ]ر|غدا?|اليوم|الليله|الساعه ?\w{1,6}|قبله?ا? (?:\w+ )?ب\w+|كل \w+|الاسبوع الجاي|الفجر|الصبح|الظهر|العصر|المغرب|المسا|المساء|العشا"
+    r"|in (?:\d{1,3}|an?|one|two|three|half an) ?(?:min(?:ute)?s?|hours?|days?|weeks?)|(?:min(?:ute)?s?|hours?|days?|weeks?|months?) (?:before|earlier)"
+    r"|(?:on|by) (?:the )?\d{1,2}(?:st|nd|rd|th)?|at (?:\d{1,2}(?::\d{2})?|noon|midnight|one(?! (?:point|time|of)\b)|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)|\d{1,2}(?::\d{2})? ?(?:am|pm)"
+    r"|بكره|با[جچ]ر|غدا?|اليوم|الليله|الساعه ?(?:\d{1,2}|(?:ال)?(?:وا?حد|ا?ثن|ثان|ثا?لا?ث|ا?ر[اب]+ع|خا?مس|ست|سا?دس|سا?بع|ثا?من|ثمان|تا?سع|عا?شر|ا?حد|حادي)\w{0,4})|قبله?ا? (?:\w+ ){0,2}ب(?:\w+ )?(?:ساع|دق|يوم|ايام|اسبوع|اسابيع|شهر|ليل|شوي|ربع|نص|ثلث)\w*|كل \w+|الاسبوع (?:الجاي|الياي|القادم|المقبل)|الفجر|الصبح|الظهر|العصر|المغرب|المسا|المساء|العشا"
     r"|بعد (?:\d+|ساعه|ساعتين|شوي|يوم|يومين|اسبوع|دقيقه|دقايق|نص|ربع ساعه)"
-    r"|(?:يوم )?(?:الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|السبت)|الشهر القادم)\b"
+    r"|(?:يوم )?(?:الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|السبت)(?: (?:الجاي|الياي|القادم|المقبل))?|الشهر القادم)\b"
 )
 _SET_REMINDER = re.compile(
     r"^(?:(?:schedule|set(?: up)?|create|make|add|put|give|wish) (?:me )?(?:an? )?(?:\w+ )?reminder|schedule a task"
@@ -399,7 +399,7 @@ def _books_a_reminder(text: str) -> bool:
     if re.match(r"(?:to|that) \w", tail):
         return True
     if re.search(r"\b(?:yesterday|last|ago|was|were|did|امس|الماضي|اللي فات|كان|كنا)\b"
-                 r"|^(?:about|of) .*\b(?:i|we|you|they|he|she)\b", tail):
+                 r"|^(?:about|of) .*\b(?:i|we|you|they|he|she)\b|^ب\w+ .*\b(?:اللي|الذي|التي) \w+(?:نا|ت)(?:ه|ها|هم)?\b", tail):
         return False
     # In Arabic the first-person action follows directly ("ذكرني أتصل"). A noun needs a time.
     return bool(re.match(r"(?:ان )?ا(?!ل)\w{2,}\b", tail) or _BOOKING_TIME_RE.search(f"{tail} {front}"))

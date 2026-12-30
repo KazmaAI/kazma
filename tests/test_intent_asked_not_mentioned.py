@@ -42,8 +42,8 @@ def _check(text, *expected):
     "He told me to delete the old files, run the script and go home", "My kids make a PowerPoint every week",
     "Run the tests and don't delete the file", "We open the folder and delete the files every Friday",
     "Do banks archive old files forever?", "The lawyer will prepare the PDF", "On Fridays we copy the files home",
-    "I want that PDF gone", "Remind me what we said an hour before", "أخوي دز لي ملف PDF", "ذكرني وين كنا الساعة خمس",
-    "زميلي شغل السكربت ونظم الملفات", "السباك سوى لي فاتورة PDF", "المدير الجديد نظم الملفات", "أخاف أحذف الملف الغلط", "ممكن ما تحذف الملفات؟",
+    "I want that PDF gone", "Remind me what we said an hour before", "أخوي دز لي ملف PDF", "ذكرني وين كنا الساعة خمس", "ذكرني بالكلام اللي قلته الساعة تسع", "ذكرني بمكان الساعة الفضية",
+    "الساعة خمس أخوي شغل السكربت", "المدير اليوم نظم الملفات", "I want that reminder gone", "Remind me of the hotel, at one point we loved it", "زميلي شغل السكربت ونظم الملفات", "السباك سوى لي فاتورة PDF", "المدير الجديد نظم الملفات", "أخاف أحذف الملف الغلط", "ممكن ما تحذف الملفات؟",
 ])
 def test_mentions(text):
     _check(text)
@@ -67,7 +67,8 @@ def test_mentions(text):
     ("باچر الصبح ذكرني أشتري خبز", REMIND), ("My flight is on Friday at 9, remind me an hour before", REMIND),
     ("بعد ما تخلص نفذ السكربت", CODE), ("باچر الصبح شغل السكربت", CODE), ("خلصت التعديل شغل السكربت", CODE), ("التقرير جاهز حلل البيانات", DATA),
     ("I have a call, remind me ten minutes before", REMIND), ("ذكرني قبل الاجتماع بربع ساعة", REMIND), ("ذكرني بالموعد الساعة تسع", REMIND),
-    ("Could I get those numbers in a spreadsheet?", DOC), ("دز لي الوصفة بصيغة PDF", DOC), ("ارسم لي هالأرقام", DATA),
+    ("Could I get those numbers in a spreadsheet?", DOC), ("دز لي الوصفة بصيغة PDF", DOC), ("دز لي ملف وورد عن الصقور", DOC), ("ذكرني بالدوا الساعة التاسعة", REMIND),
+    ("Remind me a month before the passport runs out", REMIND), ("يوم الخميس الجاي شغل السكربت", CODE), ("الصبح بدري شغل السكربت", CODE), ("ارسم لي هالأرقام", DATA),
     ("Tell me what it says and make a PDF", DOC), ("My teacher wants a PDF, so convert the essay", DOC),
     ("The bank wants a PDF. Can you make it?", DOC), ("Write a short story and save it as docx", DOC),
     ("التقرير حوله PDF", DOC), ("خذ الجدول اللي فوق وصدره اكسل", DOC), ("ابي تقرير وورد", DOC),
