@@ -35,6 +35,7 @@ def db(monkeypatch):
 def turn(db, key, stamp, text, session=None, number=1):
     db.execute("INSERT INTO episodes(id,session_id,turn_number,user_text,created_at) VALUES(?,?,?,?,?)",
                (key, session or key, number, text, stamp))
+    db.commit()
 
 
 def fact(db, key, stamp, start="", kind="set", subject="user"):
@@ -44,6 +45,7 @@ def fact(db, key, stamp, start="", kind="set", subject="user"):
     db.execute("INSERT INTO beliefs(id,subject,predicate,predicate_type,object,valid_from,ingested_at,metadata_json) "
                "VALUES(?,?,?,?,?,?,?,?)", (key, subject, "visited" if kind == "set" else "lives_in",
                                             kind, key, stamp, stamp, json.dumps(meta)))
+    db.commit()  # SQLite 3.46 takes no new function inside a write to a text index
 
 
 def test_local_midnights(db):
