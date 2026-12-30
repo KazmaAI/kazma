@@ -794,8 +794,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     """A list entry replaced by another value ("I switched from vim to
     emacs"): the new entry is appended like any, and the old one closed when
     the trust gate lets this source change it (a list entry the user stated
-    yields only to the user's own words). *by* is the entry that took its
-    place and the turn that told it, kept on the closed one
+    yields only to the user's own words). Words said before the old one was
+    told close nothing, as in :func:`_apply_ending`. *by* is the entry that
+    took its place and the turn that told it, kept on the closed one
     (``closed_by``): forgetting that turn opens it again (``forget``)."""
     from kazma_core.memory.provenance import may_overrule
 
@@ -804,6 +805,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     if _same_value_text(entry["object"], clean["object"]) and not _came_to_pass(entry, clean):
         return
     if not by.get("belief_id") or by["belief_id"] == entry["id"]:
+        return
+    if now is not None and float(entry["told_at"] or 0.0) > now:
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     if not may_overrule(entry["method"], method):
         stats["replace_refused"] = stats.get("replace_refused", 0) + 1
@@ -862,13 +866,18 @@ def _apply_ending(clean: dict[str, Any], replaced: dict[str, Any] | None, method
     (``belief_mutation.end_belief``) -- never written as a new fact. The
     trust gate decides: a fact the user stated ends only by their own words,
     so a model's reading of its end is put to them
-    (``changes.record_pending_end``)."""
+    (``changes.record_pending_end``). Words said before the fact began (an old
+    chat read later) speak of an earlier time: they neither end it nor ask."""
     from kazma_core.memory import changes
     from kazma_core.memory.belief_mutation import end_belief
 
     target = replaced["id"] if replaced else _current_fact(conn, clean, tenant_id)
     if target is None:
         stats["ended_unknown"] = stats.get("ended_unknown", 0) + 1
+        return
+    if now is not None and conn.execute("SELECT 1 FROM beliefs WHERE id = ? AND tenant_id = ? AND valid_from > ?",
+                                        (target, tenant_id, now)).fetchone():
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     result = end_belief(conn, target, tenant_id=tenant_id, extraction_method=method, now=now, ops_conn=ops_conn,
                         source_session=session_id, source_turn=turn, source_turn_uid=turn_uid)
