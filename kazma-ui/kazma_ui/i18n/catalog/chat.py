@@ -1321,8 +1321,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Allowed {tool} for this session (~30m)",
     },
     "chat.edit_resend_hint": {
-        "ar": "عدّل رسالتك واضغط Enter لإعادة الإرسال",
-        "en": "Edit your message and press Enter to resend",
+        "ar": "عدّل هذه النسخة واضغط Enter لإرسالها كرسالة جديدة.",
+        "en": "Edit this copy and press Enter to send a new message.",
+    },
+    "chat.undelivered_retry": {
+        "ar": "لم تصل هذه الرسالة. اختر «إعادة المحاولة» لإرسالها الآن.",
+        "en": "This message was not delivered. Choose Retry to send it now.",
     },
     "chat.copied": {
         "ar": "نُسخ إلى الحافظة",
@@ -1982,8 +1986,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "On danger tools you can also **Allow tool (session)** to stop repeat prompts without full YOLO.",
     },
     "chat.msg_edit": {
-        "ar": "تعديل",
-        "en": "Edit",
+        "ar": "تعديل نسخة لإعادة إرسالها",
+        "en": "Edit a copy to resend",
     },
     "chat.msg_copy": {
         "ar": "نسخ",

@@ -341,6 +341,7 @@
     // now offer to move a chat between their own space and a shared one.
     document.addEventListener('kazma:spaces', function() {
       if (_sessionsLoaded) renderSessionList();
+      _refreshMessageActions();
     }, _onPage);
 
     // One search (owner, 10 Dec): what the header's search is asked also
@@ -977,7 +978,12 @@
   // not vanish: it is parked in localStorage before dispatch, cleared on
   // the first streamed token (server got it), and restored with a Retry
   // affordance on the next load (2026-08-26 restart-mid-turn incident).
-  function _outboxKey() { return 'kazma_outbox_' + (chatSessionId || ''); }
+  // A chat id alone is shared by everyone in the chat. A parked send
+  // restored as this tab's own must also belong to this sign-in.
+  function _outboxKey(sid) {
+    var base = 'kazma_outbox_' + (sid || chatSessionId || '');
+    return window.kazmaSpace ? window.kazmaSpace.storageKey(base) : base;
+  }
   function _outboxWrite(text) {
     try { localStorage.setItem(_outboxKey(), JSON.stringify({ text: text, ts: Date.now() })); } catch (e) { /* private mode */ }
   }
@@ -1002,6 +1008,7 @@
     refreshSessionsSoon();
   }
   function _restoreUndeliveredOutbox(serverMessages) {
+    if (_spacesOn() && (!_pageAccount() || !window.kazmaSpace || !window.kazmaSpace.id)) return;
     try {
       var raw = localStorage.getItem(_outboxKey());
       if (!raw) return;
@@ -1011,7 +1018,7 @@
       if (!text) { _outboxClear(); return; }
       var msgs = serverMessages || [];
       for (var i = 0; i < msgs.length; i++) {
-        if (msgs[i] && msgs[i].role === 'user'
+        if (msgs[i] && msgs[i].role === 'user' && (!_spacesOn() || msgs[i].author === _pageAccount())
             && String(msgs[i].content || '').trim() === text) {
           _outboxClear();  // the server did receive it after all
           return;
@@ -1021,8 +1028,7 @@
       appendMessage('user', text);
       var notice = appendMessage(
         'assistant',
-        '⚠️ _This message was **not delivered** — the server was down or restarting when you sent it. ' +
-        'Tap retry to send it now._'
+        window.kazmaT('chat.undelivered_retry', 'This message was not delivered. Choose Retry to send it now.')
       );
       // Retry button injected as a real DOM element (post-render), not
       // markdown raw-HTML — the renderer only guarantees code-block
@@ -1033,7 +1039,7 @@
         btn.textContent = '↻ ' + ti('task_retry', 'Retry');
         btn.addEventListener('click', function() {
           if (window.KazmaChat && typeof window.KazmaChat.retry === 'function') {
-            window.KazmaChat.retry();
+            window.KazmaChat.retry(notice);
           }
         });
         (notice && notice.querySelector('.message-text')
@@ -3834,11 +3840,11 @@
             var shown = String((emptyEl && emptyEl.textContent) || '').trim();
             if (emptyEl && (!shown || _isWatchdogNotice(shown))) {
               var retryHtml = '';
-              if (lastSentUserText || (messagesEl.querySelector('.message-user'))) {
+              if (_canResend(_requestFor(host))) {
                 retryHtml = ' <button class="btn btn-secondary btn-sm" '
                   + 'style="margin-left:8px;" '
-                  + 'onclick="window.KazmaChat && window.KazmaChat.retry && window.KazmaChat.retry()">'
-                  + '↻ Retry</button>';
+                  + 'onclick="window.KazmaChat.retry(this)">'
+                  + '↻ ' + escapeHtml(ti('task_retry', 'Retry')) + '</button>';
               }
               emptyEl.innerHTML = (KS.markdown
                 ? KS.markdown(ti('no_response_md', '_No response received._ Check server logs or Pending Approvals.'))
@@ -3997,7 +4003,9 @@
         _pinLiveAssistantBubble();
         var textEl = currentMsgEl.querySelector('.message-text');
         textEl.innerHTML = '<div class="error-message">\u26A0 ' + escapeHtml(msg) +
-          '<br><button class="btn btn-sm btn-danger" onclick="window.KazmaChat.retry()">' + escapeHtml(ti('task_retry', 'Retry')) + '</button></div>';
+          (_canResend(_requestFor(currentMsgEl))
+            ? '<br><button class="btn btn-sm btn-danger" onclick="window.KazmaChat.retry(this)">' +
+              escapeHtml(ti('task_retry', 'Retry')) + '</button>' : '') + '</div>';
         endTurn();
         _resyncDelivery('sse-fail');
         // A dead stream can also mean the turn parked on a HITL interrupt
@@ -4020,17 +4028,27 @@
     _dispatchSse(null);
   }
 
-  function retry() {
-    if (_memoryChoiceHolds()) return;
-    // Re-send last user message
-    var userMsgs = messagesEl.querySelectorAll('.message-user .message-text');
-    if (userMsgs.length) {
-      var last = userMsgs[userMsgs.length - 1];
-      var text = last.textContent;
-      if (text) {
-        inputEl.value = text;
-        sendMessage();
-      }
+  // Resolve the request beside this answer, never a newer question or
+  // an older one found by skipping a different speaker.
+  function _requestFor(source) {
+    var answer = source && source.closest('.message-assistant');
+    var row = answer && answer.previousElementSibling;
+    while (row && row.classList.contains('context-compacted-chip')) row = row.previousElementSibling;
+    return row;
+  }
+
+  function retry(source) {
+    var row;
+    if (source) row = _requestFor(source);
+    else {
+      var users = messagesEl.querySelectorAll('.message.message-user');
+      row = users[users.length - 1];
+    }
+    if (!_canResend(row) || _memoryChoiceHolds()) return;
+    var text = row.querySelector('.message-text').textContent;
+    if (text) {
+      inputEl.value = text;
+      sendMessage();
     }
   }
 
@@ -5827,7 +5845,7 @@
 
   function _msgActionHtml(kind) {
     var spec = {
-      edit: { key: 'msg_edit', fallback: 'Edit', tone: 'msg-act-edit', action: 'edit', icon: 'edit' },
+      edit: { key: 'msg_edit', fallback: 'Edit a copy to resend', tone: 'msg-act-edit', action: 'edit', icon: 'edit' },
       copy: { key: 'msg_copy', fallback: 'Copy', tone: 'msg-act-copy', action: 'copy', icon: 'copy' },
       regenerate: { key: 'msg_regenerate', fallback: 'Regenerate', tone: 'msg-act-retry', action: 'regenerate', icon: 'refresh' },
       speak: { key: 'msg_read_aloud', fallback: 'Read aloud', tone: 'msg-act-speak', extra: 'speak-action', action: 'speak', icon: 'volume' },
@@ -5936,6 +5954,41 @@
     }, 1400);
   }
 
+  function _personalChat() {
+    if (!_spacesOn()) return true;
+    var space = window.kazmaSpace;
+    return !!(space && space.id && _pageAccount() && (space.spaces || []).some(function(s) {
+      return s.id === space.id && s.personal === true;
+    }));
+  }
+
+  function _canResend(row) {
+    if (!row || !row.classList.contains('message-user')) return false;
+    // An unenforced page has no account meta, even for rows stamped by
+    // the single owner's session. A named author always takes precedence.
+    var people = window.KazmaPersonColours;
+    var mine = _pageAccount() || (!_spacesOn() ? 'owner' : '');
+    if (people && people.isOwn(row, mine)) return true;
+    return !row.getAttribute('data-author') && _personalChat();
+  }
+
+  function _paintUserActions(row, actions) {
+    actions.innerHTML = _canResend(row)
+      ? _msgActionHtml('edit') + _msgActionHtml('copy') + _msgActionHtml('regenerate')
+      : _msgActionHtml('copy');
+  }
+
+  // Old history can arrive before the switcher confirms a personal space.
+  function _refreshMessageActions() {
+    messagesEl.querySelectorAll('.message-user:not([data-author]):not([data-own])').forEach(function(row) {
+      _paintUserActions(row, row.querySelector('.message-actions'));
+    });
+    messagesEl.querySelectorAll('.turn-header').forEach(function(header) {
+      var doc = _docs[header.getAttribute('data-turn-id')];
+      if (doc) _paintTurnHeader(header, doc);
+    });
+  }
+
   function appendMessage(role, content, attachmentName, ts, opts) {
     var wrapper = document.createElement('div');
     wrapper.className = 'message message-' + role;
@@ -6021,7 +6074,7 @@
       // Add message actions
       var actions = document.createElement('div');
       actions.className = 'message-actions';
-      actions.innerHTML = _msgActionHtml('edit') + _msgActionHtml('copy') + _msgActionHtml('regenerate');
+      _paintUserActions(wrapper, actions);
       wrapper.querySelector('.message-content').appendChild(actions);
 
       // Wire up actions
@@ -7587,16 +7640,20 @@
   }
 
   function editMessage(msgEl) {
+    if (!_canResend(msgEl)) return;
     var textEl = msgEl.querySelector('.message-text');
     var currentText = textEl.textContent;
     inputEl.value = currentText;
     inputEl.focus();
     onInputResize.call(inputEl);
-    // Remove this message and all subsequent
-    var siblings = Array.from(messagesEl.querySelectorAll('.message'));
-    var idx = siblings.indexOf(msgEl);
-    for (var i = idx; i < siblings.length; i++) siblings[i].remove();
-    KS.toast(ti('edit_resend_hint', 'Edit your message and press Enter to resend'), 'info', 2500);
+    // Keep the personal chat's existing flow. Never hide other members'
+    // later messages when preparing a copy in a shared chat.
+    if (_personalChat()) {
+      var siblings = Array.from(messagesEl.querySelectorAll('.message'));
+      var idx = siblings.indexOf(msgEl);
+      if (idx >= 0) siblings.slice(idx).forEach(function(row) { row.remove(); });
+    }
+    KS.toast(ti('edit_resend_hint', 'Edit this copy and press Enter to send a new message.'), 'info', 2500);
   }
 
   // Copies go through copy_text.js (clipboard, then the copy command, then
@@ -7671,7 +7728,7 @@
   }
 
   function regenerateFrom(msgEl) {
-    if (_memoryChoiceHolds()) return;
+    if (!_canResend(msgEl) || _memoryChoiceHolds()) return;
     var text = msgEl.querySelector('.message-text').textContent;
     inputEl.value = text;
     sendMessage();
@@ -8147,7 +8204,7 @@
       if (effort) localStorage.setItem(_chatEffortKey(newId), effort);
       localStorage.removeItem(_chatEffortKey(oldId));
       if (localStorage.getItem(_sessionLsKey()) === oldId) localStorage.removeItem(_sessionLsKey());
-      localStorage.removeItem('kazma_outbox_' + oldId);
+      localStorage.removeItem(_outboxKey(oldId));
     } catch (e) { /* private mode: nothing was kept */ }
     if (window.KazmaDeliveryCursor) window.KazmaDeliveryCursor.forget(oldId);
   }
@@ -8868,6 +8925,7 @@
 
         var prevAssistantContent = null;
         var prevUserContent = null;
+        var prevUserAuthor = '';
         messages = _coalesceAssistantRuns(messages);
         _hydratingSession = true;
         try {
@@ -8893,7 +8951,9 @@
             // Slash commands persist once per send; a retried mobile POST
             // stacks a second identical user row after the confirmation.
             // Do not collapse ordinary repeated chat ("hello" twice).
-            if (_uTrim && prevUserContent === _uTrim && _uTrim.charAt(0) === '/') return;
+            if (_uTrim && prevUserContent === _uTrim && _uTrim.charAt(0) === '/'
+                && prevUserAuthor === (msg.author || '')) return;
+            prevUserAuthor = msg.author || '';
             prevUserContent = _uTrim || null;
             // A question between two replies makes them two turns, however
             // alike: asking twice and getting the same answer twice is not a
@@ -10234,7 +10294,7 @@
       retryBtn.textContent = ti('task_retry', 'Retry');
       retryBtn.addEventListener('click', function (e) {
         e.preventDefault();
-        try { retry(); } catch (e2) { /* ignore */ }
+        try { retry(el); } catch (e2) { /* ignore */ }
       });
     }
     // A turn that failed or ended without an answer: a problem report about
@@ -10259,7 +10319,7 @@
    * is a tested property and a header that rewrites itself every token
    * would quietly cost it.
    */
-  function _paintTurnHeader(el, doc) {
+  function _paintTurnHeader(el, doc, content) {
     var model = _headerModel(doc);
     if (!model) return;
     var phase = model.phase;
@@ -10312,7 +10372,8 @@
     }
 
     setHidden('.turn-header-stop', !model.canStop);
-    setHidden('.turn-header-retry', !model.canRetry);
+    // TurnView paints a new header before inserting it into content.
+    setHidden('.turn-header-retry', !model.canRetry || !_canResend(_requestFor(content || el)));
     setHidden('.turn-header-report', !(model.terminal && (model.phase === 'failed'
       || model.phase === 'no_answer' || model.phase === 'interrupted')));
 
@@ -10974,7 +11035,7 @@
       return null;
     },
     paint: function(entry, el, ctx) {
-      if (entry.kind === 'header') return _paintTurnHeader(el, ctx.doc);
+      if (entry.kind === 'header') return _paintTurnHeader(el, ctx.doc, ctx.content);
       if (entry.kind === 'approvals') return _paintApprovalGroup(el, entry, ctx);
       if (entry.kind === 'narration') return _paintNarration(el, entry.part);
       if (entry.kind === 'text') {
