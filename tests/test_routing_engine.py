@@ -74,12 +74,13 @@ async def test_unified_router_dialect_kuwaiti() -> None:
     task = SwarmTask(
         id="task_kuwaiti",
         prompt="شلونك يا خوي؟ شنو تبي نسوي اليوم؟",
+        metadata={"requirements": ["conversation"]},
         workers=["auto"],
     )
 
     workers = [
-        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
-        {"name": "StandardTranslator", "capabilities": WorkerCapabilities(expertise=["Standard Arabic", "MSA"], role="Translator")},
+        {"name": "StandardTranslator", "capabilities": WorkerCapabilities(expertise=["conversation", "Standard Arabic", "MSA"], role="Translator")},
+        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["conversation", "Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
     ]
 
     routed = await router.route(task, workers)
@@ -95,12 +96,13 @@ async def test_unified_router_dialect_msa() -> None:
     task = SwarmTask(
         id="task_msa",
         prompt="كيف حالك يا أخي العزيز؟ ماذا تريد أن نفعل اليوم؟",
+        metadata={"requirements": ["conversation"]},
         workers=["auto"],
     )
 
     workers = [
-        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
-        {"name": "StandardTranslator", "capabilities": WorkerCapabilities(expertise=["Standard Arabic", "MSA"], role="Translator")},
+        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["conversation", "Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
+        {"name": "StandardTranslator", "capabilities": WorkerCapabilities(expertise=["conversation", "Standard Arabic", "MSA"], role="Translator")},
     ]
 
     routed = await router.route(task, workers)
@@ -137,12 +139,13 @@ async def test_unified_router_routing_diagnostics() -> None:
 
     task = SwarmTask(
         id="task_diag",
+        metadata={"requirements": ["conversation"]},
         prompt="شلونك يا خوي؟ شنو تبي نسوي اليوم؟", # Kuwaiti dialect
         workers=["auto"],
     )
 
     workers = [
-        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
+        {"name": "KuwaitiSpecialist", "capabilities": WorkerCapabilities(expertise=["conversation", "Kuwaiti dialect", "Gulf culture"], role="Kuwait Advisor")},
         {"name": "PythonExpert", "capabilities": WorkerCapabilities(expertise=["python", "json"], role="Developer")},
     ]
 

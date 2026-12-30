@@ -1712,29 +1712,37 @@
             <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:12px;text-align:start;">
                 {{ t('settings.memory_kb_merge_hint') }}
             </p>
-            <div style="display:flex;flex-direction:column;align-items:flex-start;gap:12px;width:100%;">
+            <p role="status" x-show="!memoryKbSaved && memoryKbBusy" x-cloak>{{ t('common.loading') }}</p>
+            <div class="notice tone-warning" x-show="!memoryKbSaved && !memoryKbBusy" x-cloak>
+                <span role="alert">{{ t('settings.memory_kb_load_failed') }}</span>
+                <button type="button" class="btn btn-secondary btn-sm" @click="loadMemoryKbMerge()">{{ t('spaces.refused.try_again') }}</button>
+            </div>
+            {# While it saves, a click is stopped. Disabling the controls would take the keyboard's place away. #}
+            <fieldset x-show="memoryKbSaved !== null" x-cloak :disabled="!memoryKbSaved" :aria-busy="memoryKbBusy ? 'true' : 'false'"
+                      @click.capture="if (memoryKbBusy) $event.preventDefault()"
+                      class="flex flex-col items-start" style="border:0;padding:0;margin:0;min-width:0;gap:12px;width:100%;">
                 {% if install_settings_here() %}
-                <form @submit.prevent="saveMemoryKbMerge(true)" class="flex items-center gap-2 flex-wrap">
-                    <span role="status" x-show="invalidKnowledgeLimit" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
+                <form @submit.prevent="saveMemoryKbMerge('max_pages')" class="flex items-center gap-2 flex-wrap">
+                    <span role="status" x-show="memoryKbSaved?.max_pages === null" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
                     <label for="knowledge-max-pages">{{ t('knowledge.install_limit') }}</label>
                     <input id="knowledge-max-pages" type="number" class="form-input" style="width:8rem;"
-                        min="1" step="1" :max="knowledgePageCeiling" required x-model.number="knowledgeMaxPages">
-                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="!knowledgePageCeiling">{{ t('knowledge.save_limit') }}</button>
+                        min="1" step="1" :max="memoryKb.page_ceiling" required x-model.number="memoryKb.max_pages">
+                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="memoryKb.max_pages === memoryKbSaved?.max_pages">{{ t('knowledge.save_limit') }}</button>
                 </form>
                 {% endif %}
                 <label for="mem-merge-kb" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryMergeKb" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryKb.merge_knowledge_into_chat" @change="saveMemoryKbMerge('merge_knowledge_into_chat')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_inject') }}</span>
                 </label>
                 <label for="mem-smart-search" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memorySmartSearch" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memoryKb.smart_search" @change="saveMemoryKbMerge('smart_search')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_smart_search') }}</span>
                 </label>
                 <label for="mem-explain-recall" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryExplainRecall" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryKb.explain_recall" @change="saveMemoryKbMerge('explain_recall')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_explain_recall') }}</span>
                 </label>
-            </div>
+            </fieldset>
             <p style="font-size:0.72rem;color:var(--text-muted);margin-top:10px;text-align:start;">
                 {{ t('settings.memory_kb_smart_search_hint') }}
             </p>
@@ -4879,13 +4887,13 @@
                 </label>
             </div>
 
-            <!-- Voice Controls Section, shown only when enabled -->
-            <div x-show="voiceForm.enabled" x-transition x-cloak>
+            <!-- Web voice works independently of the chat-app switch. -->
+            <div>
 
                 <div style="height:1px; background:var(--border-subtle); margin:16px 0;"></div>
 
                 <!-- Platform auto voice-note replies (Telegram/Discord/Slack) -->
-                <div class="card-nested" style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;padding:16px;">
+                <div class="card-nested" x-show="voiceForm.enabled" x-cloak style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;padding:16px;">
                     <div style="flex:1; min-width:0;">
                         <div style="font-weight:600; margin-bottom:4px;">{{ t('voice.tts_reply_title') }}</div>
                         <p style="font-size:0.85rem;color:var(--text-muted);margin:0;">
@@ -4909,10 +4917,18 @@
                         <div class="form-group">
                             <label for="f-voice-form-stt-provider">{{ t('voice.stt_provider') }}</label>
                             <select id="f-voice-form-stt-provider" class="form-select" x-model="voiceForm.stt_provider" @change="onSttProviderChange()">
-                                <template x-for="provider in voiceProviders.stt" :key="provider">
-                                    <option :value="provider" x-text="provider"></option>
+                                <template x-for="provider in [...new Set([...voiceProviders.stt, voiceForm.stt_provider])]" :key="provider">
+                                    <option :value="provider" :selected="provider === voiceForm.stt_provider" x-text="provider" translate="no"></option>
                                 </template>
                             </select>
+                        </div>
+
+                        <div style="margin-bottom:16px">
+                            <label class="toggle-row">
+                                <span class="toggle"><input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable" aria-describedby="voice-cloud-help" @change="saveVoiceSettings()"><span class="toggle-slider"></span></span>
+                                <span>{{ t('voice.cloud_when_local_unavailable') }}</span>
+                            </label>
+                            <p id="voice-cloud-help" class="form-help">{{ t('voice.cloud_help') }}</p>
                         </div>
 
                         <div class="form-group">
@@ -5010,7 +5026,7 @@
                             <select id="f-voice-form-tts-provider" class="form-select" x-model="voiceForm.tts_provider" @change="saveVoiceSettings(); loadVoiceModels()">
                                 {# A saved provider its maker stopped is shown as saved, never offered. #}
                                 <template x-for="provider in ttsProviderChoices()" :key="provider">
-                                    <option :value="provider" x-text="provider" :disabled="!voiceProviders.tts.includes(provider)"></option>
+                                    <option :value="provider" x-text="provider" translate="no" :disabled="!voiceProviders.tts.includes(provider)"></option>
                                 </template>
                             </select>
                             <p class="form-help" style="margin-top:4px" x-show="(voiceProviders.tts_instead || {})[voiceForm.tts_provider]" x-cloak>
@@ -5023,7 +5039,7 @@
                             <select id="f-tts-voice-type" class="form-select" x-model="ttsVoiceType" @change="onTtsVoiceTypeChange()">
                                 <option value="auto">{{ t('settings.tts_voice_auto') }}</option>
                                 <template x-for="model in voiceModels" :key="model">
-                                    <option :value="model" x-text="model"></option>
+                                    <option :value="model" x-text="model" translate="no"></option>
                                 </template>
                                 <option value="custom">{{ t('voice.tts_voice_custom') }}</option>
                             </select>

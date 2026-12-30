@@ -201,27 +201,6 @@ class DeclaredToolExecutor:
         return getattr(self._inner, attr)
 
 
-def _without_write_arguments(definition: dict[str, Any]) -> dict[str, Any]:
-    """*definition* as a read set offers it: without the arguments that make
-    a read tool write (``side_effects.READ_ONLY_ARGUMENTS``), so the model is
-    not offered what the executor would set aside."""
-    import copy
-
-    from kazma_core.safety.side_effects import READ_ONLY_ARGUMENTS
-
-    fn = definition.get("function", definition)
-    forced = READ_ONLY_ARGUMENTS.get(str(fn.get("name", definition.get("name", "")) or ""))
-    if not forced:
-        return definition
-    out = copy.deepcopy(definition)
-    params = out.get("function", out).get("parameters") or {}
-    for name in forced:
-        (params.get("properties") or {}).pop(name, None)
-        if isinstance(params.get("required"), list) and name in params["required"]:
-            params["required"].remove(name)
-    return out
-
-
 # ---------------------------------------------------------------------------
 # KazmaAgent — Main agent class
 # ---------------------------------------------------------------------------
@@ -1042,7 +1021,9 @@ class KazmaAgent:
         if declared_tools is not None:
             executor = DeclaredToolExecutor(self.tools, allowed=declared_tools, read_only=read_only)
             if read_only:
-                tool_defs = [_without_write_arguments(d) for d in tool_defs]
+                from kazma_core.safety.side_effects import without_write_arguments
+
+                tool_defs = [without_write_arguments(d) for d in tool_defs]
 
         hitl = hitl_config if hitl_config is not None else get_hitl_config(self.config.raw)
         if isinstance(hitl, dict) and not hitl.get("enabled", True):

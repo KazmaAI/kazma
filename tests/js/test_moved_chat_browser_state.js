@@ -42,7 +42,8 @@ function browser(stored) {
 
 function moved(stored, code) {
   const { store, context } = browser(stored);
-  vm.runInContext(declared("_chatModelKey") + declared("_chatEffortKey") + declared("_sessionLsKey") + (code || declared("_moveBrowserState")) +
+  vm.runInContext(declared("_chatModelKey") + declared("_chatEffortKey") + declared("_sessionLsKey") +
+                  declared("_outboxKey") + (code || declared("_moveBrowserState")) +
                   '\n_moveBrowserState("old", "new");', context);
   return store;
 }
@@ -68,7 +69,8 @@ assert.deepStrictEqual(moved(KEPT), AFTER);
 assert.deepStrictEqual(moved({ "kazma.chatSessionId": "other" }), { "kazma.chatSessionId": "other" });
 // With Spaces enforced the open chat is this account's and space's key.
 assert.deepStrictEqual(
-  moved({ __space: "family", "kazma.chatSessionId:layla:family": "old", "kazma.chatSessionId:layla:own": "mine" }),
+  moved({ __space: "family", "kazma.chatSessionId:layla:family": "old", "kazma.chatSessionId:layla:own": "mine",
+    "kazma_outbox_old:layla:family": '{"text":"unsent"}' }),
   { "kazma.chatSessionId:layla:own": "mine" });
 // Negative control: a page that keeps nothing by the new id.
 assert.notDeepStrictEqual(moved(KEPT, "function _moveBrowserState() {}"), AFTER);

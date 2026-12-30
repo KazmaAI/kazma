@@ -40,7 +40,8 @@ from kazma_core.memory import fact_names
 from kazma_core.memory.limits import episode_text
 from kazma_core.memory.entity_resolution import slug as _slug
 from kazma_core.safety.prompt_fence import format_untrusted_block
-from kazma_core.spaces.scope import OWNER_SPACE_ID
+from kazma_core.security.platform_rbac import valid_tenant_id
+from kazma_core.spaces.scope import space_of_record
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +211,23 @@ def _backfill_client() -> Any:
     return registry.get_client()
 
 
+def _source_tenant(row: sqlite3.Row, stats: dict[str, Any] | None = None) -> str | None:
+    """The space of an old row. One that names none is the owner's (``space_of_record``), counted in
+    *stats*: V1's chat apps and background pass wrote no tenant. None: a name no space can have."""
+    named = str((row["tenant_id"] if "tenant_id" in row.keys() else None) or "").strip()
+    if stats is not None and not named:
+        stats["no_space_named"] += 1
+    tenant = space_of_record(named)
+    return tenant if valid_tenant_id(tenant) else None
+
+
+def _quarantine(stats: dict[str, Any], table: str, src_id: str) -> None:
+    """Leave the original in V1 for correction and retry. Count a chunk only once, as a node."""
+    stats["skipped"] += 1
+    stats["quarantined"] += 1
+    stats["quarantined_rows"].append(f"{table}:{src_id}")
+
+
 def _llm_extract_beliefs_from_memories(
     primary: sqlite3.Connection,
     legacy: sqlite3.Connection,
@@ -232,9 +250,12 @@ def _llm_extract_beliefs_from_memories(
 
     # Gather memory contents (skip obvious noise to save LLM tokens)
     rows = legacy.execute("SELECT * FROM memories").fetchall()
-    candidates: list[str] = []
+    candidates: dict[str, list[tuple[str, str]]] = {}
     for r in rows:
-        content = (r["content"] if "content" in cols else "").strip()
+        tenant = _source_tenant(r)
+        if tenant is None:
+            continue  # counted by the episode pass
+        content = (r["content"] or "").strip() if "content" in cols else ""
         if not content or len(content) < 8 or len(content) > 300:
             continue
         # Skip obvious noise
@@ -244,13 +265,20 @@ def _llm_extract_beliefs_from_memories(
             "http", "user:", "assistant:", "tool:", "---",
         )):
             continue
-        candidates.append(content)
+        eid = memory_row_id(str(r["id"]))
+        if primary.execute(
+            "SELECT 1 FROM episodes WHERE id = ? AND tenant_id = ? AND tier != 'forgotten' "
+            "AND json_extract(metadata_json, '$.source') = 'backfill_memories' "
+            "AND json_extract(metadata_json, '$.beliefs_extracted') IS NULL", (eid, tenant)
+        ).fetchone():
+            candidates.setdefault(tenant, []).append((eid, content))
 
     if not candidates:
         logger.info("[backfill] no memory candidates for LLM extraction")
         return 0
 
-    logger.info("[backfill] sending %d memories to LLM for belief extraction", len(candidates))
+    count = sum(map(len, candidates.values()))
+    logger.info("[backfill] sending %d memories to LLM for belief extraction", count)
 
     # Process in batches of 20
     BATCH = 20
@@ -279,9 +307,10 @@ def _llm_extract_beliefs_from_memories(
             ops.close()
         return 0
 
-    for i in range(0, len(candidates), BATCH):
-        batch = candidates[i : i + BATCH]
-        batch_text = "\n".join(f"{j+1}. {c}" for j, c in enumerate(batch))
+    batches = ((tenant, group[i:i + BATCH]) for tenant, group in candidates.items()
+               for i in range(0, len(group), BATCH))
+    for number, (tenant, batch) in enumerate(batches):
+        batch_text = "\n".join(f"{j+1}. {c}" for j, (_, c) in enumerate(batch))
         prompt = (
             "You are a memory extraction engine. Below are memory entries from a chat history.\n"
             "Extract ONLY durable, long-term facts about the user (identity, preferences, "
@@ -358,23 +387,29 @@ def _llm_extract_beliefs_from_memories(
                 action = mutate_belief(
                     primary, subj, pred, obj,
                     ops_conn=ops, predicate_type=ptype,
-                    confidence=conf, importance=4, tenant_id=OWNER_SPACE_ID,  # V1 predates tenants: the owner's
+                    confidence=conf, importance=4, tenant_id=tenant,
                     # The model's reading of a stored note, not the user's
                     # words (memory.provenance, Memory audit M03).
                     extraction_method="llm_inferred",
                     cfg=None,
                 )
+                if action.get("error"):
+                    raise RuntimeError("legacy belief write failed")
                 if action["action"] != "noop":
                     total_beliefs += 1
+            # A stopped batch remains eligible. mutate_belief deduplicates its earlier writes.
+            primary.executemany(
+                "UPDATE episodes SET metadata_json = json_set(metadata_json, '$.beliefs_extracted', 1) "
+                "WHERE id = ? AND tenant_id = ? AND tier != 'forgotten'", [(eid, tenant) for eid, _ in batch])
         except Exception:
-            logger.debug("[backfill] LLM batch %d failed", i // BATCH, exc_info=True)
+            logger.warning("[backfill] LLM batch %d failed", number, exc_info=True)
 
     if ops:
         try:
             ops.close()
         except Exception:
             pass
-    logger.info("[backfill] LLM extracted %d beliefs from %d memories", total_beliefs, len(candidates))
+    logger.info("[backfill] LLM extracted %d beliefs from %d memories", total_beliefs, count)
     return total_beliefs
 
 
@@ -422,9 +457,10 @@ def _open_primary() -> sqlite3.Connection:
 # ── Backfill steps ────────────────────────────────────────────────────────
 
 
-def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_beliefs: bool = True) -> dict[str, int]:
+def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_beliefs: bool = True) -> dict[str, Any]:
     """Migrate legacy `memories` rows → V2 `episodes` + LLM-extract beliefs."""
-    stats = {"memories_seen": 0, "episodes_inserted": 0, "skipped": 0, "beliefs_extracted": 0}
+    stats = {"memories_seen": 0, "episodes_inserted": 0, "skipped": 0, "beliefs_extracted": 0,
+             "no_space_named": 0, "quarantined": 0, "quarantined_rows": []}
     legacy = _open_legacy_memory()
     if legacy is None:
         logger.info("[backfill] no legacy memory.db found — skipping memories→episodes")
@@ -444,12 +480,15 @@ def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_belie
         for r in rows:
             stats["memories_seen"] += 1
             src_id = str(r["id"])
+            tenant = _source_tenant(r, stats)
+            if tenant is None:
+                _quarantine(stats, "memories", src_id)
+                continue
             eid = memory_row_id(src_id)
             content = r["content"] if "content" in cols else ""
             if not content:
                 stats["skipped"] += 1
                 continue
-            tenant = r["tenant_id"] if "tenant_id" in cols and r["tenant_id"] else "default"
             ts = float(r["timestamp"]) if "timestamp" in cols and r["timestamp"] else now
             source = r["source"] if "source" in cols else "backfill"
             # Infer importance: consolidator-sourced facts are more durable
@@ -493,11 +532,12 @@ def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_belie
     return stats
 
 
-def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
+def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, Any]:
     """Migrate legacy kg_nodes → entities, kg_edges → beliefs."""
     stats = {
         "nodes_seen": 0, "entities_inserted": 0,
         "edges_seen": 0, "beliefs_inserted": 0, "skipped": 0,
+        "no_space_named": 0, "quarantined": 0, "quarantined_rows": [],
     }
     legacy = _open_legacy_graph()
     if legacy is None:
@@ -512,9 +552,8 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
         archived = {str(r[0]) for r in primary.execute("SELECT id FROM beliefs_archive")}
 
         # ── kg_nodes → entities ──
-        # Build a node-ID → (label, type) lookup so edges can resolve
-        # hash IDs to human-readable labels.
-        node_lookup: dict[str, tuple[str, str]] = {}
+        # With each node's space, so an edge never borrows another space's label.
+        node_lookup: dict[str, tuple[str, str | None]] = {}
         if "kg_nodes" in tables:
             nodes = legacy.execute("SELECT * FROM kg_nodes").fetchall()
             for n in nodes:
@@ -523,8 +562,11 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                 ent_id = entity_row_id(src_id)
                 etype = n["entity_type"] if "entity_type" in n.keys() else "concept"
                 name = n["label"] or n["id"]
-                node_lookup[src_id] = (name, etype)
-                tenant = n["tenant_id"] if "tenant_id" in n.keys() and n["tenant_id"] else "default"
+                tenant = _source_tenant(n, stats)
+                node_lookup[src_id] = (name, tenant)
+                if tenant is None:
+                    _quarantine(stats, "kg_nodes", src_id)
+                    continue
                 high = 1 if etype in ("person", "project") else 0
                 try:
                     inserted = primary.execute(
@@ -553,6 +595,9 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
             for c in chunks:
                 stats["edges_seen"] += 1
                 src_id = str(c["id"])
+                tenant = _source_tenant(c)
+                if tenant is None:
+                    continue  # already quarantined as a node
                 content = (c["content"] or c["label"] or "").strip()
 
                 # ── Content quality gate ────────────────────────────
@@ -630,7 +675,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                             valid_from, ingested_at, extraction_method, metadata_json)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'system_tool', ?)""",
                         (
-                            bid, "default", _slug(subj), pred_clean, ptype,
+                            bid, tenant, _slug(subj), pred_clean, ptype,
                             obj[:300], 0.7, 3, 0.85,
                             now, now,
                             json.dumps(meta, ensure_ascii=False),
@@ -645,6 +690,16 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
             edges = legacy.execute("SELECT * FROM kg_edges").fetchall()
             for e in edges:
                 stats["edges_seen"] += 1
+                src_id = str(e["id"])
+                tenant = _source_tenant(e, stats)
+                if tenant is None:
+                    _quarantine(stats, "kg_edges", src_id)
+                    continue
+                # V1 kept one node for every space ("user"), under its last writer's: the edge says whose
+                # the fact is. Another space's node is named by its id, as a node that is not there.
+                raw_subj, raw_obj = str(e["source_id"]), str(e["target_id"])
+                subject, obj = (label if space == tenant else raw for raw in (raw_subj, raw_obj)
+                                for label, space in [node_lookup.get(raw, (raw, tenant))])
                 relation = e["relation_type"] or "related"
                 pred = relation.strip().lower().replace(" ", "_") or "related"
                 # SKIP structural edges (has_memory, tagged, has_fact, ...)
@@ -652,17 +707,10 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                 if pred in _STRUCTURAL_PREDICATES:
                     stats["skipped"] += 1
                     continue
-                src_id = str(e["id"])
                 bid = edge_fact_id(src_id)
                 if bid in archived:
                     stats["skipped"] += 1
                     continue
-                # Resolve hash IDs to human-readable labels via the lookup.
-                # Falls back to the raw ID only if the node isn't in the table.
-                raw_subj = str(e["source_id"])
-                raw_obj = str(e["target_id"])
-                subject = node_lookup.get(raw_subj, (raw_subj, "concept"))[0]
-                obj = node_lookup.get(raw_obj, (raw_obj, "concept"))[0]
                 # Slugify the resolved labels for belief subject/object
                 try:
                     subject = _slug(subject) if not raw_subj.startswith("s_") else subject
@@ -672,7 +720,6 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                     continue
                 pred = fact_names.users_predicate(subject, pred)
                 ptype = _classify_predicate(pred)
-                tenant = e["tenant_id"] if "tenant_id" in e.keys() and e["tenant_id"] else "default"
                 created = float(e["created_at"]) if "created_at" in e.keys() and e["created_at"] else now
                 props = {}
                 if "properties" in e.keys() and e["properties"]:
@@ -739,7 +786,8 @@ def run_backfill(*, dry_run: bool = False, extract_beliefs: bool = True) -> dict
         mem_stats = _backfill_memories_to_episodes(primary, extract_beliefs=extract_beliefs)
         graph_stats = _backfill_graph_to_beliefs(primary)
         combined = {"memories": mem_stats, "graph": graph_stats, "forgotten_rows_deleted": forgotten}
-        logger.info("[backfill] complete: %s", combined)
+        logger.info("[backfill] complete: %d rows named no space (the owner's), %d were left in V1",
+                    *(mem_stats[k] + graph_stats[k] for k in ("no_space_named", "quarantined")))
         return combined
     finally:
         primary.close()

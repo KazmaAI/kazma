@@ -1665,7 +1665,13 @@ def projection(job_id, *, within=None):
                   for page in pages) if pipeline else row['fetched']
     failed = _summary_counts(row)['failed'] if pipeline else row['failed']
     recent = next((page['receipt'] for page in reversed(pages) if page.get('receipt') is not None), None)
-    allowance = accounting.snapshot(job_id) if row['policy'].get('mode') == 'local_first_with_remote_fallback' else None
+    space = accounting.status_space(within)
+    if space:
+        # The pipeline's configuration digest covers install credentials.
+        row['policy'].pop('configuration', None)
+    allowance = None
+    if row['policy'].get('mode') == 'local_first_with_remote_fallback':
+        allowance = accounting.space_snapshot(space, within, job_id) if space else accounting.snapshot(job_id)
     status = row['status']
     phase = row['progress'].get('phase', 'starting') if status == 'running' else {
         'completed': 'done', 'partial': 'done', 'failed': 'error', 'interrupted': 'interrupted'}[status]
@@ -1688,8 +1694,8 @@ def projection(job_id, *, within=None):
             **({'stages': stages, 'resume_blocked_stages': blocked,
                 'resume_tool': 'run_research_pipeline', 'unstarted_stage_count': None} if pipeline else {}),
             'last_receipt': recent, 'usage': allowance.get('provider_usage') if allowance else None, 'credits': None,
-            'provider_balances': credits.snapshot(),
-            'allowances': allowance},
+            # The Knowledge card and /kb status label these as install figures.
+            **({'provider_balances': credits.snapshot(), 'allowances': allowance} if not space else {})},
         'message': ('Research resume refused: a required stage is failed or uncertain.' if blocked else
                     'Research interrupted; explicit resume reuses verified stages and skips uncertain sources.')
             if pipeline and status == 'interrupted' else

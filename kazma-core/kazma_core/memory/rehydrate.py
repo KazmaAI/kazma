@@ -17,11 +17,10 @@ still stored somewhere else:
 A text is restored only when it is PROVABLY the one the memory held. A
 backup copy of the same row proves itself: when the old archive expression
 (:func:`_archive_stub`) turns its text into the row's stub, it is the erased
-text. Any other source must reproduce two things. An episode's id is a
-SHA-256 over its session, its turn and the start of the text it was written
-with (``dual_write._episode_id``, ``swarm_bridge.bridge_episode_id``): a
-candidate must reproduce the id, and the stub must be what the old archive
-expression makes of the candidate. Then:
+text. Any other source must reproduce two things. The candidate must match
+the id the writer assigned (``dual_write._episode_id``, ``swarm_bridge.bridge_episode_id``),
+including the task and step for a worker result, and the stub must be what
+the old archive expression makes of the candidate. Then:
 
 * both hold: the question and the answer are restored in full;
 * only the id holds (the stored answers differ from the one the memory held
@@ -149,15 +148,15 @@ def _is_bridge(row: Any) -> bool:
 
 
 def _ids_for(row: Any, cand: _Candidate) -> tuple[str, ...]:
-    """The ids the episode's writer may have given *cand* in the row's
-    tenant: today's form and the one from before a space was part of it."""
+    """The current and legacy ids for *cand* in the row's tenant."""
     session, turn = str(row["session_id"] or ""), int(row["turn_number"] or 0)
     tenant = space_of_record(row["tenant_id"] if "tenant_id" in row.keys() else None)
     if _is_bridge(row):
         from kazma_core.memory.swarm_bridge import bridge_episode_ids
 
-        content = (cand.user or cand.summary or "").strip()
-        return bridge_episode_ids(str(_meta(row).get("source") or ""), session, turn, content, tenant)
+        meta = _meta(row)
+        return bridge_episode_ids(str(meta.get("source") or ""), session, turn,
+                                  cand.user or cand.summary or "", tenant, meta)
     from kazma_core.memory.dual_write import episode_ids
 
     from kazma_core.memory.forget import turn_uid_of

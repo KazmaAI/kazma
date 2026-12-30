@@ -486,8 +486,18 @@ The maintenance sweep "WAL archive" reads the server's own numbers
 uses the newest finished segment's modification time in the archive folder
 before it calls the archive stale (15 minutes). The folder is the data
 folder's `postgres-<major>/wal_archive` when one is chosen, otherwise the
-absolute archive path from setup. The page says which of the two it used.
-An empty or missing folder still reports that nothing has been archived.
+absolute archive path from setup. The log says which source it used.
+
+If the last copy is over 15 minutes old, Kazma warns you only when a full
+log file still waits to be copied at two sweeps in a row. A database that
+just started, slept or wrote nothing causes no warning. Archiving turned
+off or a failed copy triggers an immediate warning. The warning gives the
+latest known restore time and repeats every 12 hours until it is solved, or
+at once when the cause changes. Kazma tells you once when the archive catches
+up, even after a restart. If archiving had been off, the time in between cannot
+be restored: Kazma then makes a new base backup, and tries again at each sweep
+until it has one.
+
 With the saved superuser password, it takes a base backup every week
 (`pg_basebackup` into `kazma-data/backups/pg/base-18/`, two kept; `base/`
 on an install made before 18), prunes the

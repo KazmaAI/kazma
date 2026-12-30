@@ -353,7 +353,8 @@ class TestV2ArchitecturePresent:
         # (data is not defined)" spam, 2026-08-26).
         assert "_restoreUndeliveredOutbox(messages);" in src
         assert "data && data.messages) || data" not in src
-        assert "window.KazmaChat.retry()" in src
+        assert "window.KazmaChat.retry(notice)" in src
+        assert "window.KazmaChat.retry()" not in src
 
     def test_empty_terminal_is_honest_and_traced(self):
         """A turn that terminal'd without any reply must not claim 'Done'

@@ -263,6 +263,7 @@ def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool
         # fix): stamped on its episode, so its facts and its recall know.
         outside=turn_sources(messages, values.get("outside_text")),
         turn_uid=turn_uid,
+        **({"local_model": post["local_model"]} if post.get("local_model") else {}),
     )
     return True
 
@@ -276,6 +277,7 @@ def _schedule_post_turn_memory(
     said_by: str | None = None,
     outside: list[str] | None = None,
     turn_uid: str = "",
+    local_model: str = "",
 ) -> None:
     """Run the V2 post-turn memory pipeline in a dedicated thread.
 
@@ -322,7 +324,7 @@ def _schedule_post_turn_memory(
         done = False
         try:
             done = _run_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id, at=at,
-                                    said_by=said_by, outside=outside, turn_uid=turn_uid)
+                                    said_by=said_by, outside=outside, turn_uid=turn_uid, local_model=local_model)
         finally:
             _v2_extract_sem.release()
             if not done:
@@ -331,7 +333,7 @@ def _schedule_post_turn_memory(
                 # the turn's facts were never extracted.
                 _defer_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
                                    why="the memory write failed", at=at, said_by=said_by, outside=outside,
-                                   turn_uid=turn_uid)
+                                   turn_uid=turn_uid, local_model=local_model)
 
     # A full pool, or a thread that will not start, sends the turn to the
     # durable queue: the memory worker runs the same pipeline later, with
@@ -339,7 +341,7 @@ def _schedule_post_turn_memory(
     # extracted, and only turn reconcile brought the episode back (Stage 2, W2).
     if not _v2_extract_sem.acquire(blocking=False):
         _defer_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
-                           why="extraction pool full", said_by=said_by, outside=outside, turn_uid=turn_uid)
+                           why="extraction pool full", said_by=said_by, outside=outside, turn_uid=turn_uid, local_model=local_model)
         return
     try:
         t = threading.Thread(target=_run_v2_bounded, daemon=True, name="kazma-v2-extract")
@@ -349,7 +351,7 @@ def _schedule_post_turn_memory(
         logger.warning("[post_turn] could not start V2 thread: %s", exc, exc_info=True)
         _metric_fail("thread", exc)
         _defer_turn_memory(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
-                           why="no thread", said_by=said_by, outside=outside, turn_uid=turn_uid)
+                           why="no thread", said_by=said_by, outside=outside, turn_uid=turn_uid, local_model=local_model)
 
 
 def _defer_turn_memory(
@@ -363,6 +365,7 @@ def _defer_turn_memory(
     said_by: str | None = None,
     outside: list[str] | None = None,
     turn_uid: str = "",
+    local_model: str = "",
 ) -> None:
     """Hand one turn to the durable queue (``post_turn_memory``)."""
     from kazma_core.memory.limits import episode_text
@@ -387,6 +390,7 @@ def _defer_turn_memory(
             "outside": list(outside or []),
             # The turn's id (2026-12): absent in a task queued before.
             "turn_uid": str(turn_uid or ""),
+            "local_model": local_model,
         },
     )
     if task_id:
@@ -421,7 +425,7 @@ def run_deferred_turn_memory(payload: dict[str, Any]) -> bool:
         # shared space the turn is remembered and no first-person fact filed.
         said_by=str(payload.get("said_by") or "") or None,
         outside=[str(k) for k in (payload.get("outside") or []) if str(k)],
-        turn_uid=str(payload.get("turn_uid") or ""),
+        turn_uid=str(payload.get("turn_uid") or ""), local_model=payload.get("local_model") or "",
     )
 
 
@@ -435,6 +439,7 @@ def _run_turn_memory(
     said_by: str | None = None,
     outside: list[str] | None = None,
     turn_uid: str = "",
+    local_model: str = "",
 ) -> bool:
     """Synchronous V2 mirror + heuristic belief extraction for one turn.
 
@@ -484,7 +489,8 @@ def _run_turn_memory(
     written: str | None = None
     try:
         written = _mirror_turn_to_v2(messages, session_id=session_id, turn=turn, tenant_id=tenant_id,
-                                     created_at=at, said_by=said_by, outside=outside, turn_uid=turn_uid)
+                                     created_at=at, said_by=said_by, outside=outside, turn_uid=turn_uid,
+                                     **({"local_model": local_model} if local_model else {}))
     except Exception as exc:
         logger.warning("[post_turn] V2 mirror failed: %s", exc, exc_info=True)
         _metric_fail("mirror", exc)
@@ -591,6 +597,7 @@ def _mirror_turn_to_v2(
     said_by: str | None = None,
     outside: list[str] | None = None,
     turn_uid: str = "",
+    local_model: str = "",
 ) -> str | None:
     """Best-effort mirror of the just-finished turn into the V2 schema.
 
@@ -619,7 +626,8 @@ def _mirror_turn_to_v2(
         tenant_id=tenant_id,
         created_at=created_at,
         # The turn's id names it to the ledger and every later pass.
-        metadata={**_stamped(episode_metadata(tenant_id, said_by), outside), **({TURN_UID: turn_uid} if turn_uid else {})},
+        metadata={**_stamped(episode_metadata(tenant_id, said_by), outside), "local_model": local_model,
+                  **({TURN_UID: turn_uid} if turn_uid else {})},
         asked=None if turn_uid else _times_asked(messages, user_text),
     )
     if status == "failed":

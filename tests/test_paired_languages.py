@@ -1177,7 +1177,20 @@ def _short_time(text: str) -> bool:
     return _names_a_short_time(text)
 
 
+def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
+    from kazma_core.models.router import classify_prompt
+    from kazma_core.routing_engine import UnifiedRouter, _tokenize
+    from kazma_core.swarm.task import WorkerCapabilities
+
+    prompt, topic = case
+    caps = WorkerCapabilities(expertise=[topic])
+    return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
+
+
 PAIRS: list[Pair] = [
+    Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
+         ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
+         _routing_choice, ("reasoning", 1)),
     Pair("career_request", (M + "agent/memory_work.py",),
          "Do deep research on jobs", "ابحث بعمق عن وظائف", _career_request, True),
     Pair("career_mention", (M + "agent/memory_work.py",),
@@ -1654,6 +1667,10 @@ PAIRS: list[Pair] = [
          "remind me next week", "ذكرني الأسبوع الجاي", _remind),
     Pair("remind_next_month", (M + "safety/commitment/relative_time.py",),
          "remind me next month", "ذكرني الشهر القادم", _remind),
+    Pair("remind_words_dual", (M + "safety/commitment/relative_time.py", M + "number_words.py"),
+         "remind me in two days", "ذكرني بعد يومين", _remind),
+    Pair("remind_words_half", (M + "safety/commitment/relative_time.py", M + "number_words.py"),
+         "remind me in a week and a half", "ذكرني بعد أسبوع ونص", _remind),
     Pair("remind_in_hours", (M + "safety/commitment/relative_time.py",),
          "remind me in 2 hours", "ذكرني بعد ساعتين", _remind),
     Pair("research_ask", (M + "agent/research_policy.py",),
@@ -2745,9 +2762,8 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
     (M + "memory/time_words.py", "_SPAN_EN_TIME"): "a part of TIME_AFTER_EN",
     (M + "memory/time_words.py", "_SPAN_EN_WORDS"): "a part of _SPAN_EN; Arabic's numbers are _AR_SPAN_NUMBER",
     (M + "memory/time_words.py", "_START_OF_EN"): "Arabic's 'at the start of' is in _HISTORY_AR",
-    (M + "safety/commitment/relative_time.py", "_RE_BEFORE_EVENT_EN"): "Arabic's is _RE_AR_BEFORE",
+    (M + "safety/commitment/relative_time.py", "_RE_BEFORE_EVENT_EN"): "Arabic's is _RE_AR_DIR",
     (M + "safety/commitment/relative_time.py", "_RE_COMPACT_EN"): "'5m', '2h': Latin unit letters, no Arabic form",
-    (M + "safety/commitment/relative_time.py", "_RE_IN_N_EN"): "Arabic's 'in N units' is _RE_AR_DIR",
     (M + "safety/commitment/relative_time.py", "_RE_N_UNITS_EN"): "Arabic's units are _RE_AR_UNIT",
     (M + "safety/commitment/relative_time.py", "_UNIT_SECONDS_EN"): "Arabic's are _AR_FORM_TO_SECS",
     (M + "skills/lesson_signal.py", "_REQUEST_EN"):

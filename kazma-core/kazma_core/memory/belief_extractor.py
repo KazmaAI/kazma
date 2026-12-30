@@ -403,25 +403,25 @@ async def _llm_extract(
     said_on: str | None = None,
     previous: tuple[str, str] | None = None,
     held: list[dict[str, Any]] | None = None,
+    local_model: str = "",
 ) -> tuple[list[dict[str, Any]] | None, bool]:
     """``(beliefs, model_unavailable)``: None with True when the model could
     not be asked or did not answer (no client, the call raised -- retry
     later); None with False when it answered with nothing usable (Memory audit
     M12: the two were one None, and an outage counted as "nothing to learn")."""
-    from kazma_core.model_registry import get_model_registry
+    from kazma_core.memory.local_model import WaitForLocal, read_turn
     from kazma_core.observability.llm_ledger import ledgered_chat
 
     try:
-        client = get_model_registry().get_client()
-        if client is None:
-            raise LookupError("no active LLM client returned by the model registry")
         messages = [
             {"role": "system", "content": _EXTRACT_SYSTEM},
             {"role": "user", "content": turn_message(user_text, assistant_text, vocabulary=vocabulary,
                                                      entities=entities, said_on=said_on, previous=previous,
                                                      held=held)},
         ]
-        raw = await ledgered_chat(client, messages, work="deep_pass")
+        raw = await read_turn(local_model, lambda client: ledgered_chat(client, messages, work="deep_pass"))
+    except WaitForLocal:
+        raise
     except Exception as exc:  # noqa: BLE001 - no client, or no answer: retry later
         logger.warning("[belief_extract] LLM extraction call failed: %s", exc)
         return None, True
@@ -1307,6 +1307,7 @@ async def extract_beliefs_for_turn(
     said_on: str | None = None,
     previous: tuple[str, str] | None = None,
     held: list[dict[str, Any]] | None = None,
+    local_model: str = "",
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
     """The extraction half, with no database: ``(raw_beliefs, stats)``.
 
@@ -1340,7 +1341,7 @@ async def extract_beliefs_for_turn(
         else:
             raw_beliefs, unavailable = await _llm_extract(
                 user_text, assistant_text, vocabulary=vocabulary, entities=entities, said_on=said_on,
-                previous=previous, held=held,
+                previous=previous, held=held, **({"local_model": local_model} if local_model else {}),
             )
             if unavailable:
                 stats["model_unavailable"] = True
@@ -1520,6 +1521,271 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
+def _is_users_home(subject: object, predicate: str) -> bool:
+    from kazma_core.memory.fact_names import users_names
+
+    owner, kind = users_names(subject, predicate)
+    return owner == "user" and kind == "lives_in"
+
+
+def _home_terms(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_LIVES = _home_terms("live living reside residing resident based settled ساكن ساكنه ساكنين اسكن نسكن سكنت سكنا عايش عايشه عايشين اعيش نعيش بعيش باعيش بسكن باسكن مقيم مقيمه مقيمين مقيمون اقيم نقيم قاطن قاطنه اقطن نقطن استقريت استقرينا سكان سكنه")
+_HOME_IS = _home_terms("home house flat apartment place address city residence بيتي بيتنا سكني سكننا شقتي شقتنا منزلي منزلنا عنواني عنواننا مدينتي مدينتنا")
+_MOVED = _home_terms("moved shifted relocated انتقلت انتقلنا نقلت نقلنا ناقل ناقله ناقلين")
+_RENT = _home_terms("rent renting استاجرت استاجرنا مستاجر مستاجره")
+_DWELLING = _home_terms("apartment flat house home place villa شقه بيت منزل فيلا لشقه لبيت لمنزل لفيلا")
+_HOME_FILL = _home_terms("is in at now the still current currently new home city : في الجديد الجديده جديد جديده الحالي الحاليه الحين حاليا الان هو هي اكبر اصغر ثانيه ثاني")
+_MOVED_FILL = _home_terms("to into the back home house out here over just recently again في الي علي بيتي بيتنا للعيش للسكن الحين توني اخيرا")
+_WE = _home_terms("نسكن نعيش نقيم نقطن سكنا استقرينا انتقلنا نقلنا استاجرنا")
+_BEFORE_A_MOVE = _home_terms("لحين تونا رجعت كلنا سنتين سنين شهرين شهور بس لكن ان انني معا انا توني تري وتري اني اخيرا واخيرا نعم اي لا الحين اليوم امس لقد خلاص شهر سنه اسبوع فتره الماضي صرت صرنا كاظمه عليكم مرحبا هلا الخير لاني لاننا تراني yes no finally just now recently currently btw also and hi thanks still")
+_HOME_TERMS = _LIVES | _MOVED | _RENT | _HOME_IS
+_NOT_MY_VERB = _home_terms("my our your his her their the is was were he she they who that almost nearly never")
+_NEW_CLAUSE = _home_terms("and but or i i'm we because since so when where while that for after before than if او ثم لكن وان وانه واني")
+_NOT_HOME = _home_terms("office branch team hotel airport visit visited visiting it up مكتب فرع فندق مطار زرت ازور")
+_ADDRESS = _home_terms("address عنواني عنواننا")
+_ANSWER = _home_terms("yes no yeah نعم اي ايه لا ايوه")
+_OWN_REPORT = _home_terms("قلت قلنا ذكرت خبرتك خبرتج")
+_UNCERTAIN = _home_terms("if unless whether ليتني ياليتني تمنيت قيل تقولون")
+_ASKS_ALONE = _home_terms("يوصل يوصلون يوصلوني توصل توصلين توصلون توصلوا")  # a Gulf question needs no question word
+_ASKS_ON = _home_terms("where where's what what's which who who's how how's is are do does can could will would should any anyone got so وين وش شنو شو منو مين هل وهل كم وكم بكم اين شلون كيف ما متي اي فاي في فيه اكو يوجد عندكم عندهم ممكن يمكنني ايمكن ايمكنني يمدي يمديني يصير ينفع اقدر نقدر يقدر يقدرون تقدر تقدري تقدرين تقدرون تعرف تعرفين تعرفون بتعرف بتعرفي تدل تدلين تدلني تدليني تنصح تنصحني تنصحين تنصحيني قريب قريبه بعيد بعيده")
+_DOUBTS = _home_terms("right correct true so sure told said says written saved صح صحيح متاكد متاكده مكتوب خبرك خبرج جبتها جبتيها gave قال تقول يقول يقولون حسب ولا او")
+_WILL_LIVE, _PLANNED = _home_terms("بسكن باسكن بعيش باعيش"), _home_terms("الجاي الجايه الياي اليايه القادم القادمه بعد اذا شاء")  # «بسكن في روما السنة الجاية» is a plan
+_ABBREVIATION = re.compile(r"[A-Z]|St|Mt|Ft|Ste", re.I)
+
+
+def _home_sentence(sentence: str) -> str:
+    """Keep a statement before a follow-up, but never detach a questioning tag."""
+    from kazma_core.memory.clause_subject import OTHER, SPEAKER, _fold, _plain_word, _TOKEN_RE, subjects
+    from kazma_core.memory.own_words import _reporting
+
+    tokens = list(_TOKEN_RE.finditer(sentence))
+    raw = [t[0] for t in tokens]
+    named = subjects(raw)
+    words = [_fold(t) for t in raw]
+    kept = list(sentence)
+    for i, word in enumerate(words):
+        if word in _UNCERTAIN or (word in {"when", "اذا", "لو"} and (not i or words[i - 1] == ":")) or word in {"saying", "للزياره"} or words[i:i + 3] == ["for", "a", "visit"]:
+            return "\n"
+        if _reporting(word):
+            own = named[i] == SPEAKER and word.isascii() and words[i - 1] not in {"was", "were", "been", "got", "am"}
+            if not own and not (named[i] != OTHER and _plain_word(word, _OWN_REPORT)):
+                return "\n"
+        if word not in {",", "،"} or i + 1 == len(words):
+            continue
+        # A correction starts afresh after a denial. A separate question can follow a move.
+        first = words[i + 1]
+        if words[-1] in {"?", "؟"}:
+            if i + 3 >= len(words) or first == "aren't" or (first in {"is", "isn't"} and "what" in words[i + 1:i + 4]) or words[i + 1:i + 3] in (["don't", "i"], ["don't", "we"]):
+                continue
+            if words[-2] not in {"right", "correct", "true", "so", "صح", "صحيح", "لا"}:
+                kept[tokens[i].start()] = "."
+        elif first in {"i", "we", "my", "انا", "احنا", "اسكن", "ساكن", "ساكنه"}:
+            kept[tokens[i].start()] = "."
+    return "".join(kept)
+
+
+def _home_words(text: str) -> str:
+    from kazma_core.memory.clause_subject import OTHER, _TOKEN_RE, _fold, subjects
+    from kazma_core.memory.own_words import _sentences
+    from kazma_core.memory.remember_request import asks_to_remember
+
+    words = own_words(text).replace("’", "'")
+    words = re.sub(r"\bعنوان (?:بيتي|بيتنا|شقتي|منزلي)\b", "عنواني", words)
+    words = re.sub(r"\b(home|house|flat|place|apartment|address|city)'s(?= (?:in|at|now)\b)", r"\1 is", words, flags=re.I)
+    words = re.sub(r"\bi(?=(?:m|ve)\b)", "I'", words, flags=re.I)  # "im living in ..."
+    # "The page says Hawalli but I live in Bayan": the user's own statement starts at "but".
+    words = re.sub(r"(?<=[\w\"'”»])[ ,،]+(?=(?:but (?:i|we|my|our)|(?:بس|ولكن|لكن) (?:أنا|انا|إحنا|احنا|نحن)) )", ". ", words, flags=re.I)
+    # A message introduced by another speaker can span several sentences.
+    tokens = list(_TOKEN_RE.finditer(words))
+    named = subjects([t[0] for t in tokens])
+    stop = next((t.start() for t, person in zip(tokens, named, strict=True) if t[0] == ":" and person == OTHER), len(words))
+    words = words[:stop]
+    # In "لا تنسى إني ساكن ..." the negation belongs to the request.
+    me = next((t for t in tokens if t.start() < stop and _fold(t[0]) in {"اني", "انني"}), None)
+    if me and asks_to_remember(words[:me.start()].rstrip() + ":", heading=True):
+        words = "أنا" + words[me.end():]
+    return "".join(_home_sentence(s) for s in _sentences(words))
+
+
+def _users_verb(verb: str, before: list[str], person: str | None) -> bool:
+    """Check the verb, not a relative between it and the place ("I live with my parents")."""
+    from kazma_core.memory.clause_subject import OTHER, SPEAKER, names_a_person
+
+    me = max((k for k, w in enumerate(before) if w in {"انا", "احنا"}), default=len(before))
+    with_me = before[me + 1:]  # "أنا وزوجي ساكنين", "me and my brother live"
+    if verb in _WE or (before[:2] == ["me", "and"] and len(before) < 6 and not {"who", "people"} & set(before)) or (with_me and all(w[0] == "و" and names_a_person(w) for w in with_me)):
+        return True
+    if person == OTHER:
+        return False
+    if not verb.isascii():
+        return person == SPEAKER or not before or before[-1] in _BEFORE_A_MOVE
+    for word in reversed(before):
+        if word in {"i", "we", "i'm", "we're", "i've", "we've"}:
+            return True
+        if word in _NOT_MY_VERB:
+            return False
+    return all(w in _BEFORE_A_MOVE for w in before)
+
+
+def _is_my_home(verb: str, word: str, before: list[str], between: list[str]) -> bool:
+    """"My home is in Salwa", "My address is Block 4, Street 12, Salwa"."""
+    owner = next((w for w in reversed(before) if w not in _HOME_FILL), "")
+    starts = not before or before[-1] in ".!?\n"
+    if verb in _ADDRESS and not {"was", "used", "book", "wrong", "كان", "القديم", "غلط"} & set(between):
+        # Each part up to the place holds a number or a street.
+        line = " ".join(w for w in between if w not in _HOME_FILL | {"changed"})
+        if (owner in {"my", "our"} or not word.isascii() or (owner in {"", ".", "!", "\n"} and between[:1] == [":"])) and all(
+                not part.strip() or re.search(r"\d|\b(?:street|road|avenue)\b", part) for part in re.split(r"[,،]", line)):
+            return True
+    return verb in _HOME_IS and all(t in _HOME_FILL for t in between) and bool(
+        (not word.isascii() and owner not in {"من", "بعت", "بعنا"}) or (owner in {"my", "our"} and {"is", ":"} & set(between))
+        or (starts and (between == [":"] or (word == "home" and between[:1] == ["is"]))))
+
+
+def _moved_there(word: str, between: list[str], last: str) -> bool:
+    from kazma_core.memory.clause_subject import names_a_person
+
+    if between[:1] in (["from"], ["من"]):
+        between = between[next((k for k, w in enumerate(between) if w in {"to", "into", "الي"}), 0):]
+    who = 2 if word.isascii() else 1  # "I moved with my family to Doha"
+    if between[:1] in (["with"], ["مع"]) and (between[who:who + 1] == ["family"] or names_a_person(" ".join(between[who:who + 1]))):
+        between = between[who + 1:]
+    # "I moved into a flat in Salmiya": the place is where that home is.
+    if between[:1] and between[0] in _DWELLING | {"to", "into", "الي"} and any(
+            w in _DWELLING and all(t in _HOME_FILL for t in between[k + 1:]) for k, w in enumerate(between[:5])):
+        return True
+    return (not word.isascii() or last in {"to", "the", "into"}) and all(t in _MOVED_FILL for t in between)
+
+
+def _lives_there(words: list[str], named: list[str | None], at: int) -> bool:
+    """Walk back from the proposed place to a home or move within the same clause."""
+    from kazma_core.memory.clause_subject import OTHER, _plain_word, names_a_person
+
+    # Each number of an address brings its word and its comma along.
+    reach = 10 + 3 * sum(w.isdigit() for w in words[max(0, at - 24):at])
+    address = _ADDRESS.intersection(words[max(0, at - reach):at])
+    for j in range(at - 1, max(-1, at - reach), -1):
+        word = words[j]
+        verb = _plain_word(word, _HOME_TERMS)
+        between = words[j + 1:at]
+        before = words[max(0, j - 9):j]
+        if named[j] != OTHER and _is_my_home(verb, word, before, between):
+            return True
+        if verb in _MOVED:
+            if not _moved_there(word, between, words[at - 1]):
+                return False
+        elif verb in _RENT:
+            if not _DWELLING & set(between):
+                return False
+        elif verb not in _LIVES and not (word == "lived" and {"have", "i've", "we've", "always"} & set(before[-2:])):
+            if word in (".!?؟;؛\n()" if address or words[j - 1].isdigit() else ".!?؟،,;؛\n()") or word in _NOT_HOME or (word in {"from", "من"} and j == at - 1):
+                return False
+            if word == "for" and between[:1] in (["me"], ["us"]) and before[-1:] == ["home"]:
+                return named[j] != OTHER and "is" in between and all(w in _HOME_FILL for w in between[1:])
+            together = j and words[j - 1] in _LIVES
+            family = {"with", "مع"} & set(before[-4:]) and words[j + 1] in {"my", "our", "the", "two", "three", "kids", "children"}
+            if word in _NEW_CLAUSE and not (together or family):
+                return False
+            if word.startswith("و") and len(word) > 3 and not (together or names_a_person(word)):
+                return False
+            continue
+        start = next((k + 1 for k in range(len(before) - 1, -1, -1) if before[k] in ".!?؟\n,:،"), 0)
+        return _users_verb(verb or word, before[start:], named[j])
+    return False
+
+
+def _beside_home(words: str, value: str) -> bool:
+    from kazma_core.memory.clause_subject import _SENTENCE_END, _TOKEN_RE, _fold, _token_holds, asserted, subjects
+    from kazma_core.memory.outside_source import HOME_AFTER_PLACE
+
+    tokens = list(_TOKEN_RE.finditer(words))
+    raw = [t[0] for t in tokens]
+    folded = [_fold(t) or t for t in raw]
+    place = [_fold(t) for t in _TOKEN_RE.findall(value)]
+    if not place:
+        return False
+    named, stated, until_asked = subjects(raw), asserted(raw), asserted(["." if t in "?؟" else t for t in raw])
+    for i in range(len(raw) - len(place) + 1):
+        if any(_token_holds(folded[i + k], p) is None for k, p in enumerate(place)):
+            continue
+        end = i + len(place)
+        # "I live in Salmiya do they deliver?": the home is stated before the question begins.
+        asked = folded[end:next((k for k in range(end, min(end + 40, len(raw))) if raw[k] in _SENTENCE_END), end + 40)] if _ASKS_ON & set(folded[end:end + 1]) or (_ASKS_ALONE | {"كم", "بكم", "متي", "وين", "اين", "شنو"}) & set(folded[end:end + 8]) else []
+        if not stated[i] and not (until_asked[i] and asked and len(asked) > (1 + asked[0].isascii()) * (asked[0] not in _ASKS_ALONE) and asked[-1] != "that" and asked[:2] != ["في", "فندق"] and not _DOUBTS & set(asked[asked[0] in _ASKS_ON:])):
+            continue
+        if end < len(raw) and (folded[end] in _NOT_HOME or value.isascii() and raw[end][:1].isupper()):
+            continue  # the Dubai office, Kuwait City
+        if (i and folded[i - 1] == "مدينه") or folded[max(0, i - 2):i] == ["city", "of"] or (_WILL_LIVE & set(folded[max(0, i - 3):i]) and _PLANNED & set(folded[end:end + 6])):
+            continue
+        if folded[end:end + 1] == ["."] and _ABBREVIATION.fullmatch(value) and end + 1 < len(raw):
+            continue
+        if any(folded[k:k + 3] == ["and", "back", "to"] for k in range(end, min(end + 5, len(raw)))):
+            continue
+        if _lives_there(folded, named, i) or HOME_AFTER_PLACE.match(words, tokens[end - 1].end()):
+            return True
+        if i and folded[0] in _ANSWER and all(t in {",", "،", ".", "!"} for t in folded[1:i] + folded[end:]):
+            return True
+    return False
+
+
+def _with_outside(user_text: str, outside: bool | None) -> bool:
+    from kazma_core.memory.outside_source import holds_outside
+
+    if outside is None:
+        from kazma_core.safety.outside_text_fetch import current_outside
+
+        seen = current_outside()
+        outside = bool(seen and (seen.read or seen.memory))
+    return outside or holds_outside(user_text)
+
+
+def _home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
+    """Use the same statement for filing and for asking about a replacement."""
+    if _is_users_home("user", predicate) and _with_outside(user_text, outside):
+        return _home_words(user_text)
+    return user_text
+
+
+def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
+    """A home beside outside text needs the user's own statement of residence."""
+    if not _is_users_home(subject, predicate) or not _with_outside(user_text, outside):
+        return True
+    words = _home_words(user_text)
+    if not words.strip() or value.casefold() in {"slack", "سلاك"}:
+        return False
+    for fact in extract_beliefs_heuristic(words):
+        if _is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
+            if not _ABBREVIATION.fullmatch(value):
+                return True
+    return _beside_home(words, value)
+
+
+_PURPOSE = _home_terms("so to because عشان علشان حتي لكي")
+_YOUR_HOME = _home_terms("live living based ساكن ساكنه ساكنين تسكن تسكنين عايش عايشه عايشين تعيش تعيشين مقيم مقيمه تقيم تقيمين بيتك بيتج بيتچ بيتكم سكنك سكنج منزلك عنوانك عنوانج منطقتك منطقتج")
+_ASKS_HOME = _YOUR_HOME | _home_terms("let share sharing or ( ) state governorate where where's which what what's وين ووين وينك وينج فين اين اي باي ما شنو do are is you your in of the part area city town country neighborhood neighbourhood district now currently exactly right at moment these days can could may i please tell me ask know if don't mind asking telling sorry again sure ok okay great and so but first , ، — – kuwait في منطقه مدينه حي بلد دوله محافظه عنوان اسم المدينه المنطقه الدوله هو هي التي اللي فيها يقع مكان انت انتي حاليا الحين الان بالضبط الكويت بالكويت ممكن اقدر اعرف تقول تقولي تقولين قولي ان لي هل يمكن يمكنك اخباري تخبرني تخبريني طيب تمام زين اكيد هلا بس حبيبتي حبيبي لو سمحت سمحتي من فضلك")  # the whole question: "where are you based for the trip" and «رفيجتك وين ساكنه» hold more
+
+
+def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, str] | None) -> bool:
+    """"Where do you live?" "Salmiya": Kazma's last question asked for the home, and the message is that place alone."""
+    from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _token_holds, names_a_person
+    asked = (re.split(r"[?؟]", (previous or ("", ""))[1] or "")[-2:-1] or [""])[0][-400:].replace("**", "").replace("’", "'")
+    asked = re.split(r"(?<![:\n])[.!\n]", re.sub(r"(?m)^[ \t]{0,8}Q?\d{1,2}[.)]", "#", asked))[-1]  # a line after ":" and a numbered one are a form's
+    asked = re.sub(r"(?:quick question|سوال سريع):|would you mind |(?<!\w)تقدرين? (?=تقول|تخبر)|(?:[,،] \w+ (?:ولا|ام|او) \w+ ?$)", "", _fold(asked))
+    asked = re.sub(r"\byour (?:(?:home |house )?address|home|house)\b(?! (?:country|town|city)\b)", "based", asked)  # "What's the address?" may be a shop's
+    words = re.findall(r"[\w'-]+|[^\w\s\u2600-\u27bf\U0001f000-\U0001faff\u200b-\u200f\ufe0f]", asked)
+    comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE | {"by", "just", "before", "قبل", "لاجد"} else 0  # "By the way, where do you live"
+    end = next((k for k, w in enumerate(words) if k > comma and w in _PURPOSE), len(words) - 2 * (words[-2:-1] in (["يا"], [","])))
+    if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or set(words[comma:end]) - _ASKS_HOME or not _YOUR_HOME & set(words[comma:end]) or any(map(names_a_person, set(words) - _ASKS_HOME)):
+        return False
+    said, place = ([_fold(t) or t for t in _TOKEN_RE.findall(text)] for text in (own_words(user_text), str(clean.get("object") or "")))
+    at = next((k for k, t in enumerate(said) if t not in _HOME_FILL | {"i'm", "it's", "انا"}), 0)
+    rest = set(said[at + len(place):]) - {",", "،", ".", "!", "block", "street", "قطعه", "شارع", "now", "الحين", "حاليا", "kuwait", "الكويت"}
+    return bool(place) and len(said) >= at + len(place) and all(map(_token_holds, said[at:], place)) and all(t.isdigit() for t in rest)
+
+
 def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
                     sources: list[str] | None = None, names: Any = ()) -> str | None:
     """The source *clean* is filed with when its turn read outside text, or
@@ -1540,7 +1806,9 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names):
+    if users_words_hold(probe, user_text, names=names) and _supports_home(
+        str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
+    ):
         return method
     if about_user:
         stats["outside_text"] = stats.get("outside_text", 0) + 1
@@ -1567,10 +1835,11 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     from kazma_core.memory import fact_days
     from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.fact_names import users_predicate
-    from kazma_core.memory.outside_source import holds_outside
+    from kazma_core.memory.outside_source import holds_outside, users_words_hold
     from kazma_core.memory.speakers import is_member_entry
 
-    method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names())
+    if not (_answers_where(clean, user_text, previous) and users_words_hold(str(clean.get("object") or ""), user_text, names=people.all_names())):
+        method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names())
     if method is not None and not outside and not holds_outside(user_text):
         # A turn that read no outside text: the model's fact about a person
         # only Kazma's replies hold is not filed (2026-12).
@@ -1868,7 +2137,8 @@ def _apply_beliefs_to_v2(
         # on the Memory page as the first of its kind ("We moved to
         # Rotterdam"), never a question.
         if clean["subject"] == "user" and user_text and _method == "llm_inferred" and not clean.get("event"):
-            _put_to_the_user(primary_conn, action, clean, user_text=user_text, tenant_id=tenant_id,
+            evidence = _home_evidence(clean["predicate"], user_text, outside=bool(outside))
+            _put_to_the_user(primary_conn, action, clean, user_text=evidence, tenant_id=tenant_id,
                              session_id=session_id, turn=turn, now=now, stats=stats, turn_uid=turn_uid)
         if private:
             continue
