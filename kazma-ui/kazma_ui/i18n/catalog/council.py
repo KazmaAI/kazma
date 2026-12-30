@@ -281,7 +281,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "council.to_seat": {"en": "To {name}.", "ar": "إلى {name}."},
 
     # Pauses
-    "council.cap.head": {"en": "The council paused at its cap.", "ar": "توقف المجلس عند السقف."},
+    "council.cap.head": {"en": "The council paused at its cap.", "ar": "توقف المجلس مؤقتًا عند السقف."},
     "council.cap.lead": {
         "en": "Nothing is running and nothing is being spent. {keep} is kept back for each model's final view: closing with them needs no free place, and no more of the cap unless a final view has to be asked twice.",
         "ar": "لا شيء يعمل الآن ولا يُنفق شيء. وحُجز لرأي كل نموذج الأخير {keep}: فالإنهاء بها لا يحتاج إلى مكان شاغر، ولا إلى مزيد من السقف إلا إذا لزم طرح رأي أخير مرتين.",
