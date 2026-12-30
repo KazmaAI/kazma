@@ -480,7 +480,6 @@ def detect_acts(
     if not fmt and (named := next(filter(None, map(_AS_DOCUMENT.match, clauses)), None)):
         fmt = _extract_format(named[0])
         generation.append((named[0], ""))
-    no_format = any(re.match(r"\w+ (?:me |لي )?(?:an? |the )?(?:file|document|الملف|ملف)\b", c) for c, _ in generation)
 
     def about(verb: re.Pattern[str], thing: re.Pattern[str]) -> bool:
         """Whether a request with *verb* names *thing*, or says "it" of one."""
@@ -489,8 +488,9 @@ def detect_acts(
 
     if generation:
         effective_fmt = fmt or att_fmt or ("pdf" if has_doc_att else "")
-        if effective_fmt or no_format:
-            slots: dict[str, Any] = {"format": effective_fmt} if effective_fmt else {}
+        # No format, no document: "write the file" may mean code or notes, which the model writes as asked.
+        if effective_fmt:
+            slots: dict[str, Any] = {"format": effective_fmt}
             deliver = next((m[1] for m in map(_SEND_TO_RE.match, clauses) if m), "")
             if deliver:
                 slots["deliver_to"] = deliver

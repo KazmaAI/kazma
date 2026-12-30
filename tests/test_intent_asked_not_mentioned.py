@@ -57,7 +57,7 @@ def test_mentions(text):
     ("When you get a moment use the swarm", SWARM), ("In the evening run backup.py", CODE), ("لما تفضى شغل السكربت", CODE),
     ("قبل لا أنسى احذف الملفات القديمة", FILES), ("ممكن تحط الجدول في ملف اكسل؟", DOC),
     ("لا تشغل البرنامج، بس احذف الملف", FILES), ("لا تحذف الملف بل أعد تسميته", FILES), ("استخدم السرب", SWARM),
-    ("Don't forget to create the PDF", DOC), ("لا تنسى تسوي الملف", DOC), ('Reproduce "minutes.pdf"', DOC),
+    ("Don't forget to create the PDF", DOC), ("لا تنسى تسوي ملف PDF", DOC), ('Reproduce "minutes.pdf"', DOC),
     ("Would you mind running this script?", CODE), ("هلا، شغل السكربت مرة ثانية", CODE), ("يا كاظمه لو سمحتي شغلي الكود", CODE),
     ("Hello, I need you to analyze the sales numbers", DATA), ("الميزانية جاهزة، حلل البيانات الحين", DATA),
     ("سو لي رسم بياني للنتائج", DATA), ("Please make a chart of the results", DATA), ("Could you prepare an Excel sheet?", DOC),
@@ -81,8 +81,8 @@ def test_requests(text, kind):
 def test_whole_request():
     assert "several things" in _check("Run the script, then analyze the results", CODE, DATA)
     _check("حَلِّل النتائج وشغّل البرنامج", DATA, CODE)
-    for text in ("Make the file", "لا تنسى تسوي الملف"):
-        assert "format" in _check(text, DOC)
+    for text in ("Please write the file", "Create the file src/app.py", "Make the file", "اكتب الملف", "لا تنسى تسوي الملف"):
+        _check(text)  # a file is no document until its format is named
     for text in ("Create a PDF, don't send it to email", "Create a PDF titled 'send to Slack'"):
         assert classify_turn_sync(text, focus="normal").primary.slots == {"format": "pdf"}
 
