@@ -148,7 +148,7 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
 
 def test_no_background_work(server, monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(worker_bootstrap, "_SWEEP_STATE", {})
-    monkeypatch.setattr(paths, "memory_ops_db", lambda: pytest.fail("queue opened"))
+    monkeypatch.setattr(paths, "memory_ops_db", lambda **_: pytest.fail("queue opened"))
     db.note_failure("pool", reason=db.WRONG)
     asyncio.run(worker_bootstrap._run_sweeps((("test", sweep := Mock()),)))
     assert not sweep.called and not task_queue._MemoryWorker()._claim_batch()
@@ -249,6 +249,7 @@ async def test_the_other_doors_refuse(server, monkeypatch, tmp_path, door):
             monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=lambda *a, **k: conn, Error=OSError))
             runtime_ownership._PostgresRuntimeLease(server[0]._dsn, tmp_path).acquire()
         else:
+            pytest.importorskip("psycopg")
             cursor = Mock(fetchone=AsyncMock(side_effect=[(True, True), server[1]]))
             class Pool:
                 def connection(self, timeout):

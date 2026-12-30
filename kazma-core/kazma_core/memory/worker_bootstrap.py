@@ -2080,7 +2080,7 @@ async def _handle_universal_backup(payload: dict[str, Any]) -> bool:
                 result.get("total_size_mb", 0),
             )
         elif result.get("error") == "database_away_read_only":
-            return False
+            return failed_because("Kazma's database is away or not the one it knows; nothing was backed up or removed.")
         elif result.get("backup_dir"):
             # It ran and is incomplete (audit 2026-10-26 AUD-021): said, not
             # retried -- the copy and its alert already happened.
