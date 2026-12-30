@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.language_lock import operator_message
-from kazma_core.observability.program_watch import copy_words
+from kazma_core.observability.program_watch import copy_words, restic_repos
 
 logger = logging.getLogger(__name__)
 
@@ -674,7 +674,7 @@ def _check_restic_data(res: DrillResult) -> None:
         return
 
     if not restic_repo.restic_available():
-        if restic_repo.configured_repos():
+        if restic_repos():
             res.add("restic:data", None, "restic is not installed; configured repositories unverified")
         return
     password, _ = restic_repo.ensure_password()
@@ -1475,10 +1475,10 @@ def _alert_failure(res: DrillResult) -> None:
         )
         incomplete = res.verdict == "UNVERIFIED"
         key = "backup.restore_drill_unverified" if incomplete else "backup.restore_drill_failed"
-        reasons = " ".join(c["detail"] for c in res.failures + res.unverified if not c.get("copying"))
+        reasons = " ".join(c["detail"] for c in res.failures or res.unverified if not c.get("copying"))
         alert(
             key, *copy_words(key, reasons, "Backup verification is incomplete." if incomplete else "Backup verification failed.",
-                             f"{res.summary()}. Checks requiring attention: {failed}."),
+                             f"{res.summary()}. Checks requiring attention: {failed}.", keep=True),
             severity="warning" if incomplete else "critical",
         )
     except Exception:  # noqa: BLE001

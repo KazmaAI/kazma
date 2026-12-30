@@ -569,7 +569,6 @@ def _push_encrypted(archive_dir: Path, *, root: Path | None = None, tag: str = "
         return {**out, "ok": False, "skipped": f"the encrypted cloud copy has no bucket ({problem or 'unread'})"}
     if not restic_repo.restic_available():
         from kazma_core.observability.ops_alerts import alert
-
         error = "restic is not installed"
         encrypted_cloud.record_copy(encrypted_cloud.WAL_COPY_KEY, False, error=error, repo=repo)
         alert("backup.restic_snapshot_failed", *copy_words("backup.restic_snapshot_failed", error, "", ""),

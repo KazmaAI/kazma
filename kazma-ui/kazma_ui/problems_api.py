@@ -67,6 +67,8 @@ def word_problem(problem: dict, lang: str) -> None:
     _word_reason(problem, lang)
     _word_title(problem, lang)
     _word_advisory(problem, lang)
+    if problem.get("reason") == "program":  # a sentence in the page's language, not a command
+        problem["todo"], problem["fix"] = problem["fix"], ""
 
 
 def create_problems_router() -> APIRouter:

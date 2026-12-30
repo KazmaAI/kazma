@@ -2291,11 +2291,10 @@ def _alert_pg_offsite(failed: list[str]) -> None:
     try:
         from kazma_core.observability.ops_alerts import alert
 
-        reason = getattr(failed, "reason", "")
         if any(name != "local" for name in failed):
             alert(
                 "backup.pg_offsite",
-                *program_watch.copy_words("backup.pg_offsite", reason, "Postgres offsite copy failed",
+                *program_watch.copy_words("backup.pg_offsite", getattr(failed, "reason", ""), "Postgres offsite copy failed",
                 "Destinations still missing this dump: " + ", ".join(failed)
                 + ". The copy is tried again; restic's answer is in kazma.log."),
                 severity="critical",
@@ -2303,7 +2302,7 @@ def _alert_pg_offsite(failed: list[str]) -> None:
         else:
             alert(
                 "backup.pg_local_copy",
-                *program_watch.copy_words("backup.pg_local_copy", reason, "The Postgres dump was not copied into the local repository",
+                *program_watch.copy_words("backup.pg_local_copy", getattr(failed, "reason", ""), "The Postgres dump was not copied into the local repository",
                 "The offsite copy is not affected. The local restic repository refused the dump; "
                 "the copy is tried again, and restic's answer is in kazma.log."),
                 severity="warn",
@@ -2378,8 +2377,7 @@ def _snapshot_pg_to_restic(path: Any) -> list[str]:
             return []
         if not restic_available():
             logger.warning("[memory_worker] pg dump not copied: restic is not installed")
-            failed.reason = "restic is not installed"
-            failed.extend(sorted(paths))
+            failed[:], failed.reason = sorted(paths), "restic is not installed"
             return failed
         password, _ = ensure_password()
         if not password:
@@ -2447,7 +2445,7 @@ async def _handle_native_pg_backup(payload: dict[str, Any]) -> bool:
                     "backup.pg_dump",
                     *program_watch.copy_words("backup.pg_dump", reason or "", "Postgres dump failed",
                     "native_pg_backup produced no dump"
-                    + (f": {reason[:300]}" if reason else " (see kazma.log)")),
+                    + (f": {reason[:300]}" if reason else " (see kazma.log)"), keep=True),
                     severity="critical",
                 )
             except Exception:

@@ -355,16 +355,12 @@ def _second_lock(language: str) -> list[Problem]:
 
 def _programs(language: str) -> list[Problem]:
     from kazma_core.config_store import get_config_store
-    from kazma_core.observability.program_watch import PROGRAMS, STATE, words
+    from kazma_core.observability.program_watch import PROGRAMS, STATE, rows, words
 
-    state = get_config_store().get(STATE) or {}
-    rows = []
-    for name in PROGRAMS:
-        since = state.get(name, {}).get("since")
-        if since is not None:
-            title, detail, fix = words(name, language)
-            rows.append(Problem(_pid("alert", name, since), "alert", title, detail, since, "/settings?tab=backup", fix=fix))
-    return rows
+    found = [(name, row["since"], *words(name, language)) for name, row in rows(get_config_store().get(STATE)).items()
+             if name in PROGRAMS and row.get("since") is not None]
+    return [Problem(_pid("alert", name, since), "alert", title, detail, since, "/settings?tab=backup", fix=fix,
+                    reason="program") for name, since, title, detail, fix in found]
 
 
 def _malware_scanner(language: str) -> list[Problem]:
