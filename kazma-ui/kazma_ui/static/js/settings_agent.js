@@ -292,8 +292,8 @@
             const saved = this.memoryKbSaved;
             if (!saved || this.memoryKbBusy || this.memoryKb[field] === saved[field]) return;
             this.memoryKbBusy = true;
-            // The separately submitted limit may still be a draft during a switch change.
-            const pages = this.memoryKb.max_pages;
+            // The limit is submitted by itself: what is typed before or during a save stays a draft.
+            const untyped = field === 'max_pages' ? this.memoryKb.max_pages : saved.max_pages;
             let reply;
             try {
                 reply = await window.kazmaSave('/api/settings/memory/merge-kb', {
@@ -302,21 +302,18 @@
                     body: JSON.stringify({ [field]: this.memoryKb[field] }),
                 });
             } catch (e) {
-                if (e.body?.saved) {
-                    this.memoryKbSaved = null;
-                } else {
-                    this.memoryKb[field] = saved[field];
-                    showToast(_k('settings.agentjs.save_failed_2', 'Save failed'), 'error');
-                }
+                // Saved but not read back, or no answer from Kazma: only a new load can tell.
+                if (!e.body || e.body.saved) this.memoryKbSaved = null;
+                else this.memoryKb[field] = saved[field];
+                if (e.body?.saved) showToast(_k('settings.agentjs.memory_knowledge_settings_saved', 'Memory / Knowledge settings saved'), 'success');
+                else showToast(_k('settings.agentjs.save_failed_2', 'Save failed'), 'error');
                 return;
             } finally {
                 this.memoryKbBusy = false;
             }
+            const pages = this.memoryKb.max_pages;
             this.applyMemoryKbMerge(reply);
-            if (!this.memoryKbSaved) return;
-            if (field !== 'max_pages' && pages !== saved.max_pages) {
-                this.memoryKb.max_pages = pages;
-            }
+            if (this.memoryKbSaved && pages !== untyped) this.memoryKb.max_pages = pages;
             showToast(_k('settings.agentjs.memory_knowledge_settings_saved', 'Memory / Knowledge settings saved'), 'success');
         },
 

@@ -162,6 +162,8 @@ def test_memory_card_settings(monkeypatch):
     register_settings_routes(SimpleNamespace(app=app))
     url = "/api/settings/memory/merge-kb"
     with TestClient(app) as client:
+        store.set("memory.v2.merge_knowledge_into_chat", 2)  # read as the chat reads it: on
+        assert client.get(url).json()["merge_knowledge_into_chat"] is True
         store.set("memory.v2.merge_knowledge_into_chat", "false")
         current = client.get(url).json()
         assert current["merge_knowledge_into_chat"] is False

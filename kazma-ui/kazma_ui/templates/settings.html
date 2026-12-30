@@ -1717,7 +1717,9 @@
                 <span role="alert">{{ t('settings.memory_kb_load_failed') }}</span>
                 <button type="button" class="btn btn-secondary btn-sm" @click="loadMemoryKbMerge()">{{ t('spaces.refused.try_again') }}</button>
             </div>
-            <fieldset x-show="memoryKbSaved !== null" x-cloak :disabled="!memoryKbSaved || memoryKbBusy"
+            {# While it saves, a click is stopped. Disabling the controls would take the keyboard's place away. #}
+            <fieldset x-show="memoryKbSaved !== null" x-cloak :disabled="!memoryKbSaved" :aria-busy="memoryKbBusy ? 'true' : 'false'"
+                      @click.capture="if (memoryKbBusy) $event.preventDefault()"
                       class="flex flex-col items-start" style="border:0;padding:0;margin:0;min-width:0;gap:12px;width:100%;">
                 {% if install_settings_here() %}
                 <form @submit.prevent="saveMemoryKbMerge('max_pages')" class="flex items-center gap-2 flex-wrap">

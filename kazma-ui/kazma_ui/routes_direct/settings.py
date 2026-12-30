@@ -31,7 +31,7 @@ _CARD_SWITCHES = (*_MEMORY_SWITCHES, "smart_search")
 
 def _memory_kb_values():
     from kazma_core.config_store import get_config_store
-    from kazma_core.memory.config import DEFAULT_MEMORY_CFG
+    from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _to_bool
     from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
     from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING, displayed_page_limit
 
@@ -41,7 +41,7 @@ def _memory_kb_values():
     memory = store.snapshot("memory.v2")
     knowledge = store.snapshot("knowledge")
     return {
-        **{field: switch_is_on(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
+        **{field: _to_bool(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
            for field in _MEMORY_SWITCHES},
         "smart_search": switch_is_on(knowledge.get(KB_SMART_SEARCH_KEY)),
         "max_pages": displayed_page_limit(install=True),

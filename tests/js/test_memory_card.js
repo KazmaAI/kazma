@@ -11,7 +11,7 @@ const endpoint = "/api/settings/memory/merge-kb";
 const saved = { merge_knowledge_into_chat: true, smart_search: false, explain_recall: true,
     max_pages: 50, page_ceiling: 10000 };
 const writes = [];
-let reads = 0, offline = false, refuse = false, unreadable = false;
+let reads = 0, offline = false, refuse = false, unreadable = false, lost = false;
 
 function tab() {
     const toasts = [];
@@ -24,6 +24,7 @@ function tab() {
                 writes.push(patch);
                 if (refuse) return { ok: true, json: async () => ({ ok: false }) };
                 Object.assign(saved, patch);
+                if (lost) throw new TypeError("Failed to fetch");
                 if (unreadable) return { ok: false, status: 503, json: async () => ({ ok: false, saved: true }) };
             } else {
                 reads++;
@@ -38,7 +39,7 @@ function tab() {
     }
     const app = page.settingsApp();
     app.onTabChange = app._loadSecondarySettings = async () => {};
-    const run = expression => vm.runInNewContext("with (app) { " + expression + " }", { app });
+    const run = (expression, $event) => vm.runInNewContext("with (app) { " + expression + " }", { app, $event });
     const model = id => card.match(new RegExp('id="' + id + '"[^>]*x-model(?:\\.number)?="([^"]+)"'))[1];
     function change(id, value) {
         run(model(id) + " = " + JSON.stringify(value));
@@ -98,14 +99,31 @@ function tab() {
     assert.equal(c.toasts.at(-1), "success");
     c.app.memoryKb.max_pages = 77;
     const pending = c.change("mem-smart-search", false);
-    assert.equal(disabled(), true);
+    let stopped = 0;
+    const click = () => c.run(group.match(/@click\.capture="([^"]+)"/)[1], { preventDefault: () => stopped++ });
+    click();
+    assert.deepEqual([stopped, disabled()], [1, false], "a click waits, and the keyboard keeps its place");
     await pending;
+    click();
+    assert.equal(stopped, 1);
     assert.deepEqual(writes.at(-1), { smart_search: false });
     assert.equal(c.value("knowledge-max-pages"), 77);
     assert.equal(saved.max_pages, 23);
+    const typing = c.change("knowledge-max-pages", 7);
+    c.app.memoryKb.max_pages = 75;
+    await typing;
+    assert.deepEqual([saved.max_pages, c.value("knowledge-max-pages")], [7, 75], "typed on during the save");
+    lost = true;
+    await c.change("mem-merge-kb", true);
+    assert.equal(visible(), false, "with no answer, the old value is not shown as the saved one");
+    assert.equal(c.toasts.at(-1), "error");
+    lost = false;
+    await c.app.loadMemoryKbMerge();
+    assert.equal(c.value("mem-merge-kb"), true);
     unreadable = true;
     await c.change("mem-smart-search", true);
     assert.equal(visible(), false, "a committed write with no readback requires a fresh load");
+    assert.equal(c.toasts.at(-1), "success", "it was saved, and says so");
     c.app._fetch = async () => ({ merge_knowledge_into_chat: true });
     await c.app.loadMemoryKbMerge();
     assert.equal(visible(), false, "a partial answer cannot authorize a save");

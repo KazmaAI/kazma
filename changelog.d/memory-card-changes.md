@@ -3,4 +3,5 @@
 **Web UI** · Changing one Knowledge or chat memory setting now saves only that field.
 
 The card shows the saved values after a change and restores the previous value
-if a save fails. If the settings cannot load, choose Try again to reload them.
+if a save is refused. If the settings cannot load or a save gets no answer,
+choose Try again to reload them.
