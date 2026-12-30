@@ -1256,6 +1256,7 @@ async def _try_kb_command(
             await _reply(f"🔍 No hits in `{lib_id}` for: {query}" + partial)
             return True
         from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+        from kazma_core.security.approval_args import fence_safe
 
         lines = [f"🔍 `{lib_id}` — {len(hits)} hit(s) for `{query}`" + partial, ""]
         for i, h in enumerate(hits, start=1):
@@ -1264,8 +1265,7 @@ async def _try_kb_command(
                 + (f" ({h.section_header})" if h.section_header else "")
             )
             shown = await asyncio.to_thread(knowledge_excerpt, h.content, query, 800)
-            fenced = any(line.lstrip().startswith(("```", "~~~")) for line in shown.splitlines())
-            lines.append(shown if fenced else f"```\n{shown}\n```")
+            lines.append(f"```\n{fence_safe(shown)}\n```")  # a page's own fence never ends the block
             lines.append("")
         await _reply("\n".join(lines))
         return True

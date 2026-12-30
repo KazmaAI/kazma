@@ -1531,7 +1531,8 @@ async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONRes
 
             query = card.target + " " + PROFILE_QUERY
             notes = await _knowledge_notes(query, libraries=tuple(card.libraries[:20]))
-            excerpts = "\n".join(knowledge_excerpt(str(row["content"]), query, 320) for row in notes.sources[:3])
+            excerpts = "\n".join(await asyncio.to_thread(
+                lambda: [knowledge_excerpt(str(row["content"]), query, 320) for row in notes.sources[:3]]))
             return JSONResponse({"ok": True, "suggestion": excerpts})
         if body.safety_only:
             from kazma_ui.auth import require_admin

@@ -1550,7 +1550,7 @@ async def supervisor_node(
 
                     _had_inject = (not result.empty) or bool(_kb_hits_for_explain)
                     if _explain or _had_inject:
-                        _payload = build_memory_explain_payload(
+                        _payload = await asyncio.to_thread(build_memory_explain_payload,
                             query=_recall_query or last_user_content,
                             result=result if not result.empty else None,
                             kb_hits=_kb_hits_for_explain,
@@ -1603,7 +1603,7 @@ async def supervisor_node(
             try:
                 from kazma_core.memory.recall import build_memory_explain_payload
 
-                _kb_payload = build_memory_explain_payload(
+                _kb_payload = await asyncio.to_thread(build_memory_explain_payload,
                     query=last_user_content, kb_hits=list(_kb_inject.hits), explain="summary")
                 if _kb_payload is not None:
                     _memory_explain_cv.set(_kb_payload)

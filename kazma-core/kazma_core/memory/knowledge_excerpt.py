@@ -10,8 +10,9 @@ from kazma_core.memory import query_terms as words
 from kazma_core.memory.name_alphabets import is_a_name
 
 _QUOTES = re.compile(r""" "([^"]+)"|«([^«»]+)»|“([^“”]+)”|`([^`]+)`|(?<!\w)'([^']+)' """, re.X)
-_FENCES = ("```", "~~~")
-_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})", re.M)
+# A fence and what follows it. A longer run is the line under a heading, or a rule.
+_FENCE = re.compile(r"^[ \t>]*(`{3,9}(?!`)|~{3,9}(?!~))(.*)", re.M)
+_TITLE = re.compile(r"[ \t]*#.*\n(?:[ \t\r]*\n)*")
 
 
 def _literal(raw: str) -> str:
@@ -88,54 +89,46 @@ def _focus(text: str, query: str, room: int) -> tuple[int, int]:
     return start, end
 
 
-def _open(text: str) -> bool:
-    """Is a code block still open where *text* ends?"""
-    return sum(line.lstrip().startswith(_FENCES) for line in text.splitlines()) % 2 == 1
+def _block(body: str, at: int) -> tuple[int, int, str]:
+    """Where the opening of the code block that *at* stands in starts and ends, with the
+    file name above or below it, and its fence. A longer fence may hold a shorter one."""
+    start, end, fence = at, at, ""
+    for m in _FENCE.finditer(body):
+        if m.end(1) > at:
+            break
+        if fence and m[1].startswith(fence) and not m[2].strip():
+            start, end, fence = at, at, ""
+        elif not fence and m[1][0] not in m[2]:  # else a span of code that opens a line
+            start, end, fence = m.start(), body.find("\n", m.start()) + 1 or len(body), m[1]
+    if fence:
+        label = body[end:body.find("\n", end) + 1]
+        if label.lstrip().startswith(("#", "//")) or ("." in label and " " not in label.strip()):
+            end += len(label)
+        above = body.rfind("\n", 0, len(body[:start].rstrip())) + 1
+        if start - above <= 40 and body[above:start].lstrip()[:1] not in "|>`~":  # "run.ini:"
+            start = above
+    return start, end, fence
 
 
-def _frame(text: str, limit: int) -> tuple[str, str, str]:
-    """The heading, the code block's opening and its file label; the rest; the fence."""
-    found = _FENCE_RE.search(text)
-    plain = "", text, found[1] if found else ""
-    lines = text[:limit].splitlines(keepends=True)
-    head = ""
-    if not lines[0].lstrip().startswith(_FENCES):
-        i = 1
-        while i < len(lines) and not lines[i].strip():
-            i += 1
-        if lines[0].lstrip().startswith("#") or (i < len(lines) and lines[i].lstrip().startswith(_FENCES)):
-            head, lines = "".join(lines[:i]), lines[i:]
-    if len(head) > limit // 2:
-        return plain
-    if not lines or not lines[0].lstrip().startswith(_FENCES):
-        return head, text[len(head):], plain[2]
-    fence, opener = plain[2], lines[0]
-    body = text[len(head) + len(opener):]
-    if body.rstrip().endswith("\n" + fence):
-        body = body.rstrip().removesuffix("\n" + fence)
-    if len(head + opener) > limit // 2:
-        return fence[:3] + "…\n", body, fence[:3]
-    head += opener
-    first, _, rest = body.partition("\n")
-    label = first.lstrip().startswith(("#", "//")) or ("." in first and " " not in first)
-    if label and rest and len(first) + len(head) < limit // 2:
-        head, body = head + first + "\n", rest
-    return head, body, fence
-
-
-def _table_heading(body: str, at: int) -> tuple[int, int]:
-    """Where the heading of the table that *at* stands in starts and ends.
-    Nothing for its first row, or for a table whose heading went to another hit."""
+def _heading(body: str, at: int) -> tuple[int, int, str]:
+    """What a window from *at* must show above it: its block's opening, or its table's heading if the text holds it."""
+    if (block := _block(body, at))[2]:
+        return block
     start = at = body.rfind("\n", 0, at) + 1
     sep = next((c for c in "|\t" if c in body[at:(body.find("\n", at) + 1) or None]), "")
-    while sep and start and sep in body[(up := body.rfind("\n", 0, start - 1) + 1):start]:
+    while sep and start:
+        up = body.rfind("\n", 0, start - 1) + 1
+        if body[up:start] == "…\n":  # an excerpt that is cut once more
+            up = body.rfind("\n", 0, max(0, up - 1)) + 1
+        if sep not in body[up:start]:
+            break
         start = up
     end = body.find("\n", start) + 1
     under = body[end:(body.find("\n", end) + 1) or None]
-    ruled = not under.strip(" |:-\t\r\n")
+    ruled = not under.strip(" >|:-\t\r\n")
     if start == at or (sep == "|" and not ruled):
-        return at, at
-    return start, end + len(under) * ruled
+        return at, at, ""
+    return start, end + len(under) * ruled, ""
 
 
 def _start(body: str, a: int, b: int, room: int) -> int:
@@ -152,36 +145,34 @@ def _start(body: str, a: int, b: int, room: int) -> int:
 
 
 def knowledge_excerpt(text: str, query: str, limit: int) -> str:
-    """Show the best matching part, paying for the frame and every cut mark."""
+    """Show the best matching part, paying for its heading and every cut mark."""
     if len(text) <= limit:
         return text
-    if limit < 16:
+    if limit < 64:  # no room for a heading or a fence
         return text[:max(0, limit - 1)] + ("…" if limit > 0 else "")
-    head, body, fence = _frame(text, limit)
-    # A window may start and end on either side of a fence.
-    space = limit - len(head) - (2 * len(fence) + 2 if fence else 0)
-    before, after = ("…\n", "\n…") if head or fence else ("…", "…")
-    room = space - len(before) - len(after)
+    head = m[0] if (m := _TITLE.match(text)) and m.end() <= limit // 2 else ""
+    body = text[len(head):]
+    longest = max((len(m[1]) for m in _FENCE.finditer(body)), default=0)
+    mark = "\n" if head or longest else ""
+    before, after = "…" + mark, mark + "…"
+    room = limit - len(head) - 2 * len(before) - (2 * longest + 2 if longest else 0)
     a, b = _focus(body, query, room) if query else (0, 0)
-    left, right, heading = 0, space - len(after), ""
+    left, right = _start(body, a, b, room) if b else 0, room + len(before)
+    if left:
+        top, rows, fence = _heading(body, left)
+        less = room - (rows - top) - 5
+        at = _start(body, a, b, less) if 0 < rows - top <= limit // 3 and b - a <= less else top
+        if top < at and _heading(body, at)[::2] == (top, fence):
+            left, room, after = max(at, rows), less, "\n…"
+            head += ("…\n" if top else "") + body[top:rows] + ("…\n" if left > rows else "")
+        else:
+            left = rows if top < left < rows and not fence else left  # never a ruled line alone
+            head += before + (fence and fence + "\n")
     if b:
-        left = _start(body, a, b, room)
-        if left and not _open(head + body[:left]):
-            top, rows = _table_heading(body, left)
-            less = room - (rows - top) - 5
-            left = rows if top < left < rows else left  # never its ruled line alone
-            if top < rows <= top + limit // 3 and b - a <= less:
-                at = _start(body, a, b, less)
-                if top < at and _table_heading(body, at)[0] == top:
-                    left, room = max(at, rows), less
-                    heading = ("…\n" if top else "") + body[top:rows]
-                    before, after = "…\n" if left > rows else "", "\n…"
-        right = min(len(body), left + room)
+        b, right = max(b, left), min(len(body), left + room)
     if right < len(body):
         gap = body.rfind("\n", b, right) if b else -1
         gap = gap if gap >= 0 or not b else body.rfind(" ", b, right)
         right = gap if gap >= 0 else right
-    turn = fence + "\n" if _open(head) != _open(head + body[:left]) else ""
-    end = "\n" + fence if fence and _open(head + body[:right]) else ""
-    return (head + heading + (before if left else "") + turn + body[left:right]
-            + (after if right < len(body) else "") + end)
+    fence = _block(body, right)[2]
+    return head + body[left:right] + (after if right < len(body) else "") + (fence and "\n" + fence)
