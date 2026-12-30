@@ -97,8 +97,6 @@ class DocumentConfig:
     indexing_overlap_tokens: int = 120
     indexing_preserve_tables: bool = True
     indexing_preserve_page_boundaries: bool = True
-    retention_original_days: int = 30
-    retention_artifact_days: int = 30
     retention_audit_days: int = 365
     quota_tenant_bytes: int = 10 * _GIB
     # ── Phase 9: retention / garbage collection ─────────────────────────
@@ -628,18 +626,6 @@ def get_document_config(*, required: bool = False) -> DocumentConfig:
                 "documents.indexing.preserve_page_boundaries",
                 defaults.indexing_preserve_page_boundaries,
                 _coerce_bool,
-            ),
-            retention_original_days=_read(
-                store,
-                "documents.retention.original_days",
-                defaults.retention_original_days,
-                _nonnegative_int,
-            ),
-            retention_artifact_days=_read(
-                store,
-                "documents.retention.artifact_days",
-                defaults.retention_artifact_days,
-                _nonnegative_int,
             ),
             retention_audit_days=_read(
                 store,

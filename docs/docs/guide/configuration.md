@@ -414,7 +414,7 @@ checked; any other wrong value shows at the next document operation.
 | `documents.ocr.*` | Enable, languages, DPI, confidence, concurrency, timeouts, output limit; `tables` (default on): ruled tables on scanned pages are read cell by cell, at most 600 cells and 120 s a page; a table not read within those bounds keeps the page's own reading |
 | `documents.workers.*` | Timeout, memory, concurrency, lease, heartbeat, retries, result size |
 | `documents.indexing.*` | Chunk tokens, overlap, preserve tables/pages |
-| `documents.retention.*` / `documents.gc.*` | Retention windows + GC schedule / bounds |
+| `documents.retention.rejected_days` (7), `dead_letter_days` (14), `tombstone_days` (30), `quarantine_days` (3), `audit_days` (365); `documents.gc.*` | How long a rejected version, a dead letter, a deleted document's tombstone, a promoted quarantine copy and an audit row are kept, plus the GC grace, cap and schedule. Originals and parse results stay until you delete the document |
 | `documents.capacity.*` | Queue caps, rate/byte windows, storage free floor, `max_concurrent_uploads` (4 uploads received at once per process) |
 | `documents.quotas.*` | Per-tenant byte / daily page quotas |
 
