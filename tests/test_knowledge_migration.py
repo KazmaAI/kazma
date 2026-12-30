@@ -285,7 +285,7 @@ def test_the_store_keeps_its_own_rows_and_nothing_is_half_moved(tmp_path, change
             assert store.count_chunks("docs") == 2 and set(store.all_library_ids()) == {"docs", "other", "new"}
 
 
-@pytest.mark.parametrize("stop", ["index", "drop"])
+@pytest.mark.parametrize("stop", ["index", "disk", "drop"])
 @pytest.mark.parametrize("deleted", [False, True])
 def test_the_next_start_finishes_a_move_and_brings_nothing_back(tmp_path, monkeypatch, stop, deleted):
     from kazma_core.stores import knowledge as kb
@@ -297,7 +297,7 @@ def test_the_next_start_finishes_a_move_and_brings_nothing_back(tmp_path, monkey
         if stop == "index":
             patch.setattr(kb.KnowledgeStore, "_rebuild_fts_locked", lambda *a, **kw: None)
         else:
-            patch.setattr(kb, "_drop_legacy_tables", lambda *a: False)
+            patch.setattr(kb, {"disk": "_is_on_disk", "drop": "_drop_legacy_tables"}[stop], lambda *a: False)
         with closing(kb.KnowledgeStore()) as store:
             assert _has_kb_tables(path) and store.count_chunks("docs") == 2
             if deleted:
@@ -310,16 +310,83 @@ def test_the_next_start_finishes_a_move_and_brings_nothing_back(tmp_path, monkey
     kb.KnowledgeStore().close()
 
 
-def test_an_earlier_builds_record_does_not_remove_chunks_it_could_not_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", ["knowledge_chunks DROP COLUMN created_at", "knowledge_libraries DROP COLUMN name"])
+def test_an_earlier_builds_record_does_not_remove_rows_it_could_not_read(tmp_path, monkeypatch, missing):
     from kazma_core.stores.knowledge import KnowledgeStore
 
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     with _old_and_new(tmp_path) as (old, store, path):
-        old.execute("ALTER TABLE knowledge_chunks DROP COLUMN created_at")
+        old.execute(f"ALTER TABLE {missing}")
         store._set_meta(store._get_conn(), "legacy_settings_moved", "2026-10-15")
         before = _contents(old)
         KnowledgeStore().close()
         assert _contents(old) == before
+
+
+def test_the_rows_are_on_disk_before_the_old_tables_go(tmp_path, monkeypatch):
+    """What only the ``-wal`` file holds can be lost at a power cut."""
+    from kazma_core.stores import knowledge as kb
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    _legacy_settings(tmp_path / "settings.db")
+    seen = []
+
+    def drop(path):
+        (tmp_path / "alone.db").write_bytes((tmp_path / "knowledge.db").read_bytes())
+        with closing(sqlite3.connect(tmp_path / "alone.db")) as conn:
+            seen.append(conn.execute("SELECT COUNT(*) FROM knowledge_chunks").fetchone()[0])
+        return True
+
+    monkeypatch.setattr(kb, "_drop_legacy_tables", drop)
+    kb.KnowledgeStore().close()
+    assert seen == [2]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_what_an_older_kazma_writes_after_the_move_is_moved_too(tmp_path, monkeypatch, deleted):
+    """Moved, then an older Kazma ran again: it made its tables anew. This
+    move too brings nothing back that was deleted before it was finished."""
+    from kazma_core.stores import knowledge as kb
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    path = tmp_path / "settings.db"
+    _legacy_settings(path)
+    kb.KnowledgeStore().close()
+    assert not _has_kb_tables(path)
+    _legacy_settings(path)
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript("UPDATE knowledge_libraries SET id = 'later'; "
+                          "UPDATE knowledge_chunks SET id = 'later' || id, library_id = 'later'")
+    if deleted:
+        with monkeypatch.context() as patch:
+            patch.setattr(kb, "_drop_legacy_tables", lambda *a: False)
+            with closing(kb.KnowledgeStore()) as store:
+                assert store.delete_library("later")
+    with closing(kb.KnowledgeStore()) as store:
+        assert set(store.all_library_ids()) == ({"docs"} if deleted else {"docs", "later"})
+        assert bool(store.fts_search("webhooks", "later")) is not deleted and not _has_kb_tables(path)
+
+
+def test_empty_tables_of_an_earlier_import_stop_nothing(tmp_path, monkeypatch):
+    """An import before 2026-10-14 into a new install left empty tables with
+    columns of its own in settings.db, and a bundle of that install has them."""
+    from kazma_core.migration.importer import ImportReport, _stage_legacy_knowledge
+    from kazma_core.stores.knowledge import KnowledgeStore
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    stage = tmp_path / "data"
+    stage.mkdir()
+    for folder in (tmp_path, stage):
+        with closing(sqlite3.connect(folder / "settings.db")) as old:
+            old.executescript("""
+CREATE TABLE knowledge_libraries (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT, source_url TEXT,
+  created_at TEXT, updated_at TEXT, chunk_count INTEGER DEFAULT 0, status TEXT DEFAULT 'ready', metadata TEXT);
+CREATE TABLE knowledge_chunks (id TEXT PRIMARY KEY, library_id TEXT NOT NULL, content TEXT NOT NULL,
+  chunk_index INTEGER, embedding BLOB, metadata TEXT, created_at TEXT);""")
+    KnowledgeStore().close()
+    assert not _has_kb_tables(tmp_path / "settings.db")
+    report = ImportReport(target_data_dir=str(tmp_path))
+    assert _stage_legacy_knowledge(stage, report, print) and not report.errors
 
 
 @pytest.mark.parametrize("failure", [None, "index", "layout"])

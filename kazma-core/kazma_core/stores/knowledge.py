@@ -1080,7 +1080,8 @@ class KnowledgeStore:
         # The record is written with the copied rows: a start that stops after
         # it goes on here, and what was deleted since is not copied again.
         if (not copy_legacy_knowledge(conn, str(legacy), record="legacy_settings_moved")
-                or self._rebuild_fts_locked(conn, reason="moved from settings.db") is None):
+                or self._rebuild_fts_locked(conn, reason="moved from settings.db") is None
+                or not _is_on_disk(conn)):
             return
         if _drop_legacy_tables(str(legacy)) and _compact_settings_db(str(legacy)):
             self._set_meta(conn, "legacy_settings_compacted", _now_iso())
@@ -3709,7 +3710,11 @@ def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str, *, record:
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            left = _copy_legacy_rows(conn, copied=bool(record) and KnowledgeStore._meta(conn, record) is not None)
+            # The record alone: a start stopped after the copy. With the old
+            # tables gone since, an older Kazma ran here again and wrote these.
+            copied = (bool(record) and KnowledgeStore._meta(conn, record) is not None
+                      and KnowledgeStore._meta(conn, "legacy_settings_compacted") is None)
+            left = _copy_legacy_rows(conn, copied=copied)
             if left:
                 conn.execute("ROLLBACK")
                 logger.warning("[KnowledgeStore] %s: %s. Nothing was moved and both files stay as they are",
@@ -3717,6 +3722,7 @@ def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str, *, record:
                 return False
             if record:
                 conn.execute("INSERT OR IGNORE INTO knowledge_meta (key, value) VALUES (?, ?)", (record, _now_iso()))
+                conn.execute("DELETE FROM knowledge_meta WHERE key = 'legacy_settings_compacted'")
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -3752,8 +3758,9 @@ def _copy_legacy_rows(conn: sqlite3.Connection, *, copied: bool) -> str:
         return ""  # a source without Knowledge
     if not {"id", "name", "created_at", "updated_at"} <= set(libs):
         return f"knowledge_libraries ({count('knowledge_libraries')} rows) has a layout this version cannot read"
-    if chunks and not set(chunks) >= _CHUNK_NEEDS:
-        return f"knowledge_chunks ({count('knowledge_chunks')} rows) has a layout this version cannot read"
+    # An import before 2026-10-14 left an empty table with columns of its own.
+    if chunks and not set(chunks) >= _CHUNK_NEEDS and (rows := count("knowledge_chunks")):
+        return f"knowledge_chunks ({rows} rows) has a layout this version cannot read"
     if not chunks and "chunk_count" in libs and (claimed := count("knowledge_libraries WHERE chunk_count > 0")):
         return f"knowledge_chunks is missing, and {claimed} libraries say they have chunks"
     if copied:
@@ -3785,6 +3792,18 @@ def _is_web_url(value: str) -> bool:
         validate_web_url(value)
         return True
     except KnowledgeUrlRefused:
+        return False
+
+
+def _is_on_disk(conn: sqlite3.Connection) -> bool:
+    """Write every commit of *conn* into its database file. With WAL and
+    ``synchronous=NORMAL`` a power cut can take a commit back until then,
+    and the old tables would be gone too. True when done."""
+    try:
+        return not conn.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0]
+    except sqlite3.Error:
+        logger.warning("[KnowledgeStore] the moved Knowledge could not be written to disk; settings.db "
+                       "keeps its tables until the next open", exc_info=True)
         return False
 
 
