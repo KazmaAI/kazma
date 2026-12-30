@@ -570,7 +570,7 @@ async def _still_to_say(prompt: str, live: list[str], step: int, answer: str) ->
     turn = [{"role": "user", "content": prompt}, {"role": "assistant", "content": said}]
     laid_out = (await format_terminal_answer(rewrite_terminal_assistant_message(turn)))[-1]["content"]
     whole = "".join(answer.split())
-    for text in (said, laid_out, _HEADING.sub("", laid_out)):
+    for text in ("".join(live), said, laid_out, _HEADING.sub("", laid_out)):
         seen = "".join(text.split())
         at = [i for i, char in enumerate(text) if not char.isspace()]
         for start in (0, len(seen) - len(whole), seen.rfind(whole[:20])):  # or after a draft

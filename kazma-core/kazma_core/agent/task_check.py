@@ -761,14 +761,14 @@ def answer_check_prompt(user_text: str) -> dict[str, str]:
     return {"role": "user", "content": "[KAZMA_TASK_CHECK] " + instruction}
 
 
-def _is_task_confirmation(text: str) -> bool:
+def _is_task_confirmation(text: str, after_tool: bool) -> bool:
     """Only a whole acknowledgement, allowing common wrappers and a full stop."""
     letters = "".join(c for c in text.casefold() if c.isalnum())
-    return letters in {"done", "تم", "تمت", "yes", "نعم", "allpartswereansweredabove",
+    return (not after_tool and letters in ("yes", "نعم")) or letters in {"done", "تم", "تمت", "allpartswereansweredabove",
                        "تمتالإجابةعلىجميعالأجزاءأعلاه", "تمتالإجابةعنجميعالأجزاءأعلاه"}
 
 
-def answer_addition(reply: str, answer: str) -> str:
+def answer_addition(reply: str, answer: str, *, after_tool: bool = False) -> str:
     """What the check's *reply* adds to *answer*: nothing for an acknowledgement,
     a repeat, leaked tool markup or a stub (respond would drop the whole answer)."""
     from kazma_core.agent.graph_helpers import is_unusable_assistant_content
@@ -777,11 +777,11 @@ def answer_addition(reply: str, answer: str) -> str:
     word = extra.split(None, 1)[0] if extra else ""
     rest = extra[len(word):]
     # "DONE. More" and "DONE" on its own line; "تم إرسال ..." is a sentence.
-    if _is_task_confirmation(word) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
+    if _is_task_confirmation(word, after_tool) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
         extra = rest.strip()
     extra = extra.removeprefix(answer.strip() + "\n").strip()
     repeated = "\n" + extra + "\n" in "\n" + answer.strip() + "\n"
-    if _is_task_confirmation(extra) or repeated or is_unusable_assistant_content(extra):
+    if _is_task_confirmation(extra, after_tool) or repeated or is_unusable_assistant_content(extra):
         return ""
     return extra
 
@@ -821,6 +821,9 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
     from kazma_core.spaces.daily_limits import hold_to_own_keys
 
     hold_to_own_keys(state)
+    if state.get("exit_cause") == "task_wait_changed":
+        # This turn lost its wait. It cannot judge progress on the replacement.
+        return {"next_node": NodeName.RESPOND, "exit_cause": "", "task_check_nudge": False}
     if not (await asyncio.to_thread(task_runtime_config.task_runtime_enabled)):
         return {"next_node": NodeName.RESPOND}
 

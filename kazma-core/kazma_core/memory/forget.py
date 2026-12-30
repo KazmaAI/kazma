@@ -232,12 +232,12 @@ def _open() -> sqlite3.Connection:
     return conn
 
 
-def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any]) -> list[Any]:
+def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any], *, required: bool = False) -> list[Any]:
     """Read the ledger; a database from before it existed has no entries."""
     try:
         return conn.execute(sql, tuple(params)).fetchall()
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc) and not conn.execute(
+        if not required and "no such table" in str(exc) and not conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'memory_forget_applied'").fetchone():
             return []
         raise
@@ -257,6 +257,8 @@ def refuses_write(
     user_text: str | None,
     keys: Iterable[str] | None = None,
     asked: int | None = None,
+    question_hashes: tuple[str, ...] = (),
+    require_ledger: bool = False,
     turn_uid: str = "",
 ) -> bool:
     """True when the ledger keeps this turn out of memory: the user forgot it,
@@ -300,13 +302,14 @@ def refuses_write(
         f"SELECT turn_number, question_sha, turn_uid FROM memory_forgotten WHERE tenant_id IN (?, ?) "
         f"AND (session_key IN ({marks}) OR (? != '' AND turn_uid = ?))",
         (*ledger_reach(tenant_id), *names, turn_uid, turn_uid),
+        required=require_ledger,
     )
     barred = _turn_barred(rows, turn_uid)
     if barred or turn_uid:
         return barred
     if int(turn_number or 0) <= 0:
         return False
-    shas = question_shas(user_text)
+    shas = question_hashes or question_shas(user_text)
     held = {int(r[0]) for r in rows if r[1] and r[1] in shas}
     if not held:
         return False
@@ -437,15 +440,15 @@ def forgotten_in_chat(tenant_id: str, keys: Iterable[str]) -> tuple[bool, set[tu
 
 
 def turn_kept_out(session_key: str, turn: int, question: str | None, *, tenant_id: str,
-                  turn_uid: str = "") -> bool:
+                  turn_uid: str = "", question_hashes: tuple[str, ...] = ()) -> bool:
     """True when the ledger keeps this turn out of memory -- the turn, or its
     whole chat -- on a connection of its own (:func:`refuses_write` for the
     readers outside the memory writers: the self-improvement hand-off).
     Raises when the ledger cannot be read: the caller learns nothing."""
     conn = _open()
     try:
-        return refuses_write(conn, tenant_id=tenant_id, session_id=session_key,
-                             turn_number=int(turn or 0), user_text=question, turn_uid=turn_uid)
+        return refuses_write(conn, tenant_id=tenant_id, session_id=session_key, question_hashes=question_hashes,
+                             turn_number=int(turn or 0), user_text=question, turn_uid=turn_uid, require_ledger=True)
     finally:
         conn.close()
 
@@ -1061,6 +1064,9 @@ def _replay_turn(conn: sqlite3.Connection, entry: Any) -> None:
     changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_TAKEN_BEFORE.get(),
                         spared_shas=_SPARED.get(), uid=_OF_TURN.get())
     conn.commit()
+    from kazma_core.skills.self_improvement import forget_lessons_from
+
+    forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid)
     _after_facts(conn, owner=owner, changed=[*facts, *days, *reopened], keys=keys, turn=turn)
 
 
@@ -2411,6 +2417,10 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(owner, k, int(turn), sha, "", time.time(), str(turn_uid or "")) for k in keys],
             )
+        from kazma_core.skills.self_improvement import forget_lessons_from
+
+        forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=turn_uid)
+        with conn:
             forget_journal.mark_applied(conn, seq)
     finally:
         if own:
@@ -2751,6 +2761,9 @@ def _scrub_ops_ids(conn: sqlite3.Connection, fact_ids: list[str], queue_ids: lis
                 # before removing the evidence, including on an interrupted replay.
                 session = str(payload.get("session_id") or "")
                 turn = int(payload.get("turn") or 0)
+                # Pending lessons use the operations store too. Release its
+                # write lock before the forget visits the confirmation queue.
+                ops.commit()
                 if not keep_turn_out(
                         session, turn, str(payload.get("user_text") or ""), conn=conn,
                         tenant_id=space_of_record(payload.get("tenant_id")), turn_uid=turn_uid_of(payload)):
@@ -3219,16 +3232,22 @@ def _forget_rewound_turns(
     # The questions of the rewound turns, as memory records them, and each
     # turn's id (2026-12): a turn with one is taken back by it, whatever
     # number its memories were written under.
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn, row_role_and_text
     from kazma_core.agent.turn_identity import uid_of
 
     questions: dict[int, list[str]] = {}
-    seen = 0
+    seen, uid = 0, ""
     for i, m in enumerate(old_messages or []):
         r = m.get("role") if isinstance(m, dict) else getattr(m, "type", "")
         if r in ("user", "human"):
             seen += 1
+            # A line added in a turn (a steer, "continue") has its turn's id. A command has none.
+            added = not opens_turn(m) or is_graph_nudge(row_role_and_text(m)[1])
+            own = uid_of(m) or (uid if added else "")
+            uid = own or uid
             if seen >= from_turn:
-                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), uid_of(m)]
+                questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), own]
     # Journaled BEFORE the memory database is opened (FA-102): it opened the
     # database first, so a locked one journaled nothing, the maintenance pass
     # had nothing to apply, and /undo said memory was cleared. Raises when
@@ -3307,16 +3326,19 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
                 (*keys, from_turn, before, *spaces),
             )
         }
-        stored = {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
-            f"AND created_at <= ?{within}{no_uid}",
-            (*keys, from_turn, before, *spaces),
-        )}
-        stored |= {int(r[0]) for r in conn.execute(
-            f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
-            f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
-            (*keys, from_turn, before, *spaces),
-        )}
+        # Compaction reuses numbers. Only an unidentified question can own pre-ID memories.
+        stored: set[int] = set()
+        if any(not (q + ["", ""])[1] for q in questions.values()):
+            stored = {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
+                f"AND created_at <= ?{within}{no_uid}",
+                (*keys, from_turn, before, *spaces),
+            )}
+            stored |= {int(r[0]) for r in conn.execute(
+                f"SELECT DISTINCT source_turn FROM beliefs WHERE source_session IN ({marks}) AND source_turn >= ? "
+                f"AND ingested_at <= ?{within}{_NO_UID_SQL.format(_FACT_TURN_UID)}",
+                (*keys, from_turn, before, *spaces),
+            )}
         turns = 0
         for turn in sorted(stored | set(questions)):
             sha, uid = (list(questions.get(turn) or []) + ["", ""])[:2]

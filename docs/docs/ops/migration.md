@@ -103,7 +103,7 @@ A failure before the swap leaves the live SQLite databases untouched; a Postgres
 
 ## Postgres migration
 
-When the source is Postgres-backed, the bundle also includes a `data/postgres.dump` produced by `pg_dump -Fc` (custom format — handles `bytea` blobs natively, ~7× smaller than plain text). The export goes on when the dump fails: `kazma migrate verify` lists `_postgres_dump` with its size, or why it is missing.
+A Postgres source requires `data/postgres.dump`. Kazma uses `pg_dump -Fc` to write this file in custom format, which supports `bytea` data. If export reports an incomplete dump, document store or data files, it exits with an error and names the archive it kept for inspection. `kazma migrate verify` and `kazma migrate import` refuse an incomplete bundle. Keep the source installation, check `KAZMA_DATABASE_URL` and the Postgres client tools, then export again.
 
 ### Discovery — `pg_dump` / `pg_restore`
 
@@ -210,11 +210,10 @@ done
 [ -d "$backup/files" ] && cp -r "$backup/files/." kazma-data/
 ```
 
-The backup holds neither `.env` nor a SQLite install's settings. If the import
-wrote the bundle's vault key, put your old `KAZMA_VAULT_KEY` back from your own
-copy of `.env`, or the old vault can't be read; settings the import wrote stay.
-Before an import you may want to undo, stop Kazma and copy `.env` and
-`kazma-data/settings.db`.
+The backup includes the existing SQLite `settings.db` before importing settings or workspaces.
+A failed import tries to put it and the replaced files back and removes newly imported files.
+Keep your own copy of `.env` for a manual rollback. If the import changed the vault key,
+restore the old `KAZMA_VAULT_KEY` so the old vault can be read.
 
 An export that cannot read a file names it in the manifest, and `verify` (and so `import`) refuses that bundle. An import that cannot restore a file reports it, does not report success, and leaves the bundle's copy in its staging folder.
 

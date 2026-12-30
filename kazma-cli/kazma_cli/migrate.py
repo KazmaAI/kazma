@@ -22,6 +22,7 @@ It enforces three invariants that a naive copy-paste breaks — see the
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -89,6 +90,9 @@ def _default_bundle_dir() -> Path:
 
 def _cmd_export(args: list[str]) -> None:
     """``kazma migrate export [--out PATH] [--no-assets]``."""
+    from kazma_core.logging_config import command_console
+
+    command_console()
     out_path = _flag_value(args, "--out", default=None)
     include_assets = "--no-assets" not in args
 
@@ -117,8 +121,7 @@ def _cmd_export(args: list[str]) -> None:
 
         written = export_bundle(out_path, include_assets=include_assets, progress=progress)
     except ExportRefused as exc:
-        # Not an error in Kazma: the export was run where no install is
-        # (FA-252). The message names the folder and what to do.
+        # The refusal names any retained archive and the next step.
         print(f"\n  [REFUSED] {exc}\n")
         sys.exit(1)
     except Exception as exc:
@@ -273,6 +276,8 @@ def _cmd_import(args: list[str]) -> None:
     _refuse_unreadable(bundle_path)
 
     workspace = _flag_value(args, "--workspace", default=None)
+    if workspace:
+        workspace = os.path.abspath(workspace)
     reset_vault_key = "--reset-vault-key" in args
     dry_run = "--dry-run" in args
     force = "--force" in args

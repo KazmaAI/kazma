@@ -63,7 +63,8 @@ from kazma_core.memory.arabic_facts import first_person_words
 from kazma_core.memory.arabic_verbs import saying_forms, thinking_forms
 from kazma_core.product_knowledge import FOLDED_NAME_INPUTS
 
-__all__ = ["holds_file_stub", "is_plain", "last_words", "message_words", "own_words"]
+__all__ = ["REPORTING_AR", "REPORTING_EN", "THAT_I_AR", "WRITE_VERBS_AR", "WRITE_VERBS_EN", "speaks_in_first_person",
+           "holds_file_stub", "is_plain", "last_words", "message_words", "own_words"]
 
 #: "[Attached: ...]", "[Full document at: ...]" and "[Forwarded message ...]"
 #: lines: a file's name, or who forwarded something, is not the user's
@@ -130,7 +131,7 @@ _EXAMPLE_HEADS_EN = ("for example", "for instance", "e.g", "eg", "example", "exa
                      "something like", "say something like")
 #: Writing a text for someone ("Write an email to my landlord saying:"): an
 #: instruction when it names what is written, never "write this down".
-_WRITE_VERBS_EN = ("write", "draft", "compose")
+WRITE_VERBS_EN = ("write", "draft", "compose")
 #: Never "bio": a bio Kazma is asked to write is the user's, and the facts
 #: given for it are theirs ("Write a bio: I work at Initech").
 _WRITTEN_THINGS_EN = frozenset({"email", "e-mail", "mail", "message", "letter", "post", "tweet", "reply",
@@ -164,7 +165,7 @@ _THINKING_EN = frozenset({"thinks", "believes", "believed", "claims", "claimed",
                           "reckons", "reckoned", "mentions", "mentioned", "suggests", "suggested",
                           "assumes", "assumed", "argues", "argued", "swears", "swore", "guesses",
                           "guessed"}) | _MORE_THINKING_EN
-_REPORTING_EN = _SAID_EN | _THINKING_EN | {
+REPORTING_EN = _SAID_EN | _THINKING_EN | {
     "heard", "joked", "jokes", "expects", "expected", "sure", "offered", "insists",
 }
 #: A text of someone else's named before a colon: "Dana's bio:", "Her message
@@ -229,7 +230,7 @@ _TEXT_OBJECTS_AR = frozenset({"هذا", "هذي", "هذه", "هاذا", "الت�
                               "القواعد", "الصياغه", "صياغه", "الكلام", "التغريده", "المنشور", "الرد",
                               "المقال", "الخطاب", "الرسالة", "النصوص"})
 #: Writing a text for someone: "اكتب لي رسالة:", "سوي لي ايميل:".
-_WRITE_VERBS_AR = frozenset({"اكتب", "اكتبي", "اكتبلي", "سوي", "سويلي", "سوو", "صيغلي"})
+WRITE_VERBS_AR = frozenset({"اكتب", "اكتبي", "اكتبلي", "سوي", "سويلي", "سوو", "صيغلي"})
 _WRITTEN_THINGS_AR = frozenset({"رساله", "الرساله", "ايميل", "الايميل", "تغريده", "التغريده", "منشور",
                                 "المنشور", "خطاب", "الخطاب", "مقال", "المقال", "رد", "الرد", "نص", "فقره",
                                 "قصه", "كلمه"})
@@ -258,7 +259,7 @@ _YOU_TOLD_ME_AR = frozenset({"قلتلي", "كتبتلي"})
 #: user's: the user is its subject.
 _SAID_AR = saying_forms()
 _THINKING_AR = thinking_forms()
-_REPORTING_AR = _SAID_AR | _THINKING_AR | {
+REPORTING_AR = _SAID_AR | _THINKING_AR | {
     "قيل", "يقال", "سمع", "سمعت", "فاكر", "فاكره", "مفكر", "مفكره", "يتوقع", "تتوقع", "متاكد", "متاكده",
     "يفترضون", "جاوب", "راسلني", "يصر", "عرضوا", "بالها", "باله",
 }
@@ -281,7 +282,7 @@ _REMEMBER_VERBS_AR = frozenset({"تذكر", "احفظ", "سجل", "خزن"})
 _PASTED_THINGS_AR = frozenset({"الايميل", "الايميلات", "الرساله", "الرسايل", "المقال", "المحادثه",
                                "التغريده", "المنشور", "الخطاب", "الرد", "التعليق", "المسج", "البوست"})
 #: Every Arabic verb these rules know: none of them names who spoke a line.
-_AR_VERBS = (_TEXT_VERBS_AR | _EDIT_VERBS_AR | _WRITE_VERBS_AR | _REPORTING_AR | _HYPOTHETICAL_AR
+_AR_VERBS = (_TEXT_VERBS_AR | _EDIT_VERBS_AR | WRITE_VERBS_AR | REPORTING_AR | _HYPOTHETICAL_AR
              | {"تذكر", "احفظ", "سجل", "اقول", "اقولك", "اقوللك", "بقولك", "اخبرك", "بخبرك", "ابلغك", "اعلمك"})
 
 #: An aside that ends the text an instruction works on, at the start of a
@@ -475,7 +476,7 @@ def _words(text: str) -> list[str]:
     return [w.lower().replace("’", "'") for w in _WORD_RE.findall(text)]
 
 
-def _speaks_in_first_person(span: str) -> bool:
+def speaks_in_first_person(span: str) -> bool:
     if any(w in _FIRST_PERSON_EN for w in _words(span)):
         return True
     # By word, never by space-split token: a quote mark stuck to a word
@@ -627,7 +628,7 @@ def _head_kind_en(head: str, *, colon: bool, question: bool = False) -> str | No
     for verb in _EDIT_VERBS_EN:
         if head.startswith(verb + " ") and any(w in _TEXT_OBJECTS_EN for w in words[len(verb.split()):]):
             return _INSTRUCTION
-    if any(head.startswith(verb + " ") for verb in _WRITE_VERBS_EN) and \
+    if any(head.startswith(verb + " ") for verb in WRITE_VERBS_EN) and \
             any(w in _WRITTEN_THINGS_EN for w in words[1:]):
         return _INSTRUCTION
     if colon and any(w in _TEXT_WORK_EN for w in words):
@@ -643,7 +644,7 @@ def _head_kind_en(head: str, *, colon: bool, question: bool = False) -> str | No
         return _INSTRUCTION
     # "Here is the article:" -- a text the user hands over, never "Here is my
     # info:" (the user's own).
-    if head.startswith(_HANDS_OVER_EN) and not _speaks_in_first_person(head):
+    if head.startswith(_HANDS_OVER_EN) and not speaks_in_first_person(head):
         return _INSTRUCTION
     # "Tell me if this is spam:", "What does this mean:" -- a question about
     # the text that follows. Read after the courtesy words, so "Can you
@@ -663,7 +664,7 @@ def _head_kind_en(head: str, *, colon: bool, question: bool = False) -> str | No
     # said:") or a question to Kazma ("What do you think about my rugs? I
     # washed them last Sunday.").
     if (len(said) <= _REPORTED_HEAD_WORDS
-            and any(w in _REPORTING_EN and not (question and _asks_kazma_en(said, k))
+            and any(w in REPORTING_EN and not (question and _asks_kazma_en(said, k))
                     for k, w in enumerate(said) if k)
             and not any(w.split("'")[0] in {"i", "we"} for w in said)):
         return _REPORTED
@@ -708,10 +709,10 @@ def _names_someones_text_ar(words: list[str]) -> bool:
         if len(words) < 3:
             return False
         third = words[2]
-        return not (third in ("مني", "لي") or third in _OWN_LABELS or _speaks_in_first_person(third)
+        return not (third in ("مني", "لي") or third in _OWN_LABELS or speaks_in_first_person(third)
                     or (len(third) > 3 and third.startswith("ل") and third.endswith("ي")))
     return (first in _TEXT_NOUNS_AR and len(words) >= 2 and words[1] not in _OWN_LABELS
-            and not _speaks_in_first_person(words[1]))
+            and not speaks_in_first_person(words[1]))
 
 
 def _remembers_pasted_text_ar(words: list[str]) -> bool:
@@ -731,7 +732,7 @@ def _head_kind_ar(head: str, *, colon: bool, question: bool = False) -> str | No
             return _INSTRUCTION
         if verb in _EDIT_VERBS_AR and any(w in _TEXT_OBJECTS_AR for w in words[1:]):
             return _INSTRUCTION
-        if verb in _WRITE_VERBS_AR and any(w in _WRITTEN_THINGS_AR for w in words[1:]):
+        if verb in WRITE_VERBS_AR and any(w in _WRITTEN_THINGS_AR for w in words[1:]):
             return _INSTRUCTION
     if colon and any(w in _TEXT_WORK_AR for w in words):
         return _INSTRUCTION
@@ -745,7 +746,7 @@ def _head_kind_ar(head: str, *, colon: bool, question: bool = False) -> str | No
         return _REPORTED  # "رسالتها:", "نبذة علي:"
     # "هذا المقال:" -- a text handed over (never "هذا اسمي:"); "وش معنى هذا:",
     # "هل هذي الجملة صحيحة:" -- a question about the text that follows.
-    if words[0] in _HANDS_OVER_AR and not _speaks_in_first_person(head):
+    if words[0] in _HANDS_OVER_AR and not speaks_in_first_person(head):
         return _INSTRUCTION
     if (words[0] in _ASKS_ABOUT_AR or _YOUR_VIEW_AR & set(words[:3])) and (_asks_about_a_text_ar(words) if question else any(
             w in _TEXT_OBJECTS_AR for w in words)):
@@ -987,7 +988,7 @@ _SUBJECT_I = frozenset({"i", "i'm", "im", "i've", "i'd", "i'll", "we", "we're", 
 _MORE_FILLERS = frozenset({"you", "everyone", "everybody", "people", "all", "here"})
 _REPORT_FILLERS = frozenset({"me", "us", "him", "her", "them", "that", "لي", "له", "لها", "ان"}) | _MORE_FILLERS
 #: "إني", "إنني", "إننا": "that I", "that we" after a reporting verb.
-_THAT_I_AR = frozenset({"اني", "انني", "اننا"})
+THAT_I_AR = frozenset({"اني", "انني", "اننا"})
 #: The most of a message the scanners read. Scanning all of a long one cost
 #: about six microseconds a line (12 s for 2 MiB, the review of F3), and a
 #: long message is mostly a document, not the user speaking of themself.
@@ -1121,7 +1122,7 @@ def _names_a_speaker(label: str) -> bool:
         return False  # "كما قلت:": the user's own report
     if lowered[0] in _REQUEST_VERBS_EN:
         return False  # "Save:", "Add:": the user asking
-    if _speaks_in_first_person(label) or _head_kind(label, colon=True) is not None:
+    if speaks_in_first_person(label) or _head_kind(label, colon=True) is not None:
         return False
     # Arabic has no capitals: a verb Kazma knows is no name ("صحح: اسمي أحمد"
     # is the user correcting themself).
@@ -1257,7 +1258,7 @@ def _without_quote_lines(body: str) -> str:
 def _reports(text: str) -> bool:
     """Whether *text* names someone saying something ("Remember what my
     sister said:", "remember that Dana wrote")."""
-    return any(w in _REPORTING_EN for w in _words(text)) or any(
+    return any(w in REPORTING_EN for w in _words(text)) or any(
         _reporting(w) for w in _WORD_RE.findall(_fold(text)))
 
 
@@ -1278,7 +1279,7 @@ def _sentences(body: str) -> list[str]:
 def _reporting(word: str) -> bool:
     from kazma_core.memory.query_terms import closed_word
 
-    return word in _REPORTING_EN or bool(closed_word(word, _REPORTING_AR)[1])
+    return word in REPORTING_EN or bool(closed_word(word, REPORTING_AR)[1])
 
 
 def _named_after_comma(tokens: list[tuple[int, str]], folded: list[str], comma: int) -> bool:
@@ -1375,12 +1376,12 @@ def _reports_on_the_user_at(folded: list[str], k: int) -> bool:
     if nxt >= len(folded):
         return False
     word = folded[nxt]
-    if word in _FIRST_PERSON_EN or word in _FIRST_PERSON_AR or word in _THAT_I_AR:
+    if word in _FIRST_PERSON_EN or word in _FIRST_PERSON_AR or word in THAT_I_AR:
         return True
     # An Arabic verb before its subject: "يقول علي إني أسكن في ليون" (Ali
     # says I live in Lyon), "قالت لي أختي إني ..." -- "that I" within the
     # next words (2026-12).
-    return not folded[k].isascii() and any(w in _THAT_I_AR for w in folded[k + 1:k + 6])
+    return not folded[k].isascii() and any(w in THAT_I_AR for w in folded[k + 1:k + 6])
 
 
 #: Reporting verbs that are nouns too: before a comma they report nothing.
@@ -1569,7 +1570,7 @@ def _without_quotes(body: str) -> str:
 
     def replace(match: re.Match[str]) -> str:
         span = match.group(0)
-        if not _speaks_in_first_person(span):
+        if not speaks_in_first_person(span):
             return span
         line_start = body.rfind("\n", max(0, match.start() - _HEAD_MAX), match.start()) + 1
         before = body[max(line_start, match.start() - _HEAD_MAX):match.start()]

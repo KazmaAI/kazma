@@ -1701,22 +1701,33 @@ async def _login_of(token: str, user: str) -> tuple[str, str]:
     return login, ""
 
 
-async def _one_list(token: str, path: str) -> tuple[list[str], bool, str]:
+async def _one_list(token: str, path: str, organizations: set[str]) -> tuple[list[str], bool, str]:
+    from kazma_core.safety.github_follow import LISTED_LOGIN_RE
+
     pages, capped, note = await _collect_pages(
         _github_get_url("GET", path), token=token, max_pages=_FOLLOW_HARD,
     )
     found: list[str] = []
-    complete = not capped and not note
+    complete = bool(pages) and not capped and not note
     for status, body in pages:
         try:
             parsed = json.loads(body) if body else []
         except json.JSONDecodeError:
             complete = False
             continue
-        if status >= 400 or not isinstance(parsed, list):
+        if status != 200 or not body or not isinstance(parsed, list):
             complete = False
             continue
-        found.extend(_unique_logins(parsed))
+        for row in parsed:
+            login = row.get("login") if isinstance(row, dict) else None
+            if not isinstance(login, str) or not LISTED_LOGIN_RE.fullmatch(login.removesuffix("[bot]")):
+                complete = False
+                continue
+            if row.get("type") == "Bot" or login.endswith("[bot]"):
+                continue
+            if row.get("type") == "Organization":
+                organizations.add(login.casefold())
+            found.append(login)
     # A login seen on an earlier page keeps its casing.
     return _unique_logins(found), complete, note
 
@@ -1744,28 +1755,30 @@ async def github_follow_back(user: str = "") -> str:
             "Error: " + _scrub(blocked, token),
             format_untrusted_block("{}", source="github:follow-back"),
         )
+    organizations: set[str] = set()
     following, following_done, following_note = await _one_list(
-        token, "/users/" + login + "/following",
+        token, "/users/" + login + "/following", organizations,
     )
     followers, followers_done, followers_note = await _one_list(
-        token, "/users/" + login + "/followers",
+        token, "/users/" + login + "/followers", organizations,
     )
     complete = following_done and followers_done
-    not_back, not_followed = _diff_logins(following, followers)
+    people = [name for name in following if name.casefold() not in organizations]
+    not_back, not_followed = _diff_logins(people, followers) if complete else ([], [])
     from kazma_core.safety.github_follow import next_step_lines, partial_comparison_lines
 
     partial = not complete
     lines = [
         _account_line(token),
-        "Compared following and followers for " + login + " in code.",
+        ("Compared following and followers for " + login + " in code." if complete else "Comparison unavailable."),
         "following: " + ("partial" if partial else str(len(following))),
         "followers: " + ("partial" if partial else str(len(followers))),
-        "follows that do not follow back: " + str(len(not_back)),
-        "followed by accounts it does not follow: " + str(len(not_followed)),
     ]
     if partial:
         lines.extend(partial_comparison_lines())
     else:
+        lines.append("follows that do not follow back: " + str(len(not_back)))
+        lines.append("followed by accounts it does not follow: " + str(len(not_followed)))
         lines.extend(next_step_lines(len(not_back)))
     for extra in (following_note, followers_note):
         if extra:
@@ -1780,6 +1793,9 @@ async def github_follow_back(user: str = "") -> str:
         "not_following_back": not_back,
         "not_followed_back": not_followed,
     }
+    from kazma_core.cron.weekly_github import record
+
+    record(login, followers, following, payload, named=bool(user))
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     return _join(
         _scrub("\n".join(lines), token),

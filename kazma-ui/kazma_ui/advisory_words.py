@@ -1,28 +1,12 @@
-"""What an open dependency advisory says on the web, in the page's language.
-
-Live, 12 Dec 2026: four orjson advisories (two of them memory-safety) were on
-the Dashboard, each saying "Open Settings -> Packages to see the version that
-fixes it, then update Kazma". OSV lists them with ``last_affected`` and no
-``fixed`` event: no orjson release fixes them, and Settings -> Packages
-listed no advisory at all. One copy of the words now serves the Dashboard's
-open problems (``problems_api``) and Settings -> Packages
-(``/api/system/packages``):
-
-* a fixed version: "Fixed in 3.13.1: update Kazma to install it";
-* none: "No fixed version released yet. Installed: 3.11.9", then what Kazma
-  does meanwhile, from the installed dependency graph
-  (:func:`kazma_core.security.advisory_watch._brought_by`): which packages
-  bring it in, or that Kazma uses it directly, and that the daily check names
-  the release that fixes it the day it is out; and it closes when a fixed
-  version is released and installed.
-
-Gate: ``tests/test_advisory_without_a_fix_says_so.py``.
-"""
+"""One bilingual presentation for the daily check, problems and reports."""
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
+
+from kazma_ui.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -30,26 +14,35 @@ __all__ = ["advisory_rows", "advisory_words"]
 
 
 def advisory_words(adv: dict[str, Any], lang: str) -> dict[str, str]:
-    """``state`` (fixed in what, or none released yet with the installed
-    version), ``meanwhile`` ("" when a fix is released) and ``resolved``
-    (when it closes) for one stored advisory, in *lang*."""
-    from kazma_ui.i18n import t
+    from kazma_core.cron.scheduler import resolve_cron_zone
+    from kazma_core.install_requirements import _install_python
+    from kazma_core.paths import installed_project_root
 
-    package = str(adv.get("package") or "")
-    version = str(adv.get("version") or "")
-    fixed = str(adv.get("fixed") or "")
-    if fixed:
-        return {"state": t("packages.advisory.fixed_in", lang, fixed=fixed), "meanwhile": "",
-                "resolved": t("problems.resolved.advisory", lang)}
-    parents = [str(p) for p in adv.get("brought_by") or () if p]
-    if adv.get("direct"):
-        meanwhile = t("packages.advisory.meanwhile_direct", lang, package=package)
-    elif parents:
-        meanwhile = t("packages.advisory.meanwhile_through", lang, package=package, parents=", ".join(parents))
-    else:
-        meanwhile = t("packages.advisory.meanwhile_watch", lang)
-    return {"state": t("packages.advisory.no_fix", lang, version=version or "?"), "meanwhile": meanwhile,
-            "resolved": t("packages.advisory.resolved_no_fix", lang)}
+    def word(key, **values):
+        return t("packages.advisory." + key, lang, **values)
+
+    case = adv["case"]
+    danger = word("danger", risk=word(adv["risk"], via=", ".join(adv["brought_by"])[:120]))
+    if case == "no_fix" and adv["extra"]:
+        danger += " " + word("extra", extra=adv["extra"])
+    command = f"{_install_python(installed_project_root())} -m kazma_cli update --reinstall -y" if case == "update" else ""
+    step = word("todo", step=word(case, command=command))
+    part = word("part", part=f"{adv['package']} {adv['version']}")
+    if adv["fixed"] and (case == "wait" or case != "no_fix" and adv["fix_released_at"]):
+        part += " " + word("released" if adv["fix_released_at"] else "fixed", fixed=adv["fixed"])
+    since = ""
+    if adv["first_seen"]:
+        day = datetime.fromtimestamp(adv["first_seen"], resolve_cron_zone()[0])
+        since = word("since", date=f"{day.day} {t('digest.months', lang).split()[day.month - 1]}")
+    return dict(state=part, meanwhile=danger + " " + step, resolved=since,
+                text="\n".join(filter(None, [part, danger, step, since])))
+
+
+def first_five(lines: list[str], lang: str) -> list[str]:
+    shown = lines[:5]
+    while len("\n\n".join(shown)) > 3400:
+        shown.pop()
+    return shown + ([t("packages.advisory.more", lang, n=len(lines) - len(shown))] if len(lines) > len(shown) else [])
 
 
 def advisory_rows(lang: str) -> list[dict[str, Any]]:

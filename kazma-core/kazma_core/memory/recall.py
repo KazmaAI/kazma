@@ -3918,7 +3918,11 @@ def _episode_passages(conn: sqlite3.Connection, query: str, tenant_id: str | Non
 
 def _summaries_enabled() -> bool:
     """``memory.v2.summaries_enabled``: off, no summary is written or recalled."""
-    return bool((_memory_cfg().get("v2") or {}).get("summaries_enabled", True))
+    from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _read_yaml_memory
+
+    # This flag is YAML-only. Writers check it inside their transaction too.
+    v2 = _read_yaml_memory().get("v2")
+    return bool((v2 if isinstance(v2, dict) else {}).get("summaries_enabled", DEFAULT_MEMORY_CFG["v2"]["summaries_enabled"]))
 
 
 def _cosines(qvec: list[float], rows: list[Any], model: str) -> dict[str, float]:

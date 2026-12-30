@@ -119,6 +119,7 @@ def describe(approval_id: str) -> dict[str, Any] | None:
     mechanism's gate: a chat approval is not this page's to show. Blocking:
     a settings read and a SQLite read.
     """
+    from kazma_core.safety.card_notes import card_fields
     from kazma_core.swarm.approval_card import arguments_digest
 
     if not approval_id:
@@ -164,6 +165,7 @@ def describe(approval_id: str) -> dict[str, Any] | None:
         "status": status,
         "arguments": redacted_arguments_json(tool, args),
         "arguments_digest": digest,
+        **card_fields(gate.payload() if gate is not None else row),
         "opened_at": float((row or {}).get("opened_at") or (gate.created_at if gate else 0) or 0),
         "deadline_at": float((row or {}).get("deadline_at") or 0) or None,
         "decided_by": str((row or {}).get("actor") or (gate.actor if gate else "") or ""),
@@ -257,6 +259,7 @@ def open_request(
     space: str = "",
     asker: str = "",
     one_time: bool = False,
+    fallback_card: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Open the row for a new request. An id is opened once: a row already
     there (a reused id) raises, so no request ever inherits a decision.
@@ -277,6 +280,10 @@ def open_request(
         "space": str(space or ""),
         "asker": str(asker or ""),
     }
+    if fallback_card:
+        # Without a gate record, the Swarm page has only this open row.
+        row["card_notes"] = fallback_card["card_notes"]
+        row["card_lang"] = fallback_card["card_lang"]
     created = [False]
 
     def _create(prev: Any) -> Any:

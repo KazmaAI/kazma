@@ -693,7 +693,7 @@ class KazmaAgent:
         """
         from kazma_core.mcp_servers_store import list_mcp_servers
 
-        yaml_servers = list(self.config.raw.get("mcp", {}).get("servers", []))
+        yaml_servers = (self.config.raw.get("mcp") or {}).get("servers")
         return list_mcp_servers(
             yaml_servers=yaml_servers,
             yaml_path=self._mcp_yaml_path(),
@@ -818,7 +818,7 @@ class KazmaAgent:
 
         # Duplicate check against the merged view (not just config.raw).
         existing = list_mcp_servers(
-            yaml_servers=self.config.raw.get("mcp", {}).get("servers", []),
+            yaml_servers=(self.config.raw.get("mcp") or {}).get("servers"),
             yaml_path=self._mcp_yaml_path(),
         )
         if any(s.get("name") == name for s in existing):
@@ -862,7 +862,7 @@ class KazmaAgent:
         from kazma_core.mcp_servers_store import delete_mcp_server
 
         try:
-            delete_mcp_server(
+            cleared = delete_mcp_server(
                 name,
                 config_raw=self.config.raw,
                 yaml_path=self._mcp_yaml_path(),
@@ -870,6 +870,8 @@ class KazmaAgent:
         except Exception as exc:
             logger.warning("[MCP] could not save the removal: %s", exc)
             return {"status": "error", "error": f"Removed in-memory but not persisted: {exc}"}
+        if cleared is False:
+            return {"status": "ok", "warning": "oauth_clear_failed"}
         return {"status": "ok"}
 
     # ── LLM config ─────────────────────────────────────────────────

@@ -1379,12 +1379,18 @@ def _erase_rows(found: list[_Found], ctx: _Context) -> int:
 
 
 def _erase_settings(space: str, threads: list[str]) -> int:
+    from kazma_core import mcp_servers_store as mcp
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
-    gone = 0
-    for key in _settings_keys(space, threads):
-        gone += int(bool(store.delete(key)))
+    try:
+        names = mcp._used_names(store, None, include=space)
+    except mcp.cleanup_errors():
+        names = None
+    with mcp.editing_servers():
+        gone = sum(bool(store.delete(key)) for key in _settings_keys(space, threads))
+    if names is None or not mcp.forget_unused_logins(names, store):
+        logger.warning("An MCP sign-in could not be cleared during space erasure")
     for key in _mapping_entries(space):
         inside = dict(_BY_SPACE_MAPPINGS)[key]
 

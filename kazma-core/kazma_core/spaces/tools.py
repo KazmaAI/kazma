@@ -323,16 +323,15 @@ def _filesystem_server_tool(name: str) -> bool:
     named ``mcp__<server>__...``."""
     if not name.startswith("mcp__"):
         return False
-    server = name[len("mcp__"):].split("__", 1)[0]
-    if server == "filesystem":
-        return True
     from kazma_core.mcp_servers_store import list_mcp_servers
 
     try:
         servers = list_mcp_servers()
     except (OSError, ValueError, RuntimeError):
         return True  # a store that cannot say: refused, never guessed safe
-    return any(str(s.get("name")) == server and s.get("workspace_bound") for s in servers)
+    return name.startswith("mcp__filesystem__") or any(
+        s.get("workspace_bound") and name.startswith(f"mcp__{s.get('name')}__") for s in servers
+    )
 
 
 #: The tools that read the MCP servers the admin set up for the whole install

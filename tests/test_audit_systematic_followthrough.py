@@ -149,6 +149,7 @@ def test_isolated_rehearsal_refuses_the_live_database() -> None:
 
     live = "postgresql://kazma:secret@127.0.0.1:5432/kazma"
     assert rehearsal_targets_live_database(live, live) is True
+    assert rehearsal_targets_live_database("postgresql://u@One.example/db", "postgresql://u@one.example/db")
     other = "postgresql://kazma:secret@127.0.0.1:5433/kazma_rehearsal"
     assert rehearsal_targets_live_database(live, other) is False
     assert rehearsal_targets_live_database(live, "") is True

@@ -61,8 +61,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "digest.soon": {"en": "🟡 Working · for you · {n}", "ar": "🟡 كاظمه تعمل · بانتظارك {n}"},
     "digest.you": {"en": "👉 For you", "ar": "👉 ما يحتاج انتباهك"},
     "digest.check": {"en": "Check the research results with missing sources ({n}).", "ar": "راجع نتائج البحث ({n}). بعض المصادر مفقودة."},
-    "digest.upgrade": {"en": "Update {pkg} to {fix}. See the security report.", "ar": "حدّث {pkg} إلى {fix}. راجع تقرير الأمان."},
-    "digest.nofix": {"en": "{pkg} has no known fix. See the security report.", "ar": "لا يوجد إصلاح معروف لـ {pkg}. راجع تقرير الأمان."},
     "digest.unread": {"en": "Could not read {name}", "ar": "تعذّرت قراءة {name}"},
     "digest.others": {"en": "Other spaces", "ar": "المساحات الأخرى"},
     "digest.day": {"en": "💬 Last 24 hours", "ar": "💬 آخر 24 ساعة"},

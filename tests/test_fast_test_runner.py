@@ -444,7 +444,7 @@ def _alive(pid_file: Path) -> bool:
         proc = psutil.Process(int(pid_file.read_text()))
         return (
             proc.is_running()
-            and proc.status() != psutil.STATUS_ZOMBIE
+            and proc.status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
             and pid_file.parent.name in " ".join(proc.cmdline())
         )
     except (psutil.NoSuchProcess, psutil.AccessDenied):

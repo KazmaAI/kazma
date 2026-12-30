@@ -366,15 +366,17 @@ def merge_hitl_part(
     return out
 
 
-def text_of(parts: list[dict[str, Any]] | None) -> str:
-    """Last ``text`` part, else empty."""
-    text = ""
+def text_of(parts: list[dict[str, Any]] | None, *, answer: str = "", closed: str = "") -> str:
+    """Last text, or the full answer when it spans several stretches."""
+    texts = []
     for p in parts or []:
         if isinstance(p, dict) and p.get("type") == "text":
             t = str(p.get("text") or "").strip()
             if t:
-                text = t
-    return text
+                texts.append(t)
+    last = texts[-1] if texts else ""
+    answer = answer.strip() or closed.strip()
+    return answer if answer and _spans_texts(texts[:-1], last, answer) else last
 
 
 def _stale_running_twin(parts: list[dict[str, Any]], i: int) -> bool:
@@ -885,6 +887,10 @@ def _same_stretch(a: Any, b: Any) -> bool:
     return one.startswith(other) or other.startswith(one)
 
 
+def _spans_texts(earlier: list[str], last: str, answer: str) -> bool:
+    return any(("\n\n" + "\n\n".join(earlier) + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
+
+
 def _merge_ordered(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -943,6 +949,9 @@ def _merge_ordered(
                     return
                 if held.get("settled"):
                     return
+                if final is not None and _same_stretch(held.get("text"), part.get("text")):
+                    out[at] = dict(part)  # The finished run knows where its early checkpoint splits.
+                    return
                 if bool(held.get("placed")) != bool(part.get("placed")) and not _same_stretch(
                         held.get("text"), part.get("text")):
                     if part.get("placed"):
@@ -976,7 +985,7 @@ def _merge_ordered(
             return
         seen.add(key)
         if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
-                and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
+                and (out[-1].get("notice") or _stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
             out.insert(-1, dict(part))
             return
         out.append(dict(part))
@@ -1006,14 +1015,9 @@ def _merge_ordered(
         out.append({"type": "text", "text": bare})
         return out
     last = stretches[-1]
-    for index in stretches[:-1]:
-        if str(out[index].get("text") or "").strip() == bare:
-            return out
-    earlier = [
-        str(out[index].get("text") or "").strip()
-        for index in stretches[:-1]
-        if str(out[index].get("text") or "").strip()
-    ]
+    earlier = list(filter(None, (str(out[i].get("text") or "").strip() for i in stretches[:-1])))
+    if bare in earlier or _spans_texts(earlier, str(out[last].get("text", "")).strip(), bare):
+        return out
     prefix = "\n\n".join(earlier)
     use = bare[len(prefix):].strip() if prefix and bare.startswith(prefix + "\n\n") else bare
     if not use:
@@ -1027,7 +1031,7 @@ def _merge_ordered(
             rest = use[len(current):]
             if not rest.strip():
                 return out
-            if "\n\n" not in rest:
+            if "\n\n" not in rest and not any(p.get("type") == "hitl" for p in out[last + 1:]):
                 updated = dict(out[last])
                 updated["text"] = _longer_text(current, use)
                 updated["type"] = "text"
