@@ -24,8 +24,8 @@ _pending_dispatch_tasks: set[Any] = set()
 
 def _swarm_origin() -> dict[str, str]:
     """The chat a dispatched task came from, so the run supervisor can tell
-    that chat when the task stalls or fails (``kazma_core.runs``)."""
-    from kazma_core.safety.hitl import get_current_thread_id
+    that chat when the task stalls or fails (``kazma_core.runs``). A helper's
+    task names the chat that started the helper, whose memory choice it follows."""
     from kazma_core.tools.send_message import (
         get_current_delivery_target,
         get_current_platform,
@@ -33,9 +33,9 @@ def _swarm_origin() -> dict[str, str]:
     )
 
     target = get_current_delivery_target() or ""
-    from kazma_core.agent.tool_builtins.memory import _turn_uid
+    from kazma_core.agent.tool_builtins.memory import _chat_of_call, _turn_uid
 
-    origin = {"source_thread_id": get_current_thread_id() or ""}
+    origin = {"source_thread_id": _chat_of_call()[0]}
     if origin["source_thread_id"] and (uid := _turn_uid()):
         origin["source_turn_uid"] = uid
     if is_valid_delivery_target(target):

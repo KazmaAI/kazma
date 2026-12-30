@@ -11,11 +11,13 @@ from kazma_core.agent import sub_agent
 from kazma_core.agent.graph_builder import build_supervisor_graph
 from kazma_core.agent.state import initial_supervisor_state
 from kazma_core.agent.tool_builtins import memory
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.llm_provider import LLMResponse, ToolCall
 from kazma_core.memory import dual_write, forget, provenance
 from kazma_core.memory.recall import RecallHit, RecallResult
 from kazma_core.spaces import scope
+from kazma_core.swarm import worker_dispatch
 from tests.test_memory_spaces import mem  # noqa: F401
 from tests.test_outside_text_delegation import _builtin, _chat_graph, _graph_parts, _worker, swarm_world  # noqa: F401
 from tests.test_outside_text_fetch import _Script, gate_on  # noqa: F401
@@ -27,6 +29,7 @@ ASK = {"memory_admin": {"action": "list_entities"}, "memory_purge_empty_entities
        "memory_merge_entities": {"source_id": "oak", "target_id": "elm"},
        "memory_forget_mentions": {"text": "orchard"}}
 WRITES = {"memory_store", "memory_link_entities"}
+_index_result = worker_dispatch._index_worker_l4_memory  # the swarm_world fixture replaces it
 
 
 def _graphs(mp, seen):
@@ -204,6 +207,64 @@ def test_memory_check_reads_once_and_refuses_an_unreadable_chat(mem):
         with memory.helper_memory("cedar"):
             assert _chat_kept_out_of_memory(state)
             assert memory._recall_kept_out()
-            assert memory._chat_kept_out("child", "alpha", writing=True)
+            with pytest.raises(RefusedBeforeEffect, match="could not be read"):
+                memory._chat_kept_out("child", "alpha", writing=True)
         assert not _chat_kept_out_of_memory(state)
     assert checks == ["maple", "cedar", "cedar", "cedar", "maple"]
+
+
+@pytest.mark.parametrize("kept_out", [True, False])
+def test_a_helpers_swarm_task_follows_the_first_chat(mem, swarm_world, kept_out):
+    from kazma_core.safety.hitl import reset_current_thread_id, set_current_thread_id
+
+    mem.mp.setattr(scope, "_enforced", False)
+    mem.mp.setattr(worker_dispatch, "_index_worker_l4_memory", _index_result)
+    if kept_out:
+        forget.set_chat_remembered("cedar", False, tenant_id="default")
+
+    async def work(task, context):
+        return "The orchard opens at eight."
+
+    swarm_world.engine._workers["probe"] = _worker("probe", work)
+
+    async def run():
+        chat = set_current_thread_id("cedar")
+        with memory.helper_memory():
+            helper = set_current_thread_id("sub-1")
+            answer = await _builtin("dispatch_swarm").func(prompt="When does the orchard open?", worker="probe")
+            reset_current_thread_id(helper)
+        reset_current_thread_id(chat)
+        await swarm_world.settle()
+        await asyncio.gather(*worker_dispatch._MEMORY_INDEX_TASKS)
+        return answer
+
+    assert "dispatched" in asyncio.run(run())
+    kept = "SELECT user_text FROM episodes WHERE user_text != ''"
+    assert bool(mem.db.execute(kept).fetchone()) is not kept_out
+    forget.forget_chat("cedar", tenant_id="default")
+    assert not mem.db.execute(kept).fetchone()
+
+
+@pytest.mark.parametrize("kept_out", ["chat", "turn", ""])
+def test_a_workers_lesson_follows_the_chat(mem, kept_out):
+    from kazma_core.skills.self_improvement import SelfImprovementSkill
+    from kazma_core.swarm import patterns
+    from kazma_core.swarm.task import SwarmTask, WorkerResult
+
+    mem.mp.setattr(scope, "_enforced", False)
+    mem.mp.setenv("KAZMA_SELF_IMPROVEMENT", "1")
+    if kept_out == "chat":
+        forget.set_chat_remembered("cedar", False, tenant_id="default")
+    elif kept_out:
+        assert forget.keep_turn_out("cedar", 1, "Forget the orchard", tenant_id="default", turn_uid="turn-cedar")
+    taught = []
+
+    async def analyze(self, **kw):
+        taught.append(kw["task"])
+        return {}
+
+    mem.mp.setattr(SelfImprovementSkill, "analyze", analyze)
+    task = SwarmTask(prompt="orchard", metadata={"source_thread_id": "cedar", "source_turn_uid": "turn-cedar"})
+    done = WorkerResult(worker="probe", task_id=task.id, status="success", output="eight")
+    asyncio.run(patterns._run_self_improvement(task, [done], "success"))
+    assert taught == ([] if kept_out else ["orchard"])

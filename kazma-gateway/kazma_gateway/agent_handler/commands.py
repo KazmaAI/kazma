@@ -706,7 +706,7 @@ async def _try_ide_command(
                 f"⚠️ Usage: /ide skill {skill_name} <file>",
             )
             return True
-        res = await ide.send_skill_to_swarm(skill_name, target_file)
+        res = await ide.send_skill_to_swarm(skill_name, target_file, chat=thread_id)
         if not res["ok"]:
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {res['error']}")
             return True
@@ -900,7 +900,7 @@ async def _try_ide_command(
         if not task:
             await _send_model_reply(msg, store, manager, thread_id, "⚠️ Usage: /ide swarm <task>")
             return True
-        res = await ide.send_to_swarm(task, pattern="auto")
+        res = await ide.send_to_swarm(task, pattern="auto", chat=thread_id)
         if not res["ok"]:
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {res['error']}")
             return True

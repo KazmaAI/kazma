@@ -36,11 +36,13 @@ def _spoken(column: str) -> str:
     return f"REPLACE(REPLACE({column},'_',' '),'-',' ')"
 
 
-#: What a memory tool answers in a chat the user keeps out of memory.
+#: What a memory tool answers in a chat, or a turn, the user keeps out of memory.
 _KEPT_OUT = (
-    "Not stored: the user keeps this chat out of memory, so nothing from it is "
-    "saved. They can let it back in from the chat's Memory menu, or with /memory on."
+    "Not stored: the user keeps this chat, or this turn of it, out of memory, so nothing from it is "
+    "saved. They can let a chat back in from its Memory menu, or with /memory on."
 )
+#: ... and when that cannot be read.
+_KEPT_OUT_UNREAD = "Error: not stored, whether this chat is kept out of memory could not be read. Try again later."
 
 
 class _Origin(NamedTuple):
@@ -547,6 +549,8 @@ def _chat_kept_out(thread: str, tenant_id: str, *, writing: bool = False) -> boo
             thread, source.turn, source.question, tenant_id=tenant_id, turn_uid=source.uid))
     except (sqlite3.Error, OSError):
         logger.warning("[memory] whether this chat is kept out of memory could not be read", exc_info=True)
+        if writing:
+            raise RefusedBeforeEffect(_KEPT_OUT_UNREAD) from None
         return True
 
 
