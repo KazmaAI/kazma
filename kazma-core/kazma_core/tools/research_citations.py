@@ -305,7 +305,7 @@ _SENTENCE = re.compile(r"(?<=[.!?؟;؛])\s+|\n+")
 _LINK_AFTER = re.compile(r"([.!?؟;؛])((?:\s*(?:\([^()\[\]\n]{1,30}:\s)?[(\[*]*(?:(?<=\[)[^\[\]\n]{1,80}\]+\()?"
                          r"(?:https?://|(?:digest-)?src-\d+\.md)\S*+)++)(?!\s+[a-z])")
 #: The title or "Source:" of a link that closes a sentence is no word of the claim.
-_CREDIT = re.compile(r"(?:\([^()\[\]\n]{1,30}:\s*)?(?:\[{1,3}[^\[\]\n]{1,80}\]+\([\s),;|*]*)++|\([^()\[\]\n]{1,30}:\s*$")
+_CREDIT = re.compile(r"(?:\([^()\[\]\n]{1,30}:\s*)?(?:\[{1,3}[^\[\]\n]{1,80}\]+\([\s),;|*]*)++|(?:\([^()\[\]\n]{1,30}:\s*$)")
 #: Not words: a thousands mark, "No." before a number, "ما" in "ما بين" and the zeros of 03, 2.500 and 2.0.
 _NOISE = re.compile(r"(?<=\d)[,٬](?=\d{3}(?!\d))|\bNo\.? ?(?=\d)|\bو?ما(?=\s+بين\b)|(?<![\d.,٫])[0٠]+(?=[1-9١-٩])"
                     r"|(?:(?<=[.٫]\d)|(?<=[.٫]\d\d)|(?<=\d)[.٫](?=[0٠]{1,2}(?!\d)))[0٠]+(?!\d)")

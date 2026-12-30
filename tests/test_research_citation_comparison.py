@@ -150,7 +150,7 @@ def test_a_nearby_number_or_rule_for_someone_else_does_not_win():
         ("The first phase will cost 2.2 billion dinars", metro, "unclear"),
         ("This is very important today", metro, "short"),
         ("Prices rose by 5% last year", "Prices fell by 5% last year", "opposite"),
-        ("Shops are open on Fridays in Ramadan", "Shops are closed on Fridays in Ramadan", "opposite"),
+        (f"Shops are open on [Fridays]({URL}) in Ramadan", "Shops are closed on Fridays in Ramadan", "opposite"),
         ("The night bus does not stop outside Central Station", "The night bus waits outside Central Station", "unclear"),
         ("المحلات مفتوحة يوم الجمعة", "المحلات مغلقة يوم الجمعة", "opposite"),
         ("ارتفعت الأسعار هذا العام", "انخفضت الأسعار هذا العام", "opposite"),
