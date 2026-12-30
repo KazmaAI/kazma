@@ -124,3 +124,35 @@ def test_initial_binding_is_recorded_only_from_connected_handles(roots, monkeypa
     manager._servers["fs"].connected = False
     mcp_rebind.record_verified_mcp_binding(manager)
     assert binding.get_bound_mcp_root() is None
+
+
+@pytest.mark.asyncio
+async def test_every_change_of_the_folder_moves_the_server(roots, tmp_path, monkeypatch):
+    """The second change too: the stored form keeps its placeholder, so the
+    folder of the first one is never written into it. A server for another
+    folder's work starts from the same stored form."""
+    from kazma_core.mcp.manager import UnifiedToolExecutor
+
+    manager = AsyncMCPManager()
+    started = []
+
+    async def start(name, cfg):
+        started.append((name, *cfg["command"][1:], cfg["env"]["ROOT"]))
+        manager._servers[name] = MCPServerHandle(name=name, transport="stdio", connected=True)
+        return 1
+
+    monkeypatch.setattr(manager, "_connect_stdio", start)
+    monkeypatch.setattr(manager, "disconnect_server", AsyncMock(side_effect=lambda n: manager._servers.pop(n, None)))
+    monkeypatch.setattr(mcp_rebind, "install_mcp_workspace_rebind", lambda *_: None)
+    monkeypatch.setattr(binding, "resolve_active_root", lambda: roots[0])
+    monkeypatch.setattr("kazma_core.mcp.manager.set_active_mcp_manager", lambda _: None)
+    ex = UnifiedToolExecutor(mcp=manager)
+    stored = {"name": "git", "command": ["git-server", "--repository", "${KAZMA_ACTIVE_WORKSPACE}", "--read"],
+              "env": {"ROOT": "${KAZMA_ACTIVE_WORKSPACE}"}}
+    await ex.connect_server(stored)
+    folders = [roots[0], roots[1], tmp_path / "third", roots[0]]
+    for folder in folders[1:]:
+        assert await mcp_rebind.rebind_workspace_mcp_servers(folder, executor=ex) == 1
+        assert binding.get_bound_mcp_root() == folder == manager._servers["git"].workspace_root
+    assert started == [("git", "--repository", str(f), "--read", str(f)) for f in folders]
+    assert ex._server_configs["git"] == manager._server_templates["git"] == stored
