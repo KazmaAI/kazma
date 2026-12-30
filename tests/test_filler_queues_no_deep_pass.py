@@ -75,6 +75,8 @@ def test_control_without_the_filler_check_every_reply_costs_a_model_call(monkeyp
 DECLARED = {
     ("kazma-core/kazma_core/memory/entity_repair.py", "repair_collapsed"):
         "re-queues turns whose facts the old id rule collapsed: each turn held a fact",
+    ("kazma-core/kazma_core/memory/old_turn_damage.py", "_count_emptied"):
+        "asks through _relearn_state, which queues no filler turn",
 }
 
 

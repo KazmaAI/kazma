@@ -63,9 +63,9 @@ copies") reads the memory database for candidates and decides each once:
   the deep fact pass is queued again for such a memory, a few a pass, one
   model call each -- only where nothing of that turn was forgotten by text
   or by id, so it cannot learn back what a person took back.
-* **Once.** Every candidate is marked (:data:`MARK_KEY`) or forgotten; a
-  marked one is never read again, so a second pass changes nothing. A
-  restored older memory holds no marks and is swept again.
+* **Once.** Every copy is marked (:data:`MARK_KEY`) or forgotten. Emptied
+  facts are counted once even when relearning must wait. A restored older
+  memory holds no marks and is swept again.
 
 The chat store and the journal are read before any write; marks are short
 write transactions with no slow call inside, and ``forget_episode`` keeps
@@ -225,8 +225,8 @@ class _Records:
     #: ``key -> [(tenant, at, kind)]``: ``keep_out`` / ``remember`` entries,
     #: and ``kept_out_now`` for the ledger's whole-chat row.
     keep_outs: dict[str, list[tuple[str, float, str]]] = field(default_factory=dict)
-    #: Facts forgotten by a forget by text or by their own id.
-    facts_forgotten_by_id: set[str] = field(default_factory=set)
+    #: Facts forgotten by text or id, plus possible member erasures found by _emptied_facts.
+    protected_facts: set[str] = field(default_factory=set)
     #: ``(space, at)`` of every forget by text or of a fact by its id.
     mention_forgets: list[tuple[str, float]] = field(default_factory=list)
     #: ``(space, at)`` of every forget of a member's entry.
@@ -318,7 +318,7 @@ def _records(conn: sqlite3.Connection) -> _Records:
                 detail = {}
             if isinstance(detail, dict):
                 for part in ("facts", "archived"):
-                    out.facts_forgotten_by_id.update(str(x) for x in detail.get(part) or [])
+                    out.protected_facts.update(str(x) for x in detail.get(part) or [])
         elif e.kind == "entry":
             out.entry_forgets.append((space_of_record(tenant), float(e.at)))
     for f, keys in found.values():
@@ -679,6 +679,12 @@ _EMPTIED_SQL = (
     "AND json_valid(metadata_json) AND json_type(metadata_json, '$.forgotten') = 'object'"
 )
 
+#: An ended fact moves here after a while (``archive_after_days``), its row kept as JSON.
+_ARCHIVED_FACTS = "(SELECT id, tenant_id, " + ", ".join(
+    f"json_extract(original_belief_json, '$.{c}') AS {c}" for c in (
+        "object", "source_session", "source_turn", "valid_from", "valid_until", "invalidated_at", "metadata_json")
+) + " FROM beliefs_archive WHERE json_valid(original_belief_json))"
+
 
 @dataclass
 class _Own:
@@ -690,13 +696,16 @@ class _Own:
     turn: int
     at: float
     question: str
+    mark: dict[str, Any] | None
+    #: This pass left the memory for a look by hand: it may be a forgotten turn's.
+    left: bool
     facts: list[str] = field(default_factory=list)
 
 
-def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Own]:
+def _emptied_facts(conn: sqlite3.Connection, records: _Records, relearn: bool) -> dict[str, _Own]:
     """``memory id -> its row and [fact ids]``: each emptied fact a forget of
     another turn of its number took, whose own memory is remembered and not
-    yet counted."""
+    yet counted or still awaiting relearning."""
     from kazma_core.memory.forget import question_shas
 
     out: dict[str, _Own] = {}
@@ -705,12 +714,15 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Ow
     for fid, tenant, session, turn, valid_from, meta in conn.execute(
             f"SELECT id, tenant_id, source_session, source_turn, valid_from, metadata_json FROM beliefs "
             f"WHERE {_EMPTIED_SQL}").fetchall():
-        if str(fid) in records.facts_forgotten_by_id:
+        if str(fid) in records.protected_facts:
             continue  # the person forgot the fact itself
         at = float((_meta(meta).get("forgotten") or {}).get("at") or 0.0)
-        if not at or any(t == space_of_record(tenant) and abs(at - e) < _ENTRY_NEAR_S
-                         for t, e in records.entry_forgets):
-            continue  # no time, or a member's entry forgotten then: not by number
+        if not at:
+            continue
+        if any(t == space_of_record(tenant) and abs(at - e) < _ENTRY_NEAR_S for t, e in records.entry_forgets):
+            # Another emptied fact may qualify this same turn. A deep pass would read both.
+            records.protected_facts.add(str(fid))
+            continue
         key = (tenant, str(session), int(turn), round(float(valid_from or 0.0), 3))
         if key not in own_cache:
             rows = conn.execute(
@@ -722,8 +734,12 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Ow
         own = own_cache[key]
         if own is None or own["tier"] == FORGOTTEN_TIER:
             continue  # no one memory states it, or its own turn was forgotten
-        if isinstance(_meta(own["metadata_json"]).get(FACTS_MARK_KEY), dict):
-            continue  # counted
+        held = _meta(own["metadata_json"])
+        mark, verdict = held.get(FACTS_MARK_KEY), held.get(MARK_KEY)
+        if not isinstance(mark, dict):
+            mark = None
+        elif not relearn or mark.get("relearn") not in ("off", "not_now", "limit", "pending", "chat_out"):
+            continue  # Older "not_now" marks mixed permanent exclusions with the pass limit.
         lkey = (tenant, str(session), int(turn))
         if lkey not in ledger_cache:
             ledger_cache[lkey] = [(str(r[0]), float(r[1])) for r in conn.execute(
@@ -735,37 +751,57 @@ def _emptied_facts(conn: sqlite3.Connection, records: _Records) -> dict[str, _Ow
         mine = set(question_shas(own["user_text"]))
         if any(sha not in mine and when <= at + _SAME_TIME for sha, when in ledger_cache[lkey]):
             out.setdefault(str(own["id"]), _Own(str(own["id"]), tenant, str(session), int(turn),
-                                                float(own["created_at"]), str(own["user_text"] or ""))
+                                                float(own["created_at"]), str(own["user_text"] or ""), mark,
+                                                isinstance(verdict, dict) and verdict.get("state") == "left")
                            ).facts.append(str(fid))
     return out
 
 
-def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str, Any]) -> None:
+def _relearn_state(conn: sqlite3.Connection, own: _Own, records: _Records, tried: int) -> str:
     from kazma_core.memory.belief_extractor import is_filler_turn
+    from kazma_core.memory.forget import chat_remembered, refuses_write
+
+    if tried >= RELEARN_PER_PASS:
+        return "limit"
+    if own.left or is_filler_turn(own.question) or not _may_relearn(conn, own, records):
+        return "blocked"
+    owner = space_of_record(own.tenant)
+    if not chat_remembered(own.session, tenant_id=owner, conn=conn):
+        return "chat_out"  # The owner can let the chat back in without changing any episode.
+    if refuses_write(conn, tenant_id=owner, session_id=own.session, turn_number=own.turn,
+                     user_text=own.question, turn_uid=""):
+        return "blocked"  # A turn kept out individually stays out after the chat returns.
+    return "pending"
+
+
+def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str, Any]) -> None:
     from kazma_core.memory.config import memory_rule
     from kazma_core.memory.task_queue import enqueue_task
 
-    found = _emptied_facts(conn, records)
-    if not found:
-        return
     relearn = _relearn_on()
-    queued = 0
+    found = _emptied_facts(conn, records, relearn)
+    tried = 0  # Refused ones count too: a queue that is locked makes each wait.
     for done_before, (eid, own) in enumerate(found.items()):
         if relearn and not memory_rule():
             report["waiting"] += len(found) - done_before
             return  # a later pass does the rest
         facts = own.facts
-        # Small talk queues no deep pass (consolidator._run_turn_memory's rule).
-        again = (relearn and queued < RELEARN_PER_PASS and not is_filler_turn(own.question)
-                 and _may_relearn(conn, own, records))
-        stamp = json.dumps({"version": SWEEP_VERSION, "facts": len(facts), "ids": facts[:20],
-                            "relearn": "queued" if again else ("off" if not relearn else "not_now"),
-                            "at": round(time.time(), 3)})
+        state = _relearn_state(conn, own, records, tried) if relearn else "off"
+        previous = own.mark["relearn"] if own.mark else None
+        if state in ("limit", "chat_out"):
+            report["waiting"] += 1
+            if previous == state:
+                continue
+        mark = own.mark or {"version": SWEEP_VERSION, "facts": len(facts), "ids": facts[:20],
+                            "at": round(time.time(), 3)}
+        stamp = json.dumps({**mark, "relearn": state})
         with _write(conn):
             done = conn.execute(
                 f"UPDATE episodes SET metadata_json = json_set({_META}, '$.{FACTS_MARK_KEY}', json(?)) "
-                "WHERE id = ? AND tenant_id IS ? AND tier != ?", (stamp, eid, own.tenant, FORGOTTEN_TIER)).rowcount
-            if done and again:
+                "WHERE id = ? AND tenant_id IS ? AND tier != ? "
+                f"AND json_extract({_META}, '$.{FACTS_MARK_KEY}.relearn') IS ?",
+                (stamp, eid, own.tenant, FORGOTTEN_TIER, previous)).rowcount
+            if done and state == "pending":
                 # The deep pass marks a memory it has read; read again, it
                 # learns the turn's facts at the turn's own time.
                 conn.execute(f"UPDATE episodes SET metadata_json = json_remove({_META}, '$.deep_pass') "
@@ -773,14 +809,21 @@ def _count_emptied(conn: sqlite3.Connection, records: _Records, report: dict[str
             conn.commit()
         if not done:
             continue
-        report[FACTS_EMPTIED] += len(facts)
-        report["facts_turns"] += 1
-        report["facts_ids"].extend(facts)
-        if again:
+        if own.mark is None:
+            report[FACTS_EMPTIED] += len(facts)
+            report["facts_turns"] += 1
+            report["facts_ids"].extend(facts)
+        if state == "pending":
+            tried += 1
             if enqueue_task("micro_consolidation", {"episode_id": eid}, space=space_of_record(own.tenant)):
-                queued += 1
+                conn.execute(
+                    f"UPDATE episodes SET metadata_json = json_set({_META}, '$.{FACTS_MARK_KEY}.relearn', 'queued') "
+                    "WHERE id = ? AND tenant_id IS ? AND tier != ? "
+                    f"AND json_extract({_META}, '$.{FACTS_MARK_KEY}.relearn') = 'pending'",
+                    (eid, own.tenant, FORGOTTEN_TIER))
                 report["relearn_queued"] += 1
             else:
+                report["waiting"] += 1
                 logger.warning("[memory] old turn damage: the memory queue refused the fact pass of %s", eid)
 
 
@@ -794,25 +837,29 @@ def _relearn_on() -> bool:
 def _may_relearn(conn: sqlite3.Connection, own: _Own, records: _Records) -> bool:
     """Whether a fact pass over the memory *own* cannot learn back what a
     person took back: none of its turn's facts was forgotten by text or by
-    its id, no fact keep-out names its turn, its chat is remembered and no
+    its id, none was removed, no fact keep-out names its turn and no
     forget by text came after it was said (before 2026-12-03 such a forget
     left no keep-out to hold a fact back)."""
-    from kazma_core.memory.forget import chat_remembered
-
     tenant, session, turn, at = own.tenant, own.session, own.turn, own.at
     owner = space_of_record(tenant)
     stated = {str(r[0]) for r in conn.execute(
         "SELECT id FROM beliefs WHERE tenant_id IS ? AND source_session = ? AND source_turn = ? "
         f"AND abs(valid_from - ?) < ? AND {_NO_UID_SQL}", (tenant, session, turn, at, _SAME_TIME))}
-    if stated & records.facts_forgotten_by_id:
+    if stated & records.protected_facts:
         return False
-    try:
-        # Any keep-out of its number, whatever turn id it names: held back.
-        kept = conn.execute("SELECT 1 FROM memory_fact_keepouts WHERE tenant_id = ? AND session_key = ? "
-                            "AND turn_number = ? LIMIT 1", (owner, session, turn)).fetchone()
-    except sqlite3.OperationalError:
-        kept = None
-    if kept is not None or not chat_remembered(session, tenant_id=owner, conn=conn):
+    for facts in ("beliefs", _ARCHIVED_FACTS):
+        # Ended at one moment and replaced by nothing: removed (``hygiene.invalidate_belief``).
+        if conn.execute(
+                f"SELECT 1 FROM {facts} AS f WHERE tenant_id IS ? AND source_session = ? AND source_turn = ? "
+                f"AND abs(valid_from - ?) < ? AND {_NO_UID_SQL} AND object != '' AND invalidated_at = valid_until "
+                f"AND json_extract({_META}, '$.closed_by') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM beliefs AS n WHERE n.supersedes_id = f.id) LIMIT 1",
+                (tenant, session, turn, at, _SAME_TIME)).fetchone():
+            return False
+    # Any keep-out of its number, whatever turn id it names: held back.
+    kept = conn.execute("SELECT 1 FROM memory_fact_keepouts WHERE tenant_id = ? AND session_key = ? "
+                        "AND turn_number = ? LIMIT 1", (owner, session, turn)).fetchone()
+    if kept is not None:
         return False
     return not any(space == owner and when >= at for space, when in records.mention_forgets)
 
@@ -832,7 +879,7 @@ def run_old_damage_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
     cadence). Returns what it did: memories forgotten per kind
     (``written_back``, ``kept_out``), facts counted (``facts_emptied`` on
     ``facts_turns`` memories, ``relearn_queued``), copies ``kept``, ``left``
-    by reason, ``failed`` and ``waiting`` (the chat store unreadable, or memory off)."""
+    by reason, ``failed`` and ``waiting`` (the chat store unreadable or relearning deferred)."""
     from kazma_core.config_store import apply_sqlite_pragmas
     from kazma_core.paths import primary_memory_db
 
@@ -862,9 +909,12 @@ def run_old_damage_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
                 seen |= _sweep_chat(conn, _memory(row), records, report)
         if time.monotonic() < deadline:
             _count_emptied(conn, records, report)
+        else:
+            report["waiting"] += 1  # No idle cursor before the facts pass runs.
     except sqlite3.OperationalError as exc:
         if "no such" not in str(exc).lower():
             raise  # locked or busy: the maintenance runner counts and reports it
+        report["waiting"] += 1
         logger.debug("[old_turn_damage] memory database not ready", exc_info=True)
     finally:
         conn.close()
@@ -873,8 +923,7 @@ def run_old_damage_pass(*, time_budget_s: float = 60.0) -> dict[str, Any]:
 
 
 def _log(report: dict[str, Any]) -> None:
-    """One line a pass: WARNING when it forgot a memory or queued a fact
-    pass, INFO otherwise; the ids left for a look by hand."""
+    """One summary a pass, with additional emptied fact ids in bounded groups."""
     changed = report[WRITTEN_BACK] or report[KEPT_OUT] or report["relearn_queued"]
     left = sum(report["left"].values())
     ids = "; ".join(f"{reason}: {', '.join(v[:20])}" for reason, v in sorted(report["left_ids"].items()))
@@ -883,10 +932,12 @@ def _log(report: dict[str, Any]) -> None:
         "[memory] old turn damage: %d forgotten turn(s) written back forgotten now, %d turn(s) said while "
         "their chat was kept out forgotten now, %d fact(s) of %d remembered turn(s) found emptied by another "
         "turn's forget (%d queued to be learned again; ids: %s), %d left for a look by hand (%s), %d kept, "
-        "%d failed, %d waiting for the chat store or for memory to be on",
+        "%d failed, %d waiting for a later pass",
         report[WRITTEN_BACK], report[KEPT_OUT], report[FACTS_EMPTIED], report["facts_turns"],
         report["relearn_queued"], ", ".join(report["facts_ids"][:20]) or "none", left, ids or "none",
         report["kept"], report["failed"], report["waiting"])
+    for start in range(20, len(report["facts_ids"]), 20):
+        logger.info("[memory] old turn damage: more emptied fact ids: %s", ", ".join(report["facts_ids"][start:start + 20]))
 
 
 def old_damage_counts(conn: sqlite3.Connection) -> dict[str, int]:
