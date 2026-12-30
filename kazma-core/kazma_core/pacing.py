@@ -12,11 +12,13 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search, fold_keeping_word_ends
 from kazma_core.memory.episode_text import (
     _FAREWELL_PATTERNS,
     _GREETING_PHRASES as _GREETING_PATTERNS,
     _courtesy_phrase,
 )
+from kazma_core.memory.query_terms import closed_word, text_words
 
 __all__ = ["ConversationPacing", "ConversationTurn", "Intent", "PacingState", "TransitionDecision"]
 
@@ -48,29 +50,46 @@ class TransitionDecision(Enum):
 # Greetings and farewells are the one list in memory.episode_text. A ready
 # reply is sent only when the whole message is one of them.
 
-_TRANSACTION_PATTERNS: list[str] = [
-    "أبي",
-    "أريد",
-    "أبغى",
-    "ابغى",
-    "ممكن",
-    "هل يمكن",
-    "عندي طلب",
-    "ابي اسوي",
-    "أبي أسوي",
-    "ممكن تسوي",
-    "ممكن تسوي لي",
-    "شلون أسوي",
-    "كيف أقدر",
-    "وين أقدر",
-    "بغيت",
-    "أبي أسأل عن",
-    "عندي استفسار",
-    "الطلب",
-    "الفاتورة",
-    "السعر",
-    "كم سعر",
-]
+_TRANSACTION_PATTERNS = frozenset({
+    "ممكن", "عندي طلب", "شلون اسوي", "كيف اقدر", "وين اقدر", "عندي استفسار", "الطلب", "الفاتوره", "السعر",
+    # Attached pronouns are part of the word. Only accept complete forms.
+    *("كم سعر" + ending for ending in ("", "ه", "ها", "هم", "هما")),
+    *("هل يمكن" + ending for ending in ("", "ني", "نا", "ك", "كم", "كما", "كن")),
+    *(verb + ending for verb in ("اريد", "ابغي", "بغيت") for ending in ("", "ك", "ج", "كم")),
+})
+_QUESTIONS = frozenset({"شلون", "كيف", "وين", "ليش", "شنو", "هل"})
+_HEADS = _QUESTIONS | {"ابي"} | {pattern.split()[0] for pattern in _TRANSACTION_PATTERNS}
+_OPENERS = {phrase.split()[-1] for phrase in _GREETING_PATTERNS} | {
+    "انا", "بعد", "الحين", "اليوم", "طيب", "زين", "بس", "سمحت", "سمحتي", "فضلك", "رجاء", "كاظمه",
+}
+
+
+def _request(words: list[str], written: list[str]) -> bool:
+    for i, word in enumerate(words):
+        if i and words[i - 1] in {"غير", "مو", "ما", "لا", "لم", "لن"}:
+            continue
+        if word in _TRANSACTION_PATTERNS or " ".join(words[i:i + 2]) in _TRANSACTION_PATTERNS:
+            return True
+        # Gulf "I want to ..." and "my father" are written alike. Require
+        # a following first-person action, or a request to do something for me.
+        if word != "ابي" or i + 1 == len(words):
+            continue
+        joined = fold_for_search(written[i]) != word  # starts a clause with "and"/"so"
+        if i and not joined and words[i - 1] not in _OPENERS:
+            continue
+        action = words[i + 1]
+        # Only accept a final ya or ha as written. Search also finds them
+        # in past forms (اشترى vs أشتري) and nouns ending in taa marbuta.
+        if action.endswith(("ي", "ه")) and written[i + 1][-1] != action[-1]:
+            continue
+        if len(action) >= 4 and action.startswith("ا") and not action.startswith("ال"):
+            return True
+        following = words[i + 2] if i + 2 < len(words) else ""
+        if action.startswith("ت") and (
+            action.endswith("ني") or following == "لي" or len(action) == 4 and following.startswith("ال")
+        ):
+            return True
+    return False
 
 
 # ── Data models ───────────────────────────────────────────────────────
@@ -145,20 +164,22 @@ class ConversationPacing:
         if phrase in _FAREWELL_PATTERNS:
             return Intent.FAREWELL
 
-        # Check for transaction intent
-        for pattern in _TRANSACTION_PATTERNS:
-            if pattern in text:
-                return Intent.TRANSACTION
+        written = text_words(fold_keeping_word_ends(text))
+        words = [fold_for_search(word) for word in written]
+        for i, word in enumerate(words):
+            prefix, head = closed_word(word, _HEADS)
+            if prefix in ("و", "ف"):
+                words[i] = head
+        if _request(words, written):
+            return Intent.TRANSACTION
 
         # The whole message is a greeting. "هلا" before a question is not.
         if phrase in _GREETING_PATTERNS:
             return Intent.GREETING
 
         # Check for inquiry (question marks or question words)
-        question_markers = ["?", "؟", "شلون", "كيف", "وين", "ليش", "شنو", "هل"]
-        for marker in question_markers:
-            if marker in text:
-                return Intent.INQUIRY
+        if "?" in text or "؟" in text or _QUESTIONS.intersection(words):
+            return Intent.INQUIRY
 
         return Intent.UNKNOWN
 

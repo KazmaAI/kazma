@@ -12,7 +12,12 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import Counter
 from typing import Any
+
+from kazma_core.agent.tool_loop_breaker import ToolOutcome, classify_tool_result
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import closed_words_apart, text_words
 
 __all__ = [
     "cosine_distance",
@@ -32,21 +37,51 @@ _DEFAULT_ENABLED = True
 # word means short contentless text fails OPEN (not drifted) instead.
 _MIN_CHARS = 25
 
-# Interrogative check-ins (S2-2): a question about the immediate prior work
-# is categorically not a topic change. Hard allowlist, gated BEFORE the
-# embedder — raising the distance threshold would just trade one silent
-# misclassification for another. The product is Arabic-first, so the Gulf /
-# Levantine question heads are first-class, not an afterthought.
+# Match the whole question, including an optional reference to the work.
+# A named subject after "what happened" still deserves a comparison.
+# text_words drops the contraction ending in "what's" and "how's".
 _INTERROGATIVE_EN_RE = re.compile(
-    r"(?is)\A[\s'\u2019\u201c\u201d(\[]*"
-    r"(what|why|how|where|when|who|whose|which|wtf|wf|sup|status|progress|update)\b"
-    r"|what(?:'s| is|s)\s+going\s+on|what\s+going\s+on|what\s+happened|"
-    r"what\s+was\s+that|where\s+are\s+we|how\s+is\s+it\s+going"
+    r"(?:(?:hi|hey|hello|ok|okay|so|well|and|please|just checking) )*+"
+    r"(?:"
+    r"what(?:s| is)? (?:going on|happening|happened|was that|went wrong|new|left|next|the latest)"
+    r"|what (?:have |has |did )?(?:you|we|it) (?:do|done|finish|finished|complete|completed)"
+    r"|where (?:are we(?: at)?|are you|do (?:we|you) stand|did we leave off)"
+    r"|how (?:much longer|long)(?: left| to go| (?:until|till) (?:you|we|it) (?:finish|are done|is ready))?"
+    r"|how far(?: along)?(?: are (?:we|you))?"
+    r"|how(?:s| is| are| did)? (?:(?:it|that|this|you|we|things|the work|the task) )?"
+    r"(?:go|going|doing|coming|progressing|moving|getting)(?: along| on)?"
+    r"|why (?:did )?(?:it|you|that) (?:stop|fail|pause)"
+    r"|(?:can |could |would )?(?:i get |you give me |you send me |you tell me )?"
+    r"(?:what(?:s| is)? |is there |are there |have you made )?(?:any |the |a |an )?(?:quick |latest |current |new )?"
+    r"(?:status(?: report| update)?|progress|updates?|news|luck|results?|anything new)(?: for me| me)?"
+    r"|(?:(?:are|is|have|has|did|will|was) )?(?:(?:we|you|it|that|this) )?(?:still |all |almost )?"
+    r"(?:done|ready|finished|complete|completed|running|stuck|working|on it|on track|there yet|there)"
+    r"|(?:did|have|has) (?:you|we|it|that) (?:work|go through|get it done|finish(?:ed)?(?: it| that)?)"
+    r"|when (?:will|can) (?:it|you|we) (?:finish|be done|be ready)"
+    r"|wtf|sup"
+    r")(?: (?:on|with|of) (?:it|this|that|the work|the task|the job))?"
+    r"(?: (?:yet|now|there|so far|then))?(?: please)?"
+)
+_CHECK_WORDS = frozenset(
+    "ها شنو وش وشو شو ايش ماذا ما كيف شلون وين اين الي ليش لماذا كم هل في شصار خلصت انتهيت تم متي "
+    "العمل الشغل المهمه الموضوع الامور الطلب".split()
 )
 _INTERROGATIVE_AR_RE = re.compile(
-    r"(?s)\A[\s<'\u2019\u201c\u201d(\[]*"
-    r"(شنو|وش|وشو|ايش|إيش|ليش|شفيه|شفيها|وين|متى|شلون|شصار|شسر|شو\s+صار|"
-    r"وش\s+الوضع|ليش\s+وقف|كيف\s+الحال|كم\s+الوقت)"
+    r"(?:(?:و |ف )?(?:ها|هلا|طيب|زين|بشر|يلا|لو سمحت|من فضلك|اذا سمحت) )*+(?:و |ف )?"
+    r"(?:شصار|شسر|شفيه|شفيها"
+    r"|(?:شنو|وش|وشو|شو|ايش|ماذا|ما) (?:اللي )?(?:صار|حصل|حدث|بقي|باقي)"
+    r"|(?:شنو |وش |شو |ايش |ما |شلون |كيف )?(?:اخر )?"
+    r"(?:الوضع|الاخبار|شخبار|الجديد|الحال|السالفه|التقدم|التطورات|المستجدات|الشغل|الامور)"
+    r"|(?:شلون|كيف) (?:تمشي|ماشي|ماشيه|يسير|تسير|تتقدم|صار)"
+    r"|(?:الي )?(?:وين|اين) (?:وصل(?:ت|تي|نا|توا|تم|تو)?|صرت|صرنا)"
+    r"|(?:ليش|لماذا) ت?وقف(?:ت|نا)?"
+    r"|متي (?:تخلص|نخلص|تنتهي|ينتهي)"
+    r"|كم (?:باقي|بقي|تبقي|الوقت)(?: من الوقت)?"
+    r"|(?:هل )?(?:في|فيه|هناك|من) (?:اي |شي |شيء )?(?:جديد|يديد|تقدم|تحديثات|تحديث|اخبار|مستجدات)"
+    r"|(?:هل )?(?:تم الانتهاء|(?:خلص|انتهي|انهي|انجز|كمل|تم|جاهز)(?:ت|تي|نا|توا|تم|تو)?)"
+    r")(?: (?:فيه|عليه|معك|معاك|معاكم))?"
+    r"(?: (?:(?:علي|في|من|ب) )?(?:العمل|الشغل|المهمه|الموضوع|الامور|الطلب))?"
+    r"(?: (?:ولا )?(?:الحين|الان|بعد|للحين))?(?: لو سمحت| من فضلك)?"
 )
 
 # Contentless short text fails OPEN — tokens that carry no topic at all.
@@ -59,9 +94,9 @@ _STOPWORDS = {
     "happened", "is", "are", "was", "were", "the", "a", "an", "it", "this",
     "that", "now", "please", "just", "with", "and", "or", "so", "ok", "okay",
     # AR (bidi: particles, not content)
-    "شنو", "وش", "وشو", "ايش", "إيش", "ليش", "شفيه", "شفيها", "وين", "متى",
-    "شلون", "شصار", "شسر", "شو", "هذا", "هذي", "في", "من", "على", "عن",
-    "هل", "لا", "نعم", "يلا", "زين", "كمّل", "اكمم", "مو",
+    "شنو", "وش", "وشو", "ايش", "ليش", "شفيه", "شفيها", "وين", "متي",
+    "شلون", "شصار", "شسر", "شو", "هذا", "هذي", "في", "من", "علي", "عن",
+    "هل", "لا", "نعم", "يلا", "زين", "كمل", "اكمم", "مو",
 }
 
 
@@ -71,22 +106,14 @@ def is_interrogative_checkin(text: str) -> bool:
     "what going on?", "status?", "شنو صار؟" — a contentless question about
     the current work can never be classified as a topic shift.
     """
-    t = (text or "").strip().lower()
-    if not t:
-        return False
-    if _INTERROGATIVE_EN_RE.search(t):
-        return True
-    return bool(_INTERROGATIVE_AR_RE.search((text or "").strip()))
+    folded = fold_for_search(text or "")
+    phrase = " ".join(text_words(closed_words_apart(folded, _CHECK_WORDS)))
+    return bool(_INTERROGATIVE_EN_RE.fullmatch(phrase) or _INTERROGATIVE_AR_RE.fullmatch(phrase))
 
 
 def _has_content_word(text: str) -> bool:
     """≥1 alphabetic token outside the stopword list (EN + AR)."""
-    tokens = re.findall(r"[\w\u0600-\u06FF]+", (text or ""))
-    for tok in tokens:
-        t = tok.strip().strip("؟?!.،,")
-        if len(t) >= 2 and t.lower() not in _STOPWORDS and t not in _STOPWORDS:
-            return True
-    return False
+    return any(len(word) >= 2 and word not in _STOPWORDS for word in text_words(fold_for_search(text)))
 
 
 def topic_drift_config() -> dict[str, Any]:
@@ -257,6 +284,43 @@ def should_stub_prior_tools(
     return False
 
 
+def _result_status(result: dict[str, Any]) -> str:
+    """Prefer the receipt. Older tool messages may carry only prose."""
+    if result.get("effect_uncertain"):
+        return "unknown"
+    if any(result.get(flag) for flag in ("refused", "known_effect_error", "not_run")):
+        return "err"
+    explicit = result.get("outcome") or result.get("tool_outcome")
+    status = result.get("status")
+    if result.get("is_error") is True or status in ("error", "failed"):
+        return "err"
+    if explicit:
+        if explicit not in tuple(ToolOutcome):
+            return "unknown"
+        outcome = classify_tool_result(result)
+        if outcome == ToolOutcome.EMPTY:
+            return "unknown"
+        return "ok" if outcome == ToolOutcome.OK else "err"
+    if status:
+        return "ok" if status in ("success", "ok") else "unknown"
+    if result.get("is_error") is False:
+        return "ok"
+
+    # The breaker's default for plain text is OK. That is not a receipt.
+    from kazma_core.agent.tool_registry import _json_reports_failure
+    from kazma_core.safety.prompt_fence import outside_fences
+
+    body = outside_fences(result.get("content")).strip()
+    if classify_tool_result(result) not in (ToolOutcome.OK, ToolOutcome.EMPTY):
+        return "err"
+    if body.startswith("⚠") or _json_reports_failure(body):
+        return "err"
+    # An error label or a failure verb, never a mention like "Error count: 0".
+    if re.match(r"(?:(?:error|failure|خطا)(?: *:|$)|(?:failed|فشل|فشلت|تعذر)\b)", fold_for_search(body)):
+        return "err"
+    return "unknown"
+
+
 def stub_prior_tool_chains(
     messages: list[dict[str, Any]] | None,
     *,
@@ -268,7 +332,7 @@ def stub_prior_tool_chains(
     The last ``keep_last_n_user_turns`` user segments keep full tool fidelity
     (needed if the newest turn already has partial tools — rare at turn entry).
     Earlier assistant ``tool_calls`` + matching ``tool`` results become a single
-    plain assistant line: ``[Executed tools: name1, name2: success]``.
+    plain assistant line with counts of known successes, errors and unknowns.
 
     ``keep_assistant_prose=True`` (S2-1, ``shift_inferred``): assistant
     message text is kept IN FULL — only the tool payloads collapse. The
@@ -321,29 +385,22 @@ def stub_prior_tool_chains(
                 name = (fn or {}).get("name") or tc.get("name") or "tool"
                 names.append(str(name))
             # Consume following tool responses belonging to this call set
-            tc_ids = {
-                (tc.get("id") or "")
-                for tc in (m.get("tool_calls") or [])
-                if isinstance(tc, dict)
-            }
+            tc_ids = Counter(tc.get("id") for tc in m["tool_calls"] if isinstance(tc, dict))
+            results: dict[str, str] = {}
             j = i + 1
-            ok = 0
-            err = 0
             while j < len(msgs) and j < protect_from:
                 nxt = msgs[j]
                 if not isinstance(nxt, dict) or nxt.get("role") != "tool":
                     break
                 tid = nxt.get("tool_call_id") or ""
-                if tid and tid not in tc_ids:
-                    break
-                body = str(nxt.get("content") or "")
-                if body.startswith("⚠️") or "error" in body[:80].lower():
-                    err += 1
-                else:
-                    ok += 1
+                if tid and tc_ids[tid] == 1:
+                    status = _result_status(nxt)
+                    results[tid] = status if results.get(tid, status) == status else "unknown"
                 j += 1
             label = ", ".join(names) if names else "tools"
-            status_bit = f"{ok} ok" + (f", {err} err" if err else "")
+            counts = Counter(results.values())
+            counts["unknown"] += len(names) - len(results)
+            status_bit = ", ".join(f"{counts[k]} {k}" for k in ("ok", "err", "unknown") if counts[k])
             prior_text = m.get("content")
             if keep_assistant_prose and isinstance(prior_text, str) and prior_text.strip():
                 # S2-1 inferred-shift path: keep the FULL assistant prose,
