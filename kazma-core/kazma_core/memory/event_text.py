@@ -205,7 +205,7 @@ def stands_elsewhere(value: str, user_text: str, *, told_before: str = "", day: 
     paste's alone (:func:`days_elsewhere`); with no word of it in the rest,
     the paste is all that tells it ("Translate: I got it in 2018")."""
     from kazma_core.memory.pasted_text import told_and_pasted
-    from kazma_core.memory.time_words import says_day, says_to_come
+    from kazma_core.memory.time_words import says_day
 
     own, pasted = told_and_pasted(user_text)
     wanted = value_words(value)
@@ -214,8 +214,7 @@ def stands_elsewhere(value: str, user_text: str, *, told_before: str = "", day: 
         return False
     if _share(wanted, pasted) < EVENT_WORDS:
         return pasted_day and not held
-    day_said = bool(day) and (says_to_come(own, day, said_on) if said_on and day > said_on
-                              else says_day(own, day, said_on, filing=True))
+    day_said = bool(day) and says_day(own, day, said_on, filing=True)
     if day and not day_said:
         return True
     if _points(own):
@@ -228,79 +227,87 @@ _BREAK = re.compile(r"[;؛!\n]|:(?!\d)|[?؟](?=\s|$)|(?<!\d)\.|\.(?!\d)|[,،](?!
                     r"|\b(?:but|however|لكن|ولكن|بس)\b|\band (?=(?:i|we|will|have|won't|didn't)\b)"
                     r"|\bو (?=(?:راح|سوف|ما|لن|لم|بروح|بزور|بسافر|بحضر)\b)", re.I)
 _UNCERTAIN = re.compile(
-    r"\b(?:wish|hope|hoping|want to(?! (?:tell|say))|would like|maybe|perhaps|might|(?:i|we) could|if (?:i|we) |اتمني|نتمني|"
-    r"ليت|ياليت|ودي|ودنا|يمكن|ربما|لو(?! (?:سمحت|تكرمت))|هل)\b"
+    r"\b(?:wish|hope|hoping|want to(?! (?:tell|say))|would like|maybe|perhaps|might|(?:i|we) could|if (?:i|we) |هل|ودي|ودنا|يمكن|ربما|"
+    r"اتمني|نتمني|تمنيت|ليت|ياليت|ريت|ياريت|لو(?! (?:سمحت|تكرمت)))\b"
     r"|^(?:will|did|do|should|can|would|have|was|were|am|are) (?:i|we)\b(?! (?:tell|told|mention))")
 #: Asks beside a statement, or holds no Arabic: English puts a question's verb first.
 _STATED = re.compile(r"^[^\u0600-\u06ff]*$|\b(?:تدري|تعرف|شنو|شلون|كيف|ماذا|والحين|قلت لك|تقدر|تنصح\w*|ممكن|وين|اي)\b")
-#: After a "not": another statement ("I couldn't sleep so I watched Dune"), or what is not to be forgotten.
-_ANOTHER = re.compile(
-    r"^(?:forget|let|wait|worr(?:y|ies)|regret|تنس\w*|انس\w*|ننس\w*|والله)\b|^(?!(?:think|say|said|اظن|اعتقد|اقول|قلت)\b).*?"
-    r"\b(?:i|we|so|after|before|because|when|than|لما|عندما|بعد|قبل|لان\w*|اني|انني|اننا|ف\w{2,}(?:ت|نا)|من \w+(?:ت|نا))\b")
-#: The same wherever the event stands: "not since 2017", "I can't get over the concert I attended".
-_TOLD_ANYWAY = re.compile(rf"\bsince\b|\bمن (?:سنه|عام|شهر|\d)|\b(?:i|we) (?:{'|'.join(sorted(_EVENT_VERBS))})\b")
+#: An event is denied by its own verb after the "not", never by another: "I didn't enjoy the opera" tells of the opera.
+_DENIED = re.compile(
+    r"(?:(?:i|we|i'll|we'll|think|believe|say|said|will|going|gonna|able|get|got|managed?|end|ended|up|to|be|been|ever|even|actually|"
+    r"really|have|had|راح|رح|سوف|اظن|اعتقد|اقول|قلت|اني|قدرت|قدرنا|اقدر|نقدر|اتمكن|عدت|كنت|كنا|من|ان) )*"
+    rf"(?:(?:{'|'.join(sorted(v[:-2] for v in _EVENT_VERBS if v[-2:] == 'ed' and v[:4] not in ('enjo', 'expe', 'help', 'aske')))})(?:e?s|e|ing|ed)?|"
+    r"(?:go|buy|sell|get|see|meet|make|take|fly|leave|have|win|eat|send|pay|swim|run|submit|book)(?:ing|s)?|going|gone|went|flew|bought|sold|got|"
+    r"gotten|seen|saw|met|made|making|taken|took|taking|paid|had|having|left|won|رايح\w{0,2}|مسافر\w{0,2}|حضور|السفر|زياره|الذهاب|"
+    r"ب?[ان](?:رو?ح|ذهب|سافر|زو?ر|حضر|شوف|شاهد|شتري?|بي?ع|دفع|فوز|خلص|كمل|قابل|اخذ|طلب|حجز|وقع|رجع|وصل|جدد|تخرج|حتفل|ستلم|سجل)|"
+    r"(?:رح|ذهب|سافر|زر|حضر|شف|شاهد|اشتري|شري|بع|دفع|فز|خلص|كمل|قابل|اخذ|خذي|طلب|حجز|وقع|رجع|وصل|طبخ|جرب|بدي|جدد|تخرج|احتفل|استلم|سجل)(?:ت|نا)) ")
+#: What may stand between that verb and the event: "to my cousin's", never "Omar at the".
+_BETWEEN = re.compile(r"(?:(?:back|out|it) )?(?:(?!(?:over|about|after|before|because|when|so|that|than|عن|اللي|الذي|التي|بعد|قبل|لان|"
+                      r"\w+(?:ing|ت|نا))\b)\S+ (?!(?:to|at|in|on|into|for|with|from|الي|حق|في|من|علي|مع)\b)){0,4}")
+#: What the user did ("my car broke down", "اليوم قدمت"), and what is told beside a "not" ("not since 2017", "the course I started").
+DID = re.compile(rf"\b(?:{'|'.join(sorted(_EVENT_VERBS))})\b(?!')|\bكنا\b|(?:^(?:اليوم |توني )?|\bو)"
+                 r"(?!(?:بيت|بنت|وقت|اخت|انت|هنا|احنا|كلنا|لدينا|بيتنا|(?:عند|مع|علي)نا)\b)\w{2,}(?:ت|نا)\b")
+_TOLD_ANYWAY = re.compile(rf"\b(?:since|until|till|الا)\b|\bمن (?:سنه|عام|شهر|\d)|\b(?:i|we) (?:{'|'.join(sorted(_EVENT_VERBS))})\b(?!')")
+_NOT_THEN = re.compile(r"\b(?:not|مو|مب|مش|ليس) (?:(?:in|on|at|في|يوم) \S+|yesterday|today|tomorrow|last \w+|\w+day|امس|اليوم|باجر|غدا)")
+
+
+def _denied(after: str, wanted: list[str], word: str) -> bool:
+    """Whether *after*, what follows the "not" *word*, denies the event of *wanted* (any event, with none)."""
+    verb = None if word in ("no", "لا") else _DENIED.match(after)  # "لا رحت" is "no, I went"
+    words = after[verb.end() if verb else 0:].split()[:6]
+    at = next((n for n, said in enumerate(words) if words_said(wanted, said)), 0 if not wanted else -1)
+    if verb:
+        return at >= 0 and bool(_BETWEEN.fullmatch("".join(f"{w} " for w in words[:at])))
+    return not at and bool(wanted) and word in ("not", "no", "لا", "مو", "مب", "مش", "ليس")
 
 
 def event_clauses(text: str, value: str) -> list[tuple[str, str]]:
-    """Keep the clause naming the event when a message tells several.
-    A correction after a denial and a question after a statement stand apart."""
+    """The clauses of *text* that tell of *value* (all, when none names it), each "", "unknown" or "denied"."""
     from kazma_core.documents.arabic import fold_for_search
-    from kazma_core.memory.clause_subject import _TOKEN_RE, _negates
-    from kazma_core.memory.own_words import _QUOTED_SPAN_RE
-    from kazma_core.memory.pasted_text import _whole_sentence
-    from kazma_core.memory.query_terms import closed_words_apart
+    from kazma_core.memory import clause_subject, own_words, pasted_text, query_terms, time_words
 
-    text = _QUOTED_SPAN_RE.sub(lambda m: m[0] if _whole_sentence(m[0]) else " ", text)
+    text = own_words._QUOTED_SPAN_RE.sub(lambda m: m[0] if pasted_text._whole_sentence(m[0]) else " ", text)
     text = re.sub(r":\s*-\s+", " ", text)
     text = "\n".join(fold_for_search(line) for line in text.split("\n")).replace("’", "'")
-    text = closed_words_apart(text, frozenset("راح سوف ما لن لم بروح بزور بسافر بحضر".split()))
+    text = query_terms.closed_words_apart(text, frozenset("راح سوف ما لن لم بروح بزور بسافر بحضر".split()))
     wanted = value_words(value) if value else []
-    clauses, named, related = [], [], []
-    start = 0
+    clauses, named, related, start, before = [], [], [], 0, ""
     for stop in _BREAK.finditer(text + "\n"):
         words, start = text[start:stop.start()].strip(), stop.end()
         if not words:
             continue
-        part = words
-        tokens = _TOKEN_RE.findall(words)
-        mood = ""
+        part, mood, no = _NOT_THEN.sub(" ", words), "", False
+        names = bool(wanted and words_said(wanted, words))
         doubt = _UNCERTAIN.search(words)
         if (doubt and not (wanted and words_said(wanted, words[:doubt.start()]) and re.match("w|h|و|ا|ن", doubt[0]))
                 or stop[0] in "?؟" and not _STATED.search(words)):
             mood = "unknown"
-        for i, token in enumerate(tokens[:-1]):
-            if not _negates(token, tokens[i + 1], tokens[i - 1] if i else ""):
+        told, me = _TOLD_ANYWAY.search(words), re.search(r"\b(?:i|we)\b", words)
+        tokens = [None, *clause_subject._TOKEN_RE.finditer(words)]
+        for last, m, after in zip(tokens, tokens[1:], tokens[2:], strict=False):
+            if (last and last[0] in ("اذا", "اول", "قبل", "بعد", "عقب", "كل", "يوم")
+                    or not clause_subject._negates(m[0], after[0], last[0] if last else "")):
                 continue
-            if token in ("no", "لا") and tokens[i + 1] in ("كان", "كانت", "رحت", "انا", "i", "we"):
-                continue
-            if tokens[i + 1] in ("only", "just", "بس", "فقط") or (i and tokens[i - 1] in ("اذا", "اول")):
-                continue
-            after = " ".join(tokens[i + 1:])
-            other = _ANOTHER.search(after)
-            if _TOLD_ANYWAY.search(after) or (other and not (wanted and words_said(wanted, after[:other.end()]))):
-                continue
-            if wanted and words_said(wanted, " ".join(tokens[:i])):
+            no = True  # ... the speaker's own: never "my brother didn't come to my graduation"
+            if not told and (not m[0].isascii() or not last or me and me.start() < m.start()) and _denied(
+                    words[after.start():m.end() + 160] + " ", wanted if names else [], m[0]):
+                mood = "denied" if names or not wanted else "unknown"
                 break
-            if i and tokens[i - 1] not in ("i", "we", "will", "راح") and tokens[i + 1] in (
-                    "yesterday", "today", "tomorrow", "امس", "اليوم", "باجر", "غدا"):
-                part = part.split(token, 1)[0]
-                break
-            mood = "denied"
-            break
+        if names and before and not time_words.reads_time(part):
+            part = f"{before} {part}"  # "I didn't go to the gym yesterday, I visited my uncle"
+        before = words if no and not names else ""
         clauses.append((part, mood))
-        if wanted and words_said(wanted, words):
+        if names:
             named.append((part, mood))
-        elif not mood and ((len(tokens) <= 2 and not re.search(r"\d", words))
-                           or re.search(r"\b(?:it|then|كان|كانت)\b|^(?:اليوم|يوم)\b", words)):
+        elif not mood and not no and (_POINTS_AR.search(words) or (len(tokens) <= 3 and not re.search(r"\d", words))
+                                      or re.search(r"\b(?:it|then|mine|one|كان|كانت)\b|^(?:اليوم|يوم)\b", words)):
             related.append((part, mood))
-    if not named:  # A "not" in words that never name the event denies nothing of it.
-        return [(part, mood and "unknown") for part, mood in clauses] if wanted else clauses
-    if all(mood == "denied" for _, mood in named):
-        # A correction can refer back to the thing whose earlier description was denied.
-        if any(re.search(r"\b(?:said|say|قلت|قلنا)\b", part) for part, _ in named):
-            return named + [c for c in related if re.search(r"\b(?:it|كان|كانت)\b", c[0])]
-        return named
-    return named + related
+    if named and all(mood == "denied" for _, mood in named):
+        # "I didn't sign it on Monday, I signed it on Tuesday"; "I never said 2019, it was 2018".
+        said = any(re.search(r"\b(?:said|say|قلت|قلنا)\b", part) for part, _ in named)
+        related = [c for c in related if time_words.reads_time(c[0]) and (
+            said or _POINTS_AR.search(c[0]) or any(m[1] in _EVENT_VERBS for m in _POINTS_EN.finditer(c[0])))]
+    return named + related if named else clauses
 
 
 def days_elsewhere(day: str, user_text: str, said_on: str | None) -> bool:

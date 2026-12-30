@@ -982,7 +982,7 @@ def _started_on(since: str | None, said_at: float | None, zone: Any) -> str | No
 
 def _read_days(clean: dict[str, Any], said_at: float | None, user_text: str = "") -> None:
     """Sort *clean*'s dates into ``day`` (``fact_days``): a start ("since"),
-    the day an event happened ("on"), or the day (possibly today)
+    the day an event happened ("on"), or -- a day after the turn -- the day
     it is planned for, which never throws away a start. An event is a list
     entry whatever the reply labelled it: labelled single-valued, one event
     closed the last. On a fact a person holds one value of -- by Kazma's own
@@ -1014,14 +1014,12 @@ def _read_days(clean: dict[str, Any], said_at: float | None, user_text: str = ""
         return
     kind, supported = event_date(own_text(user_text), on or "", said_on_iso(at, zone),
                                  clean["predicate"], str(clean.get("object") or ""))
-    if kind == "denied" and (on or not clean.get("replaces")):
-        clean["denied_event"] = True
-        return
+    clean["denied_event"] = kind == "denied" and bool(on or not clean.get("replaces"))
     clean["completed_event"] = kind == "happened"
-    if not on:
+    if not on or clean["denied_event"]:
         return
     clean["event"], clean["predicate_type"] = True, "set"
-    if supported and kind == "happened":
+    if supported and clean["completed_event"]:
         clean["day"] = {"started": supported, "happened": True}
     elif kind == "planned":
         clean["day"]["planned"] = supported
