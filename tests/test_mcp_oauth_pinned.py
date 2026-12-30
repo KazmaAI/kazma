@@ -280,6 +280,23 @@ async def test_an_outage_keeps_the_sign_in(signed_in):
     assert await oauth.get_valid_token("service") == "second"
 
 
+@pytest.mark.parametrize("host,status,extra", [
+    ("second.example", 503, {}),
+    ("auth.example", 404, {}),
+    ("auth.example", 200, {"outage": True}),
+])
+async def test_only_a_real_outage_at_the_same_issuer_defers_sign_in(signed_in, host, status, extra):
+    issuer = f"https://{host}"
+    signed_in.routes["mcp.example", PRM] = Answer.json({"authorization_servers": [issuer]})
+    changed = Answer.json(_metadata(issuer=issuer, token_endpoint=issuer + "/other",
+                                    registration_endpoint=None, **extra))
+    signed_in.routes[host, ASM] = changed if status == 200 else Answer.json({}, status)
+    signed_in.routes[host, "/.well-known/openid-configuration"] = changed
+    assert await oauth.get_valid_token("service") is None
+    assert all(r["method"] == "GET" for r in signed_in.requests)
+    assert await asyncio.to_thread(oauth.oauth_status, "service") == "service_changed"
+
+
 @pytest.mark.parametrize("lang,words", [
     ("en", ("Sign in again", "different sign-in service")),
     ("ar", ("سجّل الدخول من جديد", "خدمة تسجيل دخول مختلفة")),

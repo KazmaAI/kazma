@@ -114,7 +114,7 @@ class TestMCPClientAuth:
             auth={"type": "bearer", "token": "sekrit"},
             headers={"X-Extra": "1"},
         )
-        with patch("httpx.AsyncClient") as mock_cls:
+        with patch("kazma_core.mcp.manager._MCPClient") as mock_cls:
             mock_cls.return_value = MagicMock()
             await client._connect_sse(cfg)
             mock_cls.assert_called_once()
@@ -132,7 +132,7 @@ class TestMCPClientAuth:
             url="http://example.invalid",
             auth={"type": "header", "name": "X-Api-Key", "value": "abc"},
         )
-        with patch("httpx.AsyncClient") as mock_cls:
+        with patch("kazma_core.mcp.manager._MCPClient") as mock_cls:
             mock_cls.return_value = MagicMock()
             await client._connect_sse(cfg)
             headers = mock_cls.call_args.kwargs["headers"]

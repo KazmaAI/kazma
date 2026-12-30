@@ -73,6 +73,16 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+
+class _MCPClient(httpx.AsyncClient):
+    """Replace only HTTPX's direct transport. Its environment proxy mounts stay intact."""
+
+    def _init_transport(self, *, transport=None, **kwargs):
+        from kazma_core.security.ssrf_pin import PinHostAsyncTransport
+
+        return PinHostAsyncTransport({}, server_host=self.base_url.raw_host.decode("ascii"), **kwargs)
+
+
 #: How long a stdio MCP server may take to exit after ``terminate()`` before
 #: it is killed.
 #:
@@ -1948,7 +1958,7 @@ class AsyncMCPManager:
         elif auth.get("type") == "header" and auth.get("name") and auth.get("value"):
             headers[auth["name"]] = auth["value"]
 
-        http = httpx.AsyncClient(
+        http = _MCPClient(
             base_url=url,
             headers=headers,
             timeout=timeout,
@@ -2308,7 +2318,7 @@ class AsyncMCPManager:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
-        http = httpx.AsyncClient(
+        http = _MCPClient(
             base_url=url,
             headers=headers,
             timeout=timeout,
