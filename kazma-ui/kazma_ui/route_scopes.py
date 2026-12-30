@@ -284,8 +284,8 @@ ROUTE_SCOPE_RULES: tuple[tuple[Pattern, str], ...] = (
     ("/api/swarm/dispatch$", SPACE),
     ("/api/swarm/approvals", SPACE),
     ("/api/swarm/status$", SPACE),
-    # Research sessions and reports. The acquisition status is the install's
-    # allowance, and names one research job's report when asked by its id.
+    # Acquisition status shows this space's jobs and requests. Install
+    # figures are for admins. A report link belongs to a job in this space.
     ("/research$", SPACE),
     ("/api/research", SPACE),
     ("/council$", SPACE),
