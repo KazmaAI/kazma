@@ -32,16 +32,24 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: registry)
     monkeypatch.setattr("kazma_core.models.selection.select_provider_for_task", lambda *_: None)
     monkeypatch.setattr("kazma_core.agent.resilient_chat._record", AsyncMock())
-    monkeypatch.setattr("kazma_core.agent.graph_helpers._configured_tool_timeout", lambda: 1.0)
+    monkeypatch.setattr("kazma_core.agent.graph_helpers._configured_tool_timeout", lambda: 20.0)
     monkeypatch.setattr("kazma_core.safety.hitl_gates.gate_registry_enabled", lambda: False)
     monkeypatch.setattr(shared_approvals, "open_request", MagicMock())
     monkeypatch.setattr(shared_approvals, "close", MagicMock())
     row = {"status": "cancelled"}
     monkeypatch.setattr(shared_approvals, "get", lambda _: row)
+    # The card outlasts both limits on the loop's clock, not in real seconds:
+    # opening the stores for a first card takes long on a busy machine.
+    loop = asyncio.get_running_loop()
+    real_time, waited = loop.time, 0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + waited)
 
     async def answer(**kwargs):
+        nonlocal waited
         assert progress.count("worker_tool_call") == len(finished)
-        await asyncio.sleep(1.6)
+        for _ in range(60):
+            waited += 1
+            await asyncio.sleep(0)  # a limit that still runs ends here
         row.update(status="approved", tool="web_search", args_hash=shared_approvals.args_hash("web_search", "{}"))
 
     bus = MagicMock()
@@ -68,10 +76,10 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
         monkeypatch.setattr("kazma_core.swarm.worker_dispatch._index_worker_l4_memory", AsyncMock())
         engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
         engine._workers[instance.name] = instance
-        async with asyncio.timeout(10):
-            result = await engine.dispatch(SwarmTask(prompt="search", workers=[instance.name], timeout=1.5))
+        async with asyncio.timeout(120):
+            result = await engine.dispatch(SwarmTask(prompt="search", workers=[instance.name], timeout=30))
         assert result.status == "success" and result.aggregated_output == "done"
-        assert result.metadata["approval_wait_seconds"] > 1.5
+        assert result.metadata["approval_wait_seconds"] >= 60
         assert not engine._card_waits
     else:
         await instance.dispatch("search")

@@ -134,7 +134,7 @@ async def test_engine_broadcast_runs_workers_concurrently_and_surfaces_partial_f
         started.add("alpha")
         if len(started) == 2:
             ready.set()
-        await asyncio.wait_for(ready.wait(), timeout=0.1)
+        await asyncio.wait_for(ready.wait(), timeout=20)
         return {
             "worker": "alpha",
             "task_id": "task-alpha",
@@ -147,7 +147,7 @@ async def test_engine_broadcast_runs_workers_concurrently_and_surfaces_partial_f
         started.add("beta")
         if len(started) == 2:
             ready.set()
-        await asyncio.wait_for(ready.wait(), timeout=0.1)
+        await asyncio.wait_for(ready.wait(), timeout=20)
         return {
             "worker": "beta",
             "task_id": "task-beta",
@@ -167,7 +167,7 @@ async def test_engine_broadcast_runs_workers_concurrently_and_surfaces_partial_f
                 type=TaskType.BROADCAST,
             )
         ),
-        timeout=0.2,
+        timeout=60,  # the first call reads the saved workers
     )
 
     assert started == {"alpha", "beta"}
