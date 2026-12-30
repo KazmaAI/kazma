@@ -143,12 +143,16 @@ NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. The STT provider
 `nvidia` needs the address of a Speech NIM in `voice.stt_base_url` (else
 `NVIDIA_ASR_URL` or `NVIDIA_STT_URL` in the environment).
 
-**When the chosen provider cannot transcribe** (it has no key or address, is not
-installed, or fails), the web chat, Discord, Slack and WhatsApp try OpenAI and
-then Groq, if Kazma has a key for them. This holds for the local
-`faster-whisper` too: a recording it fails on then leaves your computer. To keep
-every recording at home, choose `faster-whisper` and give Kazma no OpenAI or
-Groq key. Telegram uses only the provider you chose.
+**To keep recordings local**, choose `faster-whisper` or a Speech NIM on this
+computer or your own network. Leave **Use the cloud when the local service
+isn't available** off in **Settings → Voice** (the default). If the service
+fails or its name is unknown, Kazma stops and tells you what to do.
+If you set a LiveKit server, live voice also sends your microphone to it.
+
+With that switch on, or when you choose a cloud service, the web chat,
+Discord, Slack and WhatsApp can try OpenAI and then Groq with their own keys.
+They skip NVIDIA if it has no speech address. Telegram uses the chosen
+service alone. Silence never goes to another service.
 
 ### STT (speech-to-text) providers
 
@@ -183,8 +187,9 @@ stays in text.
 | WhatsApp | Voice note or audio file transcribed → text | Text reply, no automatic voice note |
 | Web UI | `POST /api/voice/stt` | Explicit `POST /api/voice/tts` / live `/ws/voice` (not gated by platform `tts_reply`) |
 
-> If a voice note cannot be turned into text, Telegram tells you so in the chat.
-> Discord, Slack and WhatsApp hand the note to the agent as a file instead, and
+> If local transcription fails with cloud use off, every chat app tells you
+> and keeps the note out of the agent. For other failures Telegram tells you,
+> while Discord, Slack and WhatsApp hand the note to the agent as a file and
 > do the same while **Voice Subsystem** is off. Telegram then skips a voice note
 > sent without a caption.
 

@@ -165,6 +165,7 @@ SCOPE_RULES: tuple[_ScopeRule, ...] = (
     _ScopeRule("research.", INSTALL, "research settings (each space's papers index is its own)"),
     _ScopeRule("runs.", INSTALL, "the run supervisor's automatic first steps"),
     _ScopeRule("safety.", INSTALL, "approval and safety settings"),
+    _ScopeRule("safety.cloud_when_local_unavailable", INSTALL, "permission to use cloud services"),
     _ScopeRule("security.", INSTALL, "the sign-in secret, the disclosure key, the execution policy"),
     _ScopeRule("security.tool_integrity", INSTALL,
                "whether this machine's tools run at Windows' Low integrity level "

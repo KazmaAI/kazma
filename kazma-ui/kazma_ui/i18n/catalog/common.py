@@ -1265,8 +1265,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "WAV (uncompressed)",
     },
     "voice.master_help": {
-        "ar": "المفتاح الرئيسي لـ STT/TTS. المفاتيح من الإعدادات ← المزودون (نفس بطاقة OpenAI/Groq). هنا تختار كيف تسمع كاظمه وتتكلم — لا تضع Whisper كنموذج محادثة.",
-        "en": "Master switch for STT/TTS. API keys come from Settings → Providers (the same OpenAI/Groq card). This tab only picks how Kazma hears and speaks — never set Whisper as the chat model.",
+        "ar": "يتحكم هذا الخيار في الرسائل الصوتية في تطبيقات المحادثة. يبقى الصوت متاحًا في المتصفح حتى عند إيقافه.",
+        "en": "This switch controls voice notes in chat apps. You can still use voice in the browser when it's off.",
     },
     "voice.keys_help": {
         "ar": "مفاتيح API مشتركة مع المزودين. نماذج الكلام (Whisper) ليست نماذج محادثة — اختبار المزود على /chat/completions سيرفضها عن قصد.",
@@ -1331,6 +1331,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "voice.stt_nvidia_help": {
         "ar": "NVIDIA Whisper هو Speech NIM (مستضاف ذاتياً)، وليس نموذج محادثة. عيّن عنوان ASR أدناه، أو استخدم groq/openai لـ STT السحابي.",
         "en": "NVIDIA Whisper is a Speech NIM (self-hosted), not a chat model on integrate.api.nvidia.com. Set the ASR base URL below, or use groq/openai for cloud STT.",
+    },
+    "voice.cloud_when_local_unavailable": {
+        "en": "Use the cloud when the local service isn't available",
+        "ar": "استخدام السحابة عند تعذّر الوصول إلى الخدمة المحلية",
+    },
+    "voice.cloud_help": {
+        "en": "If a speech service on your computer or network fails, Kazma tells you and sends the recording nowhere else. Turn this on to let Kazma try OpenAI and then Groq.",
+        "ar": "إذا تعطّلت خدمة الصوت في جهازك أو شبكتك، تخبرك كاظمه ولا ترسل التسجيل إلى أي جهة أخرى. فعّل هذا الخيار لتجرّب كاظمه OpenAI ثم Groq.",
+    },
+    "voice.local_unavailable": {
+        "en": "The speech service you chose isn't available, so your recording couldn't be transcribed. It was not sent anywhere else. Start the service or choose another in Settings → Voice.",
+        "ar": "خدمة الصوت التي اخترتها غير متاحة، فتعذّر تحويل تسجيلك إلى نص. لم يُرسَل التسجيل إلى أي جهة أخرى. شغّل الخدمة أو اختر خدمة أخرى من الإعدادات ← الصوت.",
     },
     "voice.stt_provider": {
         "ar": "مزوّد STT",

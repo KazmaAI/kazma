@@ -66,8 +66,13 @@ __all__ = ["handle_voice_websocket"]
 _ALLOWED_SAMPLE_RATES = frozenset({8000, 16000, 24000, 48000})
 
 
-def _public_stt_hint(err: str) -> str:
+def _public_stt_hint(err: str, lang: str = "") -> str:
     """Operator-safe STT failure line. Never dump HTTP bodies."""
+    from kazma_core.voice.stt import LOCAL_UNAVAILABLE
+    from kazma_ui import i18n
+
+    if err == LOCAL_UNAVAILABLE:
+        return i18n.t(LOCAL_UNAVAILABLE, lang or i18n.current_language())
     low = (err or "").lower()
     if "asr" in low or "speech nim" in low or "stt_base_url" in low:
         return (
@@ -368,6 +373,8 @@ def _voice_settings() -> dict[str, str]:
         "tts_provider": "",
         "tts_voice": "",
     }
+    from kazma_core.voice.stt import UNREADABLE
+
     try:
         from kazma_core.config_store import get_config_store
 
@@ -377,7 +384,7 @@ def _voice_settings() -> dict[str, str]:
             if val is not None and str(val).strip() and str(val).strip().lower() != "none":
                 out[key] = str(val).strip()
     except Exception:
-        pass
+        out["stt_provider"] = UNREADABLE  # a recording goes to no service that nobody chose
     return out
 
 
@@ -447,6 +454,8 @@ async def _process_utterance(
         # every pause. Only surface a real provider failure (no key, HTTP).
         err = get_last_error()
         if err:
+            from kazma_ui import page_language
+
             logger.warning("[ws-voice] STT provider failed: %s", err)
             # One toast per socket — a 400 on every pause is unusable.
             if stt_alerted is None or not stt_alerted.get("told"):
@@ -454,7 +463,7 @@ async def _process_utterance(
                     stt_alerted["told"] = True
                 await _ws_send(websocket, {
                     "type": "error",
-                    "content": _public_stt_hint(err),
+                    "content": _public_stt_hint(err, page_language.cookie_value(websocket) if hasattr(websocket, "cookies") else ""),
                 })
         else:
             logger.debug("[ws-voice] no speech in %.1fs segment", duration)
