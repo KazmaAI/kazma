@@ -69,7 +69,7 @@ from datetime import MAXYEAR, MINYEAR, UTC, date, datetime, timedelta
 from typing import Any
 
 __all__ = ["TIME_AFTER_EN", "TimeAsk", "is_weekday", "present_ar_words", "read_time", "says_day", "says_to_come",
-           "says_today_or_yesterday", "event_date"]
+           "says_today_or_yesterday", "event_date", "asks_first_occurrence"]
 
 DAY = 86400.0
 
@@ -1052,6 +1052,26 @@ def _take_specific(original: str, text: str, today: datetime, now: float, took: 
         took(start, end, (original if original.isascii() else text)[at:stop])
         return text[:at] + text[stop:]
     return text
+
+
+_FIRST_EN = re.compile(
+    r"\b(?:(?:first(?:[ -]ever)?|earliest) (?:time|visit|trip|flight|journey|meeting|appointment|purchase|concert|ride|run)"
+    r"|(?:did|have|had|has|when|where|since|day|year) (?:i|we|you|they|he|she) first [a-z]+"
+    r"|when did (?:my |our )?[a-z]+ first [a-z]+|when was (?:my|our) first [a-z]+|first (?:date|day|year) (?:i|we))\b")
+_FIRST_AR = re.compile(
+    r"\b(?:لاول مره|اول (?:مره|زياره|سفره|رحله|لقاء|موعد|شراء|حفله|تجربه)"
+    r"|(?:المره|الزياره|السفره|الرحله|الحفله|التجربه|زيارتي|سفرتي|رحلتي|تجربتي) الاولي"
+    r"|(?:اللقاء|الموعد|لقايي|موعدي) الاول|اول (?!شي)(?:\w+ ){1,2}(?:لي|لنا)|متي (?:اول ما|كانت الاولي))\b")
+#: "After my first trip": the first one is known, the question is about another. "Is my first": one to come.
+_PAST_THE_FIRST = re.compile(
+    r"\b(?:(?:after|before) (?:(?:my|our|the|that) )?(?:very )?first|(?:is|are) (?:my|our|the) first"
+    r"|(?:بعد|قبل|عقب) (?:\w+ )?(?:اول|الاول|الاولي))\b")
+
+
+def asks_first_occurrence(question: str) -> bool:
+    """'First' with an event or before a verb, never a bare ordinal."""
+    text = _folded(question)
+    return bool(_FIRST_EN.search(text) or _FIRST_AR.search(text)) and not _PAST_THE_FIRST.search(text)
 
 
 def read_time(question: str, *, now: float, zone: Any, past: bool | None = None) -> TimeAsk | None:
