@@ -270,9 +270,8 @@ def _evidence(text: str, names: frozenset[str] | None) -> tuple[set[str], dict[t
     segments = _FIGURE.split(light)
     evidence = set(segments[1::2])
     words = _counts(text_words(re.sub(r"(?<=\d)(?=[^\W\d_]{2})", " ", _DOM_EN.sub(r"\1", " ".join(segments[::2])))))
-    # A capitalized name can include a search stopword or end in s.
-    # Check the end separately: a trailing digit must not force a rescan
-    # from every capital in a long run.
+    # A capitalized name can include a search stopword or end in s. Check the end separately: a trailing digit
+    # must not force a rescan from every capital in a long run.
     proper = {part.lower() for group in re.finditer(r"\b[A-Z][a-z]++(?:[ \t]++[A-Z][a-z]++)++", text)
               if not re.match(r"\w", text[group.end():group.end() + 1])
               for part in group.group().split() if part.lower() not in {"the", "a", "an"}}
@@ -899,8 +898,9 @@ HOME_AFTER_PLACE = re.compile(r"(?: (?:is (?:my|our) home|and (?:i|we) live ther
 
 _REPLACEMENT = re.compile(r"\b(?:i mean|i meant|اقصد|قصدي|اعني|بل)\b")
 _CLAUSE = re.compile(r"[^.,،;؛!?؟\n]++[.,،;؛!?؟\n]*")
-# Names of a fact that a denied sentence states: "I can't eat nuts" is allergic_to.
-_DENIAL_NAMES = re.compile(r"(?:^|_)(?:not|no|never|dislike|hate|avoid|allergic|intolerant)(?=s?(?:_|$))")
+# Names of a fact that a denied sentence states: "I can't eat nuts" is allergic_to. The second kind can be denied itself.
+_DENIAL_NAMES = re.compile(r"(?<![a-z])(?:(?:can)?not|never|no(?=[ _])|ha(?:s|ve)[ _]no|(?:do|does|did|can)n?'?t|former(?:ly)?|previously|used[ _]to|ex|quit|stopped|left|without)(?![a-z])")
+_DENIABLE = re.compile(r"dislik|(?<![a-z])hate|avoid|allerg|intoleran|restrict|حساسي|تحسس|كره|تجنب")
 
 
 def _affirmed(mine: str) -> str:
@@ -955,8 +955,7 @@ def _affirmed(mine: str) -> str:
                 folded = _folded(clause)
         marker = _REPLACEMENT.search(folded)
         if marker and folded[:marker.start()].strip() not in {"", "no", "لا", "actually"}:
-            # No punctuation before "I mean". Locate it by word number
-            # because folding can remove marks and collapse spaces.
+            # No punctuation before "I mean": find it by word number, as folding can remove marks and collapse spaces.
             marker_index = len(folded[:marker.start()].split())
             clause = clause.split(maxsplit=marker_index)[-1]
         elif clauses and (marker or (pending and len(previous) == 2 and words[:2] == previous)
@@ -1008,9 +1007,10 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = (),
         if separated.split() == mine.split():
             mine = separated
     word = _address(str(value or "").strip())
-    denial = _DENIAL_NAMES.search(predicate.lower())  # "I'm not allergic to nuts" states none
-    if not (most or denial and denial[0].strip("_") not in mine.lower() or any(_negates(bit, bit) for bit in word.split())):
-        mine = _affirmed(mine)
+    if not (most or any(_negates(bit, bit) for bit in word.split())):
+        fact_name, affirmed = predicate.lower(), _affirmed(mine)  # "I'm not allergic to nuts" denies the name itself
+        own_name = _DENIABLE.findall(mine.lower()) == _DENIABLE.findall(affirmed.lower())
+        mine = mine if (own_name if _DENIABLE.search(fact_name) else _DENIAL_NAMES.search(fact_name)) else affirmed
     lower = word.lower()
     if word.isascii() and word.isalpha() and (word.istitle() or lower in _EN_STOPWORDS or lower == "mark"):
         # A capital on a sentence opener alone does not establish a name.

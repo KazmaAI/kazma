@@ -299,8 +299,8 @@ def test_which_words_the_person_affirms(value, said, held):
 
 
 @pytest.mark.parametrize(("value", "name", "said"), [
-    ("fried pork", "dislikes", "I don't eat fried pork"), ("القهوة", "avoids", "ما أشرب القهوة"),
-    ("peanuts", "allergic_to", "Remember I can't eat peanuts")])
+    ("fried pork", "dislikes", "I don't eat fried pork"), ("القهوة", "avoids", "ما أشرب القهوة"), ("peanuts", "allergic_to", "Remember I can't eat peanuts"),
+    ("nuts", "allergic_to", "Remember I can't eat nuts, I'm allergic"), ("coffee", "does_not_like", "I do not like coffee"), ("زين", "former_employer", "ما عدت اشتغل في زين")])
 def test_a_denied_or_an_ended_fact_is_the_persons_word(value, name, said):
     from kazma_core.memory import belief_extractor as reader, outside_relabel, provenance
     likes, ended = _users(value, "likes")[0], {**_users(value, "likes")[0], "ended": True}
@@ -308,9 +308,9 @@ def test_a_denied_or_an_ended_fact_is_the_persons_word(value, name, said):
     assert filed == ["llm_inferred", "llm_inferred", None]
     assert reader._said_by_the_user(likes, "llm_inferred", said, {}, answer_text=value) == "llm_inferred"
     assert outside_relabel._from_outside(likes, said, []) is None
-    tool = [provenance.agent_write_source(value, said, read_outside=True, predicate=p) == "outside_text" for p in (name, "likes")]
-    assert tool == [False, True]
-    assert provenance.agent_write_source("nuts", "I'm not allergic to nuts", read_outside=True, predicate="allergic_to") == "outside_text"
+    for v, n, t, outside in ((value, name, said, False), (value, "likes", said, True), ("nuts", "allergic_to", "I'm not allergic to nuts", True),
+                             ("المكسرات", "allergic_to", "ما عندي حساسية من المكسرات", True)):
+        assert (provenance.agent_write_source(v, t, read_outside=True, predicate=n.replace("_", " ")) == "outside_text") is outside  # spaces: as the tool
 
 
 def test_a_gulf_arabic_statement_beside_a_file_is_the_users(mem):
