@@ -23,6 +23,8 @@ const vm = require("vm");
 const jsDir = path.join(__dirname, "..", "..", "kazma-ui", "kazma_ui", "static", "js");
 const MIXINS = ["settings_core.js", "settings_hub.js", "settings_agent.js",
   "settings_integrations.js", "settings_ops.js"];
+const memorySettings = { merge_knowledge_into_chat: true, explain_recall: true, smart_search: false,
+  max_pages: 100, page_ceiling: 10000 };
 
 // Methods that check a required field first; with the component's initial
 // (empty) data they refuse before any request, which is correct.
@@ -88,7 +90,10 @@ function load(patch, refuse) {
     }
     vm.runInNewContext(guard, sb, { filename: "auth-guard.js" });
   } else {
-    sb.kazmaSave = async (url) => { calls.push(String(url)); return answer; };
+    sb.kazmaSave = async (url) => {
+      calls.push(String(url));
+      return url === "/api/settings/memory/merge-kb" ? { ...answer, ...memorySettings, smart_search: true } : answer;
+    };
   }
   sb.kazmaConfirm = async () => true;
   sb.kazmaAlert = async () => undefined;
@@ -129,11 +134,17 @@ async function runSaves(patch, only, refuse) {
     // the server during this one.
     const { sb, toasts, calls } = load(patch, refuse);
     const app = sb.settingsApp();
+    const args = [];
+    if (name === "saveMemoryKbMerge") {
+      app.applyMemoryKbMerge(memorySettings);
+      app.memoryKb.smart_search = true;
+      args.push("smart_search");
+    }
     let threw = null;
     let settled = false;
     try {
       await Promise.race([
-        Promise.resolve(app[name]()).then(() => { settled = true; }),
+        Promise.resolve(app[name](...args)).then(() => { settled = true; }),
         new Promise((r) => setTimeout(r, 3000)),
       ]);
     } catch (e) {
@@ -153,6 +164,8 @@ async function runSaves(patch, only, refuse) {
 
 (async () => {
   const results = await runSaves();
+  ok("the loaded memory card really saved", results.saveMemoryKbMerge.calledServer &&
+    results.saveMemoryKbMerge.successes.length === 1);
   const names = Object.keys(results);
   ok("the component has save methods (the scan works)", names.length >= 30, names);
   for (const name of Object.keys(VALIDATES)) {
@@ -180,6 +193,8 @@ async function runSaves(patch, only, refuse) {
   // Knowledge audit KB-S10: a server that refuses every write with a 200
   // {"ok": false}. No save may say it saved.
   const refused = await runSaves(undefined, undefined, true);
+  ok("the loaded memory card reports a refusal", refused.saveMemoryKbMerge.calledServer &&
+    refused.saveMemoryKbMerge.errors.length === 1);
   for (const name of Object.keys(refused)) {
     const r = refused[name];
     if (VALIDATES[name] || !r.calledServer) continue;
