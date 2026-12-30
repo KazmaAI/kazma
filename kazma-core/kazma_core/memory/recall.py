@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from kazma_core.memory import outside_source
+from kazma_core.memory import fact_days, outside_source
 from kazma_core.memory.episode_text import (
     display_at,
     display_parts,
@@ -70,6 +70,7 @@ from kazma_core.memory.limits import (
     RECALL_OTHER_SHOW,
     RECALL_OTHER_STEP,
 )
+from kazma_core.memory.time_words import TimeAsk
 from kazma_core.memory.vector_engine import BELIEF_ACTIVE_SQL, RECALLABLE_TIERS
 from kazma_core.observability.log_words import error_for_log
 from kazma_core.spaces.scope import space_named_or_bound
@@ -454,7 +455,7 @@ def recall(
                             or asks_about_time(query))
     if not result.failed and not result.empty:
         _keep_sides(result, query, conn=conn, tenant_id=tenant_id, names=memo["names"])
-        _date_hits(result, conn=conn, tenant_id=tenant_id, now=now)
+        _date_hits(result, conn=conn, tenant_id=tenant_id, now=now, ask=ask)
         _mark_outside(result, conn=conn, tenant_id=tenant_id)
     return result
 
@@ -713,6 +714,37 @@ _IN_CONTEXT: contextvars.ContextVar[Any] = contextvars.ContextVar("kazma_recall_
 _LIST_GAP_FACTOR = 2.0
 
 
+@dataclass(frozen=True, slots=True)
+class _RecallTime(TimeAsk):
+    zone: Any
+    exact: bool
+
+
+def _exact_period(query: str, ask: TimeAsk, zone: Any) -> bool:
+    """Keep the old latitude for weeks, months, years, approximate times, a choice
+    of days and an install with no zone of its own (UTC is then a guess).
+    A qualifier must modify the time, not the topic ('yesterday about ...')."""
+    from datetime import UTC
+
+    from kazma_core.cron.scheduler import resolve_cron_timezone_name
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory import time_words
+
+    if zone is None or (zone is UTC and resolve_cron_timezone_name() not in (("UTC", "config"), ("UTC", "env"))):
+        return False
+    first = fact_days.today(ask.start, zone).isoformat()
+    if (ask.start, ask.end) in (fact_days.day_span(first[:7], zone), fact_days.day_span(first[:4], zone)):
+        return False
+    phrase = fold_for_search(ask.named).lower().partition(", ")[0]
+    if phrase.endswith(("last week", "past week", *time_words._LAST_WEEK_AR)) or any(
+            p.fullmatch(phrase) for p in (time_words._AGO_EN, time_words._AR_AGO, time_words._AR_AGO_SINCE)):
+        return False
+    before, _, after = " ".join(fold_for_search(query).lower().split()).partition(phrase)
+    modifier = before.rstrip().removesuffix("talk about").rstrip().rpartition(" ")[2]
+    return (modifier not in {"around", "about", "maybe", "or", "and", "حوالي", "تقريبا", "قرابه", "يمكن", "او", "ولا"}
+            and not after.lstrip(" ؟?.,،").startswith(("or ", "and ", "تقريبا", "او ", "ولا ", "واول", "وقبل")))
+
+
 def _time_ask(query: str, now: float | None) -> Any:
     """``time_words.read_time`` for *query* at *now*, in the operator's zone;
     None when it names no time, or the zone cannot be read (a WARNING: recall
@@ -720,7 +752,12 @@ def _time_ask(query: str, now: float | None) -> Any:
     from kazma_core.memory.time_words import read_time
 
     try:
-        return read_time(query, now=time.time() if now is None else float(now), zone=_memory_zone())
+        zone = _memory_zone()
+        ask = read_time(query, now=time.time() if now is None else float(now), zone=zone)
+        if ask is None or not ask.period:
+            return ask
+        return _RecallTime(ask.start, ask.end, ask.history, ask.said, ask.words, ask.named,
+                           zone, _exact_period(query, ask, zone))
     except (ValueError, OverflowError, OSError):
         logger.warning("[recall] the question's time words could not be read", exc_info=True)
         return None
@@ -899,7 +936,7 @@ def _event_label(meta: dict[str, Any], today: str) -> str:
 
 
 def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_id: str,
-               now: float | None = None) -> None:
+               now: float | None = None, ask: Any = None) -> None:
     """Put the dates on what recall shows: ``said_on`` on each turn,
     ``since`` on each fact, and ``before`` (the value it replaced, with its
     months) on a single-valued fact, with the conversations that said each
@@ -932,7 +969,8 @@ def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_
             if conn is None:
                 return
         ids = [h.id for h in result.beliefs]
-        waiting = _waiting_changes(conn, ids, tenant_id)
+        statements = _exact_statements(ask)
+        waiting = {} if statements else _waiting_changes(conn, ids, tenant_id)
         dates = _fact_dates(conn, ids, tenant_id)
         said_in = _stated_in(conn, {where for row in dates.values() if row[2] is not None for where in row[6:8]},
                              tenant_id)
@@ -942,7 +980,6 @@ def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_
     finally:
         if own and conn is not None:
             conn.close()
-    from kazma_core.memory import fact_days
     from kazma_core.memory.provenance import USER_SOURCES
 
     today = fact_days.today(time.time() if now is None else float(now), zone).isoformat()
@@ -970,6 +1007,8 @@ def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_
             # The user's own fact, with a day the model read (its line is not
             # tagged as Kazma's reading, the day is).
             hit.metadata["day_read"] = True
+        if statements and not _in_period(start, (ask.start, ask.end)):
+            continue
         if value is not None and (kind or (hit.metadata or {}).get("predicate_type")) in ("functional", "state"):
             span = " to ".join(m for m in (_month_of(start, zone), _month_of(end, zone)) if m)
             hit.metadata["before"] = f"{value} ({span})" if span else str(value)
@@ -1746,7 +1785,7 @@ def _primary_period_rows(query: str, tenant_id: str, limit: int) -> list[dict[st
     ask = _ASK.get()
     if ask is None or not ask.period:
         return []
-    window = (ask.start - _PERIOD_MARGIN_S, ask.end + _PERIOD_MARGIN_S)
+    window = _statement_window(ask)
     rows = (search_state_episodes(" ".join(_search_words(query, asked=query)), tenant_id=tenant_id,
                                   limit=limit * 3, strict=True, between=window)
             + state_episodes_between(*window, tenant_id=tenant_id, limit=_PERIOD_TURNS))
@@ -2078,14 +2117,18 @@ def _merge_remote_state_hits(
     bel_floor = min((h.score for h in beliefs), default=1.0)
 
     seen_ep = {h.id for h in episodes}
+    ask = _ASK.get()
     if len(episodes) < limit:
         remote = search_state_episodes(" ".join(_search_words(query, asked=query)), tenant_id=tenant_id,
-                                       limit=limit * 2, strict=True)
+                                       limit=limit * 2, strict=True,
+                                       between=_statement_window(ask) if _exact_statements(ask) else None)
         held = _locally_forgotten({str(r["id"]): r for r in remote if r.get("id")},
                                    tenant_id=tenant_id, local_conn=local_conn)
         for i, row in enumerate(remote):
             eid = str(row.get("id") or "")
             if not eid or eid in seen_ep or eid in held or not written_elsewhere(row):
+                continue
+            if ask and ask.said and not _in_period(row.get("created_at"), _statement_window(ask)):
                 continue
             text, shown = _state_episode_texts(row)
             if not text:
@@ -2128,6 +2171,8 @@ def _merge_remote_state_hits(
         for i, row in enumerate(remote_b):
             bid = str(row.get("id") or "")
             if not bid or bid in seen_b or bid in held_b or not written_elsewhere(row):
+                continue
+            if ask and ask.period and not _held_in(row, ask):
                 continue
             hit = _state_belief_hit(row, bel_floor * 0.5 / (i + 1), explain=explain, weak=True)
             # A fact: its words as written, as ``_rank_by_evidence`` reads a fact's.
@@ -2411,10 +2456,13 @@ def _list_siblings(conn: sqlite3.Connection, tenant_id: str, query: str, ranked:
     keep = _BELIEF_KEEP.get()
     asked = _named_by(query)
     whole_kind, of_the_question = _asks_the_kind(query)
+    ask = _ASK.get()
     for best in ranked[:_LIST_SIBLINGS_OF]:
         row = rows.get(best.id)
         sub, pred = _field(row, "subject"), _field(row, "predicate")
         if not sub or not pred or _field(row, "valid_until") is not None:
+            continue
+        if keep is not None and not keep(str(sub)):
             continue
         try:
             found = [str(r[0]) for r in conn.execute(
@@ -2428,12 +2476,12 @@ def _list_siblings(conn: sqlite3.Connection, tenant_id: str, query: str, ranked:
             logger.debug("[recall] a fact's siblings could not be read", exc_info=True)
             continue
         fresh = _hydrate_beliefs(conn, [bid for bid in (*found, *kin) if bid not in seen], tenant_id)
-        fresh = [r for r in fresh if _field(r, "predicate") == pred or whole_kind(pred) or of_the_question(r)]
+        fresh = [r for r in fresh if _field(r, "subject") == sub
+                 and (not ask or not ask.period or _held_in(r, ask))
+                 and (_field(r, "predicate") == pred or whole_kind(pred) or of_the_question(r))]
         for sib in sorted(fresh, key=lambda r: (_field(r, "predicate") == pred, asked(r), _told_or_happened(r),
                                                 str(r["id"])), reverse=True):
             sid, key = str(sib["id"]), _event_of(sib)
-            if keep is not None and not keep(str(_field(sib, "subject") or "")):
-                continue
             rows[sid] = sib
             seen.add(sid)
             hit = RecallHit(id=sid, content=_format_belief_text(sib), score=best.score, kind="belief",
@@ -2490,8 +2538,6 @@ def _of_the_same_list(conn: sqlite3.Connection, tenant_id: str, subject: str, pr
 
 def _told_or_happened(row: Any) -> float:
     """When the event *row* happened, else when the fact was told."""
-    from kazma_core.memory import fact_days
-
     day = fact_days.event_day(fact_days.metadata_of(_field(row, "metadata_json")))
     span = fact_days.day_span(day, _memory_zone()) if day else None
     return span[0] if span is not None else float(_field(row, "valid_from") or 0.0)
@@ -2532,44 +2578,40 @@ def _belief_history(conn: sqlite3.Connection, tenant_id: str, ids: list[str]) ->
     return {str(r["id"]): r for r in rows}
 
 
-def _started_at(row: Any) -> float | None:
-    """When a fact began by its turn's own words (``metadata.started``, C2),
-    as the start of that day, month or year; None when it names none."""
-    import json
-    from datetime import UTC, datetime
+def _started_at(row: Any, zone: Any = None) -> float | None:
+    """First local instant of the day, month or year named by the fact."""
+    day = fact_days.metadata_of(_field(row, "metadata_json")).get("started")
+    span = fact_days.day_span(day, zone if zone is not None else _memory_zone()) if day else None
+    return span[0] if span else None
 
+
+def _in_period(at: Any, period: tuple[float, float], *, fact: Any = None, zone: Any = None) -> bool:
+    """A statement falls in [start, end). A lasting fact or event need only overlap it."""
+    start, end = period
     try:
-        started = str((json.loads(_field(row, "metadata_json") or "{}") or {}).get("started") or "")
+        when = float(at)
     except (TypeError, ValueError):
-        return None
-    parts = started.split("-")
-    try:
-        year = int(parts[0])
-        month = int(parts[1]) if len(parts) > 1 else 1
-        day = int(parts[2]) if len(parts) > 2 else 1
-        return datetime(year, max(1, min(12, month)), max(1, min(28, day)), tzinfo=UTC).timestamp()
-    except (ValueError, IndexError):
-        return None
+        return False
+    if fact is None:
+        return start <= when < end
+    until = _field(fact, "valid_until")
+    if until is not None and float(until) <= start:
+        return False
+    if (_field(fact, "predicate_type") or "set") == "set":
+        day = fact_days.event_day(fact_days.metadata_of(_field(fact, "metadata_json")))
+        span = fact_days.day_span(day, zone) if day else None
+        if span:
+            return span[0] < end and span[1] > start
+    began = _started_at(fact, zone)
+    return (began if began is not None else when) < end
 
 
 def _held_in(row: Any, ask: Any) -> bool:
-    """Whether the fact *row* was true during the question's period: from
-    when it began (its turn's own start, else when it was said) to when it
-    stopped (or now). An event is its day: "what did I buy last month" is not
-    what was bought before it (a planned one is the day it is planned for)."""
-    from kazma_core.memory import fact_days
-
-    if str(_field(row, "predicate_type") or "set") == "set":
-        day = fact_days.event_day(fact_days.metadata_of(_field(row, "metadata_json")))
-        span = fact_days.day_span(day, _memory_zone()) if day else None
-        if span is not None:
-            return span[0] < ask.end and span[1] > ask.start
-    began = float(_field(row, "valid_from") or 0.0)
-    started = _started_at(row)
-    if started is not None:
-        began = min(began, started)
-    ended = _field(row, "valid_until")
-    return began < ask.end and (ended is None or float(ended) > ask.start)
+    """Speech uses the statement time even for a fact with its own date."""
+    at = _field(row, "valid_from")
+    if getattr(ask, "said", False):
+        return _in_period(at, _statement_window(ask))
+    return _in_period(at, (ask.start, ask.end), fact=row, zone=getattr(ask, "zone", None) or _memory_zone())
 
 
 def _facts_in_time(ranked: list[RecallHit], rows: dict[str, Any], ask: Any) -> list[RecallHit]:
@@ -2582,8 +2624,6 @@ def _facts_in_time(ranked: list[RecallHit], rows: dict[str, Any], ask: Any) -> l
     if ask is None:
         return [h for h in ranked if _field(rows.get(h.id), "valid_until") is None]
     if ask.period:
-        if ask.said:
-            return [h for h in ranked if _in_period(_field(rows.get(h.id), "valid_from"), ask)]
         return [h for h in ranked if rows.get(h.id) is not None and _held_in(rows[h.id], ask)]
     if not ask.history:
         return [h for h in ranked if _field(rows.get(h.id), "valid_until") is None]
@@ -2920,7 +2960,7 @@ def _recall_episodes(
         # last week about my running" is answered by a race result that
         # holds neither word.
         held = {h.id for h in sparse}
-        for h in (_episode_fts(conn, q, tenant_id, limit * 3, between=(ask.start, ask.end))
+        for h in (_episode_fts(conn, q, tenant_id, limit * 3, between=_statement_window(ask))
                   + _period_turns(conn, tenant_id, ask)):
             if h.id not in held:
                 sparse.append(h)
@@ -2999,8 +3039,7 @@ def _recall_episodes(
     return _with_neighbours(conn, _dedup_gate(out)[:limit], tenant_id, compact=listing)
 
 
-#: A turn said this close to a period's edge is in it (a day either side):
-#: "in August" asked of a turn said late on 31 July in another zone.
+#: Allow for different zones only where the local period is uncertain.
 _PERIOD_MARGIN_S = 86400.0
 
 
@@ -3016,7 +3055,7 @@ def _period_turns(conn: sqlite3.Connection, tenant_id: str, ask: Any) -> list[Re
         rows = conn.execute(
             f"SELECT id FROM episodes WHERE tenant_id = ? AND tier IN {_TIER_SQL} "  # nosec B608 - fixed tier list
             "AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT ?",
-            (tenant_id, ask.start - _PERIOD_MARGIN_S, ask.end + _PERIOD_MARGIN_S, _PERIOD_TURNS),
+            (tenant_id, *_statement_window(ask), _PERIOD_TURNS),
         ).fetchall()
     except sqlite3.Error:
         logger.debug("[recall] the period's turns could not be read", exc_info=True)
@@ -3024,12 +3063,15 @@ def _period_turns(conn: sqlite3.Connection, tenant_id: str, ask: Any) -> list[Re
     return [RecallHit(id=str(r[0]), content="", score=0.0, source="period") for r in rows]
 
 
-def _in_period(at: Any, ask: Any) -> bool:
-    try:
-        when = float(at)
-    except (TypeError, ValueError):
-        return False
-    return ask.start - _PERIOD_MARGIN_S <= when < ask.end + _PERIOD_MARGIN_S
+def _exact_statements(ask: Any) -> bool:
+    """A plain ``TimeAsk`` carries no mark: not exact, as before."""
+    return bool(ask and ask.period and getattr(ask, "said", False) and getattr(ask, "exact", False))
+
+
+def _statement_window(ask: Any) -> tuple[float, float]:
+    if _exact_statements(ask):
+        return ask.start, ask.end
+    return ask.start - _PERIOD_MARGIN_S, ask.end + _PERIOD_MARGIN_S
 
 
 def _turns_in_time(hits: list[RecallHit], ask: Any) -> list[RecallHit]:
@@ -3040,7 +3082,7 @@ def _turns_in_time(hits: list[RecallHit], ask: Any) -> list[RecallHit]:
     June") shows the turns said in it first. No period: as ranked."""
     if ask is None or not ask.period or not hits:
         return hits
-    inside = [h for h in hits if _in_period((h.metadata or {}).get("at"), ask)]
+    inside = [h for h in hits if _in_period((h.metadata or {}).get("at"), _statement_window(ask))]
     if ask.said:
         return inside
     outside = [h for h in hits if h not in inside]
@@ -3130,6 +3172,7 @@ def _with_neighbours(conn: sqlite3.Connection, hits: list[RecallHit], tenant_id:
         # per hit; the C4 review: one for all of them refused past 998).
         wanted = [(lead[0], lead[1]) for hit in hits if (lead := leads.get(hit.id)) is not None and lead[0]]
         around: dict[str, dict[int, Any]] = {}
+        ask = _ASK.get()
         for chunk in _or_chunks(wanted):
             spans = " OR ".join("(session_id = ? AND turn_number BETWEEN ? AND ?)" for _ in chunk)
             for r in conn.execute(
@@ -3139,7 +3182,8 @@ def _with_neighbours(conn: sqlite3.Connection, hits: list[RecallHit], tenant_id:
                 (*(p for session, turn in chunk for p in (session, turn - 1, turn + _FOLLOWERS_PER_TURN)),
                  *RECALLABLE_TIERS, only, only),
             ).fetchall():
-                around.setdefault(str(r[6]), {})[int(r[1])] = r
+                if not _exact_statements(ask) or _in_period(r[7], _statement_window(ask)):
+                    around.setdefault(str(r[6]), {})[int(r[1])] = r
         for hit in hits:
             lead = leads.get(hit.id)
             if lead is None or not lead[0]:
@@ -3467,6 +3511,10 @@ def _rank_by_evidence(
     """
     from kazma_core.memory.query_terms import content_terms, coverage
 
+    ask = _ASK.get()
+    if kind != "summary" and _exact_statements(ask):
+        # A stronger match beyond midnight must not set the day's cutoff.
+        candidates = [c for c in candidates if _in_period(c.created_at, _statement_window(ask))]
     if not candidates:
         return []
     cov_weight, floor, strong, gap, recency_weight, standing_weight = _evidence_rules(kind)
@@ -4070,6 +4118,8 @@ def _project_weeks(conn: sqlite3.Connection, rows: list[Any]) -> dict[str, tuple
 
 def _overlaps(stretch: tuple[float, float], ask: Any) -> bool:
     """Whether a summary's stretch of time overlaps the question's period."""
+    if _exact_statements(ask) and ask.end - ask.start < stretch[1] - stretch[0]:
+        return False  # A whole week's summary cannot establish what was said on one day.
     return bool(ask is not None and ask.period
                 and stretch[0] < float(ask.end) and stretch[1] > float(ask.start))
 
@@ -4331,10 +4381,9 @@ def _episode_fts(
     match_q = _fts_match_query(query)
     if not match_q:
         return []
-    # *between*: only turns said in that period, with the margin of
-    # ``_in_period`` (a question's time words, part F).
+    # Apply the question's window before the keyword limit.
     period = "" if between is None else "AND e.created_at >= ? AND e.created_at < ?"
-    span = () if between is None else (between[0] - _PERIOD_MARGIN_S, between[1] + _PERIOD_MARGIN_S)
+    span = between or ()
     try:
         rows = conn.execute(
             f"""
@@ -4446,6 +4495,8 @@ def _belief_fts(
     match_q = _fts_match_words(words)
     if not match_q:
         return []
+    ask = _ASK.get()
+    start, end = (ask.start, ask.end) if _exact_statements(ask) else (None, None)
     try:
         return list(
             conn.execute(
@@ -4458,10 +4509,10 @@ def _belief_fts(
                 WHERE beliefs_fts MATCH ?
                   AND b.tenant_id = ?
                   AND b.valid_until IS NULL AND b.invalidated_at IS NULL
-                ORDER BY rank
+                ORDER BY (b.valid_from >= ? AND b.valid_from < ?) DESC, rank
                 LIMIT ?
                 """,
-                (match_q, tenant_id, limit),
+                (match_q, tenant_id, start, end, limit),
             ).fetchall()
         )
     except Exception:
