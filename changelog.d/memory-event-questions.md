@@ -2,5 +2,6 @@
 
 **Memory** · Questions about elapsed time now search for each event separately when the boundary is clear.
 
-An ambiguous comparison keeps the whole question together. Distances, prices,
-weights and phrases such as “first name” no longer trigger a time comparison.
+When more than one word could divide it, the events on each side of every such
+word are searched beside the whole question. Distances, prices, weights and
+phrases such as “first name” no longer trigger a time comparison.

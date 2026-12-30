@@ -91,12 +91,37 @@ def test_the_parts_name_each_event(question, first, second):
     ("كم يوم بين عمليتي وبين المراجعة؟", ["عمليتي", "المراجعه"]),
     ("كم يوم بين كسر يدي وفك الجبس؟", ["كسر يدي", "فك الجبس"]),
     ("منو وصل أول، أحمد ولا سالم؟", ["منو وصل اول", "احمد", "سالم"]),
-    ("كم يوم بين زراعة ورد وقطفه؟", []),
-    ("كم ساعة بين وصول وضحة وزواج وائل وسفر وفاء؟", []),
+    ("كم يوم بين زراعة ورد وقطفه؟", ["زراعه", "رد وقطفه", "زراعه ورد", "قطفه"]),
+    ("كم ساعة بين وصول وضحة وزواج وائل وسفر وفاء؟",
+     ["وصول وضحه", "زواج وايل وسفر وفاء", "وصول وضحه وزواج وايل", "سفر وفاء"]),
+    ("كم سنة بين عرس أختي وأخوي؟", ["عرس اختي", "اخوي"]),
+    ("كم يوم بين زيارة والدي ووالدتي؟", ["زياره والدي", "والدتي"]),
+    ("بأي ترتيب زرت أمي وخالتي؟", ["باي ترتيب زرت امي", "خالتي"]),
+    ("بأي ترتيب شريت الثلاجة والغسالة والفرن؟", ["باي ترتيب شريت الثلاجه", "الغساله", "الفرن"]),
+    ("بأي ترتيب كملت بايثون وجافا وروبي؟", ["باي ترتيب كملت بايثون", "جافا", "روبي"]),
+    ("بأي ترتيب جربت مطعم وردة ومطعم الشام؟", ["باي ترتيب جربت مطعم ورده", "مطعم الشام"]),
+    ("بأي ترتيب وظفت سارة ونورة؟", ["باي ترتيب وظفت ساره", "نوره"]),
+    ("بأي ترتيب كلمت المدير والمحاسب؟", ["باي ترتيب كلمت المدير", "المحاسب"]),
+    ("كم يوم بين شرا بصل وثوم وجزر وخيار وطبخهم؟", []),
+    ("بأي ترتيب كلمت خالد ووردان؟", ["باي ترتيب كلمت خالد", "وردان"]),
+    ("بأي ترتيب شفت بيروت ودبي؟", ["باي ترتيب شفت بيروت", "دبي"]),
+    ("بأي ترتيب شفت تايتنك و أفاتار؟", ["باي ترتيب شفت تايتنك", "افاتار"]),
+    ("بأي ترتيب كان موعد الأسنان وسفر لندن؟", ["باي ترتيب كان موعد الاسنان", "سفر لندن"]),
+    ("كم يوم بين زيارة وليد ونورة؟", ["زياره وليد", "نوره"]),
+    ("كم يوم بين خبر وفاة جارنا وعزاه؟", ["خبر وفاه جارنا", "عزاه"]),
+    ("كم يوم بين طلب ورق الجدران و تركيبه؟", ["طلب ورق الجدران", "تركيبه"]),
+    ("شكثر يوم بين طلب ورق الجدران وبين تركيبه؟", ["طلب ورق الجدران", "تركيبه"]),
+    ("شنو المدة بين طلعة وردان وطلعة وضاح؟", ["طلعه وردان", "طلعه وضاح"]),
+    ("ما الفرق الزمني بين الغداء مع وردان والسينما؟", ["الغداء مع وردان", "السينما"]),
+    ("بيني وبينك، شنو صار أول، العرس ولا السفر؟", ["شنو صار اول", "العرس", "السفر"]),
     ("How many hours were there between lunch and the show?", ["lunch", "the show"]),
     ("How many minutes between sunrise and my alarm?", ["sunrise", "my alarm"]),
     ("How much time elapsed between opening and closing?", ["opening", "closing"]),
-    ("How many hours between my call and dinner and bedtime?", []),
+    ("How many hours between my call and dinner and bedtime?", ["my call", "dinner", "bedtime"]),
+    ("Which came first, the flight between Doha and Cairo or the wedding?",
+     ["Which came first", "the flight", "Doha", "Cairo", "the wedding"]),
+    ("What was the time gap between the offer and the move?", ["the offer", "the move"]),
+    ("Between you and me, which came first, the offer or the move?", ["which came first", "the offer", "the move"]),
 ])
 def test_only_the_events_are_searched_separately(question, events):
     assert order_parts(question) == events
@@ -112,6 +137,8 @@ def test_only_the_events_are_searched_separately(question, events):
     ("Is first aid or CPR mandatory?", "ولدي في أول ابتدائي؟", "ما كتب الصف الأول؟"),
     ("What evidence was put before the committee?", "شكثر بين الكويت والدمام؟", "أول شيء، ما رأيك؟"),
     ("Is my last name spelled correctly?", "شنو اسمك الأول؟", "ما الاسم الأول لأخي؟"),
+    ("Do I fly first class?", "شكثر البعد بين البيت والمدرسة؟", "هل أسكن الدور الأول؟"),
+    ("Did I put it before the board?", "كم البعد بين بيتي والدوام؟", "ما البعد بين الكويت والبصرة؟"),
 ])
 def test_measurements_and_labels_are_not_times(english, gulf, formal):
     for question in (english, gulf, formal):
@@ -121,9 +148,25 @@ def test_measurements_and_labels_are_not_times(english, gulf, formal):
 
 @pytest.mark.parametrize("question", [
     "When did I first use first aid?", "What was my first job?", "شنو كانت أول وظيفة لي؟",
+    "What was the first class I took at the gym?", "What did I do before the board meeting?",
+    "ما الدور الأول الذي مثلته؟", "كم مضى على زواجي؟",
 ])
 def test_first_in_time(question):
     assert question_shape.asks_about_time(question)
+    assert not asks_order_or_span(question)
+
+
+def test_a_long_question_is_read_once():
+    """The first word is read once, not again for every "و"."""
+    reads = []
+
+    class Text(str):
+        def split(self, *args):
+            reads.append(1)
+            return super().split(*args)
+
+    question_shape._span_parts(Text("الف" + " وسفر" * 200))
+    assert len(reads) <= 1
 
 
 DAY = 86400.0
@@ -135,6 +178,15 @@ STORES = {
            ("حجزت موعد الأسنان يوم الثلاثاء الصبح.", "تم تسجيل موعد الأسنان."),
            ("طلعت سفرة دبي اليوم مع سارة.", "استمتع بسفرة دبي.")),
 }
+
+
+STORES["en_two_ands"] = (
+    "How many days between Tom and Anna's wedding and the move?",
+    ("Tom and Anna's wedding was lovely.", "Noted."),
+    ("The move is done, all boxes are in the new flat.", "Noted."))
+STORES["ar_two_ands"] = (
+    "كم يوم بين طلعة وردان وعزومة خالي؟", ("رحنا طلعة وردان مع الشباب.", "تم."),
+    ("عزومة خالي كانت أمس بالليل.", "تم."))
 
 
 def _store(tmp_path, lang):
@@ -158,7 +210,7 @@ def _shown(conn, question):
     return {h.id for h in result.episodes}, result
 
 
-@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("lang", ["en", "ar", "en_two_ands", "ar_two_ands"])
 def test_both_events_are_found(tmp_path, monkeypatch, lang):
     monkeypatch.setattr("kazma_core.memory.embedder.get_embedder", lambda: None)
     conn, refs, question = _store(tmp_path, lang)

@@ -635,12 +635,14 @@ _DURATION_AR = (
     r"عام|عاما|اعوام)|(?:ما|شنو) (?:هي )?(?:المده|الفتره)|(?:ال)?(?:فرق|فاصل) (?:الزمني|في الوقت))"
 )
 #: Mask only the phrase, so "When did I learn first aid?" still asks when.
+#: "The first class I took" and "before the board meeting" are of time.
 _LABEL_EN = re.compile(
-    r"\b(?:first(?: |-)(?:of all|(?:(?:and|or) last )?names?|aid|class|grade|floor|base)|"
-    r"before (?:(?:a|the) )?(?:committee|board|court|judge|jury|council|panel))\b", re.IGNORECASE,
+    r"\b(?:first(?: |-)(?:of all|aid|(?:(?:(?:and|or) last )?names?|class|grade|floor)"
+    r"(?! (?:i|we|he|she|they|that)\b))|"
+    r"before (?:(?:a|the) )?(?:committee|board|court|judge|jury|council|panel)(?! \w))\b", re.IGNORECASE,
 )
 _LABEL_AR = re.compile(
-    r"\b(?:(?:ال)?(?:اسم(?:ي|ك|ه|ها|نا|هم|كم)?|صف|دور|طابق) اول|اول (?:شيء?|ابتدايي))\b"
+    r"\b(?:(?:ال)?(?:اسم(?:ي|ك|ه|ها|نا|هم|كم)?|صف|دور|طابق) اول(?! (?:اللي|الذي)\b)|اول (?:شيء?|ابتدايي))\b"
 )
 _TIME_EN = re.compile(
     rf"\b(?:when|{_DURATION_EN}|ago|first|"
@@ -819,10 +821,11 @@ def asks_order_or_span(question: str | None) -> bool:
 
 
 #: Where a question about two events divides them.
-_PARTS_EN = re.compile(r"\b(?:before\s+or\s+after|after\s+or\s+before|and|or|then)\b|[,;]",
+_PARTS_EN = re.compile(r"\b(?:before\s+or\s+after|after\s+or\s+before|between|and|or|then)\b|[,;]",
                        re.IGNORECASE)
 _PARTS_AR = re.compile(r"(?:^|\s)(?:قبل\s+(?:ولا|او|ام)\s+بعد|ولا|او|ام|ثم|بعدين)(?=\s|$)|[,،;؛]")
-_SPAN_START_EN = re.compile(r"\bbetween\b", re.IGNORECASE)
+#: The measure is no event: its words are no part.
+_SPAN_START_EN = re.compile(rf"\b{_DURATION_EN} (?:\w+ ){{0,4}}between\b", re.IGNORECASE)
 _SPAN_START_AR = re.compile(r"\bبين\b")
 #: Event nouns can stand on their own after a conjunction, even short
 #: ones ("وسفر"). Read articles and owners with the same rule as "كم".
@@ -835,27 +838,35 @@ _EVENTS_AR = frozenset((
 
 
 def _keeps_its_waw(word: str) -> bool:
-    """A person's name ("وليد") or an event word ("وصول") that begins with "و"."""
-    return _names_someone(word) or bool(not word.startswith("وال") and _kam_bases(word) & _EVENTS_AR)
+    """A person's name ("وليد"), a relative ("والدي") or an event word
+    ("وصول") that begins with "و"; never "واخوي" (and my brother)."""
+    from kazma_core.memory.clause_subject import is_a_person_noun
+    from kazma_core.memory.name_alphabets import is_a_name
+
+    return (is_a_name(word) or is_a_person_noun(word)
+            or bool(not word.startswith("وال") and _kam_bases(word) & _EVENTS_AR))
 
 
 def _span_parts(rest: str) -> list[str]:
     """The two events of "بين X وY" (folded, from X on). Arabic always writes
     the "and", so the only word that can hold one divides them. Of several,
-    the one that opens on an event does. Still several: []."""
+    the one that opens on an event does. Still two or three: the two sides of
+    each, for a part only adds to what a memory holds of the question
+    (``recall``), and with none a memory of one event is under the floor."""
+    first = (rest.split(None, 1) or [""])[0]
     cuts, sure = [], []
     for m in re.finditer(r"(?<=\S )و(?P<apart> )?(?P<next>\S{2,})", rest):
         after = m["next"]
         if not m["apart"] and _keeps_its_waw(m[0]):
             continue
         cuts.append(m)
-        if (m["apart"] or after == "بين" or after == rest.split()[0] or _kam_bases(after) & _EVENTS_AR
+        if (m["apart"] or after == "بين" or after == first or _kam_bases(after) & _EVENTS_AR
                 or after.startswith("ال") and rest.startswith("ال")):
             sure.append(m)
     found = sure or cuts
-    if len(found) != 1:
+    if len(found) > 3:
         return []
-    return [rest[:found[0].start()], rest[found[0].start("next"):].removeprefix("بين ")]
+    return [side for m in found for side in (rest[:m.start()], rest[m.start("next"):].removeprefix("بين "))]
 
 
 def _and_apart(part: str) -> list[str]:
@@ -870,26 +881,29 @@ def _and_apart(part: str) -> list[str]:
         or (len(words) >= 3 and not (_kam_bases(words[0]) & _EVENTS_AR)
             and all(without_prefix(w, "و") for w in words[1:]))
     )
+
+    def without_and(word: str) -> str:
+        if not word.startswith("و") or _keeps_its_waw(word):
+            return ""
+        prefix, event = closed_word(word, _EVENTS_AR)
+        return without_prefix(word, "و") or (event if prefix == "و" else "")
+
+    bares = ["", *map(without_and, words[1:])]
+    # "وال" is "and the" ("والدي" was kept); a person or an event is known too.
+    known = [bool(b) and bool(b.startswith(("و", "ال")) or b in SHORT_PLACES or _names_someone(b)
+                              or _kam_bases(b) & _EVENTS_AR) for b in bares]
+    # Two others in a row are a list ("بايثون وجافا وروبي").
+    others = [bool(b) and not k for b, k in zip(bares, known, strict=True)]
     pieces: list[list[str]] = [[]]
     for at, word in enumerate(words):
-        if not at or not word.startswith("و"):
-            pieces[-1].append(word)
-            continue
-        if word == "و":
+        bare = bares[at]
+        if at and word == "و":
             if not pieces[-1] or at == len(words) - 1:
                 return []
             pieces.append([])
             continue
-        if not pieces[-1] or _keeps_its_waw(word):
-            pieces[-1].append(word)
-            continue
-        bare = without_prefix(word, "و")
-        if not bare:
-            prefix, event = closed_word(word, _EVENTS_AR)
-            bare = event if prefix == "و" else ""
-        if bare and (bare.startswith("و") or (bare.startswith("ال") and words[0].startswith("ال"))
-                     or bare in SHORT_PLACES
-                     or bare == words[0] or _kam_bases(bare) & _EVENTS_AR or destinations):
+        if bare and pieces[-1] and (known[at] or destinations or bare in words[max(0, at - 12):at]
+                                    or others[at - 1] or others[at + 1:at + 2] == [True]):
             pieces.append([bare])
         else:
             pieces[-1].append(word)
@@ -915,12 +929,9 @@ def order_parts(question: str | None) -> list[str]:
             else _BETWEEN_YOU_EN.sub(" ", said))
     between = (_SPAN_START_AR if arabic else _SPAN_START_EN).search(text)
     if between:
-        # The duration is not a third event. More than one possible
-        # conjunction is ambiguous, so score the whole question alone.
-        rest = text[between.end():].strip(" ?؟.!،,")
-        parts = _span_parts(rest) if arabic else re.split(r"\band\b", rest, flags=re.IGNORECASE)
-        if len(parts) != 2:
-            return []
+        text = text[between.end():].strip(" ?؟.!،,")
+    if between and arabic:
+        parts = _span_parts(text)
     elif arabic:
         parts = [piece for part in _PARTS_AR.split(text) if part for piece in _and_apart(part)]
     else:
