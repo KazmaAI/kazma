@@ -153,7 +153,12 @@
    *  diagnostic and stays the fallback (Scheduled audit SCH-S08). */
   function semanticQuestion(item) {
     var kind = item && item.question_kind;
-    if (kind === 'remind_when') return ti('clarify_remind_when', item.question || '');
+    if (kind === 'remind_when') {
+      if (item.options && item.options[0] && item.options[0].anchor === 'choice') {
+        return ti('clarify_remind_choice', item.question || '');
+      }
+      return ti('clarify_remind_when', item.question || '');
+    }
     if (kind === 'cancel_which') return ti('clarify_cancel_which', item.question || '');
     return (item && item.question) || '';
   }
@@ -172,6 +177,7 @@
         });
         when = shown || opt.at;
       }
+      if (opt.anchor === 'choice') return tiFmt('clarify_opt_time', opt.label, { when: when });
       var key = opt.anchor === 'memory' ? 'clarify_opt_memory_anchor' : 'clarify_opt_from_now';
       return tiFmt(key, opt.label || opt.id, { when: when });
     }

@@ -405,8 +405,50 @@ def _build_remind_clarify_options(res, *, zone=None, zone_name: str = "") -> lis
                      "at": fn.astimezone(UTC).isoformat(), "zone": zone_name,
                      "label": f"Remind me at {_when(fn)} (counted from now)",
                      "slots_patch": {"timing": fn.astimezone(zone).isoformat()}})
+    for key in ("earlier", "later"):
+        if key in fa:
+            at = fa[key].astimezone(UTC).replace(second=0, microsecond=0)
+            opts.append({"id": key, "kind": "remind_at", "anchor": "choice",
+                         "at": at.isoformat(), "zone": zone_name, "label": _when(at),
+                         "slots_patch": {"timing": at.astimezone(zone).isoformat()}})
     opts.append({"id": "cancel", "kind": "cancel", "label": "Don't schedule it", "slots_patch": None})
     return opts
+
+
+def _ask_before_replacing(res, proposed: datetime | None, mode: str, zone) -> None:
+    """Only the person's words can disagree here. A named event still wins."""
+    if proposed is not None and res.fire_at is not None and res.open_hours is not None:
+        local = proposed.astimezone(zone)
+        if local.date() == res.fire_at.astimezone(zone).date() and local.hour in res.open_hours:
+            res.fire_at = proposed  # The words name the day alone, so this hour of it is no other time.
+            return
+    if (mode not in ("balanced", "strict") or res.decision != "allow"
+            or res.anchor not in ("request_at", "absolute") or res.matched_events
+            or proposed is None or res.fire_at is None
+            or abs(proposed - res.fire_at) <= timedelta(minutes=2)):
+        return
+    earlier, later = sorted((proposed, res.fire_at))
+    res.decision = "clarify"
+    res.reason = "Two possible reminder times. Ask the user which time to use."
+    res.option_fire_ats = {"earlier": earlier, "later": later}
+    res.fire_at = None
+
+
+def _reminder_card_id(tenant_id: str, args: dict[str, Any]) -> str:
+    """LangGraph replays the same worker step on each answer, including
+    after restart. Its checkpoint namespace identifies that step, unlike
+    the chat id or a model's call id, which can recur on a later turn."""
+    from langgraph.config import get_config
+
+    try:
+        config = get_config()["configurable"]
+    except RuntimeError:  # Direct authorization outside a graph.
+        return ""
+    namespace = config.get("checkpoint_ns")
+    if not namespace:
+        return ""
+    key = json.dumps([tenant_id, config.get("thread_id"), namespace, args], sort_keys=True, default=str)
+    return "cmt_" + hashlib.sha256(key.encode()).hexdigest()
 
 
 def _resolve_remind_act(
@@ -439,7 +481,16 @@ def _resolve_remind_act(
     from .relative_time import compact_relative_delta, is_recurring_request, parse_absolute_timing
     from .relative_time import resolve_remind as _resolve
     from .relative_time import validate_timing_against_memory
-    from .store import Commitment, create_commitment
+    from .store import Commitment, create_commitment, get_commitment
+
+    # Resume supplies only the option id. Replay the original options and
+    # their original expiry, even if the clock or memory has moved on.
+    card_id = _reminder_card_id(tenant_id, args)
+    if card_id and (saved := get_commitment(card_id)) is not None:
+        question = saved.slots["question"]
+        return EffectDecision("clarify", question, profile, audit, commitment_id=card_id,
+                              clarify_question=question, question_kind="remind_when",
+                              options=saved.slots["options"])
 
     # Security YOLO active on this thread → semantic bypass too (see
     # _effective_mode; incident 2026-08-16 "YOLO keeps asking").
@@ -540,8 +591,7 @@ def _resolve_remind_act(
     # If the model already put an ABSOLUTE ISO time in args.timing, validate it
     # against memory and allow when consistent unless the named event
     # has conflicting dates. A bare "yes" still accepts a validated time.
-    _timing_arg = str((args or {}).get("timing") or "").strip()
-    _consistency = "not_absolute"
+    _abs_dt = parse_absolute_timing(_timing_arg, zone=zone)
 
     # Scheduler-native compact delay ("5m", "288m", "119h") is the tool's
     # advertised API: explicit from-now, not an invented event date. Nearby
@@ -558,16 +608,15 @@ def _resolve_remind_act(
     if _timing_arg and mode != "strict" and not res.conflicts:
         _delta = compact_relative_delta(_timing_arg)
         if _delta is None:
-            _abs_from_now = parse_absolute_timing(_timing_arg, zone=zone)
             # HITL-resume leftover: our previous compact rewrite used
             # request_at+delta (preserves microseconds). Clock-aligned
             # invented dates (…T09:00:00) stay on the CoPilot path.
             if (
-                _abs_from_now is not None
-                and _abs_from_now > request_at
-                and int(_abs_from_now.microsecond or 0) > 0
+                _abs_dt is not None
+                and _abs_dt > request_at
+                and int(_abs_dt.microsecond or 0) > 0
             ):
-                _delta = _abs_from_now - request_at
+                _delta = _abs_dt - request_at
         if _delta is not None:
             # A relative offset is not automatically innocent. "2660m" was the
             # same instant as an ISO timestamp the memory guard had just
@@ -627,7 +676,6 @@ def _resolve_remind_act(
             _timing_arg, memory_beliefs,
             user_text=user_text, request_at=request_at, zone=zone,
         )
-        _abs_dt = parse_absolute_timing(_timing_arg, zone=zone)  # non-None when not_absolute is False
         # "user_asserted" joins the allow set: the operator named this moment
         # themselves this turn, so the model did not invent it. Without it the
         # guard blocks the one thing it should never block -- a correction to
@@ -686,6 +734,10 @@ def _resolve_remind_act(
             _adopt = True
         if _adopt:
             res = _res_t
+    else:
+        # Only here would the person's words replace a proposed time.
+        # The fallback above reads the tool argument itself.
+        _ask_before_replacing(res, _abs_dt, mode, zone)
 
     # autonomous: a nearby-event clarify with a from-now candidate → allow it.
     if (mode == "autonomous" and res.decision == "clarify"
@@ -709,9 +761,7 @@ def _resolve_remind_act(
     )
 
     if res.decision == "allow" and res.fire_at is not None:
-        # Rewrite the schedule args to the CORRECT fire_at — this is the fix
-        # for the CoPilot schedule path. Whatever the model put in `timing`,
-        # the anchored, memory-checked ISO date wins.
+        # A date counted back from a named event still wins.
         rewritten = dict(args)
         rewritten["timing"] = _zoned(res.fire_at)
         commitment.status = "ready"
@@ -773,6 +823,8 @@ def _resolve_remind_act(
             )
         commitment.status = "needs_clarify"
         commitment.policy_decision = "clarify"
+        commitment.commitment_id = card_id
+        commitment.slots.update(question=res.reason, options=opts)
         cid = create_commitment(commitment, cfg=cfg)  # 24h TTL
         logger.info(
             "[commitment] clarify %s anchor=%s cid=%s — %s source=%s",

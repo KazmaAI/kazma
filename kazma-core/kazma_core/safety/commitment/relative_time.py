@@ -716,6 +716,9 @@ class RemindResolution:
     # Phase 3: the concrete fire_at options for the clarify card. "memory_anchor"
     # = event_at − lead; "from_now" = request_at + lead. The card offers both.
     option_fire_ats: dict[str, datetime] = field(default_factory=dict)
+    # "Tomorrow" and "tomorrow morning" name a day and leave its hour open:
+    # any of these hours of that day is what was asked. None: a time was named.
+    open_hours: range | None = None
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -827,7 +830,7 @@ def _is_reminders_day(folded: str, day: str) -> bool:
     *told, between = _RE_ASKED.split(left)
     if not told:
         between = re.split(r"[.!?؟:;؛،,]", left)[-1] + "|" + _RE_ASKED.split(right)[0] if _RE_ASKED.search(right) else ""
-    between = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b", "", between)
+    between = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|عقب|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b", "", between)
     return bool(_RE_TO_ASK.fullmatch(between + " remind"))
 
 
@@ -1154,13 +1157,16 @@ def resolve_remind(
             whole_days = expr.lead.total_seconds() % 86400 == 0
             clock = _clock_in_text(timing_text) if whole_days and zone is not None else None
             part = next((beside for beside in _RE_DAY_PART.finditer(fold_for_search(timing_text)) if beside.lastindex), None) if whole_days and zone is not None else None
-            missed = part and fire_at.astimezone(zone).hour not in (range(4, 12), range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1]
+            hours = (range(4, 12), range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1] if part else range(24)
+            missed = part and fire_at.astimezone(zone).hour not in hours
             if clock is None and whole_days and zone is not None and (missed or _RE_CLOCK_NAMED.search(timing_text)):
                 res.decision, res.reason = "clarify", "a time of day was named but not understood - ask"
                 return res
             if clock is not None:
                 day = (request_at.astimezone(zone) + expr.lead).date()
                 fire_at = _to_utc(datetime.combine(day, time(*clock), tzinfo=zone)) - offset
+            elif whole_days and zone is not None and not re.search(r"hour|\bhr|\dh\b|ساع", expr.phrase):
+                res.open_hours = hours
             # check for a *relevant* unmentioned nearby event → ambiguous
             window = relevance_window if relevance_window is not None else _RELEVANCE_WINDOW
             nearby = _nearby_unmentioned_event(fire_at, memory_beliefs, window)
