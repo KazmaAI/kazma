@@ -1936,21 +1936,95 @@ def kb_smart_search_enabled() -> bool:
     return False
 
 
-_TECHNICAL_RE = re.compile(
-    r"\b("
-    r"api|sdk|endpoint|webhook|oauth|jwt|http|rest|graphql|"
-    r"how\s+do\s+i|how\s+to|documentation|docs|configure|"
-    r"error|exception|parameter|payload|schema|tutorial|"
-    r"install|authenticate|authorization|rate\s*limit"
-    r")\b",
-    re.I,
+# Whole words in both languages, written as the search fold leaves them.
+# Product and protocol names can follow an Arabic article without a space.
+_TECHNICAL_WORDS = frozenset("""
+    api apis sdk endpoint webhook oauth oauth2 jwt http https graphql restful grpc payload
+    parameter param ratelimit authentication authenticate token middleware localhost
+    بارامتر باراميتر بارامترات مصادقه توكن بروتوكول برمجي برمجيه برمجيات برمجه
+    docker kubernetes k8s linux ubuntu macos android ios git github python javascript
+    typescript pip npm nodejs sql sqlite postgres postgresql mysql redis json xml yaml
+    html css cli ssh ssl tls tcp dns vpn wifi bluetooth url smtp ftp cpu gpu usb
+    دوكر دوكير جيتهاب لينكس لينوكس اوبنتو ويندوز اندرويد بايثون جافاسكريبت وايفاي بلوتوث راوتر انترنت
+    config configure configuration settings documentation docs debug debugging traceback
+    compiler compile runtime syntax regex database browser router firmware software
+    laptop app password login cache reboot uninstall deploy deployment plugin
+    سيرفر متصفح متصفحي حاسوب كمبيوتر كمبيوتري لابتوب لابتوبي طابعه تطبيق تطبيقات
+    خوارزميه سكربت سكريبت اعدادات تشفير
+""".split())
+
+# A build can fail, a house can be built. An installation needs a software
+# subject, except in a bare help request with no object ("how install?").
+_TECHNICAL_CONTEXT = tuple(
+    (frozenset(subjects.split()), frozenset(clues.split()))
+    for subjects, clues in (
+        ("program application package driver extension windows برنامج هالبرنامج برامج حزم حزمه تعريف اضافه",
+         "install installed installing installation reinstall upgrade update download run setup launch "
+         "ثبت اثبت تثبيت انصب تنصيب اركب ركب تركيب انزل نزل تنزيل احمل تحميل احدث تحديث اشغل تشغيل اضبط ضبط"),
+        ("build server service network connection device program application update windows "
+         "بناء خادم خدمه شبكه اتصال جهاز جهازي برنامج هالبرنامج تحديث",
+         "failed fail failing failure down offline crash crashing crashed stuck timeout refused error "
+         "فشل يفشل خطا اخطاء عطل متوقف معلق يعلق خربان يشتغل يعمل يتصل"),
+        ("server network device خادم شبكه جهاز", "start restart connect setup port اتصل ربط تشغيل اعداد منفذ"),
+        ("script command function variable flag option امر اوامر داله متغير خيار هالخيار",
+         "does mean explain use يفعل يعني اشرح استخدم"),
+        ("code script command function file كود شفره امر اوامر داله ملف",
+         "run execute write example error broken edit اشغل تنفيذ انفذ اكتب مثال خطا اخطاء اعدل"),
+        ("file ملف", "open upload download save افتح يفتح فتح ارفع احفظ"),
+        ("cache كاش", "clear delete امسح مسح احذف حذف"),
+        ("error exception خطا اخطاء استثناء", "line code message سطر رمز رساله"),
+        ("backup نسخه نسخ", "restore create automatic احتياطي احتياطيه"),
+        ("schema مخطط", "table query migrate migration جدول استعلام ترحيل"),
+    )
+)
+_TECHNICAL_PHRASES = {
+    ("rate", "limit"), ("حد", "طلبات"), ("ويب", "هوك"), ("نقطه", "نهايه"),
+    ("wi", "fi"), ("واي", "فاي"), ("قاعده", "بيانات"), ("قواعد", "بيانات"),
+    ("sign", "in"), ("log", "in"), ("تسجيل", "دخول"), ("كلمه", "مرور"), ("كلمه", "سر"),
+    ("access", "denied"), ("permission", "denied"), ("رمز", "مميز"), ("دليل", "استخدام"),
+    ("source", "code"), ("stack", "trace"), ("command", "line"), ("سطر", "اوامر"),
+    ("environment", "variable"), ("متغير", "بييه"), ("get", "driver"), ("تعريف", "جهاز"),
+    ("this", "code"), ("هالكود", "شنو"), ("web", "hosting"), ("استضافه", "موقع"),
+}
+_STATUS_WORDS = {"error", "خطا", "status", "حاله"}
+_BROADCAST_WORDS = {"tv", "television", "radio", "تلفزيون", "تلفزيوني", "تلفاز", "اذاعي", "اذاعه", "قناه"}
+_SEARCH_WORDS = _TECHNICAL_WORDS.union(
+    *(group for pair in _TECHNICAL_CONTEXT for group in pair),
+    *_TECHNICAL_PHRASES, _STATUS_WORDS, _BROADCAST_WORDS,
 )
 
 
 def _looks_technical(msg: str) -> bool:
-    if not msg or len(msg.strip()) < 8:
-        return False
-    return bool(_TECHNICAL_RE.search(msg))
+    """Whether smart search should ask the other active libraries too."""
+    from itertools import pairwise
+
+    from kazma_core.memory.query_terms import closed_word, normalised_word, text_words
+    from kazma_core.memory.word_search import fold
+
+    # Separate scripts for short names like بـAPI and joined codes like خطأ٤٠٤.
+    text = re.sub(r"(?<=[\u0621-\u064a])(?=[a-z0-9])", " ", fold(msg))
+    words = []
+    for token in text_words(text.replace("-", " ")):
+        word = closed_word(token, _SEARCH_WORDS)[1] or normalised_word(token)
+        if word in _TECHNICAL_WORDS:
+            return True
+        if word != "the":
+            words.append(word)
+    seen = set(words)
+    if seen & _BROADCAST_WORDS:
+        seen.difference_update({"program", "برنامج", "هالبرنامج", "برامج"})
+    if any(seen & subjects and seen & clues for subjects, clues in _TECHNICAL_CONTEXT):
+        return True
+    for left, right in pairwise(words):
+        if (left, right) in _TECHNICAL_PHRASES:
+            return True
+        if left in _STATUS_WORDS and re.fullmatch(r"[45][0-9]{2}", right):
+            return True
+        if right in _STATUS_WORDS and re.fullmatch(r"[45][0-9]{2}", left):
+            return True
+    if "how" in seen:
+        return seen - {"how", "do", "i", "to", "can", "it"} == {"install"}
+    return bool(seen & {"كيف", "شلون"}) and seen - {"كيف", "شلون"} in ({"اثبت"}, {"اثبته"}, {"تثبيت"})
 
 
 # Per-injection top-k.  Keeps the prompt footprint bounded; 3 chunks of
