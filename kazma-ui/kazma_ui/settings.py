@@ -2320,14 +2320,7 @@ class SettingsRouterBuilder:
 
         @router.get("/api/security/deps")
         def api_security_deps() -> dict[str, Any]:
-            """Check the skills installed from the hub.
-
-            For each: a credential written into its manifest, MCP settings
-            that hand a server the host, and OSV advisories for the installed
-            versions of its requirements. A plain ``def``: the manifests are
-            read from disk, and it ran on the server's loop. When OSV cannot
-            be asked the answer is an error, never an empty list.
-            """
+            """Report installed skills, their findings and each check that could not run."""
             from dataclasses import asdict
 
             from kazma_core.security.dependency_scanner import (
@@ -2340,7 +2333,11 @@ class SettingsRouterBuilder:
             except DependencyQueryError as exc:
                 # AUD-102: OSV's transport error is logged, not returned.
                 return {"status": "error", "error": safe_error(exc), "results": []}
-            return {"status": "ok", "results": [asdict(r) for r in results]}
+            return {
+                "status": "ok",
+                "not_checked_count": sum(len(r.not_checked) for r in results),
+                "results": [asdict(r) for r in results],
+            }
 
         @router.get("/api/settings/system/updates")
         async def api_check_updates() -> dict[str, Any]:
