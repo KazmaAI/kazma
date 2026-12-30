@@ -176,7 +176,7 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         for server in servers:
             status = oauth_status(str(server.get("name", "")), resource_url=server.get("url"))
             server["oauth_status"] = status
-            if message := sign_in_message(status):
+            if server.get("status") != "running" and (message := sign_in_message(status)):
                 server.update(oauth_required=True, connection_error=message)
         return servers
 

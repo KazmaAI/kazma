@@ -231,6 +231,55 @@ async def test_renewal_needs_a_recorded_service(monkeypatch, vault):
     assert not network.requests
 
 
+def _refused():
+    request = httpx.Request("POST", RESOURCE)
+    return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request, headers={
+        "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.example/meta"'}))
+
+
+async def _connect(monkeypatch, answer):
+    from unittest.mock import AsyncMock
+
+    from kazma_core.mcp.manager import AsyncMCPManager
+
+    monkeypatch.setattr(AsyncMCPManager, "_send", AsyncMock(side_effect=answer))
+    monkeypatch.setattr(AsyncMCPManager, "_notify", AsyncMock())
+    manager = AsyncMCPManager()
+    await manager.connect_from_config([{"name": "service", "transport": "streamable_http", "url": RESOURCE}])
+    return manager
+
+
+async def test_the_new_sign_in_uses_the_address_the_server_names(signed_in, monkeypatch):
+    saved = await asyncio.to_thread(oauth._load_tokens, "service")
+    del saved["issuer"]
+    await asyncio.to_thread(oauth._save_tokens, "service", RESOURCE, "cid", {**saved, "expires_in": 0})
+    signed_in.routes["mcp.example", "/meta"] = signed_in.routes.pop(("mcp.example", PRM))
+    manager = await _connect(monkeypatch, _refused())
+    assert "Sign in again" in manager.connection_errors["service"]
+    login = await oauth.start_oauth_flow("service", RESOURCE, open_browser=False,
+                                         www_authenticate=manager.oauth_challenge("service") or "")
+    assert login["status"] == "ok"
+    await asyncio.to_thread(oauth.clear_oauth, "service")
+
+
+@pytest.mark.parametrize("answer,error", [(lambda *_: {"tools": []}, ""), (OSError("offline"), "offline")])
+async def test_only_a_refusal_asks_for_the_sign_in(signed_in, monkeypatch, answer, error):
+    await _require_sign_in(signed_in, "https://second.example", "https://second.example/token")
+    said = (await _connect(monkeypatch, answer)).connection_errors.get("service", "")
+    assert error in said and "Sign in again" not in said
+
+
+async def test_an_outage_keeps_the_sign_in(signed_in):
+    usual = signed_in.routes["auth.example", ASM]
+    signed_in.routes["auth.example", ASM] = Answer.json({}, status=503)
+    signed_in.routes["auth.example", "/.well-known/openid-configuration"] = Answer.json(
+        _metadata(token_endpoint="https://auth.example/other"))
+    assert await oauth.get_valid_token("service") is None
+    assert all(r["method"] == "GET" for r in signed_in.requests)
+    signed_in.routes["auth.example", ASM] = usual
+    assert await oauth.get_valid_token("service") == "second"
+
+
 @pytest.mark.parametrize("lang,words", [
     ("en", ("Sign in again", "different sign-in service")),
     ("ar", ("سجّل الدخول من جديد", "خدمة تسجيل دخول مختلفة")),
@@ -247,7 +296,7 @@ async def test_service_change_on_the_card_and_in_the_answer(signed_in, monkeypat
     from kazma_ui import i18n, mcp_ui
 
     monkeypatch.setattr(i18n, "current_language", lambda: lang)
-    monkeypatch.setattr(AsyncMCPManager, "_send", AsyncMock(side_effect=OSError("offline")))
+    monkeypatch.setattr(AsyncMCPManager, "_send", AsyncMock(side_effect=_refused()))
     server = dict(name="service", transport="streamable_http", url=RESOURCE, status="stopped", tool_count=0)
     agent = SimpleNamespace(config={}, tools=None, get_mcp_servers=lambda: [server.copy()],
                             get_mcp_servers_config=lambda: [server.copy()])
@@ -262,10 +311,12 @@ async def test_service_change_on_the_card_and_in_the_answer(signed_in, monkeypat
         card = (await client.get("/mcp")).text
         row, = (await client.get("/api/mcp/servers")).json()
         answer = (await client.post("/api/mcp/servers/service/test")).json()
+        server["status"] = "running"
+        running, = (await client.get("/api/mcp/servers")).json()
     for shown in (card, row["connection_error"], answer["error"]):
         assert all(word in shown for word in words)
         assert "demo-renewal" not in shown and "second.example" not in shown
-    assert row["oauth_required"]
+    assert row["oauth_required"] and "connection_error" not in running
 
 
 async def test_the_refresh_token_goes_only_to_the_checked_token_endpoint(monkeypatch) -> None:

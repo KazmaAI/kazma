@@ -338,7 +338,9 @@ async def _authorization_server_metadata(issuer: str, place: _ServerPlace) -> di
     for address in _metadata_addresses(issuer):
         r = await _oauth_request("GET", address, place, "OAuth authorization-server metadata address")
         if r.status_code == 200:
-            return _json_answer(r, "OAuth authorization-server metadata address")
+            found = _json_answer(r, "OAuth authorization-server metadata address")
+            # An address before this one was down: this answer is not proof of a change.
+            return {**found, "outage": any(s == "429" or s >= "500" for s in statuses)}
         if r.status_code in (301, 302, 303, 307, 308):
             raise MCPOAuthError(
                 "The OAuth authorization-server metadata address answered with a "
@@ -362,6 +364,7 @@ async def discover_auth_requirements(
         {
             "resource_metadata_url": str,
             "issuer": str,
+            "outage": bool,
             "authorization_endpoint": str,
             "token_endpoint": str,
             "registration_endpoint": str | None,
@@ -443,6 +446,7 @@ async def discover_auth_requirements(
     return {
         "resource_metadata_url": resource_meta_url,
         "issuer": issuer,
+        "outage": as_meta["outage"],
         "authorization_endpoint": endpoints["authorization_endpoint"] or "",
         "token_endpoint": endpoints["token_endpoint"] or "",
         "registration_endpoint": endpoints["registration_endpoint"],
@@ -854,6 +858,8 @@ async def _refresh(pending_record: dict[str, Any]) -> dict[str, Any] | None:
     resource_url = pending_record["resource_url"]
     endpoints = await discover_auth_requirements(resource_url)
     if not _same_service(pending_record, endpoints):
+        if endpoints.get("outage"):
+            raise MCPOAuthError("The sign-in service did not answer in full")
         raise _SignInRequired(endpoints["issuer"])
     # The refresh token goes only where discovery allows a token request:
     # an https public address on the issuer's origin (or the owner's own
