@@ -2166,7 +2166,7 @@
              @click.self="KazmaDialogGuard.close($el, () => showMcpModal = false)"
              @keydown.escape.window="showMcpModal && KazmaDialogGuard.escape($event, $el, () => showMcpModal = false)" x-cloak>
             <div class="modal">
-                <h2 x-text="editingMcp ? t('settings.mcp_change') : t('settings.add_server')"></h2>
+                <h2 x-text="editingMcp ? t('settings.mcp_change') : t('settings.add_server')">{{ t('settings.add_server') }}</h2>
                 <div class="form-group">
                     <label for="f-new-mcp-server-name">{{ t('common.name') }}</label>
                     <input id="f-new-mcp-server-name" :readonly="editingMcp" type="text" class="form-input" x-model="newMcpServer.name" translate="no" placeholder="my-server">
