@@ -1028,7 +1028,7 @@ def _take_specific(original: str, text: str, today: datetime, now: float, took: 
         open_end = not other and (tail or (head and head[1] != "from") or (join and _FROM.search(before)))
         if not other and _UNTIL.search(before):  # it ends there, and nothing says where it starts
             return _UNTIL.sub("", before) + after  # "قبل يوم ٣ مارس" is not "a day ago"
-        if (_direct_topic(text, m) or re.search(r"[?؟]|[$+./\[-]$", before)
+        if (_direct_topic(text, m) or re.search(r"[?؟]|(?:[$+./\[-]$)", before)
                 or re.match(r"(?:['’]s|[-/]|[.,،] ?\d| \d{4}\b)", after)):
             return before + after
         if m.start() >= cut and any((relative, not head and not before.endswith(("on ", "في ", "يوم ")),
