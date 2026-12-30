@@ -111,27 +111,31 @@ def _existing_result(conn: sqlite3.Connection, eid: str, tenant: str, session: s
                      text: str, meta: dict[str, Any]) -> str | None:
     """A replay keeps its id. A tombstone refuses it even after a chat forget."""
     from kazma_core.memory.episode_text import read_metadata
-    from kazma_core.memory.forget import FORGOTTEN_TIER, _ledger_sha, question_shas
+    from kazma_core.memory.forget import FORGOTTEN_TIER, _ledger_sha, question_shas, turn_uid_of
 
     row = conn.execute("SELECT tier FROM episodes WHERE tenant_id = ? AND id = ?", (tenant, eid)).fetchone()
     if row:
         return "" if row[0] == FORGOTTEN_TIER else eid
     # Legacy ids have 24 hex digits. Reproduce them with each stored turn.
-    # An individual forget also has a ledger hash. A chat tombstone may
-    # have only its id left to identify the text, so refuse ambiguous matches.
+    # An individual forget also has a ledger hash. A chat tombstone has only its
+    # id, chat and turn left: refuse a match from that chat and turn, no other.
+    # ``+tenant_id`` keeps to the worker's own rows (idx_episodes_session_turn).
     for old, turn, tier, raw in conn.execute(
-        "SELECT id, turn_number, tier, metadata_json FROM episodes WHERE session_id = ? AND tenant_id = ? "
+        "SELECT id, turn_number, tier, metadata_json FROM episodes WHERE session_id = ? AND +tenant_id = ? "
         "AND length(id) = 27 AND (user_text = ? OR user_text IS NULL OR tier = ?)",
         (session, tenant, text, FORGOTTEN_TIER),
     ):
         if old not in _legacy_ids(meta["source"], session, turn, text, tenant):
             continue
+        saved = read_metadata(raw)
         if tier == FORGOTTEN_TIER:
             sha = _ledger_sha(conn, old)
-            if sha and sha not in question_shas(text):
+            if sha:
+                if sha not in question_shas(text):
+                    continue
+            elif "chat" in saved and (saved["chat"], turn_uid_of(saved)) != (meta.get("chat"), turn_uid_of(meta)):
                 continue
             return ""
-        saved = read_metadata(raw)
         if _origin(saved) == _origin(meta):
             return old
     return None

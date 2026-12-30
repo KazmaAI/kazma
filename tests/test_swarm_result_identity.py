@@ -87,11 +87,11 @@ async def test_dispatch_keeps_tasks_steps_and_full_results(memory, text):
         assert row["id"] == rehydrate._ids_for(row, rehydrate._Candidate(row["user_text"]))[0]
 
 
-def _legacy(memory, spaced):
-    key = ("default\x1f" if spaced else "") + f"swarm_result:swarm:w:47:{TEXT[:200]}"
+def _legacy(memory, spaced, text=TEXT):
+    key = ("default\x1f" if spaced else "") + f"swarm_result:swarm:w:47:{text[:200]}"
     eid = "ep_" + hashlib.sha256(key.encode()).hexdigest()[:24]
     return bridge._insert_episode(memory.db, session_id="swarm:w", source="swarm_result", turn_number=47,
-                                  user_text=TEXT, summary_text="", metadata={"task_id": "one", "chat": "chat"},
+                                  user_text=text, summary_text="", metadata={"task_id": "one", "chat": "chat"},
                                   chat="chat", importance=3, eid=eid)
 
 
@@ -124,6 +124,33 @@ def test_a_legacy_forget_allows_a_distinct_result(memory):
     memory.now += 1
     assert not bridge.store_swarm_result("w", "one", TEXT, chat="chat")
     assert bridge.store_swarm_result("w", "two", TEXT + "east", chat="chat")
+
+
+@pytest.mark.parametrize("text", LANGUAGES, ids=["en", "ar"])
+@pytest.mark.parametrize("chat, uid, kept", [("chat", "", 0), ("chat", "later", 1), ("other", "", 1), ("", "", 1)])
+def test_a_forgotten_chat_refuses_only_its_own_results(memory, text, chat, uid, kept):
+    _legacy(memory, True, text)
+    forget.forget_chat("chat", tenant_id="default")
+    bridge.store_swarm_result("w", "two", text + "east", {"turn_uid": uid}, chat=chat)
+    assert sum(r["tier"] != forget.FORGOTTEN_TIER for r in _rows(memory)) == kept
+
+
+def test_a_tombstone_without_its_chat_refuses_its_beginning(memory):
+    _legacy(memory, True)
+    forget.forget_chat("chat", tenant_id="default")
+    with memory.db:
+        memory.db.execute("UPDATE episodes SET metadata_json = '{}'")
+    assert not bridge.store_swarm_result("w", "one", TEXT, chat="chat")
+
+
+def test_a_replay_looks_only_at_its_workers_rows(memory):
+    seen = []
+    memory.db.set_trace_callback(seen.append)
+    bridge._existing_result(memory.db, "ep_new", "default", "swarm:w", TEXT, {"source": "swarm_result"})
+    memory.db.set_trace_callback(None)
+    [search] = [s for s in seen if "length(id)" in s]
+    [plan] = memory.db.execute("EXPLAIN QUERY PLAN " + search)
+    assert "idx_episodes_session_turn" in plan["detail"]
 
 
 def test_each_space_reads_only_its_result(memory, monkeypatch):
