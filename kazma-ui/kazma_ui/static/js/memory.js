@@ -101,6 +101,11 @@ function memoryPage() {
     setTimeout(() => { if (el.parentNode) el.remove(); }, ms);
   }
 
+  function keptFacts(data) {
+    const n = data.receipt?.ambiguous_facts;
+    return n ? " " + window.kazmaCount("memory.page.ambiguous_facts", n) : "";
+  }
+
   async function confirm(opts) {
     if (window.kazmaConfirm) return window.kazmaConfirm(opts);
     return window.confirm(opts.message || opts.title || tx("memory.console.confirm_q", "Confirm?"));
@@ -335,6 +340,7 @@ function memoryPage() {
           await this.loadEntities();
           await this.loadBeliefs();
           await this.loadSummary();
+          if (d.op === "undo" && d.kind === "merge") await refreshGraph();
           if (d.op === "merge" || d.op === "delete") await this.loadHygiene();
         } catch (_) {
           /* ignore */
@@ -866,7 +872,7 @@ function memoryPage() {
         // instead so the operator sees exactly what moved.
         const rewired = (d.receipt && d.receipt.beliefs_rewired) || 0;
         toast(
-          window.kazmaCount("memory.page.merged_n", rewired, { source: src, target: tgt }),
+          window.kazmaCount("memory.page.merged_n", rewired, { source: src, target: tgt }) + keptFacts(d),
           "success"
         );
         this.mergeSource = "";
@@ -924,14 +930,12 @@ function memoryPage() {
     },
 
     async decideMerge(id, approve, m) {
-      // A join moves every fact and cannot be undone: asked first. Keeping
-      // them apart only records the answer, so it is not.
       if (approve) {
-        const from = (m && (m.source_entity_id || m.source_id)) || "";
-        const to = (m && (m.target_entity_id || m.target_id)) || "";
+        const from = (m && (m.source_name || m.source_entity_id || m.source_id)) || "";
+        const to = (m && (m.target_name || m.target_entity_id || m.target_id)) || "";
         const ok = await confirm({
-          title: tx("memory.page.join_confirm_title", "Join them? This cannot be undone"),
-          message: tx("memory.page.join_confirm", "Every fact about {from} moves to {to}, and {from} goes.", { from: from, to: to }),
+          title: tx("memory.page.join_confirm_title", "Join them?"),
+          message: tx("memory.page.join_confirm", "Move facts from {from} to {to}? Facts with only a shared name stay in place.", { from: from, to: to }),
           confirmText: tx("memory.page.join_yes", "Join them"),
         });
         if (!ok) return;
@@ -941,7 +945,8 @@ function memoryPage() {
         body: JSON.stringify({ action: approve ? "approve" : "reject" }),
       });
       if (d.ok) {
-        toast(approve ? tx("memory.page.merge_approved", "Merge approved") : tx("memory.page.merge_rejected", "Merge rejected"), "success");
+        if (approve) undoToast(tx("memory.page.merge_approved", "Merge approved") + keptFacts(d), d.undo_token, { kind: "merge" });
+        else toast(tx("memory.page.merge_rejected", "Merge rejected"), "success");
         await this.loadMerges();
         await this.loadEntities();
         await refreshGraph();

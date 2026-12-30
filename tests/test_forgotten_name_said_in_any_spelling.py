@@ -33,8 +33,9 @@ from tests._memory_plant import open_mem
 
 @pytest.fixture()
 def mem(tmp_path, monkeypatch):
-    # Every name embeds to the plant's one vector, so each new name is the
-    # nearest to the first entity: an automatic merge.
+    from tests.test_forgotten_turn_takes_its_merges import historical_merges
+
+    historical_merges(monkeypatch)
     yield from open_mem(tmp_path, monkeypatch)
 
 

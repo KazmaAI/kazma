@@ -839,8 +839,10 @@ def register_memory_routes(self: Any) -> None:
         from kazma_ui.memory_api import _memory_tenant_id, _row_tenant_ok
 
         body = await _json_object(request)
-        action = str(body.get("action") or "approve").strip().lower()
+        action = str(body.get("action") or "").strip().lower()
         approve = action in ("approve", "approved", "yes", "true", "1")
+        if not approve and action not in ("reject", "rejected", "no", "false", "0"):
+            return {"ok": False, "error": "decision_required"}
 
         def _decide() -> dict:
             # Off the event loop (audit F-06): this takes a write lock.
@@ -851,9 +853,12 @@ def register_memory_routes(self: Any) -> None:
                     # Another tenant's merge reads as not found.
                     return {"ok": False, "error": "not_found_or_resolved"}
                 tid = _memory_tenant_id()
-                return decide_entity_merge(
-                    conn, merge_id, approve=approve, tenant_id=None if sees_every_tenant(tid) else tid
-                )
+                scope = None if sees_every_tenant(tid) else tid
+                if approve:
+                    from kazma_ui.memory_api import approve_proposal
+
+                    return approve_proposal(conn, merge_id, scope)
+                return decide_entity_merge(conn, merge_id, approve=False, tenant_id=scope)
             except Exception as exc:
                 logger.exception("[memory] entity merge decision failed")
                 return {"ok": False, "error": safe_error(exc)}

@@ -99,6 +99,31 @@ def _memory_tools() -> dict:
     return tools
 
 
+@pytest.mark.parametrize("via", ["page", "tool"])
+@pytest.mark.parametrize("shared", [True, False])
+def test_join_by_id_moves_only_unambiguous_facts(db, via, shared):
+    from kazma_ui.memory_api import _merge_entities_sync
+
+    conn = sqlite3.connect(db)
+    _insert_entity(conn, "person_3", "person", "Ali", [], {})
+    _insert_entity(conn, "person_4", "person", "Ali" if shared else "Salim", [], {})
+    conn.execute("INSERT INTO entities (tenant_id,id,type,name) VALUES ('other','person_5','person','Ali')")
+    for key in ("person_3", "person_4", "Ali"):
+        _insert_fact(conn, key + "_s", key, "knows", "someone")
+        _insert_fact(conn, key + "_o", "someone", "knows", key)
+    conn.commit()
+    args = dict(source_id="person_3", target_id="someone")
+    result = (_merge_entities_sync(args) if via == "page" else
+              json.loads(answer_now(_memory_tools()["memory_merge_entities"], **args)))
+    assert result["ok"]
+    rows = {bid: (s, o) for bid, s, o in conn.execute("SELECT id,subject,object FROM beliefs")}
+    conn.close()
+    for key, expected in (("person_3", "someone"), ("person_4", "person_4"), ("Ali", "Ali" if shared else "someone")):
+        assert rows[key + "_s"][0] == rows[key + "_o"][1] == expected
+    assert result["receipt"]["ambiguous_facts"] == (2 if shared else 0)
+    assert result["receipt"]["beliefs_rewired"] == (2 if shared else 4)
+
+
 class _Req:
     def __init__(self, body):
         self._body = body

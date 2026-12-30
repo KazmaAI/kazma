@@ -51,10 +51,6 @@ __all__ = [
 
 _CONSERVATIVE_CONF_THRESHOLD = 0.7
 
-# resolve_entity outcomes that mean "this name is an existing entity".
-_RESOLVED_ONTO_EXISTING = frozenset({"exact_match", "auto_merge"})
-
-
 def _names_an_entity(conn: Any, text: str, *, tenant_id: str) -> bool:
     """True when one of *tenant_id*'s entities has *text* as its id or display name."""
     try:
@@ -1772,14 +1768,10 @@ def _apply_beliefs_to_v2(
                           now=now, session_id=session_id, turn=turn, user_text=user_text, stats=stats,
                           turn_uid=turn_uid)
             continue
-        # Resolve entities through the 3-tier cascade (Tier-2 vector active).
         # Payload objects (status strings, paths) must NOT be minted as
         # concept entities — that mint made write-time payload detection
         # fail and left leaf subjects unanchored (audit follow-up).
-        # A name that resolves onto an existing entity (an alias, or a vector
-        # merge) is filed under THAT entity's id: the merge records only an
-        # alias, so a fact stored under the raw name matched no entity and
-        # the merged concept never gained it.
+        # Only exact matches may file a fact under an existing id.
         subject_id: str | None = None
         try:
             from kazma_core.memory.ego_anchor import (
@@ -1798,7 +1790,7 @@ def _apply_beliefs_to_v2(
                     entity_type="concept", tenant_id=tenant_id, cfg=cfg,
                     candidate_vectors=candidate_vecs, query_vector=sub_vec,
                 )
-                if sub_res.get("action") in _RESOLVED_ONTO_EXISTING:
+                if sub_res.get("action") == "exact_match":
                     subject_id = sub_res.get("canonical_id") or None
             # An object is an entity only beside a subject that is one: a
             # link needs two ends, and "<path> mentions install" would mint
@@ -1820,7 +1812,7 @@ def _apply_beliefs_to_v2(
                 )
                 merged_onto = obj_res.get("canonical_id") or ""
                 if (
-                    obj_res.get("action") in _RESOLVED_ONTO_EXISTING
+                    obj_res.get("action") == "exact_match"
                     and merged_onto
                     and not _names_an_entity(primary_conn, clean["object"], tenant_id=tenant_id)
                 ):
