@@ -40,25 +40,14 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     # every form it forgets, or there are too many to show and it is denied.
     lang = str(payload.get("card_lang") or "")
     notes = note_lines(payload.get("card_notes"), lang)
-    if label is not None:
-        # Reserve the heading, omission notice, prompt and all card notes
-        # (especially the forms covered by a forget receipt).
-        room = 36 - sum(len(note.splitlines()) for note in notes)
-        omitted: list[str] = []
-        for name, _, lines in batch_calls(payload):
-            rows = sum(1 + (len(line) + 6) // 80 for line in lines)
-            if rows > room:  # a later, shorter call can still fit
-                omitted.append(approval_line(name))
-                continue
-            for line in lines:
-                print(f"[HITL] {line}", file=sys.stderr)
-            room -= rows
-        if omitted:
-            names = ", ".join(dict.fromkeys(omitted))
-            print(f"[HITL] Card truncated: {len(omitted)} calls omitted: {names}.", file=sys.stderr)
-    else:
-        for line in single_call_details(payload, msg):
+    # Every call to its end: a yes covers all of them. What scrolled away is
+    # named beside the question below.
+    calls = ([(approval_line(name), lines) for name, _, lines in batch_calls(payload)]
+             if label is not None else [(tool, single_call_details(payload, msg))])
+    for _, lines in calls:
+        for line in lines:
             print(f"[HITL] {line}", file=sys.stderr)
+    rows = [(name, sum(1 + (len(line) + 6) // 80 for line in lines)) for name, lines in calls]
     for line in notes:
         print(f"[HITL] {line}", file=sys.stderr)
     shown = forget_shown(payload, lang)
@@ -73,6 +62,10 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
             file=sys.stderr,
         )
         return {"approved": False}
+    if sum(count for _, count in rows) > 20:
+        said = ", ".join(f"{name} ({count})" for name, count in rows)
+        print(f"[HITL] Longer than one screen. Lines of each call: {said}. Scroll up to read all of them.",
+              file=sys.stderr)
     choices = "[y/N]" if one_time else f"[y/N/a=allow {label or tool} for this chat]"
     try:
         print(f"Allow this once? {choices} ", end="", file=sys.stderr, flush=True)

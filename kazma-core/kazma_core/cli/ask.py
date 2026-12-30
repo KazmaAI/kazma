@@ -506,36 +506,44 @@ def _unseen_arguments(name: str, args: dict[str, Any], summary: str) -> list[str
             if (name not in _FILE_CHANGES if key in _HITL_BLOB_KEYS else "…" in summary)]
 
 
+def _call_args(call: dict[str, Any]) -> dict[str, Any]:
+    raw = call.get("args") or call.get("arguments") or {}
+    return raw if isinstance(raw, dict) else {"arguments": raw}
+
+
+def _stored_texts(name: str, call: dict[str, Any]) -> list[str]:
+    """What *call* names by an id alone: who it follows, the stored draft it posts."""
+    from kazma_core.security.approval_args import redact_arguments
+
+    drafts = (call.get("proposal") or {}).get("items") or []
+    texts = [call.get("login_lines"), *(draft.get("text") for draft in drafts)]
+    return [redact_arguments(name, text) for text in texts if text]
+
+
 def single_call_details(payload: dict[str, Any], message: str) -> list[str]:
     """What *message* leaves out of a single call, so nobody approves a part they
     can't see. Each line starts with ``|``: the call's text can't pass for Kazma's."""
     name = str(payload.get("tool") or "")
-    raw = payload.get("args")
-    details = _unseen_arguments(name, _approval_args(name, raw) if isinstance(raw, dict) else {}, message)
-    return ["| " + approval_line(part) for text in details for part in _clip(text, 20_000).split("\n")]
+    call = (payload.get("tools") or [payload])[0]
+    details = [*_unseen_arguments(name, _approval_args(name, _call_args(payload)), message),
+               *_stored_texts(name, call)]
+    return ["| " + approval_line(part) for text in details for part in text.split("\n")]
 
 
 def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], list[str]]]:
     """Each call in order, with the same summary and sandbox details as one call."""
     from kazma_core.agent.graph_helpers import _hitl_message_parts
     from kazma_core.safety.card_notes import note_lines
-    from kazma_core.security.approval_args import redact_arguments
     from kazma_core.tools.code_exec import localize_jail_note
 
     lang = str(payload.get("card_lang") or "")
     jails = set()
     for index, item in enumerate(payload["tools"], 1):
         name = str(item["name"])
-        raw = item.get("args") or item.get("arguments") or {}
-        if not isinstance(raw, dict):
-            raw = {"arguments": raw}
+        raw = _call_args(item)
         args = _approval_args(name, raw)
         summary, jail = _hitl_message_parts(name, raw)
-        lines = [summary, *_unseen_arguments(name, args, summary)]
-        if item.get("login_lines"):
-            lines.append(redact_arguments(name, item["login_lines"]))
-        for draft in (item.get("proposal") or {}).get("items") or []:
-            lines.append(redact_arguments(name, draft.get("text") or ""))
+        lines = [summary, *_unseen_arguments(name, args, summary), *_stored_texts(name, item)]
         lines.extend(note_lines(item.get("card_notes"), lang))
         jail = item.get("jail_note") or localize_jail_note(jail, lang)
         if jail:
@@ -544,7 +552,7 @@ def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], 
         if index == len(payload["tools"]):
             # The graph can also disclose stores and scheduled work.
             lines.extend(n for n in str(payload.get("jail_note") or "").split("\n") if n and n not in jails)
-        yield name, args, [_clip(approval_line(line), 1024) for line in lines]
+        yield name, args, [approval_line(line) for line in lines]
 
 
 def _acp_batch(payload: dict[str, Any], workspace: str) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
@@ -1425,7 +1433,7 @@ async def _acp_run_prompt(
             tool_id = str(tools[0].get("id") or "")
         tool_name = str(payload.get("tool") or "tool")
         tool_id = tool_id or tool_name
-        args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+        args = _call_args(payload)
         ws = state.workspace or workspace
         label = batch_grant_label(payload)
         jail = ""
@@ -1436,6 +1444,8 @@ async def _acp_run_prompt(
             args = await asyncio.to_thread(_approval_args, tool_name, args)
             diffs = await asyncio.to_thread(acp_tool_call_content, tool_name, args, workspace=ws)
             locs = await asyncio.to_thread(acp_locations, tool_name, args, workspace=ws)
+            diffs = [*diffs, *({"type": "content", "content": {"type": "text", "text": text}}
+                               for text in _stored_texts(tool_name, (tools or [payload])[0]))]
             try:
                 from kazma_core.tools.code_exec import jail_note_for_tool
 

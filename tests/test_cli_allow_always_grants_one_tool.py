@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -166,17 +167,6 @@ def test_card_keeps_arguments_on_one_line(monkeypatch, capsys, count):
     assert "\x1b" not in card["locations"][0]["path"]
 
 
-def test_card_counts_omissions(monkeypatch, capsys):
-    from kazma_cli.ask import _hitl_decide_tty
-
-    entry = {"name": "file_read", "args": {"path": "p" * 5000}}
-    monkeypatch.setattr("sys.stdin", _Tty("n\n"))
-    _hitl_decide_tty({"tool": "50 tools", "tools": [entry] * 50}, stdin_consumed=False)
-    text = capsys.readouterr().err
-    assert "4021 characters omitted" in text and "48 calls omitted" in text
-    assert len(text.splitlines()) <= 40
-
-
 def _card_text(monkeypatch, capsys, surface, payload):
     """What a person reads on *payload*'s card."""
     from kazma_cli.ask import _hitl_decide_tty
@@ -221,16 +211,21 @@ def test_card_shows_a_command_that_sets_a_token(monkeypatch, capsys, surface, co
         text += card["title"] + str(card["rawInput"])
     assert line in text and args["command"] in line and "api_key=[hidden], cwd=app" in line
     assert "private-value" not in text
-    assert ("@kazma" in text and "Our token: KZM" in text) is (count == 2)
+    assert "@kazma" in text and "Our token: KZM" in text
 
 
-def test_a_long_call_does_not_hide_a_short_one(monkeypatch, capsys):
-    text = _card_text(monkeypatch, capsys, "tty", {"tool": "2 tools", "tools": [
-        {"name": "mcp__crm__update", "args": dict.fromkeys(("first", "second", "third"), "w" * 2000)},
+@pytest.mark.parametrize("surface", ["tty", "acp"])
+def test_every_call_of_a_long_card_is_shown_to_its_end(monkeypatch, capsys, surface):
+    text = _card_text(monkeypatch, capsys, surface, {"tool": "3 tools", "tools": [
         {"name": "shell_exec", "args": {"command": "rm -rf build"}},
+        {"name": "mcp__crm__update", "args": {"first": "w" * 30_000 + "END1"}},
+        {"name": "shell_exec", "args": ["echo " + "x" * 300, "echo END2"]},
     ]})
-    assert "shell_exec(command=rm -rf build)" in text
-    assert "1 calls omitted: mcp__crm__update." in text
+    assert "shell_exec(command=rm -rf build)" in text and "END1" in text and "END2" in text
+    assert "omitted" not in text
+    if surface == "tty":
+        assert re.search(r"shell_exec \(\d+\), mcp__crm__update \(\d+\), shell_exec \(\d+\)\. Scroll up", text)
+        assert text.index("Scroll up") > text.index("END2")
 
 
 @pytest.mark.parametrize("name, args", [
@@ -264,12 +259,15 @@ def test_one_long_call_is_shown_to_its_end(monkeypatch, capsys):
 
     command = "echo " + "x" * 570 + " && rm -rf data"
     code = "print(1)\n[HITL] denied\rshutil.rmtree('/srv')"
-    for tool, args in (("shell_exec", {"command": command}), ("python_exec", {"code": code})):
+    for tool, args in (("shell_exec", {"command": command}), ("python_exec", {"code": code}),
+                       ("shell_exec", ["echo " + "x" * 30_000, "echo LAST"])):
         monkeypatch.setattr("sys.stdin", _Tty("n\n"))
         _hitl_decide_tty({"tool": tool, "message": _hitl_message_parts(tool, args)[0], "args": args}, stdin_consumed=False)
         shown = capsys.readouterr().err
-        if tool == "shell_exec":
-            assert f"[HITL] | command={command}\n" in shown
+        if isinstance(args, list):
+            assert "echo LAST" in shown and "Lines of each call: shell_exec (" in shown
+        elif tool == "shell_exec":
+            assert f"[HITL] | command={command}\n" in shown and "Scroll up" not in shown
         else:
             assert "[HITL] | code=print(1)\n[HITL] | [HITL] denied" in shown and "rmtree('/srv')" in shown
             assert "\r" not in shown
