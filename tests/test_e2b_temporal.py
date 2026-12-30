@@ -7,17 +7,20 @@ adapters are opt-in and must not run against a real cloud in tests.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kazma_core.sandbox import e2b
 from kazma_core.sandbox.e2b import e2b_available, e2b_enabled, run_python
 from kazma_core.swarm.durable import (
     durable_enabled,
     in_durable_activity,
     run_via_durable,
 )
+from kazma_core.tools import code_exec
 from kazma_core.tools.code_exec import python_exec
+from tests._tool_answer import answer
 
 
 def test_e2b_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,6 +41,91 @@ def test_e2b_enabled_with_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KAZMA_E2B_API_KEY", "e2b_test_key")
     monkeypatch.delenv("KAZMA_E2B", raising=False)
     assert e2b_enabled() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cloud,docker,expected", [
+    ("missing_sdk", "absent", "stopped"),
+    ("missing_sdk", "off", "stopped"),
+    ("missing_sdk", "failed", "docker_lost"),
+    ("missing_sdk", "daemon_down", "docker"),
+    ("missing_sdk", "ready", "docker"),
+    ("no_sandbox", "ready", "docker"),
+    ("no_sandbox", "absent", "stopped"),
+    ("ready", "ready", "cloud"),
+    ("lost", "ready", "unknown"),
+    ("lost", "absent", "unknown"),
+    ("unreadable", "absent", "unreadable"),
+    ("off", "ready", "docker"),
+    ("off", "absent", "host"),
+    ("off", "failed", "fallback"),
+])
+async def test_python_sandbox_selection(monkeypatch, cloud, docker, expected):
+    from kazma_core.agent.effect_journal import tool_safe_reason
+
+    monkeypatch.setenv("KAZMA_E2B_API_KEY", "e2b_test_key")
+    monkeypatch.setenv("KAZMA_E2B", "0" if cloud == "off" else "1")
+    monkeypatch.setenv("KAZMA_CODE_EXEC_DOCKER", "0" if docker == "off" else "auto")
+    monkeypatch.setenv("KAZMA_CODE_EXEC_ALLOW_LOCAL", "1")
+    sandbox = MagicMock()
+    run = sandbox.create.return_value.run_code
+    run.return_value.logs.stdout = ["cloud result"]
+    run.return_value.error = run.return_value.logs.stderr = None
+    if cloud == "lost":
+        run.side_effect = TimeoutError("private detail")
+    if cloud == "no_sandbox":
+        sandbox.create.side_effect = ConnectionError("private detail")
+    if cloud == "unreadable":
+        monkeypatch.setattr(e2b, "e2b_enabled", MagicMock(side_effect=OSError("private detail")))
+    monkeypatch.setattr(e2b, "_sdk", lambda: None if cloud == "missing_sdk" else ("interpreter", sandbox))
+    monkeypatch.setattr(code_exec, "docker_available", lambda: docker != "absent")
+    jail = AsyncMock(return_value="docker result")
+    if docker == "failed":
+        jail.side_effect = RuntimeError("daemon unavailable")
+    if docker == "daemon_down":
+        jail.return_value = "[sandbox: docker network=none image=test]\n[Exit code: 125]\ndaemon unavailable"
+    host = AsyncMock(return_value="host result")
+    monkeypatch.setattr(code_exec, "_run_docker_jail", jail)
+    monkeypatch.setattr(code_exec, "_run_on_host", host)
+
+    result = await answer(python_exec("print(1)"))
+    assert host.await_count == int(expected in ("host", "fallback"))
+    assert jail.await_count == int(cloud in ("missing_sdk", "no_sandbox", "off") and docker not in ("absent", "off"))
+    assert run.call_count == int(cloud in ("ready", "lost"))
+    assert "private detail" not in result
+    if expected == "cloud":
+        assert "[sandbox: e2b" in result and "cloud result" in result
+    elif expected == "unknown":
+        assert result.startswith("Error:") and "may have run" in result and "E2B" in result
+        assert "not repeated" in result and "قد" in result
+        assert tool_safe_reason({"content": result})
+    elif expected == "stopped":
+        assert result.startswith("Error:") and "cloud sandbox" in result
+        assert "this computer" in result and "try again" in result.lower()
+        assert "Docker" in result and "E2B key" in result and "هذا الجهاز" in result
+        assert ("SDK is missing" if cloud == "missing_sdk" else "E2B gave no sandbox (") in result
+    elif expected == "docker_lost":
+        assert result.startswith("Error:") and "may have run in Docker" in result
+    elif expected == "docker" and cloud != "off":
+        why, _, ran = result.partition("]\n")
+        assert why.startswith("[sandbox: docker-fallback reason=E2B ") and ran == jail.return_value
+    elif expected == "unreadable":
+        assert result.startswith("Error:") and "E2B" in result and "this computer" in result
+    elif expected == "fallback":
+        assert result == "[sandbox: local-fallback reason=daemon unavailable]\nhost result"
+    else:
+        assert result == expected + " result"
+
+
+def test_cloud_sandbox_approval(monkeypatch):
+    monkeypatch.setattr(e2b, "e2b_enabled", lambda: True)
+    note = code_exec.jail_note_for_tool("python_exec")
+    assert note == code_exec.jail_note_for_tool("code_exec")
+    assert "E2B" in note and "Docker" in note and "never directly on this computer" in note
+    ar = code_exec.localize_jail_note(note, "ar")
+    assert "E2B" in ar and "Docker" in ar and "هذا الجهاز" in ar
+    monkeypatch.setattr(e2b, "e2b_enabled", MagicMock(side_effect=OSError()))
+    assert "BLOCKED" in code_exec.jail_note_for_tool("python_exec")
 
 
 @pytest.mark.asyncio

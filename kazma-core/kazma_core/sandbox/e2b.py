@@ -15,11 +15,16 @@ import logging
 import os
 from typing import Any
 
+from kazma_core.errors import described_error
 from kazma_core.install_hint import extra_install_hint
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["e2b_api_key", "e2b_available", "e2b_enabled", "run_python"]
+__all__ = ["NotStarted", "e2b_api_key", "e2b_available", "e2b_enabled", "run_python"]
+
+
+class NotStarted(RuntimeError):
+    """E2B gave no sandbox, so the code never reached one. The message is safe to show."""
 
 
 def e2b_api_key() -> str:
@@ -96,7 +101,7 @@ def _format_result(*, stdout: str, stderr: str, exit_code: int, timeout: int) ->
 def _run_sync(code: str, timeout: int) -> str:
     sdk = _sdk()
     if sdk is None:
-        raise RuntimeError(
+        raise NotStarted(
             "E2B is configured but the SDK is missing. "
             f"Install the sandbox extra: {extra_install_hint('sandbox')}"
         )
@@ -106,9 +111,12 @@ def _run_sync(code: str, timeout: int) -> str:
     # timeout is seconds for our API; E2B create timeout is seconds in REST,
     # milliseconds in some SDK versions — pass generously.
     try:
-        sbx = Sandbox.create(timeout=max(int(timeout), 15), **kwargs)
-    except TypeError:
-        sbx = Sandbox.create(**kwargs)
+        try:
+            sbx = Sandbox.create(timeout=max(int(timeout), 15), **kwargs)
+        except TypeError:
+            sbx = Sandbox.create(**kwargs)
+    except Exception as exc:
+        raise NotStarted(described_error("E2B gave no sandbox", exc, level=logging.WARNING)) from exc
     try:
         if kind == "interpreter" and hasattr(sbx, "run_code"):
             execution = sbx.run_code(code)
@@ -142,7 +150,7 @@ def _run_sync(code: str, timeout: int) -> str:
                     exit_code=int(getattr(result, "exit_code", 0) or 0),
                     timeout=timeout,
                 )
-        raise RuntimeError("E2B Sandbox has no run_code or commands.run")
+        raise NotStarted("E2B Sandbox has no run_code or commands.run")
     finally:
         for meth in ("kill", "close"):
             fn = getattr(sbx, meth, None)
@@ -155,7 +163,8 @@ def _run_sync(code: str, timeout: int) -> str:
 
 
 async def run_python(code: str, timeout: int = 30) -> str:
-    """Run *code* in an E2B microVM. Raises on SDK/config failure."""
+    """Run *code* in an E2B microVM. :class:`NotStarted` when it certainly did
+    not run; after any other exception it may have."""
     if not await asyncio.to_thread(e2b_enabled):  # a settings read (audit 2026-10-26 AUD-111)
-        raise RuntimeError("E2B is not enabled")
+        raise NotStarted("E2B is not enabled")
     return await asyncio.to_thread(lambda: _run_sync(code, int(timeout)))
