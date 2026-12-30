@@ -81,9 +81,9 @@ def test_probes_after_restart(tmp_path, channel, wording):
     record = tmp_path / "expected.json"
     expected = memory._Expected()
     queries, seen = set(), []
-    for n, (q, _, other) in enumerate(memory._TOPICS):
+    for n, (_, q, _) in enumerate(memory._TOPICS):
         token = OLD[:-1] + chr(97 + n)
-        fill = dict(t=token, T=token.capitalize())
+        fill, other = dict(t=token, T=token.capitalize()), memory._OTHER[q]
         chat = f"soak-{n}"
         expected.saved[token] = dict(chat=chat, turn=1, q=q.format(**fill), other=other.format(**fill))
         if n % 2:
@@ -119,13 +119,13 @@ def test_crash_then_restore(tmp_path, monkeypatch, keep):
     def ok(*args, **kwargs):
         return {"ok": True}
 
-    record = tmp_path / "expected.json"
+    record = tmp_path / "data-expected.json"
     memory._Expected().save(record)
     turn = dict(chat="soak-a", token=OLD, q=f"I live in {OLD}", other=f"My home is {OLD}", ts="", a="", live=False)
     rows = [_episode("e1", "soak-a", turn["q"])]
     db = SimpleNamespace(execute=lambda sql: rows, close=ok)
     monkeypatch.setattr(memory, "sqlite3", SimpleNamespace(connect=lambda *_: db, Row=dict))
-    monkeypatch.setattr(memory, "os", SimpleNamespace(environ={"KAZMA_DATA_DIR": str(tmp_path)}, _exit=sys.exit))
+    monkeypatch.setattr(memory, "os", SimpleNamespace(environ={"KAZMA_DATA_DIR": f"{tmp_path}/data"}, _exit=sys.exit))
     monkeypatch.setattr(memory, "peak_rss_bytes", lambda: 0)
     for name in ("embedder", "task_queue", "dual_write"):
         monkeypatch.setattr(core, name, SimpleNamespace(), raising=False)
@@ -148,13 +148,12 @@ def test_crash_then_restore(tmp_path, monkeypatch, keep):
     }.items():
         monkeypatch.setitem(sys.modules, module, SimpleNamespace(**attrs))
 
-    plan = dict(record=str(record), cycle=1, seed=0, chats=[dict(id="soak-a", turns=[turn])],
-                forgets=0 if keep else 1, keep_out="soak-a" if keep else None,
-                crash_at="keep_out" if keep else "forget")
+    plan = dict(cycle=1, seed=0, chats=[dict(id="soak-a", turns=[turn])], forgets=0 if keep else 1,
+                keep_out="soak-a" if keep else None, crash_at="keep_out" if keep else "forget")
     with pytest.raises(SystemExit, match=str(memory._KILLED)):
         memory._child(plan)
     rows.clear()
-    result = memory._child(dict(record=str(record), cycle=2, seed=0, chats=[], forgets=0, restore="backup"))
+    result = memory._child(dict(cycle=2, seed=0, chats=[], forgets=0, restore="backup"))
     assert restored == [Path("backup")] and result["found"] == {OLD: True}
     saved = memory._Expected.load(record)
     assert (saved.kept_out, saved.forgotten) == ((["soak-a"], {}) if keep else ([], {"e1": OLD}))
@@ -165,8 +164,8 @@ def test_crash_then_restore(tmp_path, monkeypatch, keep):
 def test_last_restart(tmp_path, monkeypatch, leak, capsys):
     def run(cmd, **kw):
         plan = json.loads(Path(cmd[-1]).read_text(encoding="utf-8"))
-        path = Path(plan["record"])
-        assert path.parent == tmp_path and path.parent != Path(kw["env"]["KAZMA_DATA_DIR"])
+        path = memory._record_of(data := Path(kw["env"]["KAZMA_DATA_DIR"]))
+        assert path.parent == tmp_path and path.parent != data and str(path) not in plan.values()
         if plan["cycle"] == 1:
             assert memory._Expected.load(path).kept_out == ["earlier run"]
             turn = dict(chat="soak-a", turn=1, q=OLD, other=f"Where is {OLD}?")

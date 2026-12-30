@@ -70,15 +70,23 @@ _KILLED = 137
 #: Arabic and English turn texts; each turn gets its own token so recall can
 #: be asked for exactly one memory.
 _TOPICS = [
-    ("Where did I park the {t} bike?", "Level two, bay {n}.", "Where is my {t} bicycle?"),
-    ("What did we decide about the {t} budget?", "To keep it at {n} thousand.", "How much did we allow for {t}?"),
-    ("وين حطيت مفاتيح {t}؟", "في الدرج رقم {n}.", "وين ألقى مفاتيح {t}؟"),
-    ("شنو قررنا عن مشروع {t}؟", "نكمل بعد {n} أيام.", "شنو صار على مشروع {t}؟"),
+    ("en", "Where did I park the {t} bike?", "Level two, bay {n}."),
+    ("en", "What did we decide about the {t} budget?", "To keep it at {n} thousand."),
+    ("ar", "وين حطيت مفاتيح {t}؟", "في الدرج رقم {n}."),
+    ("ar", "شنو قررنا عن مشروع {t}؟", "نكمل بعد {n} أيام."),
     # Statements the quick fact pass keeps (a single-valued fact, superseded
     # each time: the facts and their forgets are exercised too).
-    ("I live in {T} now.", "Noted, {T}.", "Is {T} my current home?"),
-    ("ساكن في {t} حاليا", "تمام.", "هل بيتي الحين في {t}؟"),
+    ("en", "I live in {T} now.", "Noted, {T}."),
+    ("ar", "ساكن في {t} حاليا", "تمام."),
 ]
+_OTHER = {  # each topic's question in other words: a forgotten turn is asked for both ways
+    "Where did I park the {t} bike?": "Where is my {t} bicycle?",
+    "What did we decide about the {t} budget?": "How much did we allow for {t}?",
+    "وين حطيت مفاتيح {t}؟": "وين ألقى مفاتيح {t}؟",
+    "شنو قررنا عن مشروع {t}؟": "شنو صار على مشروع {t}؟",
+    "I live in {T} now.": "Is {T} my current home?",
+    "ساكن في {t} حاليا": "هل بيتي الحين في {t}؟",
+}
 _TOKEN = re.compile(r"zq[a-z]{8}")
 
 
@@ -167,6 +175,10 @@ class _Expected:
             k: (self.saved[k]["q"], self.saved[k]["other"]) for k in gone}
 
 
+def _record_of(data_dir: Path) -> Path:  # beside the data folder: no restore puts an old one back
+    return data_dir.with_name(data_dir.name + "-expected.json")
+
+
 def _probe(expected: _Expected, seed: int, recall: Any, times: list[float]) -> dict[str, bool]:
     gone = expected.excluded()
     found: dict[str, bool] = {}
@@ -205,7 +217,7 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
     task_queue.enqueue_task = lambda *a, **k: "soak"  # the deep pass is a model's
     turn_reconcile._SETTLE_S = 0.0  # a soak's turns are settled when saved
     rng = random.Random(plan["seed"])
-    record = Path(plan["record"])
+    record = _record_of(Path(os.environ["KAZMA_DATA_DIR"]))
     expected = _Expected.load(record)
     crash_at = plan.get("crash_at")
     out: dict[str, Any] = {"cycle": plan["cycle"], "steps": [], "recall_ms": []}
@@ -267,14 +279,13 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
     conn = sqlite3.connect(primary_memory_db())
     conn.row_factory = sqlite3.Row
     try:
-        live = list(conn.execute(
-            "SELECT id, session_id, user_text FROM episodes WHERE tier != 'forgotten' AND session_id LIKE 'soak-%'"))
+        turns = {r["id"]: (r["session_id"], r["user_text"]) for r in conn.execute(
+            "SELECT id, session_id, user_text FROM episodes WHERE tier != 'forgotten' AND session_id LIKE 'soak-%'")}
     finally:
         conn.close()
-    tokens = {(t["chat"], t["q"]): k for k, t in expected.saved.items()}
-    for row in rng.sample(live, min(len(live), plan["forgets"])):
-        eid = row["id"]
-        token = tokens[row["session_id"], row["user_text"]]
+    live, tokens = list(turns), {(t["chat"], t["q"]): k for k, t in expected.saved.items()}
+    for eid in rng.sample(live, min(len(live), plan["forgets"])):
+        token = tokens[turns[eid]]
         if not forget.forget_episode(eid, tenant_id="default")["ok"]:
             raise RuntimeError(f"forget refused for {eid}")
         expected.forgotten[eid] = token
@@ -394,8 +405,9 @@ def _size_mb(path: Path) -> float:
 def _plan(cycle: int, rng: random.Random, args: argparse.Namespace, chats: dict[str, int],
           memory: list[dict[str, Any]], backups: list[Path]) -> dict[str, Any]:
     now = time.time()
+    # "ask" stays empty: the child takes its questions from the run's own record.
     plan: dict[str, Any] = {"cycle": cycle, "seed": rng.randrange(1 << 30), "chats": [],
-                            "forgets": rng.randint(0, 2)}
+                            "forgets": rng.randint(0, 2), "ask": []}
     for _ in range(rng.randint(1, 2)):
         if chats and rng.random() < 0.6:
             cid = rng.choice(sorted(chats))
@@ -405,11 +417,11 @@ def _plan(cycle: int, rng: random.Random, args: argparse.Namespace, chats: dict[
         turns = []
         for _ in range(rng.randint(1, args.turns_per_chat)):
             chats[cid] += 1
-            q, a, other = rng.choice(_TOPICS)
+            lang, q, a = rng.choice(_TOPICS)
             token = _token(rng)
             at = now - rng.uniform(0, 90) * 86400  # some old enough to archive
             fill = {"t": token, "T": token.capitalize(), "n": rng.randint(1, 99)}
-            turn = {"q": q.format(**fill), "a": a.format(**fill), "other": other.format(**fill),
+            turn = {"q": q.format(**fill), "a": a.format(**fill), "other": _OTHER[q].format(**fill),
                     "at": at, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)),
                     "live": rng.random() < 0.8, "token": token, "chat": cid}
             turns.append(turn)
@@ -475,10 +487,10 @@ def _main(argv: list[str] | None = None) -> int:
     work = _scratch("kazma-memory-soak-")
     data_dir = Path(args.data_dir) if args.data_dir else work / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    record = data_dir.with_name(data_dir.name + "-expected.json")
+    os.environ.update(_env(data_dir))
+    record = _record_of(Path(os.environ["KAZMA_DATA_DIR"]))  # found as the child finds it
     if not any(data_dir.iterdir()):  # a named folder used again keeps its record
         _Expected().save(record)
-    os.environ.update(_env(data_dir))
     rng = random.Random(args.seed + len(_Expected.load(record).saved))  # a run that goes on draws new words
     chats: dict[str, int] = {}
     memory: list[dict[str, Any]] = []
@@ -491,7 +503,6 @@ def _main(argv: list[str] | None = None) -> int:
     while time.monotonic() - started < args.duration and (not args.max_cycles or cycle < args.max_cycles):
         cycle += 1
         plan = _plan(cycle, rng, args, chats, memory, backups)
-        plan["record"] = str(record)
         plan_file = work / f"plan-{cycle}.json"
         plan_file.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
         t0 = time.monotonic()
@@ -536,7 +547,7 @@ def _main(argv: list[str] | None = None) -> int:
     # A last clean cycle (a start, nothing new), then the checks: a run that
     # ended on a killed cycle is checked too.
     plan_file = work / "plan-final.json"
-    plan_file.write_text(json.dumps({"cycle": cycle + 1, "seed": 0, "chats": [], "forgets": 0, "record": str(record)}),
+    plan_file.write_text(json.dumps({"cycle": cycle + 1, "seed": 0, "chats": [], "forgets": 0, "ask": []}),
                          encoding="utf-8")
     proc = subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--child", str(plan_file)],
                           env=_env(data_dir), capture_output=True, text=True, encoding="utf-8",
