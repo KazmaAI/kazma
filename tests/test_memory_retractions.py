@@ -192,3 +192,29 @@ def test_the_note_and_the_chat_command_say_an_ending(memory, monkeypatch):
     listing = slash_commands._memory_changes("changes", ["/memory", "changes"], "default")
     assert "lives in: no longer Paris. Undo it: `/memory undo" in listing
     assert out["update_id"]
+
+
+@pytest.mark.parametrize("method", ["llm_inferred", "user_stated"])
+@pytest.mark.parametrize("named", [True, False], ids=["names the held fact", "names its value"])
+@pytest.mark.parametrize(("place", "text"), [("Porto", "I no longer live in Porto."),
+                                             ("بورتو", "ما عدت ساكن في بورتو.")])
+@pytest.mark.parametrize("said", [AT - 86400.0, 0.0], ids=["the day before", "at no known time"])
+def test_words_older_than_a_fact_neither_end_it_nor_ask(memory, method, named, place, text, said):
+    """An old chat read later: the person left Porto, came back, and lives there now."""
+    conn, ops = memory
+    _fact(conn, "lives_in", place, method=method)
+    held = held_facts(conn, tenant_id="default", text=text)
+    ending = {"subject": "user", "predicate": "lives_in", "predicate_type": "functional", "object": place,
+              "ended": True, "confidence": 0.9, **({"replaces": held[0]["ref"]} if named else {})}
+
+    def read(now):
+        return belief_extractor._apply_beliefs_to_v2(
+            [dict(ending)], conn, ops, session_id="old-chat", turn=2, tenant_id="default", now=now, private=True,
+            user_text=text, held=held)
+
+    stats = read(said)
+    assert _current(conn) == [("user", "lives_in", place, method)]
+    assert changes.list_changes(conn, tenant_id="default") == []
+    assert stats["said_before"] == 1
+    # Said later, the same words end Kazma's own reading and ask about the person's.
+    assert read(AT + 60)["ended" if method == "llm_inferred" else "end_asked"] == 1

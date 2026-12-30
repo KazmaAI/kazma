@@ -866,13 +866,18 @@ def _apply_ending(clean: dict[str, Any], replaced: dict[str, Any] | None, method
     (``belief_mutation.end_belief``) -- never written as a new fact. The
     trust gate decides: a fact the user stated ends only by their own words,
     so a model's reading of its end is put to them
-    (``changes.record_pending_end``)."""
+    (``changes.record_pending_end``). Words said before the fact began (an old
+    chat read later) speak of an earlier time: they neither end it nor ask."""
     from kazma_core.memory import changes
     from kazma_core.memory.belief_mutation import end_belief
 
     target = replaced["id"] if replaced else _current_fact(conn, clean, tenant_id)
     if target is None:
         stats["ended_unknown"] = stats.get("ended_unknown", 0) + 1
+        return
+    if now is not None and conn.execute("SELECT 1 FROM beliefs WHERE id = ? AND tenant_id = ? AND valid_from > ?",
+                                        (target, tenant_id, now)).fetchone():
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     result = end_belief(conn, target, tenant_id=tenant_id, extraction_method=method, now=now, ops_conn=ops_conn,
                         source_session=session_id, source_turn=turn, source_turn_uid=turn_uid)
