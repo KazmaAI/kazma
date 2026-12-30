@@ -208,7 +208,11 @@ The answer is an A2A task: `status.state` (`completed`, `failed`,
 | `user_message` | Another tab started a turn on this thread. Only on streams already attached to the thread, never on the sender's own and never replayed; the chat page takes it from its WebSocket, which carries the same journal. `author` is the account that wrote it; `author_name` is sent only on an install that enforces Spaces. | `content`, `turn_id`, `client_msg_id`, `session_id`, `ts`, `author`, `author_name` |
 | `thread_rewound` | The thread was restored to a Time Travel step (on any surface). Every open tab reloads the chat from the store; never replayed. | `thread_id`, `session_id`, `snapshot_id`, `turn_index`, `message_count` |
 
-**Replies without the model.** `/reset`, `/compact` and the bare `/swarm` usage answer with a `token` and a `done` carrying `content`, `tokens`, `cost` and `duration_ms`; they are not journaled. The `/research` usage, `/replay` and `/fork` send the same two frames with `capacity: true`, journaled so the thread's other tabs see them. An attached stream ends after `done` or `turn_complete` (unless `interrupted`), or after `error`.
+**Replies without the model.** `/reset`, `/compact` and the bare `/swarm` usage send a `token` with `content`, then a `done` with the same `content` and zero `tokens`, `cost` and `duration_ms`. These frames are not journaled.
+
+[`/compact`](../reference/slash-commands.md#compact) saves the command and its reply in the transcript without starting a turn. In the page's language, the reply reports a verified save, nothing to shorten, work in progress or an unconfirmed change. A `done` frame ends the reply in all four cases.
+
+The `/research` usage, `/replay` and `/fork` send the same two frames with `capacity: true`, journaled so the thread's other tabs see them. An attached stream ends after `done` or `turn_complete` (unless `interrupted`), or after `error`.
 
 **HITL approval expiry**: if the user clicks Approve/Deny on a card that
 has already timed out or been resumed, `POST /api/approve/{thread_id}`

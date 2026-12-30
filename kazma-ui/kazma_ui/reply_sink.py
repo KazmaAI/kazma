@@ -131,7 +131,7 @@ CLIENT_ROW_FIELDS: tuple[str, ...] = (
 #: Row fields kept for the server alone, and why.
 SERVER_ROW_FIELDS: dict[str, str] = {
     _LIFECYCLE: "the client reads the legacy `open` flag written beside it",
-    "kind": "an instant turn's origin (a capacity reply); no client reads it",
+    "kind": "an instant turn's origin (a capacity reply, a done /compact); no client reads it",
 }
 
 def authored(row: dict[str, Any]) -> dict[str, Any]:

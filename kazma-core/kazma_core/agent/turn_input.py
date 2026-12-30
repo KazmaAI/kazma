@@ -1777,6 +1777,18 @@ def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
     return extract_latest_user_text([last], image_marker=False) == (incoming["content"] or "").strip()
 
 
+#: The mark a stored reply carries when ``/compact`` shortened the checkpoint.
+COMPACTED = "chat.compact_done"
+
+
+def _since_compacted(rows: list[Any] | None) -> list[Any]:
+    """The rows after the last confirmed ``/compact``. It made the checkpoint
+    shorter on purpose: only these show whether turns are missing there."""
+    rows = list(rows or [])
+    marks = [i for i, m in enumerate(rows) if isinstance(m, dict) and m.get("kind") == COMPACTED]
+    return rows[marks[-1] + 1:] if marks else rows
+
+
 async def build_turn_messages(
     graph: Any,
     config: dict[str, Any],
@@ -1793,7 +1805,8 @@ async def build_turn_messages(
 
     Priority:
       1. Checkpoint history when it is the richest source (tool-aware)
-      2. Session/UI fallback when checkpoint is empty OR thinner (restart gap)
+      2. Session/UI fallback when checkpoint is empty OR thinner (restart gap),
+         counted from the last ``/compact`` (:func:`_since_compacted`)
       3. Earlier turns' notes dropped, this turn's system_messages prepended
          (``turn_notes``; the base prompt only when not already present)
       4. The new user message always last
@@ -1806,14 +1819,14 @@ async def build_turn_messages(
     session_hist = normalize_history_messages(fallback_history)
 
     ckpt_n = contentful_turn_count(ckpt)
-    sess_n = contentful_turn_count(session_hist)
+    sess_n = contentful_turn_count(normalize_history_messages(_since_compacted(fallback_history)))
 
     if not ckpt:
         prior = session_hist
         if prior:
             logger.info(
                 "[turn_input] checkpoint empty — using session history (%d contentful turns)",
-                sess_n,
+                contentful_turn_count(session_hist),
             )
     elif sess_n > ckpt_n + 1:
         # Session is meaningfully richer (common after restart / failed turns
