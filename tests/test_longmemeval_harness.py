@@ -1227,7 +1227,9 @@ def test_the_second_judge_is_compared_on_every_condition_it_read(lme):
     agreement names them (it read only the six base conditions)."""
     rows = [_row("a", {lme.TURN: True, "kazma_before": True}, {lme.TURN: False, "kazma_before": True})]
     agree = lme.judges_agree(rows)
-    assert agree == {lme.TURN: 0.0, "kazma_before": 1.0, "overall": 0.5, "n": 2}
+    assert agree == {lme.TURN: 0.0, "kazma_before": 1.0, "overall": 0.5, "n": 2, "questions": 2,
+                     "unmatched": 0, "comparisons": {c: {"questions": 1, "unmatched": 0}
+                                                     for c in (lme.TURN, "kazma_before")}}
     # Control: the base conditions alone find nothing in this run.
     assert not [c for c in lme.CONDITIONS if f"{c}_judge2" in rows[0]]
 
