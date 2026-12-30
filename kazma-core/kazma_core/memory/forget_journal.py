@@ -32,6 +32,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -76,7 +77,7 @@ KINDS = ("turn", "chat", "keep_out", "remember", "summary", "rewind", "entry", "
 #: (``{"keys": [...]}``): a chat deleted since has no copy in the chat store
 #: to name its other key, and a restore brought the memory back under it
 #: (the memory framework audit's F11).
-_KEYED_KINDS = ("turn", "chat", "keep_out", "remember")
+_KEYED_KINDS = ("turn", "chat", "keep_out", "remember", "rewind")
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS forget_journal_origin (
@@ -144,7 +145,7 @@ def _connect() -> sqlite3.Connection:
 def append(
     kind: str, *, tenant_id: str, session_key: str = "", turn_number: int = 0,
     question_sha: str = "", episode_id: str = "", summary_id: str = "", detail: str = "",
-    turn_uid: str = "",
+    turn_uid: str = "", at: float | None = None,
 ) -> int:
     """Record a forget before it changes anything; its sequence number.
 
@@ -157,8 +158,8 @@ def append(
         cur = conn.execute(
             "INSERT INTO forget_journal (at, kind, tenant_id, session_key, turn_number, question_sha, "
             "episode_id, summary_id, detail, turn_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (time.time(), kind, space_named_or_bound(tenant_id), session_key or "", int(turn_number or 0),
-             question_sha or "", episode_id or "", summary_id or "", detail or "", turn_uid or ""),
+            (time.time() if at is None else at, kind, space_named_or_bound(tenant_id), session_key or "",
+             int(turn_number or 0), question_sha or "", episode_id or "", summary_id or "", detail or "", turn_uid or ""),
         )
         return int(cur.lastrowid)
     finally:
@@ -213,7 +214,7 @@ def _entry_turns(e: Entry) -> list[tuple[int, str, str]]:
     except (TypeError, ValueError):
         return []
     turns = data.get("turns") if isinstance(data, dict) else None
-    return [(int(t[0]), str(t[1]), str(t[2])) for t in turns or []
+    return [(int(t[0]), str(t[1]), str(t[2])) for t in (turns if isinstance(turns, list) else [])
             if isinstance(t, list) and len(t) == 3]
 
 
@@ -504,6 +505,109 @@ def keep_later_forgets(installed: str | Path, current: str | Path) -> int:
         logger.warning("[forget_journal] %d forget(s) made after the copy being put in place were kept in it; "
                        "they are applied to the memory it brings", carried)
     return carried
+
+
+def rewind_questions(detail: dict[str, Any]) -> dict[int, list[str]]:
+    """Older rewinds held just a question hash. New ones also record the chat keys."""
+    return {int(k): (v if isinstance(v, list) else [str(v), ""])
+            for k, v in detail.items() if str(k).isdigit()}
+
+
+def _ledger_image(conn: sqlite3.Connection) -> tuple[dict, int]:
+    """Only applied entries, in order. Mentions journal their episodes as
+    separate turns. Member entries and summaries write no turn rows."""
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.paths import memory_forget_journal_db
+
+    path = Path(memory_forget_journal_db())
+    try:
+        path.stat()
+    except FileNotFoundError:
+        entries = []
+    else:
+        with closing(connect_read_only(path)) as source:
+            entries, _ = _journal_rows(source)
+    applied = {r[0] for r in conn.execute("SELECT seq FROM memory_forget_applied")}
+    rows: dict = {}
+    incomplete = 0
+    for raw in entries:
+        e = Entry(*raw)
+        if e.seq not in applied:
+            continue
+        applied.remove(e.seq)
+        if e.kind not in _KEYED_KINDS:
+            continue
+        keys = recorded_keys(e)
+        try:
+            data = json.loads(e.detail or "{}")
+        except (TypeError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            data = {}  # An unreadable detail still names its chat. It must not keep memory shut.
+        missing = not data.get("keys")
+        when = float(data.get("since") or e.at)
+        if e.kind == "turn":
+            turns = [(e.turn_number, e.question_sha, e.turn_uid)]
+        elif e.kind == "keep_out":
+            turns = [(0, "", "")]
+        elif e.kind == "rewind":
+            turns = [(n, *(q + ["", ""])[:2]) for n, q in rewind_questions(data).items()]
+            missing |= not turns
+        else:
+            turns = _entry_turns(e)
+            missing |= not isinstance(data.get("turns"), list) or len(turns) != len(data["turns"])
+        incomplete += int(missing)
+        for key in keys:
+            for turn, sha, uid in turns:
+                if e.kind == "keep_out" or (turn > 0 and (sha or uid)):
+                    rows.setdefault((e.tenant_id, key, turn, sha, uid), (when, e.episode_id or None))
+            if e.kind == "remember":
+                rows.pop((e.tenant_id, key, 0, "", ""), None)
+    if applied and path not in _warned_missing:
+        _warned_missing.add(path)
+        logger.warning("[forget] journal missing %d applied entries during ledger recovery", len(applied))
+    return rows, incomplete
+
+
+_warned_missing: set[Path] = set()
+#: ``database -> its applied marks (count, last)`` when they stood for no row:
+#: only facts or summaries were forgotten, or a chat was let back in.
+_rightly_empty: dict[str, tuple[int, int]] = {}
+
+
+def ensure_ledger(conn: sqlite3.Connection, *, reading: bool = False) -> None:
+    """A surviving applied mark makes an empty ledger suspect. Raw readers
+    may hold a snapshot or a writer's transaction, so never repair on them."""
+    probe = ("SELECT EXISTS(SELECT 1 FROM memory_forget_applied) "
+             "AND NOT EXISTS(SELECT turn_uid FROM memory_forgotten)")
+    try:
+        if not conn.execute(probe).fetchone()[0]:
+            return
+    except sqlite3.OperationalError as exc:
+        if reading and str(exc) == "no such table: memory_forget_applied":
+            return  # The caller must still read any surviving ledger.
+        raise
+    marks = tuple(conn.execute("SELECT COUNT(*), MAX(seq) FROM memory_forget_applied").fetchone())
+    name = str(conn.execute("PRAGMA database_list").fetchone()[2])
+    if name and _rightly_empty.get(name) == marks:
+        return
+    if not _ledger_image(conn)[0]:
+        _rightly_empty[name] = marks
+        return
+    if reading:
+        raise sqlite3.OperationalError("forget ledger needs recovery")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute(probe).fetchone()[0]:
+            return
+        rows, incomplete = _ledger_image(conn)
+        if incomplete:
+            logger.warning("[forget] journal entries with incomplete ledger data: incomplete=%d", incomplete)
+        if rows:
+            conn.executemany(
+                "INSERT OR IGNORE INTO memory_forgotten "
+                "(tenant_id, session_key, turn_number, question_sha, turn_uid, forgotten_at, episode_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", ((*k, *v) for k, v in rows.items()))
 
 
 def mark_applied(conn: sqlite3.Connection, seq: int | None) -> None:
