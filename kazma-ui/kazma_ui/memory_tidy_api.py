@@ -115,9 +115,13 @@ def _overview_sync() -> dict[str, Any]:
     tenant = _tenant()
     run = tidy_store.latest_run(tenant)
     if run and run["status"] == "running" and not running(str(run["id"])):
-        # Cut when its process ended: said so here, written by the next start
-        # (a memory GET writes nothing, AGENTS.md §35).
-        run = {**run, "status": "interrupted", "stop_reason": ""}
+        # A run writes how it ended before its task is over: read once more,
+        # as it may have ended since the first read.
+        run = tidy_store.get_run(str(run["id"]), tenant)
+        if run and run["status"] == "running":
+            # Cut when its process ended: said so here, written by the next
+            # start (a memory GET writes nothing, AGENTS.md §35).
+            run = {**run, "status": "interrupted", "stop_reason": ""}
     rows = tidy_store.list_proposals(tenant)
     conn = tidy_store.open_state()
     try:

@@ -759,6 +759,22 @@ def test_the_routes_run_decide_and_apply(mem) -> None:
     assert mem.db.execute("SELECT type FROM entities WHERE id = 'kazma'").fetchone()[0] == "project"
 
 
+def test_a_review_that_ends_while_the_page_reads_is_not_called_cut(mem) -> None:
+    """The row said "running", then the review ended: the page says how."""
+    from kazma_core.memory import tidy_propose, tidy_store
+    from kazma_ui.memory_tidy_api import _overview_sync
+
+    tidy_store.start_run(OWNER_SPACE_ID, OWNER_ACCOUNT_ID, model="m", max_tokens=1, max_cost_usd=1)
+    assert _overview_sync()["run"]["status"] == "interrupted"  # no task drives it, and its row never ended
+
+    def ends_now(run_id: str) -> bool:
+        tidy_store.end_run(run_id, "done")
+        return False
+
+    mem.mp.setattr(tidy_propose, "running", ends_now)
+    assert _overview_sync()["run"]["status"] == "done"
+
+
 def test_a_review_start_keeps_the_records_to_their_retention(mem) -> None:
     from kazma_core.memory import tidy_store
 
