@@ -173,3 +173,34 @@ def test_old_entries(mem, caplog):
     mem.db.commit()
     schema_v2.ensure_primary_schema(mem.db)
     assert len(_rows(mem.db)) == 1 and "incomplete=2" in caplog.text
+
+
+def test_an_old_chat_let_back_in_under_its_other_name_stays_in(mem):
+    _chat(mem)  # Stored as s1 and th1. The old entries hold only the name they were asked by.
+    for kind, key in (("keep_out", "s1"), ("remember", "th1")):
+        journal.mark_applied(mem.db, journal.append(kind, tenant_id="default", session_key=key))
+    mem.db.commit()
+    schema_v2.ensure_primary_schema(mem.db)
+    assert forget.chat_remembered("s1", tenant_id="default") and _live_turn()
+
+
+def test_a_damaged_journal_keeps_memory_open(mem, caplog):
+    assert forget_summary(_summary(mem, "plan"), tenant_id="default")["ok"]
+    for name in ("-wal", "-shm"):
+        (mem.dir / f"memory_forget_journal.db{name}").unlink(missing_ok=True)
+    (mem.dir / "memory_forget_journal.db").write_bytes(b"x" * 8192)
+    for _ in range(2):
+        with closing(forget._open()):
+            assert forget.chat_remembered("s1", tenant_id="default")
+    assert _live_turn() and caplog.text.count("journal missing") == 1
+
+
+def test_the_filled_rows_are_the_live_rows(mem):
+    _chat(mem)  # Stored under two names, s1 and th1.
+    for name in ("s1", "th1"):  # Kept out twice: the first time stays.
+        assert forget.set_chat_remembered(name, False, tenant_id="default")["ok"]
+    assert forget.keep_turn_out("s1", 4, "سؤال", tenant_id="default")
+    assert forget._forget_rewound_turns("th1", [_u("old")], from_turn=1, tenant_id="default")["ok"]
+    assert forget.inherit_ledger("s1", "fork")["turns"] == 2
+    assert len(_rows(mem.db)) == 9
+    assert {(*key, row[0]) for key, row in journal._ledger_image(mem.db)[0].items()} == _rows(mem.db)

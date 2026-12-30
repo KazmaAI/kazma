@@ -522,11 +522,14 @@ def _ledger_image(conn: sqlite3.Connection) -> tuple[dict, int]:
     path = Path(memory_forget_journal_db())
     try:
         path.stat()
-    except FileNotFoundError:
-        entries = []
-    else:
         with closing(connect_read_only(path)) as source:
             entries, _ = _journal_rows(source)
+    except FileNotFoundError:
+        entries = []
+    except sqlite3.OperationalError:
+        raise  # Busy or not readable now: the next opening asks again.
+    except sqlite3.DatabaseError:
+        entries = []  # Damaged for good: as good as gone. It must not keep memory shut.
     applied = {r[0] for r in conn.execute("SELECT seq FROM memory_forget_applied")}
     rows: dict = {}
     incomplete = 0
@@ -545,6 +548,8 @@ def _ledger_image(conn: sqlite3.Connection) -> tuple[dict, int]:
         if not isinstance(data, dict):
             data = {}  # An unreadable detail still names its chat. It must not keep memory shut.
         missing = not data.get("keys")
+        if missing and e.kind in ("keep_out", "remember"):
+            keys = entry_keys(e)  # Kept out under one name and let back in under the other.
         when = float(data.get("since") or e.at)
         if e.kind == "turn":
             turns = [(e.turn_number, e.question_sha, e.turn_uid)]
