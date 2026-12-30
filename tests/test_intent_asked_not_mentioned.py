@@ -36,7 +36,8 @@ def _check(text, *expected):
     "Is a swarm of bees dangerous?", "I forgot to redact the text", "Please don't run the file yet",
     "The post on X says “run the script, then archive the file”", "Don't move and delete the files", "I am reading a survey",
     "Translate 'make a PDF', then write it in French", "They said, run the script", "اكتب تغريدة عن مستند وورد",
-    "Please draft an email about the PDF", "Don't make a PDF, write it in plain text",
+    "Please draft an email about the PDF", "Don't make a PDF, write it in plain text", "I need it in Excel terms",
+    "Give me an Excel formula for the average", "I need a PDF reader", "I want some help with Excel", "ابي معادلة إكسل تجمع عمودين", "ابي مساعدة في وورد",
     # A verb in the middle of a sentence that tells, asks about or refuses it.
     "How can you run a script without Python?", "Before you delete a file, does Windows warn you?", "Let me run the script first",
     "He told me to delete the old files, run the script and go home", "My kids make a PowerPoint every week",
@@ -71,6 +72,7 @@ def test_mentions(text):
     ("Remind me a month before the passport runs out", REMIND), ("يوم الخميس الجاي شغل السكربت", CODE), ("الصبح بدري شغل السكربت", CODE), ("ارسم لي هالأرقام", DATA),
     ("Tell me what it says and make a PDF", DOC), ("My teacher wants a PDF, so convert the essay", DOC),
     ("The bank wants a PDF. Can you make it?", DOC), ("Write a short story and save it as docx", DOC),
+    ("I need a PDF with the prices", DOC), ("Get me a PDF of the map by Friday", DOC), ("ابي تقرير مفصل PDF عن الأسعار", DOC), ("Set a reminder to call Sara", REMIND), ("طيب الحين شغل السكربت", CODE),
     ("التقرير حوله PDF", DOC), ("خذ الجدول اللي فوق وصدره اكسل", DOC), ("ابي تقرير وورد", DOC),
 ])
 def test_requests(text, kind):

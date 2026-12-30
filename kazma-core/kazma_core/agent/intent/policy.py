@@ -63,9 +63,7 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
             "for depth. Do not claim thorough research from snippets."
         )
     if kind == ActKind.DOCUMENT_GENERATE:
-        fmt = slots.get("format")
-        if not fmt:
-            return "INTENT ENGINE: Ask which file format the user wants before generating the document."
+        fmt = slots.get("format", "pdf")
         if entities.unresolved:
             return (
                 f"INTENT ENGINE: Document generation ({fmt}) needs a source file. "
@@ -134,10 +132,8 @@ def _multi_act_plan_note(acts: tuple[IntentAct, ...]) -> str:
         elif a.kind == ActKind.RESEARCH:
             parts.append(f"{i}) Use `web_search` + `read_url` for research")
         elif a.kind == ActKind.DOCUMENT_GENERATE:
-            if fmt := a.slots.get("format"):
-                parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")
-            else:
-                parts.append(f"{i}) Ask which file format the user wants")
+            fmt = a.slots.get("format", "pdf")
+            parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")
         elif a.kind == ActKind.SWARM:
             parts.append(f"{i}) Dispatch swarm workers for the parallel part")
         else:

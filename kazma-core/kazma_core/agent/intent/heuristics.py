@@ -357,12 +357,19 @@ _DOC_INTEL_RE = re.compile(r"^(?:ingest|index this (?:document|pdf)|redact)\b")
 _LIBRARY_RE = re.compile(r"\b(?:document search|document library)\b|/documents|/docs", re.IGNORECASE)
 _THIS = re.compile(r"^\w+ (?:it|them|this|that|these|those|ه|ها|هم|هذا|هذي|هذه|تسمي(?:ته|تها|تهم))\b")
 #: "save it as docx", "put them in an Excel sheet", "خله ملف وورد": a document
-#: is asked for by the form the thing is to get.
+#: is asked for by the form the thing is to get. "An Excel formula", "a PDF reader", "help with
+#: Excel" and "معادلة اكسل" are other things: only these words follow the format or stand before it.
+_ITSELF = (
+    r"(?! (?!(?:files?|documents?|docs?|sheets?|spreadsheet|workbook|reports?|tables?|presentation|deck|slides?|version|copy|format"
+    r"|of|for|with|about|from|in|on|at|that|which|to|by|and|or|so|as|if|when|because|before|after|i|we|you|it|the|my|an?|please"
+    r"|now|again|too|instead|today|tonight|tomorrow|named|called|titled|\w+ing|\w+ly)\b)[a-z])")
+_ONE = r"(?:(?!(?:of|the|with|about|for|on|from|in|th(?:at|is|ese|ose)) |[ء-ي])\w+ )"
+_PAPER = r"(?:ملف|ملفات|تقرير|كشف|قايمه|ملخص|فاتوره|رساله|خطاب|نموذج|ورقه|شيت|خطه|عقد) (?:\w+ ){0,2}"
 _AS_DOCUMENT = re.compile(
-    rf"^(?:save|put|turn|give|get|send|wish) (?:.*\b(?:as|in|into|to) (?:an? )?(?:\w+ )?|(?:me )?(?:an?|some) (?:(?!of |the )\w+ ){{0,2}})"
-    rf"(?:{_FORMAT_TOKENS.pattern})"
-    rf"|^(?:احفظ|حط|خل|عط|اعط|ارسل|دز|طرش|wish) (?:.*\b(?:في|الي|بصيغه|صيغه|شكل|بملف|كملف) (?:ملف )?|(?:(?:ه|ها|هم) )?(?:لي )?(?:ملف )?)"
-    rf"(?:{_FORMAT_TOKENS.pattern})|^wish (?:(?!ال|th(?:at|is|ese|ose) )\w+ ){{0,3}}(?:{_FORMAT_TOKENS.pattern})"
+    rf"^(?:save|put|turn|give|get|send|wish) (?:.*\b(?:as|in|into|to) (?:an? )?(?:\w+ )?|(?:me )?(?:an?|some) {_ONE}{{0,2}})"
+    rf"(?:{_FORMAT_TOKENS.pattern}){_ITSELF}"
+    rf"|^(?:احفظ|حط|خل|عط|اعط|ارسل|دز|طرش|wish) (?:(?!مساعده|شرح|دوره|كورس|درس|نصايح).*\b(?:في|الي|بصيغه|صيغه|شكل|بملف|كملف) (?:ملف )?|(?:(?:ه|ها|هم) )?(?:لي )?(?:ملف )?)"
+    rf"(?:{_FORMAT_TOKENS.pattern})|^wish (?:{_ONE}{{0,3}}|{_PAPER})(?:{_FORMAT_TOKENS.pattern}){_ITSELF}"
 )
 
 # A question word introduces the thing to recall. A time inside that
