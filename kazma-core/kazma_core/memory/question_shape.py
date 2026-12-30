@@ -250,11 +250,12 @@ _COUNT_AR = re.compile(
 #: A frequency after "every" asks how often, one fact, never a list
 #: ("What do I drink every morning?"; 2026-12, a model consult's N3): as
 #: "how often" is not one.
-_EVERY_SPAN_EN = (r"(?:morning|mornings|day|days|night|nights|evening|evenings|afternoon|week|weeks|weekend|"
+_EVERY_SPAN_EN = (r"(?:(?:other|few|couple of|\d+|two|three|four|five|six|seven|ten)\s+)?"
+                  r"(?:morning|mornings|day|days|night|nights|evening|evenings|afternoon|week|weeks|weekend|"
                   r"weekends|month|months|year|years|hour|hours|monday|tuesday|wednesday|thursday|friday|"
-                  r"saturday|sunday|other\s+day|other\s+week|now\s+and\s+then|so\s+often)\b")
+                  r"saturday|sunday|now\s+and\s+then|so\s+often)\b")
 _ALL_EN = re.compile(
-    r"\b(?:how many|list\b|lists\b|all (?:the|my|of|your|our|his|her|their|those|these)\b|"
+    r"\b(?:how many|list\b|lists\b|all (?:the(?! time\b)|my|of|your|our|his|her|their|those|these)\b|"
     r"every\s+(?!" + _EVERY_SPAN_EN + r")(?:time|one|single|\w+)|everything|each (?:time|one|of)|all of them|"
     r"all the times)",
     re.IGNORECASE,
@@ -278,14 +279,60 @@ _EVERY_SPAN_AR = (r"(?:يوم|اليوم|ايام|اسبوع|الاسبوع|اس
 _ALL_AR = re.compile(
     r"(?:^|\s)(?:كم مره|كل\s+(?!" + _EVERY_SPAN_AR + r")(?:ال|ا)\S+|كل\s+(?!" + _EVERY_SPAN_AR
     + r")(?:\S{3,30}(?:ي|نا|ك|كم|ها|هم)|\S{2,30}اته)|كل\s+(?:مره|واحد|واحده|وحده|هذي|هذه|هاذي|هذول|هذولا|هولاء|تلك|هذيك|ذيك)|"
-    r"(?<!قبل\s)كل\s+(?:شي|شيء)|كلها|كلهم|جميع|اذكر لي|اذكرلي|عدد|قايمه|قوايم|لسته|لستات|ليست|ليسته)"
+    r"(?<!قبل\s)كل\s+(?:شي|شيء)|كلها|كلهم|جميع|اذكر لي|اذكرلي|عدد|قوايم|لستات|ليسته|اللسته)"
     r"(?=\s|$|[؟?.,،!])"
 )
 #: The list words read behind "و" / "ف" and the article by the one prefix
 #: reader (``query_terms.closed_words_apart``): "وكل مرة" is "and every
 #: time", "القائمة" "the list". "بكل" (with all, "بكل صراحة") and "لكل" (per)
 #: keep their preposition: two letters are left.
-_ALL_CLOSED_AR = ("كم", "كل", "كلها", "كلهم", "قايمه", "قوايم", "لسته", "ليسته", "لستات")
+_ALL_CLOSED_AR = ("كم", "كل", "كلها", "كلهم", "قايمه", "قوايم", "لسته", "اللسته", "ليسته", "لستات")
+#: What stands right before the thing asked for (folded): a request, a
+#: question word, "for me", a preposition. After one of them "ليست" is the
+#: borrowed "list" and "لسته" is no "for six". A word of wanting or making
+#: takes a noun, named or not («أبي ليست أفلام»): never "is not".
+_WANTS_A_LIST_AR = frozenset((
+    "عطني عطنا اعطني اعطنا اعطيني هات هاتي جيب ابي ابغي ابغا اريد احتاج نحتاج اكتب كمل سو سوي"
+).split())
+_BEFORE_A_LIST_AR = _WANTS_A_LIST_AR | frozenset((
+    "لي لنا ورني ورنا وريني اريني اعرض ارسل افتح اقرا اطبع حدث امسح شوف ممكن وين اين شنو ايش وش في من علي عن "
+    "الي عندي عندنا عندك"
+).split())
+#: What stands right after "standing" (folded): nothing, a preposition, a
+#: time. A list's own words stand there otherwise («في التلفون قائمة طويلة»).
+_AFTER_STANDING_AR = frozenset((
+    " من منذ حتي لين في بين بيننا بينهم ضد رغم مع عند عندي عندنا الي بعد وقتها "
+    "الان الحين للحين حاليا امس باجر بكره هناك هنا ولا او و لا"
+).split(" "))
+
+
+def _names_a_list_ar(apart: str) -> bool:
+    """Whether "ليست", "قايمة" or "لستة" is a list in *apart* (folded, the
+    prefixes of ``_ALL_CLOSED_AR`` set apart). Each is an everyday word too:
+    "is not" («هذه ليست خطتي»), "standing" («الشركة قائمة منذ سنين») and "for
+    six" («طاولة لستة»)."""
+    words = re.findall(r"\w+", apart)
+    for at, word in enumerate(words):
+        if word not in ("ليست", "قايمه", "لسته"):
+            continue
+        before, after = (words[at - 1] if at else ""), (words[at + 1] if at + 1 < len(words) else "")
+        named = after.startswith(("ال", "لل", "بال")) or after.endswith(("ي", "نا")) and len(after) > 3
+        if word == "قايمه":
+            # "قائمة علي" is "standing on" and "Ali's list": a list where one is asked for.
+            if after == "علي":
+                standing = before not in _BEFORE_A_LIST_AR and before not in ("", "هل", "ب", "ل", "و")
+            else:
+                standing = after in _AFTER_STANDING_AR and (
+                    before.startswith("ال") and len(before) > 3 or before in ("زالت", "مازالت", "تزال", "كانت"))
+            if not standing:
+                return True
+        elif before in _WANTS_A_LIST_AR or before in _BEFORE_A_LIST_AR and (word == "لسته" or named):
+            return True
+        elif word == "لسته" and (named or after == "ب"):
+            return True
+        elif named and not at and (len(words) == 2 or words[2] in ("شنو", "ايش", "وش", "وين", "اين")):
+            return True  # «ليست المشتريات» alone or asked about: a sentence with "is not" has a predicate too
+    return False
 #: "كم", the word after it and the one after that: Arabic asks "how many" as
 #: "كم" before a noun ("كم وصفة جربت؟", "how many recipes have I tried?"; "وكم
 #: كتاب قريت؟"), and "how much" or "how long" as "كم" before a verb, a
@@ -959,7 +1006,7 @@ def asks_for_all(question: str | None) -> bool:
     # "وكم مرة" as "and how many times", "وكل مرة" as "and every time" (the
     # one prefix reader).
     folded = closed_words_apart(_kam_spelled(fold_for_search(said).lower()), _ALL_CLOSED_AR)
-    return bool(_ALL_EN.search(said) or _ALL_AR.search(folded))
+    return bool(_ALL_EN.search(said) or _ALL_AR.search(folded) or _names_a_list_ar(folded))
 
 
 def asks_how_many(question: str | None) -> bool:
@@ -991,10 +1038,24 @@ _TALK_WORDS = (
     "talk talked talking discuss discussed discussing say said tell told mention mentioned "
     "chat chatted chatting speak spoke cover covered happen happened happening go went going "
     "on back about over everything anything stuff thing things catch up recap summary summarize "
-    "summarise do did done "
+    "summarise do did done give remind topics "
     "تكلمنا تكلمت اتكلمنا سولفنا سولفت قلنا قلت قلتلك حكينا حكيت ناقشنا ذكرنا ذكرت عنه عنها "
-    "شي شيء اشياء كل صار سوينا سويت لخص لخصلي"
+    "شي شيء اشياء كل صار سوينا سويت لخص لخصلي عطني اعطني ذكرني ملخص"
 )
+#: The talk itself, by name: "our chat last week" says when it was said as
+#: "what did we talk about last week" does.
+_TALK_NOUNS = (
+    "conversation conversations chat chats discussion discussions "
+    "حديثنا محادثتنا محادثاتنا نقاشنا حوارنا كلامنا سوالفنا دردشتنا"
+)
+
+
+def names_our_talk(question: str | None) -> bool:
+    """Whether *question* names the conversation: "summarise our chat from
+    last week", «لخص لي حديثنا الأسبوع الماضي»."""
+    from kazma_core.memory.query_terms import content_terms
+
+    return bool(set(content_terms(_TALK_NOUNS)).intersection(content_terms(str(question or ""))))
 
 
 def asks_what_was_said(question: str | None, time_words: frozenset[str] | set[str] = frozenset()) -> bool:
@@ -1170,7 +1231,7 @@ def _talk_terms() -> frozenset[str]:
     if _TALK_TERMS is None:
         from kazma_core.memory.query_terms import content_terms
 
-        _TALK_TERMS = frozenset(content_terms(_TALK_WORDS))
+        _TALK_TERMS = frozenset(content_terms(f"{_TALK_WORDS} {_TALK_NOUNS}"))
     return _TALK_TERMS
 
 
