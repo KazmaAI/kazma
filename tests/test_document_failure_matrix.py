@@ -1689,6 +1689,8 @@ def _crash_child(op_name: str, backend: str, base: str, admin_dsn: str, dsn: str
                 queue.put(("case", pickle.dumps((state, {k: v for k, v in vars(case).items() if k != "svc"},
                                                  f"{key[0]} {key[1]} @ {key[2]} #{nth}", _tree_state(Path(base)),
                                                  str(note)))))
+                queue.close()
+                queue.join_thread()  # sent before the run, which ends with nothing flushed
                 plan = points.Plan(faults=[points.Fault("run", key, nth, "crash")], root=root, crash_code=70,
                                    crash_note=str(note), crash_counts=_durable)
                 with points.running(plan):
