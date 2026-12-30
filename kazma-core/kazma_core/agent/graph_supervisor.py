@@ -2871,7 +2871,7 @@ async def supervisor_node(
             "[Supervisor] Tool LOOP detected (iteration=%d, sig=%s…) — "
             "breaking to respond with loop-notice",
             iteration,
-            _loop_sig[:80],
+            _loop_sig.partition(":")[0],
         )
         _loop_synth = [
             {
