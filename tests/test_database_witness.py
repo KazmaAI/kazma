@@ -132,7 +132,8 @@ def test_reconnect_cannot_resume(server, monkeypatch, caplog):
     assert not db.needs_check(state_backend._PooledConnection(None, conn))
     db.note_failure("pool", reason="offline")
     monkeypatch.setattr(universal, "_data_dir", Mock(side_effect=LookupError))
-    pytest.raises(LookupError, universal.perform_universal_backup)
+    with pytest.raises(LookupError):
+        universal.perform_universal_backup()
     row.update(lsn=2**36)
     db._probe_once()
     db._probe_once()
