@@ -86,6 +86,31 @@ def test_other_refusals_still_abort(tmp_path, target, key):
     assert not forbidden.exists()
 
 
+@pytest.mark.parametrize("name", ["مشاريع\u200f", "می\u200cخواهم", "a\u00a0b", "\U0001f468\u200d\U0001f4bb"])
+def test_a_folder_name_in_any_language_is_skipped(tmp_path, target, name):
+    foreign = "C:\\old\\" if paths.data_dir().as_posix().startswith("/") else "/home/old/"
+    report = importer.import_bundle(_archive(tmp_path, {"workspace.home": foreign + name}), server_stopped=True)
+    assert report.ok and [w for w in report.warnings if foreign + name in w], report.errors
+
+
+def test_the_warning_hides_a_secret_and_other_marks_stay_refused(tmp_path, target):
+    foreign = "C:\\old\\" if paths.data_dir().as_posix().startswith("/") else "/home/old/"
+    secret = "api_key=" + "a1B2" * 9
+    report = importer.import_bundle(_archive(tmp_path, {"workspace.home": foreign + secret}), server_stopped=True)
+    assert report.ok and secret not in " ".join(report.warnings)
+    for mark in ("\x1b[2J", "\u2028", "\x85", "a\tb"):
+        report = importer.import_bundle(_archive(tmp_path, {"workspace.home": foreign + mark}), server_stopped=True)
+        assert not report.ok, ascii(mark)
+
+
+def test_only_a_folder_setting_is_skipped(tmp_path, target):
+    """The same text in another setting, or a folder of this system, is never called a folder of the other one."""
+    foreign = "C:\\old" if paths.data_dir().as_posix().startswith("/") else "/home/old"
+    report = importer.import_bundle(_archive(tmp_path, {"agent.max_iterations": foreign}), server_stopped=True)
+    assert not report.ok and not any("agent.max_iterations" in w for w in report.warnings)
+    assert not settings_validation._other_systems_folder(str(tmp_path))
+
+
 def test_a_skipped_folder_does_not_hide_a_bad_row(tmp_path, target):
     foreign = r"C:\old\projects" if paths.data_dir().as_posix().startswith("/") else "/home/old/projects"
     bundle = _archive(tmp_path, {"workspace.home": foreign, "agent.max_iterations": -1})

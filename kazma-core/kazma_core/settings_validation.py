@@ -16,6 +16,7 @@ restore preview).
 from __future__ import annotations
 
 import functools
+import unicodedata
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -988,8 +989,12 @@ def _invalid_mapping(key: str, value: Any, leaves: set[str], longest: int) -> st
 
 def _other_systems_folder(value: Any) -> bool:
     """Whether *value* is a whole path of the other system: ``C:\\x`` on
-    Linux, ``/home/x`` on Windows. It can't exist here."""
-    text = value.strip() if isinstance(value, str) and value.isprintable() else ""
+    Linux, ``/home/x`` on Windows. It can't exist here. A name may hold an
+    Arabic, Persian or emoji mark or a no-break space, never a line break or
+    a control character."""
+    if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value):
+        return False
+    text = value.strip()
     foreign = PurePosixPath(text) if text.startswith("/") else PureWindowsPath(text)
     return foreign.is_absolute() and not Path(text).is_absolute()
 
