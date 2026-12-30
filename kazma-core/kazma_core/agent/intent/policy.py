@@ -62,7 +62,9 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
             "for depth. Do not claim thorough research from snippets."
         )
     if kind == ActKind.DOCUMENT_GENERATE:
-        fmt = slots.get("format", "pdf")
+        fmt = slots.get("format")
+        if not fmt:
+            return "INTENT ENGINE: Ask which file format the user wants before generating the document."
         if entities.unresolved:
             return (
                 f"INTENT ENGINE: Document generation ({fmt}) needs a source file. "
@@ -131,8 +133,10 @@ def _multi_act_plan_note(acts: tuple[IntentAct, ...]) -> str:
         elif a.kind == ActKind.RESEARCH:
             parts.append(f"{i}) Use `web_search` + `read_url` for research")
         elif a.kind == ActKind.DOCUMENT_GENERATE:
-            fmt = a.slots.get("format", "pdf")
-            parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")
+            if fmt := a.slots.get("format"):
+                parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")
+            else:
+                parts.append(f"{i}) Ask which file format the user wants")
         elif a.kind == ActKind.SWARM:
             parts.append(f"{i}) Dispatch swarm workers for the parallel part")
         else:
@@ -197,7 +201,14 @@ def decide(
         return RouteKind.LOOP, None, f"focus_{focus}", ""
 
     # 3. Drop GENERAL acts; if none left → loop
-    non_general = tuple(a for a in acts if a.kind != ActKind.GENERAL)
+    # A refinement may narrow the request. It cannot turn a mention or a
+    # refusal into an instruction. Leave research depth and library hints
+    # to their own policies, and keep the model's acts on the decision.
+    supported = {a.kind for a in first_pass_acts}
+    supported.update((ActKind.RESEARCH, ActKind.RESEARCH_DEEP, ActKind.DOCUMENT_INTEL))
+    non_general = tuple(
+        a for a in acts if a.kind != ActKind.GENERAL and (a.source != "llm" or a.kind in supported)
+    )
     if not non_general:
         return RouteKind.LOOP, None, "no_act", ""
 
