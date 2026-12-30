@@ -891,6 +891,9 @@ def _spans_texts(earlier: list[str], last: str, answer: str) -> bool:
     return any(("\n\n" + "\n\n".join(earlier) + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
 
 
+_BEFORE_THE_CLOSE = ("tool", "memory")
+
+
 def _merge_ordered(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -984,8 +987,10 @@ def _merge_ordered(
         if part.get("type") == "reasoning" and _reasoning_already_shown(part, out):
             return
         seen.add(key)
-        if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
-                and (out[-1].get("notice") or _stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
+        # What the run did before its closer wrote the last words is saved after them, and stands above them.
+        if (part.get("type") in _BEFORE_THE_CLOSE and out and out[-1].get("placed") and (
+                out[-1].get("notice") or len(out) >= 2 and (
+                    _stretch_of(out[-2]) is not None or out[-2].get("type") in _BEFORE_THE_CLOSE))):
             out.insert(-1, dict(part))
             return
         out.append(dict(part))
