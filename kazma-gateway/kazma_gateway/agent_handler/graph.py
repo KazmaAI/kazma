@@ -3092,14 +3092,21 @@ def create_graph_handler(
         except Exception as exc:
             logger.warning("[agent-handler] /replay failed: %s", error_for_log(exc))
             return f"⚠️ Could not restore step `{ref}`: {exc}"
+        if notices := out.get("restore_notices"):
+            from kazma_ui.i18n import t
+
+            def restored(lang: str) -> str:
+                head = t("replay.app_restored", lang, step=snapshot_id[:8], turn=out["turn_index"])
+                return "\n".join([head, *(t(key, lang) for key in notices)])
+
+            # A step id alone gives no language, so show both.
+            return language_lock.in_their_language("", restored("en"), restored("ar"))
         return (
             f"🕰️ *Restored this chat to step `{snapshot_id[:8]}` (turn {out['turn_index']}).*\n\n"
             "The later turns were taken back: from this chat, from what Kazma remembered of "
             "them, and from its saved steps. Files written, commands run and messages sent "
             "are not undone.\n\n"
-            + ("The web page still shows this chat's later messages: where this step sits among "
-               "them is not known, so none was removed.\n\n" if out.get("transcript_kept") else "")
-            + "Your next message continues from here."
+            "Your next message continues from here."
         )
 
     async def _handle_fork(
@@ -3140,6 +3147,14 @@ def create_graph_handler(
             logger.warning("[agent-handler] /fork failed: %s", error_for_log(exc))
             return f"⚠️ Could not fork step `{ref}`: {exc}"
 
+        from kazma_ui.i18n import t
+
+        def both(key: str) -> str:  # a step id alone gives no language
+            return language_lock.in_their_language("", t(key, "en"), t(key, "ar"))
+
+        if not out.get("ok"):
+            return both("replay.fork_unsaved")
+
         # Copy platform context so the fork can route replies. Override the
         # source thread_id (injected at handler entry) so consumers reading
         # ctx["thread_id"] on the fork's row get the fork id, not the original
@@ -3153,16 +3168,12 @@ def create_graph_handler(
         except Exception:
             logger.warning("[agent-handler] /fork: could not copy session context", exc_info=True)
 
-        listed = (
-            "The fork is in the Web UI sidebar."
-            if out.get("chat_saved")
-            else "Its chat could not be saved, so it is not in the Web UI sidebar."
-        )
         return (
             f"🌿 *Forked step `{snapshot_id[:8]}` into a new chat.*\n\n"
             f"  New thread: `{new_thread_id}`\n"
             f"  Title: {out.get('title')}\n\n"
-            f"The original chat is unchanged. {listed}"
+            + ("The original chat is unchanged. The fork is in the Web UI sidebar." if out.get("chat_saved")
+               else both("replay.fork_temporary"))
         )
 
     # ── Register send_message backends (telegram + discord + slack) ──

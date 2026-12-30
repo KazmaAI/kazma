@@ -1670,6 +1670,26 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "ما زالت المحادثة تعرض الرسائل اللاحقة: موضع هذه الخطوة بينها غير معروف، فلم يُحذف منها شيء. تُكمل كاظمه من الخطوة.",
         "en": "The chat still shows the later messages: where this step sits among them is not known, so none was removed. Kazma continues from the step.",
     },
+    "replay.transcript_failed": {
+        "ar": "ما زالت الرسائل اللاحقة ظاهرة لأن حذفها تعذّر، وتُكمل كاظمه من هذه الخطوة، فجرّب الاستعادة مرة أخرى.",
+        "en": "Kazma continues from this step but couldn’t remove the later messages you still see, so try restoring this step again.",
+    },
+    "replay.steps_failed": {
+        "ar": "ما زالت الخطوات اللاحقة في الجدول الزمني لأن حذفها تعذّر، فجرّب استعادة هذه الخطوة مرة أخرى.",
+        "en": "Later steps are still on the timeline because Kazma couldn’t delete them, so try restoring this step again.",
+    },
+    "replay.app_restored": {
+        "ar": "استُعيدت المحادثة إلى الخطوة `{step}` (الدور {turn}). تبقى آثار تعديل الملفات وتنفيذ الأوامر وإرسال الرسائل.",
+        "en": "Restored this chat to step `{step}` (turn {turn}). Files written, commands run and messages sent are not undone.",
+    },
+    "replay.fork_unsaved": {
+        "ar": "فشل التفريع لأن حفظ المحادثة الجديدة تعذّر، ولم تتغيّر المحادثة الأصلية.",
+        "en": "The fork failed because the new chat could not be saved. The original chat is unchanged.",
+    },
+    "replay.fork_temporary": {
+        "ar": "الفرع متاح مؤقتًا فقط لأن حفظ المحادثة الجديدة تعذّر، وقد يختفي عند إعادة تشغيل كاظمه. لم تتغيّر المحادثة الأصلية.",
+        "en": "The fork is only available temporarily because the new chat could not be saved. It may disappear on restart. The original chat is unchanged.",
+    },
     "replay.restore_request_failed": {
         "ar": "فشل طلب الاستعادة",
         "en": "Restore request failed",
