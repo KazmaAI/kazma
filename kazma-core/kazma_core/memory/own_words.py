@@ -80,20 +80,20 @@ _STUB_RE = re.compile(r"\[(?:Attached|Full document at|Forwarded message)\b[^\n]
 _WEB_FILE_STUB = "[Attached file:"
 #: A ``>`` quote line.
 _QUOTE_LINE_RE = re.compile(r"^[ \t]{0,3}>[^\n]*+", re.MULTILINE)
-#: A span in quotes, within one paragraph, at most 400 characters: straight
+#: A closed span in quotes: straight
 #: double quotes (never one right after a digit: 27" is an inch mark), curly
 #: double quotes, guillemets, straight and curly single quotes (an
 #: apostrophe inside a word is no quote: "I'm", "don't"), backticks.
 _QUOTED_SPAN_RE = re.compile(
-    # Double quotes and guillemets may run over a line break, never over a
-    # blank line ("She wrote "My name is Dana.\nI live in Oslo."").
-    r"(?<!\d)\"(?:[^\"\n]|\n(?!\n)){1,400}+\""
-    r"|“(?:[^”\n]|\n(?!\n)){1,400}+”"
-    r"|«(?:[^»\n]|\n(?!\n)){1,400}+»"
-    # A single quote before a digit is an apostrophe ("the '90s").
-    r"|(?<!\w)'(?!\d)(?:[^'\n]|'(?=\w)){1,400}+'(?!\w)"
-    r"|‘(?:[^’\n]|’(?=\w)){1,400}+’(?!\w)"
-    r"|`[^`\n]{1,400}+`"
+    # Never scan past another possible opener of the same kind. Thus a
+    # run of unmatched openers costs one pass and hides nothing.
+    r'(?<!\d)"[^"]++"'
+    r"|“[^“”]++”"
+    r"|«[^«»]++»"
+    # Only an apostrophe inside a word can be crossed by a straight quote.
+    r"|(?<!\w)'(?!\d)(?:[^']|(?<=\w)'(?=\w))++'(?!\w)"
+    r"|‘(?:[^‘’]|’(?=\w))++’(?!\w)"
+    r"|`[^`]++`"
 )
 _WORD_RE = re.compile(r"[^\W\d_](?:[\w'’-]*+)")
 
@@ -290,7 +290,7 @@ _AR_VERBS = (_TEXT_VERBS_AR | _EDIT_VERBS_AR | WRITE_VERBS_AR | REPORTING_AR | _
 #: Sam." Compared lower-cased (English) or folded (Arabic).
 _ASIDES_EN = ("by the way", "btw", "fyi", "p.s", "ps:", "ps,", "on another note", "unrelated", "oh and",
               "oh, and", "anyway,")
-_ASIDES_AR = ("بالمناسبه", "على فكره", "ع فكره", "على الهامش", "بعيدا عن هذا", "بعيد عن هذا")
+_ASIDES_AR = ("بالمناسبه", "علي فكره", "ع فكره", "علي الهامش", "بعيدا عن هذا", "بعيد عن هذا")
 #: Asides only at a line's start ("Can you review my text?\nAlso my name is
 #: Sam."): inside a line, "Also, I have two cats" is still the text.
 _LINE_ASIDES_EN = ("also ", "also,", "and also")
@@ -384,7 +384,7 @@ _OWN_LABELS = frozenset({
     "hi", "hello", "thanks", "anyway", "story", "home", "work", "hobby", "hobbies", "interests",
     "profession", "occupation", "employer", "birthday", "nationality", "language", "languages", "pronouns",
     "school", "university", "degree", "skills", "username", "website", "timezone", "warning", "heads",
-    "انا", "اسمي", "ملاحظه", "تصحيح", "تحديث", "تذكير", "تذكر", "مهم", "للعلم", "سؤال", "سوال", "جواب", "نعم", "لا",
+    "انا", "اسمي", "ملاحظه", "ملاحظات", "تصحيح", "تحديث", "تذكير", "تذكر", "مهم", "للعلم", "سؤال", "سوال", "جواب", "نعم", "لا",
     "للاجابه", "عنواني", "عنواننا", "بيتي", "بيتنا", "مدينتي", "مدينتنا",
     "الاسم", "العمر", "المدينه", "العمل", "الوظيفه", "الهاتف", "العنوان", "خبر", "اخبار", "معلومه",
     "معلومات", "فكره", "المهم", "سالفه", "قصه", "نبذه", "عني", "اليوم", "امس", "البارحه", "بكره", "الحين",
@@ -666,11 +666,14 @@ def _head_kind_en(head: str, *, colon: bool, question: bool = False) -> str | No
     # sentence ``_reported_cut`` reads), and never the user's own ("As I
     # said:") or a question to Kazma ("What do you think about my rugs? I
     # washed them last Sunday.").
-    if (len(said) <= _REPORTED_HEAD_WORDS
-            and any(w in REPORTING_EN and not (question and _asks_kazma_en(said, k))
-                    for k, w in enumerate(said) if k)
-            and not any(w.split("'")[0] in {"i", "we"} for w in said)):
-        return _REPORTED
+    if len(said) <= _REPORTED_HEAD_WORDS:
+        for k, word in enumerate(said):
+            if not k or word not in REPORTING_EN or _own_report(said, k) or (question and _asks_kazma_en(said, k)):
+                continue
+            # "Everyone says I'm crazy:" already gives the reported clause.
+            # The colon need not introduce more of it.
+            if not any(w in _SUBJECT_I for w in said[k + 1:]):
+                return _REPORTED
     return None
 
 
@@ -756,8 +759,9 @@ def _head_kind_ar(head: str, *, colon: bool, question: bool = False) -> str | No
         return _INSTRUCTION
     told_me = any(w in _YOU_TOLD_ME_AR or (w == "قلت" and nxt == "لي")
                   for w, nxt in zip(words, [*words[1:], ""]))
-    reports = any(not w.isascii() and _reporting(w) and not (question and _asks_kazma_ar(words, k)) for k, w in enumerate(words))
-    if told_me or (reports and not any(w in _I_AR for w in words)):
+    reports = any(not w.isascii() and w not in _I_AR and _reporting(w) and not _own_report(words, k)
+                  and not (question and _asks_kazma_ar(words, k)) for k, w in enumerate(words))
+    if told_me or reports:
         return _REPORTED
     return None
 
@@ -1101,6 +1105,7 @@ def _names_a_speaker(label: str) -> bool:
     Read without its marks (2026-12): a shadda split "سجّل" into two words
     the verb check never knew, so "سجّل: موعدي الأحد" and "صحّح: اسمي أحمد"
     were someone else's line and the user's request was dropped."""
+    from kazma_core.memory.query_terms import closed_word
     from kazma_core.memory.remember_request import asks_to_remember
 
     label = "".join(ch for ch in label.strip() if not unicodedata.combining(ch))
@@ -1120,8 +1125,11 @@ def _names_a_speaker(label: str) -> bool:
     if _names_a_role(words):
         return True
     lowered = [w.lower().replace("’", "'") for w in words]
-    if any(w in _OWN_LABELS or w in _HEADING_WORDS for w in lowered) or any(
-            _fold(w) in (_OWN_LABELS | _POLITE_AR | _I_AR) for w in words):
+    # A prefixed heading ("للتذكير") works like its bare form. An article
+    # alone can name a speaker, so keep definite labels distinct.
+    if any(w in _HEADING_WORDS for w in lowered) or any(
+            w in _OWN_LABELS or w in _POLITE_AR or w in _I_AR or closed_word(w, _OWN_LABELS)[0]
+            for w in map(_fold, words)):
         return False  # "كما قلت:": the user's own report
     if lowered[0] in _REQUEST_VERBS_EN:
         return False  # "Save:", "Add:": the user asking
@@ -1146,44 +1154,96 @@ def _copied_label(match: re.Match[str]) -> bool:
     return bool(match.group(1)) and _CLOCK_RE.search(match.group(1)) is not None and bool(match.group(2).strip())
 
 
+def _carries_on(label: str, said: str) -> bool:
+    """Whether the lines under "Dana: hi" are Dana's too. A name or a role
+    heads a line of the user's own notes as often ("Sara: my wife", "Mum: call
+    her", "الشغل: خلصت التقرير"), so the words after the colon must be said TO
+    somebody: a greeting, an answer, "I" or "you" from a person."""
+    from kazma_core.memory.name_alphabets import in_arabic, is_a_name
+    from kazma_core.memory.pasted_text import _ANSWERS, _certain_speaker, _is_heading
+
+    if _certain_speaker(label):
+        return True
+    if _is_heading(label) or {"kazma", "كاظمه"} & set(_words(_fold(label))):
+        return False  # "Dear Kazma: ...": the user, speaking to Kazma
+    said = said.strip()
+    words = _words(_fold(said))
+    if words[:1] and (words[0] in {"hi", "hey", "hello", "yo"} or _is_greeting(said) or _ANSWERS.match(_fold(said))):
+        return True
+    names = _WORD_RE.findall(label)
+    if not names or not words:
+        return False
+    if is_a_name(names[0]) or in_arabic(names[0]) or _names_a_role(names):
+        return any(w in _SUBJECT_I or w in {"you", "you're", "انت", "انتي"} for w in words)
+    # A capital alone is a thing as often ("Netflix: you have been logged out").
+    return names[0][0].isupper() and words[0] in _SUBJECT_I
+
+
+def _is_a_chat(lines: list[str]) -> bool:
+    """Speakers who answer each other: "Omar: ... / Me: ...", or one who
+    speaks again after another."""
+    from kazma_core.memory.pasted_text import _ME, _comes_back, _is_heading
+
+    labels: list[str] = []
+    for line in lines:
+        match = _SPEAKER_LINE_RE.match(line)
+        label = match.group(2) if match else ""
+        if _fold(label) in _ME:
+            if labels:
+                return True
+        elif label and not _is_heading(label) and _names_a_speaker(label):
+            labels.append(_fold(label))
+    return _comes_back(labels)
+
+
 def _without_speaker_lines(body: str) -> tuple[str, bool]:
     """*body* without the lines of a pasted chat or transcript: who spoke,
     then a colon, at a line's start ("Dana: My name is Dana", "[12:01,
     18/11/2026] Dana: ...", "نورة: اسمي نورة"). A label that ends its line
-    ("Dana:", "دانة:", "My sister:", "Message from Dana:") heads the lines
-    under it, up to an explicit aside: they are what was said (2026-12: only
-    the label's own line was taken out, and "Dana:\nMy name is Dana" was the
-    user's name)."""
+    heads the lines under it, up to the next speaker or an explicit aside; so
+    does one with words after it when somebody speaks (:func:`_carries_on`)."""
+    from kazma_core.memory.pasted_text import _BULLET, _is_heading
+
+    chat = _is_a_chat(body.split("\n"))
     out = []
-    under_a_label = False
     speaker = ""
     paragraph = False
     for line in body.split("\n"):
-        if under_a_label:
-            # A new paragraph is still the sender's unless it explicitly
-            # introduces a different speaker or returns to a personal aside.
-            words = _words(_fold(line.lower())) if paragraph else []
-            named = (words[3:] if words[:3] == ["my", "name", "is"] else
-                     words[1:] if words[:1] == ["اسمي"] else [])
-            introduces_self = len(named) == 1 and speaker and named[0] != speaker
-            if not introduces_self and not _is_aside(line.strip(), 0):
-                paragraph = not line.strip()
-                out.append("")
-                continue
-            under_a_label = False
         lead = _LABEL_LEAD_RE.match(line.lstrip(" \t"))
         bare = line.lstrip(" \t")[lead.end():] if lead else line
         bare = _LABEL_TIME_RE.sub("", bare, count=1)
         match = _SPEAKER_LINE_RE.match(bare)
         angle = _ANGLE_LINE_RE.match(line)
-        spoken = (match is not None and (_copied_label(match) or _names_a_speaker(match.group(2)))) or (
-            angle is not None and _names_a_speaker(angle.group(1)))
-        out.append("" if spoken else line)
-        under_a_label = spoken and match is not None and not bare[match.end():].strip()
-        if under_a_label and match:
-            speaker = _fold(match.group(2).strip().lower().split()[0])
+        label = match.group(2) if match else angle.group(1) if angle else ""
+        if _URL_RE.match(bare.lstrip()):
+            # _LEADING_LINKS_RE put the following words on their own line.
+            # The scheme before the colon doesn't name a speaker.
+            out.append("")
+            continue
+        if label and ((match and _copied_label(match)) or _names_a_speaker(label)):
+            # A field of the user's list can exclude its own line, but
+            # doesn't turn the rest of a personal note into a transcript.
+            said = bare[match.end():] if match else ""
+            speaker = ""
+            if not _BULLET.match(line) and (
+                    chat or (match and _copied_label(match))
+                    or (_carries_on(label, said) if said.strip() else bool(match) and not _is_heading(label))):
+                speaker = _fold(label.strip().split()[0]) or label
+            out.append("")
             paragraph = False
-    return "\n".join(out), under_a_label
+            continue
+        elif speaker:
+            # A new paragraph is still the sender's unless it explicitly
+            # introduces a different speaker or returns to a personal aside.
+            words = _words(_fold(line)) if paragraph else []
+            named = (words[3:] if words[:3] == ["my", "name", "is"] else
+                     words[1:] if words[:1] == ["اسمي"] else [])
+            introduces_self = len(named) == 1 and named[0] != speaker
+            if introduces_self or _is_aside(line.strip(), 0) or _fold(label) in {"me", "myself", "i", "انا"}:
+                speaker = ""
+            paragraph = not line.strip()
+        out.append("" if speaker else line)
+    return "\n".join(out), bool(speaker)
 
 
 def _is_copy_header(line: str) -> bool:
@@ -1317,6 +1377,12 @@ def _reports_at(folded: list[str], k: int) -> int | None:
     or "put it" ("As Dana put it, ...")."""
     word = folded[k]
     prev = folded[k - 1] if k > 0 else ""
+    # Bare أخبر and أخبرت can be first person. Only count them with
+    # both a speaker and an addressee ("أخبر خالد عمر أني ...").
+    if word in {"اخبر", "اخبرت", "خبر", "خبرت"}:
+        gap = 2 if prev and prev not in _SUBJECT_I else 3
+        if k + gap < len(folded) and folded[k + gap] in THAT_I_AR | {"انا", "ان"}:
+            return k
     if _reporting(word):
         from kazma_core.memory.remember_request import asks_to_remember
 
@@ -1366,6 +1432,38 @@ def _attributed(folded: list[str]) -> bool:
     return not after or (after[0] not in _MY_SAYING_AR and after[0] not in _FIRST_PERSON_AR)
 
 
+def _own_report(words: list[str], k: int) -> bool:
+    """Check the subject of this verb only, past auxiliaries and modifiers.
+    In "I think Lee said ...", only "think" belongs to the user."""
+    for word in reversed(words[max(0, k - 5):k]):
+        if word in {"am", "was", "were", "i'm", "im", "we're"} and words[k] in {"told", "asked", "offered"}:
+            return False  # "I was told ..." reports someone else's words.
+        if word in _SUBJECT_I:
+            return True
+        if not word.endswith("ly") and word not in {
+                "have", "had", "did", "do", "will", "would", "can", "could", "am", "was", "were",
+                "just", "already", "also", "once", "always", "never", "still", "even", "then", "قد", "كنت"}:
+            break
+    return False
+
+
+def _after_recipient(words: list[str], k: int) -> int:
+    """Skip a name or short noun phrase after a verb that takes a recipient."""
+    at = k + 1
+    if at >= len(words) or words[k] not in _SAID_EN:
+        return at
+    if words[at] == "to":
+        at += 1
+    elif words[k] not in {"told", "tells", "asked", "asks", "messaged", "texted", "wrote"}:
+        return at
+    if at < len(words) and words[at] in {"a", "an", "the"}:
+        at += 1
+    if at >= len(words) or words[at] in _MORE_FILLERS | {
+            "but", "and", "so", "where", "when", "why", "how", "what", "who", "which", "if", "whether", "about"}:
+        return k + 1
+    return at + 1
+
+
 def _reports_on_the_user_at(folded: list[str], k: int) -> bool:
     """Whether the reporting verb at *k* is followed, past "me", "that" and
     the like, by a first-person word: someone's own words ("He said, I live
@@ -1381,10 +1479,19 @@ def _reports_on_the_user_at(folded: list[str], k: int) -> bool:
     word = folded[nxt]
     if word in _FIRST_PERSON_EN or word in _FIRST_PERSON_AR or word in THAT_I_AR:
         return True
-    # An Arabic verb before its subject: "يقول علي إني أسكن في ليون" (Ali
-    # says I live in Lyon), "قالت لي أختي إني ..." -- "that I" within the
-    # next words (2026-12).
-    return not folded[k].isascii() and any(w in THAT_I_AR for w in folded[k + 1:k + 6])
+    if not folded[k].isascii():
+        # Verb, subject and possibly a recipient before the quoted "I".
+        for item in folded[nxt:k + 6]:
+            if item in {"لكن", "بس", "بل", "وانا"}:
+                break
+            if item in THAT_I_AR or item in _FIRST_PERSON_AR:
+                return True
+    elif nxt == k + 1:
+        nxt = _after_recipient(folded, k)
+        if folded[nxt:nxt + 1] == ["that"]:
+            nxt += 1
+        return nxt < len(folded) and folded[nxt] in _FIRST_PERSON_EN
+    return False
 
 
 #: Reporting verbs that are nouns too: before a comma they report nothing.
@@ -1403,7 +1510,9 @@ def _reported_cut(sentence: str, *, questions: bool = False) -> str:
     a request to remember too: "Remember that Ali says I work at Initech"
     asks to keep Ali's words."""
     end = "\n" if sentence.endswith("\n") else ""
-    tokens = [(m.start(), m.group(0)) for m in _WORD_RE.finditer(sentence)]
+    # Keep vowel marks with their word until folding, retaining offsets
+    # into the original sentence for the cut.
+    tokens = [(m.start(), m.group(0)) for m in re.finditer(r"[^\W\d_][\w'’\u064b-\u065f\u0670-]*+", sentence)]
     folded = [_fold(t).lower().replace("’", "'") for _, t in tokens]
     if not tokens:
         return sentence
@@ -1425,8 +1534,8 @@ def _reported_cut(sentence: str, *, questions: bool = False) -> str:
             continue  # "Speaking of TV shows, I've been watching ..."
         if k > 0 and folded[k - 1] in _NEGATIONS:
             return sentence[:tokens[k][0]] + end  # "I never said I live in Oslo"
-        if any(w in _SUBJECT_I for w in folded[:k]):
-            return sentence  # the user's own report ("I told Ali I ...")
+        if _own_report(folded, k):
+            continue  # A later reporting verb may have a different subject.
         if _reports_on_the_user_at(folded, last):
             return sentence[:tokens[k][0]] + end
     return sentence
@@ -1499,19 +1608,43 @@ def _supposes_or_asks_to_say(sentence: str) -> bool:
 
 
 def _ends_reporting(sentence: str) -> bool:
-    """Whether *sentence* ends with someone's reporting verb and no colon:
-    "Dana said" on a line of its own, what she said on the next."""
-    folded = [_fold(t).lower().replace("’", "'") for t in _WORD_RE.findall(sentence)]
-    return bool(folded) and _reporting(folded[-1]) and not any(w in _SUBJECT_I for w in folded)
+    """A report split over lines, after the verb or the person's name."""
+    folded = _words(_fold(sentence))
+    for k in range(len(folded) - 1, max(-1, len(folded) - 5), -1):
+        if not _reporting(folded[k]) or _own_report(folded, k):
+            continue
+        if _after_recipient(folded, k) == len(folded):
+            return True
+        if k == len(folded) - 2 and folded[k] in _SAID_AR and folded[-1] not in _GREETINGS_AR:
+            return True
+    return False
+
+
+def _takes_back(sentence: str) -> bool:
+    """A whole retraction, never "not kidding" or "أمزح عن المباراة"."""
+    if sentence.strip().startswith(('"', "'", "“", "‘", "«", "`")) or sentence.rstrip().endswith(("?", "؟")):
+        return False
+    words = " ".join(_words(_fold(sentence)))
+    return bool(re.fullmatch(
+        r"not really|(?:lol |haha )?(?:(?:i'm|im|i am|i was) )?(?:just |only )?(?:kidding|joking)(?: with you)?"
+        r"|مو صج|(?:انا )?(?:كنت )?(?:قاعده? )?(?:بس )?(?:امزح|اتغشمر)(?: معك| معاك| وياك)?(?: بس| فقط)?", words))
 
 
 def _without_reported_or_asked(body: str, *, questions: bool = False) -> str:
     out = []
     after_report = False
+    previous = None
     for sentence in _sentences(body):
         if not sentence.strip():
             out.append(sentence)
             continue
+        if previous is not None and _takes_back(sentence):
+            out[previous] = "\n" if out[previous].endswith("\n") else " "
+            out.append("\n" if sentence.endswith("\n") else " ")
+            previous = None
+            after_report = False
+            continue
+        previous = len(out)
         if after_report or (not questions and _asks(sentence)) or _supposes_or_asks_to_say(sentence):
             out.append("\n" if sentence.endswith("\n") else " ")
             after_report = False
@@ -1577,7 +1710,11 @@ def _without_quotes(body: str) -> str:
             return span
         line_start = body.rfind("\n", max(0, match.start() - _HEAD_MAX), match.start()) + 1
         before = body[max(line_start, match.start() - _HEAD_MAX):match.start()]
-        return span if asks_to_remember(before) and not _reports(before) else " "
+        if asks_to_remember(before) and not _reports(before):
+            return span
+        # Preserve the sentence boundary in 'She said “I live here.” I ...'
+        # so the report cannot claim the user's next statement.
+        return ". " if before.strip() and span[:-1].rstrip().endswith(tuple(_SENTENCE_ENDS)) else " "
 
     return _QUOTED_SPAN_RE.sub(replace, body)
 

@@ -1290,3 +1290,27 @@ def test_pasted_speaker_continues_beyond_the_scan_limit(label, fact):
     body = "x" * _SCAN_MAX + "\n\n" + fact
     assert fact in last_words(body)
     assert not last_words(label + "\n" + body)
+
+
+@pytest.mark.parametrize(("english", "arabic", "mine"), [
+    ("Max: evening\nI live in Bristol.", "فارس: السلام عليكم\nأسكن في مسقط.", False),
+    ("Lee: hey\nBy the way, I live in Bristol.", "مريم: نعم\nبالمناسبة أنا ساكن في مسقط.", True),
+    ("Update: travel plans\nI live in Bristol.", "للتذكير:\nأنا ساكنة في مسقط.", True),
+    ("I think Ruth thinks I live in Bristol.", "أنا أعرف أن أخي يظن أنا ساكن في مسقط.", False),
+    ("I know Ed believes I live in Bristol.", "قال فواز أنا أسكن في مسقط.", False),
+    ("Ana told Jay I live in Bristol.", "قال مازن لسالم أنا ساكن في مسقط.", False),
+    ("Sue told the team I live in Bristol.", "ريم قالت لدانة أنا ساكنة في مسقط.", False),
+    ("I told Jay I live in Bristol.", "قلت لسلمى أنا ساكنة في مسقط.", True),
+    ("I live in Bristol. Just kidding!", "أنا ساكنة في مسقط. أَتْغَشْمَر.", False),
+    ("I live in Bristol. Not kidding.", "أنا ساكن في مسقط. أمزح عن الغداء.", True),
+    ("“" + "blue " * 102 + ". I live in Bristol.”", "«" + "أهلا " * 102 + ". أسكن في مسقط.»", False),
+    ("“Unfinished. I live in Bristol.", "«مسودة\nأسكن في مسقط.", True),
+    # A name, a role or a word heads a line of the user's own notes as often.
+    ("Mum: call her\nSara: my wife\nI live in Bristol.", "أمي: اتصل فيها\nالشغل: خلصت التقرير\nأسكن في مسقط.", True),
+    ("Omar: leaving at six\nI live in Bristol.\nMe: great", "عمر: طالع الساعة ست\nأسكن في مسقط.\nأنا: زين", False),
+    ("Omar asked where I live and I said I live in Bristol.", "سألني عمر عن بيتي. أنا ساكن في مسقط.", True),
+])
+def test_only_the_speakers_own_claim_can_set_their_home(english, arabic, mine):
+    for message, place in ((english, "Bristol"), (arabic, "مسقط")):
+        assert (place in own_words(message)) is mine, message
+        assert (("lives_in", place) in _facts(message)) is mine, message
