@@ -902,6 +902,13 @@ class ModelRegistry:
         entry = self.get_provider(provider_name)
         if not entry or not entry.get("enabled", True):
             return None
+        # A worker or task default can name this row in the model too.
+        # Resolve it before looking up prices and applying local routing tags.
+        # get_model may already have split the reference. A listed ID is literal.
+        if model:
+            named, bare = self.split_model_ref(model, [entry])
+            if named and model not in self.get_visible_models(entry["name"]):
+                model = bare
         effective_model = model or str(entry.get("model", "") or "")
         if not effective_model:
             # A model of THIS provider -- never another vendor's. The active
