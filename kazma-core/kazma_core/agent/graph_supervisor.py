@@ -2216,6 +2216,8 @@ async def supervisor_node(
                 return None
             if not ns.failover.enabled or not ns.failover.chain:
                 return None
+            from kazma_core.agent.resilient_chat import backup_name, backup_shown, is_the_primary
+
             try:
                 from kazma_core.model_registry import get_model_registry
 
@@ -2242,6 +2244,8 @@ async def supervisor_node(
                         _failover_clients[fb_model] = client
                     if refused and not other_vendor(turn_llm, client):
                         continue  # the same filter would refuse it again
+                    if is_the_primary(turn_llm, _primary_model_name(), client, fb_model):
+                        continue  # it is the model that just failed
                     logger.warning(
                         "[Failover] Primary model '%s' %s — "
                         "trying failover model '%s'",
@@ -2249,12 +2253,13 @@ async def supervisor_node(
                         "was refused by its provider's content filter" if refused else "failed transiently",
                         fb_model,
                     )
-                    saw_turn(memory_route, client, fb_model)
+                    asked = backup_name(client, fb_model)
+                    saw_turn(memory_route, client, asked)
                     response = await invoke_llm_chat(
                         client,
                         messages=with_source_grounding(_llm_messages),
                         tools=effective_tool_definitions if effective_tool_definitions else None,
-                        model=fb_model,
+                        model=asked,
                         **(await chat_reasoning_kwargs(client)),
                         # S3-2: the primary attempt already streamed its
                         # partial deltas; the failover must stay quiet — its
@@ -2266,20 +2271,20 @@ async def supervisor_node(
                         "[Failover] model '%s' answered after primary failure",
                         fb_model,
                     )
-                    _served_by.append(fb_model)
+                    _served_by.append(asked)
                     _served_clients.append(client)
                     if refused:
                         if checking_answer and not response.tool_calls:  # filter bare confirmations
                             response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
-                            line = refusal_line(person_text(messages), _primary_model_name(), fb_model)
+                            line = refusal_line(person_text(messages), _primary_model_name(), backup_shown(client, fb_model))
                             response.content = f"{line}\n\n{response.content}"
                         return response
                     from kazma_core.observability.model_fallback import report_failover
 
                     report_failover(
-                        model=_primary_model_name(), used_model=fb_model,
+                        model=_primary_model_name(), used_model=backup_shown(client, fb_model),
                         reason=str(getattr(last_exc, "kind", "") or type(last_exc).__name__),
                     )
                     return response
