@@ -59,6 +59,8 @@ def test_a_follow_up_is_searched_with_the_message_before_it():
     ("متى يفتح؟", True),
     ("والسعر؟", True),
     ("ليش لا؟", True),
+    ("لا، الأزرق", True),
+    ("نعم بدون سكر", True),
     ("هل فيه مسبح؟", False),
     ("والدي مريض", False),
     ("وين تركيا؟", False),

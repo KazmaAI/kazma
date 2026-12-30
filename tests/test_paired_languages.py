@@ -2744,6 +2744,8 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
         "an English total word counts only in an amount question; Arabic's total words (_COUNT_AR: المجموع، "
         "الإجمالي، الكلي) are totals wherever they stand",
     (M + "memory/question_shape.py", "_ASKS_AMOUNT_EN"): "as _AMOUNT_EN",
+    (M + "memory/question_shape.py", "_NOT_POINTING_EN"):
+        "English says 'it rains' and 'there is' with the words that point back; Arabic's are read in _points_back_ar",
     (M + "memory/question_shape.py", "_BARE_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_FOLLOWS_EN"): "as _AMOUNT_EN",

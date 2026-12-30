@@ -89,13 +89,14 @@ _NOT_POINTING_EN = re.compile(
     re.IGNORECASE,
 )
 #: A word that points back at something said before.
-_ANAPHORS_EN = re.compile(
+_ANAPHOR_WORDS_EN = re.compile(
     r"\b(?:she|her|hers|he|him|his|it|its|they|them|their|theirs|that|those|this one|the first one|the second one|"
     r"the other one|there)\b",
     re.IGNORECASE,
 )
 #: After "yes" or "no": a piece of an answer ("with extra cheese"), not a message of its own.
 _PIECE_EN = re.compile(r"(?:with|without|for|in|on|at|by|from|to|after|before|not|the \w+ one)\b", re.IGNORECASE)
+_PIECE_AR = re.compile(r"(?:مع|بدون|من غير|في|علي|قبل|بعد|يوم)\b|ال\w+\W*$")
 #: Arabic's, folded: the pronouns, "this" and "that", "the first one", and
 #: "her", "him", "them" after a preposition ("لها", "عنه", "معهم"), as
 #: English "for her", "about him". Read behind "and" or "so" ("وهي",
@@ -128,7 +129,7 @@ def _opens_on_ar(folded: str) -> bool:
 
     lead = _LEAD_IN_AR.match(folded)
     rest = folded[lead.end():] if lead else folded
-    if _OPENERS_AR.search(rest):
+    if _OPENERS_AR.search(rest) or lead and _PIECE_AR.match(rest):
         return True
     first = _FIRST_WORD.match(rest)
     if not first:
@@ -217,7 +218,7 @@ def is_follow_up(text: str | None) -> bool:
         return True
     if terms > _ANAPHOR_MAX_TERMS and not (lead or _LEAD_IN_AR.match(folded)):
         return False
-    return bool(_ANAPHORS_EN.search(_NOT_POINTING_EN.sub(" ", said))) or (not said.isascii() and _points_back_ar(said))
+    return bool(_ANAPHOR_WORDS_EN.search(_NOT_POINTING_EN.sub(" ", said))) or (not said.isascii() and _points_back_ar(said))
 
 
 #: The question marks a message can end on: English's and Arabic's.
