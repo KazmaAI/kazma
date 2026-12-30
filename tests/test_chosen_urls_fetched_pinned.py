@@ -171,7 +171,6 @@ UNFIXED_URLS: dict[str, str] = {
     "kazma-gateway/kazma_gateway/adapters/slack.py::SlackAdapter._send_attachment": "the upload URL files.getUploadURLExternal answers, only when slack_owned_url says it is an https address on Slack's own hosts",
     "kazma-gateway/kazma_gateway/adapters/slack_stt.py::send_voice_reply": "the upload URL files.getUploadURLExternal answers, only when slack_owned_url says it is an https address on Slack's own hosts",
     # The pinned path's own exception.
-    "kazma-core/kazma_core/mcp/oauth.py::_oauth_request": "only the MCP server's own origin, when the owner configured that server on this machine or their network (_check_address refuses any other address first, and the rest go through pinned_request); no redirect followed",
 }
 
 #: ``"<file>::<function>"`` -> why following redirects there is safe.
