@@ -2,6 +2,7 @@
 
 **Memory** · Questions about elapsed time now search for each event separately when the boundary is clear.
 
-When more than one word could divide it, the events on each side of every such
-word are searched beside the whole question. Distances, prices, weights and
-phrases such as “first name” no longer trigger a time comparison.
+When two or three Arabic words could divide it and none is clear, the events
+on both sides of each are searched beside the whole question. Distances,
+prices, weights and phrases such as “first name” no longer trigger a time
+comparison.

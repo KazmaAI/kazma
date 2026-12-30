@@ -869,8 +869,11 @@ def _span_parts(rest: str) -> list[str]:
     return [side for m in found for side in (rest[:m.start()], rest[m.start("next"):].removeprefix("بين "))]
 
 
-def _and_apart(part: str) -> list[str]:
-    """Separate joined conjunctions in a folded list. Length alone cannot identify an event."""
+def _and_apart(part: str, listed: bool = False) -> list[str]:
+    """Separate joined conjunctions in a folded list. Length alone cannot identify
+    an event, but an order is of two things at least: in one with no "or"
+    between them (*listed*) an unknown word divides too, unless it stands behind
+    a bare event noun ("زيارة وجدان")."""
     from kazma_core.memory.query_terms import SHORT_PLACES, closed_word, without_prefix
 
     words = part.strip(" ?؟.!،,").split()
@@ -889,11 +892,11 @@ def _and_apart(part: str) -> list[str]:
         return without_prefix(word, "و") or (event if prefix == "و" else "")
 
     bares = ["", *map(without_and, words[1:])]
+    if listed and len(words) > 1 and not bares[-1] and len(words[-1]) > 3:
+        bares[-1] = (_span_parts(" ".join(words[-2:])) or [""])[-1]  # "وقطر" at the end
     # "وال" is "and the" ("والدي" was kept); a person or an event is known too.
     known = [bool(b) and bool(b.startswith(("و", "ال")) or b in SHORT_PLACES or _names_someone(b)
                               or _kam_bases(b) & _EVENTS_AR) for b in bares]
-    # Two others in a row are a list ("بايثون وجافا وروبي").
-    others = [bool(b) and not k for b, k in zip(bares, known, strict=True)]
     pieces: list[list[str]] = [[]]
     for at, word in enumerate(words):
         bare = bares[at]
@@ -903,7 +906,7 @@ def _and_apart(part: str) -> list[str]:
             pieces.append([])
             continue
         if bare and pieces[-1] and (known[at] or destinations or bare in words[max(0, at - 12):at]
-                                    or others[at - 1] or others[at + 1:at + 2] == [True]):
+                                    or listed and words[at - 1] not in _EVENTS_AR):
             pieces.append([bare])
         else:
             pieces[-1].append(word)
@@ -933,7 +936,8 @@ def order_parts(question: str | None) -> list[str]:
     if between and arabic:
         parts = _span_parts(text)
     elif arabic:
-        parts = [piece for part in _PARTS_AR.split(text) if part for piece in _and_apart(part)]
+        listed = not re.search(r"\b(?:ولا|او|ام)\b", text)
+        parts = [piece for part in _PARTS_AR.split(text) if part for piece in _and_apart(part, listed)]
     else:
         parts = _PARTS_EN.split(text)
     parts = [" ".join(p.split()).strip(" ?؟.!") for p in parts if p and p.strip(" ?؟.!،,")]
