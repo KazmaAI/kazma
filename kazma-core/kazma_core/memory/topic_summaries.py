@@ -1153,7 +1153,7 @@ def queue_due_work(*, now: float | None = None) -> dict[str, int]:
                 out["rebuilds"] += 1
         from kazma_core.memory.topic_rollups import plan_rollups
 
-        planned = plan_rollups(conn, now=now)
+        planned = plan_rollups(conn, now=now, local=(weeks, rebuilds))
         out["rollups"] = planned["months"] + planned["projects"]
         out["reembedded"] = _reembed(conn)
         return out

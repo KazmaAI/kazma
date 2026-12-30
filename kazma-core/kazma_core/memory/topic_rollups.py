@@ -290,16 +290,20 @@ def _mark_rebuild(conn: sqlite3.Connection, *, tenant_id: str, level: str, rollu
     _set_parts(conn, rollup_id, parts)
 
 
-def _month_settled(conn: sqlite3.Connection, tenant_id: str, key: str, zone: Any) -> bool:
+def _month_settled(conn: sqlite3.Connection, tenant_id: str, key: str, zone: Any,
+                   local: tuple[set[tuple[str, str]], set[str]] | None = None) -> bool:
     """No week of month *key* is still queued, and no weekly summary of it
     waits to be written again: a week is the month's by its key's Monday
     (:func:`_week_month`), never by its start read in another zone (the step
-    5 final review's M: a Kuwait-written week of 1 June fell in May)."""
-    waiting = [*conn.execute(
+    5 final review's M: a Kuwait-written week of 1 June fell in May).
+    *local* (weeks, summaries) waits for a local model, perhaps for ever: it
+    holds no month up. Written, it is a new part, and its month is written again."""
+    weeks, summaries = local or ((), ())
+    waiting = [*(r for r in conn.execute(
         "SELECT period_key, period_start FROM memory_summary_periods WHERE tenant_id = ? AND status = 'queued'",
-        (tenant_id,)), *conn.execute(
-        "SELECT period_key, period_start FROM memory_summaries WHERE tenant_id = ? AND level = 'week' "
-        "AND status = 'rebuild'", (tenant_id,))]
+        (tenant_id,)) if (tenant_id, r["period_key"]) not in weeks), *(r for r in conn.execute(
+        "SELECT period_key, period_start, id FROM memory_summaries WHERE tenant_id = ? AND level = 'week' "
+        "AND status = 'rebuild'", (tenant_id,)) if r["id"] not in summaries)]
     return not any(_week_month(row, zone)[0] == key for row in waiting)
 
 
@@ -318,7 +322,7 @@ def _held_by_forget(held: list[int], level: str, rid: str) -> None:
 
 
 def _plan_months(conn: sqlite3.Connection, tenant_id: str, weekly: list[sqlite3.Row], now: float,
-                 budget: list[int], held: list[int]) -> int:
+                 budget: list[int], held: list[int], local: Any = None) -> int:
     months: dict[str, tuple[float, float, list[str]]] = {}
     from kazma_core.memory.topic_summaries import memory_zone
 
@@ -345,7 +349,7 @@ def _plan_months(conn: sqlite3.Connection, tenant_id: str, weekly: list[sqlite3.
             # these very parts (retired for too few live parts, it comes back
             # when they do: the follow-up's M2)
             continue
-        if not _month_settled(conn, tenant_id, key, zone):
+        if not _month_settled(conn, tenant_id, key, zone, local):
             continue
         _mark_rebuild(conn, tenant_id=tenant_id, level="month", rollup_id=rid, key=key, start=start,
                       end=end, parts=sorted(parts), now=now)
@@ -552,7 +556,7 @@ def _plan_projects(conn: sqlite3.Connection, tenant_id: str, weekly: list[sqlite
     return planned
 
 
-def plan_rollups(conn: sqlite3.Connection, *, now: float | None = None) -> dict[str, int]:
+def plan_rollups(conn: sqlite3.Connection, *, now: float | None = None, local: Any = None) -> dict[str, int]:
     """The maintenance sweep's part: mark the months and projects that are due
     (or whose weekly summaries changed) to be written, with their parts. The
     queue's ``topic_summary_rebuild`` task writes them. Cheap when nothing is
@@ -575,7 +579,7 @@ def plan_rollups(conn: sqlite3.Connection, *, now: float | None = None) -> dict[
         "SELECT DISTINCT tenant_id FROM memory_summaries WHERE level = 'week' AND status = 'active'")]
     for tenant in tenants:
         weekly = _weekly(conn, tenant)
-        out["months"] += _plan_months(conn, tenant, weekly, now, budget, held)
+        out["months"] += _plan_months(conn, tenant, weekly, now, budget, held, local)
         out["projects"] += _plan_projects(conn, tenant, weekly, now, budget, held)
         conn.commit()
         if budget[0] <= 0:

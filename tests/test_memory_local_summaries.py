@@ -128,6 +128,25 @@ def test_a_local_model_that_fails_holds_up_no_other_topic(mem, clients):
     for _ in range(2):  # a failure, not a wait; the topic that was read is not paid for again
         assert not asyncio.run(ts.summarize_period("default", *WEEK))
     assert cloud.chat.await_count == 1 and "orchid" not in str(cloud.chat.await_args)
+    mem.db.execute("UPDATE episodes SET id='later' WHERE id='defaultrose1'")
+    mem.db.commit()  # other turns: what was skipped is read again
+    assert not asyncio.run(ts.summarize_period("default", *WEEK)) and cloud.chat.await_count == 2
+
+
+def test_a_marked_copy_counts_when_its_topic_is_written_again(mem, clients):
+    from kazma_core.memory import forget
+
+    cloud, _, _, registry = clients
+    _topic(mem, "CCCCC")
+    _topic(mem, "L", "z")
+    mem.db.execute("UPDATE episodes SET user_text='orchid garden design stage 1' WHERE session_id='z'")
+    mem.db.commit()
+    assert asyncio.run(ts.summarize_period("default", *WEEK))
+    assert forget.forget_episode("defaultorchid3", tenant_id="default", conn=mem.db)["ok"]
+    registry.get_client_by_provider.return_value = None
+    with pytest.raises(local_model.WaitForLocal):
+        asyncio.run(ts.rebuild_summary(mem.db.execute("SELECT id FROM memory_summaries").fetchone()[0]))
+    assert not cloud.chat.called
 
 
 @pytest.mark.parametrize("kind", ["week", "month", "project", "old_month", "cloud_month", "forgot_local"])
@@ -173,6 +192,35 @@ def test_rewrite(mem, clients, kind, monkeypatch):
     assert mem.db.execute("SELECT COUNT(*) FROM memory_summaries WHERE status='active' "
                           "AND json_extract(metadata_json,'$.local_model')=?", (HOME,)).fetchone()[0] == (
                               2 if kind in ("month", "project") else 1)
+
+
+@pytest.mark.parametrize("waits", ["week", "rewrite"])
+def test_a_waiting_topic_does_not_hold_its_month_up(mem, clients, monkeypatch, waits):
+    from kazma_core.memory import forget
+
+    cloud, home, _, registry = clients
+    for chat, marks in (("rose", "CCCC"), ("lily", "CCCC"), ("orchid", "LCCCC")):
+        _topic(mem, marks, chat)
+    now = WEEK[2] + 60 * 86400
+
+    def sweeps():
+        nonlocal now
+        worker = task_queue._MemoryWorker()
+        for _ in range(4):
+            ts.queue_due_work(now=now)
+            for task in worker._claim_batch():
+                asyncio.run(worker._process("maintenance", task))
+            now += 7200
+        return [r[0] for r in mem.db.execute("SELECT title FROM memory_summaries WHERE level='month' AND status='active'")]
+
+    monkeypatch.setattr(task_queue, "time", NS(time=lambda: now))
+    if waits == "rewrite":
+        assert sweeps() == ["private"]
+        assert forget.forget_episode("defaultorchid2", tenant_id="default", conn=mem.db)["ok"]
+    registry.get_client_by_provider.return_value = None
+    assert sweeps() == ["public"] and "private" not in str(cloud.chat.await_args_list) + str(cloud.chat.await_args)
+    registry.get_client_by_provider.return_value = home
+    assert sweeps() == ["private"] and cloud.chat.await_count == 3
 
 
 @pytest.mark.parametrize("enforce", [False, True])
