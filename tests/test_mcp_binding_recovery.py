@@ -145,7 +145,7 @@ async def test_every_change_of_the_folder_moves_the_server(roots, tmp_path, monk
     monkeypatch.setattr(manager, "disconnect_server", AsyncMock(side_effect=lambda n: manager._servers.pop(n, None)))
     monkeypatch.setattr(mcp_rebind, "install_mcp_workspace_rebind", lambda *_: None)
     monkeypatch.setattr(binding, "resolve_active_root", lambda: roots[0])
-    monkeypatch.setattr("kazma_core.mcp.manager.set_active_mcp_manager", lambda _: None)
+    monkeypatch.setattr("kazma_core.mcp.manager._active_mcp_manager", None)  # put back after the test
     ex = UnifiedToolExecutor(mcp=manager)
     stored = {"name": "git", "command": ["git-server", "--repository", "${KAZMA_ACTIVE_WORKSPACE}", "--read"],
               "env": {"ROOT": "${KAZMA_ACTIVE_WORKSPACE}"}}
