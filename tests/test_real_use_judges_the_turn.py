@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, call
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from kazma_core.memory import benchmark
@@ -33,14 +33,9 @@ def test_browser_uses_the_current_new_chat_button(real):
     browser.page.click.assert_called_once_with(".header-new-chat")
 
 
-def test_browser_only_forgets_search_hits_then_reopens_source(real):
+def test_browser_only_forgets_search_hits(real):
     browser = object.__new__(real.Browser)
     page = browser.page = MagicMock()
-    browser.told_in = {}
-    page.evaluate.return_value = "original"
-    browser.api = Mock(side_effect=[{"total": 1}, {"total": 0}, {"total": 0}])
-    assert browser.wait_for_memory("dentist")
-    page.evaluate.return_value = "later"
     result = page.expect_response.return_value.__enter__.return_value.value
     result.json.side_effect = [{"ok": True, "episodes": [{"id": "matched"}], "total": 1},
                                {"ok": True, "episodes": [], "total": 0}]
@@ -49,7 +44,6 @@ def test_browser_only_forgets_search_hits_then_reopens_source(real):
     assert not matches(Mock(url="https://example.invalid/api/memory/v2/episodes?limit=30"))
     assert matches(Mock(url="https://example.invalid/api/memory/v2/episodes?limit=30&q=dentist"))
     page.locator.assert_any_call('#v2-memories-list .v2-memory-forget[data-id="matched"]')
-    page.click.assert_has_calls([call("#view-chats"), call('#session-list .session-item[data-session-id="original"]')])
 
 
 @pytest.mark.parametrize("action", ["tell", "ask"])
@@ -100,30 +94,29 @@ def test_report_counts_invalid_across_languages_and_no_is_a_miss(real, tmp_path)
 
 
 @pytest.mark.parametrize("index", [0, 1], ids=["en", "ar"])
-@pytest.mark.parametrize("fault", ["same", "fresh", "control", "other_city", "warning", "cut", "zero", "none"])
-def test_forget_needs_both_chats_and_the_control(real, tmp_path, index, fault):
+@pytest.mark.parametrize("fault", ["leak", "control", "other_city", "warning", "cut", "zero", "none"])
+def test_forget_needs_a_new_chat_and_the_control(real, tmp_path, index, fault):
     language = real.SUITE[index]
     target = next(s.text for s in language.steps if s.kind == "forgotten" and s.action == "ask")
     control = next(s.text for s in language.steps if s.kind == "changed" and s.action == "ask")
-    chats, probes = [], []
+    probes = []
 
     class Browser:
-        forgotten = False
+        forgotten = fresh = False
 
         def new_chat(self):
-            chats.append(len(chats))
+            self.fresh = True
 
         def forget(self, words):
-            self.forgotten = True
-            chats.append(0)  # Back in the chat in which the fact was told.
+            self.forgotten, self.fresh = True, False
             return int(fault != "zero")
 
         def send(self, text):
             answer = ("Porto", "بورتو")[index] if text == control else ("Lisbon", "لشبونة")[index]
             if self.forgotten and text == target:
-                probes.append(chats[-1])
+                probes.append(self.fresh)  # The chat the fact was told in keeps its own words.
                 answer = ("I don't know", "ما أدري")[index]
-                if fault == ("same" if chats[-1] == 0 else "fresh"):
+                if fault == "leak":
                     answer += (" DENTIST", " طبيبة اسنان")[index]
                 if fault == "warning":
                     answer = "⚠ error"
@@ -144,7 +137,8 @@ def test_forget_needs_both_chats_and_the_control(real, tmp_path, index, fault):
     forget = next(r for r in rows if r["action"] == "forget")
     assert forget["passed"] is (fault == "none")
     assert all(r["passed"] for r in rows) is (fault == "none")
-    assert len(probes) == 3 and probes[0] == 0 and probes[1] != 0 and probes[2] == "control"
+    assert bool(forget.get("invalid")) is (fault in {"warning", "cut"})
+    assert probes == [True, "control"]
 
 
 @pytest.mark.parametrize(("lang", "first", "habit", "change", "tea", "coffee"), [

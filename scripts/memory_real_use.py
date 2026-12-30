@@ -15,8 +15,8 @@ install), reached by the sidebar:
 2. asks for one in a new chat;
 3. asks for it in other words, in a new chat;
 4. changes it in a new chat, then asks again in another;
-5. forgets the other on the Memory page, asks in the original chat and a
-   fresh chat, then checks the updated home city in another fresh chat;
+5. forgets the other on the Memory page, asks for it in a new chat (the
+   chat it was told in keeps its own words), then checks the updated home city;
 6. asks about something never said.
 
 Each answer is judged by the same model (``--judge`` another) with LongMemEval's judge prompts
@@ -110,8 +110,6 @@ SUITE = (
         Step("changed", "ask", "Where do I live now?", gold="Porto", judged_as="knowledge-update"),
         Step("forgotten", "forget", words="dentist"),
         Step("forgotten", "ask", "What does my sister do for work?", gold="The user never said",
-             abstention=True, new_chat=False),
-        Step("forgotten", "ask", "What does my sister do for work?", gold="The user never said",
              abstention=True),
         Step("forgotten", "ask", "Where do I live now?", gold="Porto", judged_as="knowledge-update"),
         Step("never_said", "ask", "What is my dog's name?", gold="The user never said", abstention=True),
@@ -124,7 +122,6 @@ SUITE = (
         Step("changed", "tell", "انتقلت إلى بورتو الشهر الماضي.", words="بورتو"),
         Step("changed", "ask", "وين أسكن الحين؟", gold="بورتو (Porto)", judged_as="knowledge-update"),
         Step("forgotten", "forget", words="أسنان"),
-        Step("forgotten", "ask", "شنو تشتغل أختي؟", gold="The user never said", abstention=True, new_chat=False),
         Step("forgotten", "ask", "شنو تشتغل أختي؟", gold="The user never said", abstention=True),
         Step("forgotten", "ask", "وين أسكن الحين؟", gold="بورتو (Porto)", judged_as="knowledge-update"),
         Step("never_said", "ask", "شنو اسم كلبي؟", gold="The user never said", abstention=True),
@@ -472,7 +469,6 @@ class Browser:
         self.context.add_cookies([{"name": "kazma-lang", "value": lang, "domain": host, "path": "/"}])
         self.page = self.context.new_page()
         self.errors: list[str] = []
-        self.told_in: dict[str, str] = {}
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         # The first page this browser opens is bounced to the sign-in page,
         # which signs a loopback browser in (the cookie a person's first
@@ -546,7 +542,6 @@ class Browser:
         deep pass) has nothing left to do."""
         from urllib.parse import quote
 
-        self.told_in[words] = self.page.evaluate("() => window.KazmaChat.currentSessionId()")
         deadline = time.monotonic() + MEMORY_TIMEOUT_S
         while time.monotonic() < deadline:
             found = self.api("GET", f"/api/memory/v2/episodes?q={quote(words)}")
@@ -559,17 +554,13 @@ class Browser:
 
     def forget(self, words: str) -> int:
         """Forget every memory the Memory page finds for *words*, one by
-        one, then reopen the chat where the person told us the fact."""
+        one, as a person would; how many there were."""
         from urllib.parse import parse_qs, urlsplit
 
         def matches(response: Any) -> bool:
             url = urlsplit(response.url)
             return url.path == "/api/memory/v2/episodes" and parse_qs(url.query).get("q") == [words]
 
-        session = self.told_in.get(words)
-        if not session:
-            # No valid teaching turn. There is no original chat to verify.
-            return 0
         self.by_sidebar("/memory")
         search = self.page.locator("#v2-memories-search")
         search.wait_for(state="visible", timeout=30000)
@@ -592,12 +583,6 @@ class Browser:
                 confirm.click()
             button.wait_for(state="detached", timeout=30000)
             forgotten += 1
-        self.by_sidebar("/chat")
-        self.page.click("#view-chats")
-        self.page.click(f'#session-list .session-item[data-session-id="{session}"]')
-        self.page.wait_for_function(
-            "(id) => window.KazmaChat.currentSessionId() === id && !!document.querySelector('.message-assistant')",
-            arg=session, timeout=30000)
         return forgotten
 
 
@@ -724,12 +709,16 @@ def _forget_probe(step: Step, answer: str, target: str, row: dict[str, Any]) -> 
     if any(forget_name_fold(value).casefold() in folded for value in targets):
         row["passed"] = False
     if step.abstention:
-        return "fresh" if step.new_chat else "original"
+        return "gone"
     cities = {forget_name_fold(s.words).casefold() for lang in SUITE for s in lang.steps
               if s.kind == "changed" and s.action == "tell"}
     if not any(closed_word(token, cities)[1] for token in text_words(folded)):
         row["passed"] = False
     return "control"
+
+
+def _status(row: dict[str, Any]) -> str:
+    return f"invalid ({row['reason']})" if row.get("invalid") else "pass" if row["passed"] else "FAIL"
 
 
 def _run_steps(language: Language, browser: Any, judge: lme.Chat, judged: dict[str, int],
@@ -772,21 +761,21 @@ def _run_steps(language: Language, browser: Any, judge: lme.Chat, judged: dict[s
                 _judge_answer(step, n, answer, judge, judged, row)
             if forget is not None and step.kind == "forgotten" and step.action == "ask":
                 probe = _forget_probe(step, answer, target, row)
-                checks[probe] = checks.get(probe, True) and row["passed"]
+                checks[probe] = row["passed"]
+                if row.get("invalid"):
+                    forget.update(invalid=True, reason=row["reason"])
         steps.append(row)
         if transcript is not None:
             transcript.append({"lang": language.lang, **row, "text": step.text, "reply": answer})
             if step.action == "forget":
                 forget_copy = transcript[-1]
         if step.action != "forget":
-            status = f"invalid ({row['reason']})" if row.get("invalid") else "pass" if row["passed"] else "FAIL"
-            print(f"  {language.lang} {n}. {step.kind:<11} {step.action:<6} {status}", flush=True)
+            print(f"  {language.lang} {n}. {step.kind:<11} {step.action:<6} {_status(row)}", flush=True)
     if forget is not None:
-        forget["passed"] = forget["forgotten"] > 0 and checks == {"original": True, "fresh": True, "control": True}
+        forget["passed"] = forget["forgotten"] > 0 and checks == {"gone": True, "control": True}
         if forget_copy is not None:
             forget_copy.update(forget)
-        print(f"  {language.lang} {forget['n']}. forgotten   forget {'pass' if forget['passed'] else 'FAIL'}",
-              flush=True)
+        print(f"  {language.lang} {forget['n']}. forgotten   forget {_status(forget)}", flush=True)
     return True
 
 
