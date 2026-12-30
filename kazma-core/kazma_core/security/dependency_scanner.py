@@ -409,6 +409,8 @@ async def audit_installed(*, client: httpx.AsyncClient | None = None) -> Depende
 # ---------------------------------------------------------------------------
 
 _SKILL_FILES = (MANIFEST_NAME, "manifest.yaml", "manifest.yml", "SKILL.md")
+#: A larger file is named as not checked, so one file cannot hold the whole scan.
+_MAX_FILE_BYTES = 1024 * 1024
 
 #: A ``command:`` whose program is a shell (``command: bash``,
 #: ``command: ["/bin/sh", ...]``), and the flag that hands it a script.
@@ -438,7 +440,7 @@ def _requirements(text: str, result: SkillScanResult) -> list[tuple[str, str]]:
     packages = []
     for number, line in enumerate(text.replace("\\\n", " " * 2).splitlines(), 1):
         # A locked file carries its hashes behind the package, as options.
-        line = f" {line}".split(" #", 1)[0].partition(" --")[0].strip()
+        line = f" {line}".replace("\t", " ").split(" #", 1)[0].partition(" --")[0].strip()
         if not line:
             continue
         try:
@@ -479,20 +481,25 @@ def _default_skills_dir() -> Path:
 
 
 def _markdown_shell(text: str) -> bool:
-    """Match a command line or a command and its arguments, without pairing prose across lines."""
-    previous_command = False
+    """A shell with its script flag, written as a command: in a code block, behind
+    ``$ ``, alone in backticks, or as ``command:`` with its ``args:``. Prose never counts."""
+    fenced = shell = False
     for raw in text.splitlines():
-        line = raw.strip().strip("`").removeprefix("$ ")
-        if previous_command and line.lower().startswith("args:") and _SCRIPT_FLAG.search(line):
+        line = raw.strip()
+        if line.startswith(("```", "~~~")):
+            fenced, shell = not fenced, False
+            continue
+        named = bool(_SHELL_PROGRAM.match(line))
+        shell = named or (shell and line.lower().startswith(("args:", "-", "]", "'", '"')))
+        if shell and _SCRIPT_FLAG.search(line):
             return True
-        previous_command = bool(_SHELL_PROGRAM.match(line))
-        if previous_command and _SCRIPT_FLAG.search(line):
-            return True
-        command = "command: " + line
-        if match := _SHELL_PROGRAM.match(command):
-            args = command[match.end():].lstrip(" \t,'\"")
-            if args.startswith(("-", "/")) and _SCRIPT_FLAG.search(args):
-                return True
+        alone = line[:1] == line[-1:] == "`" and line.count("`") == 2
+        if fenced or alone or line.startswith("$ "):
+            command = "command: " + line.strip("`").removeprefix("$ ")
+            if match := _SHELL_PROGRAM.match(command):
+                args = command[match.end():].lstrip(" \t,'\"")
+                if args.startswith(("-", "/")) and _SCRIPT_FLAG.search(args):
+                    return True
     return False
 
 
@@ -520,6 +527,9 @@ def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tu
         try:
             if path.is_symlink() or not path.is_file():
                 result.not_checked.append(f"{name} is not a regular file")
+                continue
+            if path.stat().st_size > _MAX_FILE_BYTES:
+                result.not_checked.append(f"{name} is larger than 1 MB")
                 continue
             raw = path.read_bytes()
         except OSError:
@@ -549,6 +559,7 @@ def _scan_folders(skills_dir: str | Path | None) -> list[tuple[SkillScanResult, 
     from kazma_skills.native_loader import NativeSkillLoader
 
     from kazma_core.agent_skills import discovery
+    from kazma_core.agent_skills.tools import _workspace_root
     from kazma_core.diagnostic_scope import read_only_diagnostic
 
     native = None
@@ -558,7 +569,9 @@ def _scan_folders(skills_dir: str | Path | None) -> list[tuple[SkillScanResult, 
         # Use the same path lookups as self-check, which leave absent roots absent.
         with read_only_diagnostic("kazma self-check skills"):
             native = NativeSkillLoader(registry=None).native_dir
-            roots = [_default_skills_dir(), native, *(p for _, p in discovery.skill_base_dirs())]
+            # The workspace too: the agent loads its skills from there.
+            bases = discovery.skill_base_dirs(workspace_root=_workspace_root())
+            roots = [_default_skills_dir(), native, *(p for _, p in bases)]
     rows = []
     for root in dict.fromkeys(roots):
         try:

@@ -405,7 +405,7 @@ An advisory that no release fixes yet, and that no review covers, is said as suc
 
 **Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`), so a minimum is what makes it upgrade an install that holds an affected version. The lock alone changes only fresh installs. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
 
-`GET /api/security/deps` runs `scan_skill_manifests()` over the Hub loader's folder, native skills and the folders used for Agent Skills. It includes skills that are switched off. Each result gives the folder name and path, with `enabled` set to `false` for a known disabled skill or `null` when no switch is known.
+`GET /api/security/deps` runs `scan_skill_manifests()` over the Hub loader's folder, native skills and the folders used for Agent Skills, the active workspace's included. It includes skills that are switched off. Each result gives the folder name and path. `enabled` is `false` for a skill that is switched off, `true` for one that is on (also when nobody touched its switch) and `null` for a Hub skill, which has no switch, or when the switch can't be read.
 
 The scan checks `skill_manifest.yaml`, `manifest.yaml` and `manifest.yml`. For `SKILL.md` it checks shell command lines and the skill's requirements. It reports the following findings:
 
@@ -414,7 +414,7 @@ The scan checks `skill_manifest.yaml`, `manifest.yaml` and `manifest.yml`. For `
 - `--privileged`, a host network, `sudo`, `chmod 777` or set-ID bits;
 - OSV advisories for the installed versions of packages in the skill's `requirements.txt`.
 
-`not_checked_count` counts the checks that could not run. Each folder's `not_checked` list says if it has no recognized manifest or `SKILL.md`, names unreadable files and lists requirements whose installed versions are unknown. Check this list alongside `issues` and `vulnerabilities`.
+`not_checked_count` counts the checks that could not run. Each folder's `not_checked` list says if it has no recognized manifest or `SKILL.md`, names files it can't read or that are larger than 1 MB and lists requirements whose installed versions are unknown. Check this list alongside `issues` and `vulnerabilities`.
 
 An OSV failure answers `"status": "error"` with a message, never a clean result.
 

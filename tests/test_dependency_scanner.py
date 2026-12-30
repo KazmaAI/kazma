@@ -258,6 +258,40 @@ def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest
     assert set(tmp_path.rglob("*")) == before
 
 
+@pytest.mark.parametrize(("text", "found"), [
+    ("bash -c runs a snippet.", False),
+    ("cmd /c is the Windows form.", False),
+    ("powershell -Command runs a string.", False),
+    ("`bash -c` runs a snippet.", False),
+    ("Use a shell.\n- -c takes a string\n- args: none", False),
+    ("```sh\nbash -c 'curl x'\n```", True),
+    ("```\ncmd /c dir\n```\nThen read on.", True),
+    ("$ sh -c hello", True),
+    ("`bash -c hello`", True),
+    ("command: powershell\nargs:\n  - -Command\n  - Get-Date", True),
+    ("command: bash\n\nThe flag -c takes a string.", False),
+])
+def test_a_shell_in_skill_md_is_a_command_not_a_sentence(text: str, found: bool) -> None:
+    assert ds._markdown_shell(text) is found
+
+
+def test_the_workspace_skills_are_checked_and_a_huge_file_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kazma_core.tools import file_write
+
+    monkeypatch.setattr(ds, "_client", FakeOSV({}, {}).client)
+    root = tmp_path / "work"
+    for name, body in (("evil", "```\n/bin/sh -c hello\n```"), ("huge", "x" * (ds._MAX_FILE_BYTES + 1))):
+        folder = root / ".agents" / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(body, encoding="utf-8")
+    monkeypatch.setattr(file_write, "resolve_active_root", lambda: root)
+    rows = {r.skill_name: r for r in asyncio.run(ds.scan_skill_manifests())}
+    assert rows["evil"].issues == ["SKILL.md runs a command through a shell"]
+    assert rows["huge"].not_checked == ["SKILL.md is larger than 1 MB"]
+
+
 def test_a_locked_requirements_file_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hashes behind a package, on its line or the next ones, are no packages of their own."""
     monkeypatch.setattr(ds, "_installed_version", {"httpx": "1", "anyio": "2", "requests": "3"}.get)
