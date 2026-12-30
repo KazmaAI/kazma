@@ -191,6 +191,7 @@ def resolve_entity(
         try:
             best_id, best_dist = _nearest_entity(conn, tenant_id, query_vector, candidate_vectors)
             if best_id is not None and best_dist < threshold:
+                best_id = canonical_entity_id(conn, best_id, tenant_id=tenant_id)
                 _create_entity(conn, canonical, norm_name, ahash, entity_type, tenant_id,
                                is_high_stakes, vector=query_vector)
                 _quarantine_merge(conn, canonical, best_id, tenant_id, best_dist, tier="tier2_vector")
@@ -358,8 +359,7 @@ def _quarantine_merge(
            SELECT ?, ?, ?, ?, 'pending', ?, ?, ?
            WHERE NOT EXISTS (
                SELECT 1 FROM entity_merges WHERE tenant_id = ? AND status IN ('pending','rejected')
-               AND ((source_entity_id = ? AND target_entity_id = ?)
-                 OR (source_entity_id = ? AND target_entity_id = ?))
+               AND (source_entity_id, target_entity_id) IN (VALUES (?, ?), (?, ?))
            )""",
         ("m_" + uuid.uuid4().hex[:20], tenant_id, source_id, target_id, tier,
          max(0.0, 1.0 - distance), time.time(), tenant_id, source_id, target_id, target_id, source_id),
@@ -368,23 +368,23 @@ def _quarantine_merge(
 
 
 def join_entities(conn: sqlite3.Connection, src: sqlite3.Row, tgt: sqlite3.Row, tenant: str) -> dict[str, int]:
-    """Move references in the caller's transaction. A shared name identifies neither namesake."""
+    """Move references in the caller's transaction. A name that another entry, not joined into these two, answers
+    to (as :func:`resolve_entity` finds it: case and Arabic spelling aside) identifies neither namesake."""
     from kazma_core.memory.entity_counts import recompute_entity_counts
     from kazma_core.memory.self_hub import parse_aliases
 
     source, target, name = src["id"], tgt["id"], src["name"]
-    shared = name and name != source and conn.execute(
-        "SELECT 1 FROM entities WHERE tenant_id=? AND id<>? AND (name=? OR id=?) LIMIT 1",
-        (tenant, source, name, name),
-    ).fetchone()
-    skipped = 0
-    aliases = parse_aliases(src["aliases_json"]) + [name, source]
+    others = conn.execute(
+        "SELECT id FROM entities WHERE tenant_id=? AND id NOT IN (?,?) AND (name=? OR id=? OR aliases_json LIKE ?)",
+        (tenant, source, target, name, name, f"%{alias_hash(name)}%")).fetchall()
+    shared = name and name != source and any(
+        canonical_entity_id(conn, r[0], tenant_id=tenant) not in (source, target) for r in others)
+    skipped, aliases = 0, parse_aliases(src["aliases_json"]) + [name, source]
     if shared:
         skipped = conn.execute(
-            "SELECT COUNT(*) FROM beliefs WHERE tenant_id=? AND (subject=? OR object=?)", (tenant, name, name)
-        ).fetchone()[0]
-        blocked = {name, alias_hash(name)}
-        aliases = [a for a in aliases if a not in blocked]
+            "SELECT COUNT(*) FROM beliefs WHERE tenant_id=? AND (subject=? OR object=?) "
+            "AND valid_until IS NULL AND invalidated_at IS NULL", (tenant, name, name)).fetchone()[0]
+        aliases = [a for a in aliases if a not in (name, alias_hash(name))]
     kept = parse_aliases(tgt["aliases_json"])
     kept.extend(a for a in aliases if a and a not in kept)
     conn.execute("UPDATE entities SET aliases_json=? WHERE tenant_id=? AND id=?",
@@ -395,8 +395,7 @@ def join_entities(conn: sqlite3.Connection, src: sqlite3.Row, tgt: sqlite3.Row, 
         """UPDATE beliefs SET subject=CASE WHEN subject IN (?1,?2) THEN ?3 ELSE subject END,
                               object=CASE WHEN object IN (?1,?2) THEN ?3 ELSE object END
            WHERE tenant_id=?4 AND (subject IN (?1,?2) OR object IN (?1,?2))""",
-        (source, source if shared or not name else name, target, tenant),
-    ).rowcount
+        (source, source if shared or name in (None, "", target) else name, target, tenant)).rowcount
     recompute_entity_counts(conn, [source, target], tenant_id=tenant, neighbours=True)
     return {"beliefs_rewired": moved, "ambiguous_facts": skipped}
 
@@ -419,8 +418,7 @@ def list_pending_merges(
         # ``tenant_id`` None: every tenant's (the install's own view).
         rows = conn.execute(
             """
-            SELECT m.*, s.name AS source_name, t.name AS target_name
-            FROM entity_merges m
+            SELECT m.*, s.name AS source_name, t.name AS target_name FROM entity_merges m
             LEFT JOIN entities s ON s.id=m.source_entity_id AND s.tenant_id=m.tenant_id
             LEFT JOIN entities t ON t.id=m.target_entity_id AND t.tenant_id=m.tenant_id
             WHERE m.status = 'pending' AND (? IS NULL OR m.tenant_id = ?)
@@ -478,11 +476,12 @@ def decide_entity_merge(
         if not row:
             return {"ok": False, "error": "not_found_or_resolved"}
         merge_tenant = space_of_record(row["tenant_id"])
-        source, target = row["source_entity_id"], row["target_entity_id"]
+        source, target = (canonical_entity_id(conn, row[k], tenant_id=merge_tenant)  # where each leads by now
+                          for k in ("source_entity_id", "target_entity_id"))
         result = {"ok": True, "merge_id": merge_id, "status": "approved" if approve else "rejected"}
-        if source == target:
+        if row["source_entity_id"] == row["target_entity_id"]:
             result.update(ok=False, error="self_merge_refused", status="rejected")
-        elif approve:
+        elif approve and source != target:
             refusal = merge_refusal(conn, source, target, tenant_id=merge_tenant)
             if refusal:
                 return {"ok": False, "error": refusal, "protected": refusal}

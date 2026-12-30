@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from kazma_core.memory import entity_resolution as er
+from kazma_core.memory.entity_retire import retire_empty_entities
 from kazma_core.memory.worker_bootstrap import _handle_entity_merge_sync
 
 
@@ -118,8 +119,7 @@ def test_similar_names_wait_for_a_person(mem, new, held, kind):
     assert row["confidence"] == pytest.approx(.90)
     assert _handle_entity_merge_sync({"merge_id": row["id"], "tenant_id": "t"})
     assert er.list_pending_merges(db, tenant_id="t") == [row]
-    assert {er.canonical_entity_id(db, er.slug(n), tenant_id="t") for n in (new, held)} == {
-        er.slug(new), er.slug(held)}
+    assert all(er.canonical_entity_id(db, er.slug(n), tenant_id="t") == er.slug(n) for n in (new, held))
     assert db.execute("SELECT count(*) FROM entity_merges").fetchone()[0] == 1
 
 
@@ -135,6 +135,18 @@ def test_one_proposal_in_either_order(mem, refused):
     er._quarantine_merge(db, "hamed", "hamad", "t", .01, tier="tier2_vector")
     assert er.list_pending_merges(db, tenant_id="t") == ([] if refused else [row])
     assert db.execute("SELECT count(*) FROM entity_merges").fetchone()[0] == 1
+    assert retire_empty_entities(db, ["hamad"], tenant_id="t") == ["hamad"]  # it held no fact: gone with its row
+    assert not db.execute("SELECT 1 FROM entity_merges").fetchall()
+
+
+def test_facts_follow_a_name_that_was_joined_meanwhile(mem):
+    for name, x in (("Hamed", 0), ("Hamad", .10), ("Hammad", .19)):
+        er.resolve_entity(mem.db, name, tenant_id="t", query_vector=struct.pack("ff", math.cos(x), math.sin(x)))
+    mem.db.execute("INSERT INTO beliefs(id,tenant_id,subject,predicate,predicate_type,object,valid_from,ingested_at) "
+                   "VALUES ('x','t','hammad','likes','set','tea',1,1)")
+    for row in reversed(er.list_pending_merges(mem.db)):  # Hamad into Hamed, then Hammad into Hamad
+        assert er.decide_entity_merge(mem.db, row["id"], approve=True)["ok"]
+    assert mem.db.execute("SELECT subject FROM beliefs").fetchone()[0] == "hamed"
 
 
 def test_exact_spelling_and_exact_queue_entry(mem):

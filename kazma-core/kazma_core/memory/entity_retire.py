@@ -12,7 +12,7 @@ owner's own names, and those the operator protected --
 :mod:`kazma_core.memory.entity_protection`), major and high-stakes entities,
 any type but ``concept`` (someone chose it), a row with metadata (a merge
 redirect, operator data), aliases other than its own name (a merge folded
-another name into it), a graph grouping, a merge-ledger row, and an entity
+another name into it), a graph grouping, a decided join's ledger row, and an entity
 another entity's merge points at. The facts themselves are never touched:
 invalidated facts stay as history and still name the id, and the next fact
 that names it mints the entity again.
@@ -102,7 +102,7 @@ def _is_plain_empty_shell(
     held = conn.execute(
         "SELECT 1 FROM graph_associations WHERE tenant_id = ? AND (member = ? OR group_root = ?) "
         "UNION ALL SELECT 1 FROM entity_merges WHERE tenant_id = ? "
-        "AND (source_entity_id = ? OR target_entity_id = ?) "
+        f"AND (source_entity_id = ? OR target_entity_id = ?) AND NOT {_ONLY_SUGGESTED} "
         "UNION ALL SELECT 1 FROM entities WHERE tenant_id = ? AND CASE WHEN json_valid(metadata_json) "
         "THEN json_extract(metadata_json, '$.merged_into') END = ? "
         "LIMIT 1",
@@ -171,6 +171,8 @@ def retire_empty_entities(
             if self_ids is None:
                 self_ids = collect_self_entity_ids(conn, tenant_id)
             if _is_plain_empty_shell(conn, eid, tenant_id=tenant_id, self_ids=self_ids):
+                conn.execute(f"DELETE FROM entity_merges WHERE ? IN (source_entity_id, target_entity_id) "
+                             f"AND tenant_id = ? AND {_ONLY_SUGGESTED}", (eid, tenant_id))
                 conn.execute(
                     "DELETE FROM entities WHERE id = ? AND tenant_id = ?", (eid, tenant_id)
                 )
@@ -185,6 +187,8 @@ def retire_empty_entities(
 #: An automatic merge: a turn's name the vector match folded into an entity
 #: (``entity_resolution._auto_merge``), never one the operator decided.
 _AUTOMATIC_ROW = "status = 'auto_merged' AND merge_tier = 'tier2_vector'"
+#: A suggested join that moved nothing: it keeps no name, and goes with it.
+_ONLY_SUGGESTED = "status IN ('pending', 'rejected')"
 _AUTOMATIC = "m.status = 'auto_merged' AND m.merge_tier = 'tier2_vector'"
 
 

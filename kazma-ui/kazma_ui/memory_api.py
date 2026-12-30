@@ -1174,7 +1174,7 @@ def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
 def approve_proposal(conn: sqlite3.Connection, mid: str, tenant: str | None) -> dict[str, Any]:
     """Keep just the affected endpoints for the page's single-use Undo."""
     from kazma_core.memory.entity_counts import recompute_entity_counts
-    from kazma_core.memory.entity_resolution import decide_entity_merge
+    from kazma_core.memory.entity_resolution import canonical_entity_id, decide_entity_merge
 
     conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
@@ -1182,8 +1182,7 @@ def approve_proposal(conn: sqlite3.Connection, mid: str, tenant: str | None) -> 
         "AND status='pending' AND (? IS NULL OR tenant_id=?)", (mid, tenant, tenant)).fetchone()
     if not row:
         return {"ok": False, "error": "not_found_or_resolved"}
-    owner, source, target = row
-    pair = (owner, source, target)
+    owner, source, target = pair = (row[0], *(canonical_entity_id(conn, eid, tenant_id=row[0]) for eid in row[1:]))
     entities = ("SELECT s.name,s.metadata_json,t.aliases_json,t.metadata_json FROM entities s "
                 "JOIN entities t ON t.tenant_id=s.tenant_id WHERE s.tenant_id=? AND s.id=? AND t.id=?")
     name, meta, aliases, _ = conn.execute(entities, pair).fetchone()
@@ -1219,10 +1218,7 @@ def approve_proposal(conn: sqlite3.Connection, mid: str, tenant: str | None) -> 
             recompute_entity_counts(c, [source, target], tenant_id=owner, neighbours=True)
             return {"restored": mid}
 
-    async def undo():
-        return await asyncio.to_thread(restore_join)
-
-    result["undo_token"] = register_undo(undo, label="approved join", kind="merge")
+    result["undo_token"] = register_undo(lambda: asyncio.to_thread(restore_join), label="approved join", kind="merge")
     return result
 
 
@@ -1275,7 +1271,6 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             return {"ok": False, "error": "source or target not found"}
 
         from kazma_core.memory.entity_resolution import join_entities
-
         receipt = join_entities(conn, src, tgt, src_tid)
         mid = "m_" + uuid.uuid4().hex[:16]
         now = time.time()

@@ -230,8 +230,6 @@ def _live_entities(p) -> set[str]:
 
 
 def test_a_fact_about_a_merged_name_is_filed_under_the_kept_entity(dbs, monkeypatch):
-    import json
-
     from kazma_core.memory.belief_extractor import _apply_beliefs_to_v2
     from kazma_core.memory.entity_resolution import decide_entity_merge, list_pending_merges
 
@@ -247,7 +245,7 @@ def test_a_fact_about_a_merged_name_is_filed_under_the_kept_entity(dbs, monkeypa
     # The merged name is a redirect the next write follows, and the merge is
     # in the ledger.
     meta = p.execute("SELECT metadata_json FROM entities WHERE id='qudrax'").fetchone()[0]
-    assert json.loads(meta)["merged_into"] == "qudrax_ai"
+    assert '"merged_into":"qudrax_ai"' in meta
     assert p.execute("SELECT status FROM entity_merges").fetchone()[0] == "approved"
 
 

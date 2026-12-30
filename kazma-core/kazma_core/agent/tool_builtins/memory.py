@@ -847,7 +847,6 @@ def register_memory_tools(registry: Any) -> None:
                     ensure_ascii=False,
                 ))
             from kazma_core.memory.entity_resolution import join_entities
-
             receipt = join_entities(conn, src, tgt, tenant)
             mid = "m_" + _uuid.uuid4().hex[:16]
             now = _time.time()
