@@ -38,6 +38,7 @@ _CLOSED_PIPE = (BrokenPipeError, ConnectionResetError)
 import httpx
 
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.mcp import manager
 from kazma_core.mcp.child_env import mcp_child_env
 from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
 from kazma_core.mcp.spec_client import request_address
@@ -425,7 +426,7 @@ class MCPClient:
             headers[str(auth["name"])] = str(auth["value"])
 
         self._mask = ReplyMask(vars(cfg), headers=headers)
-        self._http = httpx.AsyncClient(
+        self._http = manager._MCPClient(
             base_url=cfg.url,
             headers=headers,
             timeout=cfg.timeout,

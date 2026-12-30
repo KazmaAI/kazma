@@ -1086,7 +1086,7 @@ async def _run_research_pipeline(
     from kazma_core.tools.research_citations import review_citations
 
     read_sources = await call(_read_sources, _job, acquire_meta, digests)
-    review = review_citations(synthesis, read_sources, words=words)
+    review = await call(review_citations, synthesis, read_sources, words=words)
     log.append(f"Citations checked: {review.checked}; flagged: {len(review.flagged)}")
     for item in review.flagged[:20]:
         log.append(f"Flagged citation ({item.reason}): {item.cited}")

@@ -284,14 +284,17 @@ class Stores:
 
 
 def measure(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Counts and means of one store's half: answers shown, unanswerable
+    """Counts and means of one store's half: answers reached and shown, unanswerable
     questions answered with nothing, MRR and precision of the answerable."""
+    from kazma_core.memory.benchmark import shown_rate
+
     answerable = [r for r in results if "rr" in r]
     empty = [r for r in results if "rr" not in r]
     n = len(answerable) or 1
     return {
         "answerable": len(answerable),
         "answered": sum(1 for r in answerable if r["hit"]),
+        "answer_shown": shown_rate(answerable),
         "unanswerable": len(empty),
         "abstained": sum(1 for r in empty if r["hit"]),
         "mrr": round(sum(r["rr"] for r in answerable) / n, 4),
@@ -303,7 +306,8 @@ def measure(results: list[dict[str, Any]]) -> dict[str, Any]:
 def shown_answers(asked: dict[str, list[dict[str, Any]]]) -> set[str]:
     """Every answer shown, as ``store:question`` (and ``speakers:question:fact``
     for a speakers question whose fact was shown)."""
-    out = {f"{store}:{r['id']}" for store, rows in asked.items() for r in rows if "rr" in r and r["hit"]}
+    out = {f"{store}:{r['id']}" for store, rows in asked.items() for r in rows
+           if "rr" in r and r.get("answer_shown", r["hit"])}
     out |= {f"speakers:{r['id']}:fact" for r in asked.get("speakers", []) if r.get("fact_hit")}
     return out
 
@@ -387,7 +391,7 @@ def _cmd_split(by: str = "halves") -> int:
 
 
 def _short(m: dict[str, Any]) -> str:
-    return json.dumps({s: {k: v for k, v in x.items() if k in ("answered", "abstained", "precision", "mrr")}
+    return json.dumps({s: {k: v for k, v in x.items() if k in ("answered", "answer_shown", "abstained", "precision", "mrr")}
                        for s, x in m["stores"].items()})
 
 

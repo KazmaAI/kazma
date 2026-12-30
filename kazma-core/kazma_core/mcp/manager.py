@@ -73,6 +73,16 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+
+class _MCPClient(httpx.AsyncClient):
+    """Replace only HTTPX's direct transport. Its environment proxy mounts stay intact."""
+
+    def _init_transport(self, *, transport=None, **kwargs):
+        from kazma_core.security.ssrf_pin import PinHostAsyncTransport
+
+        return PinHostAsyncTransport({}, server_host=self.base_url.raw_host.decode("ascii"), **kwargs)
+
+
 #: How long a stdio MCP server may take to exit after ``terminate()`` before
 #: it is killed.
 #:
@@ -824,11 +834,12 @@ class AsyncMCPManager:
         *,
         raise_on_error: bool = False,
         quiet: bool = False,
+        root: Path | None = None,
     ) -> int:
         """Connect to all servers from a config list.
 
         A workspace-bound server no caller pinned (no ``_resolved_workspace``)
-        starts on the active workspace, read off the loop once a call: the
+        starts on *root*, or on the active workspace, read off the loop once a call: the
         reconnect sweeper and Settings' Test passed the stored config, so a
         filesystem server retried that way started on the literal
         ``${KAZMA_ACTIVE_WORKSPACE}`` (2026-10-02).
@@ -852,7 +863,6 @@ class AsyncMCPManager:
         """
         total_tools = 0
         failed: dict[str, str] = {}
-        root: Path | None = None
         for cfg in servers:
             if not isinstance(cfg, dict):
                 name = "unnamed"
@@ -1948,7 +1958,7 @@ class AsyncMCPManager:
         elif auth.get("type") == "header" and auth.get("name") and auth.get("value"):
             headers[auth["name"]] = auth["value"]
 
-        http = httpx.AsyncClient(
+        http = _MCPClient(
             base_url=url,
             headers=headers,
             timeout=timeout,
@@ -2308,7 +2318,7 @@ class AsyncMCPManager:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
-        http = httpx.AsyncClient(
+        http = _MCPClient(
             base_url=url,
             headers=headers,
             timeout=timeout,
@@ -2497,11 +2507,11 @@ class UnifiedToolExecutor:
 
     # ── MCP server lifecycle (delegates to AsyncMCPManager) ─────────
 
-    async def connect_server(self, server_config: dict[str, Any]) -> int:
+    async def connect_server(self, server_config: dict[str, Any], *, root: Path | None = None) -> int:
         """Connect a single MCP server and register its tools.
 
         The manager starts a workspace-bound server (filesystem MCP) on the
-        active workspace (:meth:`AsyncMCPManager.connect_from_config`). The
+        active workspace, or on *root* (:meth:`AsyncMCPManager.connect_from_config`). The
         config is kept as given so Switch Repo can rebind it.
         """
         if self._mcp is None:
@@ -2519,7 +2529,8 @@ class UnifiedToolExecutor:
         except Exception as exc:  # noqa: BLE001 -- the server still connects
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
-        return await self._mcp.connect_from_config([dict(server_config)])
+        pinned = {"root": root} if root is not None else {}
+        return await self._mcp.connect_from_config([dict(server_config)], **pinned)
 
     def list_servers(self) -> list[dict[str, Any]]:
         """Return status info for all managed MCP servers."""

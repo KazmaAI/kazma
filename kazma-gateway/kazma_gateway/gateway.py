@@ -50,6 +50,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.tools.send_message import SendResult
 
 if TYPE_CHECKING:
@@ -1267,11 +1268,8 @@ class GatewayManager:
                         try:
                             await handler(msg)
                             handler_ok = True
-                        except Exception:
-                            logger.exception(
-                                "Handler error for message from %s",
-                                msg.sender_id,
-                            )
+                        except Exception as exc:
+                            logger.error("Handler error for message from %s: %s", msg.sender_id, error_for_log(exc))
                             await self._say_it_failed(msg, said)
 
                         # ── Post-task suggestions ────────────────────────
@@ -1312,7 +1310,7 @@ class GatewayManager:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 self._dispatching = None
                 # One message must not end the consumer: a raise here (a rate
                 # limit of 0 divided by zero) killed gateway-consumer and
@@ -1320,7 +1318,7 @@ class GatewayManager:
                 # "Task exception was never retrieved" (audit 2026-10-26
                 # AUD-033). The message is recorded as left, then the loop
                 # goes on.
-                logger.exception("[Gateway] Consumer failed on a message; continuing")
+                logger.error("[Gateway] Consumer failed on a message; continuing: %s", error_for_log(exc))
                 if msg is not None:
                     try:
                         source = self.adapter_named(msg.platform)

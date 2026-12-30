@@ -34,6 +34,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
+
 __all__ = [
     "HANDOFF_TOOL_DESCRIPTION",
     "HANDOFF_TOOL_NAME",
@@ -124,7 +126,7 @@ def request_handoff(
     logger.info(
         "[Handoff] requesting handoff to '%s' with task: %s",
         target_worker,
-        task[:80],
+        words_for_log(task),
     )
     raise HandoffRequest(
         target_worker=target_worker,

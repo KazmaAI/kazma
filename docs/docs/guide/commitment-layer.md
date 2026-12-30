@@ -85,9 +85,7 @@ Plus an **audit-only** path for read tools, `mutate_fs` (containment is in
 | **config_change** | **Protected keys** (`safety.*`, `agent.commitment.*`, `notifications.lifecycle.*`) cannot be mutated by the agent — self-protection. |
 | **proposal-backed post** | `x_post` / `x_schedule_post` / `book_x_post` refuse without a resolvable `proposal_id` (the id of a single draft counts too). The gate **rewrites `text` to the stored artifact** (id wins over model context). Broken artifact store denies fail-closed. |
 
-> **Rewrite-on-allow:** the gate's computed `fire_at` (for remind) **always wins**
-> over the model's original args. The original, possibly-wrong timing never
-> reaches the scheduler.
+When memory holds dates and none of them is near the reminder, Kazma compares the time it is about to book with the time in your own words. The strict mode always compares them. If they differ by more than two minutes, the balanced and strict modes ask. The card shows both times, the earlier one first, and books the one you pick. “Don't schedule it” books nothing.
 
 ---
 

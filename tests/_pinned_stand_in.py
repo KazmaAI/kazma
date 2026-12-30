@@ -119,7 +119,7 @@ def install(monkeypatch, *, dns: dict[str, list[str]], routes: dict[tuple[str, s
     monkeypatch.setattr(ssrf, "_resolve_host_ips", lambda host: list(stand_in.dns.get(host, [])))
 
     async def _validate(url, *, validator=None):
-        return list(await asyncio.to_thread(ssrf.validate_url, url, block_unresolved=True))
+        return list(await asyncio.to_thread(validator or ssrf.validate_url, url, block_unresolved=True))
 
     monkeypatch.setattr(dns_worker, "validate_public_url", _validate)
     monkeypatch.setattr(proxy_client, "get_active_proxy_url", lambda: None)

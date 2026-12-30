@@ -19,6 +19,7 @@ from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 
 @pytest.fixture
 def services(monkeypatch, tmp_path):
+    monkeypatch.setattr("kazma_core.security.ssrf._resolve_host_ips", lambda host: ["127.0.0.1"])
     from kazma_core import config_store
     from kazma_core.web_acquire import origins
 
@@ -261,6 +262,7 @@ def test_missing_pause_feedback_is_a_damaged_receipt(services):
 
 @pytest.fixture
 def child_http(tmp_path, monkeypatch):
+    monkeypatch.setattr("kazma_core.security.ssrf._resolve_host_ips", lambda host: ["127.0.0.1"])
     module, marker = tmp_path / 'network.py', tmp_path / 'ready.json'
     original = process_budget.run_bounded
     calls, children = [], []

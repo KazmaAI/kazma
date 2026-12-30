@@ -138,8 +138,6 @@ UNFIXED_URLS: dict[str, str] = {
     "kazma-core/kazma_core/models/discovery.py::discover_custom_models": _OWNER_SETTING + ": a custom provider's base URL",
     "kazma-core/kazma_core/models/discovery.py::discover_lm_studio_models": _OWNER_SETTING + ": the LM Studio server address",
     "kazma-core/kazma_core/models/discovery.py::discover_ollama_models": _OWNER_SETTING + ": the Ollama server address",
-    "kazma-core/kazma_core/mcp_client.py::MCPClient._notify": _OWNER_SETTING + ": an MCP server's address, often on this machine, which only an administrator saves or tests (/api/mcp, /api/settings; config_save refuses mcp.); no redirect followed",
-    "kazma-core/kazma_core/mcp_client.py::MCPClient._send_sse": _OWNER_SETTING + ": an MCP server's address, the same one (MCPClient._notify); no redirect followed",
     "kazma-core/kazma_core/stores/knowledge_ingest.py::_firecrawl_map_site": _OWNER_SETTING + ": the Firecrawl API base, used only when the acquisition policy names firecrawl",
     "kazma-core/kazma_core/tools/read_url.py::_try_firecrawl": _OWNER_SETTING + ": the Firecrawl API base, used only when the acquisition policy names firecrawl",
     "kazma-core/kazma_core/web_acquire/credits.py::refresh_firecrawl_balance": _OWNER_SETTING + ": the Firecrawl API base",
@@ -171,7 +169,6 @@ UNFIXED_URLS: dict[str, str] = {
     "kazma-gateway/kazma_gateway/adapters/slack.py::SlackAdapter._send_attachment": "the upload URL files.getUploadURLExternal answers, only when slack_owned_url says it is an https address on Slack's own hosts",
     "kazma-gateway/kazma_gateway/adapters/slack_stt.py::send_voice_reply": "the upload URL files.getUploadURLExternal answers, only when slack_owned_url says it is an https address on Slack's own hosts",
     # The pinned path's own exception.
-    "kazma-core/kazma_core/mcp/oauth.py::_oauth_request": "only the MCP server's own origin, when the owner configured that server on this machine or their network (_check_address refuses any other address first, and the rest go through pinned_request); no redirect followed",
 }
 
 #: ``"<file>::<function>"`` -> why following redirects there is safe.

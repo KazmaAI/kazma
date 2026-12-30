@@ -205,9 +205,9 @@ def _ordered(mem, question: str, found: list[str], *, listing: bool = False, lim
 
 
 def _doctors(mem, other: str, dentist: str) -> None:
-    mem.tell([event("visited", other, "2026-05-03")], other, turn=1, on="2026-05-04")
+    mem.tell([event("visited", other, "2026-05-03")], f"{other} 2026-05-03", turn=1, on="2026-05-04")
     for i in range(6):
-        mem.tell([event("visited", dentist, f"2026-05-{i + 5:02d}")], dentist, turn=50 + i, on=f"2026-05-{i + 6:02d}")
+        mem.tell([event("visited", dentist, f"2026-05-{i + 5:02d}")], f"{dentist} 2026-05-{i + 5:02d}", turn=50 + i, on=f"2026-05-{i + 6:02d}")
 
 
 @pytest.mark.parametrize(("dentist", "other", "question"), [
@@ -229,16 +229,16 @@ def test_a_habit_never_hides_the_other_event_of_a_period(mem, dentist, other, qu
 def test_a_period_shows_its_own_occasions_only(mem):
     """The event's latest is of another month: the period's own stands first."""
     for turn, day in enumerate(("2026-04-02", "2026-04-20", "2026-05-25"), 1):
-        mem.tell([event("visited", "the dentist", day)], "the dentist", turn=turn, on=day)
+        mem.tell([event("visited", "the dentist", day)], f"I visited the dentist on {day}", turn=turn, on=day)
     shown = mem.block("What did I do at the dentist in April?", now="2026-06-10")
     assert "20 Apr" in shown and "2 Apr" in shown and "May" not in shown, shown
 
 
 def _places(mem, gym: str, places: list[str], visits: int) -> None:
     for i, place in enumerate(places):
-        mem.tell([event("visited", place, f"2026-05-{i + 3:02d}")], place, turn=i + 1, on="2026-05-20")
+        mem.tell([event("visited", place, f"2026-05-{i + 3:02d}")], f"{place} 2026-05-{i + 3:02d}", turn=i + 1, on="2026-05-20")
     for i in range(visits):
-        mem.tell([event("visited", gym, f"2026-05-{i + 5:02d}")], gym, turn=50 + i, on=f"2026-05-{i + 6:02d}")
+        mem.tell([event("visited", gym, f"2026-05-{i + 5:02d}")], f"{gym} 2026-05-{i + 5:02d}", turn=50 + i, on=f"2026-05-{i + 6:02d}")
 
 
 @pytest.mark.parametrize(("gym", "places", "question"), [
@@ -516,7 +516,7 @@ def test_forgetting_a_retelling_opens_an_archived_entry(mem, first, then):
 
     mem.episode(1, "one")
     second = mem.episode(2, "two")
-    mem.tell([event("attended", first, "2026-05-30")], first, turn=1)
+    mem.tell([event("attended", first, "2026-05-30")], f"{first} 2026-05-30", turn=1)
     mem.tell([event("attended", then, "2026-05-30", replaces="f1")], then, turn=2, held=mem.held()[0])
     assert run_macro_sleep(mem.db, tenant_id="default", now=at(TOLD) + 400 * DAY)["archived_beliefs"] == 1
     mem.forget(second)

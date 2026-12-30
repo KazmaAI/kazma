@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.observability.log_words import error_for_log, words_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -532,7 +533,7 @@ def register_system_tools(registry: Any) -> None:
         # Log all shell_exec invocations — this is a dangerous tool
         logger.warning(
             "[SECURITY] shell_exec called: %s",
-            command[:200] if len(command) > 200 else command,
+            words_for_log(command),
         )
         # Parse command into args — NO shell interpretation.
         #
@@ -870,9 +871,8 @@ def register_system_tools(registry: Any) -> None:
                 "directory — check that the tool is actually installed in "
                 "this environment."
             )
-        except Exception:
-            # The model gets a generic message; the operator gets the cause.
-            logger.warning("[shell_exec] command execution failed", exc_info=True)
+        except Exception as exc:
+            logger.warning("[shell_exec] command execution failed: %s", error_for_log(exc))
             return "Error: Shell command execution failed."
 
 

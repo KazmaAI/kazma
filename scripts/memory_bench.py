@@ -3000,6 +3000,11 @@ def _cmd_run(real: bool, as_json: bool, details: bool) -> int:
             extra = "  ".join(f"{k} {v}" for k, v in row.items() if k not in ("n",))
             print(f"  {name:<11} n={row['n']:<3} {extra}")
         print("second-set overall:", json.dumps(held["overall"]))
+    for part in (report, held):
+        if part:
+            print("second" if part is held else "first", "languages", part["languages"])
+            for qid, pieces in part["found_not_shown"].items():
+                print("  FOUND BUT NOT SHOWN", qid, pieces)
     from kazma_core.memory.benchmark import gated_scores
 
     scores = gated_scores(report)
@@ -3036,6 +3041,8 @@ def trade_problems(old: dict[str, float], new: dict[str, float]) -> list[str]:
     for k, (was, now) in sorted(lowered.items()):
         if k in _NEVER_TRADED:
             problems.append(f"{k} falls ({was} -> {now}): abstention is never traded")
+        elif k.endswith(".answer_shown"):
+            problems.append(f"{k} falls ({was} -> {now}): answer visibility is never traded")
         elif was - now > TRADE_MAX_DROP:
             problems.append(f"{k} falls by {round(was - now, 4)} (> {TRADE_MAX_DROP})")
     if lowered and not any(now - was >= TRADE_MIN_GAIN for k, (was, now) in raised.items() if k in old):
@@ -3471,7 +3478,7 @@ def _small_lock(old: dict[str, Any], *, fresh: bool = False) -> tuple[dict[str, 
     a, b = _patched(replay, replay.model)
     with a, b:
         overall = run_small_store_benchmark()["overall"]
-    now = {k: float(overall[k]) for k in ("answered", "precision", "abstained")}
+    now = {k: float(overall[k]) for k in ("answered", "answer_shown", "precision", "abstained")}
     was = {} if fresh else (old.get("scores") or {})
     problems = [f"small {k}: {now.get(k)} < {v}" for k, v in sorted(was.items()) if now.get(k, -1.0) < v]
     return {"dataset_version": load_dataset()["version"], "questions": overall["questions"], "scores": now}, problems
@@ -3756,6 +3763,7 @@ def _cmd_sealed(look: str | None, decided: bool = False) -> int:
           + (" (decided: the set is now spent)" if decided else ""))
     for key in ("sealed.overall.hit_rate", "sealed.overall.mrr", "sealed.overall.precision"):
         print(f"  {key}: {scores.get(key)}")
+    print("  sealed.overall.answer_shown: not measured")
     return 0
 
 

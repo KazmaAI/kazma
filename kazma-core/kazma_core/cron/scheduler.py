@@ -54,6 +54,7 @@ from kazma_core.cron.store import (
     norm_iso,
 )
 
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.tools.send_message import SendResult
 
 __all__ = [
@@ -1146,8 +1147,7 @@ class CronScheduler:
             # never retrieved") and the job sits RUNNING with nobody saying
             # why (SCH-E04). The next pass recovers the fire.
             if not t.cancelled() and t.exception() is not None:
-                logger.error("[CronScheduler] fire of %s ended with an error; it will be recovered",
-                             job_id, exc_info=t.exception())
+                logger.error("[CronScheduler] fire of %s ended with an error; it will be recovered: %s", job_id, error_for_log(t.exception()))
         return done
 
     async def _execute_bounded(self, job: ScheduledJob, sem: asyncio.Semaphore) -> None:
@@ -1258,9 +1258,7 @@ class CronScheduler:
             self._in_flight.discard(job.job_id)
             logger.debug("[CronScheduler] %s claimed by another instance or changed — skipping", job.job_id)
             return
-        from kazma_core.observability.log_words import words_for_log
-
-        logger.info("[CronScheduler] Executing %s (%s): %s", job.job_id, job.kind, words_for_log(job.prompt, 80))
+        logger.info("[CronScheduler] Executing %s (%s): %s", job.job_id, job.kind, words_for_log(job.prompt))
 
         # Bind the cron-parent context for the whole execution: jobs the
         # agent RESCHEDULES from inside this turn inherit this job's
@@ -1400,7 +1398,7 @@ class CronScheduler:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — a fire that cannot run is a failed fire
-            logger.exception("[CronScheduler] %s failed", job.job_id)
+            logger.error("[CronScheduler] %s failed: %s", job.job_id, error_for_log(exc))
             return FireResult(success=False, outcome="error", result_text=f"Error: {str(exc)[:500]}")
         error = getattr(turn, "error", None)
         failed = bool(getattr(turn, "turn_failed", False))
@@ -1408,7 +1406,7 @@ class CronScheduler:
         if error or failed or interrupted:
             reason = str(error or ("The turn stopped at an approval nobody can answer."
                                    if interrupted else "The turn failed."))
-            logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, reason[:200])
+            logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, words_for_log(error) if error else reason)
             return FireResult(success=False, outcome="turn_failed", result_text=f"Turn failed: {reason[:500]}")
         summary = getattr(turn, "text", "") or ""
         if weekly is not None:
@@ -1461,7 +1459,7 @@ class CronScheduler:
             logger.warning("[CronScheduler] sibling target lookup failed for %s", job.job_id, exc_info=True)
         if _valid_target(healed):
             logger.warning("[CronScheduler] %s had malformed/empty delivery_target %r — adopted sibling "
-                           "target (persisted)", job.job_id, target_id or job.thread_id)
+                           "target (persisted)", job.job_id, words_for_log(target_id) if target_id else job.thread_id)
             try:
                 await self._store.update_delivery_target(job.job_id, healed)
             except Exception:  # noqa: BLE001
@@ -1549,9 +1547,9 @@ class CronScheduler:
             delivered += int(receipt.outcome == "sent")
             if res["state"] == "undeliverable":
                 logger.critical(
-                    "[CronScheduler] UNDELIVERABLE job %s ('%.60s'): %s. Result NOT sent — fix the "
+                    "[CronScheduler] UNDELIVERABLE job %s (%s): %s. Result NOT sent — fix the "
                     "job's delivery target or re-create it from a live conversation.",
-                    row["job_id"], row["body"], receipt)
+                    row["job_id"], words_for_log(row["body"]), receipt.outcome)
             logger.info("[cron] outcome job=%s outcome=delivery_%s status=-", row["job_id"], res["state"])
         return delivered
 
@@ -1598,7 +1596,7 @@ class CronScheduler:
             logger.warning("[CronScheduler] unconfirmed delivery for %s (%s)", job_id, type(exc).__name__)
             return SendResult.uncertain(str(row["body"]))
         if send_failed(result):
-            logger.warning("[CronScheduler] delivery FAILED or unconfirmed for %s -> %s: %s", job_id, target, result)
+            logger.warning("[CronScheduler] delivery FAILED or unconfirmed for %s -> %s: %s", job_id, target, SendResult(result).outcome)
         else:
             logger.info("[CronScheduler] delivered %s -> %s", job_id, target)
         return SendResult(result)

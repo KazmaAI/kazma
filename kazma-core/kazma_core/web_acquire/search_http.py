@@ -128,12 +128,28 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
     owner = current_process_owner.get()
     if owner is not None:
         owner.before_dispatch()
+    addresses = ()
+    if backend == 'searxng' and not proxy:
+        from kazma_core.eventloop import run_coroutine_sync
+        from kazma_core.security.ssrf import checked_server_addresses
+        from kazma_core.web_acquire.dns_worker import validate_public_url
+
+        try:
+            addresses = run_coroutine_sync(validate_public_url(base, validator=checked_server_addresses))
+        except AcquisitionError as exc:
+            if exc.code != FetchErrorCode.TIMEOUT:
+                raise
+            return {'status': 'timeout', 'results': [], 'reached': False, 'detail': ''}
+        except (ValueError, OSError):
+            return {'status': 'error', 'results': [], 'reached': False, 'detail': ''}
+        if owner is not None:
+            owner.before_dispatch()
     timeout = min(_TIMEOUT, remaining())
     from kazma_core.web_acquire.origins import origin_delay
     if origin_delay.get() > 30:
         raise AcquisitionError(FetchErrorCode.LIMIT, 'Search origin delay exceeds the bounded worker deadline; dispatch refused.')
     payload = json.dumps(dict(delay=origin_delay.get(), backend=backend, query=query, count=count, base=base, proxy=proxy,
-        parent_pid=os.getpid(), lifetime=timeout, key=key)).encode('utf-8')
+        parent_pid=os.getpid(), lifetime=timeout, key=key, addresses=addresses)).encode('utf-8')
     if len(payload) > 32768:
         raise AcquisitionError(FetchErrorCode.LIMIT, 'Search worker input exceeds its 32KiB budget.')
     allowed = {'systemroot', 'systemdrive', 'windir', 'temp', 'tmp', 'path', 'ssl_cert_file', 'ssl_cert_dir'}
@@ -159,6 +175,10 @@ def _run_http_search(backend, query, count, *, base=None, local=False, key=None)
         raise AcquisitionError(FetchErrorCode.UNAVAILABLE, 'Bounded search worker could not run.') from None
     if owner is not None:
         owner.before_dispatch()  # no fallback over uncertain process cleanup
+    return _search_receipt(result, backend, base, count, proxy)
+
+
+def _search_receipt(result, backend, base, count, proxy):
     if os.name == 'posix':
         import signal
 
@@ -370,6 +390,9 @@ def _rows(backend, raw, count, data):
 
 
 def _request(request, transport=None):
+    import ipaddress
+    from contextlib import ExitStack
+
     import httpx
 
     backend, query, count = request['backend'], request['query'], request['count']
@@ -401,19 +424,39 @@ def _request(request, transport=None):
                 if hop and request.get('delay'):
                     import time
                     time.sleep(request['delay'])
-                stream = (client.stream('POST', url, json=body) if body is not None
-                          else client.stream('GET', url, params=params))
-                with stream as response:
+                with ExitStack() as stack:
+                    if backend == 'searxng' and not request['proxy']:
+                        # No application imports here. The name stays in Host, TLS, redirects and rate feedback.
+                        asked = httpx.URL(url)
+                        pins = [str(ipaddress.ip_address(ip)) for ip in request['addresses']]
+                        if not pins:
+                            raise ValueError('Missing search addresses')
+                        for index, ip in enumerate(pins):
+                            try:
+                                response = stack.enter_context(client.stream(
+                                    'GET', asked.copy_with(host=ip), params=params,
+                                    headers={'Host': asked.netloc.decode('ascii')},
+                                    extensions={'sni_hostname': asked.raw_host.decode('ascii')}))
+                                break
+                            except (httpx.ConnectError, httpx.ConnectTimeout):
+                                if index + 1 == len(pins):
+                                    raise
+                        origin_url = str(response.url.copy_with(host=asked.host))
+                    else:
+                        stream = (client.stream('POST', url, json=body) if body is not None
+                                  else client.stream('GET', url, params=params))
+                        response = stack.enter_context(stream)
+                        origin_url = str(response.url)
                     data['reached'] = True
                     retry = response.headers.get('retry-after')
                     if retry is not None and len(retry) > 8192:
                         retry = '9' * 300  # unbounded valid feedback cannot shorten a cooldown
                     if response.status_code in (429, 503) or 300 <= response.status_code < 400 and retry is not None:
-                        data.update(status='http', detail=str(response.status_code), origin_feedback=dict(url=str(response.url), status=response.status_code, retry_after=retry))
+                        data.update(status='http', detail=str(response.status_code), origin_feedback=dict(url=origin_url, status=response.status_code, retry_after=retry))
                         return data  # headers precede body/redirect dispatch
                     if response.status_code in {301, 302, 303, 307, 308}:
                         from urllib.parse import urljoin
-                        destination = urljoin(str(response.url), response.headers.get('location', ''))
+                        destination = urljoin(origin_url, response.headers.get('location', ''))
                         parsed = urlsplit(destination)
                         # A Tavily request is one reserved request: never re-sent.
                         if (hop == 5 or backend == 'tavily' or (parsed.scheme, parsed.hostname, parsed.port) !=

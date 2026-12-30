@@ -128,7 +128,9 @@ def _a_correction_is_another_occasion(monkeypatch):
 
 
 def _a_day_to_come_is_a_day_it_happened(monkeypatch):
-    monkeypatch.setattr(belief_extractor, "_started_on", lambda since, said_at, zone: since)
+    from kazma_core.memory import time_words
+
+    monkeypatch.setattr(time_words, "_event_kind", lambda *_args: "happened")
 
 
 def _any_words_are_the_users(monkeypatch):

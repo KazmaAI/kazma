@@ -526,6 +526,7 @@ ONE_NAME = {
     ("held_facts.py", "held_facts"): "leaves out the hub's own link, by its fixed name",
     ("reembed.py", "_reencode_row"): "the row's own name, made into its vector's text",
     ("rehydrate.py", "_noted_index"): "a note ('noted') is Kazma's own name",
+    ("time_words.py", "_event_kind"): "the reply's own name: a booking or its journey", ("time_words.py", "event_date"): "and one of a miss",
 }
 #: A statement that compares a fact's name -- "=", "==", "IN", "LIKE", "IS", in
 #: SQL however it is written -- and not one that sets it.
