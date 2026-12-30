@@ -313,7 +313,7 @@ def _passes(conn: sqlite3.Connection, space: str, session_id: str, keys: list[st
     """What the turn still needs: ``""`` nothing (forgotten, or scanned under either of its numbers), ``"quick"``
     when it has outside facts alone (the person's own may be missing), else ``"all"``; and the facts that were
     over after it was said, which it does not give back."""
-    from kazma_core.memory.forget import question_sha, question_shas, refuses_write
+    from kazma_core.memory.forget import question_shas, refuses_write
     from kazma_core.memory.forget_by_text import fact_marks
     from kazma_core.memory.tenant_view import ledger_reach
 
@@ -324,7 +324,7 @@ def _passes(conn: sqlite3.Connection, space: str, session_id: str, keys: list[st
                                             "AND forgotten_at > ?", (*ledger_reach(space), when))}
     sizes = {int(mark[1:mark.index(":")]) for mark in marks if mark.startswith("w")}
     if (marks & fact_marks(turn.forms, sizes=sizes, salt=space)
-            or any(fact["sha"] in hashes and fact["sha"] != question_sha("") for fact in over if not fact["object"])
+            or {fact["sha"] for fact in over if not fact["object"]} & ({*hashes} - {*question_shas("")})
             or refuses_write(conn, tenant_id=space, session_id=session_id, turn_number=turn.number, user_text=turn.user,
                              keys=keys, turn_uid=turn.uid, question_hashes=() if turn.uid else hashes)):
         return "", set()
