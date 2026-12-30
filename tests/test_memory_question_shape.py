@@ -46,6 +46,56 @@ def test_a_follow_up_is_searched_with_the_message_before_it():
     assert standalone_query("And her sister?", earlier) == "Tell me about Maya, my neighbour. And her sister?"
 
 
+@pytest.mark.parametrize(("question", "follows"), [
+    ("شنو اسمه؟", True),
+    ("كم عمره؟", True),
+    ("وين بيتها؟", True),
+    ("متى زواجهم؟", True),
+    ("ما رقم هاتفه؟", True),
+    ("هل سافرت أختها؟", True),
+    ("وين اشتريتها؟", True),
+    ("شنو رأيك فيه؟", True),
+    ("ما اسم أخيه؟", True),
+    ("متى يفتح؟", True),
+    ("والسعر؟", True),
+    ("ليش لا؟", True),
+    ("هل فيه مسبح؟", False),
+    ("والدي مريض", False),
+    ("وين تركيا؟", False),
+    ("ما معنى كلمة ثابته؟", False),
+    ("كم سعر سيارة؟", False),
+    ("أبي سياره", False),
+    ("وين أقرب مدرسه؟", False),
+    ("وش يعني فقه؟", False),
+    ("طيب شنو أطبخ اليوم؟", False),
+    ("زين وين أقرب صيدلية؟", False),
+    ("What's his name?", True),
+    ("How old is he?", True),
+    ("Ok, and the second one?", True),
+    ("Does it have a pool?", True),
+    ("Is it safe for kids?", True),
+    ("Is it close to the beach?", True),
+    ("Is there parking there?", True),
+    ("Is that true?", True),
+    ("Yes, with extra cheese", True),
+    ("Why not?", True),
+    ("Is it raining in Kuwait?", False),
+    ("Is it legal to park on the pavement?", False),
+    ("Yes, book a table at Nobu for eight", False),
+    ("What time is it?", False),
+    ("Is there a pharmacy in Salmiya?", False),
+    ("There is a storm coming", False),
+    ("I think that Rome is nice", False),
+    ("Ok, what should I cook for the guests tonight?", False),
+    ("So when does school begin?", False),
+])
+def test_only_a_reference_carries_the_previous_message(question, follows):
+    assert is_follow_up(question) is follows  # also decides which stored turns to join
+    for subject in ("حدثني عن علي", "Tell me about Maya."):
+        expected = f"{subject} {question}" if follows else question
+        assert standalone_query(question, ["An older topic", subject]) == expected
+
+
 def test_a_chain_of_follow_ups_reaches_the_message_that_names_the_subject():
     earlier = ["Tell me about Maya, my neighbour.", "And her sister?"]
     q = standalone_query("Where does she live?", earlier)
