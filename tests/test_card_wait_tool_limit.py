@@ -113,28 +113,36 @@ async def test_card_expires_or_is_stopped(monkeypatch, stop):
     monkeypatch.setattr(shared_approvals, "close", closed)
     owner = asyncio.current_task()
     loop = asyncio.get_running_loop()
+    original_wait = shared_approvals.wait_for_outcome
+    deadlines = []
+
+    # A first card also opens stores, which takes long on a busy machine: look
+    # at the tool's clock during the wait instead of racing it.
+    async def watched_wait(key):
+        deadlines.append(timer.when())
+        if stop:
+            loop.call_soon(owner.cancel)
+        return await original_wait(key)
+
+    monkeypatch.setattr(shared_approvals, "wait_for_outcome", watched_wait)
 
     async def ask():
-        async with asyncio.timeout(0.25) as timer:
+        nonlocal timer
+        async with asyncio.timeout(20) as timer:
             with bind_deadline(timer):
                 return await SafetyMiddleware()._ask_the_bus(None, "web_search", "{}", None, "task", "tester",
                                                              60 if stop else 0.35)
 
-    async with asyncio.timeout(3):
+    timer = None
+    async with asyncio.timeout(30):
         if stop:
-            original_wait = shared_approvals.wait_for_outcome
-
-            async def stop_during_wait(key):
-                loop.call_soon(owner.cancel)
-                return await original_wait(key)
-
-            monkeypatch.setattr(shared_approvals, "wait_for_outcome", stop_during_wait)
             with pytest.raises(asyncio.CancelledError):
                 await ask()
             assert row["status"] == "cancelled"
         else:
             assert await ask() is False
             assert row["status"] == "timeout"
+        assert deadlines == [None]  # the wait is not the tool's time
         closed.assert_called_once()
 
 
