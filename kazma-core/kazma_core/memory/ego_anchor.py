@@ -45,7 +45,6 @@ __all__ = [
     "object_should_mint_entity",
     "subject_should_mint_entity",
     "subject_reaches_hub",
-    "subject_has_entity_link",
     "anchor_leaf_subject",
     "anchor_orphan_leaf_concepts",
 ]
@@ -243,11 +242,6 @@ def subject_reaches_hub(
     except Exception:
         logger.debug("[ego_anchor] hub-reach check failed", exc_info=True)
         return True  # fail-closed: never fabricate anchors on uncertainty
-
-
-def subject_has_entity_link(conn: sqlite3.Connection, subject: str) -> bool:
-    """Deprecated alias of :func:`subject_reaches_hub` (hub, not any-entity)."""
-    return subject_reaches_hub(conn, subject)
 
 
 def anchor_leaf_subject(
