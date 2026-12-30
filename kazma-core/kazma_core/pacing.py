@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from kazma_core.documents.arabic import fold_for_search, fold_keeping_word_ends
+from kazma_core.memory.denial_adds import _THERE
 from kazma_core.memory.episode_text import (
     _FAREWELL_PATTERNS,
     _GREETING_PHRASES as _GREETING_PATTERNS,
     _courtesy_phrase,
 )
+from kazma_core.memory.pasted_text import _MY_PEOPLE_AR_RAW
 from kazma_core.memory.query_terms import closed_word, text_words
 
 __all__ = ["ConversationPacing", "ConversationTurn", "Intent", "PacingState", "TransitionDecision"]
@@ -50,44 +53,55 @@ class TransitionDecision(Enum):
 # Greetings and farewells are the one list in memory.episode_text. A ready
 # reply is sent only when the whole message is one of them.
 
+#: What Arabic writes onto the end of a word: "me", "you", "it", "them".
+_ENDINGS = ("", "ني", "نا", "ك", "ج", "كم", "كما", "كن", "ه", "ها", "هم", "هما")
 _TRANSACTION_PATTERNS = frozenset({
-    "ممكن", "عندي طلب", "شلون اسوي", "كيف اقدر", "وين اقدر", "عندي استفسار", "الطلب", "الفاتوره", "السعر",
-    # Attached pronouns are part of the word. Only accept complete forms.
-    *("كم سعر" + ending for ending in ("", "ه", "ها", "هم", "هما")),
-    *("هل يمكن" + ending for ending in ("", "ني", "نا", "ك", "كم", "كما", "كن")),
-    *(verb + ending for verb in ("اريد", "ابغي", "بغيت") for ending in ("", "ك", "ج", "كم")),
+    "ممكن", "كيف اقدر", "وين اقدر", "الطلب", "الفاتوره", "السعر",
+    *("عندي " + thing + more for thing in ("طلب", "استفسار") for more in ("", "ات", "ين")),
+    *(base + ending for base in ("كم سعر", "هل يمكن", "شلون اسوي", "اريد", "ابغي", "ابغا", "بغيت") for ending in _ENDINGS),
 })
 _QUESTIONS = frozenset({"شلون", "كيف", "وين", "ليش", "شنو", "هل"})
-_HEADS = _QUESTIONS | {"ابي"} | {pattern.split()[0] for pattern in _TRANSACTION_PATTERNS}
+_WANT = frozenset("ابي" + ending for ending in ("", "ك", "ج", "كم", "ه", "ها", "هم"))
+_HEADS = _QUESTIONS | _WANT | {pattern.split()[0] for pattern in _TRANSACTION_PATTERNS}
 _OPENERS = {phrase.split()[-1] for phrase in _GREETING_PATTERNS} | {
     "انا", "بعد", "الحين", "اليوم", "طيب", "زين", "بس", "سمحت", "سمحتي", "فضلك", "رجاء", "كاظمه",
 }
+_NOT = frozenset({"غير", "مو", "ما", "لا", "لم", "لن"})
+#: What says something of a father, after "أبي": where he is, how he is, his
+#: name. Never a thing one asks for.
+_OF_HIM = (_THERE | _NOT | set("في عند عنده هو اسمه عمره رحمه الله مسافر مريض تعبان مشغول متقاعد نايم بخير توفي".split())) - {"غير"}
+_MY_PEOPLE = frozenset(map(fold_for_search, _MY_PEOPLE_AR_RAW))
+_CLAUSE_END = re.compile(r"[.,،؛;:!؟?\n]+")
+
+
+def _of_him(word: str, written: str) -> bool:
+    if word in _OF_HIM or closed_word(word, _MY_PEOPLE)[0]:  # "أبي وأمي"
+        return True
+    if word[0] in "ات" and word.endswith("ي") and not written.endswith("ي"):  # "اشترى", not "أشتري"
+        return True
+    # A verb of his ("يشتغل"), not one done to me ("يوصلني") nor a day.
+    return len(word) >= 3 and word.startswith("ي") and not word.startswith("يوم") and not word.endswith(("ني", "لي"))
 
 
 def _request(words: list[str], written: list[str]) -> bool:
+    """Whether one clause asks for something. In the Gulf "I want" and "my
+    father" are written alike ("أبي"): one that opens its clause is a request
+    unless what follows speaks of him. A request read as talk is left undone;
+    talk read as a request only gets "what can I do for you?"."""
     for i, word in enumerate(words):
-        if i and words[i - 1] in {"غير", "مو", "ما", "لا", "لم", "لن"}:
+        before = words[i - 1] if i else ""
+        if before in _NOT:
             continue
         if word in _TRANSACTION_PATTERNS or " ".join(words[i:i + 2]) in _TRANSACTION_PATTERNS:
             return True
-        # Gulf "I want to ..." and "my father" are written alike. Require
-        # a following first-person action, or a request to do something for me.
-        if word != "ابي" or i + 1 == len(words):
+        if word not in _WANT:
             continue
-        joined = fold_for_search(written[i]) != word  # starts a clause with "and"/"so"
-        if i and not joined and words[i - 1] not in _OPENERS:
-            continue
-        action = words[i + 1]
-        # Only accept a final ya or ha as written. Search also finds them
-        # in past forms (اشترى vs أشتري) and nouns ending in taa marbuta.
-        if action.endswith(("ي", "ه")) and written[i + 1][-1] != action[-1]:
-            continue
-        if len(action) >= 4 and action.startswith("ا") and not action.startswith("ال"):
-            return True
-        following = words[i + 2] if i + 2 < len(words) else ""
-        if action.startswith("ت") and (
-            action.endswith("ني") or following == "لي" or len(action) == 4 and following.startswith("ال")
-        ):
+        said = fold_for_search(written[i])
+        if said != word:  # "and"/"so" written onto it; "لأبيك" is "to your father"
+            opens = said[0] in "وف" and not closed_word(before, _MY_PEOPLE | {"انا"})[1]
+        else:
+            opens = not i or before in _OPENERS
+        if opens and (word != "ابي" or i + 1 < len(words) and not _of_him(words[i + 1], written[i + 1])):
             return True
     return False
 
@@ -164,14 +178,14 @@ class ConversationPacing:
         if phrase in _FAREWELL_PATTERNS:
             return Intent.FAREWELL
 
-        written = text_words(fold_keeping_word_ends(text))
-        words = [fold_for_search(word) for word in written]
-        for i, word in enumerate(words):
-            prefix, head = closed_word(word, _HEADS)
-            if prefix in ("و", "ف"):
-                words[i] = head
-        if _request(words, written):
-            return Intent.TRANSACTION
+        words: set[str] = set()
+        for clause in _CLAUSE_END.split(text):
+            written = text_words(fold_keeping_word_ends(clause))
+            folded = [fold_for_search(word) for word in written]
+            heads = [closed_word(word, _HEADS)[1] or word for word in folded]
+            if _request(heads, written):
+                return Intent.TRANSACTION
+            words.update(heads)
 
         # The whole message is a greeting. "هلا" before a question is not.
         if phrase in _GREETING_PATTERNS:

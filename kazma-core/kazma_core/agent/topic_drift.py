@@ -16,8 +16,8 @@ from collections import Counter
 from typing import Any
 
 from kazma_core.agent.tool_loop_breaker import ToolOutcome, classify_tool_result
-from kazma_core.documents.arabic import fold_for_search
-from kazma_core.memory.query_terms import closed_words_apart, text_words
+from kazma_core.documents.arabic import fold_for_search, fold_keeping_word_ends
+from kazma_core.memory.query_terms import closed_words_apart, content_terms, normalised_word, text_words
 
 __all__ = [
     "cosine_distance",
@@ -84,6 +84,18 @@ _INTERROGATIVE_AR_RE = re.compile(
     r"(?: (?:ولا )?(?:الحين|الان|بعد|للحين))?(?: لو سمحت| من فضلك)?"
 )
 
+# A word that points back at the work: "that one", "did you", "منها", "كتبته".
+_POINTS_BACK_EN = re.compile(
+    r"\b(?:it|its|they|them|their|this|that|these|those|ones?|others?|else|rest"
+    r"|(?:did|have|had|were) (?:you|we)|are you)\b"
+)
+_POINTS_BACK_AR = re.compile(
+    r"هذا|هذي|هذه|هذول|ذاك|ذيك|ذلك|تلك|(?:من|عن|في|علي|بين|مع|عند|ل|ب)(?:ه|ها|هم)"
+    r"|\w{3,}(?<!ا)ت|\w{2,}(?<!ا)ت(?:ه|ها|هم)|\w{3,}هم"
+)
+# What is read of a long message or answer, as for the embedder.
+_READ_CHARS = 2000
+
 # Contentless short text fails OPEN — tokens that carry no topic at all.
 # Arabic question particles and chat filler are included so "وش؟" never
 # reaches the embedder either.
@@ -109,6 +121,35 @@ def is_interrogative_checkin(text: str) -> bool:
     folded = fold_for_search(text or "")
     phrase = " ".join(text_words(closed_words_apart(folded, _CHECK_WORDS)))
     return bool(_INTERROGATIVE_EN_RE.fullmatch(phrase) or _INTERROGATIVE_AR_RE.fullmatch(phrase))
+
+
+def _same_word(a: str, b: str) -> bool:
+    """One word in two forms: "test" and "tests", "move" and "moved", "سيارة" and "سيارات"."""
+    alike = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    shorter = min(len(a), len(b))
+    return alike >= 3 and alike == shorter or alike >= max(4, shorter - 2)
+
+
+def _asks_about_the_work(text: str, work: str) -> bool:
+    """A question that points back, or that names a word of the work (its
+    goal and the last answer). Read as a new subject it would lose the tool
+    results it asks about; a new subject read as the work only keeps them."""
+    from kazma_core.memory.own_words import _QUESTION_WORDS_AR, _QUESTION_WORDS_EN
+    from kazma_core.memory.question_shape import ends_in_question
+
+    written = text_words(fold_keeping_word_ends(text[:_READ_CHARS]))
+    words = [fold_for_search(word) for word in written]
+    if not (ends_in_question(text) or (_QUESTION_WORDS_EN | _QUESTION_WORDS_AR).intersection(words[:2])):
+        return False
+    if _POINTS_BACK_EN.search(" ".join(words)):
+        return True
+    # A noun with its article ("البيت") is no "you did" ("نقلت").
+    if any(_POINTS_BACK_AR.fullmatch(w) for w, word in zip(written, words, strict=True) if normalised_word(word) == word):
+        return True
+    known: dict[str, list[str]] = {}  # by the first three letters, which two forms share
+    for word in content_terms(work):
+        known.setdefault(word[:3], []).append(word)
+    return any(_same_word(a, b) for a in content_terms(text[:_READ_CHARS]) for b in known.get(a[:3], ()))
 
 
 def _has_content_word(text: str) -> bool:
@@ -178,9 +219,11 @@ def semantic_topic_drift(
     *,
     threshold: float | None = None,
     enabled: bool | None = None,
+    said: str = "",
 ) -> bool:
     """True when embedding distance between *current* and *reference* ≥ θ.
 
+    *said*: the last answer, whose words a question may take up.
     Fail-open: returns False on any error, missing embedder, or short text.
     """
     cfg = topic_drift_config()
@@ -207,6 +250,8 @@ def semantic_topic_drift(
     if is_interrogative_checkin(cur):
         return False
     if not _has_content_word(cur):
+        return False
+    if _asks_about_the_work(cur, f"{ref[:_READ_CHARS]} {said[:_READ_CHARS]}"):
         return False
 
     try:
@@ -298,8 +343,8 @@ def _result_status(result: dict[str, Any]) -> str:
         if explicit not in tuple(ToolOutcome):
             return "unknown"
         outcome = classify_tool_result(result)
-        if outcome == ToolOutcome.EMPTY:
-            return "unknown"
+        if outcome == ToolOutcome.EMPTY:  # a search that ran and found nothing
+            return "ok" if result.get("is_error") is False else "unknown"
         return "ok" if outcome == ToolOutcome.OK else "err"
     if status:
         return "ok" if status in ("success", "ok") else "unknown"
@@ -326,6 +371,7 @@ def stub_prior_tool_chains(
     *,
     keep_last_n_user_turns: int = 1,
     keep_assistant_prose: bool = False,
+    receipts: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Collapse tool chains that belong to *prior* user turns into short stubs.
 
@@ -339,6 +385,10 @@ def stub_prior_tool_chains(
     2026-08-30 incident lost 8 tweet drafts because prior assistant prose was
     reduced to a 200-char head on a misread pivot; a misread must not be able
     to erase the thing being asked about.
+
+    *receipts*: the recorded results by call id (``tool_results`` of the
+    state). A tool message itself holds only the words; its record says
+    whether the call worked. An id used again counts only for its own words.
 
     Always re-sanitizes chains so OpenAI tool-message pairing stays valid.
     """
@@ -394,7 +444,9 @@ def stub_prior_tool_chains(
                     break
                 tid = nxt.get("tool_call_id") or ""
                 if tid and tc_ids[tid] == 1:
-                    status = _result_status(nxt)
+                    kept = (receipts or {}).get(tid)
+                    same = isinstance(kept, dict) and kept.get("content") == nxt.get("content")
+                    status = _result_status(kept if same else nxt)
                     results[tid] = status if results.get(tid, status) == status else "unknown"
                 j += 1
             label = ", ".join(names) if names else "tools"
