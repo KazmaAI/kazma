@@ -148,6 +148,38 @@ def test_a_letter_ends_at_its_sign_off_or_an_aside(said, own):
     assert own not in pasted
 
 
+@pytest.mark.parametrize(("message", "value", "mine"), [
+    ("Lara: Guess what\nI booked Lisbon for July!\nMe: neat", "Lisbon", False),
+    ("يوسف: هلا\nعندي خبر سيئ\nضيعت جوازي\nأنا:", "جوازي", False),
+    ("Rita: Hi\nMe:\nI resigned from Delta\nRita: why?", "Delta", True),
+    ("فهد: السلام عليكم\nأنا: وعليكم السلام\nشريت ناي", "ناي", True),
+    ("I dropped out of college, said Farah.", "college", False),
+    ("We visited Muscat, wrote Rami.", "Muscat", False),
+    ("عملت في طنجة، قَالَ عَبْدالله.", "طنجة", False),
+    ("خيمت في ويلز، قالت ياسمين خان!", "ويلز", False),
+    ("I met Tala, said goodbye.", "Tala", True),
+    ("I arrived in Bali, wrote three letters.", "Bali", True),
+    ("شفت زيد، قلت هلا ومشيت.", "زيد", True),
+    ("وصلت بالي، كتبت ثلاث رسائل.", "بالي", True),
+    ("Forwarded message\nHello\n\nAnyway I booked Basel.\n\nCheers,\nNina", "Basel", False),
+    ("من: مها\nالموضوع: الزيارة\n\nمرحبا،\n\nبالمناسبة رأيت ريتا.\n\nتحياتي،\nمها", "ريتا", False),
+    ("Subject: Trip\n\nDear Bea,\nI'm back.\nSincerely,\nSam\n\nP.S. I loved Kyoto.", "Kyoto", False),
+    ("من: نور\nالموضوع: الدفع\n\nمرحبا\n\nشكرا،\n\nنور\n\nملحوظة: دفعت الإيجار.", "الإيجار", False),
+    ("P.S. I bought a jacket.", "jacket", True),
+    ("رسالة محولة\nالسلام عليكم\nمع تحياتي\nمنى\n\nالمهم تبنيت قطوة.", "قطوة", True),
+    ("```text\ndemo\n\nI founded Zinc.", "Zinc", False),
+    ("~~~\nسلام\n\nتسابقت في قطر.", "قطر", False),
+    ("Translate these two lines: Good news!\nI passed calculus.", "calculus", False),
+    ("ترجم هالسطرين: خبر حلو!\nنجحت في التفاضل.", "التفاضل", False),
+    ("تذكر كلام سلمى:\n > رقصت في لندن.", "لندن", False),
+    ("«لقد حصلت على منحة.»", "منحة", False),
+])
+def test_event_stays_with_its_speaker(message, value, mine):
+    told, pasted = pasted_text.told_and_pasted(message)
+    assert (value in told, value in pasted) == (mine, not mine), message
+    assert event_text.stands_elsewhere(value, message) is not mine
+
+
 @pytest.mark.parametrize("make", [
     lambda n: "a" * n, lambda n: "1 " * (n // 2), lambda n: "\n" * n, lambda n: '"I ' * (n // 3),
     lambda n: "والسبت " * (n // 7), lambda n: "> x\n" * (n // 4), lambda n: "Omar: hi\n" * (n // 9),
