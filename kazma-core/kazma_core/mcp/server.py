@@ -272,6 +272,7 @@ def _annotations(tool_name: str, danger: bool) -> dict[str, Any]:
 def build_tool_list(approval: ApprovalPath) -> list[dict[str, Any]]:
     """Published tool set, in MCP ``tools/list`` shape."""
     from kazma_core.agent.tool_registry import get_tool_registry
+    from kazma_core.safety.side_effects import without_write_arguments
 
     allow = _tool_allowlist()
     hitl_config = _hitl_config()  # one settings read for the whole list (AUD-098)
@@ -288,6 +289,8 @@ def build_tool_list(approval: ApprovalPath) -> list[dict[str, Any]]:
             # Withheld rather than advertised-then-refused: a tool a client
             # can see is a tool its model will plan around.
             continue
+        if not approval.gated:
+            fn = without_write_arguments(definition)["function"]  # what call_tool would set aside
         description = str(fn.get("description") or "").strip()
         if danger:
             description = (
@@ -312,6 +315,7 @@ def build_tool_list(approval: ApprovalPath) -> list[dict[str, Any]]:
 async def call_tool(name: str, arguments: dict[str, Any], approval: ApprovalPath) -> dict[str, Any]:
     """Run one tool through the registry chokepoint, in MCP result shape."""
     from kazma_core.agent.tool_registry import get_tool_registry
+    from kazma_core.safety.side_effects import read_only_arguments
 
     allow = _tool_allowlist()
     if allow is not None and name not in allow:
@@ -333,7 +337,10 @@ async def call_tool(name: str, arguments: dict[str, Any], approval: ApprovalPath
     # The gate lives here, inside execute() — commitment, hooks, permissions,
     # HITL bus. This module adds nothing and must keep adding nothing.
     try:
-        result = await get_tool_registry().execute(name, dict(arguments or {}))
+        # With no way to ask a person, a read tool reads only: the rule of a
+        # scheduled task and an A2A turn (``side_effects.READ_ONLY_ARGUMENTS``).
+        asked = dict(arguments or {}) if approval.gated else read_only_arguments(name, arguments)
+        result = await get_tool_registry().execute(name, asked)
     except Exception as exc:
         logger.exception("[mcp-server] %s raised", name)
         return _text_result(f"Tool '{name}' failed: {exc}", is_error=True)

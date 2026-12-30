@@ -26,6 +26,7 @@ NEW_TOOL = "aud098_brand_new_mutator"
 class _Registry:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.asked: list[dict] = []
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         return [
@@ -35,6 +36,7 @@ class _Registry:
 
     async def execute(self, name: str, arguments: dict) -> dict:
         self.calls.append(name)
+        self.asked.append(arguments)
         return {"content": "ran", "is_error": False}
 
 
@@ -82,3 +84,24 @@ def test_the_old_tier_check_let_it_through(registry) -> None:
     old_is_danger = get_tool_tier(NEW_TOOL) in ("danger", "unsafe")
     assert old_is_danger is False
     assert mcp_server._is_danger(NEW_TOOL) is True
+
+
+_CRAWL = {"type": "function", "function": {"name": "crawl_site", "description": "crawl", "parameters": {
+    "type": "object", "properties": {"start_url": {"type": "string"}, "save": {"type": "boolean"}}, "required": ["start_url"]}}}
+
+
+@pytest.mark.parametrize("asked", [{"start_url": "u"}, {"start_url": "u", "save": True}])
+def test_a_crawl_reads_only_where_nobody_can_approve(registry, monkeypatch, asked) -> None:
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda: [_CRAWL])
+    assert asyncio.run(call_tool("crawl_site", asked, UNGATED))["isError"] is False
+    assert registry.asked == [{"start_url": "u", "save": False}]
+    assert set(build_tool_list(UNGATED)[0]["inputSchema"]["properties"]) == {"start_url"}
+
+
+def test_a_crawl_saves_as_in_chat_with_an_approval_path(registry, monkeypatch) -> None:
+    """Negative control: nothing is set aside where Kazma can ask a person."""
+    monkeypatch.setattr(registry, "get_tool_definitions", lambda: [_CRAWL])
+    asyncio.run(call_tool("crawl_site", {"start_url": "u", "save": True}, GATED))
+    assert registry.asked == [{"start_url": "u", "save": True}]
+    assert set(build_tool_list(GATED)[0]["inputSchema"]["properties"]) == {"start_url", "save"}
+    assert set(_CRAWL["function"]["parameters"]["properties"]) == {"start_url", "save"}
