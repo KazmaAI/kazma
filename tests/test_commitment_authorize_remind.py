@@ -170,8 +170,7 @@ def test_time_choice_only_for_a_real_replacement(ops_db, monkeypatch):
     for t in ("09:00", "09:02", "08:58"):
         d = decide("2026-08-12T" + t)
         assert d.decision == "allow" and d.rewritten_args["timing"].startswith("2026-08-12T09:00")
-    assert decide("2026-08-12T09:02:01Z").decision == "clarify"
-    assert decide("2026-08-12T08:57:59Z").decision == "clarify"
+    assert decide("2026-08-12T09:02:01Z").decision == decide("2026-08-12T08:57:59Z").decision == "clarify"
     assert decide("2026-08-12T12:00", "yes").decision == "deny"
     assert decide("2026-08-10T09:00").rewritten_args["timing"].startswith("2026-08-12T09:00")
     for d in (decide("2h"), decide("every mon at 09:00", "Remind me every Monday at 9"),
