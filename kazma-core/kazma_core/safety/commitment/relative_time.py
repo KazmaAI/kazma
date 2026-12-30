@@ -158,7 +158,7 @@ _RE_THAT = re.compile(r"^((?:(?!\b(?:to|about|of)\b).)*?)\b(?:(?:that\b|(?<=remi
 #: Around a time and its request: "in an hour or so can you remind me". Other words there tell an event: "in an hour we fly, remind me to pack".
 _RE_TO_ASK = re.compile(r"(?:\W*+(?:or so|(?:from|right) now|today|tonight|at \d[\d:]*+(?: ?[ap]\.?m)?|(?:on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:in the )?(?:morning|afternoon|evening)|(?:i|you|it)['’](?:d|ll|s)"
                         r"|time|exactly|later|then|and|so|please|pls|kindly|just|quick|can|could|will|would|should|must|you|u|i|it|we|want|need|have|like|love|mind|good|great|to|a|make|be|sure|set|give|send|me|also|ok|okay|yes|sure|thanks|thank|kazma|hey|hi|hello"
-                        r"|من (?:الان|الحين|اليوم|فضلك)|الحين|اليوم|الساعه \w+|الصبح|المساء?|بالليل|صباحا|مساء|تقريبا|بال[ضظ]بط|ان ?شا(?:ء? ?ا)?لله|لو سمحتي?|رجاء|ارجوك?|ممكن|ابيك|ابيج|ابي|منك|ابغاك|ابغيك|ابغي|اريدك?|احتاجك?|ودي|يا ?ريت|يا|كاظمه|بس|ان|طيب|هل|يمكنك?|يلا|بعدين|شكرا|هلا|مرحبا|السلام عليكم|سلام|(?:صباح|مساء) الخير|حبيبت?ي)\b)*+\W*+"
+                        r"|من (?:الان|الحين|اليوم|فضل[كج])|(?:صباح|مساء) (?:الخير|النور)|الحين|اليوم|الساعه \w+|الصبح|المساء?|بالليل|صباحا|مساء|تقريبا|بال[ضظ]بط|ان ?شا(?:ء? ?ا)?لله|لو سمحتي?|رجاء|ارجوك?|ممكن|ابي[كج]|ابي|من[كج]|ابغا[كج]|ابغي[كج]|ابغي|اريد[كج]?|احتاج[كج]?|ودي|يا ?[رل]يت|يا|كاظمه|بس|ان|طيب|هل|يمكن[كج]?|تقدرين?|لازم|يلا|بعدين|شكرا|مشكوره?|هلا(?: والله)?|هاي|اهل(?:ا|ين)|اوكي|خلاص|بليز|عفيه|تكف(?:ي|ين)|(?:شلون|شخبار)[كج]|حيا[كج] الله|(?:الله )?(?:يعطي|يعافي|يخلي)[كج](?: العافيه)?|(?:اذا )?ما علي[كج] امر|مرحبا|السلام عليكم(?: ورحمه الله(?: وبركاته)?)?|سلام|حبيبت?ي)\b)*+\W*+"
                         r"(?:(?:if|when|once|unless|اذا|لما|لو)\b[^.;؛!؟?\n]{0,80}?)?(?:remind|[وف]?ت?(?:ذكر|نبه)ي?ني|تذكيري|(?:لا )?تنس)")
 #: "remind me to pack, flight in 3 hours", "cancel it before it renews in 3 days", «ذكرني أجهز، الضيوف بعد ساعتين»: a clause of its own after the request.
 _RE_NOUN_EVENT = re.compile(r"(?:\b(?:because|cuz|since|before|until|till) (?:i|we|he|she|it|they|my|our|the|his|her|their)\b|(?<!\w)(?:قبل (?:ما|لا|ال(?!نوم))|لان(?:ي|ه|ها|هم|نا)?\b)|[,،.;؛!?؟]\s*+(?:(?:i|we|he|she|it|they)\b|(?:my|our|the|his|her|their) \w+ (?:\w+s|will)\b|(?:(?:(?:my|our|the) )?(?:flight|exam|test|meeting|appointment|interview|party|wedding|match|game|dinner|lunch|class|train|concert|deadline|\w+['’]s birthday)|ال(?!يوم|حين|ليل|ساع|صبح|مسا|ان\b)\w+|عيد|عرس|زفاف|زواج|\w?خر (?:يوم|موعد)|موعد\w*|رحله|مباراه|امتحان|اختبار|اجتماع|حفله)\b))(?:(?!remind|ذكر|نبه)[^,،.;؛!?؟])*+$")
@@ -494,7 +494,7 @@ _RE_CLOCK_NAMED = re.compile(
     r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
 #: "tomorrow evening", «باچر العصر», or a bare day: a part belongs only to the day it stands beside.
-_RE_DAY_PART = re.compile(r"\b(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين)(?: (?:early |in the |في |من ){0,2}(?:(morning|الصبا?ح|صباحا?|الفجر|فجرا)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل)))?(?<!\bday)(?<!\bيوم)\b")
+_RE_DAY_PART = re.compile(r"\b(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري) )?(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين)(?: (?:early |in the |في |من ){0,2}(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل)))?(?<!\bday)(?<!\bيوم)\b")
 _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
     r"((?:ال)?فجر|ص(?!\w)|الصباح|الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
@@ -520,11 +520,14 @@ def _clock_in_text(text: str | None) -> tuple[int, int] | None:
         hour, minute = int(m.group(1)), int(m.group(2) or 0)
         if m.group(3) in _AR_PM and hour < 12:
             hour += 12
-    days = [*_RE_DAY_PART.finditer(fold_for_search(norm[:m.start()]))][-1:] or [*_RE_DAY_PART.finditer(fold_for_search(norm[m.end():]))]
-    part = days[0] if days and days[0].lastindex and not m[3] else None  # of the last day before the hour, else the first after it
-    if part and part.lastindex > 1 and hour in (range(1, 7), range(7, 12))[part.lastindex - 2]:  # "tomorrow night at 8"
+    before, after = ([*_RE_DAY_PART.finditer(fold_for_search(side))] for side in (norm[:m.start()], norm[m.end():]))
+    day = after[0] if after and (not before or after[0].start() < 2) else before[-1] if before else None  # "at 10 tomorrow", else the last day before it
+    part = day if day and day.lastindex and not m[3] else None
+    if part and part in before and part.lastindex > 2 and (asked := _RE_ASKED.search(part.string, part.end())) and not _RE_TO_ASK.fullmatch(part.string[:part.start()] + re.sub(r"\b(?:after|before|بعد|عقب|قبل)\b.*(?=\b\w+$)", "", part.string[part.end():asked.end()])):
+        return None  # "I'm cooking tomorrow evening, remind me at 10": in the morning or at night?
+    if part and part.lastindex > 2 and hour in (range(1, 7), range(7, 12))[part.lastindex - 3]:  # "tomorrow night at 8"
         hour += 12
-    elif not (m[3] or part and part[1] and (hour > 3 or not part.start() or len(part.string) - part.end() < 2)) and m[1] in list("123456"):  # "at 5", "in the morning ... the kids at 3"
+    elif not (m[3] or part and part.lastindex < 3 and (hour > 3 or not part.start() or len(part.string) - part.end() < 2)) and m[1] in list("123456"):  # "at 5", "in the morning ... the kids at 3"
         return None
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
@@ -768,8 +771,7 @@ def _durations(text: str):
             num, unit = m.groups()
             if pattern is _RE_AR_UNIT:
                 size, count = _AR_FORM_TO_SECS[forms.get(unit, unit)]
-                if num:
-                    count = _arabic_count(num)
+                count = _arabic_count(num) if num else count
                 if count is None:
                     continue
                 tail = text[m.end(2):m.end()]
@@ -798,9 +800,7 @@ def _durations(text: str):
 
 def _delays(norm: str):
     """Keep explicit reminder delays ahead of calendar days, and errand lengths behind them."""
-    exprs: list[TimeExpression] = []
-    delays: list[TimeExpression] = []
-    lengths: list[TimeExpression] = []
+    exprs, delays, lengths = (list[TimeExpression]() for _ in range(3))
     bare_day = re.fullmatch(r"يوم\s++ال\w++", norm.strip())
     folded = fold_for_search(norm)
     asked = max((a.start() for a in _RE_ASKED.finditer(folded)), default=-1)
@@ -1140,7 +1140,7 @@ def resolve_remind(
             whole_days = expr.lead.total_seconds() % 86400 == 0
             clock = _clock_in_text(timing_text) if whole_days and zone is not None else None
             part = next((beside for beside in _RE_DAY_PART.finditer(fold_for_search(timing_text)) if beside.lastindex), None) if whole_days and zone is not None else None
-            missed = part and fire_at.astimezone(zone).hour not in (range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1]
+            missed = part and fire_at.astimezone(zone).hour not in (range(4, 12), range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1]
             if clock is None and whole_days and zone is not None and (missed or _RE_CLOCK_NAMED.search(timing_text)):
                 res.decision, res.reason = "clarify", "a time of day was named but not understood - ask"
                 return res
