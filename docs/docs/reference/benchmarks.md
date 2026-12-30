@@ -96,8 +96,8 @@ What memory adds to every turn, and what it gets right, in English and in Arabic
 | Answer shown (questions with one) | 95.7 % | 90.5 % |
 | Precision of what is shown | 47.7 % | 43.0 % |
 | Questions with no answer that show nothing | 0.0 % of 22 | 0.0 % of 4 |
-| Tokens the recall block adds (median / 95th / largest) | 675 / 999 / 1,305 | 557 / 790 / 1,074 |
-| The same, the store four times as large | 706 / 1,175 / 1,325 | 562 / 880 / 1,067 |
+| Tokens the recall block adds (median / 95th / largest) | 675 / 995 / 1,270 | 557 / 790 / 1,074 |
+| The same, the store four times as large | 706 / 1,175 / 1,325 | 564 / 880 / 1,086 |
 
 Recall took 48.4 ms (median; 51.7 ms at the 95th) on the store, 115.5 ms at four times its size; the embedding model 75.6 ms a question; Kazma's own share of the time to the first token 0.115 s (0.12 s at the 95th, `tests/e2e/test_first_token_latency.py`). Times are the development PC's. A new install's small store: 96.4 % answered, precision 67.7 %, 3.9 % of the questions with no answer show nothing.
 
