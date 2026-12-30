@@ -57,6 +57,9 @@ def register_backup_routes(self: Any) -> None:
             get_backup_progress,
         )
 
+        from kazma_ui.i18n import current_language
+
+        lang = current_language()
         # A genuinely running backup blocks a new one — but a mid phase older
         # than the stale threshold is a crashed/hung run; let it through so the
         # button can't be bricked (perform_universal_backup's own lock applies
@@ -67,8 +70,14 @@ def register_backup_routes(self: Any) -> None:
 
         async def _run():
             try:
-                from kazma_core.backup.universal import perform_universal_backup
-                await asyncio.to_thread(perform_universal_backup, trigger="manual")
+                from kazma_core.backup.universal import _set_progress, perform_universal_backup
+                from kazma_core.db import availability
+                from kazma_core.observability.alert_catalog import entry_for
+                result = await asyncio.to_thread(perform_universal_backup, trigger="manual")
+                if (result or {}).get("error") == "database_away_read_only":
+                    # Nothing ran: the page must not show the last backup as this one's success.
+                    info = availability._state.wrong.get(lang) or getattr(entry_for("database.wrong"), "title_ar" if lang == "ar" else "title")
+                    _set_progress("error", detail=info, error=info)
             except Exception as exc:
                 from kazma_core.backup.universal import _set_progress
                 info = safe_error(exc)  # the backup status poll shows both
