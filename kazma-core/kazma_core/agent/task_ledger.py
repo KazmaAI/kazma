@@ -346,9 +346,9 @@ class TaskLedger:
         self.touch()
 
     def declare_next(self, action: str) -> None:
-        """Set the binding target. An empty successor consumes a planless step."""
+        """Set the declared next action — the binding target."""
         action = str(action or "").strip()
-        if action or not self.steps:
+        if action:
             self.next_action = action[:400]
             self.touch()
 
@@ -1567,35 +1567,37 @@ def reset_ledger_store(db_path: str | Path | None = None) -> TaskLedgerStore:
 
 # ── Deterministic extraction ──────────────────────────────────────────
 
-_LABEL = re.compile(r"^(?:next(?: step)?|now|التالي|الخطوة التالية|الان) *:")
-_LEAD = re.compile(r"^(?:now|next|then|so|الآن|الان|ثم|بعدها)(?:[,،] *| +)")
+_DO_AR = (r"(?:فحص|راجع|شوف|شيك|تاكد|تحقق|بحث|فتح|رسل|كتب|حسب|جهز|قارن|ختبر|جرب|حلل|جمع|لخص|قرا|حفظ|سوي|عدل|رتب|كمل|"
+          r"بدا|تابع|نتقل|قوم|رفع|عرض|ضيف|صلح|حدث|نشر|نفذ|نزل|حمل|ترجم|فعل|نظف|خلص|دور (?=على|لك))(?:ه|ها|هم)?\b")
+_WORK_AR = (r"(?:فحص|بحث|مسح|مراجعة|تحليل|مقارنة|تدقيق|اختبار|تجهيز|التحقق من|كتابة|قراءة|ترجمة|تحميل|تنزيل|ارسال|"
+            r"تحديث|تلخيص|جمع)\b")
+_DOING = (r"(?:check|runn|fetch|look|search|test|read|writ|compar|review|sweep|scann|download|upload|send|build|draft|"
+          r"updat|fix|verify|creat|start|mov|proceed|continu|install|collect|gather|translat|analy[sz]|summari[sz])ing\b")
+_LABEL = re.compile(r"(?:next(?: steps?| up)?|up next|now)(?: *:| [-–—] )|(?:التالي|الان|الحين|الخطوة (?:التالية|الجاية|القادمة)) *:"
+                    r"|الخطوة (?:التالية|الجاية|القادمة) هي (?!ان ت|عليك)")
+_LEAD = re.compile(r"(?:(?:ok|okay|alright|great|now|next|then|so|after that|تمام|طيب|و?الان|و?الحين|ثم|بعدها|بعدين|بعد ذلك|التالي)(?:[,،] *+| ++(?:[-–—] ++)?))*+")
+#: Kazma's own work, said in the first person; a wait or a goodbye is none.
 _OWN_WORK = re.compile(
-    r"^(?:i(?:'m| am)(?: now)? (?:going to|about to)|i'll|i will|we'll|let me|"
-    r"خلني|خليني|سنقوم|ننتقل [إا]لى) \w"
-    r"|^(?:سأ(?!ل)|سوف أ|راح أ)[ء-ي]{2}"
-)
-# Bare سا and Gulf ب also open ordinary words (سالم، بيت). Require a work verb.
-_WORK_VERB = re.compile(
-    r"^(?:سا|سوف ا|راح ا|با?)(?:فحص|راجع|شوف|شيك|تاكد|تحقق|بحث|فتح|رسل|كتب|حسب|جهز|قارن|ختبر|جرب|حلل|جمع|"
-    r"لخص|قرا|حفظ|سوي|عدل|رتب|كمل|بدا|تابع|نتقل|قوم|رفع|عرض|ضيف|صلح|حدث|نشر|نفذ)(?:ه|ها|هم)?\b"
-)
-_NAMED_WORK = re.compile(
-    r"^now,? the (?:[a-z-]+ ){0,2}(?:sweep|check|review|scan|audit|search|comparison|analysis|test)\b"
-    r"|^الان[،,]? (?:فحص|مراجعة|تحليل|مقارنة|تدقيق|اختبار|تجهيز|التحقق من) \w"
-)
-_IN_PROGRESS = re.compile(r"^(?:proceeding with|moving on to|continuing with|sweeping|checking) \w")
-_NOT_WORK = re.compile(
-    r"[?؟]|\b(?:if|unless|i can|i could|we can|would you|shall i|let me know|not|never|"
-    r"اذا|لو|هل|تبي|تبيني|تريد|يمكنني|اقدر|لن|لا)\b"
-)
-_REPORT = re.compile(
-    r"\b(?:is|are|was|were|has|have|had|can|will|would|took|takes|helps|means|prevents|requires|"
-    r"he|she|they|finished|completed|done|failed|shows|showed|revealed|found|works|"
-    r"تم|انتهى|اكتمل|اختياري|ضروري|يستغرق)\b"
-)
+    r"(?:(?:i|we)(?:'ll| will)|let me|let's)(?: now| next| just| also)*"
+    r" (?!(?:now|next|just|also|wait|be|see|say|need|assume|explain|remember|stop|leave|always|know|keep (?:it|this|that|in|you))\b)\w"
+    r"|(?:i'm|i am|we're|we are)(?: now)? (?:going to (?!the\b)|about to|" + _DOING + r")|i (?:need|want|have) to (?!be\b|know\b)\w"
+    r"|(?:خلني|خليني|خلنا) (?!اعرف)\w|سنقوم |ن(?:نتقل|كمل|تابع|واصل)(?: الان| الحين)? (?:الى |لل|مع |ب" + _WORK_AR + ")"
+    r"|(?:سا|سن|سوف [ان]|راح [ان]|رايح [ان]|ب[ان]?)" + _DO_AR + r"|(?:ا|اكمل |ابدا )(?:الان )?ب" + _WORK_AR)
+_SAID_AR = re.compile(r"(?:سأ(?!ل|راك|فترض|كون|نتظر|تذكر|توقف|ترك|موت|ظل)|سوف أ(?!كون|نتظر)|راح أ(?!كون|نتظر))[ء-ي]{2}")
+#: Work it names: said to be under way, or after "now".
+_UNDER_WAY = re.compile(
+    r"(?:proceeding with|moving on to|continuing with|starting with|sweeping|checking) \w|" + _DOING + r".* now\.?$"
+    r"|(?:now|next),? (?:" + _DOING + r"|(?:on )?to the |the (?:[a-z-]+ ){0,2}(?:sweep|check|review|scan|audit|search|comparison|"
+    r"analysis|test)\b)|(?:الان|الحين)[،,]? (?:[ان]" + _DO_AR + r"|(?:ال)?" + _WORK_AR + r")|جاري (?:ال)?" + _WORK_AR)
+_NOT_WORK = re.compile(r"[?؟]|\b(?:if|unless|i can|i could|we can|would you|shall i|let me know|not|never|"
+                       r"اذا|لو|هل|تبي|تبيني|تريد|يمكنني|اقدر|لن|لا)\b|\bsaid (?:the|he|she)\b|, (?:he|she|they) \w+\.?$|[،,] قالت? ")
+_TO_THE_PERSON = re.compile(r"\byour?\b|دورك|جهازك|عليك")
+_REPORT = re.compile(r"\b(?:is|are|was|were|has|have|had|can|will|would|took|takes|helps|makes|means|prevents|requires|he|she|"
+                     r"they|finished|completed|done|failed|shows|showed|revealed|found|works|تم|انتهى|اكتمل|اختياري|ضروري|يستغرق)\b")
 
 
 def _declaration(line: str) -> str:
+    """What one sentence says Kazma does next, in its own spelling, or ''."""
     from kazma_core.msa_tokenizer import _strip_diacritics, _unify_alef
 
     line = line.replace("**", "").replace("__", "").strip("*_ ")
@@ -1603,15 +1605,13 @@ def _declaration(line: str) -> str:
     plain = _unify_alef(words)
     if _NOT_WORK.search(plain):
         return ""
-    if _LABEL.match(plain):
-        line = line.partition(":")[2].strip()
-    else:
-        work = _LEAD.sub("", words)
-        if not (_OWN_WORK.match(work) or _WORK_VERB.match(_unify_alef(work))):
-            if _REPORT.search(plain) or not (_IN_PROGRESS.match(work) or _NAMED_WORK.match(plain)):
-                return ""
-    action = line.partition(". ")[0].rstrip(". ").strip("*_ ")
-    return action if 0 < len(action) <= 400 and re.search(r"\w", action) else ""
+    label = _LABEL.match(plain)
+    begins = _LEAD.match(plain, len(plain) - len(plain[label.end():].lstrip()) if label else 0).end()
+    own = _OWN_WORK.match(plain, begins) or _SAID_AR.match(words, begins)  # one letter for one: the same place
+    if not own and (_TO_THE_PERSON.search(plain) if label else _REPORT.search(plain) or not _UNDER_WAY.match(plain)):
+        return ""
+    action = (re.sub(r"^[^:–—-]*(?::| [-–—] | هي )", "", line) if label else line).strip("*_. ")
+    return action if len(action) <= 400 and re.search(r"\w", action) else ""
 
 
 def _closing_prose(text: str) -> list[str]:
@@ -1638,8 +1638,9 @@ def _closing_prose(text: str) -> list[str]:
 def extract_next_action(text: str) -> str:
     """Last declaration in the last three nonempty lines of prose, in the original spelling."""
     for line in reversed(_closing_prose(text)):
-        if action := _declaration(line):
-            return action
+        for said in reversed(re.split(r"(?<=[.!]) +", line)):
+            if action := _declaration(said):
+                return action
     return ""
 
 

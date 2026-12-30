@@ -353,6 +353,18 @@ def test_a_plan_that_has_ended_still_asks() -> None:
     ("Next: publish the post | owner", "التالي: نشر الرسالة | المالك", False),
     ("Next: verify the checksum.\nOne\nTwo\nThree", "سوف أفحص البيانات.\nواحد\nاثنان\nثلاثة", False),
     ("    Next: run the example.", "    التالي: نفّذ المثال.", False),
+    ("Now running the tests.", "الآن أفحص السجلات.", True),
+    ("Now I'm checking whether the domain is free.", "جاري البحث عن الأسعار.", True),
+    ("Next - check the DNS records.", "التالي، سأضع النتائج في جدول.", True),
+    ("Next steps: write the tests, then open the pull request.", "الخطوة التالية هي فحص الشهادة.", True),
+    ("Great. Next, I'll build the table.", "تمام، الحين براجع الجدول.", True),
+    ("Now to the second half: the captions.", "والآن سنقارن الأسعار.", True),
+    ("Running the test suite now.", "بدور على رقم المحل.", True),
+    ("Now nothing works.", "بدور رجعت البيت.", False),
+    ("Next: restart your PC.", "التالي: أعد تشغيل جهازك.", False),
+    ("I'll wait for your answer.", "سأنتظر ردك.", False),
+    ("I'm going to the beach, said the boy.", "سأراك غدا، همست له.", False),
+    ("Next to the mosque there is a bakery.", "بنت الجيران فازت.", False),
 ])
 def test_only_closing_declarations(english, arabic, declares):
     for reply in (english, arabic):
@@ -408,33 +420,40 @@ async def test_continue_uses_the_declared_step_once(chat, line, go):
 
 
 @pytest.mark.asyncio
-async def test_only_a_bound_answer_can_replace_the_step(chat):
+async def test_a_newer_step_replaces_the_one_before(chat):
     await chat("Prepare an outline for Ali with today's key points", "Next: send Ali the outline.")
-    await chat("What's the weather?", "Next: check the forecast.")
+    await chat("What's the weather?", "Sunny.")
     sent, _ = await chat("continue", "Next: file the receipt.")
-    assert "NEXT STEP (declared): send Ali the outline" in str(sent)
-    sent, _ = await chat("continue", "Filed.")
-    assert "NEXT STEP (declared): file the receipt" in str(sent)
+    assert "NEXT STEP (declared): send Ali the outline" in str(sent)  # the weather left it alone
+    await chat("Look at the server logs too", "Two errors. Then we will restart the service.")
+    sent, _ = await chat("continue", "Restarted.")
+    assert "NEXT STEP (declared): Then we will restart the service" in str(sent)
+    assert not (await chat("continue", "Anything else?"))[1]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent_to_do_it", [True, False])
 @pytest.mark.parametrize("cause", ["", "max_iter", "budget", "failed", "cancelled", "terminal", "breaker", "user_deny",
                                    "timed_out", "approval", "plan"])
-async def test_bound_step_survives_until_the_tool_round_finishes(chat, store, cause):
-    import asyncio
-
+async def test_a_step_stays_until_its_turn_has_finished(chat, store, cause, sent_to_do_it):
+    """The step a turn was sent to do, or the one it named beside a tool call."""
     from kazma_core.llm_provider import ToolCall
 
-    await chat("Prepare an outline for Ali with today's key points", "Next: save the outline.")
-    sent, _ = await chat("continue", "Checking the output folder.", calls=[ToolCall("c", "file_write", {})])
-    ledger = await asyncio.to_thread(store.active_for, "t")
-    assert ledger.next_action == "save the outline"
+    ask, step = "Prepare an outline for Ali with today's key points", "save the outline"
+    call = {"calls": [ToolCall("c", "file_write", {})]}
+    if sent_to_do_it:
+        await chat(ask, "Next: save the outline.")
+        sent, _ = await chat("continue", "Checking the output folder.", **call)
+    else:
+        sent, _ = await chat(ask, "Next: save the outline.", **call)
+    ledger = store.active_for("t")
+    assert ledger.next_action == step
     if cause == "plan":
         ledger.set_plan(["Save the outline", "Review it"])
-        assert await asyncio.to_thread(store.save, ledger)
-    denied = cause == "user_deny"
-    result = {"tool_call_id": "c", "outcome": "user_deny" if denied else "ok", "name": "file_write"}
+        assert store.save(ledger)
+    result = {"tool_call_id": "c", "outcome": "user_deny" if cause == "user_deny" else "ok", "name": "file_write"}
     await _turn("t", sent, "Saved.", iteration=1, intent_mode="continue", turn_failed=cause == "timed_out",
                 tool_calls_pending=[{"id": "c"}] if cause == "approval" else [], tool_calls_done=[result],
                 exit_cause="" if cause in ("timed_out", "approval", "plan", "user_deny") else cause)
-    assert (await asyncio.to_thread(store.active_for, "t")).next_action == ("save the outline" if cause else "")
+    # What the person declined is settled, like a finished step.
+    assert store.active_for("t").next_action == ("" if cause in ("", "user_deny") else step)
