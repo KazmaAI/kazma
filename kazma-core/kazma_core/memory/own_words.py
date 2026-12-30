@@ -385,6 +385,7 @@ _OWN_LABELS = frozenset({
     "profession", "occupation", "employer", "birthday", "nationality", "language", "languages", "pronouns",
     "school", "university", "degree", "skills", "username", "website", "timezone", "warning", "heads",
     "انا", "اسمي", "ملاحظه", "تصحيح", "تحديث", "تذكير", "تذكر", "مهم", "للعلم", "سؤال", "سوال", "جواب", "نعم", "لا",
+    "للاجابه", "عنواني", "عنواننا", "بيتي", "بيتنا", "مدينتي", "مدينتنا",
     "الاسم", "العمر", "المدينه", "العمل", "الوظيفه", "الهاتف", "العنوان", "خبر", "اخبار", "معلومه",
     "معلومات", "فكره", "المهم", "سالفه", "قصه", "نبذه", "عني", "اليوم", "امس", "البارحه", "بكره", "الحين",
     "حاليا", "اخيرا", "بالمناسبه", "ترى", "تري", "يعني", "بس", "صراحه", "توضيح", "للتوضيح", "تنبيه", "مثال",
@@ -395,6 +396,8 @@ _LEAD_INS_EN = frozenset({"hey", "hi", "hello", "ok", "okay", "so", "and", "but"
 _LEAD_INS_AR = frozenset({"يا", *FOLDED_NAME_INPUTS, "هلا", "مرحبا", "طيب", "اوكي", "بس", "يعني"})
 #: An address in a message: its ":" and "?" are no head's end.
 _URL_RE = re.compile(r"https?://[^\s<>\"]{1,2000}+")
+#: Links that open a line: what follows is read as a line of its own ("https://x.y Ali: I live in Rome" is still Ali's).
+_LEADING_LINKS_RE = re.compile(r"^([ \t]{0,8}+(?:https?://[^\s<>\"]{1,2000}+[ \t,;|•–—-]{0,8}+)++)(?=\S)", re.M)
 #: An instruction whose text is an address ("Summarize https://x.y and my
 #: name is Sam"): the address is all it works on.
 _URL_OBJECT_GAP = 40
@@ -1101,7 +1104,7 @@ def _names_a_speaker(label: str) -> bool:
     from kazma_core.memory.remember_request import asks_to_remember
 
     label = "".join(ch for ch in label.strip() if not unicodedata.combining(ch))
-    if asks_to_remember(label + ":"):
+    if asks_to_remember(label + ":") or _fold(label) in {"حدث ذاكرتك", "حدثي ذاكرتك"}:
         return False  # the user asking Kazma to keep what follows
     if _PHONE_RE.fullmatch(label) and sum(ch.isdigit() for ch in label) >= 7:
         return True  # "+965 9999 1234:": a contact an export shows by number
@@ -1190,7 +1193,7 @@ def _is_copy_header(line: str) -> bool:
     if (_TELEGRAM_HEADER_RE.match(line) or _DISCORD_HEADER_RE.match(line) or _SLACK_HEADER_RE.match(line)
             or _CLOCK_LINE_RE.match(line)):
         return True
-    header = _HEADER_RE.match(line)
+    header = _HEADER_RE.match(re.sub(r"\]:[ \t]{0,8}$", "]", line))  # Telegram on a phone or a Mac ends it with ":"
     return header is not None and _names_a_speaker(header.group("name"))
 
 
@@ -1734,6 +1737,7 @@ def _read(body: str, *, questions: bool = False) -> tuple[str, bool]:
     questions stay (:func:`own_words`)."""
     body = _strip_code_fences(body)
     body = _STUB_RE.sub(" ", body)
+    body = _LEADING_LINKS_RE.sub(r"\1\n", body)
     forwarded = _without_forwarded(body)
     from_elsewhere = len(forwarded) < len(body)
     body = forwarded

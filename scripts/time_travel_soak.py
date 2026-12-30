@@ -1629,6 +1629,7 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
         proc = subprocess.Popen([sys.executable, "-P", str(Path(__file__).resolve()), "--child", str(plan_file)],
                                 env=env, stdout=out, stderr=err)
         first_poll: int | None = None
+        own_program = False
         try:
             child = psutil.Process(proc.pid)
         except psutil.Error:
@@ -1636,9 +1637,14 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
         while proc.poll() is None:
             if child is not None:
                 try:
-                    seen = child.memory_info().rss
-                    peak = max(peak, seen)
-                    first_poll = seen if first_poll is None else first_poll
+                    # A new process shows its parent's command line and memory until it runs its own
+                    # program. The line is read first: a reading after it is the cycle's own. One
+                    # cycle's first reading was the parent's 1722 MiB (CI, 2026-12-30; cause not proven).
+                    own_program = own_program or str(plan_file) in child.cmdline()
+                    if own_program:
+                        seen = child.memory_info().rss
+                        peak = max(peak, seen)
+                        first_poll = seen if first_poll is None else first_poll
                 except psutil.Error:
                     pass
             now = time.monotonic()

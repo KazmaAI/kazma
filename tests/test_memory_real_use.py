@@ -66,13 +66,19 @@ def test_a_kept_result_holds_no_reply_text():
     allowed = {"made_on", "commit", "model", "reasoning", "what", "passed", "languages", "lang", "steps",
                "page_errors", "spent", "n", "kind", "action", "phase", "answered", "calls", "prompt_tokens",
                "completion_tokens", "approval_tools", "forgotten", "provider", "judge", "judge_spent",
-               "prompt_cache_hit_tokens", "cached_tokens", "turn_failed"}
+               "prompt_cache_hit_tokens", "cached_tokens", "turn_failed", "invalid", "reason"}
     for path in EVIDENCE.glob("*.json"):
         data = json.loads(path.read_text(encoding="utf-8"))
         keys: set[str] = set()
 
         def walk(value, keys=keys):
             if isinstance(value, dict):
+                if "reason" in value:
+                    assert value.get("invalid") is True and value["passed"] is False
+                    assert value["reason"] in {
+                        "turn did not complete", "warning instead of answer", "empty answer",
+                        "judge verdict cut off", "judge call failed", "expected yes or no",
+                    }
                 keys.update(value)
                 for v in value.values():
                     walk(v)

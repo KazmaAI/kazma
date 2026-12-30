@@ -35,13 +35,20 @@ header value or command argument shaped like a token
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import copy
+import json
 import logging
+import re
+from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 __all__ = [
     "MASK",
     "MCPSecretUnavailable",
+    "ReplyMask",
     "externalize",
     "forget",
     "has_plaintext_secret",
@@ -359,6 +366,96 @@ def secret_values(server: dict[str, Any]) -> tuple[str, ...]:
     """The secret values a resolved *server* holds (what a log line must not print)."""
     values = (_get(server, path) for path in _secret_paths(server))
     return tuple(v for v in values if isinstance(v, str) and v and not _is_ref(v))
+
+
+#: What a header, or a command that carries one, writes before its credential.
+_SCHEME = re.compile(r"(?:[\w-]{1,60}:\s*)?(basic|bearer|token|api-?key)\s+", re.IGNORECASE)
+#: A name that ends so says which thing is meant; answers name that thing.
+_OPEN_NAMES = ("project_key", "public_key", "primary_key", "sort_key")
+
+
+def _credentials(value: str) -> Iterator[str]:
+    """Include the credential on its own when a server receives a header or URL."""
+    from kazma_core.security.url_credentials import _QUERY_PASSWORD, _match, _password_span
+
+    value = value.strip()
+    while scheme := _SCHEME.match(value):
+        value = value[scheme.end():]
+        if scheme[1].lower() == "basic":
+            with contextlib.suppress(ValueError):
+                yield base64.b64decode(value, validate=True).decode().partition(":")[2]
+    yield value
+    if url := _match(value):
+        if span := _password_span(url["authority"]):
+            password = url["authority"][slice(*span)]
+            yield password
+            yield unquote(password)
+        for pair in _QUERY_PASSWORD.finditer(url["rest"]):
+            yield pair["value"]
+            yield unquote_plus(pair["value"])
+
+
+class ReplyMask:
+    """The credentials of one connection, including their common wire spellings."""
+
+    def __init__(self, server: dict[str, Any] | None = None, *, headers: dict | None = None,
+                 env: dict | None = None) -> None:
+        sent = {k: v for k, v in (headers or env or {}).items()
+                if not str(k).lower().replace("-", "_").endswith(_OPEN_NAMES)}
+        server = server or {}
+        auth = server.get("auth") or {}
+        if headers is not None:
+            server = {"headers": sent, "url": server.get("url"),
+                      "auth": auth if auth.get("type") == "header" else {}}
+        elif env is not None:
+            server = {"env": sent, "command": server.get("command"),
+                      "auth": auth if auth.get("type") in ("env", "arg") else {}}
+        # A plain word that also stands openly in these settings (a user, a database) is no secret.
+        shown = json.dumps(masked(server), ensure_ascii=False, default=str)
+        forms: dict[str, bool] = {}
+        for raw in secret_values(server):
+            for value in _credentials(raw):
+                if not value or (value.isalpha() and len(value) < 16
+                                 and re.search(rf"(?<!\w){value}(?!\w)", shown)):
+                    continue
+                in_json = json.dumps(value)[1:-1]
+                for form in (value, in_json, in_json.replace("/", "\\/"), json.dumps(value, ensure_ascii=False)[1:-1],
+                             quote(value), quote(value, safe=""), quote_plus(value)):
+                    forms[form] = len(value) < 6 and forms.get(form, True)
+        self._forms = sorted(forms.items(), key=lambda item: -len(item[0]))
+        self.whole: dict[str, str] = {}  # an address or a name as shown, and as the server wrote it
+
+    def text(self, text: str) -> str:
+        for value, short in self._forms:
+            if not short:
+                text = text.replace(value, MASK)
+            elif value in text:
+                text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", MASK, text)
+        return text
+
+    def __call__(self, data: Any) -> Any:
+        """Mask decoded strings before formatting or caching a JSON-RPC result."""
+        if not self._forms:
+            return data
+        if isinstance(data, str):
+            shown = self.text(data)
+            if shown != data and len(data) < 2000:
+                self.whole[shown] = data if self.whole.get(shown, data) == data else shown
+                if len(self.whole) > 1000:
+                    del self.whole[next(iter(self.whole))]
+            return shown
+        if isinstance(data, dict):
+            return {self.text(k): self(v) for k, v in data.items()}
+        if isinstance(data, list):
+            return [self(item) for item in data]
+        return data
+
+    def tools(self, data: Any) -> Any:
+        """A ``tools/list`` result: a call needs the names and the choices as they are."""
+        if isinstance(data, dict):
+            return {k: v if k in ("name", "required", "enum") and not isinstance(v, dict) else self.tools(v)
+                    for k, v in data.items()}
+        return [self.tools(item) for item in data] if isinstance(data, list) else self(data)
 
 
 def masked(server: dict[str, Any]) -> dict[str, Any]:

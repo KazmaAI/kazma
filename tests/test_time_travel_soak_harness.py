@@ -39,6 +39,8 @@ pytestmark = pytest.mark.timeout(300)
 
 #: Each status a reader of the report file saw, in order, during the run.
 _WRITTEN: list[str] = []
+#: The peak memory the parent read of each cycle's process, in MiB.
+_POLLED: list[float] = []
 
 
 @pytest.fixture(scope="module")
@@ -52,8 +54,16 @@ def run(tmp_path_factory):
         # What a reader of the file sees at that moment, not what was passed.
         _WRITTEN.append(json.loads(Path(path).read_text(encoding="utf-8"))["status"])
 
+    real_child = soak._run_child
+
+    def child(*args):
+        ran = real_child(*args)
+        _POLLED.append(ran["polled_peak_mib"])
+        return ran
+
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(soak, "_write_report", record)
+        mp.setattr(soak, "_run_child", child)
         code = soak.main([
             "--duration", "240", "--max-cycles", "5", "--cycle-seconds", "0", "--chats", "3",
             "--mission-iterations", "300", "--mission-chunk-min", "2000", "--mission-chunk-max", "3000",
@@ -81,6 +91,9 @@ def test_a_short_soak_does_the_work_it_reports_and_is_healthy(run):
     code, report, _ = run
     assert code == 0 and report["healthy"], report["violations"]
     assert report["status"] == "passed" and report["cycles"] == 6
+    # The parent did read each cycle's own process. A venv's python.exe on
+    # Windows is a small launcher, so its number is small there.
+    assert len(_POLLED) >= 6 and min(_POLLED) > (1 if sys.platform == "win32" else 30), _POLLED
     captures = report["captures"]
     # Every capture kind: stored, cut (the large chats), thinned (the missions)
     # and failed (one per write-lock, I/O and unreadable fault, counted).
@@ -137,6 +150,47 @@ def test_a_child_past_its_memory_ceiling_is_a_violation_that_says_every_reading(
         assert said["polled_peak_mib"] == grown_poll["polled_peak_mib"]
         assert said["rss_top"]["after"] == "restore" and said["memory_end"] == {"anon": 90.5}
         assert said["parent_mib"] == 818.0 and said["first_poll_mib"] == 9.0
+
+
+@pytest.mark.parametrize("own, peak", [([100, 120], 120.0), ([100, 900], 900.0)])
+def test_only_the_childs_own_memory_is_counted(tmp_path, monkeypatch, own, peak):
+    """A new process can still show its parent's command line and memory. That
+    reading is not the cycle's; a cycle that grows itself is still seen."""
+    import psutil
+
+    plan = {"cycle": 4, "result_file": str(tmp_path / "result.json")}
+    mine = ["python", "--child", str(tmp_path / "plan-4.json")]
+    readings = iter([(["pytest", "-n", "4"], 1722), *((mine, mib) for mib in own)])
+    now: list = []
+
+    class Child:
+        def __init__(self, pid):
+            assert pid == 77
+
+        def cmdline(self):
+            return now[0]
+
+        def memory_info(self):
+            return SimpleNamespace(rss=now[1] * soak._MiB)
+
+    class Started:
+        pid, returncode = 77, 0
+
+        def __init__(self, command, **kwargs):
+            assert command[-2:] == mine[-2:]
+
+        def poll(self):
+            now[:] = next(readings, ())
+            return None if now else 0
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(soak, "_rss", lambda: (1722.0, 1722.0))
+    monkeypatch.setattr(psutil, "Process", Child)
+    monkeypatch.setattr(soak.subprocess, "Popen", Started)
+    run = soak._run_child(plan, {}, tmp_path, timeout=60)
+    assert (run["first_poll_mib"], run["polled_peak_mib"], run["parent_mib"]) == (100.0, peak, 1722.0)
 
 
 def test_a_process_can_say_what_its_memory_is_made_of():

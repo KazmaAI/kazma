@@ -61,16 +61,19 @@ def test_plain_run(bench, tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     cache.mkdir()
     def run(words):
-        entries = {hashlib.sha256(f"{q}\n{q}".encode()).hexdigest(): dict(hypothesis=q, verdict=v) for q, v in zip("ab", words)}
-        (cache / "bounds-answers-fake.json").write_text(json.dumps(entries))
-        result = bounds._answer(bench, tmp_path, {}, {"v": dict(a="a", b="b")}, "fake")
+        items = {q: dict(question_id=q, question_type="", question=q, answer=q, question_date="") for q in "ab"}
+        entries = {hashlib.sha256(f"{q}\n{q}".encode()).hexdigest(): dict(
+            hypothesis=q, verdict=v, prompt_sha=bench._prompt_digest(bench.READER.format(q, "", q)),
+            judge_sha=bench._prompt_digest(bench.judge_prompt(items[q], q))) for q, v in zip("ab", words)}
+        (cache / "bounds-v2-fake.json").write_text(json.dumps(entries))
+        result = bounds._answer(bench, tmp_path, items, {"v": dict(a="a", b="b")}, "fake")
         assert set(result["new_calls"].values()) == {0}
         return result["variants"]["v"]
     assert run(["yes", "no"])["answered"] == 0.5
     assert run(["**yes**", "yesterday"])["right"] == ["a"]
     assert run(["Yes.", "yes and no"]) == {"answered": 1.0, "right": ["a"]}
     assert run(["Yes, no doubt", "No, it says 3"]) == {"answered": 0.5, "right": ["a"]}
-    assert run(["", ""])["answered"] is None
+    assert run(["صح", "yes and no"])["answered"] is None
 
 
 @pytest.mark.parametrize("fault", ["blank", "cut", "number", "role", "length", "name", "words", "dropped", "msa", "outage"])

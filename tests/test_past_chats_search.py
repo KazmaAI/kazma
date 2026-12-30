@@ -406,7 +406,7 @@ def test_the_score_alone_orders_the_hits(chats):
 def test_a_chat_is_read_as_the_fold_reads_it():
     """The pattern and the folded words together answer as folding the whole
     text does, for letters of every script and every kind."""
-    from kazma_core.memory.query_terms import content_terms, mentions, search_terms
+    from kazma_core.memory.query_terms import content_terms, whole_mention
 
     rng = random.Random(11)
     anything = [c for c in map(chr, range(0x21, 0x30000)) if unicodedata.category(c)[0] in "LNM"]
@@ -419,7 +419,7 @@ def test_a_chat_is_read_as_the_fold_reads_it():
             words.append("".join(rng.choice(odd if rng.random() < 0.25 else plain) for _ in range(rng.randint(2, 6))))
         text, word = " ".join(words), rng.choice(words)
         for term in content_terms(rng.choice([word, word.upper(), unicodedata.normalize("NFD", word), "abc"]))[:2]:
-            folds = mentions(text, search_terms(term) or [term])
+            folds = whole_mention(text, term)
             assert (term in transcript_recall._present([term], text)) == folds, (ascii(term), ascii(text))
             agreed += folds
     assert agreed > 5000
@@ -460,9 +460,10 @@ def test_the_longest_word_with_spellings(chats):
 
 def test_one_letter_many_times_over(chats):
     chats.save("it", "ا" * 2_000_000)
+    chats.save("exact", "ا" * 200)
     started = time.monotonic()
-    assert chats.found("ا" * 200) == ["it"]
-    chats.found("ا" * 60 + "ب")
+    assert chats.found("ا" * 200) == ["exact"]
+    assert chats.found("ا" * 60 + "ب") == []
     assert time.monotonic() - started < 20
 
 

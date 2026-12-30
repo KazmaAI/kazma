@@ -116,7 +116,7 @@ def _named_model(provider: str, model: str) -> object:
                            location=endpoint.location)
     capped = _Capped(client)
     return type("Registry", (), {"get_client": lambda self, *_a, **_k: capped,
-                                 "active_model": endpoint.model})()
+                                 "active_model": endpoint.model, "_active_provider": provider})()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -160,8 +160,12 @@ def main(argv: list[str] | None = None) -> int:
     registry = _named_model(args.provider, args.model) if args.provider else None
     named = mock.patch("kazma_core.model_registry.get_model_registry", lambda *a, **k: registry)         if args.provider else contextlib.nullcontext()
     dataset = json.loads(args.dataset.read_text(encoding="utf-8")) if args.dataset else None
+    from kazma_core.memory.benchmark import StaleRecordingError
     with named, deep_pass_bound(level=args.level):
-        recording = record_to(args.out, limit=args.limit, askings=args.askings, dataset=dataset)
+        try:
+            recording = record_to(args.out, limit=args.limit, askings=args.askings, dataset=dataset)
+        except StaleRecordingError as exc:
+            parser.error(str(exc))
     if args.dataset:
         # What the recording is of and how it was asked, in its own header
         # (2026-12: the long-message rows are recorded apart from the rest).

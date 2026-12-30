@@ -228,7 +228,7 @@ def kb(monkeypatch: pytest.MonkeyPatch, tmp_path):
     store = _Store(seen)
     index = _Index(store)
 
-    async def ingest_url(lib_id, url, *, document_title="", name=""):
+    async def ingest_url(lib_id, url, *, document_title="", name="", only_named=False):
         store.libs.setdefault(lib_id, {"id": lib_id, "name": name or lib_id, "seed_url": url})
         return SimpleNamespace(pages_fetched=1, pages_failed=0, chunks_new=1, chunks_skipped=0,
                                pages_unchanged=0, library_created=True, errors=[])
