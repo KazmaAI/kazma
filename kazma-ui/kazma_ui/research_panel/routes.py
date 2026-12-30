@@ -172,7 +172,7 @@ def _export_reply(fmt: str, msg: Any) -> JSONResponse:
     if not filename:
         text = str(msg or "").strip()
         error = text[len("Error:"):].strip() if text.startswith("Error:") else text
-        logger.warning("[research] %s export saved no file: %s", fmt, words_for_log(text))
+        logger.warning("[research] an export saved no file: %s", words_for_log(text))
         return JSONResponse(
             {"ok": False, "format": fmt, "error": error or "export_saved_no_file"},
             status_code=500,

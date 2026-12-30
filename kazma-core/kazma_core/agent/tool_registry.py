@@ -879,7 +879,7 @@ class LocalToolRegistry:
                         }
             except Exception as exc:
                 # Safety unavailable — fail closed (do not execute danger tools).
-                logger.warning("[ToolRegistry] Safety check failed or unavailable for %s: %s", tool_name, error_for_log(exc))
+                logger.warning("[ToolRegistry] Safety check failed or unavailable for %s: %s", tool.name, error_for_log(exc))
                 return {
                     "content": f"Tool '{tool_name}' blocked — SafetyMiddleware unavailable.",
                     "is_error": True,
@@ -1026,7 +1026,7 @@ class LocalToolRegistry:
                 # Surface the ACTUAL error so the model can correct its call
                 # instead of retrying blind against "check server logs".
                 duration_ms = (time.monotonic() - start) * 1000
-                logger.error("Tool '%s' argument error after %.0fms: %s", tool_name, duration_ms, error_for_log(exc))
+                logger.error("Tool '%s' argument error after %.0fms: %s", tool.name, duration_ms, error_for_log(exc))
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
                 schema_hint = tool.input_schema or {}
                 return await _with_post({
@@ -1041,13 +1041,13 @@ class LocalToolRegistry:
             except Exception as exc:
                 # Non-retryable error — return immediately
                 duration_ms = (time.monotonic() - start) * 1000
-                logger.error("Tool '%s' failed after %.0fms: %s", tool_name, duration_ms, error_for_log(exc))
+                logger.error("Tool '%s' failed after %.0fms: %s", tool.name, duration_ms, error_for_log(exc))
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
                 return await _with_post({"content": f"Error: Tool '{tool_name}' failed: {exc}", "is_error": True})
 
         # All retry attempts exhausted
         duration_ms = (time.monotonic() - start) * 1000
-        logger.error("Tool '%s' failed after %d attempts (%.0fms): %s", tool_name, max_attempts, duration_ms, error_for_log(last_exc))
+        logger.error("Tool '%s' failed after %d attempts (%.0fms): %s", tool.name, max_attempts, duration_ms, error_for_log(last_exc))
         await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
         return await _with_post({"content": f"Error: {last_exc}", "is_error": True})
 
