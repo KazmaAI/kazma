@@ -842,6 +842,7 @@ async def supervisor_node(
                         messages,
                         keep_last_n_user_turns=1,
                         keep_assistant_prose=(_intent_mode == "shift_inferred"),
+                        receipts=state.get("tool_results"),
                     )
                     _stubbed_segments = max(0, _pre_stub_n - len(messages))
             except Exception:
