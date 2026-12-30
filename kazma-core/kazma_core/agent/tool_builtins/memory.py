@@ -11,7 +11,10 @@ import asyncio
 import json
 import logging
 import sqlite3
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, NamedTuple
 
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 
@@ -40,6 +43,35 @@ _KEPT_OUT = (
 )
 
 
+class _Origin(NamedTuple):
+    chat: str
+    turn: int
+    uid: str
+    question: str
+
+
+_origin: ContextVar[_Origin | None] = ContextVar("memory_origin", default=None)
+
+
+@contextmanager
+def helper_memory(chat: str | None = None, uid: str = "") -> Iterator[None]:
+    """Bind the first chat for memory alone. A swarm task names its *chat* and
+    turn; started outside a running turn of that chat, it knows no more of it."""
+    if _origin.get() is not None:
+        yield
+        return
+    here, turn = _chat_of_call()
+    if chat in (None, here):
+        chat, source = here, _Origin(here, turn, _turn_uid() or uid, _turn_question())
+    else:
+        source = _Origin(chat, 0, uid, "")
+    token = _origin.set(source if chat else None)
+    try:
+        yield
+    finally:
+        _origin.reset(token)
+
+
 def _chat_of_call() -> tuple[str, int]:
     """The chat and turn a memory tool is called in: the thread id and the
     turn index its memory records (``consolidator.user_turn_index`` over the
@@ -54,6 +86,8 @@ def _chat_of_call() -> tuple[str, int]:
     from kazma_core.safety.hitl import get_current_thread_id
     from kazma_core.tools.export_session import get_current_session_messages
 
+    if source := _origin.get():
+        return source.chat, source.turn
     thread = str(get_current_thread_id() or "")
     if not thread:
         return "", 0
@@ -67,6 +101,8 @@ def _turn_uid() -> str:
     from kazma_core.agent.turn_identity import running_uid
     from kazma_core.tools.export_session import get_current_session_messages
 
+    if source := _origin.get():
+        return source.uid
     return running_uid(get_current_session_messages() or [])
 
 
@@ -87,6 +123,8 @@ def _turn_question() -> str:
     from kazma_core.memory.provenance import latest_user_message
     from kazma_core.tools.export_session import get_current_session_messages
 
+    if source := _origin.get():
+        return source.question
     return latest_user_message(get_current_session_messages() or []) or ""
 
 
@@ -146,15 +184,14 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     refused when it reads as an instruction; it is the user's own only when
     their latest message asks to remember and holds the stored *value* (a
     fact's object; the text itself for a note), else ``agent_asserted``."""
-    from kazma_core.memory.provenance import agent_write_source, latest_user_message, screen_agent_text
-    from kazma_core.tools.export_session import get_current_session_messages
+    from kazma_core.memory.provenance import agent_write_source, screen_agent_text
 
     refusal = screen_agent_text(*texts)
     if refusal:
         return f"Not stored: {refusal}.", ""
     from kazma_core.safety.outside_text_fetch import current_outside
 
-    latest = latest_user_message(get_current_session_messages() or [])
+    latest = _turn_question()
     judged = value if value is not None else " ".join(t for t in texts if t)
     seen = current_outside()
     source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
@@ -183,6 +220,8 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
                 source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
         elif source == AGENT_ASSERTED and not content_terms(judged) and parts[0] in words and is_remember_request(mine):
             source = USER_EXPLICIT
+    if _origin.get() and source in USER_SOURCES:
+        source = AGENT_ASSERTED
     return None, source
 
 
@@ -336,10 +375,8 @@ def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thr
     import sqlite3
 
     from kazma_core.memory import changes
-    from kazma_core.memory.provenance import latest_user_message
-    from kazma_core.tools.export_session import get_current_session_messages
 
-    latest = latest_user_message(get_current_session_messages() or [])
+    latest = _turn_question()
     try:
         return bool(changes.record_pending(primary, tenant_id=tenant, refused=result, new_value=value,
                                            user_text=latest, session=thread or None, turn=turn or None,
@@ -494,13 +531,23 @@ def _read_header(page: dict[str, Any]) -> str:
     return f"{head} {nxt}"
 
 
-def _chat_kept_out(thread: str, tenant_id: str) -> bool:
-    """True when the user keeps the chat *thread* out of memory (plan U1)."""
+def _chat_kept_out(thread: str, tenant_id: str, *, writing: bool = False) -> bool:
+    """Helpers follow their chat, and a write also follows its originating turn."""
+    from kazma_core.memory import forget
+
+    source = _origin.get()
+    if source:
+        thread = source.chat
     if not thread:
         return False
-    from kazma_core.memory.forget import chat_remembered
-
-    return not chat_remembered(thread, tenant_id=tenant_id)
+    try:
+        if not forget.chat_remembered(thread, tenant_id=tenant_id):
+            return True
+        return bool(writing and source and forget.turn_kept_out(
+            thread, source.turn, source.question, tenant_id=tenant_id, turn_uid=source.uid))
+    except (sqlite3.Error, OSError):
+        logger.warning("[memory] whether this chat is kept out of memory could not be read", exc_info=True)
+        return True
 
 
 #: What a memory read answers in a chat the user keeps out of memory: such a
@@ -517,18 +564,10 @@ def _recall_kept_out() -> bool:
     """Whether the chat a memory read runs in is kept out of memory, where
     nothing is recalled (``graph_supervisor`` skips the recall note there
     too). A keep-out that cannot be read is taken as one: the read is
-    refused, said at WARNING. Outside a chat (a swarm worker), False."""
+    refused, said at WARNING. Outside a chat, False."""
     from kazma_core.safety.hitl import get_current_tenant_id
 
-    thread = _chat_of_call()[0]
-    if not thread:
-        return False
-    try:
-        return _chat_kept_out(thread, get_current_tenant_id())
-    except (sqlite3.Error, OSError):
-        logger.warning("[memory] whether this chat is kept out of memory could not be read: memory is not "
-                       "read in it", exc_info=True)
-        return True
+    return _chat_kept_out(_chat_of_call()[0], get_current_tenant_id())
 
 
 def register_memory_tools(registry: Any) -> None:
@@ -762,12 +801,12 @@ def register_memory_tools(registry: Any) -> None:
 
         from kazma_core.memory.forget import keep_turn_out
         from kazma_core.memory.forget_request import is_forget_request
-        from kazma_core.memory.provenance import latest_user_message
         from kazma_core.safety.hitl import get_current_tenant_id
-        from kazma_core.tools.export_session import get_current_session_messages
 
         chat, turn = _chat_of_call()
-        question = latest_user_message(get_current_session_messages() or [])
+        question = _turn_question()
+        if not approved and _origin.get() and not question:
+            return False  # a worker that doesn't know the words can't judge the turn by them
         if not approved and not is_forget_request(question):
             # A by-id retirement may accompany an update. Require evidence
             # from the speaker's own words before retaining that turn.
@@ -907,7 +946,7 @@ def register_memory_tools(registry: Any) -> None:
         if not sub or not object_:
             raise RefusedBeforeEffect("Error: subject and object required")
         thread, turn = _chat_of_call()
-        if _chat_kept_out(thread, get_current_tenant_id()):
+        if _chat_kept_out(thread, get_current_tenant_id(), writing=True):
             return _KEPT_OUT
         people, asker = _speakers_here(get_current_tenant_id())
         sub, object_, method = _checked_fact(people, asker, sub, pred, object_)
@@ -1111,9 +1150,13 @@ def register_memory_tools(registry: Any) -> None:
             logger.warning("[memory_purge_empty_entities] failed: %s", exc)
             return f"Error: memory_purge_empty_entities failed — {exc}"
     def _memory_store_sync(text: str, metadata: str = "{}") -> str:
-        # Only when the user's own words ask to remember: before anything
-        # opens, so nothing is written (the memory plan's finding 1).
-        if not _asked_to_remember():
+        from kazma_core.safety.hitl import get_current_tenant_id
+
+        asked = _asked_to_remember()
+        thread, turn = _chat_of_call()
+        if (asked or _origin.get()) and _chat_kept_out(thread, get_current_tenant_id(), writing=True):
+            return _KEPT_OUT
+        if not asked:
             raise RefusedBeforeEffect(_NOT_ASKED_TO_REMEMBER)
         try:
             meta = json.loads(metadata) if isinstance(metadata, str) else metadata
@@ -1143,14 +1186,7 @@ def register_memory_tools(registry: Any) -> None:
         try:
             ensure_primary_schema(primary)
             ensure_ops_schema(ops)
-            from kazma_core.safety.hitl import get_current_tenant_id
-
             _tenant = get_current_tenant_id()
-            # The chat this is stored from: named on the note and every fact,
-            # so forgetting the chat (or turn) forgets them too.
-            thread, turn = _chat_of_call()
-            if _chat_kept_out(thread, _tenant):
-                return _KEPT_OUT
             refusal, method = _agent_write(text)
             if refusal:
                 return refusal

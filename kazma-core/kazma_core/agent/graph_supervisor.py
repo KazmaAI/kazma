@@ -192,19 +192,9 @@ def _chat_kept_out_of_memory(state: Any) -> bool:
     (2026-12). Blocking (the forget ledger): the caller runs it off the loop.
     A keep-out that cannot be read is taken as one -- nothing is recalled --
     and said at WARNING."""
-    import sqlite3
+    from kazma_core.agent.tool_builtins.memory import _chat_kept_out
 
-    thread = str(state.get("thread_id") or "")
-    if not thread:
-        return False
-    from kazma_core.memory.forget import chat_remembered
-
-    try:
-        return not chat_remembered(thread, tenant_id=space_of_state(state))
-    except (sqlite3.Error, OSError):
-        logger.warning("[Supervisor] whether this chat is kept out of memory could not be read: nothing is "
-                       "recalled this turn", exc_info=True)
-        return True
+    return _chat_kept_out(str(state.get("thread_id") or ""), space_of_state(state))
 
 
 def _recall_turn_key(state: Any, messages: list[Any]) -> str | None:
