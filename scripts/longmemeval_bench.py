@@ -268,7 +268,8 @@ def authorize(split: str | list[str], reason: str | None, command: str, *,
               extra: Iterable[str] = (), limit: int | None = None, subset: Path | None = None) -> list[str]:
     """Validate all requested IDs, including resume inputs, before limiting or doing work."""
     ids = question_ids(split) if isinstance(split, str) else split
-    wanted = json.loads(subset.read_text(encoding="utf-8"))["ids"] if subset else []
+    from kazma_core.workspace.real_paths import checked_child
+    wanted = set(json.loads(checked_child(subset.parent, subset.name).read_text(encoding="utf-8"))["ids"]) if subset else set()
     report = set(question_ids("report"))
     known = report.union(question_ids("dev"))
     logged = False
@@ -280,8 +281,7 @@ def authorize(split: str | list[str], reason: str | None, command: str, *,
             log_look("report", reason, command)
             logged = True
     if subset:
-        selected = set(wanted)
-        ids = [q for q in ids if q in selected]
+        ids = [q for q in ids if q in wanted]
     return ids[: limit or None]
 
 
@@ -295,16 +295,16 @@ def split_name(ids: Iterable[str], source: str = "dev") -> str:
 
 
 def _file_ids(path: Path | None, section: str = "") -> Iterator[str]:
-    """Index only object keys in legacy text caches. Never decode the values.
+    """Index only object keys in legacy text caches. Never decode the values, never follow a link.
 
     Skip escaped bytes inside strings, tracking the enclosing top-level key
     for blocks and translations. Do not materialize the cache before admission.
     """
+    from kazma_core.workspace.real_paths import checked_child
     if not path or not path.is_file():
         return
-    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+    with checked_child(path.parent, path.name).open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         depth, parent = 0, ""
-        # Consume each string once, including escaped quotes. Copy only keys.
         for token in re.finditer(rb'("(?:[^"\\]++|\\.)*+")(\s*:)?|[{}\[\]]', raw):
             if token.start(1) < 0:
                 depth += 1 if token[0] in (b"{", b"[") else -1
@@ -317,9 +317,9 @@ def _file_ids(path: Path | None, section: str = "") -> Iterator[str]:
 
 
 def _cache(path: Path) -> dict[str, Any]:
-    entries = json.loads(path.read_text(encoding="utf-8"))
-    entries.pop("split", None)
-    return entries
+    from kazma_core.workspace.real_paths import checked_child
+    entries = json.loads(checked_child(path.parent, path.name).read_text(encoding="utf-8"))
+    return {key: value for key, value in entries.items() if key != "split"}
 
 
 def _cache_text(entries: dict[str, Any], source: str = "dev") -> str:
