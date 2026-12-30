@@ -429,16 +429,24 @@ def _format_of(token: str) -> str:
 _CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
 _FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
 _SOURCE_NAME = re.compile(r"(?<![\w.-])(?:[\w.-]+|_ )\.(?:pdf|docx|xlsx|pptx)\b")
-_DIRECTION = re.compile(
-    r"\b(?:to|into|as|in|الي|ل|ك|بصيغه|علي شكل|نسخه) "
-    r"(?:(?:an?|the) (?:\w+ )?|ملف |مستند |وثيقه )?$"
-)
-# "Write a PDF about how to convert Word files": what follows is the subject.
-_ITS_SUBJECT = re.compile(
-    r"(?: \w+){0,2} (?:about|explaining|describing|comparing|covering|titled|called|on how|عن|يشرح|يقارن|بعنوان)\b"
-)
-_CONVERTS = re.compile(r"\b(?:convert|turn|change|transform|حول\w*|اقلب\w*)\b")
-_NEGATED = re.compile(r"\b(?:not|no|never|مو|مب|مش|ليس|لا|بدون) (?:\w+ ){0,3}$")
+# "Convert the PDF to summary.docx": this name says what is wanted.
+_OUTPUT_NAME = re.compile(
+    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) (?:[\w.-]+|_ )\.(pdf|docx|xlsx|pptx)\b")
+_TOWARD = (
+    r"(?:to|into|(?<!well )as|in|الي|ل|ك|بصيغه|علي شكل|(?<!من )(?<!مثل )(?<!نفس )نسخه) "
+    r"(?:(?:an?|(?<=to )the) (?:\w+ ){0,2}|(?:ملف|مستند|وثيقه|عرض|تقرير|جدول|شيت) )?")
+_DIRECTION = re.compile(rf"\b{_TOWARD}$")
+# These verbs take the source first. Behind another verb stands what is made, and the
+# rest tells about it: "make a PDF as clear as the Word file", "سو PDF من نسخة الوورد".
+_CONVERTS = r"(?:convert|turn|change|transform|export|save|put|حول|اقلب|صدر|احفظ|حط|خل)\b"
+_MADE = re.compile(
+    rf"^(?!{_CONVERTS})\w+ (?:(?!{_CONVERTS}|ال|\w+ing\b|(?:the|this|that|these|those|my|our|your|his|her|their|its|all|both|each|every"
+    r"|from|of|in|into|to|as|about|for|with|on|by|and|or|not|no|من|في|الي|علي|عن|مع|ل|ك|و|او|بصيغه|هذا|هذي|هذه|مو|مب|مش|بدون)\b)\w+ ){0,5}?"
+    rf"(?P<made>{_FORMAT_TOKENS.pattern}|\bword(?= (?:version|copy)\b))")
+_SOURCE_WORD = re.compile(r"\b(?:from|of|on|with|using|like|من|مثل|في) (?:\w+ )?$")
+_ONWARD = re.compile(rf" (?:(?:file|document|sheet|هذا|هذي|هذه|ال\w+) )?(?:{_TOWARD})?$")
+_NEGATED = re.compile(
+    r"\b(?:not|no|never|مو|مب|مش|ليس|لا|بدون) (?:(?:to|into|as|in|an?|the|any|want|need|بصيغه|علي|شكل|ملف|مستند|نسخه|ل|ك|ب|اريد|ابي|ابيه|ابغي) ){0,3}$")
 
 
 def _format_words(text: str) -> str:
@@ -448,16 +456,17 @@ def _format_words(text: str) -> str:
 
 def _conversion_target(text: str) -> str:
     """Return only a clear choice between formats, leaving lists to the original rule."""
-    text, files = _SOURCE_NAME.subn("_", text)
+    text, files = _SOURCE_NAME.subn("_", _OUTPUT_NAME.sub(r"\1 \2", text))
     arabic = bool(re.search(r"[ء-ي]", text))
-    text = _format_words(text)
+    written, text = text, _format_words(text)
     matches = list(_CONVERSION_FORMAT.finditer(text))
     if len(matches) + files < 2:
         return ""
-    if not files and not _CONVERTS.search(text[:matches[0].start()]):
-        lead = text[:matches[0].start()]
-        if _ITS_SUBJECT.match(text, matches[0].end()) and not re.search(r"\b(?:the|this|that|my|your|our|ال) (?:\w+ )?$", lead):
-            return ""
+    if made := _MADE.match(written):  # as written: "الوورد" is a file that exists
+        after = _format_words(written[made.end():])
+        following = _CONVERSION_FORMAT.search(after)
+        if not (following and _ONWARD.match(after[:following.start()])):
+            return "" if re.match(r" (?:and|or|و|او) ", after) else _format_of(made["made"])
     directed = adjacent = first = ""
     previous = 0
     refused = False
@@ -470,14 +479,15 @@ def _conversion_target(text: str) -> str:
             refused = True
         else:
             fmt = _format_of(match[0])
+            # In "write summary.docx from the PDF" the name is the output.
+            files = 0 if not first and _SOURCE_WORD.search(before) else files
             first = first or fmt
-            if directed and re.search(r"\b(?:and|or|و|او) ", before):
+            copy = text.startswith((" version of", " copy of"), match.end()) and not _SOURCE_WORD.search(before)
+            # "Export a PDF and a Word version of the report" wants both.
+            if (directed or (copy and previous)) and re.search(r"\b(?:and|or|و|او) ", before):
                 return ""
-            # "A PDF and a Word version of the report" wants both.
-            made = text.startswith((" version of", " copy of"), match.end())
-            if made and previous and re.search(r"\b(?:and|or) (?:an? )?$", before):
-                return ""
-            if made or _DIRECTION.search(before):
+            toward = _DIRECTION.search(before) and (not before.endswith(" the ") or re.match(_CONVERTS, text))
+            if copy or toward:
                 directed = fmt
             elif previous and before == " " and arabic:
                 adjacent = fmt
@@ -519,8 +529,9 @@ def _as_document_format(clause: str) -> str:
     # and "نسخة وورد" as to "a Word file" and "ملف وورد".
     target = _conversion_target(clause)
     if target:
-        words = re.sub(r"\bword (?:version|copy) of\b", "word file of", _format_words(clause))
-        if _AS_DOCUMENT.match(re.sub(r"\bنسخه\b", "ملف", words)):
+        # "نسخة الوورد" is a copy that exists: "send the Word copy with the PDF".
+        words = _format_words(re.sub(r"\bنسخه (?!ال)", "ملف ", clause))
+        if _AS_DOCUMENT.match(re.sub(r"\bword (?:version|copy) of\b", "word file of", words)):
             return target
     return ""
 

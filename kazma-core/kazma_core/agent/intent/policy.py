@@ -17,6 +17,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
+from kazma_core.agent.intent.entities import named_files
 from kazma_core.agent.intent.heuristics import has_several_asks
 from kazma_core.agent.intent.types import (
     EXECUTE_MIN,
@@ -53,10 +54,13 @@ _SOFT_KINDS = frozenset({
 
 
 _PLURAL_FILES = re.compile(
-    r"\b(?:files|documents|attachments|(?<!to )(?<!as )(?<!in )(?<!into )both|them|الملفات|هالملفات|الملفين|الملفان"
-    r"|ملفات|ملفين|المرفقات|المستندات|المستندين|كلها|كلهم|كلاهما|كليهما|الاثنين)\b"
+    r"\b(?:files|documents|attachments|(?<!to )(?<!as )(?<!in )(?<!into )(?<!for )both|(?:of|convert|turn|export|save|put|merge|combine|join) them"
+    r"|الملفات|هالملفات|الملفين|الملفان|ملفات|ملفين|المرفقات|المستندات|المستندين|(?<!ه )كلها|كلهم|كلاهما|كليهما"
+    # "الاثنين" is "the two" and Monday.
+    r"|(?:حول|صدر|احفظ|ادمج|اجمع) (?:لي )?الاثنين)\b"
 )
-_ONE_FILE = re.compile(r"\b(?:one of|either of|which of|واحد من|واحده من|احد الملفين|اي من)\b")
+_ONE_FILE = re.compile(
+    r"\b(?:(?:one|either|which|any|first|second|third|last) of|(?:واحد|واحده|اول|ثاني|اخر|اي) (?:ملف )?من|احد الملف(?:ين|ات))\b")
 
 
 def _plan_note_for(kind: str, slots: dict, entities: EntitySet, request: str = "") -> str:
@@ -82,11 +86,12 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet, request: str = "
             )
         if entities.ambiguous or len(entities.files) > 1:
             words = fold_for_search(outside_fences(request))
-            if _PLURAL_FILES.search(words) and not _ONE_FILE.search(words):
+            all_named = len(named_files(entities.files, request, stems=False)) == len(entities.files)
+            if all_named or (_PLURAL_FILES.search(words) and not _ONE_FILE.search(words)):
                 return (
-                    "INTENT ENGINE: Use all the source files. Read each with `file_read` "
-                    f"and generate a separate document for each via `generate_{fmt}`, "
-                    "or a single one when the user asks to join them."
+                    "INTENT ENGINE: Use all the source files. Read each with `file_read`. "
+                    f"To convert them, generate a separate document for each via `generate_{fmt}`. "
+                    "To join, compare or summarize them, generate a single one."
                 )
             return (
                 f"INTENT ENGINE: It is unclear which file to use for the {fmt.upper()}. "
@@ -146,6 +151,8 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet, request: str = "
 def _multi_act_plan_note(acts: tuple[IntentAct, ...], entities: EntitySet | None = None, request: str = "") -> str:
     """Plan note for multi-act turns."""
     parts = []
+    # A document asked for beside research is made from its report, not from an attached file.
+    researched = any(a.kind in (ActKind.RESEARCH, ActKind.RESEARCH_DEEP) for a in acts)
     for i, a in enumerate(sorted(acts, key=lambda x: -x.confidence), 1):
         if a.kind == ActKind.GENERAL:
             continue
@@ -153,7 +160,7 @@ def _multi_act_plan_note(acts: tuple[IntentAct, ...], entities: EntitySet | None
             parts.append(f"{i}) Run research (`run_research_pipeline` if deep)")
         elif a.kind == ActKind.RESEARCH:
             parts.append(f"{i}) Use `web_search` + `read_url` for research")
-        elif a.kind == ActKind.DOCUMENT_GENERATE and entities and entities.files:
+        elif a.kind == ActKind.DOCUMENT_GENERATE and entities and entities.files and not researched:
             note = _plan_note_for(a.kind, a.slots, entities, request)
             parts.append(f"{i}) {note.removeprefix('INTENT ENGINE: ')}")
         elif a.kind == ActKind.DOCUMENT_GENERATE:
@@ -256,24 +263,25 @@ def decide(
 
     # 6. Primary act
     primary = max(non_general, key=lambda a: a.confidence)
+    note = _plan_note_for(primary.kind, primary.slots, entities, request)
 
     # 7. Execute disabled → constrain
     if not intent_execute_enabled():
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "execute_disabled", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "execute_disabled", note
         return RouteKind.LOOP, None, "execute_disabled", ""
 
     # 8. Confidence below threshold
     if primary.confidence < EXECUTE_MIN:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "low_confidence", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "low_confidence", note
         return RouteKind.LOOP, None, "low_confidence", ""
 
     # 9. No handler
     handler = registry.get_for_act(primary.kind)
     if handler is None:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "no_handler", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "no_handler", note
         return RouteKind.LOOP, None, "no_handler", ""
 
     # 10. Required slots
@@ -282,7 +290,7 @@ def decide(
         slot_sources["source_file"] = entities.files[0].path
     for req in handler.required_slots:
         if req not in slot_sources:
-            return RouteKind.CONSTRAIN, None, "missing_slot", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "missing_slot", note
 
     # 11. Unsafe handler
     if handler.mutating and not handler.uses_execute:
@@ -292,7 +300,7 @@ def decide(
     #     turn runs in the loop. A handler used to end the turn here.
     if primary.kind not in _PHASE_EXECUTE_ALLOWLIST:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "phase_allowlist", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "phase_allowlist", note
         return RouteKind.LOOP, None, "phase_allowlist", ""
 
-    return RouteKind.CONSTRAIN, None, "no_shortcut", _plan_note_for(primary.kind, primary.slots, entities)
+    return RouteKind.CONSTRAIN, None, "no_shortcut", note

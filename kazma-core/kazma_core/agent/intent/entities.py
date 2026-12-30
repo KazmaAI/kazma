@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from kazma_core.agent.intent.types import ActKind, EntitySet, ResolvedFile
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import closed_words_apart
 
-__all__ = ["resolve_entities"]
+__all__ = ["named_files", "resolve_entities"]
 
 logger = logging.getLogger(__name__)
+
+# "Convert the file" doesn't name file.docx: these stems count only with their ending.
+_ANY_FILE = frozenset("file document attachment ملف مستند مرفق وثيقه".split())
 
 _EXPLICIT_PATH_RE = re.compile(
     r"(?:\"([^\"]+\.\w{2,5})\"|'([^']+\.\w{2,5})'"
@@ -52,16 +58,24 @@ def _resolve_candidate(raw: str, filename: str = "", mime: str = "") -> Resolved
     return None
 
 
-def _named_files(files: list[ResolvedFile], text: str) -> list[ResolvedFile]:
+def named_files(files: Sequence[ResolvedFile], text: str, *, stems: bool = True) -> list[ResolvedFile]:
     """A full name takes precedence over a shared stem. Keep dots inside names."""
-    folded = text.casefold()
 
-    def mentioned(name: str) -> bool:
-        return bool(re.search(rf"(?<![\w.-]){re.escape(name.casefold())}(?![\w-]|\.\w)", folded))
+    def says(words: str, name: str) -> bool:
+        if not name or name not in words:
+            return False
+        # "حول التقرير" names تقرير.docx: read the name behind its article and prefixes.
+        words = closed_words_apart(words, frozenset(re.findall(r"\w+", name)))
+        return bool(re.search(rf"(?<![\w.-])(?<!\bnot )(?<!\bمو ){re.escape(name)}(?![\w-]|\.\w)", words))
 
-    return [f for f in files if mentioned(f.filename)] or [
-        f for f in files if len(stem := Path(f.filename).stem) >= 3 and mentioned(stem)
-    ]
+    folded = fold_for_search(text)
+    names = [fold_for_search(f.filename) for f in files]
+    if stems and not any(says(folded, name) for name in names):
+        names = [stem if len(stem := Path(name).stem) >= 3 and stem not in _ANY_FILE else "" for name in names]
+    said = {name for name in names if says(folded, name)}
+    # In "my report.docx" the shorter "report.docx" is not named.
+    said -= {name for name in said if any(says(other, name) for other in said - {name})}
+    return [f for f, name in zip(files, names, strict=True) if name in said]
 
 
 def resolve_entities(
@@ -128,8 +142,9 @@ def resolve_entities(
         if not has_inline and not all_files:
             unresolved.append("source_file")
         elif not has_inline and len(all_files) > 1:
-            named = _named_files(all_files, text or "")
-            if len(named) == 1:
+            named = named_files(all_files, text or "")
+            # Several full names mean them all; words like "report" may only describe.
+            if len(named) == 1 or named_files(named, text or "", stems=False):
                 all_files = named
             else:
                 ambiguous.append("source_file")

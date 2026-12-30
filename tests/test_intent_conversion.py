@@ -4,7 +4,9 @@ from __future__ import annotations
 import pytest
 
 from kazma_core.agent.intent import ActKind, RouteKind, classify_turn_sync, config
+from kazma_core.agent.intent.entities import named_files
 from kazma_core.agent.intent.heuristics import detect_acts
+from kazma_core.agent.intent.types import ResolvedFile
 
 _CASES = [
     ("docx", "Convert my PDF to Word", "حول البي دي اف إلى وورد"),
@@ -69,6 +71,22 @@ def test_target(target, text):
     ("pdf", "Write a PDF about how to convert Word files to Excel"), ("pdf", "سو pdf عن تحويل وورد الى اكسل"),
     ("docx", "Convert the PDF about cats to Word"), ("pdf", "Create a PDF and a Word version of the report"),
     ("xlsx", "Read the PDF and make an Excel copy of it"),
+    # What is made stands behind the verb. "In", "to", "as" and "version of" may belong to the source.
+    ("pdf", "Make a PDF of the data in the spreadsheet"), ("docx", "Write a Word document as a reply to the PDF"),
+    ("pdf", "Write a PDF guide to Excel"), ("pdf", "Create a PDF from the Word version of the report"),
+    ("pdf", "سو PDF من نسخة الوورد"), ("pdf", "اكتب لي ملف pdf فيه مقدمة إلى إكسل"), ("docx", "أريد ملف PDF هذا بصيغة وورد"),
+    ("pdf", "Prepare the PDF from the Word version of the plan"), ("pdf", "Prepare the PDF according to the Word template"),
+    ("pdf", "Export as PDF the numbers in the spreadsheet"), ("docx", "Convert the PDF to the Word format"),
+    ("pdf", "Export a PDF as well as a Word file"), ("pdf", "Export a PDF and a Word version of the report"),
+    ("pdf", "Convert the Word file with no images to PDF"), ("pdf", "صدر الوورد بدون تغيير بصيغة PDF"),
+    ("docx", "Convert the PDF to a nice clean Word document"), ("pptx", "حول PDF إلى عرض بوربوينت"),
+    # A file's name is the output behind "to" and in front of the source.
+    ("docx", "Create summary.docx from the PDF"), ("docx", "Convert report.pdf to report.docx"),
+    ("docx", "حول الـPDF إلى ملخص.docx"), ("pdf", "حول ميزانية.xlsx الحين PDF"),
+    ("pdf", 'Make "my budget.xlsx" a PDF'), ("pdf", "Export the PDF word for word"), ("docx", "Export it, not PDF, just Word"),
+    ("pdf", "صدر بصيغة PDF من نسخة الوورد"), ("pdf", "حوله إلى PDF مثل نسخة الوورد"), ("pdf", "حوله إلى PDF نفس نسخة الوورد"),
+    # The Word copy exists already; two programs are no conversion.
+    ("", "ارسل نسخة الوورد مع الـPDF لسارة"), ("", "احتاج نسخة وورد وإكسل أصلية لجهازي"),
 ])
 def test_context(target, text):
     _check_format(target, text)
@@ -98,6 +116,10 @@ def test_format_pairs():
     ("Convert beta.xlsx to PDF", "beta.xlsx"), ("Convert both to PDF then remind me tomorrow", "all"),
     ("Convert one of these files to PDF", ""), ("حول واحد من الملفات إلى PDF", ""),
     ("Convert this to both PDF and Excel", ""), ("Convert this to PDF then remind me tomorrow", ""),
+    ("حول الميزانية إلى PDF", "ميزانية.xlsx"), ("حول ميزانيه إلى PDF", "ميزانية.xlsx"),
+    ("Convert beta.docx, not beta.xlsx, to PDF", "beta.docx"), ("Convert this to PDF and send it to them", ""),
+    ("حول الاثنين إلى PDF", "all"), ("حول الملف إلى PDF يوم الاثنين", ""), ("حول الخطة كلها إلى PDF", ""),
+    ("Convert the first of these files to PDF", ""), ("Convert old-alpha to PDF", ""),
 ])
 def test_source(text, source, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "intent_engine_enabled", lambda: True)
@@ -117,3 +139,24 @@ def test_source(text, source, tmp_path, monkeypatch):
             assert "all" in note and "separate" in note and "generate_pdf" in note
         else:
             assert "which file" in note and "ask" in note and "chat" in note and "file_read" not in note
+
+
+@pytest.mark.parametrize(("text", "sent", "used", "words"), [
+    ("Convert a.docx and b.docx to PDF", "a.docx b.docx c.docx", 2, "separate document"),
+    ("Convert my_a.docx, a copy, to PDF", "my_a.docx a.docx", 1, "file_read` on my_a.docx"),
+    ("Please create one PDF from notes.txt and plan.txt and keep all of the headings", "notes.txt plan.txt", 2, "single one"),
+    ("Convert both of these to PDF and keep the headings exactly as they are now", "notes.txt plan.txt", 2, "all the source"),
+    ("Research solar panels, then create a PDF of the results", "notes.txt", 1, "from the report"),
+])
+def test_notes(text, sent, used, words, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "intent_engine_enabled", lambda: True)
+    monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: tmp_path)
+    for name in sent.split():
+        (tmp_path / name).touch()
+    result = classify_turn_sync(text, focus="normal", attachments=[{"filename": name} for name in sent.split()])
+    assert [f.filename for f in result.entities.files] == sent.split()[:used] and words in result.plan_note
+
+
+def test_name_inside_a_longer_name():
+    files = [ResolvedFile(path=name, filename=name) for name in ("report.docx", "my report.docx")]
+    assert named_files(files, "Convert my report.docx to PDF") == files[1:]
