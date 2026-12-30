@@ -183,7 +183,7 @@ CHECKOUTS: dict[str, tuple[str, ...]] = {
         "PgvectorBackend.probe", "PgvectorBackend.search", "PgvectorBackend.similarities",
     ),
     "kazma-core/kazma_core/memory/chat_history.py": (
-        "_id_rows", "_search_postgres", "_texts_of", "checkpoint_message_versions", "conversations_for",
+        "_checkpoint_versions", "_id_rows", "_search_postgres", "_texts_of", "conversations_for",
         "sessions_changed_since", "threads_containing",
     ),
     "kazma-core/kazma_core/memory/health.py": (

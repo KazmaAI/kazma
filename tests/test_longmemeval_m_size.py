@@ -156,7 +156,10 @@ def test_size_does_not_retrieve_or_answer(lme, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(lme, "_private_data_folder", lambda: None)
     stub = _Stub()
     monkeypatch.setattr("kazma_core.memory.embedder.get_embedder", lambda: stub)
-    assert lme.main(["size", "--data", str(tmp_path), "--sample", "2"]) == 0
+    monkeypatch.setattr(lme, "SPLIT", tmp_path / "split.json")
+    monkeypatch.setattr(lme, "LOOKS", tmp_path / "looks.json")
+    lme.SPLIT.write_text('{"dev":["q1"],"report":["q2"]}')
+    assert lme.main(["size", "--data", str(tmp_path), "--sample", "2", "--look", "sizing"]) == 0
     out = capsys.readouterr().out
     assert PLANTED not in out
     report = json.loads(out)

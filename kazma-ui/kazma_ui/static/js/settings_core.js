@@ -517,6 +517,7 @@
             enabled: false,
             tts_reply: true,
             stt_provider: 'openai',
+            cloud_when_local_unavailable: false,
             stt_model: 'default',
             stt_base_url: '',
             tts_provider: 'edgetts',

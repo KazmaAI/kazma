@@ -352,7 +352,8 @@ async def _write(items: list[dict[str, Any]], facts: Path, folder: Path, model: 
             out["unwritten"] += 1
             print(f"  {qid}: {stats}", flush=True)
             return
-        done.write_text(json.dumps(stats, ensure_ascii=False) + "\n", encoding="utf-8")
+        await asyncio.to_thread(done.write_text, json.dumps({"split": item.get("split"), **stats},
+                                                            ensure_ascii=False) + "\n", encoding="utf-8")
         out["written"] += 1
         print(f"  {qid}: {({k: v for k, v in stats.items() if k != 'written_with'})}", flush=True)
 
@@ -420,13 +421,12 @@ def _replies(folder: Path, model: str | None) -> int | None:
         return sum(1 for line in f if line.strip())
 
 
-def write_evidence(data: Path, facts: Path, label: str, out: Path, questions: str = "pilot",
+def write_evidence(data: Path, facts: Path, label: str, out: Path, ids: list[str],
                    answers: list[str] | None = None, answers_note: str = "") -> dict[str, Any]:
     """The written run's evidence file (``docs/audits/evidence/memory_ingestion``):
     per question the stores' counts, the sweep's, and each block's
     (:func:`compare_blocks`). It holds ids, counts and booleans only."""
     folder = written_folder(data, label)
-    ids = pilot.pilot_ids(questions)
     blocks = {r["id"]: r for r in compare_blocks(data, facts, folder, ids)}
     usage = json.loads((folder / "usage.json").read_text(encoding="utf-8")) if (folder / "usage.json").is_file() else {}
     rows = []
@@ -445,6 +445,7 @@ def write_evidence(data: Path, facts: Path, label: str, out: Path, questions: st
                      "sweep": {k: steps["summaries"].get(k, 0) for k in ("weeks", "rollups", "tasks", "weeks_left")},
                      "blocks": {n: blocks[qid][n] for n in ("written", "facts", "episodes")}})
     evidence = {
+        "split": bench.split_name(ids),
         "what": "The memory plan's W6 step 5: each question's memory as Kazma writes it (written), the facts "
                 "store alone (facts) and the episodes alone (episodes); per question the stores' counts, the "
                 "summaries sweep's, and each block's memories, lines, tokens and whether the answer's words are "
@@ -483,18 +484,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--answers", nargs="*", default=[], help="with --evidence: the answer runs' result files")
     p.add_argument("--answers-note", default="", help="with --evidence: what blocks the answers were asked on")
     args = p.parse_args(argv)
+    command = f"written --facts {args.facts} --label {args.label}" + (" --evidence" if args.evidence else "")
+    ids = bench.authorize(pilot.pilot_ids(args.questions), args.look, command, limit=args.limit,
+                          extra=pilot.resume_ids(written_folder(args.data, args.label)))
     if args.evidence is not None:
         bench._private_data_folder()
         bench._limit_cpu_threads()
         facts = args.data / "cache" / "facts-pilot" / args.facts
-        made = write_evidence(args.data, facts, args.label, args.evidence, args.questions, args.answers,
+        made = write_evidence(args.data, facts, args.label, args.evidence, ids, args.answers,
                               args.answers_note)
         print(f"wrote {args.evidence}: {len(made['questions'])} questions, "
               f"{sum(r['changed'] for r in made['questions'])} blocks changed")
         return 0
-    # The report split is looked at only with a reason, logged before
-    # anything is read or asked (§2.2).
-    bench.log_look(args.questions, args.look, f"written --facts {args.facts} --label {args.label}")
     if not args.base_url:
         p.error("--base-url is needed to write")
     pilot.check_spend_args(p.error, args.prices, args.stop_usd)
@@ -516,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     for sub in ("stores", "done"):
         (folder / sub).mkdir(parents=True, exist_ok=True)
     by_id = {str(x["question_id"]): x for x in bench.load(args.data)}
-    items = [by_id[q] for q in pilot.pilot_ids(args.questions)[: args.limit or None]]
+    items = [dict(by_id[q], split=bench.split_name([q])) for q in ids]
     spend = pilot.Spend(tuple(args.prices) if args.prices else None, args.stop_usd)
     model = pilot.CachedModel(LLMProvider(LLMConfig(base_url=args.base_url, api_key=key, model=args.model)),
                               folder / f"replies-{args.model}.jsonl", spend)
@@ -531,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         embedder.save()
-    (folder / "usage.json").write_text(json.dumps({"model": args.model, "this_run": model.usage, **counts,
+    (folder / "usage.json").write_text(json.dumps({"split": bench.split_name(ids), "model": args.model, "this_run": model.usage, **counts,
                                                    "usd_all_runs": round(spend.usd, 4)}, indent=1) + "\n",
                                        encoding="utf-8")
     print("questions", counts, "usage this run", model.usage, f"${spend.usd:.4f} all runs")

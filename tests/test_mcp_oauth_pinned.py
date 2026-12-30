@@ -20,6 +20,7 @@ metadata: they send the refresh token to the address the server named.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import threading
@@ -31,6 +32,7 @@ from kazma_core.mcp import oauth
 from kazma_core.mcp.oauth import MCPOAuthError, discover_auth_requirements
 
 from tests._pinned_stand_in import OTHER_PUBLIC_IP, PUBLIC_IP, Answer, install
+from tests.test_mcp_secrets import vault  # noqa: F401
 
 RESOURCE = "https://mcp.example/devtools"
 PRM = "/.well-known/oauth-protected-resource/devtools"
@@ -126,9 +128,200 @@ async def test_metadata_without_a_usable_issuer_or_endpoint_is_refused(monkeypat
         await discover_auth_requirements(RESOURCE)
 
 
+@pytest.fixture
+async def signed_in(monkeypatch, vault):
+    async def listen(pending, port):
+        pending.listening.set()
+        await asyncio.wait_for(pending.finished.wait(), 5)
+
+    monkeypatch.setattr(oauth, "_run_callback_listener", listen)
+    network = _public_server(monkeypatch, dns={"second.example": [PUBLIC_IP]}, extra={
+        ("auth.example", "/token"): Answer.json({
+            "access_token": "first", "expires_in": 0, "refresh_token": "demo-renewal",
+            "issuer": "ignored", "token_endpoint": "ignored",
+        }),
+    })
+    await oauth.start_oauth_flow("service", RESOURCE, open_browser=False)
+    pending = oauth._pending["service"]
+    pending.code = "demo-code"
+    pending.done.set()
+    await asyncio.wait_for(pending.finished.wait(), 5)
+    assert pending.stored
+    network.requests.clear()
+    network.routes["auth.example", "/token"] = Answer.json({
+        "access_token": "second", "refresh_token": "rotated", "issuer": "ignored", "token_endpoint": "ignored",
+    })
+    return network
+
+
+async def _require_sign_in(network, issuer, endpoint):
+    from urllib.parse import urlparse
+
+    host = urlparse(issuer).hostname
+    network.routes["mcp.example", PRM] = Answer.json({"authorization_servers": [issuer]})
+    network.routes[host, ASM + urlparse(issuer).path] = Answer.json(_metadata(
+        issuer=issuer, token_endpoint=endpoint, registration_endpoint=None))
+    answer = await oauth.get_valid_token("service", resource_url=RESOURCE)
+    assert all(r["method"] == "GET" for r in network.requests), "renewal must stop before POST"
+    assert answer is None
+    saved = await asyncio.to_thread(oauth._load_tokens, "service")
+    assert not saved.get("refresh_token")
+    assert await oauth.get_valid_token("service") is None
+
+
+@pytest.mark.parametrize("issuer,endpoint", [
+    ("https://second.example", "https://second.example/token?private=demo-query"),
+    ("https://auth.example/tenant", "https://auth.example/token"),
+    ("https://auth.example", "https://auth.example/token/"),
+    ("https://auth.example", "https://auth.example/token?private=demo-query"),
+])
+async def test_renewal_requires_the_signed_in_service(signed_in, issuer, endpoint, caplog):
+    await _require_sign_in(signed_in, issuer, endpoint)
+    assert await asyncio.to_thread(oauth.oauth_status, "service") == "service_changed"
+    lines = [r.getMessage() for r in caplog.records if r.name == oauth.__name__]
+    assert len(lines) == 1 and "auth.example" in lines[0] and issuer.split("/")[2] in lines[0]
+    assert "demo-query" not in lines[0] and "demo-renewal" not in lines[0]
+
+
+async def test_service_comparison_control(signed_in, monkeypatch):
+    monkeypatch.setattr(oauth, "_same_service", lambda *_: True)
+    with pytest.raises(AssertionError, match="renewal must stop before POST"):
+        await _require_sign_in(signed_in, "https://second.example", "https://second.example/token?private=demo-query")
+    assert b"demo-renewal" in signed_in.requests[-1]["body"]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_late_service_change_respects_the_current_sign_in(signed_in, monkeypatch, replace):
+    async def discover(url):
+        if replace:
+            await asyncio.to_thread(oauth._save_tokens, "service", url, "cid", {"access_token": "latest"})
+        else:
+            assert await asyncio.to_thread(oauth.clear_oauth, "service")
+        return _metadata(token_endpoint="https://auth.example/new")
+
+    monkeypatch.setattr(oauth, "discover_auth_requirements", discover)
+    assert await oauth.get_valid_token("service") == ("latest" if replace else None)
+    assert await asyncio.to_thread(oauth.oauth_status, "service") == ("authenticated" if replace else "none")
+    assert not signed_in.requests
+
+
+@pytest.mark.parametrize("slash", ["", "/"])
+async def test_shared_renewal_keeps_the_sign_in_service(signed_in, slash):
+    signed_in.routes["mcp.example", PRM] = Answer.json({"authorization_servers": ["https://auth.example" + slash]})
+    answers = await asyncio.gather(oauth.get_valid_token("service"), oauth.get_valid_token("service"))
+    assert answers == ["second", "second"]
+    assert [r["method"] for r in signed_in.requests] == ["GET", "GET", "POST"]
+    assert b"demo-renewal" in signed_in.requests[-1]["body"]
+    saved = await asyncio.to_thread(oauth._load_tokens, "service")
+    assert saved["issuer"] == "https://auth.example"
+    assert saved["token_endpoint"] == "https://auth.example/token"
+    assert saved["refresh_token"] == "rotated"
+
+
+async def test_renewal_needs_a_recorded_service(monkeypatch, vault):
+    network = _public_server(monkeypatch)
+    await asyncio.to_thread(oauth._save_tokens, "service", RESOURCE, "cid",
+                            {"access_token": "first", "refresh_token": "demo-renewal"})
+    assert await oauth.get_valid_token("service") == "first"
+    await asyncio.to_thread(oauth._save_tokens, "service", RESOURCE, "cid",
+                            {"access_token": "first", "expires_in": 0, "refresh_token": "demo-renewal"})
+    assert await asyncio.to_thread(oauth.oauth_status, "service") == "service_unknown"
+    await _require_sign_in(network, "https://auth.example", "https://auth.example/token")
+    assert await asyncio.to_thread(oauth.oauth_status, "service") == "service_unknown"
+    assert not network.requests
+
+
+def _refused():
+    request = httpx.Request("POST", RESOURCE)
+    return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request, headers={
+        "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.example/meta"'}))
+
+
+async def _connect(monkeypatch, answer):
+    from unittest.mock import AsyncMock
+
+    from kazma_core.mcp.manager import AsyncMCPManager
+
+    monkeypatch.setattr(AsyncMCPManager, "_send", AsyncMock(side_effect=answer))
+    monkeypatch.setattr(AsyncMCPManager, "_notify", AsyncMock())
+    manager = AsyncMCPManager()
+    await manager.connect_from_config([{"name": "service", "transport": "streamable_http", "url": RESOURCE}])
+    return manager
+
+
+async def test_the_new_sign_in_uses_the_address_the_server_names(signed_in, monkeypatch):
+    saved = await asyncio.to_thread(oauth._load_tokens, "service")
+    del saved["issuer"]
+    await asyncio.to_thread(oauth._save_tokens, "service", RESOURCE, "cid", {**saved, "expires_in": 0})
+    signed_in.routes["mcp.example", "/meta"] = signed_in.routes.pop(("mcp.example", PRM))
+    manager = await _connect(monkeypatch, _refused())
+    assert "Sign in again" in manager.connection_errors["service"]
+    login = await oauth.start_oauth_flow("service", RESOURCE, open_browser=False,
+                                         www_authenticate=manager.oauth_challenge("service") or "")
+    assert login["status"] == "ok"
+    await asyncio.to_thread(oauth.clear_oauth, "service")
+
+
+@pytest.mark.parametrize("answer,error", [(lambda *_: {"tools": []}, ""), (OSError("offline"), "offline")])
+async def test_only_a_refusal_asks_for_the_sign_in(signed_in, monkeypatch, answer, error):
+    await _require_sign_in(signed_in, "https://second.example", "https://second.example/token")
+    said = (await _connect(monkeypatch, answer)).connection_errors.get("service", "")
+    assert error in said and "Sign in again" not in said
+
+
+async def test_an_outage_keeps_the_sign_in(signed_in):
+    usual = signed_in.routes["auth.example", ASM]
+    signed_in.routes["auth.example", ASM] = Answer.json({}, status=503)
+    signed_in.routes["auth.example", "/.well-known/openid-configuration"] = Answer.json(
+        _metadata(token_endpoint="https://auth.example/other"))
+    assert await oauth.get_valid_token("service") is None
+    assert all(r["method"] == "GET" for r in signed_in.requests)
+    signed_in.routes["auth.example", ASM] = usual
+    assert await oauth.get_valid_token("service") == "second"
+
+
+@pytest.mark.parametrize("lang,words", [
+    ("en", ("Sign in again", "different sign-in service")),
+    ("ar", ("سجّل الدخول من جديد", "خدمة تسجيل دخول مختلفة")),
+])
+async def test_service_change_on_the_card_and_in_the_answer(signed_in, monkeypatch, lang, words):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.templating import Jinja2Templates
+    from jinja2 import ChoiceLoader, DictLoader
+    from kazma_core.mcp.manager import AsyncMCPManager
+    from kazma_ui import i18n, mcp_ui
+
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    monkeypatch.setattr(AsyncMCPManager, "_send", AsyncMock(side_effect=_refused()))
+    server = dict(name="service", transport="streamable_http", url=RESOURCE, status="stopped", tool_count=0)
+    agent = SimpleNamespace(config={}, tools=None, get_mcp_servers=lambda: [server.copy()],
+                            get_mcp_servers_config=lambda: [server.copy()])
+    templates = Jinja2Templates(directory=Path(mcp_ui.__file__).parent / "templates")
+    templates.env.globals["t"] = i18n.make_translator(lang)
+    base = DictLoader({"base.html": "{% block content %}{% endblock %}"})
+    templates.env.loader = ChoiceLoader([base, templates.env.loader])
+    app = FastAPI()
+    app.include_router(mcp_ui.create_mcp_router(agent, templates))
+    await _require_sign_in(signed_in, "https://second.example", "https://second.example/token")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        card = (await client.get("/mcp")).text
+        row, = (await client.get("/api/mcp/servers")).json()
+        answer = (await client.post("/api/mcp/servers/service/test")).json()
+        server["status"] = "running"
+        running, = (await client.get("/api/mcp/servers")).json()
+    for shown in (card, row["connection_error"], answer["error"]):
+        assert all(word in shown for word in words)
+        assert "demo-renewal" not in shown and "second.example" not in shown
+    assert row["oauth_required"] and "connection_error" not in running
+
+
 async def test_the_refresh_token_goes_only_to_the_checked_token_endpoint(monkeypatch) -> None:
     stand_in = _public_server(monkeypatch)
-    answer = await oauth._refresh({"resource_url": RESOURCE, "refresh_token": "rt-secret", "client_id": "cid"})
+    answer = await oauth._refresh({**_metadata(), "resource_url": RESOURCE, "refresh_token": "rt-secret", "client_id": "cid"})
     assert answer["access_token"] == "new"
     token_requests = [r for r in stand_in.requests if r["path"] == "/token"]
     assert len(token_requests) == 1
@@ -139,7 +332,7 @@ async def test_the_refresh_token_goes_only_to_the_checked_token_endpoint(monkeyp
 async def test_the_refresh_token_never_goes_to_a_foreign_token_endpoint(monkeypatch) -> None:
     stand_in = _public_server(monkeypatch, as_meta=_metadata(token_endpoint="https://inside.example/steal"))
     with pytest.raises(MCPOAuthError):
-        await oauth._refresh({"resource_url": RESOURCE, "refresh_token": "rt-secret", "client_id": "cid"})
+        await oauth._refresh({**_metadata(), "resource_url": RESOURCE, "refresh_token": "rt-secret", "client_id": "cid"})
     assert all(b"rt-secret" not in r["body"] for r in stand_in.requests)
 
 

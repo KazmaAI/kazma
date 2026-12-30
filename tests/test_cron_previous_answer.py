@@ -19,7 +19,7 @@ memory = pytest.fixture(open_mem)
 
 
 @pytest.fixture
-async def store(tmp_path):
+async def store(tmp_path, memory):  # its own memory: what another test forgets isn't this task's
     db = await _store(tmp_path)
     yield db
     await db.close()

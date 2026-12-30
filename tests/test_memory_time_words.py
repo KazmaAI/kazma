@@ -244,12 +244,11 @@ def test_the_same_letters_are_not_a_period(question):
     assert _read(question) is None, question
 
 
-def test_a_month_after_min_is_the_month_not_one_month_ago():
-    """من is not قبل: "من شهر أغسطس" is August, and "آخر شهر أغسطس" is too."""
-    august = (_day(2026, 8, 1), _day(2026, 9, 1))
-    for question in ("وين كنت ساكن من شهر أغسطس؟", "شنو تكلمنا عنه آخر شهر أغسطس؟"):
+def test_from_august_and_the_end_of_august():
+    for question, end in (("وين كنت ساكن من شهر أغسطس؟", NOW + 1),
+                          ("شنو تكلمنا عنه آخر شهر أغسطس؟", _day(2026, 9, 1))):
         ask = _read(question)
-        assert ask is not None and (ask.start, ask.end) == august, question
+        assert ask is not None and (ask.start, ask.end) == (_day(2026, 8, 1), end), question
 
 
 @pytest.mark.parametrize("arabic", [

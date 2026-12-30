@@ -105,6 +105,7 @@ class OAuthPending:
     error: str | None = None
     #: The MCP server this login is for (where the token request may go).
     place: "_ServerPlace | None" = None
+    issuer: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +338,9 @@ async def _authorization_server_metadata(issuer: str, place: _ServerPlace) -> di
     for address in _metadata_addresses(issuer):
         r = await _oauth_request("GET", address, place, "OAuth authorization-server metadata address")
         if r.status_code == 200:
-            return _json_answer(r, "OAuth authorization-server metadata address")
+            found = _json_answer(r, "OAuth authorization-server metadata address")
+            # An address before this one was down: this answer is not proof of a change.
+            return {**found, "outage": any(s == "429" or s >= "500" for s in statuses)}
         if r.status_code in (301, 302, 303, 307, 308):
             raise MCPOAuthError(
                 "The OAuth authorization-server metadata address answered with a "
@@ -361,6 +364,7 @@ async def discover_auth_requirements(
         {
             "resource_metadata_url": str,
             "issuer": str,
+            "outage": bool,
             "authorization_endpoint": str,
             "token_endpoint": str,
             "registration_endpoint": str | None,
@@ -442,6 +446,7 @@ async def discover_auth_requirements(
     return {
         "resource_metadata_url": resource_meta_url,
         "issuer": issuer,
+        "outage": as_meta["outage"],
         "authorization_endpoint": endpoints["authorization_endpoint"] or "",
         "token_endpoint": endpoints["token_endpoint"] or "",
         "registration_endpoint": endpoints["registration_endpoint"],
@@ -620,6 +625,7 @@ async def start_oauth_flow(
         code_verifier=verifier,
         redirect_uri=redirect_uri,
         client_id=client_id,
+        issuer=endpoints.get("issuer", ""),
         token_endpoint=endpoints["token_endpoint"],
         scopes=scopes,
         listener_port=listener_port,
@@ -758,8 +764,6 @@ def _save_tokens(
     tokens: dict[str, Any],
     expected: dict[str, Any] | None = None, *, login: OAuthPending | None = None,
 ) -> dict[str, Any] | None:
-    from kazma_core.config_store import get_config_store
-
     record = {
         "access_token": tokens.get("access_token", ""),
         "refresh_token": _token_in(tokens, "refresh_token"),
@@ -769,8 +773,25 @@ def _save_tokens(
         "expires_at": time.time() + _lifetime(tokens.get("expires_in")) - 60.0,
         "token_type": tokens.get("token_type", "Bearer"),
     }
+    if login:
+        record.update(issuer=login.issuer, token_endpoint=login.token_endpoint)
+    elif expected:
+        record.update(issuer=expected.get("issuer"), token_endpoint=expected.get("token_endpoint"))
+    try:
+        if not _write_record(server_name, record, expected, login):
+            return None
+    except Exception:  # noqa: BLE001
+        logger.warning("[MCP-OAuth] failed to persist token for '%s'", server_name)
+    return record
+
+
+def _write_record(server_name: str, record: dict[str, Any], expected: dict[str, Any] | None,
+                  login: OAuthPending | None = None) -> bool:
+    from kazma_core.config_store import get_config_store
+
     key = _config_key(server_name)
     store = get_config_store()
+    encoded = json.dumps(record)
 
     def replace(raw: Any) -> str:
         from kazma_core.config_store import is_vault_ref
@@ -778,21 +799,19 @@ def _save_tokens(
             raw = store._resolve_vault_value(key, raw, migrate=False)
         if not raw or json.loads(raw) != expected:
             raise MCPOAuthError("Sign-in changed")
-        return json.dumps(record)
+        return encoded
 
     try:
         with _writes:
             if login and _pending.get(server_name) is not login:
-                return None
+                return False
             if expected is None:
-                store.set(key, json.dumps(record))
-            else:
-                store.atomic_update(key, replace)
+                store.set(key, encoded)
+            elif store.atomic_update(key, replace) != encoded:
+                raise OSError("MCP sign-in write refused")
     except MCPOAuthError:
-        return None
-    except Exception:  # noqa: BLE001
-        logger.warning("[MCP-OAuth] failed to persist token for '%s'", server_name)
-    return record
+        return False
+    return True
 
 
 def _load_tokens(server_name: str) -> dict[str, Any] | None:
@@ -807,9 +826,41 @@ def _load_tokens(server_name: str) -> dict[str, Any] | None:
         return None
 
 
+class _SignInRequired(MCPOAuthError):
+    def __init__(self, issuer: str = "") -> None:
+        super().__init__("service_changed" if issuer else "service_unknown")
+        self.issuer = issuer
+
+
+def _has_service(record: dict[str, Any]) -> bool:
+    return bool(_token_in(record, "issuer") and _token_in(record, "token_endpoint"))
+
+
+def _same_service(record: dict[str, Any], endpoints: dict[str, Any]) -> bool:
+    return (record["issuer"].rstrip("/") == endpoints["issuer"].rstrip("/")
+            and record["token_endpoint"] == endpoints["token_endpoint"])
+
+
+def _require_login(server_name: str, record: dict[str, Any], reason: _SignInRequired) -> None:
+    marker = {"resource_url": record["resource_url"], "reauth": reason.message}
+    if not _write_record(server_name, marker, record):
+        return
+    if reason.issuer:
+        logger.warning("[MCP-OAuth] sign-in service changed from %r to %r",
+                       urlparse(record["issuer"]).hostname, urlparse(reason.issuer).hostname)
+    else:
+        logger.warning("[MCP-OAuth] sign in again to record the sign-in service")
+
+
 async def _refresh(pending_record: dict[str, Any]) -> dict[str, Any] | None:
+    if not _has_service(pending_record):
+        raise _SignInRequired()
     resource_url = pending_record["resource_url"]
     endpoints = await discover_auth_requirements(resource_url)
+    if not _same_service(pending_record, endpoints):
+        if endpoints.get("outage"):
+            raise MCPOAuthError("The sign-in service did not answer in full")
+        raise _SignInRequired(endpoints["issuer"])
     # The refresh token goes only where discovery allows a token request:
     # an https public address on the issuer's origin (or the owner's own
     # server), pinned, never a redirect.
@@ -853,7 +904,11 @@ async def get_valid_token(server_name: str, *, resource_url: str | None = None) 
     async def renew() -> dict[str, Any] | None:
         try:
             if await asyncio.to_thread(_load_tokens, server_name) == record:
-                refreshed = await _refresh(record)
+                try:
+                    refreshed = await _refresh(record)
+                except _SignInRequired as reason:
+                    await asyncio.to_thread(_require_login, server_name, record, reason)
+                    return None
                 if refreshed:
                     return await asyncio.to_thread(_save_tokens, server_name, record["resource_url"],
                                                    record["client_id"], {**record, **refreshed}, record)
@@ -927,10 +982,27 @@ def clear_oauth(server_name: str, *, store=None) -> bool:
             return False
 
 
-def oauth_status(server_name: str) -> str:
-    """``"authenticated"`` | ``"pending"`` | ``"none"`` for the UI badge."""
+def oauth_status(server_name: str, *, resource_url: str | None = None) -> str:
+    """The sign-in state or the reason a new sign-in is needed."""
     pending = _pending.get(server_name)
     if pending and not pending.done.is_set():
         return "pending"
     record = _load_tokens(server_name)
-    return "authenticated" if record and record.get("access_token") else "none"
+    if not record or (resource_url is not None and not _same_resource(record.get("resource_url"), resource_url)):
+        return "none"
+    if record.get("reauth") in ("service_changed", "service_unknown"):
+        return record["reauth"]
+    if record.get("refresh_token") and not _has_service(record) and time.time() >= float(record.get("expires_at", 0)):
+        return "service_unknown"
+    return "authenticated" if record.get("access_token") else "none"
+
+
+def sign_in_message(status: str) -> str:
+    """The same advice on the server card and when connecting."""
+    from kazma_core.config_store import _said
+
+    if status == "service_changed":
+        return _said("mcp.service_changed", "Sign in again. The server now names a different sign-in service.")
+    if status == "service_unknown":
+        return _said("mcp.service_unknown", "Sign in again. This saved sign-in does not say which service issued it.")
+    return ""

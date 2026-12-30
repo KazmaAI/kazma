@@ -310,6 +310,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("registry.active_model", SETTING, "the model chosen"),
     KeyRule("registry.active_provider", SETTING, "the provider chosen"),
     KeyRule("safety.", SETTING, "approval and safety settings"),
+    KeyRule("safety.cloud_when_local_unavailable", SETTING, "permission to use cloud services"),
     KeyRule("shortcuts", SETTING, "keyboard shortcuts"),
     KeyRule("skills.", SETTING, "skills switched on or off, and their settings"),
     KeyRule("swarm.output_target", SETTING, "where swarm results go"),
