@@ -373,7 +373,7 @@ class MCPClient:
         # full path (including the extension) is passed. Mirrors the fix in
         # mcp/manager.py; no-op on Linux/macOS.
         if sys.platform == "win32":
-            resolved = await asyncio.to_thread(shutil.which, command[0], path=env.get("PATH"))
+            resolved = await asyncio.to_thread(lambda: shutil.which(command[0], path=env.get("PATH")))
             if resolved:
                 command[0] = resolved
 

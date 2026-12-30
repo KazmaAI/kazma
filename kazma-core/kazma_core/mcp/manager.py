@@ -1787,7 +1787,7 @@ class AsyncMCPManager:
                 import shutil as _shutil
                 import os as _os  # must be bound before `if resolved:` (PATH prepend)
 
-                resolved = await asyncio.to_thread(_shutil.which, command[0])
+                resolved = await asyncio.to_thread(lambda: _shutil.which(command[0]))
                 if not resolved and command[0].lower() in ("npx", "npx.cmd"):
                     # Node updates can leave PATH pointing at a removed
                     # install dir (2026-09-03: npx vanished machine-wide
