@@ -192,7 +192,7 @@ def _users_words(text: str | None) -> str:
 
 # Keep separators inside a quantity, clock or numeric date. Search tokens
 # alone would make 7.5 support 7, 5 and (with the marks dropped) 75.
-_FIGURE = re.compile(r"(?<!\d[.:/٫-])(?<!\w)(-?\d++(?:[.:/٫-]\d++)++|-\d++)(?!\w)")
+_FIGURE = re.compile(r"(?<!\d[.:/٫-])(?<!\w)(-?\d++(?:[.:/٫-]\d++)++|-\d++)(?!_)")
 _GROUP = re.compile(r"(?<=\d)[,٬،](?=\d{3}(?!\d))")
 _STREET_SUFFIX = {"st": "street", "rd": "road", "ave": "avenue", "blvd": "boulevard"}
 
@@ -269,7 +269,7 @@ def _evidence(text: str, names: frozenset[str] | None) -> tuple[set[str], dict[t
     light = _GROUP.sub("", fold_keeping_word_ends(text)).replace("٫", ".")
     segments = _FIGURE.split(light)
     evidence = set(segments[1::2])
-    words = _counts(text_words(_DOM_EN.sub(r"\1", " ".join(segments[::2]))))
+    words = _counts(text_words(re.sub(r"(?<=\d)(?=[^\W\d_]{2})", " ", _DOM_EN.sub(r"\1", " ".join(segments[::2])))))
     # A capitalized name can include a search stopword or end in s.
     # Check the end separately: a trailing digit must not force a rescan
     # from every capital in a long run.
@@ -305,8 +305,8 @@ def _evidence(text: str, names: frozenset[str] | None) -> tuple[set[str], dict[t
             for neighbor in labels:
                 for number in numbers:
                     if number.isdigit() and not neighbor.isdigit():
-                        # 14 March 2027 and March 14, 2027.
-                        position = 0 if neighbor.startswith("month:") else side
+                        # 14 March 2027 and March 14, 2027: the day and the year apart.
+                        position = 2 + (len(number) > 2) if neighbor.startswith("month:") else side
                         adjacent.setdefault((neighbor, position), set()).add(number)
         previous = current
         evidence.update(current)
@@ -899,32 +899,35 @@ HOME_AFTER_PLACE = re.compile(r"(?: (?:is (?:my|our) home|and (?:i|we) live ther
 
 _REPLACEMENT = re.compile(r"\b(?:i mean|i meant|اقصد|قصدي|اعني|بل)\b")
 _CLAUSE = re.compile(r"[^.,،;؛!?؟\n]++[.,،;؛!?؟\n]*")
+# Names of a fact that a denied sentence states: "I can't eat nuts" is allergic_to.
+_DENIAL_NAMES = re.compile(r"(?:^|_)(?:not|no|never|dislike|hate|avoid|allergic|intolerant)(?=s?(?:_|$))")
 
 
 def _affirmed(mine: str) -> str:
     """Exclude denials and the clause immediately taken back, keeping
     unrelated sentences. Only the user's words can correct their claim.
     """
-    from kazma_core.memory.clause_subject import _NOW_AGAIN, _TOKEN_RE, _negates, _plain_word
+    from kazma_core.memory.clause_subject import _AR_SPEAKER, _NOW_AGAIN, _TOKEN_RE, _negates, _plain_word
     from kazma_core.memory.event_text import corrects
+    from kazma_core.memory.own_words import _SUBJECT_I, THAT_I_AR
     from kazma_core.memory.query_terms import content_terms
 
+    speaker = _SUBJECT_I | THAT_I_AR | _AR_SPEAKER | {"my", "our"}
     # Use just the denial part of the present-tense reader. A future plan
-    # is still something the person said. Keep punctuation and case.
+    # is still the person's. Keep punctuation and case. A new "I" ends a denial ("Don't forget I ...").
     tokens = list(_TOKEN_RE.finditer(mine))
     raw = [match.group() for match in tokens]
     kept: list[str] = []
-    start = 0
-    denied = False
+    start = denied = 0
     for i, match in enumerate(tokens):
         token = raw[i]
         following = raw[i + 1] if i + 1 < len(raw) else ""
-        if token in ".,،;؛!?؟\n" or _plain_word(token, _NOW_AGAIN):
-            denied = False
+        if token in ".,،;؛!?؟\n" or _plain_word(token, _NOW_AGAIN) or (0 < denied < i and _plain_word(token, speaker)):
+            denied = 0
         elif _negates(token, following, raw[i - 1] if i else ""):
             if _folded(token) in {"no", "لا"} and _REPLACEMENT.match(_folded(" ".join(raw[i + 1:i + 3]))):
                 continue
-            denied = True
+            denied = i + 1
         if denied:
             kept.append(mine[start:match.start()])
             start = match.end()
@@ -932,7 +935,7 @@ def _affirmed(mine: str) -> str:
 
     clauses: list[str] = []
     previous: list[str] = []
-    pending = False
+    pending = 0
     for match in _CLAUSE.finditer(" ".join(kept)):
         clause = match.group()
         folded = _folded(clause).rstrip(".,،;؛!?؟")
@@ -957,8 +960,12 @@ def _affirmed(mine: str) -> str:
             marker_index = len(folded[:marker.start()].split())
             clause = clause.split(maxsplit=marker_index)[-1]
         elif clauses and (marker or (pending and len(previous) == 2 and words[:2] == previous)
-                          or (corrects(clause) and len(content_terms(clause, digits=True)) <= 1)):
-            clauses.pop()
+                          or (pending == 2 and len(words) <= 2)):
+            clauses[-1] = ", "  # what follows does not open a sentence
+        elif corrects(clause) and len(content_terms(clause, digits=True)) <= 1:
+            # "Sorry, Thursday" puts right, "Sorry, I was away" does not.
+            pending = 1 + clause.rstrip().endswith((",", "،"))
+            continue
         clauses.append(clause)
         previous = words[:2]
         pending = False
@@ -971,22 +978,24 @@ def _address(value: str) -> str:
     from kazma_core.memory.query_terms import text_words
 
     before, comma, tail = value.replace("،", ",").rpartition(",")
-    if not comma or any(c.isdigit() for c in tail) or not 1 <= len(text_words(_folded(tail))) <= 2:
+    words, city = text_words(_folded(before)), text_words(_folded(tail))
+    if not comma or any(c.isdigit() for c in tail) or not 1 <= len(city) <= 2:
         return value
-    words = text_words(_folded(before))
     streets = {*_STREET_SUFFIX, *_STREET_SUFFIX.values(), "شارع"}
-    if len(words) >= 2 and (words[0] in _PLACE_HEADS | {"حي", "شارع"}
+    if len(words) > len(city) and (words[0] in _PLACE_HEADS | {"حي", "شارع"}
                             or (words[0].isdigit() and not streets.isdisjoint(words[1:]))):
         return before.strip()
     return value
 
 
-def users_words_hold(value: str | None, text: str | None, *, names: object = ()) -> bool:
+def users_words_hold(value: str | None, text: str | None, *, names: object = (),
+                     predicate: str = "", most: bool = False) -> bool:
     """Whether the user's own words in *text* (``own_words``: outside its
     fences, its quotations and reported speech) affirm the whole *value*,
     allowing for differences of form. *names*: the space's people's names
     (``speakers.Room.all_names``), each a word that is never a prefix and a
-    tail."""
+    tail. *predicate*: a denied clause states a denial ("dislikes"). *most*: any fact, most of its words."""
+    from kazma_core.memory.clause_subject import _negates
     from kazma_core.memory.own_words import own_words
     from kazma_core.memory.query_terms import _EN_STOPWORDS
 
@@ -998,8 +1007,10 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = ())
         separated = own_words(re.sub(r"(?<=[.!?؟])[ \t]", "\n", original))
         if separated.split() == mine.split():
             mine = separated
-    mine = _affirmed(mine)
     word = _address(str(value or "").strip())
+    denial = _DENIAL_NAMES.search(predicate.lower())  # "I'm not allergic to nuts" states none
+    if not (most or denial and denial[0].strip("_") not in mine.lower() or any(_negates(bit, bit) for bit in word.split())):
+        mine = _affirmed(mine)
     lower = word.lower()
     if word.isascii() and word.isalpha() and (word.istitle() or lower in _EN_STOPWORDS or lower == "mark"):
         # A capital on a sentence opener alone does not establish a name.
@@ -1011,7 +1022,7 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = ())
             lead = mine[max(0, token.start() - 32):token.start()].rstrip(" \t")
             if lead.lower().endswith(("my name is", "call me", "i am", "i'm")):
                 break
-            if lead and lead[-1] not in ".!?\n" and lower not in _EN_STOPWORDS and lower != "mark":
+            if mine == mine.lower() and lower not in _EN_STOPWORDS and lower != "mark":
                 break
             if token.group().istitle() and ((lead and lead[-1] not in ".!?\n")
                                           or mine[token.end():token.end() + 7].lower() == " and i "
@@ -1021,10 +1032,13 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = ())
             return False
     if not word or not mine:
         return False
+    if most and text_holds(value, mine, names=names):
+        return True
     known = _name_words(names)
     if _one_arabic_word(word):
         return _holds_one_word(word, mine, known, personal=True)
-    if not (_FIGURE.search(word) or _FIGURE.search(mine)) and _written_alike(_compact(word), mine, known):
+    joined = "." not in word and sum(map(str.isdigit, word)) >= 7 or not (_FIGURE.search(word) or _FIGURE.search(mine))
+    if joined and _written_alike(_compact(word), mine, known):
         return True
     return _whole(word, mine, known)
 

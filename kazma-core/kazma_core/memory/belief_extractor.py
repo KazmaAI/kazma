@@ -1512,7 +1512,7 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     if not about:
         return method
     before, before_answer = previous or ("", "")
-    if users_words_hold(probe, user_text, names=names) or users_words_hold(probe, before, names=names):
+    if any(users_words_hold(probe, text, names=names, most=True) for text in (user_text, before)):
         return method
     if any(text_holds(probe, text, names=names) for text in (answer_text, before_answer)):
         stats["not_the_users_words"] = stats.get("not_the_users_words", 0) + 1
@@ -1805,7 +1805,8 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names) and _supports_home(
+    if users_words_hold(probe, user_text, names=names, predicate=str(clean.get("predicate") or ""),
+                        most=bool(clean.get("ended"))) and _supports_home(
         str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
     ):
         return method

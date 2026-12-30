@@ -249,18 +249,15 @@ def test_a_value_is_held_by_whole_words_only(value, said, held):
 
 
 @pytest.mark.parametrize(("said", "held", "outside"), [
-    ("I ordered three copper lamps.", "3 copper lamps", "4 copper lamps"),
-    ("طلبت ثلاث لمبات نحاسية.", "٣ لمبات نحاسية", "٤ لمبات نحاسية"),
-    ("I get my keys on June 2.", "2 June keys", "2 May keys"),
-    ("آخذ المفاتيح يوم ٢ يونيو.", "المفاتيح 2 يونيو", "المفاتيح 2 مايو"),
-    ("The local book club meets on Sunday.", "Sunday book club", "Saturday book club"),
-    ("نادي الكتاب يجتمع يوم الأحد.", "نادي الكتاب الأحد", "نادي الكتاب السبت"),
     ("My yoga teacher is Sara Byron.", "yoga teacher Sara Byron", "yoga teacher Sara Bryan"),
     ("مدرسة اليوغا عندي سارة سالم.", "مدرسة اليوغا سارة سالم", "مدرسة اليوغا سارة صالح"),
-    ("I live in Kyoto. No, I mean Osaka.", "Osaka", "Kyoto"),
-    ("ساكن في كيوتو. لا، قصدي أوساكا.", "أوساكا", "كيوتو"),
-    ("i live in seattle.", "Seattle", "Sea"),
-    ("ما أشتغل في الجهراء. أشتغل في حولي.", "حولي", "الجهراء"),
+    ("The local book club meets on Sunday.", "Sunday book club", "Saturday book club"),
+    ("نادي الكتاب يجتمع يوم الأحد.", "نادي الكتاب الأحد", "نادي الكتاب السبت"),
+    ("I ordered three copper lamps.", "3 copper lamps", "4 copper lamps"), ("i live in seattle.", "Seattle", "Sea"),
+    ("آخذ المفاتيح يوم ٢ يونيو.", "المفاتيح 2 يونيو", "المفاتيح 2 مايو"),
+    ("طلبت ثلاث لمبات نحاسية.", "٣ لمبات نحاسية", "٤ لمبات نحاسية"),
+    ("ما أشتغل في الجهراء. أشتغل في حولي.", "حولي", "الجهراء"), ("ساكن في كيوتو. لا، قصدي أوساكا.", "أوساكا", "كيوتو"),
+    ("I get my keys on June 2.", "2 June keys", "2 May keys"), ("I live in Kyoto. No, I mean Osaka.", "Osaka", "Kyoto"),
 ])
 def test_a_page_cannot_supply_part_of_a_personal_value(said, held, outside):
     from kazma_core.memory.belief_extractor import _outside_method
@@ -273,31 +270,47 @@ def test_a_page_cannot_supply_part_of_a_personal_value(said, held, outside):
 
 
 @pytest.mark.parametrize(("value", "said", "held"), [
-    ("القهوة العربية", "أحب القهوه العربيه", True),
-    ("Lisbon", "I live in Lisbon. No, I don't need directions.", True),
-    ("الجهراء", "أسكن في الجهراء. لا، ما أبي توصيل.", True),
-    ("Lisbon", "I live in Lisbon. No, I live in Porto.", False),
-    ("الجهراء", "أسكن في الجهراء. لا، أسكن في السالمية.", False),
-    ("Lisbon", "I live in Lisbon, actually near the river", True),
-    ("Lisbon", "I live in Lisbon. Actually, I live in Porto.", False),
-    ("Lisbon", "I'm not sure about the bus. I live in Lisbon.", True),
-    ("الجهراء", "ما أدري عن الباص. أسكن في الجهراء.", True),
-    ("Shell", "I don't work at BP, I work at Shell", True),
-    ("BP", "I don't work at BP, I work at Shell", False),
-    ("running every morning", "I run every morning", True),
-    ("hiking and swimming", "I love to hike and swim", True),
-    ("win", "I like wine", False),
-    ("the blue house on Main Street", "I live in the blue house on Main St", True),
-    ("شقة 12 الدور 5", "شقتي 12 بالدور 5", True),
-    ("12 Elm Street, New York", "I live at 12 Elm St", True),
-    ("حي النرجس، الرياض ٢", "عنواني الجديد حي النرجس", False),
-    ("wife Sara, three kids", "my wife Sara and our two kids", False),
-    ("Sami, Northwind Clinic", "my doctor is Sami", False),
+    ("the blue house on Main Street", "I live in the blue house on Main St", True), ("2 June", "موعدي ٢ يونيو", True),
+    ("Lisbon", "I live in Lisbon. No, I don't need directions.", True), ("القهوة العربية", "أحب القهوه العربيه", True),
+    ("Lisbon", "I live in Lisbon. Actually, I live in Porto.", False), ("الدوحة", "لا تنسى اني ساكن في الدوحة", True),
+    ("Lisbon", "I'm not sure about the bus. I live in Lisbon.", True), ("+15550101234", "call +1 555-010-1234", True),
+    ("wife Sara, three kids", "my wife Sara and our two kids", False), ("حولي", "ساكن في حولي. آسف، الجهراء.", False),
+    ("Lisbon", "I live in Lisbon. Actually I live in Porto.", False), ("14 March 1988", "born on March 14, 1988", True),
+    ("Lisbon", "I live in Lisbon actually I live in Porto", False), ("tea", "I don't like coffee but I love tea", True),
+    ("Lisbon", "I live in Lisbon, actually near the river", True), ("BP", "I don't work at BP, I work at Shell", False),
+    ("الجهراء", "أسكن في الجهراء. لا، أسكن في السالمية.", False), ("Leeds", "Don't forget that I live in Leeds", True),
+    ("حي النرجس، بنك الراجحي", "عنواني الجديد حي النرجس", False), ("coffee without sugar", "coffee with sugar", False),
+    ("Lisbon", "I live in Lisbon. No, I live in Porto.", False), ("Shell", "I don't work at BP, I work at Shell", True),
+    ("حي النرجس، الرياض ٢", "عنواني الجديد حي النرجس", False), ("hiking and swimming", "I love to hike and swim", True),
+    ("12 Elm Street, New York", "I live at 12 Elm St", True), ("14 May 2019", "From March 2019 to 14 May 2021", False),
+    ("الجهراء", "أسكن في الجهراء. لا، ما أبي توصيل.", True), ("الجهراء", "ما أدري عن الباص. أسكن في الجهراء.", True),
+    ("running every morning", "I run every morning", True), ("Sami, Northwind Clinic", "my doctor is Sami", False),
+    ("Omar", "My son is Omar. Sorry, I was away.", True), ("Tuesday", "On Tuesday. Sorry, Thursday.", False),
+    ("Thursday", "On Tuesday. Sorry, Thursday.", True), ("no sugar", "I take it with no sugar", True),
+    ("5000 dinars", "five thousand dinars", True), ("blood type O", "my blood type is A", False), ("شقة 12 الدور 5", "شقتي 12 بالدور 5", True), ("500 mg daily", "I take 500mg daily", True),
+    ("Osaka", "In Kyoto. No I mean Osaka", True), ("حولي", "ساكن في حولي. السموحة منك.", True),
+    ("1200 dinars", "I pay 1,200 dinars", True), ("4 guests", "Room 4 for 2 guests", False), ("Kyoto", "In Kyoto I mean Osaka", False), ("14 May", "We marry on May 14th", True), ("win", "I like wine", False),
+    ("5 الأحد", "I have 5 on Sunday", True), ("10:30 am", "It is at 10:30am", True), ("سيارة", "ما عندي سيارة", False), ("7.5 kg", "It weighs 75 kg", False), ("سيارة", "سيارتي تعبانة", True),
 ])
 def test_which_words_the_person_affirms(value, said, held):
     from kazma_core.memory.outside_source import users_words_hold
 
     assert users_words_hold(value, said) is held
+
+
+@pytest.mark.parametrize(("value", "name", "said"), [
+    ("fried pork", "dislikes", "I don't eat fried pork"), ("القهوة", "avoids", "ما أشرب القهوة"),
+    ("peanuts", "allergic_to", "Remember I can't eat peanuts")])
+def test_a_denied_or_an_ended_fact_is_the_persons_word(value, name, said):
+    from kazma_core.memory import belief_extractor as reader, outside_relabel, provenance
+    likes, ended = _users(value, "likes")[0], {**_users(value, "likes")[0], "ended": True}
+    filed = [reader._outside_method(fact, "llm_inferred", said, {}, ["page"]) for fact in (*_users(value, name), ended, likes)]
+    assert filed == ["llm_inferred", "llm_inferred", None]
+    assert reader._said_by_the_user(likes, "llm_inferred", said, {}, answer_text=value) == "llm_inferred"
+    assert outside_relabel._from_outside(likes, said, []) is None
+    tool = [provenance.agent_write_source(value, said, read_outside=True, predicate=p) == "outside_text" for p in (name, "likes")]
+    assert tool == [False, True]
+    assert provenance.agent_write_source("nuts", "I'm not allergic to nuts", read_outside=True, predicate="allergic_to") == "outside_text"
 
 
 def test_a_gulf_arabic_statement_beside_a_file_is_the_users(mem):

@@ -158,7 +158,7 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     judged = value if value is not None else " ".join(t for t in texts if t)
     seen = current_outside()
     source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
-                                names=_space_names())
+                                names=_space_names(), predicate="".join(texts[1:2]))
     import re
     import unicodedata
 
@@ -239,7 +239,7 @@ def _checked_fact(
             # Outside text could have put a short word there, so with it only whole words count.
             pieces = [] if outside or scripts(probe) != {"ARABIC"} else fold_keeping_word_ends(probe).split()
             if (outside or comparable) and not (text_holds(probe, note, names=names)
-                                                or users_words_hold(probe, question, names=names)
+                                                or users_words_hold(probe, question, names=names, predicate=predicate, most=not outside)
                                                 or pieces and any(all(attached(w, text) for w in pieces)
                                                                  for text in (note, own_words(question)))):
                 raise RefusedBeforeEffect(_FROM_OUTSIDE if outside else "not in the note or the user's words")

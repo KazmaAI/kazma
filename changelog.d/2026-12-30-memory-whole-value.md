@@ -4,4 +4,4 @@
 
 If you say you ordered three copper lamps and a page says four, Kazma keeps
 your count. It also checks for denials and corrections in the same message.
-An address you gave can still include a short city name after the last comma.
+An address you gave can still include one short last part, such as the city.
