@@ -744,8 +744,8 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
         _waiting_after = _segment_waits(status, evidence)
         if _waiting_after is None:
             problem = None
-        elif not owed and previous != _waiting_after:
-            return False
+        elif previous != _waiting_after and (not owed or owed.get("cause") == _OFF):
+            return False  # also just after archiving came on again: its first copy takes minutes
     if not problem:
         if owed:
             detail = (f"Archiving is on again, but you cannot restore to a time after {_at(gap['since'])} until a new "
@@ -761,9 +761,9 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     told, same = _has_any_sink() != bool(held), bool(owed) and owed.get("cause") == evidence.cause
     if told and same and now - float(owed.get("paged_at") or 0) < REMIND_S:
         return False
-    refused = held and not same and held[0].startswith(evidence.cause)
-    detail = "The latest restore time is unknown." if evidence.last_at is None else \
-        f"You can restore the database only up to {_at(evidence.last_at)}."
+    until = min(gap["since"], evidence.last_at) if gap and evidence.last_at else evidence.last_at  # never past a gap
+    detail = f"You can restore the database only up to {_at(until)}." if until else "The latest restore time is unknown."
+    refused = held and not same and held[0].startswith(evidence.cause or detail)
     logger.warning("[backup] WAL archive: %s", problem)
     receipt = _keep_receipt(owed)
     note_outage_page(_STALE, since=owed["since"] if owed else evidence.last_at or now, cause=evidence.cause)
