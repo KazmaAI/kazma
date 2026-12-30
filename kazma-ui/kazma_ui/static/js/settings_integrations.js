@@ -188,38 +188,83 @@
         /** Another service is chosen: the key in the box is the last one's. */
         onSttProviderChange() {
             this.voiceForm.stt_api_key = '';
-            this.saveVoiceSettings();
-            this.loadSttModels();
+            return this.saveVoiceSettings('stt_provider');
         },
 
-        async saveVoiceSettings() {
-            this.saving = true;
-            const { stt_provider: sentFor, stt_api_key: sentKey } = this.voiceForm;
+        async loadVoiceSettings() {
+            if (this.voiceBusy) return;
+            this.voiceBusy = true;
             try {
-                const resp = await fetch('/api/settings/voice', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                    body: JSON.stringify(this.voiceForm)
-                });
-                if (!resp.ok) {
-                    throw new Error('HTTP ' + resp.status);
-                }
-                // A 200 that says {"ok": false} is a refusal too (KB-S10).
-                const saved = await resp.json().catch(() => ({}));
-                if (saved && (saved.ok === false || saved.status === 'error')) {
-                    throw new Error(window.kazmaErrorText(saved, 'HTTP ' + resp.status));
-                }
-                // The key's box shows what is saved for the service chosen now. A
-                // typed key left in it would be sent again with the next service.
-                if (this.voiceForm.stt_provider === sentFor && this.voiceForm.stt_api_key === sentKey) {
-                    this.voiceForm.stt_api_key = saved.stt_api_key || '';
-                }
-                showToast(_k('settings.int.voice_settings_saved', 'Voice settings saved'), 'success');
-            } catch (e) {
-                showToast(_k('settings.int.failed_to_save_voice_settings', 'Failed to save voice settings: ') + e.message, 'error');
+                this._applyVoiceSettings(await this._fetch('/api/settings/voice'), this.voiceBeforeReload);
             } finally {
-                this.saving = false;
+                this.voiceBusy = false;
             }
+        },
+
+        _applyVoiceSettings(cfg, expected) {
+            const form = this.voiceForm, fields = Object.keys(form);
+            if (!cfg || cfg.ok === false || cfg.status === 'error' ||
+                fields.some(key => typeof cfg[key] !== typeof form[key]) ||
+                ['stt_api_key', 'livekit_api_key', 'livekit_api_secret'].some(key => !['', '********'].includes(cfg[key]))) {
+                this.voiceSaved = null;
+                this.voiceBeforeReload = expected;
+                return false;
+            }
+            const previous = this.voiceSaved;
+            this.voiceSaved = cfg;
+            this.voiceBeforeReload = null;
+            // Compare with the submitted value for this field and the last read for
+            // every other field. Anything else is still being typed.
+            const nextService = expected && form.stt_provider !== expected.stt_provider;
+            const changedService = form.stt_provider !== cfg.stt_provider || form.stt_base_url !== cfg.stt_base_url;
+            for (const key of fields) {
+                if (key === 'stt_api_key' && nextService) continue;
+                if (!expected || form[key] === expected[key] || (key === 'stt_api_key' && changedService))
+                    form[key] = cfg[key];
+            }
+            // A picker left on "Custom" stays open while another field is saved.
+            if (expected?.stt_language !== cfg.stt_language) this._syncSttLanguageType();
+            if (expected?.stt_model !== cfg.stt_model || expected.tts_voice !== cfg.tts_voice) this._syncVoiceTypes();
+            if (previous?.stt_provider !== cfg.stt_provider) this.loadSttModels();
+            if (previous?.tts_provider !== cfg.tts_provider) this.loadVoiceModels();
+            return true;
+        },
+
+        /** Sends the value of now, one after another: a switch pressed while a
+         *  box is being saved waits its turn. */
+        saveVoiceSettings(field) {
+            const form = this.voiceForm, patch = { [field]: form[field] };
+            if (field === 'stt_api_key') patch.stt_key_for = [form.stt_provider, form.stt_base_url];
+            this.voicePending = Promise.resolve(this.voicePending).then(() => this._saveVoiceField(field, patch));
+            return this.voicePending;
+        },
+
+        async _saveVoiceField(field, patch) {
+            const saved = this.voiceSaved;
+            if (!saved || this.voiceBusy || patch[field] === saved[field]) return;
+            const expected = { ...saved, [field]: patch[field] };
+            if (field === 'stt_provider') expected.stt_api_key = '';
+            this.voiceBusy = true;
+            let reply, committed = false;
+            try {
+                reply = await window.kazmaSave('/api/settings/voice', {
+                    method: 'PUT', body: patch,
+                    signal: window.AbortSignal?.timeout?.(8000),
+                });
+            } catch (e) {
+                if (e.body && !e.body.saved) {
+                    this._applyVoiceSettings(saved, expected);
+                    showToast(_k('settings.int.failed_to_save_voice_settings', 'Failed to save voice settings: ') + e.message, 'error');
+                    return;
+                }
+                committed = e.body?.saved;
+            } finally {
+                this.voiceBusy = false;
+            }
+            const loaded = this._applyVoiceSettings(reply, expected);
+            if (loaded || committed) showToast(_k('settings.int.voice_settings_saved', 'Voice settings saved'), 'success');
+            else showToast(_k('settings.voice_save_unknown', 'It’s unclear whether the change was saved. Checking the voice settings again.'), 'error');
+            if (!loaded) await this.loadVoiceSettings();
         },
 
         async loadVoiceModels() {
@@ -229,6 +274,12 @@
             await this._loadList('voiceModels', this._fetch(`/api/voice/voices?provider=${provider}`),
                 loaded => { this.voiceModelsLoaded = loaded; });
             if (!this.voiceModelsLoaded || provider !== (this.voiceForm.tts_provider || 'edgetts')) return;
+            this._syncVoiceTypes();
+        },
+
+        _syncVoiceTypes() {
+            const model = this.voiceForm.stt_model;
+            this.sttModelType = this.sttModelOptions.some(m => m.id === model) ? model : 'custom';
             const cur = String(this.voiceForm.tts_voice || '').toLowerCase();
             if (cur === 'auto') {
                 this.ttsVoiceType = 'auto';
@@ -308,6 +359,7 @@
                 var resp = await fetch(url, { credentials: 'same-origin' });
                 if (resp.ok) {
                     var models = await resp.json();
+                    if (provider !== this.voiceForm.stt_provider) return;
                     var normalized = this._normalizeSttModels(models);
                     if (normalized.length) {
                         this.sttModelOptions = normalized;
@@ -316,21 +368,11 @@
                 } else {
                     console.warn('[Settings] STT models HTTP', resp.status, '— using fallback for', provider);
                 }
-                var ids = this.sttModelOptions.map(function (m) { return m.id; });
-                if (ids.indexOf(this.voiceForm.stt_model) !== -1) {
-                    this.sttModelType = this.voiceForm.stt_model;
-                } else if (this.voiceForm.stt_model && this.voiceForm.stt_model !== 'default') {
-                    this.sttModelType = 'custom';
-                } else if (ids.length) {
-                    this.sttModelType = ids[0];
-                    this.voiceForm.stt_model = ids[0];
-                } else {
-                    this.sttModelType = 'custom';
-                }
             } catch (e) {
                 console.error('[Settings] Failed to load STT models:', e);
                 this.sttModelOptions = this._sttFallbackModels(provider);
             } finally {
+                this._syncVoiceTypes();
                 this.sttModelsLoading = false;
             }
         },
@@ -338,7 +380,7 @@
         onSttModelTypeChange() {
             if (this.sttModelType !== 'custom') {
                 this.voiceForm.stt_model = this.sttModelType;
-                this.saveVoiceSettings();
+                return this.saveVoiceSettings('stt_model');
             }
         },
 
@@ -352,21 +394,20 @@
         _syncSttLanguageType() {
             var code = String(this.voiceForm.stt_language || 'auto').trim().toLowerCase();
             if (!code) code = 'auto';
-            this.voiceForm.stt_language = code;
             this.sttLanguageType = this._sttLanguageCodes().indexOf(code) !== -1 ? code : 'custom';
         },
 
         onSttLanguageTypeChange() {
             if (this.sttLanguageType !== 'custom') {
                 this.voiceForm.stt_language = this.sttLanguageType;
-                this.saveVoiceSettings();
+                return this.saveVoiceSettings('stt_language');
             }
         },
 
         onTtsVoiceTypeChange() {
             if (this.ttsVoiceType !== 'custom') {
                 this.voiceForm.tts_voice = this.ttsVoiceType;
-                this.saveVoiceSettings();
+                return this.saveVoiceSettings('tts_voice');
             }
         },
 

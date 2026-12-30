@@ -510,6 +510,10 @@
         offsiteS3Region: 'us-east-1',
 
         // ── Voice Tab ──
+        voiceSaved: null,
+        voiceBeforeReload: null,
+        voicePending: null,
+        voiceBusy: false,
         voiceForm: {
             enabled: false,
             tts_reply: true,
@@ -975,7 +979,6 @@
                     credentials: 'same-origin',
                     signal: ctrl ? ctrl.signal : undefined,
                 });
-                if (timer) clearTimeout(timer);
                 // NOTE: the global fetch wrapper (auth-guard.js) now owns the
                 // session-expired → /login redirect for 401/403.
                 if (resp.status === 401 || resp.status === 403) return null;
@@ -983,10 +986,13 @@
                 return await resp.json();
             } catch (e) {
                 return null;
+            } finally {
+                if (timer) clearTimeout(timer);
             }
         },
 
         async _loadSecondarySettings() {
+            const voice = this.loadVoiceSettings?.();
             try {
                 const docSettings = await this._fetch('/api/settings/documents');
                 if (docSettings && !docSettings.error) {
@@ -1002,13 +1008,7 @@
                 });
             }
             try {
-                const voiceSettings = await this._fetch('/api/settings/voice');
-                if (voiceSettings) {
-                    Object.assign(this.voiceForm, voiceSettings);
-                    if (typeof this._syncSttLanguageType === 'function') {
-                        this._syncSttLanguageType();
-                    }
-                }
+                await voice;
                 const voiceProvs = await this._fetch('/api/voice/providers');
                 if (voiceProvs) {
                     if (Array.isArray(voiceProvs.stt)) this.voiceProviders.stt = voiceProvs.stt;
@@ -1017,9 +1017,6 @@
                     if (voiceProvs.tts_instead && typeof voiceProvs.tts_instead === 'object') {
                         this.voiceProviders.tts_instead = voiceProvs.tts_instead;
                     }
-                }
-                if (typeof this.loadVoiceModels === 'function') {
-                    await Promise.all([this.loadVoiceModels(), this.loadSttModels()]);
                 }
             } catch (e) {
                 console.error('[Settings] Failed to load voice config:', e);
@@ -1125,7 +1122,7 @@
                 case 'packages': await this.loadPackages(); break;
                 case 'import': break;
                 case 'voice':
-                    await Promise.all([this.loadVoiceModels(), this.loadSttModels()]);
+                    if (this.voiceSaved) await Promise.all([this.loadVoiceModels(), this.loadSttModels()]);
                     break;
                 case 'email':
                     await this.loadEmailStatus();

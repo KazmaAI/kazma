@@ -414,7 +414,7 @@ class ModelDefaultUpdate(BaseModel):
 
 
 class VoiceSettingsUpdate(BaseModel):
-    """Update Voice Subsystem settings."""
+    """Only explicitly supplied fields are writes."""
 
     enabled: bool = False
     # Auto voice-note replies on Telegram/Discord/Slack after a voice inbound.
@@ -434,6 +434,8 @@ class VoiceSettingsUpdate(BaseModel):
     # Read by /api/voice/stt since it shipped, but never settable from the
     # UI — the one field you could not configure was the credential.
     stt_api_key: str = ""
+    # The service and address shown beside a new key. Neither is a write.
+    stt_key_for: tuple[str, str] | None = None
     stt_language: str = "auto"
     tts_output_format: str = "mp3"
     # Live duplex voice. Also used, also had no UI.
