@@ -836,7 +836,7 @@ def register_memory_routes(self: Any) -> None:
         """Approve or reject a pending entity merge. Body: {action: approve|reject}."""
 
         from kazma_core.memory.entity_resolution import decide_entity_merge
-        from kazma_ui.memory_api import _memory_tenant_id, _row_tenant_ok
+        from kazma_ui.memory_api import _memory_tenant_id, _row_tenant_ok, approve_proposal
 
         body = await _json_object(request)
         action = str(body.get("action") or "").strip().lower()
@@ -855,8 +855,7 @@ def register_memory_routes(self: Any) -> None:
                 tid = _memory_tenant_id()
                 scope = None if sees_every_tenant(tid) else tid
                 if approve:
-                    from kazma_ui.memory_api import approve_proposal
-
+                    conn.execute("BEGIN IMMEDIATE")
                     return approve_proposal(conn, merge_id, scope)
                 return decide_entity_merge(conn, merge_id, approve=False, tenant_id=scope)
             except Exception as exc:
@@ -864,6 +863,7 @@ def register_memory_routes(self: Any) -> None:
                 return {"ok": False, "error": safe_error(exc)}
             finally:
                 if conn is not None:
+                    conn.rollback()
                     conn.close()
 
         return await asyncio.to_thread(_decide)

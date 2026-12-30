@@ -482,8 +482,7 @@ def decide_entity_merge(
         if row["source_entity_id"] == row["target_entity_id"]:
             result.update(ok=False, error="self_merge_refused", status="rejected")
         elif approve and source != target:
-            refusal = merge_refusal(conn, source, target, tenant_id=merge_tenant)
-            if refusal:
+            if refusal := merge_refusal(conn, source, target, tenant_id=merge_tenant):
                 return {"ok": False, "error": refusal, "protected": refusal}
             entities = {e["id"]: e for e in conn.execute(
                 "SELECT id,name,aliases_json FROM entities WHERE tenant_id=? AND id IN (?,?)",

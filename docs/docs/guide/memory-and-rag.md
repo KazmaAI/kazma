@@ -114,10 +114,9 @@ Legacy deep-links: `?tab=embedder` → Memory (scroll to embedder); `?tab=connec
 
 ---
 
-Kazma reuses exact names and known spellings. Below the distance set by
-`memory.v2.entity_vector_merge_threshold` (default 0.12), similar names appear
-under **Memory → Suggested joins**. You can join them or keep them separate.
-Facts with only a shared name stay in place. Undo is available briefly after approval.
+Kazma reuses exact names and known spellings. Similar names (a distance below
+`memory.v2.entity_vector_merge_threshold`, default 0.12) wait under **Memory →
+Suggested joins** for you to decide. Facts with only a shared name stay in place.
 
 ## Recall & post-turn
 

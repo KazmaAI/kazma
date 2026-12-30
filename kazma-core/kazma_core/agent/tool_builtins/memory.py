@@ -887,6 +887,7 @@ def register_memory_tools(registry: Any) -> None:
             return f"Error: memory_merge_entities failed — {exc}"
         finally:
             if conn is not None:
+                conn.rollback()
                 conn.close()
     def _mem_link_entities(
         subject: str, predicate: str, obj: str, *, predicate_type: str = "set"

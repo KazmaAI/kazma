@@ -116,8 +116,7 @@ def _would_orphan(
 # invalidate-batch, link, unlink, edit, delete-entity. NOT durability: the
 # window is 60s, the cap is 50, and entries are lost on restart. The point is
 # the "Undo" affordance on the toast — for true safety, restore from a backup
-# (Maintenance deck). Approved proposals can be undone while unchanged.
-# Direct manual joins only return a receipt.
+# (Maintenance deck). Of the joins, only an approved proposal has one, while unchanged.
 _UNDO_TTL_SECONDS = 60.0
 _UNDO_CAP = 50
 _undo_store: dict[str, dict[str, Any]] = {}
@@ -1172,11 +1171,10 @@ def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
 
 
 def approve_proposal(conn: sqlite3.Connection, mid: str, tenant: str | None) -> dict[str, Any]:
-    """Keep just the affected endpoints for the page's single-use Undo."""
+    """Join in the caller's write transaction; keep the affected endpoints for the page's single-use Undo."""
     from kazma_core.memory.entity_counts import recompute_entity_counts
     from kazma_core.memory.entity_resolution import canonical_entity_id, decide_entity_merge
 
-    conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
         "SELECT tenant_id,source_entity_id,target_entity_id FROM entity_merges WHERE id=? "
         "AND status='pending' AND (? IS NULL OR tenant_id=?)", (mid, tenant, tenant)).fetchone()
@@ -1239,12 +1237,16 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
         return {"ok": False, "error": "source_id and target_id required"}
     if source_id == target_id:
         return {"ok": False, "error": "source and target must differ"}
-    conn = _conn()
+    with committed_and_closed(_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _join_by_hand(conn, source_id, target_id)
+
+
+def _join_by_hand(conn: sqlite3.Connection, source_id: str, target_id: str) -> dict[str, Any]:
     # Both entities are one tenant's (keyed by (tenant_id, id), Memory audit
     # M21): the source's owner, and the target must be that tenant's too --
     # a merge across tenants is refused, and so is one into another tenant's
     # entity of the same id.
-    conn.execute("BEGIN IMMEDIATE")
     src_tid = _entity_owner(conn, source_id)
     # Protection (entity_protection): the hub, the agent, the owner's own
     # names -- which may still go INTO the hub -- and the per-row flag.
@@ -1252,10 +1254,8 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
     if kind == "member_entry":
         # A member's entry (a shared space's hub too) takes facts only as
         # their speaker says them: a merge would make others' words theirs.
-        conn.close()
         return {"ok": False, "error": kind, "code": kind, "protected": kind}
     if kind:
-        conn.close()
         return {"ok": False, "error": f"cannot merge protected source {source_id}", "protected": kind}
     try:
         src = conn.execute(
@@ -1267,7 +1267,6 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             (target_id, src_tid),
         ).fetchone() if src_tid else None
         if not src or not tgt:
-            conn.close()
             return {"ok": False, "error": "source or target not found"}
 
         from kazma_core.memory.entity_resolution import join_entities
@@ -1290,7 +1289,6 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             ),
         )
         conn.commit()
-        conn.close()
         return {
             "ok": True,
             "merge_id": mid,
@@ -1304,7 +1302,7 @@ def _merge_entities_sync(payload: Any) -> dict[str, Any]:
             },
         }
     except Exception as exc:
-        conn.close()
+        conn.rollback()
         logger.exception("[memory_api] merge failed")
         return {"ok": False, "error": safe_error(exc)}
 

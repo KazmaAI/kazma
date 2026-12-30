@@ -2854,9 +2854,8 @@
         _v2gToast(_errText('memory.console.merge_failed', 'Merge failed', data), 'error');
         return false;
       }
-      const kept = data.receipt?.ambiguous_facts;
       _v2gToast(_mt('memory.console.merged', 'Merged {source} → {target}', { source: _v2gShortId(src), target: _v2gShortId(tgt) }) +
-        (kept ? ' ' + window.kazmaCount('memory.page.ambiguous_facts', kept) : ''), 'success');
+        (data.receipt?.ambiguous_facts ? ' ' + window.kazmaCount('memory.page.ambiguous_facts', data.receipt.ambiguous_facts) : ''), 'success');
       _v2gOps.sourceId = null;
       _v2gOps.targetId = tgt;
       _v2gOps.mode = null;

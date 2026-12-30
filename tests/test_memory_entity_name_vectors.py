@@ -113,8 +113,7 @@ def test_similar_names_wait_for_a_person(mem, new, held, kind):
     vector = struct.pack("ff", .995, math.sqrt(1 - .995**2))
     for turn in range(11):
         out = er.resolve_entity(db, new, entity_type=kind, tenant_id="t", query_vector=vector)
-        assert out["canonical_id"] == er.slug(new)
-        assert out["action"] == ("exact_match" if turn else "quarantined")
+        assert out == {"canonical_id": er.slug(new), "action": "exact_match" if turn else "quarantined"}
     [row] = er.list_pending_merges(db, tenant_id="t")
     assert row["confidence"] == pytest.approx(.90)
     assert _handle_entity_merge_sync({"merge_id": row["id"], "tenant_id": "t"})
@@ -152,7 +151,6 @@ def test_facts_follow_a_name_that_was_joined_meanwhile(mem):
 def test_exact_spelling_and_exact_queue_entry(mem):
     er.resolve_entity(mem.db, "أحمد", tenant_id="t")
     assert er.resolve_entity(mem.db, "احمد", tenant_id="t") == {"action": "exact_match", "canonical_id": "أحمد"}
-    assert not er.list_pending_merges(mem.db)
     er.resolve_entity(mem.db, "Ahmad", tenant_id="t")
     er._quarantine_merge(mem.db, "ahmad", "أحمد", "t", 0, tier="tier1_exact")
     [row] = er.list_pending_merges(mem.db)

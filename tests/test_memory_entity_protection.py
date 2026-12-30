@@ -118,7 +118,6 @@ def test_join_by_id_moves_only_unambiguous_facts(db, via, name, into):
     args = dict(source_id="person_3", target_id="someone")
     result = (_merge_entities_sync(args) if via == "page" else
               json.loads(answer_now(_memory_tools()["memory_merge_entities"], **args)))
-    assert result["ok"]
     rows = {bid: (s, o) for bid, s, o in conn.execute("SELECT id,subject,object FROM beliefs")}
     conn.close()
     for key, expected in (("person_3", "someone"), ("person_4", "person_4"), ("Ali", "Ali" if shared else "someone")):

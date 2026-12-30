@@ -1771,7 +1771,6 @@ def _apply_beliefs_to_v2(
         # Payload objects (status strings, paths) must NOT be minted as
         # concept entities — that mint made write-time payload detection
         # fail and left leaf subjects unanchored (audit follow-up).
-        # Only exact matches may file a fact under an existing id.
         subject_id: str | None = None
         try:
             from kazma_core.memory.ego_anchor import (

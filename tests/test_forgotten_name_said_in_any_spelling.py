@@ -29,12 +29,11 @@ from kazma_core.memory import entity_retire, forget
 from kazma_core.memory.mention_match import Needle, look_text, loose, _loose_text
 
 from tests._memory_plant import open_mem
+from tests.test_forgotten_turn_takes_its_merges import historical_merges
 
 
 @pytest.fixture()
 def mem(tmp_path, monkeypatch):
-    from tests.test_forgotten_turn_takes_its_merges import historical_merges
-
     historical_merges(monkeypatch)
     yield from open_mem(tmp_path, monkeypatch)
 

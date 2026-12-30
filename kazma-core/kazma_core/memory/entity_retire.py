@@ -25,7 +25,7 @@ redirect is how a merged-away name keeps reaching its target
 
 **An automatic merge goes with the last memory that says its name**
 (:func:`retire_forgotten_merges`, 2026-12). A turn's name that the vector
-match folded into an existing entity (``entity_resolution._auto_merge``)
+match folded into an existing entity (Kazma did so until 2026-12-30)
 leaves three traces of the turn's words: a redirect shell named by it, the
 name and its alias hash among the target's aliases, and the merge's ledger
 row. The turn's facts are filed under the target, so a forget of the turn
@@ -185,7 +185,7 @@ def retire_empty_entities(
 
 
 #: An automatic merge: a turn's name the vector match folded into an entity
-#: (``entity_resolution._auto_merge``), never one the operator decided.
+#: (none is made since 2026-12-30), never one the operator decided.
 _AUTOMATIC_ROW = "status = 'auto_merged' AND merge_tier = 'tier2_vector'"
 #: A suggested join that moved nothing: it keeps no name, and goes with it.
 _ONLY_SUGGESTED = "status IN ('pending', 'rejected')"
