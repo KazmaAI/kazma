@@ -1712,29 +1712,35 @@
             <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:12px;text-align:start;">
                 {{ t('settings.memory_kb_merge_hint') }}
             </p>
-            <div style="display:flex;flex-direction:column;align-items:flex-start;gap:12px;width:100%;">
+            <p role="status" x-show="!memoryKbSaved && memoryKbBusy" x-cloak>{{ t('common.loading') }}</p>
+            <div class="notice tone-warning" x-show="!memoryKbSaved && !memoryKbBusy" x-cloak>
+                <span role="alert">{{ t('settings.memory_kb_load_failed') }}</span>
+                <button type="button" class="btn btn-secondary btn-sm" @click="loadMemoryKbMerge()">{{ t('spaces.refused.try_again') }}</button>
+            </div>
+            <fieldset x-show="memoryKbSaved !== null" x-cloak :disabled="!memoryKbSaved || memoryKbBusy"
+                      class="flex flex-col items-start" style="border:0;padding:0;margin:0;min-width:0;gap:12px;width:100%;">
                 {% if install_settings_here() %}
-                <form @submit.prevent="saveMemoryKbMerge(true)" class="flex items-center gap-2 flex-wrap">
-                    <span role="status" x-show="invalidKnowledgeLimit" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
+                <form @submit.prevent="saveMemoryKbMerge('max_pages')" class="flex items-center gap-2 flex-wrap">
+                    <span role="status" x-show="memoryKbSaved?.max_pages === null" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
                     <label for="knowledge-max-pages">{{ t('knowledge.install_limit') }}</label>
                     <input id="knowledge-max-pages" type="number" class="form-input" style="width:8rem;"
-                        min="1" step="1" :max="knowledgePageCeiling" required x-model.number="knowledgeMaxPages">
-                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="!knowledgePageCeiling">{{ t('knowledge.save_limit') }}</button>
+                        min="1" step="1" :max="memoryKb.page_ceiling" required x-model.number="memoryKb.max_pages">
+                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="memoryKb.max_pages === memoryKbSaved?.max_pages">{{ t('knowledge.save_limit') }}</button>
                 </form>
                 {% endif %}
                 <label for="mem-merge-kb" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryMergeKb" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryKb.merge_knowledge_into_chat" @change="saveMemoryKbMerge('merge_knowledge_into_chat')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_inject') }}</span>
                 </label>
                 <label for="mem-smart-search" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memorySmartSearch" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memoryKb.smart_search" @change="saveMemoryKbMerge('smart_search')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_smart_search') }}</span>
                 </label>
                 <label for="mem-explain-recall" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryExplainRecall" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryKb.explain_recall" @change="saveMemoryKbMerge('explain_recall')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_explain_recall') }}</span>
                 </label>
-            </div>
+            </fieldset>
             <p style="font-size:0.72rem;color:var(--text-muted);margin-top:10px;text-align:start;">
                 {{ t('settings.memory_kb_smart_search_hint') }}
             </p>
