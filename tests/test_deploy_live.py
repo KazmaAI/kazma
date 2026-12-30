@@ -97,6 +97,11 @@ def _push(dev: Path, text: str) -> str:
 class _Stub(BaseHTTPRequestHandler):
     commit = ""
     answer = "OK"
+    memory = (200, {"ok": True})
+    bind_status = 200
+    deletions: list[tuple[int, dict]] | None = None
+    answers: list[str] | None = None
+    stream = None
     calls: list[str] = []
 
     def _send(self, status, body, ctype="application/json"):
@@ -114,18 +119,26 @@ class _Stub(BaseHTTPRequestHandler):
         return self._send(200, {"status": "ready"})
 
     def do_PUT(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         self.calls.append(f"PUT {self.path}")
-        self._send(200, {"ok": True})
+        self._send(*(self.memory if body == {"remember": False} else (400, {})))
 
     def do_DELETE(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.calls.append(f"DELETE {self.path}")
-        self._send(200, {"ok": True})
+        self._send(*(self.deletions.pop(0) if self.deletions else (200, {"ok": True})))
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        if self.path == "/api/chat/sessions":
+            self.calls.append(f"POST {self.path} {body['session_id']}")
+            return self._send(self.bind_status, body if self.bind_status == 200 else {"detail": "Not Found"})
         self.calls.append(f"POST {self.path}")
+        if self.answers:
+            self.streamed.append(body["session_id"])
+            self.answer = self.answers.pop(0)
+        if self.stream is not None:
+            return self._send(200, self.stream, "text/event-stream")
         frame = f"event: done\ndata: {json.dumps({'content': self.answer})}\n\n".encode()
         self._send(200, frame, "text/event-stream")
 
@@ -218,6 +231,101 @@ def test_control_a_check_that_names_no_space_is_refused(two_spaces, tmp_path, mo
     monkeypatch.setattr(deploy_live, "OWNER_SPACE", "")
     problem = deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
     assert problem == "the test chat could not be kept out of memory (HTTP 400)"
+
+
+@pytest.mark.parametrize("answer", ["book", "Tokyo", "not OK", "", "OK2", "حسنا لا"])
+def test_test_chat_rejects_other_answers(stub, tmp_path, answer):
+    handler, url = stub
+    handler.answer = answer
+    problem = deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
+    assert "the test turn answered" in problem
+    assert handler.calls.count("POST /api/chat/stream") == 2
+
+
+@pytest.mark.parametrize("answer", ["OK", "ok.", "**OK**", "OK 👍", "o K a Y", "أوكي", "اوكي", "حسنا", "حسنًا"])
+def test_test_chat_accepts_whole_answers(stub, tmp_path, answer):
+    handler, url = stub
+    handler.answer = answer
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
+    assert handler.calls.count("POST /api/chat/stream") == 1
+
+
+@pytest.mark.parametrize("answer", ["Sure, OK.", "OK, I'm here", "حسنًا، OK"])
+def test_test_chat_with_more_than_ok_is_a_warning(stub, tmp_path, capsys, answer):
+    """A chatty model is no reason to take a good update back."""
+    handler, url = stub
+    handler.answer = answer
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
+    assert "said more than OK" in capsys.readouterr().out and handler.calls.count("POST /api/chat/stream") == 2
+
+
+def test_test_chat_retries_in_a_new_private_chat(stub, tmp_path):
+    handler, url = stub
+    handler.answers = ["wrong", "OK"]
+    handler.streamed = []
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
+    chats = [call.split()[-1] for call in handler.calls if call.startswith("POST /api/chat/sessions ")]
+    assert len(set(chats)) == 2 and handler.streamed == chats
+    assert handler.calls == [call for chat in chats for call in (
+        f"POST /api/chat/sessions {chat}", f"PUT /api/memory/v2/chats/{chat}/memory",
+        "POST /api/chat/stream", f"DELETE /api/chat/sessions/{chat}",
+    )]
+
+
+@pytest.mark.parametrize("status,body", [(404, {"ok": False, "code": "not_found", "error": "not_found"}),
+                                         (500, {}), (200, {"ok": False})])
+def test_test_chat_requires_keep_out(stub, tmp_path, status, body):
+    handler, url = stub
+    handler.memory = status, body
+    problem = deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
+    assert "kept out of memory" in problem and f"HTTP {status}" in problem
+    assert "POST /api/chat/stream" not in handler.calls
+    assert handler.calls[-1].startswith("DELETE /api/chat/sessions/")
+
+
+def test_test_chat_skips_only_a_missing_route(stub, tmp_path, capsys):
+    handler, url = stub
+    handler.bind_status = 404
+    handler.memory = 404, {"detail": "Not Found"}
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
+    assert any(c.startswith("PUT ") for c in handler.calls)
+    assert "skipped" in capsys.readouterr().out and "POST /api/chat/stream" in handler.calls
+
+
+@pytest.mark.parametrize("statuses", [(204,), (404,), (500, 200), (500, 500), (200, 200)])
+def test_test_chat_cleanup_warns_only_after_retry(stub, tmp_path, capsys, statuses):
+    handler, url = stub
+    body = {"status": "error"} if statuses == (200, 200) else {}
+    handler.deletions = [(status, body) for status in statuses]
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
+    deletes = [c for c in handler.calls if c.startswith("DELETE ")]
+    assert deletes == [deletes[0]] * len(statuses)
+    warning = capsys.readouterr().out
+    if statuses[-1] == 500 or body:
+        assert f"the test chat {deletes[0].split('/')[-1]} could not be deleted (HTTP {statuses[-1]})" in warning
+    else:
+        assert not warning
+
+
+def test_test_chat_reports_cleanup_beside_failure_without_echoing_text(stub, tmp_path, capsys):
+    handler, url = stub
+    handler.deletions = [(500, {})] * 2
+    handler.answer = "fake-token https://example.invalid/" + "x" * 100
+    problem = deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
+    warning = capsys.readouterr().out
+    assert "the test turn answered" in problem and "could not be deleted (HTTP 500)" in problem
+    assert "could not be deleted" in warning
+    assert all(s not in problem + warning for s in ("fake-token", "example.invalid", "xxxxx"))
+
+
+@pytest.mark.parametrize("stream", [b"", b'event: error\ndata: {}\n\nevent: done\ndata: {"content":"OK"}\n\n',
+                                    b'event: done\ndata: {"stopped_for_shutdown":true}\n\n'])
+def test_test_chat_does_not_repeat_broken_streams(stub, tmp_path, stream):
+    handler, url = stub
+    handler.stream = stream
+    assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
+    assert handler.calls.count("POST /api/chat/stream") == 1
+    assert handler.calls[-1].startswith("DELETE /api/chat/sessions/")
 
 
 def test_a_bad_deploy_is_undone_and_the_page_names_the_check(repos, stub, recorded):
@@ -849,6 +957,7 @@ class _AskingStub(BaseHTTPRequestHandler):
     the card would."""
 
     cards = 1
+    denial_status = 200
     answer = "OK"
     calls: list[str] = []
     bodies: list[dict] = []
@@ -878,10 +987,14 @@ class _AskingStub(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self._body()
+        if self.path == "/api/chat/sessions":
+            return self._send(200, body)
         self.calls.append(f"POST {self.path}")
         if self.path.startswith("/api/approve/"):
             self.bodies.append(body)
             self.answered.set()
+            if self.denial_status != 200:
+                return self._send(self.denial_status, {"reason": "fake-token https://example.invalid/"})
             return self._send(200, {"ok": True, "approved": False, "running": True})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -925,6 +1038,15 @@ def test_a_test_turn_that_asks_for_an_approval_is_denied_then_its_chat_deleted(a
     assert posts[2].startswith("DELETE /api/chat/sessions/deploy-check-")
     assert handler.bodies == [{"action": "deny", "interrupt_id": "intr-0",
                                "reason": "deploy check: a test turn runs no tool"}]
+
+
+def test_test_chat_does_not_repeat_a_failed_denial(asking, tmp_path):
+    handler, url = asking
+    handler.denial_status = 500
+    problem = deploy_live.test_turn(deploy_live.Server(tmp_path, base=url))
+    assert problem == "the test turn's approval could not be denied (HTTP 500)"
+    assert handler.calls.count("POST /api/chat/stream") == 1
+    assert handler.calls[-1].startswith("DELETE /api/chat/sessions/")
 
 
 def test_a_test_turn_that_keeps_asking_fails_and_is_still_ended(asking, tmp_path):
