@@ -710,6 +710,9 @@ async def supervisor_node(
     intent_patch: dict[str, Any] = {}
     _decision = None
     _ledger_clarify = False
+    # Fresh turns get their note below. A tool round keeps the note the
+    # supervisor originally sent, even if this call trims the context.
+    _led_block = next((m["content"] for m in messages if note_kind(m) == "task_ledger"), "") if iteration else ""
     try:
         from kazma_core.agent.state import TaskStatus
         from kazma_core.agent.turn_input import (
@@ -2507,41 +2510,50 @@ async def supervisor_node(
             response.content = ""
         breaker_reset["checked_answer"] = first
 
-    # ── Task Ledger persistence: plan steps + declared next action ────
-    # Deterministic extraction — no extra LLM call. The reply's plan fence
-    # becomes the ledger's steps; its closing "Now I'll …" line becomes the
-    # next_action that BINDS the next short continuation.
-    try:
-        _led_content = (response.content or "").strip()
-        if _led_content:
-            _thread_id = str(state.get("thread_id", "") or "")
-            if _thread_id:
-                def _persist_plan_fence() -> None:
-                    from kazma_core.agent.task_runtime_config import task_runtime_enabled
+    # A plan can arrive with a tool call. A planless declaration belongs
+    # only to the usable answer, after retries and tool rounds have ended.
+    def _persist_reply(_led_content: str, answer: dict[str, Any] | None = None) -> None:
+        from kazma_core.agent.plan_fence import is_plan_only
+        from kazma_core.agent.task_check import _declined_calls, _resolve_exit_cause
 
-                    _led_store = _get_ledger_store()
-                    _ledger = _led_store.active_for(_thread_id)
-                    if _ledger is None:
+        try:
+            _led_store = _get_ledger_store()
+            _ledger = _led_store.active_for(_sg_tid)
+            if _ledger is None:
+                return
+            if not _task_runtime_on:
+                _plan_txt, _ = _split_plan_fence(_led_content)
+                if _plan_txt.strip():
+                    _items = [ln.strip().lstrip("-*0123456789.) ").strip() for ln in _plan_txt.splitlines()]
+                    _items = [i for i in _items if len(i) >= 3][:12]
+                    if _items:
+                        _ledger.set_plan(_items)
+            if not _ledger.steps:
+                if (answer is None or _task_spent or _ledger.waiting_on or state.get("tool_calls_pending")
+                        or _ledger.task_state in ("stopped", "failed", "waiting")
+                        or getattr(response, "finish_reason", "") == "length" or is_plan_only(_led_content)):
+                    return
+                answered = {**state, "messages": [answer]}
+                if _resolve_exit_cause(answered) != "model_done" or _declined_calls(state):
+                    return
+                if _ledger.next_action:
+                    # The turn's system note survives tool calls and approval
+                    # resumes. Only consume the very step this turn was given.
+                    bound = _format_ledger_block(_ledger, binding=f'"{_ledger.next_action}"')
+                    if _led_block != bound:
                         return
-                    _plan_txt, _ = _split_plan_fence(_led_content)
-                    if _plan_txt.strip() and not task_runtime_enabled():
-                        _items = [
-                            ln.strip().lstrip("-*0123456789.) ").strip()
-                            for ln in _plan_txt.splitlines()
-                        ]
-                        _items = [i for i in _items if len(i) >= 3][:12]
-                        if _items:
-                            _ledger.set_plan(_items)
-                    _nxt = _extract_next_action(_led_content)
-                    if _nxt:
-                        _ledger.declare_next(_nxt)
-                    if _ledger_clarify and _asks_at_the_end(_led_content):
-                        _ledger.clarify_pending = True
-                    _led_store.save(_ledger)
+            _nxt = _extract_next_action(_led_content)
+            if _nxt or (not _ledger.steps and _ledger.next_action):
+                _ledger.declare_next(_nxt)
+            if _ledger_clarify and _asks_at_the_end(_led_content):
+                _ledger.clarify_pending = True
+            if not _led_store.save(_ledger):
+                logger.warning("[Supervisor] task-ledger reply was not saved")
+        except Exception:
+            logger.warning("[Supervisor] task-ledger persist failed", exc_info=True)
 
-                await asyncio.to_thread(_persist_plan_fence)
-    except Exception:
-        logger.debug("[Supervisor] task-ledger persist failed", exc_info=True)
+    if response.tool_calls and response.content and _sg_tid:
+        await asyncio.to_thread(_persist_reply, response.content)
 
     # ── Route decision ─────────────────────────────────────────────
     if not response.tool_calls:
@@ -2786,6 +2798,8 @@ async def supervisor_node(
             ) < 120:
                 _done_patch.setdefault("task_status", "completed")
         assistant_msg = {"role": "assistant", "content": content}
+        if _sg_tid:
+            await asyncio.to_thread(_persist_reply, response.content, assistant_msg)
         return {
             **breaker_reset,
             **_done_patch,

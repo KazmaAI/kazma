@@ -257,17 +257,17 @@ STORY = {"en": ("Write a long story about an old pearl diver from Kuwait", "He d
                 "وطلع بلؤلؤة في يده.", "تبيني أحفظ القصة في ملف؟\nقل لي.")}
 
 
-async def _turn(thread: str, messages: list[dict[str, str]], reply: str) -> tuple[list[dict], list]:
+async def _turn(thread: str, messages: list[dict[str, str]], reply: str, **state) -> tuple[list[dict], list]:
     """One real supervisor turn: what the model was sent, and the tools it had."""
     from unittest.mock import Mock
 
     from kazma_core.agent.graph_supervisor import supervisor_node
     from tests.test_plan_fence import _Response, _ScriptedLLM
 
-    llm = _ScriptedLLM([_Response(content=reply)])
+    llm = _ScriptedLLM([_Response(content=reply, tool_calls=state.pop("calls", None))])
     tool = {"type": "function", "function": {"name": "file_write", "parameters": {"type": "object", "properties": {}}}}
     await supervisor_node(
-        {"messages": messages, "iteration": 0, "max_iterations": 15, "plan_only_continues": 0, "thread_id": thread},
+        {"messages": messages, "iteration": 0, "max_iterations": 15, "plan_only_continues": 0, "thread_id": thread, **state},
         llm=llm, system_prompt="You are Kazma.", tool_definitions=[tool], tool_executor=None, tracer=Mock(),
         cost_breaker=Mock(should_halt=lambda: False), authority=Mock(counter=Mock(should_compact=lambda _: False)))
     return llm.chat_calls[0]["messages"], llm.chat_calls[0]["tools"] or []
@@ -306,3 +306,135 @@ def test_a_plan_that_has_ended_still_asks() -> None:
     led = TaskLedger(thread_id="t", goal="g", task_id="p", steps=[LedgerStep("Send", id="s1", status="done")])
     question = resolve_continuation("continue", led, is_continuation=True)["question"]
     assert "go on with it" not in question and "Do not run any tools this turn" in question
+
+
+@pytest.mark.parametrize(("english", "arabic", "declares"), [
+    ("Next: send Ali the outline.", "التالي: أرسل النتيجة إلى علي.", True),
+    ("Now: sort the entries.", "الخطوة التالية: مراجعة الجدول.", True),
+    ("Next step: review the invoice.", "الآن: فحص السجل.", True),
+    ("1. **Now:** count all the rows.", "٢. **الخطوة التالية:** عدّ الملفات.", True),
+    ("I'll reread the last paragraph.", "سأفحص السجل.", True),
+    ("I will check the mail queue.", "سافحص الصفوف المكررة.", True),
+    ("I'm going to compare the versions.", "سَأُرَاجِعُ النتيجة بنفسي.", True),
+    ("I'm about to rerun the tests.", "سوف أرسل الملف.", True),
+    ("Let me check the totals.", "سوف اكتب التقرير.", True),
+    ("We'll look at the photos.", "راح أفحص الصور.", True),
+    ("Next, I will call the supplier.", "بشوف الجدول الحين.", True),
+    ("Then I'm going to examine the file.", "براجع الأسماء.", True),
+    ("So, let me draft the note.", "بافحص النسخة الثانية.", True),
+    ("Now the social sweep for X, Y, Z", "سنقوم بفحص السجلات.", True),
+    ("Moving on to the second batch.", "الآن سأقارن النسختين.", True),
+    ("Proceeding with the file review.", "ثم سوف أراجع الإيصال.", True),
+    ("Checking the shipment labels.", "بعدها راح اجهز القائمة.", True),
+    ("Continuing with the May accounts.", "الان، خلني أشوف الملفات.", True),
+    ("I am now about to test the change.", "ننتقل إلى مراجعة الأرقام.", True),
+    ("Next: sign it.", "ننتقل الى الخطوة الأخيرة.", True),
+    ("Then we’ll compare all three.", "ثُمَّ سَأَفْحَصُ السِّجِلَّ.", True),
+    ("Next: gather the receipts.\n\nA small delay is possible.\n\nPlease wait.", "التالي: تدقيق البيانات.\n\nانتظر لحظة.\n\nشكرا.", True),
+    ("Then he dived under the boat.", "ثم غاص مرة ثانية و", False),
+    ("Now it waits for the download.", "ثم عاد الولد إلى البيت.", False),
+    ("Now the moon was over the bay.", "الان القمر يضيء المكان.", False),
+    ("Next, delete the backup folders.", "ثم احذف المجلد القديم.", False),
+    ("Then restart the computer.", "الآن أعد تشغيل الجهاز.", False),
+    ("Then bake for twenty minutes.", "ثم اخلط المكونات جيدا.", False),
+    ("Then the result is always odd.", "ثم يصبح العدد زوجيا.", False),
+    ("Checking your work prevents mistakes.", "فحص الملف يحمي بياناتك.", False),
+    ("Checking the files is optional.", "الآن فحص الأسماء اختياري.", False),
+    ("Checking the logs took six minutes.", "تم إرسال التقرير بنجاح.", False),
+    ("Then I copied the files.", "ثم أرسلت الرسالة.", False),
+    ("I've sent the invitation.", "أكمل الجملة بالكلمة المناسبة.", False),
+    ("Next, I can check the logs if you like.", "الآن أقدر أفحص إذا تبي.", False),
+    ("I'll rerun the job if you want.", "سأراجع الملف إذا رغبت.", False),
+    ("Next: would you like another example?", "التالي: تبي أشوفهم؟", False),
+    ("Next: I can send a copy.", "التالي: يمكنني إرسال نسخة.", False),
+    ("> Next: erase the test folder.", "> التالي: امسح المجلد القديم.", False),
+    ("```text\nNext: run this command.\n```", "```txt\nسأفتح الملف الآن.\n```", False),
+    ("~~~\nChecking the private inbox.\n~~~", "~~~\nالتالي: أعد التشغيل.\n~~~", False),
+    ("Next: publish the post | owner", "التالي: نشر الرسالة | المالك", False),
+    ("Next: verify the checksum.\nOne\nTwo\nThree", "سوف أفحص البيانات.\nواحد\nاثنان\nثلاثة", False),
+    ("    Next: run the example.", "    التالي: نفّذ المثال.", False),
+])
+def test_only_closing_declarations(english, arabic, declares):
+    for reply in (english, arabic):
+        assert bool(extract_next_action(reply)) is declares, reply
+
+
+def test_last_declaration_in_prose_wins():
+    for line in ("Next: send the file", "التالي: أرسل الملف"):
+        reply = "Checking the old address.\n" + line + "\n> Next: delete all files\n```\nNext: upload it\n```"
+        assert extract_next_action(reply) == line.split(": ")[1]
+    assert not extract_next_action("Now " + "x" * 100_000)
+    assert not extract_next_action("ثم " + "غ" * 100_000)
+
+
+def test_quoted_questions_and_story_verbs_do_not_unlock_tools():
+    from kazma_core.agent.task_ledger import asks_at_the_end
+
+    for reply in ("Example\n```\nNext: send it?\n```", "مثال\n> التالي: أرسله؟", "ثم سألته عن اللؤلؤ.",
+                  "ثم راح الولد للبحر.", "Checking his watch, he hurried home.", "ثم سافر سالم إلى مصر."):
+        assert not extract_next_action(reply) and not asks_at_the_end(reply), reply
+
+
+@pytest.fixture()
+def chat(store, monkeypatch):
+    from tests._no_models import keep_models_out
+
+    keep_models_out(monkeypatch)
+    monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
+    monkeypatch.setattr("kazma_core.agent.graph_supervisor._get_ledger_store", lambda: store)
+
+    async def say(text, reply, **state):
+        return await _turn("t", [{"role": "user", "content": text}], reply, **state)
+
+    return say
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line", ["Next, delete the backup folders.", "ثم احذف المجلد القديم."])
+async def test_instructions_do_not_give_continue_tools(chat, line):
+    await chat("Explain how to clean up the local backup folders", line)
+    sent, tools = await chat("continue", "Here is more.")
+    assert not tools and "CONTINUATION BINDING" not in str(sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("line", "go"), [("Next: send Ali the outline.", "continue"), ("التالي: أرسل النتيجة إلى علي.", "كمل")])
+async def test_continue_uses_the_declared_step_once(chat, line, go):
+    await chat("Prepare an outline for Ali with today's key points", line)
+    sent, tools = await chat(go, "Sent.")
+    assert tools and "CONTINUATION BINDING" in str(sent)
+    sent, tools = await chat(go, "Anything else?")
+    assert "CONTINUATION BINDING" not in str(sent) and not tools, "the second continue repeated the step"
+
+
+@pytest.mark.asyncio
+async def test_only_a_bound_answer_can_replace_the_step(chat):
+    await chat("Prepare an outline for Ali with today's key points", "Next: send Ali the outline.")
+    await chat("What's the weather?", "Next: check the forecast.")
+    sent, _ = await chat("continue", "Next: file the receipt.")
+    assert "NEXT STEP (declared): send Ali the outline" in str(sent)
+    sent, _ = await chat("continue", "Filed.")
+    assert "NEXT STEP (declared): file the receipt" in str(sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["", "max_iter", "budget", "failed", "cancelled", "terminal", "breaker", "user_deny",
+                                   "timed_out", "approval", "plan"])
+async def test_bound_step_survives_until_the_tool_round_finishes(chat, store, cause):
+    import asyncio
+
+    from kazma_core.llm_provider import ToolCall
+
+    await chat("Prepare an outline for Ali with today's key points", "Next: save the outline.")
+    sent, _ = await chat("continue", "Checking the output folder.", calls=[ToolCall("c", "file_write", {})])
+    ledger = await asyncio.to_thread(store.active_for, "t")
+    assert ledger.next_action == "save the outline"
+    if cause == "plan":
+        ledger.set_plan(["Save the outline", "Review it"])
+        assert await asyncio.to_thread(store.save, ledger)
+    denied = cause == "user_deny"
+    result = {"tool_call_id": "c", "outcome": "user_deny" if denied else "ok", "name": "file_write"}
+    await _turn("t", sent, "Saved.", iteration=1, intent_mode="continue", turn_failed=cause == "timed_out",
+                tool_calls_pending=[{"id": "c"}] if cause == "approval" else [], tool_calls_done=[result],
+                exit_cause="" if cause in ("timed_out", "approval", "plan", "user_deny") else cause)
+    assert (await asyncio.to_thread(store.active_for, "t")).next_action == ("save the outline" if cause else "")

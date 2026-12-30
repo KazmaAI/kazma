@@ -1,5 +1,7 @@
-## "Continue" goes on with a long answer (2026-12-30)
+## "Continue" follows the next step once or carries on with the answer (2026-12-30)
 
-**Chat** · After a story or an explanation, "continue" goes on with it.
+**Chat** · Kazma can carry on with a story or explanation in English or Arabic without using tools.
 
-It works in English and Arabic when the task has no plan on record. Kazma has no tools in such a turn, so nothing is done on a guess: when going on needs a tool, it asks you first. When a plan has ended, "continue" still gets a question.
+When the task has no plan, Kazma looks for its own next step at the end of the answer. A line like "Then restart the PC" gives you instructions. It gives Kazma no job to do. With no step on record, Kazma asks first if it needs a tool.
+
+Once Kazma finishes the step, another "continue" won't repeat it. An interrupted step stays on record. When a plan has ended, Kazma still asks what to do next.

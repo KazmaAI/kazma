@@ -16,10 +16,9 @@ description: Durable task state that intent resolves against — continuation bi
 > ("uncommitted changes…") — and the model resolved "next" to a
 > `git commit` of unrelated config. A commit requires its own approval.
 >
-> The ledger is there so that this cannot happen again: once a chat has a task
-> on record, **short continuations resolve against durable task state, never the
-> transcript; unresolved continuations can only produce a question; and repo
-> mutations always gate, even under YOLO.**
+> Once a chat has a task on record, Kazma checks it before acting on
+> "continue". Without a next step it can answer in words or ask a question.
+> Git changes still need your approval, even under YOLO.
 
 ## What it is
 
@@ -42,18 +41,22 @@ surface cannot be corrupted by transcript bugs.
 
 Two writers, no extra LLM calls required:
 
-1. **Deterministic extraction** — every assistant reply's closing
-   declared-intent line — *"Now the social sweep for X, Y, Z"*, *"Next:
-   …"*, *"التالي: …"* — becomes `next_action` (English and Arabic
-   patterns; the last declaration wins, since the agent re-declares as it
-   re-plans). With `agent.task_runtime.enabled` off (it is on by default), a
+1. **What Kazma says it will do next.** Kazma reads the last three nonempty
+   lines of its answer, leaving out code blocks, quotes and tables. It looks
+   for a label like *"Next: send the summary"* or *"التالي: إرسال الملخص"*,
+   a promise like *"I'll check the logs"* or *"سأفحص السجل"*, or work it
+   names like *"Now the social sweep for X, Y, Z"* or *"Checking the logs"*.
+   The last declaration wins. A question, an offer, a story line like
+   *"Then he dived again"* or an instruction like *"Then restart the PC"*
+   gives Kazma no step to take.
+   With `agent.task_runtime.enabled` off (it is on by default), a
    reply's ```` ```plan ```` fence becomes the ledger's steps too.
 2. **The `task_plan` tool** — the agent records the task's steps. The
    old `task_ledger_update` tool is gone.
 
 ## How intent resolves
 
-When your message is a short continuation ("proceed", "next", "continue",
+When your message is a short continuation ("proceed", "keep going", "continue",
 كمّل، تابع), the supervisor consults the ledger **before** the turn runs:
 
 - **An open step or a declared next action exists → BINDING.** The turn context states
@@ -61,6 +64,11 @@ When your message is a short continuation ("proceed", "next", "continue",
   'the social sweep for potensfit, acerfit, voimfit'"* — with an explicit
   escape clause so a genuinely-new task still overrides it. The running step
   comes first, then the next one not begun.
+- **Without a plan, a declared step is used once.** If Kazma says *"Next:
+  send the summary to Ali"* and answers *"Sent"* when you say *"continue"*,
+  another *"continue"* won't send it again. A new step in that answer takes
+  its place. A stop, failure, limit, pending or declined approval leaves the
+  step in place. Asking about the weather in between leaves it alone too.
 - **A task on record, but no open step → STRUCTURAL CLARIFY.** **All tools are
   removed for that turn** — the agent physically cannot act on a guess. A
   misread costs one question, never an action. When the task never had a plan,

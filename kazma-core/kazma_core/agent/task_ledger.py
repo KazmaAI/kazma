@@ -43,6 +43,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -345,9 +346,9 @@ class TaskLedger:
         self.touch()
 
     def declare_next(self, action: str) -> None:
-        """Set the declared next action — the binding target."""
+        """Set the binding target. An empty successor consumes a planless step."""
         action = str(action or "").strip()
-        if action:
+        if action or not self.steps:
             self.next_action = action[:400]
             self.touch()
 
@@ -1566,36 +1567,80 @@ def reset_ledger_store(db_path: str | Path | None = None) -> TaskLedgerStore:
 
 # ── Deterministic extraction ──────────────────────────────────────────
 
-# Declared-next-step patterns. The model habitually closes a narration with
-# what it is about to do — that sentence IS the binding target. EN + AR.
-_NEXT_PATTERNS = [
-    r"(?:^|\n)\s*(?:now|next|then)(?:[,:]\s+|\s+)(.{12,400}?)(?:\.\s|\.$|\n|$)",
-    r"(?:^|\n)\s*(?:i(?:'m| am)(?: now)? (?:going to|about to)|i'll|i will)\s+(.{12,400}?)(?:\.\s|\.$|\n|$)",
-    r"(?:^|\n)\s*(?:proceeding with|moving on to|continuing with|sweeping|checking)\s+(.{12,400}?)(?:\.\s|\.$|\n|$)",
-    r"(?:^|\n)\s*(?:الآن|التالي|ثم)(?:[,:،]\s*|\s+)(.{12,400}?)(?:\n|$)",
-    r"(?:^|\n)\s*(?:سأقوم ب|سوف أ|أكمل|نكمل)\s+(.{12,400}?)(?:\n|$)",
-]
-_NEXT_RE = [re.compile(p, re.IGNORECASE) for p in _NEXT_PATTERNS]
+_LABEL = re.compile(r"^(?:next(?: step)?|now|التالي|الخطوة التالية|الان) *:")
+_LEAD = re.compile(r"^(?:now|next|then|so|الآن|الان|ثم|بعدها)(?:[,،] *| +)")
+_OWN_WORK = re.compile(
+    r"^(?:i(?:'m| am)(?: now)? (?:going to|about to)|i'll|i will|we'll|let me|"
+    r"خلني|خليني|سنقوم|ننتقل [إا]لى) \w"
+    r"|^(?:سأ(?!ل)|سوف أ|راح أ)[ء-ي]{2}"
+)
+# Bare سا and Gulf ب also open ordinary words (سالم، بيت). Require a work verb.
+_WORK_VERB = re.compile(
+    r"^(?:سا|سوف ا|راح ا|با?)(?:فحص|راجع|شوف|شيك|تاكد|تحقق|بحث|فتح|رسل|كتب|حسب|جهز|قارن|ختبر|جرب|حلل|جمع|"
+    r"لخص|قرا|حفظ|سوي|عدل|رتب|كمل|بدا|تابع|نتقل|قوم|رفع|عرض|ضيف|صلح|حدث|نشر|نفذ)(?:ه|ها|هم)?\b"
+)
+_NAMED_WORK = re.compile(
+    r"^now,? the (?:[a-z-]+ ){0,2}(?:sweep|check|review|scan|audit|search|comparison|analysis|test)\b"
+    r"|^الان[،,]? (?:فحص|مراجعة|تحليل|مقارنة|تدقيق|اختبار|تجهيز|التحقق من) \w"
+)
+_IN_PROGRESS = re.compile(r"^(?:proceeding with|moving on to|continuing with|sweeping|checking) \w")
+_NOT_WORK = re.compile(
+    r"[?؟]|\b(?:if|unless|i can|i could|we can|would you|shall i|let me know|not|never|"
+    r"اذا|لو|هل|تبي|تبيني|تريد|يمكنني|اقدر|لن|لا)\b"
+)
+_REPORT = re.compile(
+    r"\b(?:is|are|was|were|has|have|had|can|will|would|took|takes|helps|means|prevents|requires|"
+    r"he|she|they|finished|completed|done|failed|shows|showed|revealed|found|works|"
+    r"تم|انتهى|اكتمل|اختياري|ضروري|يستغرق)\b"
+)
 
-_STRIP_MD = re.compile(r"[*_`>#\[\]()]")
+
+def _declaration(line: str) -> str:
+    from kazma_core.msa_tokenizer import _strip_diacritics, _unify_alef
+
+    line = line.replace("**", "").replace("__", "").strip("*_ ")
+    words = " ".join(_strip_diacritics(line).lower().replace("’", "'").replace("ـ", "").split())
+    plain = _unify_alef(words)
+    if _NOT_WORK.search(plain):
+        return ""
+    if _LABEL.match(plain):
+        line = line.partition(":")[2].strip()
+    else:
+        work = _LEAD.sub("", words)
+        if not (_OWN_WORK.match(work) or _WORK_VERB.match(_unify_alef(work))):
+            if _REPORT.search(plain) or not (_IN_PROGRESS.match(work) or _NAMED_WORK.match(plain)):
+                return ""
+    action = line.partition(". ")[0].rstrip(". ").strip("*_ ")
+    return action if 0 < len(action) <= 400 and re.search(r"\w", action) else ""
+
+
+def _closing_prose(text: str) -> list[str]:
+    """Neither an example nor a quotation can declare work or ask for approval."""
+    closing: deque[str] = deque(maxlen=3)
+    fence = ""
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            continue
+        if not line or raw.startswith(("    ", "\t")):
+            continue
+        line = re.sub(r"^(?:[-+*•]|\d+[.)-])\s+", "", line)
+        marker = re.match(r"^(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker[0]
+        elif not line.startswith((">", '"', "'", "“", "«", "`")) and "|" not in line:
+            closing.append(line)
+    return list(closing)
 
 
 def extract_next_action(text: str) -> str:
-    """The LAST declared next step in an assistant reply, or ''.
-
-    Deterministic — no LLM call. Markdown decoration is stripped; the last
-    match wins (the model re-declares as it goes, latest = current intent).
-    """
-    s = str(text or "").strip()
-    if not s:
-        return ""
-    best = ""
-    for rx in _NEXT_RE:
-        for m in rx.finditer(s):
-            cand = _STRIP_MD.sub("", m.group(1)).strip().rstrip(".")
-            if len(cand) >= 10:
-                best = cand
-    return best[:400]
+    """Last declaration in the last three nonempty lines of prose, in the original spelling."""
+    for line in reversed(_closing_prose(text)):
+        if action := _declaration(line):
+            return action
+    return ""
 
 
 # ── Prompt block ──────────────────────────────────────────────────────
@@ -1675,7 +1720,7 @@ def format_ledger_block(ledger: TaskLedger, *, binding: str = "") -> str:
 
 def asks_at_the_end(reply: str) -> bool:
     """Whether *reply* leaves a question open: one stands in its last two lines."""
-    last = [line for line in str(reply or "").splitlines() if line.strip()][-2:]
+    last = _closing_prose(reply)[-2:]
     return any(mark in line for line in last for mark in "?؟")
 
 
