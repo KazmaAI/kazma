@@ -11,6 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 from kazma_core.memory import belief_extractor, forget
+from kazma_core.memory.belief_mutation import mutate_belief
+from kazma_core.memory.hygiene import invalidate_belief
+from kazma_core.memory.macro_sleep import run_macro_sleep
 from kazma_core.memory.schema_v2 import ensure_ops_schema, ensure_primary_schema
 
 from scripts import scan_old_sessions as scan
@@ -164,3 +167,56 @@ def test_old_pair_number_cannot_hide_a_different_unanswered_message(store):
     assert store.read("old", full) == {"turns": 2, "beliefs": 1}
     assert store.read("old", full) == {"turns": 2, "beliefs": 0}
     assert {r[0] for r in store.db.execute("SELECT object FROM beliefs")} == {"Paris", "Dana"}
+
+
+@pytest.mark.parametrize("hashed", [True, False])
+@pytest.mark.parametrize("gone", ["removed", "forgotten", "archived"])
+def test_a_removed_fact_stays_away_under_either_number(store, hashed, gone):
+    pair = [_user("I live in Paris.", MARCH), {"role": "assistant", "content": "OK"}]
+    assert store.read("chat", pair)["beliefs"] == 1  # number 1 among answered questions, 2 among all
+    if not hashed:
+        store.db.execute("UPDATE beliefs SET metadata_json = json_remove(metadata_json, '$.turn_sha')")
+    (fact,) = store.db.execute("SELECT id FROM beliefs WHERE predicate='lives_in'").fetchone()
+    if gone == "forgotten":
+        assert forget.forget_mentions("Paris", tenant_id="default")["facts_invalidated"]
+    else:
+        assert invalidate_belief(fact, conn=store.db, now=1 if gone == "archived" else None)["updated"] == 1
+    assert run_macro_sleep(store.db, tenant_id="default")["archived_beliefs"] == (gone == "archived")
+    assert store.read("chat", [_user("/start", MARCH), *pair]) == {"turns": 1, "beliefs": 0}
+    assert not store.db.execute("SELECT 1 FROM beliefs WHERE object='Paris' AND valid_until IS NULL").fetchone()
+
+
+@pytest.mark.parametrize("uid", ["turn", ""])
+def test_an_outside_fact_does_not_hide_the_persons_own(store, uid):
+    question = "I live in Paris. Read this page."
+    mutate_belief(store.db, "initech", "based_in", "Austin", extraction_method="outside_text", tenant_id="default",
+                  source_session="chat", source_turn=1, source_question=question, source_turn_uid=uid)
+    assert store.read("chat", [_user(question, MARCH, uid)], deep=True)["beliefs"] == 1 and not store.prompts
+    assert store.read("chat", [_user(question, MARCH, uid)], deep=True)["beliefs"] == 0
+
+
+def test_a_plan_told_at_no_known_time_has_not_happened(store):
+    day = (datetime.now(timezone.utc) + timedelta(days=200)).date().isoformat()
+    store.replies.append([{"subject": "user", "predicate": "has_surgery", "object": "knee surgery",
+                           "confidence": 0.95, "predicate_type": "set", "on": day}])
+    store.read("plan", [_user(f"I have my knee surgery on {day}.")], deep=True)
+    (meta,) = store.db.execute("SELECT metadata_json FROM beliefs WHERE predicate='has_surgery'").fetchone()
+    assert json.loads(meta).get("planned") == day and "happened" not in json.loads(meta)
+
+
+def test_a_saved_step_adds_nothing_to_a_chat_the_store_holds(store, tmp_path, monkeypatch):
+    said = {"a": ("I live in Paris.", MARCH), "b": ("I live in Porto.", MAY)}
+    chats = [{"tenant_id": "default", "session_id": f"web-{key}", "thread_id": key, "updated_at": ts,
+              "messages": [_user(text, ts)]} for key, (text, ts) in said.items()]
+    monkeypatch.setattr("kazma_core.memory.chat_history.sessions_changed_since",
+                        lambda after, **kw: [] if after[1] else chats)
+    steps = {**said, "c": ("I work at Zain.", MARCH), "d": ("I work at Initech.", MAY)}
+    with closing(sqlite3.connect(tmp_path / "snapshots.db")) as conn, conn:
+        conn.execute("CREATE TABLE snapshots (thread_id TEXT, state_json TEXT, timestamp TEXT)")
+        conn.executemany("INSERT INTO snapshots VALUES (?, ?, ?)", [
+            (key, json.dumps({"messages": [_user(text)]}), ts) for key, (text, ts) in steps.items()])
+    monkeypatch.setattr("sys.argv", ["scan_old_sessions.py"])
+    asyncio.run(scan.main_async())
+    rows = store.db.execute("SELECT object, valid_from > 0, valid_until IS NULL FROM beliefs WHERE "
+                            "predicate IN ('lives_in', 'works_at') ORDER BY predicate, valid_from, ingested_at")
+    assert list(map(tuple, rows)) == [("Paris", 1, 0), ("Porto", 1, 1), ("Zain", 0, 0), ("Initech", 0, 1)]

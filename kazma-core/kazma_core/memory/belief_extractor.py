@@ -1583,7 +1583,7 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
                                    previous=previous)
     if method is None:
         return None
-    _read_days(clean, now, user_text)
+    _read_days(clean, now or None, user_text)  # 0: told at no known time
     clean["told_at"] = now
     clean["said_on"] = said_on_iso(time.time() if now is None else now, _turn_zone())
     pasted_day = bool(user_text) and _the_users_day(clean, user_text)
