@@ -574,15 +574,89 @@ def store_counts(db: Path) -> dict[str, int]:
         conn.close()
 
 
+class StoreMismatch(ValueError):
+    """No safe continuation under this label."""
+
+
+_MARK_LOCK = threading.Lock()
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: Any = None,
+                now: float | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Pin the shared replies before the first call, then check each store's own inputs.
+    Readers have no writer options, so require the label's recorded writer and full rows.
+    """
+    from kazma_core.call_bounds import BOUNDS
+    from kazma_core.memory import belief_extractor, topic_rollups, topic_summaries
+    from kazma_core.model_registry import get_model_registry
+
+    folder = done.parents[1]
+    header = folder / "writer.json"
+
+    def mismatch(why: str) -> StoreMismatch:
+        return StoreMismatch(f"Leaving {folder} unchanged because {why}. Use a new label.")
+
+    prompt = ([belief_extractor._EXTRACT_SYSTEM, belief_extractor.MESSAGE_SHAPE] if now is None else
+              [topic_summaries._SYSTEM_PROMPT, topic_rollups._SYSTEM_PROMPT])
+    with _MARK_LOCK:
+        saved = json.loads(header.read_text(encoding="utf-8")) if header.exists() else None
+        if saved is None and (not writing or any(folder.glob("done/*.json")) or
+                              any(folder.glob("stores/*.db")) or any(folder.glob("replies*.jsonl"))):
+            raise mismatch("the writer mark is missing")
+        if writing:
+            client = get_model_registry().get_client()
+            cfg = client.config
+            endpoint = [getattr(cfg, key, None) for key in ("base_url", "auth_header")]
+            writer = {"model": cfg.model, "provider": getattr(client.provider, "provider_name", "") or "unknown",
+                      "endpoint_sha256": _digest(endpoint), "prompt_sha256": _digest(prompt),
+                      "settings": {key: getattr(cfg, key, None) for key in ("temperature", "max_tokens", "timeout")},
+                      "bound": vars(BOUNDS["deep_pass" if now is None else "summaries"])}
+            if saved is None:
+                folder.mkdir(parents=True, exist_ok=True)
+                with header.open("x", encoding="utf-8") as out:
+                    json.dump(writer, out)
+            elif writer != saved:
+                diff = ", ".join(k for k in writer if writer[k] != saved.get(k))
+                raise mismatch(f"the writer differs ({diff})")
+        else:
+            writer = saved
+            if writer.get("prompt_sha256") != _digest(prompt):
+                raise mismatch("the prompt differs")
+    count = len(rows) if now is None else sum(source["count"] for source in rows)
+    mark = {**writer, "count": count, "input_sha256": _digest([rows, members, now])}
+    if not done.exists() and writing:
+        return None, mark
+    stats = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
+    previous = stats.pop("recipe", None) or {}
+    if previous != mark:
+        diff = ", ".join(k for k in mark if previous.get(k) != mark[k])
+        raise mismatch(f"{done.name} has missing or different marks ({diff})")
+    if not (folder / "stores" / f"{done.stem}.db").is_file():
+        raise mismatch(f"the store for {done.name} is missing")
+    return stats, mark
+
+
+def finish_store(done: Path, stats: dict[str, Any], mark: dict[str, Any]) -> None:
+    done.parent.mkdir(parents=True, exist_ok=True)
+    with done.open("x", encoding="utf-8") as out:
+        json.dump({**stats, "recipe": mark}, out)
+
+
 async def _one_question(qid: str, item: dict[str, Any], folder: Path, gate: asyncio.Semaphore,
                         progress: dict[str, int], spend: Spend) -> dict[str, Any] | None:
     from kazma_core.memory import worker_bootstrap
     from kazma_core.memory.belief_extractor import is_filler_turn
 
     done = folder / "done" / f"{qid}.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
     async with gate:
+        inputs = await asyncio.to_thread(bench.history_rows, item)
+        previous, mark = await asyncio.to_thread(check_store, done, inputs, writing=True)
+        if previous:
+            return previous
         db, ops = folder / "stores" / f"{qid}.db", folder / "stores" / f"{qid}.ops.db"
         for path in (db, ops):
             for suffix in ("", "-wal", "-shm"):
@@ -624,7 +698,7 @@ async def _one_question(qid: str, item: dict[str, Any], folder: Path, gate: asyn
         (folder / "map").mkdir(exist_ok=True)
         (folder / "map" / f"{qid}.json").write_text(json.dumps({"stats": stats, "rounds": mapped},
                                                                ensure_ascii=False) + "\n", encoding="utf-8")
-        done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+        await asyncio.to_thread(finish_store, done, stats, mark)
         progress["questions"] += 1
         print(f"  {qid}: {stats}", flush=True)
         return stats
@@ -779,8 +853,9 @@ def _cmd_blocks(data: Path, stats_out: Path | None, questions: str = "pilot", la
         for qid in ids:
             item, db = by_id[qid], folder / "stores" / f"{qid}.db"
             today, _whole, today_shown = bench.kazma_history(item, bench.history_rows(item))
+            stats, _ = check_store(folder / "done" / f"{qid}.json", bench.history_rows(item))
             row: dict[str, Any] = {"id": qid, "type": str(item["question_type"]),
-                                   **json.loads((folder / "done" / f"{qid}.json").read_text(encoding="utf-8")),
+                                   **stats,
                                    "kazma_tokens": bench.shown_tokens(today), "kazma_shown": today_shown}
             for name, without in (("facts_events", False), ("facts_no_events", True)):
                 block, shown = _recall_block(item, db, without_events=without)
@@ -852,4 +927,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except StoreMismatch as exc:
+        sys.exit(str(exc))

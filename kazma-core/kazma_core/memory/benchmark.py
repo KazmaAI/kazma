@@ -2054,31 +2054,45 @@ async def record_llm_extraction(
     only added turns to: what it holds is never asked again. *save* is called
     with the recording after every reply. At most *limit* calls are made; a
     recording that stopped there says so (``complete``: false)."""
+    import asyncio
     import datetime as _dt
     from unittest import mock
 
+    from kazma_core.call_bounds import BOUNDS
     from kazma_core.memory.belief_extractor import _EXTRACT_SYSTEM, MESSAGE_SHAPE, _llm_extract
     from kazma_core.model_registry import get_model_registry
 
-    data = dataset or json.loads(EXTRACTION_PATH.read_text(encoding="utf-8"))
-    registry = get_model_registry()
-    client = registry.get_client()
+    data = dataset if dataset is not None else await asyncio.to_thread(
+        lambda: json.loads(EXTRACTION_PATH.read_text(encoding="utf-8")))
+    registry = await asyncio.to_thread(get_model_registry)
+    client = await asyncio.to_thread(registry.get_client)
     if client is None:
         raise LookupError("no model is configured: nothing can be recorded")
     prompt = _sha256(_EXTRACT_SYSTEM)
-    replies: dict[str, list[str]] = {}
-    if held:
-        replies = {k: _reply_list(v) for k, v in (held.get("replies") or {}).items()}
-        # A version that only added turns asks every message the recording
-        # answered: it goes on with the new turns.
-        today = {_text_key(_llm_blob(t["user"], **_turn_context(t))) for t in data["turns"]}
-        if (held.get("prompt_sha256"), _recording_shape(held)) != (prompt, MESSAGE_SHAPE) or (
-                held.get("extraction_version") != data["version"] and not set(replies) <= today):
-            raise StaleRecordingError("the recording to continue answered another prompt, message form or "
-                                      "dataset: record into a new file")
     # The provider client keeps its model on its config (``LLMProvider.config``).
     model = (getattr(getattr(client, "config", None), "model", None) or getattr(client, "model", None)
              or getattr(registry, "active_model", None) or "unknown")
+    provider = getattr(registry, "_active_provider", "") or getattr(client, "provider_name", "") or "unknown"
+    writer = {"model": str(model), "provider": str(provider), "level": BOUNDS["deep_pass"].reasoning}
+    turns = [_sha256(json.dumps(t, sort_keys=True)) for t in data["turns"]]
+    replies = {k: _reply_list(v) for k, v in ((held or {}).get("replies") or {}).items()}
+    history = list((held or {}).get("calls") or [])
+    if held is not None:
+        for field, value in writer.items():
+            if held.get(field) != value:
+                raise StaleRecordingError(f"Saved {field} {held.get(field, 'unknown')} differs from requested "
+                                          f"{value}, leaving it unchanged. Record into a new file.")
+        old = held.get("turn_hashes")
+        extended = (old and data["version"] > held["extraction_version"] and turns[:len(old)] == old)
+        same = old == turns and data["version"] == held["extraction_version"]
+        keys = {_text_key(_llm_blob(t["user"], **_turn_context(t))) for t in data["turns"]}
+        expected = {(k, i) for k in replies for i in range(1, len(replies[k]) + 1)}
+        if (not (same or extended) or not set(replies) <= keys or held.get("prompt_sha256") != prompt
+                or held.get("message_shape") != MESSAGE_SHAPE or "calls" not in held
+                or any(any(c.get(k) != v for k, v in writer.items()) for c in history)
+                or len(history) != len(expected) or {(c.get("key"), c.get("asking")) for c in history} != expected):
+            raise StaleRecordingError("Leaving the recording unchanged because its prompt, dataset or call "
+                                      "marks differ or are missing. Record into a new file.")
     # What the calls cost, as the provider counted them (added to what a
     # recording continued had already spent).
     usage = {**_empty_usage(), **((held or {}).get("usage") or {})}
@@ -2086,7 +2100,7 @@ async def record_llm_extraction(
     # replays by it, whatever message Kazma builds by then (``_reply_key``).
     asked: dict[str, str] = dict((held or {}).get("asked") or {})
     recording: dict[str, Any] = {
-        "model": str(model), "provider": str(getattr(registry, "_active_provider", "") or "unknown"),
+        **writer, "turn_hashes": turns, "calls": history,
         "recorded_on": _dt.date.today().isoformat(), "askings": askings, "complete": False,
         "prompt_sha256": prompt, "message_shape": MESSAGE_SHAPE, "extraction_version": data["version"],
         "usage": usage, "asked": asked, "replies": replies}
@@ -2111,9 +2125,10 @@ async def record_llm_extraction(
                     raise RuntimeError(f"the deep pass sent turn {t['id']} another message than the benchmark "
                                        "replays: the two builders differ")
                 replies.setdefault(key, []).append(capture.reply)
+                history.append({**writer, "key": key, "asking": asking + 1})
                 asked[t["id"]] = key
                 if save is not None:
-                    save(recording)
+                    await asyncio.to_thread(save, recording)
     recording["complete"] = True
     return recording
 
