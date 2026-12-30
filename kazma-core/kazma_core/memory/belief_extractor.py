@@ -1239,8 +1239,7 @@ async def extract_and_apply_beliefs(
     ignore_filler: bool = False,
     said_by: str | None = None,
     turn_uid: str = "",
-    now: float | None = None,
-    outside: list[str] | None = None,
+    now: float | None = None, outside: list[str] | None = None, not_again: set[tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """ASYNC extraction pipeline — turns conversation into bi-temporal beliefs.
 
@@ -1280,8 +1279,7 @@ async def extract_and_apply_beliefs(
         tenant_id=tenant_id,
         cfg=cfg,
         extraction_method=extraction_method,
-        now=now,
-        outside=outside,
+        now=now, outside=outside, not_again=not_again,
         user_text=user_text,
         said_by=said_by,
         # The turn's reply; no turn before is known here.
@@ -1919,7 +1917,7 @@ def extract_and_apply_beliefs_sync(
     now: float | None = None,
     private: bool = False,
     said_by: str | None = None,
-    outside: list[str] | None = None,
+    outside: list[str] | None = None, not_again: set[tuple[str, ...]] | None = None,
     turn_uid: str = "",
 ) -> dict[str, Any]:
     """SYNC extraction pipeline (heuristic only — NO LLM, NO httpx).
@@ -1967,5 +1965,5 @@ def extract_and_apply_beliefs_sync(
         private=private,
         user_text=user_text,
         said_by=said_by,
-        outside=outside,
+        outside=outside, not_again=not_again,
     )

@@ -217,8 +217,8 @@ def test_the_old_chat_scan_keeps_the_forgotten_turn_out_and_scans_its_repeat(mem
         conn.close()
     scanned: list[tuple[int, str]] = []
 
-    def extraction(primary, ops, user, answer, *, session_id, turn, tenant_id, now, outside, said_by=None, turn_uid=""):
-        assert now == 0 and outside == []
+    def extraction(primary, ops, user, answer, *, turn, turn_uid, now, outside, not_again, **_who):
+        assert now == 0 and not outside and not not_again
         scanned.append((turn, turn_uid))
         return 0
 
