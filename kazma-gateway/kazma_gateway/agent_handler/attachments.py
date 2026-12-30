@@ -22,6 +22,7 @@ import base64
 import hashlib
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -217,11 +218,14 @@ def _fetch_attachment_url(url: str) -> bytes:
 def _persist_attachment(attachment: Attachment) -> str:
     """Persist attachment bytes to disk and return the absolute file path.
 
-    Assumes ``attachment.data`` is populated. The name keeps the sender's
+    Refuses an attachment that holds only its address: an empty file would be
+    kept as if it were the sender's. The name keeps the sender's
     file name (the model reads it) and adds the content's hash (2026-11,
     FA-146): the same file sent again is the file already kept, never
     another copy; two different files of one name stay two files.
     """
+    if attachment.data is None:
+        raise ValueError("the attachment has not been downloaded")
     from kazma_core.atomic_files import atomic_write_bytes
 
     from kazma_core.spaces.files import space_folder
@@ -229,7 +233,7 @@ def _persist_attachment(attachment: Attachment) -> str:
     # The bound space's own folder (Spaces S1-19); ATTACHMENT_DIR for the
     # owner's space and for an install that does not enforce Spaces.
     folder = space_folder("attachments", install=ATTACHMENT_DIR)
-    data = attachment.data or b""
+    data = attachment.data
     digest = hashlib.sha256(data).hexdigest()
     # The name as a stub shows it (no bracket, line break or control
     # character): the path is read back from the stub.
@@ -426,7 +430,8 @@ def build_user_content(
             # stay out of the prompt payload themselves.
             if data is not None:
                 try:
-                    path = _persist_attachment(att)
+                    # Discord gives only an address: the bytes are the ones just downloaded.
+                    path = _persist_attachment(replace(att, data=data))
                     if received is not None and data:
                         received.append((path, att.filename or Path(path).name, hashlib.sha256(data).hexdigest()))
                     # ── Auto-parse document attachments ──────────────
