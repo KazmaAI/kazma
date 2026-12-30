@@ -7,7 +7,7 @@ schedule becomes impossible. Clarify cases persist a needs_clarify commitment.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -132,3 +132,199 @@ def test_timing_cannot_replace_conflicting_event_dates(ops_db, text, timing):
         "implied_date": "2026-09-01",
         "stored_date": "2026-09-10",
     }]
+
+
+# Local day offset and clock from Tuesday 29 December, with an unrelated dated fact.
+# The first fifteen pairs carry another time, day or a negative in the errand.
+NAMED = """
+0 15:00|Remind me at 3 to check the 5 pm booking|ذكرني الساعة ٣ أتأكد من حجز الساعة ٥ العصر
+2 14:00|Remind me Thursday to get Friday tickets at 8|ذكرني الخميس أحجز تذاكر الجمعة الساعة ٨
+0 16:00|Remind me at 4pm to cancel Friday's class|ذكريني الساعة ٤ العصر ألغي درس الجمعة
+0 19:00|At 7 pm remind me to ask about the 8 pm show|الساعة ٧ المسا ذكرني أسأل عن عرض الساعة ٨
+0 13:00|Remind me after lunch to move my 3pm call|ذكرني بعد الغدا أغير مكالمة الساعة ٣
+0 21:00|Remind me tonight at 9 not to lock the gate|ذكرني الليلة الساعة ٩ ما أسكر الباب
+3 15:00|Remind me Friday at 3 pm to pack for Sunday|ذكرني يوم الجمعة الساعة ٣ العصر أجهز حق الأحد
+0 18:30|At half past six remind me to confirm the 9pm train|٦ ونص المغرب ذكريني أتأكد من قطار الساعة ٩
+6 09:00|Remind me next Monday at 9 am to cancel Tuesday's pickup|ذكرني الاثنين الجاي الساعة ٩ الصبح ألغي مشوار الثلاثاء
+0 22:00|Remind me at the end of the day not to mute my phone|ذكرني آخر اليوم لا أحط التلفون صامت
+0 17:30|Remind me at 17:30 to call about the morning shift|ذكرني الساعة ١٧:٣٠ أسأل عن شفت الصبح
+0 12:00|At noon remind me to buy food for Saturday|الظهر ذكرني أشتري أكل حق السبت
+0 20:00|Remind me at 8pm to pay for the 11 pm ferry|ذكرني الساعة ٨ مساء أدفع للعبارة الساعة ١١
+7 10:00|Remind me January 5 at 10 am to reserve a room for January 8|ذكرني يوم ٥ يناير الساعة ١٠ صباحاً أحجز غرفة ليوم ٨ يناير
+0 14:00|Remind me this afternoon not to unplug the router|ذكرني العصر لا أفصل الراوتر
+0 17:00|Remind me at 5pm to send the photos|ذكرني الساعة ٥ العصر أرسل الصور
+0 20:00|Tonight at 8 remind me to water the herbs|الليلة الساعة ٨ ذكرني أسقي الزرع
+0 16:00|I need a reminder at 4 pm today to see Rami|أبي تذكير اليوم الساعة ٤ العصر أشوف رامي
+3 15:00|Remind me on Friday at 3pm to take the bins out|ذكّرني يوم الجُمُعة السّاعة ٣ العصر أطلع الزبالة
+6 09:00|Next Monday at 9am remind me to pay the fee|يوم الإثنين الساعة ٩ الصبح ذكرني أدفع الرسوم
+7 10:00|Remind me on January 5 at 10am to get stamps|ذكرني في ٥ يناير الساعة ١٠ صباحًا أشتري طوابع
+1 19:00|Remind me tomorrow evening to fold laundry|ذكريني باچر المسا أطوي الملابس
+1 08:00|Remind me tomorrow morning to feed the birds|ذكرني غداً صباحاً أطعم الطيور
+0 20:00|Set a reminder for 8pm to walk|حط لي تذكير الساعة ٨ مساءً أمشي
+0 21:00|Remind me tonight at 9 to read|ذكرني الليلة الساعة ٩ أقرأ
+0 14:00|Remind me after lunch to reply to Mariam|ذكرني بعد الغداء أرد على مريم
+0 15:30|Remind me this afternoon to collect the package|ذكريني العصر آخذ الطرد
+0 18:00|This evening remind me to call the office|المغرب ذكرني أكلم المكتب
+0 20:30|Remind me tonight to print the form|ذكرني العشا أطبع الورقة
+0 22:30|Remind me at night to charge my phone|ذكرني بالليل أشحن تلفوني
+0 21:30|Remind me at the end of the day to check my mail|ذكرني آخر اليوم أشيك على البريد
+0 12:00|Remind me at noon to buy bread|ذكّرني الظهر أشتري خبز
+0 17:30|Remind me 17:30 to sign out|ذكرني ١٧:٣٠ أسجل خروج
+0 18:30|Remind me at half past six to ring Fahad|ذكّرني ٦ ونص المغرب أدق على فهد
+0 18:30|At 6:30 p.m. remind me to tidy up|الساعة ٦:٣٠ مساءً ذكريني أرتب
+0 17:00|Remind me at 5 to take a break|ذكرني الساعة ٥ أرتاح
+0 16:30|Remind me today to stop by the bank|ذكرني اليوم أمر على البنك
+1 07:30|Remind me tomorrow at 7:30am to swim|ذكرني بكرة الساعة ٧:٣٠ الصبح أسبح
+1 21:00|Remind me tomorrow night at 9 to switch off the lights|ذكرني باجر بالليل الساعة ٩ أطفي الليتات
+2 14:00|Remind me the day after tomorrow at 2pm to get gas|ذكرني بعد غد الساعة ٢ الظهر أعبي بنزين
+2 08:00|Day after tomorrow at 8am remind me to exercise|عقب باچر الساعة ٨ الصبح ذكرني أتمرن
+4 18:00|Remind me Saturday evening to send the quote|ذكرني السبت المسا أرسل السعر
+5 13:00|Remind me on Sunday after lunch to check the garage|ذكرني الأحد بعد الغدا أشيك على الكراج
+1 15:00|Remind me Wednesday afternoon to shop|ذكرني الأربعاء العصر أتسوق
+7 08:00|Remind me next Tuesday at 8 am to take the bus|ذكرني الثلاثاء القادم الساعة ٨ صباحاً أركب الباص
+2 16:00|Remind me on the 31st at 4 pm to close the books|ذكرني يوم ٣١ الساعة ٤ العصر أقفل الحسابات
+3 19:00|Set a reminder on the 1st at 7pm to visit grandma|ذكرني يوم ١ الساعة ٧ مساء أزور جدتي
+8 09:00|Remind me on 6 January at 9am to buy shoes|ذكرني ٦ يناير الساعة ٩ الصبح أشتري حذاء
+9 20:00|Remind me on the 7th of January at 8pm to make dinner|ذكرني ٧ من يناير الساعة ٨ بالليل أسوي العشا
+10 14:00|Remind me Jan 8 at 2pm to collect the keys|ذكرني يوم ٨ يناير الساعة ٢ الظهر أستلم المفاتيح
+"""
+# No basis for the proposed instant, even when the clock matches.
+GUARDED = """
+yes please|نعم لو سمحت
+ok do it|تمام سويها
+sure go ahead|إي تفضل
+please do|نعم سوّها
+confirmed|موافق
+remind me about the copilot reset|ذكرني بتجديد copilot
+remind me at 5pm about copilot quota|ذكرني الساعة ٥ العصر عن حصة copilot
+at 5 remind me to check copilot|الساعة ٥ ذكرني أشيك على copilot
+remind me today about copilot renewal|ذكرني اليوم عن تجديد copilot
+remind me tomorrow about copilot|ذكرني باجر عن copilot
+"""
+
+
+def test_named_reminder_times(monkeypatch):
+    from collections import Counter
+    from zoneinfo import ZoneInfo
+
+    from kazma_core.safety.commitment import authorize, resolve_remind, store
+
+    zone = ZoneInfo("Asia/Kuwait")
+    monkeypatch.setattr(authorize, "_operator_zone", lambda: zone)
+    monkeypatch.setattr(store, "create_commitment", lambda *a, **kw: "test")
+    now = datetime(2026, 12, 29, 10, tzinfo=zone)
+    memory = [{"predicate": "passport_expires", "object": "2027-02-20"},
+              {"predicate": "copilot_next_reset", "object": "2027-03-01"}]
+    plain, controls = NAMED.strip().splitlines(), GUARDED.strip().splitlines()
+    assert (len(plain), len(controls)) == (50, 10)
+    failures = []
+    for hours in (0, 24, 12):
+        for guarded, rows in ((False, plain), (True, controls)):
+            counts = Counter()
+            for row in rows:
+                when, *pair = (("0 17:00|" if guarded else "") + row).split("|")
+                day, clock = when.split()
+                hour, minute = map(int, clock.split(":"))
+                due = now.replace(hour=hour, minute=minute) + timedelta(days=int(day))
+                assert len(pair) == 2
+                for text in pair:
+                    sent = due + timedelta(hours=hours)
+                    result = authorize_effect("schedule_task", {"timing": sent.isoformat()}, user_text=text,
+                                              request_at=now.astimezone(timezone.utc), memory_beliefs=memory,
+                                              cfg={"mode": "balanced"})
+                    outcome = result.decision
+                    booked = None
+                    if outcome == "allow":
+                        booked = datetime.fromisoformat(result.rewritten_args["timing"])
+                        outcome = "right" if not guarded and booked == due else "wrong"
+                    counts[outcome] += 1
+                    if hours and not guarded:
+                        # A mismatch takes the old chat path, including any rewrite.
+                        old = resolve_remind(text, request_at=now, memory_beliefs=memory, zone=zone)
+                        assert result.reason != "absolute timing (user_asserted)", text
+                        assert booked == old.fire_at, text
+                    elif guarded:
+                        assert outcome == ("clarify" if row == controls[-1] else "deny"), text
+                    elif outcome != "right" or result.reason != "absolute timing (user_asserted)":
+                        failures.append(text)
+            print(hours, guarded, counts)
+    assert not failures, failures
+
+
+def test_only_the_reminders_own_time_counts(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    from kazma_core.safety.commitment import authorize, store
+    from kazma_core.safety.commitment.relative_time import validate_timing_against_memory
+
+    zone = ZoneInfo("Asia/Kuwait")
+    monkeypatch.setattr(authorize, "_operator_zone", lambda: zone)
+    monkeypatch.setattr(store, "create_commitment", lambda *a, **kw: "test")
+    now = datetime(2026, 12, 29, 10, tzinfo=timezone.utc)  # 13:00 local
+    for text, good, bad in (
+        ("remind me at 5pm to leave", "29T17:00", "29T17:01"),
+        ("remind me tonight at 8 to take out the trash", "29T20:00", "30T08:00"),
+        ("I need a reminder at 4 pm today to call John", "29T16:00", "30T16:00"),
+        ("remind me on Friday at 3pm to call mom", "01T15:00", "08T15:00"),
+        ("remind me next Monday at 9am to send the report", "04T09:00", "04T21:00"),
+        ("remind me on January 5 at 10am to renew the car insurance", "05T10:00", "06T10:00"),
+        ("remind me tomorrow evening to pack", "30T19:00", "30T10:00"),
+        ("remind me tomorrow morning to pay the rent", "30T08:00", "30T13:00"),
+        ("ذكرني الساعة ٨ مساء أطلع الزبالة", "29T20:00", "29T21:00"),
+        ("ذكرني يوم الجمعة الساعة ٣ العصر أكلم أمي", "01T15:00", "01T03:00"),
+        ("ذكرني الليلة الساعة ٩ آخذ الدوا", "29T21:00", "30T21:00"),
+        ("ذكرني يوم الاثنين الساعة ٩ الصبح أرسل التقرير", "04T09:00", "04T21:00"),
+        ("ذكرني بعد الغدا أكلم دانة", "29T14:00", "29T20:00"),
+        ("ذكرني العصر أكلم دانة", "29T16:00", "29T19:00"),
+        ("remind me at 3 to call Sara about the 5 pm meeting", "29T15:00", "29T17:00"),
+        ("remind me on Thursday to book a table for Friday at 8", "31T11:00", "01T20:00"),
+        ("ذكرني الخميس أحجز حق الجمعة الساعة ٨", "31T11:00", "01T20:00"),
+        ("remind me tomorrow at 5", "30T05:00", "30T06:00"),
+        ("ذكرني باچر الساعة ٥", "30T17:00", "30T17:30"),
+        ("ذكرني بالجمعة ٦ ونص المغرب", "01T18:30", "01T18:00"),
+        ("remind me Friday at half past six", "01T06:30", "01T06:00"),
+        ("remind me at 5", "29T17:00", "29T05:00"),
+        ("remind me on the 5th", "05T01:00", "06T01:00"),
+        ("remind me Friday at noon", "01T12:00", "01T17:00"),
+        ("ذكرني الجمعة الساعة الثامنة مساءً", "01T20:00", "01T08:00"),
+        ("ذكرني الجمعة الساعة ٨ ص", "01T08:00", "01T20:00"),
+        ("remind me this evening", "29T19:00", "29T14:00"),
+        ("remind me on Friday 9am: call the bank", "01T09:00", "01T11:00"),
+        ("ذكرني الجمعة الساعة ٩ الصبح: أكلم البنك", "01T09:00", "01T11:00"),
+    ):
+        for stamp, expected in ((good, "user_asserted"), (bad, "conflict")):
+            timing = ("2026-12-" if stamp[:2] >= "29" else "2027-01-") + stamp
+            args = dict(user_text=text, request_at=now, memory_beliefs=COPILOT)
+            assert validate_timing_against_memory(timing, zone=zone, **args)[0] == expected, (text, timing)
+            result = authorize_effect("schedule_task", {"timing": timing}, **args, cfg={"mode": "balanced"})
+            if stamp == good:
+                assert result.decision == "allow" and result.rewritten_args["timing"] == timing + ":00+03:00"
+            else:
+                assert result.decision == "deny" and "conflicts with memory" in result.reason, text
+    for text in ("remind me to check the 5 pm meeting", "ذكرني أراجع موعد الساعة ٥", "not at 5pm", "مو الساعة ٥",
+                 "my flight is at 5pm, remind me to pack", "ذكرني إن الطيارة الساعة ٥ العصر", "yes", "تمام"):
+        assert validate_timing_against_memory("2026-12-29T17:00", COPILOT, user_text=text,
+                                              request_at=now, zone=zone)[0] == "conflict", text
+    assert validate_timing_against_memory("2026-12-29T22:00Z", COPILOT, user_text="at 1am",
+                                          request_at=now.replace(hour=21), zone=zone)[0] == "user_asserted"
+    # Words that give a time by themselves keep it: "at 9" isn't 21:00.
+    for text in ("remind me tomorrow at 9 to call Sara", "ذكرني باجر الساعة ٩ أكلم سارة"):
+        result = authorize_effect("schedule_task", {"timing": "2026-12-30T21:00"}, user_text=text, request_at=now,
+                                  memory_beliefs=COPILOT, cfg={"mode": "balanced"})
+        assert "2026-12-30T21:00" not in str(result.rewritten_args), text
+    for mode in ("autonomous", "strict"):
+        assert authorize_effect("schedule_task", {"timing": "2026-12-29T17:00"}, user_text="remind me at 5pm",
+                                request_at=now, memory_beliefs=COPILOT, cfg={"mode": mode}).decision == "deny"
+
+
+def test_named_time_on_reminder_edit(monkeypatch):
+    from kazma_core.safety.commitment import authorize, constraints
+
+    monkeypatch.setattr(authorize, "_operator_zone", lambda: timezone.utc)
+    monkeypatch.setattr(constraints, "cron_pending_jobs", lambda **kw: [{"job_id": "mine"}])
+    for text in ("at 5pm", "الساعة ٥ العصر"):
+        for mode, hour, expected in (("balanced", 17, "allow"), ("balanced", 18, "deny"), ("autonomous", 17, "deny")):
+            result = authorize_effect("edit_scheduled", {"job_id": "mine", "timing": f"2026-08-11T{hour}:00"},
+                                      user_text=text, request_at=REQUEST_AT, thread_id="t", memory_beliefs=COPILOT,
+                                      cfg={"mode": mode})
+            assert result.decision == expected, (text, mode, hour, result.reason)
