@@ -13,6 +13,8 @@ import pytest
 from kazma_core.agent.effect_journal import EffectUncertain, _EffectJournal, execute_effect
 from kazma_core.agent.state import NodeName, initial_supervisor_state
 
+from tests._tool_limit import one_second_from_the_start
+
 
 @pytest.fixture(autouse=True)
 def _isolated_effects(tmp_path, monkeypatch):
@@ -321,33 +323,16 @@ async def test_mutator_timeout_surfaces_unknown_effect_and_prevents_replay(monke
     from kazma_core.agent.graph_respond import respond_node
 
     monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
     state = initial_supervisor_state(thread_id="timed-out-effect")
     state["messages"] = [{"role": "user", "content": "remember this fixture"}]
     call = {"id": "remember-1", "name": "memory_store", "arguments": {"subject": "fixture"}}
     state["tool_calls_pending"] = [call]
-    entered = asyncio.Event()
 
     async def stalled(*args):
-        entered.set()
         await asyncio.Event().wait()
 
-    # The 1 s bound counts from when the tool runs, as a hung tool's does:
-    # the receipt's write before it took over 1 s on a cold Windows runner
-    # (#286's CI, 2026-12-18), and the bound fired before the tool was
-    # called at all (await_count 0).
-    from kazma_core import bounded_cancel
-
-    bounded = bounded_cancel.wait_for_bounded
-
-    async def bound_from_the_tool_start(aw, timeout, *, what, **kw):
-        task = asyncio.ensure_future(aw)
-        if what == "tool memory_store":
-            await asyncio.wait_for(entered.wait(), timeout=30)
-        return await bounded(task, timeout, what=what, **kw)
-
-    monkeypatch.setattr(bounded_cancel, "wait_for_bounded", bound_from_the_tool_start)
     executor = Mock(execute=AsyncMock(side_effect=stalled))
+    one_second_from_the_start(monkeypatch, "memory_store", lambda: executor.execute.await_count)
     out = await graph_tool_worker.tool_worker_node(
         state, tool_executor=executor, tracer=Mock(), hitl_config=None,
     )
