@@ -466,7 +466,7 @@ def test_the_written_step_adds_the_weekly_summary_to_the_domain_store(gmb, priva
     written.in_utc()
     rows = gmb.history_rows(channels)
     with gmb.private_rooms(channels), written.as_the_active_model(cached):
-        stats = gmb.write_domain(folder, [slugs[n] for n in channels], gmb.asked_at(rows), "scripted")
+        stats = gmb.write_domain(folder, channels, gmb.asked_at(rows), "scripted")
     assert not isinstance(stats, str), stats
     assert stats["weekly"] == 1
     store = folder / "written" / "stores" / "domain.db"
