@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 
 from kazma_core.memory.arabic_facts import first_person_words
 from kazma_core.memory.arabic_verbs import saying_forms, thinking_forms
@@ -91,9 +92,11 @@ _QUOTED_SPAN_RE = re.compile(
     r"|“[^“”]++”"
     r"|«[^«»]++»"
     # Only an apostrophe inside a word can be crossed by a straight quote.
-    r"|(?<!\w)'(?!\d)(?:[^']|(?<=\w)'(?=\w))++'(?!\w)"
+    # An apostrophe ("get 'em", "my parents' house") and a backtick close
+    # nothing over an empty line.
+    r"|(?<!\w)'(?!\d)(?:[^'\n]|\n(?!\n)|(?<=\w)'(?=\w))++'(?!\w)"
     r"|‘(?:[^‘’]|’(?=\w))++’(?!\w)"
-    r"|`[^`]++`"
+    r"|`(?:[^`\n]|\n(?!\n))++`"
 )
 _WORD_RE = re.compile(r"[^\W\d_](?:[\w'’-]*+)")
 
@@ -964,6 +967,14 @@ def _cut_open(body: str) -> tuple[str, bool]:
             if kind is None:
                 continue
             end = start + stop + 1
+            last = starts[bisect_left(starts, start + stop) - 1]
+            if kind == _REPORTED and last > start and (
+                    (_SUBJECT_I | _I_AR) & set(_words(_fold(window[:stop])))
+                    or _head_kind(window[last - start:stop], colon=window[stop] != "\n",
+                                  question=window[stop] in "?؟") == _REPORTED):
+                # "I live in Oslo. What does my contract say?": the last
+                # sentence is the head, and it is read at its own start.
+                continue
         if kind == _REPORTED:
             # Someone else's words, head and all ("My sister said: ..."), to
             # the end of their sentence, or of the paragraph under a head that
@@ -1154,6 +1165,41 @@ def _copied_label(match: re.Match[str]) -> bool:
     return bool(match.group(1)) and _CLOCK_RE.search(match.group(1)) is not None and bool(match.group(2).strip())
 
 
+#: Somebody spoken about: "her", «أكلمها», «له».
+_ABOUT_SOMEBODY = re.compile(r"(?<!\w)(?:he|she|him|her|\w{2,20}ها|لها|له|منه|عنه|معه)(?!\w)", re.IGNORECASE)
+
+
+def _speaks_to_kazma(line: str, *, paragraph: bool) -> bool:
+    """Whether a line under a chat is the user's again: it calls Kazma by
+    name, or asks for help with a reply ("Help me reply", «شنو أرد؟»). "What
+    should I do?" can be the speaker's, so it counts after an empty line."""
+    from kazma_core.memory.pasted_text import _ASKS_KAZMA
+
+    folded = _fold(line).lower()
+    if any(w in {"kazma", "كاظمه"} for w in _words(folded)[:2]):
+        return True
+    asks = _ASKS_KAZMA.search(folded)
+    return asks is not None and (paragraph or re.search(r"reply|answer|respond|رد|جاوب|جواب", asks[0]) is not None)
+
+
+#: What a request to remember points at: "that", "his number", "هذا".
+_POINTS_AT = frozenset({"this", "that", "it", "these", "them", "the", "his", "her", "their", "هذا", "هذي", "هذه"})
+_COURTESY = frozenset({"please", "pls", "and", "also", "for", "me", "too", "لي", "رجاء", "لو", "سمحت", "سمحتي", "من", "فضلك"})
+
+
+def _asks_to_keep(line: str, *, paragraph: bool) -> bool:
+    """A request to remember what a chat above it says, never one that brings
+    a value or an "I" of its own ("Remember that my IBAN is ..." can be the
+    speaker's): "Remember that for me", "احفظ رقمها", and after an empty line
+    "Remember that Omar moved"."""
+    from kazma_core.memory.remember_request import asks_to_remember
+
+    words = [w for w in _words(_fold(line)) if w not in _COURTESY]
+    points = len(words) <= 3 and bool(_POINTS_AT & set(words) or (len(words) == 2 and not line.isascii()))
+    return (points or paragraph) and not any(ch.isdigit() for ch in line) and asks_to_remember(line) and (
+        not speaks_in_first_person(" ".join(words)))
+
+
 def _carries_on(label: str, said: str) -> bool:
     """Whether the lines under "Dana: hi" are Dana's too. A name or a role
     heads a line of the user's own notes as often ("Sara: my wife", "Mum: call
@@ -1173,10 +1219,12 @@ def _carries_on(label: str, said: str) -> bool:
     names = _WORD_RE.findall(label)
     if not names or not words:
         return False
+    # "Mum: I should call her", "Laundry: I need to do it": a note about its label.
+    about = _ABOUT_SOMEBODY.search(said) is not None
     if is_a_name(names[0]) or in_arabic(names[0]) or _names_a_role(names):
-        return any(w in _SUBJECT_I or w in {"you", "you're", "انت", "انتي"} for w in words)
+        return any(w in {"you", "you're", "انت", "انتي"} or (w in _SUBJECT_I and not about) for w in words)
     # A capital alone is a thing as often ("Netflix: you have been logged out").
-    return names[0][0].isupper() and words[0] in _SUBJECT_I
+    return names[0][0].isupper() and words[0] in _SUBJECT_I and not about and not {"it", "there"} & set(words)
 
 
 def _is_a_chat(lines: list[str]) -> bool:
@@ -1207,6 +1255,7 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
     chat = _is_a_chat(body.split("\n"))
     out = []
     speaker = ""
+    said = ""  # beside a label alone ("Dana:") every line under it is Dana's
     paragraph = False
     for line in body.split("\n"):
         lead = _LABEL_LEAD_RE.match(line.lstrip(" \t"))
@@ -1218,6 +1267,10 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
         if _URL_RE.match(bare.lstrip()):
             # _LEADING_LINKS_RE put the following words on their own line.
             # The scheme before the colon doesn't name a speaker.
+            out.append("")
+            continue
+        if match and _copied_label(match) and _fold(label).strip().lower() in {"me", "myself", "i", "انا"}:
+            speaker = ""  # "[10:33] Me: ...": the lines under it are the user's
             out.append("")
             continue
         if label and ((match and _copied_label(match)) or _names_a_speaker(label)):
@@ -1239,8 +1292,12 @@ def _without_speaker_lines(body: str) -> tuple[str, bool]:
             named = (words[3:] if words[:3] == ["my", "name", "is"] else
                      words[1:] if words[:1] == ["اسمي"] else [])
             introduces_self = len(named) == 1 and named[0] != speaker
-            if introduces_self or _is_aside(line.strip(), 0) or _fold(label) in {"me", "myself", "i", "انا"}:
+            if (introduces_self or _is_aside(line.strip(), 0) or _fold(label) in {"me", "myself", "i", "انا"}
+                    or (said.strip() and _speaks_to_kazma(line, paragraph=paragraph))):
                 speaker = ""
+            elif said.strip() and _asks_to_keep(line, paragraph=paragraph):
+                out.append(line)  # the next line is the speaker's again
+                continue
             paragraph = not line.strip()
         out.append("" if speaker else line)
     return "\n".join(out), bool(speaker)
@@ -1432,19 +1489,49 @@ def _attributed(folded: list[str]) -> bool:
     return not after or (after[0] not in _MY_SAYING_AR and after[0] not in _FIRST_PERSON_AR)
 
 
+#: Words between "I" and its verb ("I should have told you", "I'm pretty sure").
+_BEFORE_A_VERB = frozenset({
+    "have", "had", "did", "do", "will", "would", "can", "could", "should", "might", "may", "must", "shall", "dare",
+    "am", "was", "were", "be", "been", "just", "already", "also", "once", "always", "never", "still", "even", "then",
+    "only", "first", "later", "often", "sometimes", "now", "both", "all", "pretty", "quite", "very", "so", "of",
+    "course", "قد", "كنت"})
+#: Somebody else, or a thought about somebody, between "I" and "and said".
+_SOMEBODY_ELSE = _THINKING_EN | {"he", "she", "they", "who", "that", "heard", "know", "hope", "guess", "sure", "used"}
+
+
 def _own_report(words: list[str], k: int) -> bool:
-    """Check the subject of this verb only, past auxiliaries and modifiers.
-    In "I think Lee said ...", only "think" belongs to the user."""
-    for word in reversed(words[max(0, k - 5):k]):
+    """Whether the user is the subject of the verb at *k*, past auxiliaries
+    and modifiers ("I should have told you") or in a row with it ("I went to
+    the bank and said", "I'm happy to say", "I and Omar said"). In "I think
+    Lee said ...", only "think" belongs to the user."""
+    first = max(0, k - 40)
+    for at in range(k - 1, first - 1, -1):
+        word = words[at]
         if word in {"am", "was", "were", "i'm", "im", "we're"} and words[k] in {"told", "asked", "offered"}:
             return False  # "I was told ..." reports someone else's words.
-        if word in _SUBJECT_I:
+        if word in _SUBJECT_I or (at >= 2 and words[at - 1] == "and" and words[at - 2] in _SUBJECT_I):
             return True
-        if not word.endswith("ly") and word not in {
-                "have", "had", "did", "do", "will", "would", "can", "could", "am", "was", "were",
-                "just", "already", "also", "once", "always", "never", "still", "even", "then", "قد", "كنت"}:
+        if word in {"and", "to"}:
+            mine = next((i for i in range(at - 1, first - 1, -1) if words[i] in _SUBJECT_I), at)
+            between = set(words[mine + 1:at])
+            return mine < at and (not between & _SOMEBODY_ELSE or bool({"it's", "it"} & between))
+        if not word.endswith("ly") and word not in _BEFORE_A_VERB:
             break
     return False
+
+
+def _clause_end(sentence: str, tokens: list[tuple[int, str]], k: int) -> int:
+    """The word after the first comma, semicolon or closing quote that ends
+    the clause of the reporting verb at *k* ("He wrote Python; I live here",
+    "قال عمر إنه تعبان، أنا ..."). A comma after the one it was said to or by
+    ends nothing: "Dana told Omar, I ...", "قال عمر، أنا ..."."""
+    for at in range(k + 2, min(len(tokens), k + 7)):
+        start, word = tokens[at - 1]
+        gap = sentence[start + len(word):tokens[at][0]]
+        named = at == k + 2 and (word[:1].isupper() or (k == 0 and not word.isascii()))
+        if any(ch in gap for ch in ";؛»”") or (not named and any(ch in gap for ch in ",،–—")):
+            return at
+    return len(tokens)
 
 
 def _after_recipient(words: list[str], k: int) -> int:
@@ -1454,7 +1541,7 @@ def _after_recipient(words: list[str], k: int) -> int:
         return at
     if words[at] == "to":
         at += 1
-    elif words[k] not in {"told", "tells", "asked", "asks", "messaged", "texted", "wrote"}:
+    elif words[k] not in {"told", "tells", "asked", "asks", "messaged", "texted"}:
         return at
     if at < len(words) and words[at] in {"a", "an", "the"}:
         at += 1
@@ -1464,13 +1551,13 @@ def _after_recipient(words: list[str], k: int) -> int:
     return at + 1
 
 
-def _reports_on_the_user_at(folded: list[str], k: int) -> bool:
+def _reports_on_the_user_at(folded: list[str], k: int, end: int) -> bool:
     """Whether the reporting verb at *k* is followed, past "me", "that" and
     the like, by a first-person word: someone's own words ("He said, I live
     in Lyon.", "أختي تقول أنا ساكنة") or their claim about the user ("Ali
     told me I work at Initech", "My friend says that I live in Lyon",
     "تقول إني ساكنة"). Neither is the user's own statement; the deep pass
-    reads both."""
+    reads both. The verb's clause stops before *end* (:func:`_clause_end`)."""
     nxt = k + 1
     while nxt < len(folded) and folded[nxt] in _REPORT_FILLERS and nxt < k + 4:
         nxt += 1
@@ -1481,16 +1568,16 @@ def _reports_on_the_user_at(folded: list[str], k: int) -> bool:
         return True
     if not folded[k].isascii():
         # Verb, subject and possibly a recipient before the quoted "I".
-        for item in folded[nxt:k + 6]:
+        for at, item in enumerate(folded[nxt:k + 6], nxt):
             if item in {"لكن", "بس", "بل", "وانا"}:
                 break
-            if item in THAT_I_AR or item in _FIRST_PERSON_AR:
+            if item in THAT_I_AR or (at < end and item in _FIRST_PERSON_AR):
                 return True
     elif nxt == k + 1:
         nxt = _after_recipient(folded, k)
         if folded[nxt:nxt + 1] == ["that"]:
             nxt += 1
-        return nxt < len(folded) and folded[nxt] in _FIRST_PERSON_EN
+        return nxt < end and folded[nxt] in _FIRST_PERSON_EN
     return False
 
 
@@ -1536,7 +1623,7 @@ def _reported_cut(sentence: str, *, questions: bool = False) -> str:
             return sentence[:tokens[k][0]] + end  # "I never said I live in Oslo"
         if _own_report(folded, k):
             continue  # A later reporting verb may have a different subject.
-        if _reports_on_the_user_at(folded, last):
+        if _reports_on_the_user_at(folded, last, _clause_end(sentence, tokens, last)):
             return sentence[:tokens[k][0]] + end
     return sentence
 

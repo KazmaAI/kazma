@@ -1314,3 +1314,57 @@ def test_only_the_speakers_own_claim_can_set_their_home(english, arabic, mine):
     for message, place in ((english, "Bristol"), (arabic, "مسقط")):
         assert (place in own_words(message)) is mine, message
         assert (("lives_in", place) in _facts(message)) is mine, message
+
+
+@pytest.mark.parametrize(("english", "arabic", "mine"), [
+    # The verb's subject is "I" across auxiliaries, "to" and "and".
+    ("I should have told you I live in Bristol.", "كان لازم أقول لك إني أسكن في مسقط.", True),
+    ("I'm happy to say I live in Bristol.", "أحب أقول إني أسكن في مسقط.", True),
+    ("I went to the bank and said I live in Bristol.", "رحت البنك وقلت لهم إني أسكن في مسقط.", True),
+    ("I and Omar said I live in Bristol.", "أنا وعمر قلنا إني أسكن في مسقط.", True),
+    ("I heard Omar called and said I live in Bristol.", "سمعت إن عمر اتصل وقال إني أسكن في مسقط.", False),
+    ("I was out and Omar said I live in Bristol.", "كنت برا وعمر قال إني أسكن في مسقط.", False),
+    # A question or a report after it is another sentence.
+    ("I live in Bristol. What does my contract say?", "أنا أسكن في مسقط. ممكن تقول لي الطقس؟", True),
+    ("My home is in Bristol. What did Omar say?", "أسكن في مسقط. وش قال عمر؟", True),
+    ("I live in Bristol. Omar said: hello", "أنا أسكن في مسقط. عمر قال: هلا", True),
+    ("I met Omar. He told everyone: I live in Bristol.", "أنا قابلت عمر. أمس قال: أسكن في مسقط.", False),
+    # What stands after the reporting clause is not reported.
+    ("He wrote Python, I live in Bristol.", "كتب عمر كتاب؛ أنا أسكن في مسقط.", True),
+    ("The doctor said to rest, I live in Bristol.", "قال الدكتور لازم راحة، أنا أسكن في مسقط.", True),
+    ("Omar said \"I love it.\" I live in Bristol.", "عمر قال «أحبها.» أسكن في مسقط.", True),
+    ("Dana told Omar, I live in Bristol.", "قال عمر، أنا أسكن في مسقط.", False),
+    # A note about its label, and the user's own turn in a copied chat.
+    ("Mum: I should call her\nI live in Bristol.", "سارة: أنا لازم أكلمها\nأسكن في مسقط.", True),
+    ("[10:32] Omar: ok\n[10:33] Me: great\nI live in Bristol.", "[10:32] عمر: زين\n[10:33] أنا: تمام\nأسكن في مسقط.", True),
+    ("[10:32] Me: ok\n[10:33] Omar: great\nI live in Bristol.", "[10:32] أنا: زين\n[10:33] عمر: تمام\nأسكن في مسقط.", False),
+    ("Omar: hi, are you free?\nHelp me reply. I live in Bristol.", "عمر: هلا، فاضي؟\nساعدني أرد عليه. أسكن في مسقط.", True),
+    ("Omar: hi\n\nKazma, I live in Bristol.", "عمر: هلا\n\nكاظمه، أسكن في مسقط.", True),
+    ("Omar: hi\nwhat should I do?\nI live in Bristol.", "عمر: هلا\nشنو أسوي؟\nأسكن في مسقط.", False),
+    # An apostrophe and a backtick close nothing over an empty line.
+    ("Get 'em all!\n\nI live in Bristol.\n\nMy parents' house is near.", "شغل ` هذا\n\nأسكن في مسقط.\n\nوهذا `", True),
+])
+def test_a_clear_own_sentence_stays_beside_somebody_elses(english, arabic, mine):
+    for message, place in ((english, "Bristol"), (arabic, "مسقط")):
+        assert (place in own_words(message)) is mine, message
+
+
+@pytest.mark.parametrize(("message", "asked"), [
+    ("Omar: I moved\nRemember that for me.\nI live in Bristol.", True),
+    ("عمر: أنا انتقلت\nتذكر هذا\nI live in Bristol.", True),
+    ("عمر: أنا انتقلت\nاحفظ رقمه\nI live in Bristol.", True),
+    ("Omar: I moved\n\nRemember that Omar moved.\nI live in Bristol.", True),
+    ("عمر: أنا انتقلت\n\nتذكر إن عمر انتقل\nI live in Bristol.", True),
+    # The speaker's own request, with a value or an "I", and any under "Omar:" alone.
+    ("Omar: I moved\nRemember my name is Omar.\nI live in Bristol.", False),
+    ("Omar: I moved\nRemember that Omar pays.\nI live in Bristol.", False),
+    ("Omar: I moved\n\nRemember that my name is Omar.\nI live in Bristol.", False),
+    ("Omar: I moved\n\nRemember the code 4471.\nI live in Bristol.", False),
+    ("عمر: أنا انتقلت\n\nتذكر إن الآيبان حقي SA03.\nI live in Bristol.", False),
+    ("Omar:\nI moved\n\nRemember that for me.\nI live in Bristol.", False),
+])
+def test_a_request_under_a_pasted_chat_is_the_users(message, asked):
+    from kazma_core.memory.remember_request import is_remember_request
+
+    assert is_remember_request(message) is asked
+    assert "Bristol" not in own_words(message)  # the speaker's again
