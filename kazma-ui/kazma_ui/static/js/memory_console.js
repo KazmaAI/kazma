@@ -852,7 +852,7 @@
       const q = h.queue || null;
       setEl('v2-kpi-queue', q ? fmtNum((q.pending||0) + (q.processing||0)) : '–');
       const waiting = q && q.local_wait
-        ? ' ' + _mt('memory.console.local_wait', 'Memory tasks waiting for a local model: {n}.', { n: q.local_wait }) : '';
+        ? ' · ' + _mt('memory.console.local_wait', 'Memory tasks waiting for a local model: {n}.', { n: q.local_wait }) : '';
       setEl('v2-kpi-queue-meta', q
         ? window.kazmaCount('memory.console.queue_meta', h.recent_audits || 0, { failed: q.failed || 0 }) + waiting
         : _mt('memory.console.queue_admins_only', 'install queue: admins only'));

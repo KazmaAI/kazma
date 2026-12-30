@@ -44,7 +44,7 @@ def saw_turn(route: dict, client: Any, model: str = "") -> None:
         route["local_model"] = _local_ref(client, model)
 
 
-def memory_client(local_model: str, failed: Any = None) -> Any:
+def _memory_client(local_model: str, failed: Any = None) -> Any:
     """Resolve afresh in the person's scope. Check even a substituted client's address."""
     from kazma_core.model_registry import get_model_registry
     from kazma_core.spaces.person_models import model_for_work
@@ -82,7 +82,7 @@ async def read_turn(local_model: str, send: Any) -> Any:
     client, refusal = None, None
     for _ in range(2):
         try:
-            client = await asyncio.to_thread(memory_client, local_model, client)
+            client = await asyncio.to_thread(_memory_client, local_model, client)
         except WaitForLocal:
             break
         if client is None:

@@ -143,7 +143,7 @@ def test_a_stopped_turn_keeps_its_model(mem, models, tmp_path):
     """The turn never reached its end: the reconcile pass writes it, and the checkpoint names its models."""
     from kazma_core.memory import turn_reconcile
 
-    for uid, model in (("one", "home:alpha"), ("two", "home:alpha"), ("two", "")):
+    for uid, model in (("one", "home:alpha"), ("two", "home:alpha"), ("two", ""), ("two", "home:alpha")):
         _checkpoint("cut", [], memory_route={"uid": uid, "local_model": model})
     _save(NS(dir=tmp_path), "cut", [{**_user("How large is the Gulbenkian museum?", _iso(1)), "turn_uid": "one"},
                                     {**_user("Which flowers grow well here?", _iso(1)), "turn_uid": "two"}], thread_id="cut")
@@ -168,3 +168,21 @@ def test_only_a_model_that_is_away_is_waited_for(mem, monkeypatch, models, cause
         assert _process() == 1
     assert (_rows(mem)[0]["status"], _rows(mem)[0]["attempts"]) == (status, attempts)
     assert registry.release_client.await_count == 6
+
+
+@pytest.mark.parametrize("cause, away", [(404, True), (502, True), (503, True), (httpx.ConnectTimeout("off"), True),
+                                         (400, False), (500, False), (httpx.ReadTimeout("slow"), False)])
+def test_a_second_local_model_is_asked_and_a_refusal_is_kept(models, cause, away):
+    from kazma_core.memory.local_model import WaitForLocal, read_turn
+
+    _, home, registry = models
+    registry.get_client_by_provider.return_value = home
+    second = registry.get_client.return_value = _client("http://192.168.1.8/v1", "second")
+    home.chat.side_effect = failure = LLMError("no answer")
+    failure.__cause__ = cause if isinstance(cause, Exception) else httpx.HTTPStatusError(
+        "x", request=httpx.Request("POST", "http://192.168.1.7"), response=httpx.Response(cause))
+    assert asyncio.run(read_turn("home:alpha", lambda client: client.chat())).content == NOOR
+    second.chat.side_effect = off = LLMError("off")
+    off.__cause__ = httpx.ConnectError("off")
+    with pytest.raises(WaitForLocal if away else LLMError):
+        asyncio.run(read_turn("home:alpha", lambda client: client.chat()))
