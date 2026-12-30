@@ -21,6 +21,7 @@ from threading import Lock
 from typing import Any
 
 from kazma_core.cost_breaker import worker_breaker
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.swarm.blackboard import SwarmDispatchContext
 from kazma_core.swarm.handoff import (
     HANDOFF_TOOL_NAME,
@@ -499,7 +500,7 @@ class InProcessWorker(SwarmWorker):
             if refused is None:
                 logger.info(
                     "[InProcessWorker:%s] hands off to '%s': %s",
-                    self.name, outcome.worker, outcome.reason[:120],
+                    self.name, outcome.worker, words_for_log(outcome.reason),
                 )
                 raise HandoffRequest(
                     target_worker=outcome.worker,
@@ -986,11 +987,9 @@ class InProcessWorker(SwarmWorker):
                                         ),
                                         "is_error": True,
                                     }
-                                except Exception:
-                                    logger.exception(
-                                        "[InProcessWorker:%s] tool %s execution failed",
-                                        self.name, tc.name,
-                                    )
+                                except Exception as exc:
+                                    logger.error("[InProcessWorker:%s] tool %s execution failed: %s",
+                                                 self.name, tc.name, error_for_log(exc))
                                     result = {
                                         "content": f"Tool execution error: {tc.name}",
                                         "is_error": True,
@@ -1149,7 +1148,7 @@ class InProcessWorker(SwarmWorker):
             # English). Never retried (``retry_safe`` False).
             from kazma_core.agent.unknown_outcome import unknown_outcome_answer
 
-            logger.error("[InProcessWorker:%s] effect withheld for %s: %s", self.name, exc.tool or "a tool", exc)
+            logger.error("[InProcessWorker:%s] effect withheld for %s: %s", self.name, exc.tool or "a tool", error_for_log(exc))
             answer = await asyncio.to_thread(unknown_outcome_answer, exc.tool, exc.arguments, exc.kind,
                                              user_text=task, reason=exc.reason)
             return {
@@ -1159,7 +1158,7 @@ class InProcessWorker(SwarmWorker):
                 "duration_seconds": time.monotonic() - dispatch_started,
             }
         except Exception as exc:
-            logger.exception("[InProcessWorker:%s] dispatch failed", self.name)
+            logger.error("[InProcessWorker:%s] dispatch failed: %s", self.name, error_for_log(exc))
             # Preserve partial progress: if the ReAct loop accumulated
             # any content before the exception, return it rather than
             # discarding everything.  The accumulated tokens/cost are

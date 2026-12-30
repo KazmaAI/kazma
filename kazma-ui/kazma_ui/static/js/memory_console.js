@@ -2849,7 +2849,7 @@
     // It cannot be undone: said, and asked as a destructive action.
     var ok = await _v2gConfirm({
       title: _mt('memory.page.merge_confirm_title', 'Join into one? This cannot be undone'),
-      message: _mt('memory.page.merge_confirm', 'Every fact about {from} moves to {to}, and {from} goes. This cannot be undone.', { from: _v2gNameOf(src), to: _v2gNameOf(tgt) }),
+      message: _mt('memory.page.merge_confirm', 'Move facts from {from} to {to}? Facts with only a shared name stay in place. This cannot be undone.', { from: _v2gNameOf(src), to: _v2gNameOf(tgt) }),
       confirmText: _mt('memory.page.merge_confirm_button', 'Join them'),
       danger: true,
     });
@@ -2866,7 +2866,8 @@
         _v2gToast(_errText('memory.console.merge_failed', 'Merge failed', data), 'error');
         return false;
       }
-      _v2gToast(_mt('memory.console.merged', 'Merged {source} → {target}', { source: _v2gShortId(src), target: _v2gShortId(tgt) }), 'success');
+      _v2gToast(_mt('memory.console.merged', 'Merged {source} → {target}', { source: _v2gShortId(src), target: _v2gShortId(tgt) }) +
+        (data.receipt?.ambiguous_facts ? ' ' + window.kazmaCount('memory.page.ambiguous_facts', data.receipt.ambiguous_facts) : ''), 'success');
       _v2gOps.sourceId = null;
       _v2gOps.targetId = tgt;
       _v2gOps.mode = null;

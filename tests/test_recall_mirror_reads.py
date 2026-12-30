@@ -165,6 +165,34 @@ def _primary(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror) -> None:
     monkeypatch.setattr("kazma_core.memory.backends.get_vector_backend", lambda conn=None: index)
 
 
+@pytest.mark.parametrize("primary", [False, True])
+@pytest.mark.parametrize(("question", "text", "arabic"), [
+    ("Remember Ahmed?", "Ahmed asked about the office number", False),
+    ("أتذكر أحمد؟", "أتذكر أحمد؟ سأل عن رقم المكتب في المدينة", True),
+])
+def test_each_mirror_hit_keeps_its_stamp(local, monkeypatch, primary, question, text, arabic):
+    from kazma_core.memory.outside_source import OUTSIDE_TAG_AR, OUTSIDE_TAG_EN
+    from kazma_core.memory.recall import format_recall_block
+
+    mirror = _Mirror()
+    stamped = mirror.rows["e_remote"]
+    stamped.update(user_text=text, assistant_text="ZX782",
+                   metadata_json=json.dumps({"install": OTHER_INSTALL, "outside": ["web"]}))
+    mirror.rows["clean"] = dict(stamped, id="clean", user_text=question + " " + text,
+                                assistant_text="XY123", metadata_json={"install": OTHER_INSTALL})
+    if primary:
+        _primary(monkeypatch, mirror)
+    else:
+        _mirror(monkeypatch, mirror)
+    result = recall(question, conn=local)
+    hits = {h.id: h.metadata for h in result.episodes}
+    assert {"e_remote", "clean"} <= hits.keys()
+    assert {key for key, meta in hits.items() if meta.get("outside")} == {"e_remote"}
+    block = format_recall_block(result)
+    tag = OUTSIDE_TAG_AR if arabic else OUTSIDE_TAG_EN
+    assert block.count(tag) == 1 and "ZX782" in next(line for line in block.splitlines() if tag in line)
+
+
 def test_a_memory_the_primary_mirror_could_not_fetch_is_a_failed_recall(local: Any,
                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     """The index found it, the mirror's word search answered, and the mirror

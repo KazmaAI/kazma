@@ -5,7 +5,7 @@
 
 - Grow connected groups from hub by belief count then by component weight. Fetch hub links beyond 800 facts and count isolation before trimming (`graph_view.keep_connected`).
 - Keep one literal node per fact via `value:<belief id>` and `isValue` (`tests/test_memory_graph_clean.py`).
-- Preserve redirect shells and target alias hashes through `entity_resolution._auto_merge`. Create quarantine entities before ledger entries. File facts under resolved IDs (`tests/test_memory_graph_clean.py`).
+- Preserve redirect shells and target alias hashes through `entity_resolution.join_entities`. Create quarantine entities before ledger entries. File facts under resolved IDs (`tests/test_memory_graph_clean.py`).
 - Retire automatic shells, ledger and target aliases only after last mention disappears. Preserve operator merges and occupied shells. Check on forget and count repair (`tests/test_forgotten_turn_takes_its_merges.py`).
 - Check every spelling through `entity_retire._unsaid` and `mention_match.look_text`. Scan tenant texts once, folding each once (`tests/test_forgotten_name_said_in_any_spelling.py`).
 - Scale merge threshold 0.12 through `embedder.scaled_unit_l2`. Store `entities.embedding` at creation, exact match or repair via `repair_entity_name_vectors` (`tests/test_memory_entity_name_vectors.py`).
@@ -17,7 +17,7 @@
 - Suppress work-item entities through `ego_anchor.subject_should_mint_entity` including tickets with three or more digits. Keep facts anchored. Mint objects only beside entity subjects.
 - Provide deep extraction with subject and predicate vocabularies through `entity_resolution.entity_vocabulary` (`tests/test_memory_graph_clean.py`).
 - Resolve fact values, slugs and names via `entity_counts.entity_ids_named` before counts or retirement. Declare ID-only callers. Keep entities referenced under alternate spellings (`tests/test_entity_goes_with_its_fact.py`).
-- Retire only plain unprotected nonmajor low-stakes concepts without remaining facts, extra aliases, metadata, grouping, merge records or redirects (`entity_retire.retire_empty_entities`) (`tests/test_memory_deletes.py`).
+- Retire only plain unprotected nonmajor low-stakes concepts without remaining facts, extra aliases, metadata, grouping, completed joins or redirects (`entity_retire.retire_empty_entities`) (`tests/test_memory_deletes.py`).
 - Use `entity_protection.py` for core, hub, self and operator protections. Fail closed on unreadable stores. Allow self merges into hub (`tests/test_memory_entity_protection.py`).
 - Never hardcode owner identity or personal projects in product logic (`tests/test_no_owner_identity_in_product.py`).
 - Use `entity_retire.plain_empty_shells` for both purges and empty counts. Identify redirects separately. Repair 500 stale counts per pass and recompute neighbours after merges (`tests/test_entity_count_repair.py`).

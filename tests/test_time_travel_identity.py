@@ -439,8 +439,8 @@ def test_the_retroactive_scan_reextracts_nothing_forgotten(tmp_path, monkeypatch
         {"role": "user", "content": "secret 1"}, {"role": "assistant", "content": "ok"},
         {"role": "user", "content": "secret 2"}, {"role": "assistant", "content": "ok"},
     ]}
-    with closing(sqlite3.connect(str(tmp_path / "memory_state.db"))) as p, \
-            closing(sqlite3.connect(str(tmp_path / "memory_ops.db"))) as o:
+    with closing(sqlite3.connect(tmp_path / "memory_state.db", check_same_thread=False)) as p, \
+            closing(sqlite3.connect(tmp_path / "memory_ops.db", check_same_thread=False)) as o:
         tt.run(scan.scan_session(p, o, copy))
     assert extracted == ([1] if ledger == "asked" else [1, 2])
 

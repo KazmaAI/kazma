@@ -131,7 +131,7 @@ async def test_the_watchdog_stops_the_work_before_recording_the_timeout(store: T
     engine = _engine(store, "w")
     worker = _Blocking("w")
     engine.get_worker("w").dispatch = worker
-    task = SwarmTask(prompt="p", id=_id("reap"), workers=["w"], timeout=1.0)
+    task = SwarmTask(prompt="p", id=_id("reap"), workers=["w"], timeout=30)
     caller = asyncio.create_task(engine.dispatch(task))  # no handle registered by the caller
     await asyncio.wait_for(worker.started.wait(), 5)
     task.started_at = _old_iso(400)
@@ -479,7 +479,7 @@ async def test_a_resume_runs_as_running_and_counts_against_admission(store: Task
         return _ok("c")
 
     engine.get_worker("c").dispatch = c
-    task = await _paused_pipeline(engine, timeout=1.0)
+    task = await _paused_pipeline(engine, timeout=30)  # no limit that a slow start of worker a can pass
     approve = asyncio.create_task(engine.approve_checkpoint(task.id))
     await asyncio.wait_for(b.started.wait(), 5)
     assert task.status == TaskStatus.RUNNING

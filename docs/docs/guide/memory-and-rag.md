@@ -107,12 +107,16 @@ Legacy deep-links: `?tab=embedder` → Memory (scroll to embedder); `?tab=connec
 > time); until a memory is, recall finds it by its words only. The Knowledge
 > Library's meaning search is off until it has re-embedded its documents, and
 > a pgvector table keeps the old size until Settings names a new one. Topic
-> drift, the entity merge and the roll-ups' bar floor read their values on the
-> running model's scale: the entity merge and the roll-ups on its similarity
+> drift, join suggestions and the roll-ups' bar floor read their values on the
+> running model's scale: join suggestions and the roll-ups on its similarity
 > scale (`embedder._SIMILARITY_SCALES`), topic drift on its own measured one
 > (`embedder._DISTANCE_SCALES`).
 
 ---
+
+Kazma reuses exact names and known spellings. Similar names (a distance below
+`memory.v2.entity_vector_merge_threshold`, default 0.12) wait under **Memory →
+Suggested joins** for you to decide. Facts with only a shared name stay in place.
 
 ## Recall & post-turn
 
@@ -530,13 +534,17 @@ Postgres mirror drift (dead facts still live in `kazma_beliefs`): the backup han
 python scripts/reconcile_memory_mirror.py --dry-run
 ```
 
-It prints the database it read (`SoT:`) and `deleted_mirror_only`: how many facts only the mirror holds. The repair deletes those from the mirror for good, also the ones another install wrote there, and sends it this install's facts. Run it only when `SoT:` names this install's own database and you want those facts gone. Both commands stop when that database holds fewer than ten facts, a sign of the wrong folder (`--force` skips this check). The repair:
+Check that `SoT:` names this install's own database. Both commands stop below ten local facts, a sign of the wrong folder. `--force` skips only that check.
+
+Both runs report `planned_deletions` and `kept_mirror_only`. A fact missing locally qualifies for deletion only if this install stamped it and recorded a forget, archive or queued removal. The dry run lists the IDs it will keep. Check those IDs on the install that wrote them and use Forget there if needed. Leave unidentified facts in place.
+
+Run the repair to send missing facts, correct which facts are current and clear stale text from forgotten facts. Only confirmed removals count toward `deleted_mirror_only`. If the command exits with an error, check the connection and permissions and repeat the dry run.
 
 ```bash
 python scripts/reconcile_memory_mirror.py
 ```
 
-Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until that check is clean — cutover would otherwise resurrect tombstoned facts.
+Before setting `KAZMA_MEMORY_STATE_ROLE=primary`, repeat the dry run. Resolve outstanding repairs and errors and verify that every retained fact belongs in the shared store.
 
 ---
 
@@ -1083,7 +1091,7 @@ in view once settled. On a phone, two fingers pinch to zoom.
 | **Pagination + real counts** | every list in Clean up memory | "Showing 1–150 of 3,412" + **Load more**. The graph reports `total_nodes`/`truncated` and shows an amber banner when capped — including **connections hidden by slicing**. No more silent 200-row cap. |
 | **Diacritic-insensitive search** | Entities, Beliefs search boxes | Routes through `beliefs_fts` / `entities_fts` (FTS5) — `francais` matches `Français`, aliases are searchable. Falls back to `LIKE` if FTS is unavailable. |
 | **"Why recalled"** | belief drawer | Click a belief → see `Recalled N× · last <date> · source <method>` and the original episode or session if recorded, plus a **What would Kazma recall with this?** button. Endpoint: `GET /api/memory/v2/beliefs/{id}/recall-trail`. |
-| **Undo** | action toast | Invalidate-batch, link, edit, delete-entity return a receipt + a 60s single-use undo token; the page offers **[Undo]** for batch removal, edits and deleted names. Undo skips changed facts after a group removal and declines to undo an edit after any intervening forget. Merge shows a "N beliefs rewired" receipt (not undoable — restore from backup). |
+| **Undo** | action toast | Invalidate-batch, link, edit, delete-entity return a receipt + a 60s single-use undo token; the page offers **[Undo]** for batch removal, edits and deleted names. Undo skips changed facts after a group removal and declines to undo an edit after any intervening forget. Direct map joins cannot be undone. Suggested joins offer Undo while the facts are unchanged. |
 | **Single belief edit** | belief row **Edit** | One modal form (subject/predicate/object), not a multi-step prompt. |
 | **Single ops bar** | graph Ops bar | The duplicate Link/merge slots card was removed — graph Ops bar is the one source of truth; row **From**/**To** buttons + Shift-click sync to it. |
 | **Multi-tenant** | env flag + posture | Tenants are enforced with `KAZMA_MEMORY_ENFORCE_TENANT=1`, in production (`KAZMA_PRODUCTION=1`), with multi-user on and with Spaces on. Then every `/api/memory` route reads, counts and changes only the request tenant's rows -- another tenant's id reads as not found -- including health, quality, hygiene, undo tokens and **graph-clear**; the engine's task queue, reconsolidation and golden eval cover the whole install and are admin-only. With Spaces off, a user bound to no tenant sees the install (single-tenant `default`); with Spaces on, a request without a space is refused. There is no all-tenants wipe. Entities are keyed by tenant and id (2026-10-15): each tenant has its own row of a name and its own hub; a database made earlier keeps one shared key until `scripts/memory_entity_key.py apply` changes it over (health: `entity_key`). |
@@ -1293,7 +1301,7 @@ in Postgres and Neo4j keep cursors of their own.
 
 | Need | Tracking |
 |------|----------|
-| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py` is clean |
+| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py --dry-run` reports no pending repairs or errors |
 | Multi-region + conflicts | [#77](https://github.com/KazmaAI/kazma/issues/77) |
 | Hosted embed-only fleet | [#78](https://github.com/KazmaAI/kazma/issues/78) |
 

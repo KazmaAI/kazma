@@ -1747,13 +1747,14 @@ class SettingsRouterBuilder:
                 "suggestions": suggest_backups(registry, beside=beside),
             }
 
-        @router.get("/api/settings/voice")
-        def api_get_voice_settings() -> dict[str, Any]:
-            """Get voice subsystem settings."""
+        def _voice_settings() -> dict[str, Any]:
             from kazma_core.voice.stt_keys import saved_key
 
+            voice = config_store.snapshot("voice")
+            safety = config_store.snapshot("safety.cloud_when_local_unavailable")
+
             def _get_val(key: str, default: str) -> str:
-                v = config_store.get(key)
+                v = voice.get(key)
                 if v is None or str(v).strip() == "" or str(v).strip().lower() == "none":
                     return default
                 return str(v)
@@ -1765,11 +1766,11 @@ class SettingsRouterBuilder:
                 the mask as "unchanged", so a save that echoes it back does
                 not overwrite the real secret with asterisks.
                 """
-                v = config_store.get(key)
+                v = voice.get(key)
                 return "********" if v is not None and str(v).strip() else ""
 
             def _get_bool(key: str, default: bool = False) -> bool:
-                v = config_store.get(key)
+                v = (safety if key.startswith("safety.") else voice).get(key)
                 if v is None:
                     return default
                 if isinstance(v, bool):
@@ -1799,38 +1800,62 @@ class SettingsRouterBuilder:
                 "tts_output_format": _get_val("voice.tts_output_format", "mp3"),
             }
 
+        def _voice_error(exc: BaseException, *, saved: bool = False):
+            from kazma_ui.i18n import current_language, t
+
+            # Even a read error can contain a secret. Log only its type and reference.
+            info = safe_error(exc, log=False)
+            logger.warning("Voice settings unavailable (%s, ref=%s)", type(exc).__name__, info.ref)
+            reason = t("settings.voice_store_failed", lang=current_language())
+            return JSONResponse({"ok": False, "saved": saved, "error": reason}, status_code=503)
+
+        @router.get("/api/settings/voice")
+        def api_get_voice_settings():
+            from kazma_core.db.pg_helpers import store_errors
+
+            try:
+                return _voice_settings()
+            except store_errors() as exc:
+                return _voice_error(exc)
+
         @router.put("/api/settings/voice")
-        def api_save_voice_settings(req: VoiceSettingsUpdate) -> dict[str, str]:
-            """Save voice subsystem settings."""
-            from kazma_core.voice.stt_keys import save_choice, saved_key
-
-            config_store.set("voice.enabled", req.enabled, category="voice")
-            config_store.set("voice.tts_reply", req.tts_reply, category="voice")
-            config_store.set("safety.cloud_when_local_unavailable", req.cloud_when_local_unavailable, category="safety")
-            config_store.set("voice.stt_model", req.stt_model, category="voice")
-            config_store.set("voice.tts_provider", req.tts_provider, category="voice")
-            config_store.set("voice.tts_voice", req.tts_voice, category="voice")
-            config_store.set("voice.tts_voice_en", req.tts_voice_en, category="voice")
-            config_store.set("voice.tts_voice_ar", req.tts_voice_ar, category="voice")
-            # A masked field means "leave it alone". Writing the mask through
-            # would replace a working credential with asterisks — the same
-            # shape as the Test button that once blanked every provider key.
+        def api_save_voice_settings(req: VoiceSettingsUpdate):
             from kazma_core.config_store import is_masked_secret_placeholder
+            from kazma_core.db.pg_helpers import store_errors
+            from kazma_core.voice.stt_keys import save_choice
+            from kazma_ui.i18n import current_language, t
 
-            typed = (req.stt_api_key or "").strip()
-            save_choice(config_store, req.stt_provider, req.stt_base_url or "",
-                        "" if is_masked_secret_placeholder(typed) else typed)
-            for field, key in (
-                ("livekit_api_key", "voice.livekit.api_key"),
-                ("livekit_api_secret", "voice.livekit.api_secret"),
-            ):
-                val = getattr(req, field, "") or ""
-                if val and not is_masked_secret_placeholder(val):
-                    config_store.set(key, val, category="voice")
-            config_store.set("voice.livekit.url", req.livekit_url or "", category="voice")
-            config_store.set("voice.stt_language", req.stt_language, category="voice")
-            config_store.set("voice.tts_output_format", req.tts_output_format, category="voice")
-            return {"status": "ok", "stt_api_key": "********" if saved_key(req.stt_provider, config_store) else ""}
+            changes = req.model_dump(exclude_unset=True)
+            key_for = changes.pop("stt_key_for", None)
+            service = changes.pop("stt_provider", None)
+            address = changes.pop("stt_base_url", None)
+            typed = changes.pop("stt_api_key", "").strip()
+            if is_masked_secret_placeholder(typed):
+                typed = ""
+            rows = []
+            for field, val in changes.items():
+                if field == "cloud_when_local_unavailable":
+                    rows.append(("safety.cloud_when_local_unavailable", val, "safety"))
+                    continue
+                if field in ("livekit_api_key", "livekit_api_secret") and (
+                    not val.strip() or is_masked_secret_placeholder(val)
+                ):
+                    continue
+                rows.append(("voice." + field.replace("livekit_", "livekit."), val, "voice"))
+            try:
+                if service is not None or address is not None or typed:
+                    if not save_choice(config_store, service, address, typed, key_for=key_for, other=rows):
+                        raise HTTPException(409, t("settings.xt.stale_settings", lang=current_language()))
+                elif rows and config_store.batch_set(rows) != len(rows):
+                    raise RuntimeError("Incomplete voice settings write")
+            except SettingRejected as exc:
+                raise HTTPException(422, refusal_message(exc)) from None
+            except store_errors() as exc:
+                return _voice_error(exc)
+            try:
+                return {"status": "ok", **_voice_settings()}
+            except store_errors() as exc:
+                return _voice_error(exc, saved=True)
 
         @router.get("/api/settings/documents")
         def api_get_document_settings() -> dict[str, Any]:

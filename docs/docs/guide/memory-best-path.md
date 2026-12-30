@@ -41,7 +41,7 @@ Chat turn
 6. **Memory admin (`/memory`)** — graph + entities/beliefs (below).  
 7. **Smoke** — `pwsh -File scripts/memory_smoke.ps1` · [Smoke matrix](../ops/smoke-matrix) · [Recent features](./recent-features)  
 8. **Optional Neo4j** — only if you want graph dual-write (below).  
-9. **Scale** — set `KAZMA_DATABASE_URL` on a Postgres that ships pgvector (`pgvector/pgvector:pg18`, not the compose files' `postgres:18.7-alpine`). pgvector becomes the dense engine automatically; Settings → Memory says if the server cannot hold vectors (`KAZMA_PGVECTOR=0` keeps sqlite-vec). Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until `python scripts/reconcile_memory_mirror.py --dry-run` is clean.
+9. **Scale** — set `KAZMA_DATABASE_URL` on a Postgres that ships pgvector (`pgvector/pgvector:pg18`, not the compose files' `postgres:18.7-alpine`). pgvector becomes the dense engine automatically; Settings → Memory says if the server cannot hold vectors (`KAZMA_PGVECTOR=0` keeps sqlite-vec). Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until `python scripts/reconcile_memory_mirror.py --dry-run` reports no pending repairs or errors.
 
 ## Memory admin page (`/memory`)
 
@@ -124,7 +124,7 @@ Admins can open Memory → Health and maintenance for **Merge duplicate facts no
 
 - Do **not** dump KB chunks into the `beliefs` table as raw SPO without provenance.  
 - Do **not** require Neo4j for a normal install.  
-- Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until `python scripts/reconcile_memory_mirror.py --dry-run` reports no dead-in-mirror / only-in-mirror rows.  
+- Before setting `KAZMA_MEMORY_STATE_ROLE=primary`, run `python scripts/reconcile_memory_mirror.py --dry-run`. Resolve any errors and pending repairs. Review the retained IDs with the installs that wrote them. A shared mirror can legitimately hold facts missing here.
 - Do **not** treat “memory V2” as a product version entity (hygiene blocks subjects like `kazma_v2_4_0`).  
 - Do **not** rewrite belief **subject** ids by hand to “fix” labels — use **Rename** (display) or **Join into one** (identity).
 - Do **not** expect empty person shells with zero beliefs to appear as extra graph nodes — self shells focus the hub.

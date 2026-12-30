@@ -26,6 +26,7 @@ from kazma_core.turn_notes import note_kind, opens_with, strip_turn_notes
 
 __all__ = [
     "build_turn_messages",
+    "same_user_turn",
     "load_checkpoint_messages",
     "contentful_turn_count",
     "normalize_history_messages",
@@ -1763,6 +1764,19 @@ async def load_checkpoint_messages(
         return prior
 
 
+def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
+    """Equal words are a retry only for the same ID, or the same speaker when both IDs are absent."""
+    from kazma_core.agent.message_authors import author_of
+    from kazma_core.agent.turn_identity import uid_of
+
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return False
+    previous, current = uid_of(last), uid_of(incoming)
+    if previous != current or (not current and author_of(last) != author_of(incoming)):
+        return False
+    return extract_latest_user_text([last], image_marker=False) == (incoming["content"] or "").strip()
+
+
 async def build_turn_messages(
     graph: Any,
     config: dict[str, Any],
@@ -1852,21 +1866,13 @@ async def build_turn_messages(
             else:
                 out = [*to_prepend, *out]
 
-    from kazma_core.agent.turn_identity import stamp, uid_of
+    from kazma_core.agent.message_authors import stamp_author
+    from kazma_core.agent.turn_identity import stamp
 
-    # Avoid double-appending the same user text if last message is identical
-    if out:
-        last = out[-1]
-        if (
-            isinstance(last, dict)
-            and last.get("role") == "user"
-            and extract_latest_user_text([last], image_marker=False).strip() == (user_text or "").strip()
-            and (not turn_uid or uid_of(last) in ("", turn_uid))  # another id: an earlier turn's question, sent again
-        ):
-            # The same message sent again: the turn now opening is the one
-            # its stored row names.
-            out[-1] = stamp(dict(last), turn_uid)
-            return out
-
-    out.append(stamp({"role": "user", "content": user_text}, turn_uid))
+    incoming = stamp_author(stamp({"role": "user", "content": user_text}, turn_uid))
+    if out and same_user_turn(out[-1], incoming):
+        # Keep a retry's attachments. open_turn may stamp the copy, never the checkpoint.
+        out[-1] = dict(out[-1])
+    else:
+        out.append(incoming)
     return out

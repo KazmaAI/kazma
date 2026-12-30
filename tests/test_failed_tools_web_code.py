@@ -84,7 +84,7 @@ def test_wrong_key(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("error", [KnownEffectError, RefusedBeforeEffect])
 @pytest.mark.parametrize("length", [10, 220])
-def test_log_preview(caplog, error, length):
+def test_log_error_kind_and_length(caplog, error, length):
     message = "Error: " + "x" * length + "\nAPI_TOKEN=example"
 
     async def format_code():
@@ -92,8 +92,8 @@ def test_log_preview(caplog, error, length):
 
     with caplog.at_level(logging.INFO, logger="kazma_core.agent.tool_registry"):
         assert _call(format_code)["content"] == message
-    assert any(record.getMessage().endswith(message.splitlines()[0][:200]) for record in caplog.records)
-    assert "API_TOKEN" not in caplog.text
+    assert any(f"{error.__name__} <{len(message)} chars> at test_failed_tools_web_code.py:" in r.getMessage() for r in caplog.records)
+    assert "API_TOKEN" not in caplog.text and "x" * length not in caplog.text
 
 
 def _run(root, tool, *args, journal=False):
