@@ -361,7 +361,7 @@ compares `*_docsize` vs base and rebuilds (`fts_health.fts_drift_check`).
 supersede / archive / graph-clear now tombstone the mirror, and the 15-minute
 mirror sync pushes what differs (memory health: `mirror`). A one-off repair,
 look first: `python scripts/reconcile_memory_mirror.py --dry-run` changes
-nothing to the facts. Check that `SoT:` names this install's own database.
+no facts. Check that `SoT:` names this install's own database.
 Review `planned_deletions` and the IDs under `kept_mirror_only_ids`. Check
 retained facts on the install that wrote them. Run without `--dry-run` to
 repair this install's copy and check `errors` and `deleted_mirror_only`

@@ -1297,7 +1297,7 @@ in Postgres and Neo4j keep cursors of their own.
 
 | Need | Tracking |
 |------|----------|
-| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py` is clean |
+| Full Postgres-primary recall | [#76](https://github.com/KazmaAI/kazma/issues/76) — adapter shipped; enable only after `reconcile_memory_mirror.py --dry-run` reports no pending repairs or errors |
 | Multi-region + conflicts | [#77](https://github.com/KazmaAI/kazma/issues/77) |
 | Hosted embed-only fleet | [#78](https://github.com/KazmaAI/kazma/issues/78) |
 

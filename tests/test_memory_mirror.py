@@ -9,6 +9,7 @@ propagation contract using a recording fake backend.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -274,9 +275,44 @@ class TestReconcile:
         for output in (preview, report):
             assert "planned_deletions: 1" in output and "kept_mirror_only: 1" in output
             assert "deleted_mirror_only: 0" in output and "writing install" in output
-        assert "errors: 1" in report and "errors: 0" in preview
+        assert "errors: 1" in report and "Repair incomplete" in report
+        assert "errors: 0" in preview and "Repair incomplete" not in preview
         assert "check-me" in preview and "check-me" not in report
         assert "archived" in pg.mirror_belief_snapshot()
+
+    def test_repair_leaves_another_regions_and_another_spaces_row(self, repair, monkeypatch):
+        """An archive entry proves a removal only in its own space, and only
+        where the conflict policy lets this region write."""
+        conn, pg, server = repair
+        monkeypatch.setattr(sb, "state_conflict_policy", lambda: "origin_wins")
+        monkeypatch.setattr(sb, "state_region", lambda: "kw")
+        server.executemany("INSERT INTO kazma_beliefs(id, tenant_id, metadata_json) VALUES (?, 'team', ?)", [
+            ("other-region", '{"install":"here","region":"eu"}'), ("other-space", '{"install":"here","region":"kw"}'),
+            ("mine", '{"install":"here","region":"kw"}')])
+        server.commit()
+        conn.executemany("INSERT INTO beliefs_archive VALUES (?, ?, '{}', 100)",
+                         [("other-region", "team"), ("other-space", "default"), ("mine", "team")])
+        conn.commit()
+        stats = sb.reconcile_state_beliefs(conn)
+        assert (stats["deleted_mirror_only"], stats["errors"]) == (1, 0)
+        assert set(pg.mirror_belief_snapshot()) == {"other-region", "other-space"}
+
+    @pytest.mark.parametrize("value", ["ZEBRA-4711", "\u0643\u0627\u0638\u0645\u0647-\u0664\u0667"])
+    def test_repair_pushes_a_fact_as_it_is_now(self, repair, monkeypatch, value):
+        """Forgotten after the scan: the push must not carry the old text."""
+        conn, pg, server = repair
+        _add_belief(conn, "code", "is", value, "late")
+        digest = sb._belief_digest
+
+        def forgotten_meanwhile(row):
+            conn.execute("UPDATE beliefs SET subject='', predicate='', object='', valid_until=1, invalidated_at=1")
+            conn.commit()
+            return digest(row)
+
+        monkeypatch.setattr(sb, "_belief_digest", forgotten_meanwhile)
+        assert sb.reconcile_state_beliefs(conn)["errors"] == 0
+        assert value not in str(server.execute("SELECT * FROM kazma_beliefs").fetchall())
+        assert "late" in pg.mirror_belief_snapshot()
 
     def test_repair_scrubs_stale_tombstone(self, repair):
         conn, _, server = repair
@@ -333,3 +369,12 @@ class TestReconcile:
         summary = sb.mirror_drift_summary(conn)
         assert summary["dead_mismatch"] == 1
         assert summary["only_in_mirror"] == 0
+
+    @pytest.mark.parametrize(("dead", "said"), [(0, False), (1, True)])
+    def test_the_nightly_check_names_only_what_the_repair_mends(self, monkeypatch, caplog, dead, said):
+        from kazma_core.memory import export, worker_bootstrap
+
+        monkeypatch.setattr(export, "export_nightly_snapshots", lambda **_: [])
+        monkeypatch.setattr(sb, "mirror_drift_summary", lambda conn: {"only_in_mirror": 3, "dead_mismatch": dead})
+        assert asyncio.run(worker_bootstrap._handle_nightly_export({}))
+        assert ("MIRROR DRIFT" in caplog.text) is said

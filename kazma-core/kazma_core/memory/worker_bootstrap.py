@@ -2139,7 +2139,7 @@ async def _handle_nightly_export(payload: dict[str, Any]) -> bool:
                     conn.close()
 
             drift = await asyncio.to_thread(_drift)  # connect + scan: off the loop
-            if drift.get("only_in_mirror") or drift.get("dead_mismatch"):
+            if drift.get("dead_mismatch"):  # a fact only the mirror holds may be another install's
                 logger.warning(
                     "[memory_worker] MIRROR DRIFT detected — run "
                     "scripts/reconcile_memory_mirror.py: %s", drift,
