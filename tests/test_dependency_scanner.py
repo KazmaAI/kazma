@@ -270,6 +270,20 @@ def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest
     ("`bash -c hello`", True),
     ("command: powershell\nargs:\n  - -Command\n  - Get-Date", True),
     ("command: bash\n\nThe flag -c takes a string.", False),
+    ("command: bash is the program you name, and -c is only its flag.", False),
+    ("command: bash\n- -c takes a string", False),
+    ('command: sh\n"the -c flag runs one string"', False),
+    ("```\nsudo bash -c id\n```", True),
+    ("```\nFOO=1 bash -lc 'echo hi'\n```", True),
+    ("```\nbash \\\n  -c id\n```", True),
+    ("```\npwsh -NoProfile -Command Get-Date\n```", True),
+    ("```\nbash build.sh -c release\n```", False),
+    ("> $ bash -c id", True),
+    ("$\tbash -c id", True),
+    ("Run:\n\n    bash -c id", True),
+    ('command: bash\nargs:\n  ["-c", "echo"]', True),
+    ('command: ["/bin/sh", "-c", "echo"]', True),
+    ('"command": "cmd.exe",\n"args": ["/c", "dir"]', True),
 ])
 def test_a_shell_in_skill_md_is_a_command_not_a_sentence(text: str, found: bool) -> None:
     assert ds._markdown_shell(text) is found
@@ -282,12 +296,18 @@ def test_the_workspace_skills_are_checked_and_a_huge_file_is_named(
 
     monkeypatch.setattr(ds, "_client", FakeOSV({}, {}).client)
     root = tmp_path / "work"
-    for name, body in (("evil", "```\n/bin/sh -c hello\n```"), ("huge", "x" * (ds._MAX_FILE_BYTES + 1))):
+    # Read by a YAML parser, these few aliases grow to ten million items.
+    grows = "".join(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10) if i else 'x'}]\n" for i in range(8))
+    for name, body in (("evil", "```\n/bin/sh -c hello\n```"), ("huge", "x" * (ds._MAX_FILE_BYTES + 1)),
+                       ("aliases", f"---\n{grows}name: 'renamed'  # why\ndescription: x\n---\nname: other")):
         folder = root / ".agents" / "skills" / name
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(body, encoding="utf-8")
     monkeypatch.setattr(file_write, "resolve_active_root", lambda: root)
+    asked: list[str] = []
+    monkeypatch.setattr("kazma_core.agent_skills.discovery._is_enabled", lambda name: asked.append(name) or True)
     rows = {r.skill_name: r for r in asyncio.run(ds.scan_skill_manifests())}
+    assert "renamed" in asked and "other" not in asked and rows["aliases"].not_checked == []
     assert rows["evil"].issues == ["SKILL.md runs a command through a shell"]
     assert rows["huge"].not_checked == ["SKILL.md is larger than 1 MB"]
 

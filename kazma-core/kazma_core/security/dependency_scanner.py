@@ -480,32 +480,48 @@ def _default_skills_dir() -> Path:
     return Path(installed_skills_dir())
 
 
+#: A shell run with its script flag, options between them included (``sudo bash -lc``).
+_SHELL_RUN = re.compile(
+    r"(?i)(?<!\S)(?:[^\s/\\]*+[/\\])*+(?:sh|bash|zsh|dash|cmd|powershell|pwsh)(?:\.exe)?(?:\s++args\s*+:)?"
+    r"(?:\s++[-/][\w:]++)*?\s++(?:-[a-z]{0,3}c|/c|-command)(?=[\s\"']|$)"
+)
+_SHELL_ALONE = re.compile(r"(?i)(?:[^\s/\\]*+[/\\])*+(?:sh|bash|zsh|dash|cmd|powershell|pwsh)(?:\.exe)?")
+_COMMAND_KEY = re.compile(r"(?i)(?:- )?[\"']?command[\"']?\s*+:")
+_ARGS_KEY = re.compile(r"(?i)(?:- |[\"']?args[\"']?\s*+:)\s*+")
+#: The front matter's ``name:``. No YAML parser: a few hundred bytes of aliases hold one for minutes.
+_SKILL_NAME = re.compile(r"(?m)^name[ \t]*+:[ \t]*+[\"']?([^\n\"'#]++)")
+
+
 def _markdown_shell(text: str) -> bool:
     """A shell with its script flag, written as a command: in a code block, behind
     ``$ ``, alone in backticks, or as ``command:`` with its ``args:``. Prose never counts."""
-    fenced = shell = False
-    for raw in text.splitlines():
-        line = raw.strip()
+    fenced = named = False
+    for raw in text.replace("\\\n", " ").splitlines():
+        line = raw.strip().removeprefix("> ")
         if line.startswith(("```", "~~~")):
-            fenced, shell = not fenced, False
+            fenced, named = not fenced, False
             continue
-        named = bool(_SHELL_PROGRAM.match(line))
-        shell = named or (shell and line.lower().startswith(("args:", "-", "]", "'", '"')))
-        if shell and _SCRIPT_FLAG.search(line):
-            return True
         alone = line[:1] == line[-1:] == "`" and line.count("`") == 2
-        if fenced or alone or line.startswith("$ "):
-            command = "command: " + line.strip("`").removeprefix("$ ")
-            if match := _SHELL_PROGRAM.match(command):
-                args = command[match.end():].lstrip(" \t,'\"")
-                if args.startswith(("-", "/")) and _SCRIPT_FLAG.search(args):
-                    return True
+        prompt = line[:1] == "$" and line[1:2].isspace()
+        indented = raw.startswith(("    ", "\t")) and _SHELL_ALONE.match(line)
+        if (fenced or alone or prompt or indented) and _SHELL_RUN.search(line.strip("`")):
+            return True
+        if key := _COMMAND_KEY.match(line):
+            value = re.sub(r"[\[\]{}\"',]", " ", line[key.end():]).strip()
+            if _SHELL_RUN.match(value):
+                return True
+            named = bool(_SHELL_ALONE.fullmatch(value))
+        elif named:
+            key = _ARGS_KEY.match(line)
+            words = [w.strip(" \t\"'[]") for w in line[key.end() if key else 0:].split(",")]
+            if any(_SHELL_RUN.fullmatch(f"sh {w}") for w in words):
+                return True
+            named = bool(key) or line[:1] in ("[", "]", '"', "'")
     return False
 
 
 def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tuple[str, str]]:
     from kazma_core.agent_skills import discovery
-    from kazma_core.agent_skills.parser import parse_skill_md
     from kazma_core.config_availability import ConfigStoreUnavailableError
     from kazma_core.skills import switches
 
@@ -544,12 +560,9 @@ def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tu
             if _markdown_shell(text):
                 result.issues.append("SKILL.md runs a command through a shell")
             if not native:
-                try:
-                    parsed = parse_skill_md(text, directory_name=folder.name) if text.startswith("---") else None
-                except (ValueError, RecursionError):
-                    result.not_checked.append("cannot read SKILL.md front matter")
-                else:
-                    result.enabled = discovery._is_enabled(parsed.name if parsed else folder.name)
+                front = text.partition("\n---")[0] if text.startswith("---") else ""
+                named = _SKILL_NAME.search(front)
+                result.enabled = discovery._is_enabled(named[1].strip() if named else folder.name)
         else:
             result.issues.extend(_manifest_issues(text))
     return packages
