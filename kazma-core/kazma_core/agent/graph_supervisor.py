@@ -2216,7 +2216,7 @@ async def supervisor_node(
                 return None
             if not ns.failover.enabled or not ns.failover.chain:
                 return None
-            from kazma_core.agent.resilient_chat import backup_name
+            from kazma_core.agent.resilient_chat import backup_name, backup_shown, is_the_primary
 
             try:
                 from kazma_core.model_registry import get_model_registry
@@ -2244,6 +2244,8 @@ async def supervisor_node(
                         _failover_clients[fb_model] = client
                     if refused and not other_vendor(turn_llm, client):
                         continue  # the same filter would refuse it again
+                    if is_the_primary(turn_llm, _primary_model_name(), client, fb_model):
+                        continue  # it is the model that just failed
                     logger.warning(
                         "[Failover] Primary model '%s' %s — "
                         "trying failover model '%s'",
@@ -2276,13 +2278,13 @@ async def supervisor_node(
                             response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
-                            line = refusal_line(person_text(messages), _primary_model_name(), fb_model)
+                            line = refusal_line(person_text(messages), _primary_model_name(), backup_shown(client, fb_model))
                             response.content = f"{line}\n\n{response.content}"
                         return response
                     from kazma_core.observability.model_fallback import report_failover
 
                     report_failover(
-                        model=_primary_model_name(), used_model=fb_model,
+                        model=_primary_model_name(), used_model=backup_shown(client, fb_model),
                         reason=str(getattr(last_exc, "kind", "") or type(last_exc).__name__),
                     )
                     return response
