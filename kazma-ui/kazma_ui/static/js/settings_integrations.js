@@ -241,6 +241,8 @@
 
         async _saveVoiceField(field, patch) {
             const saved = this.voiceSaved;
+            // Never sent: Try again shows what is stored.
+            if (!saved && this.voiceBeforeReload) this.voiceBeforeReload[field] = patch[field];
             if (!saved || this.voiceBusy || patch[field] === saved[field]) return;
             const expected = { ...saved, [field]: patch[field] };
             if (field === 'stt_provider') expected.stt_api_key = '';

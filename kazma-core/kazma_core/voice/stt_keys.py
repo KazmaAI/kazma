@@ -107,7 +107,7 @@ def save_choice(store: Any, service: str | None, address: str | None, typed: str
     voice = store.snapshot("voice")
     chosen = service if service is not None else _text(voice.get(_PROVIDER)) or "openai"
     target = address if address is not None else _text(voice.get(_ADDRESS))
-    if typed and key_for is not None and key_for != (chosen, target):
+    if typed and key_for is not None and [_text(v) for v in key_for] != [_text(chosen), _text(target)]:
         return False
     name = _key_setting(chosen)
     rows = _whose_old_key(voice) if voice.stored(OLD_KEY, "") != "" else []  # also a key that cannot be read here

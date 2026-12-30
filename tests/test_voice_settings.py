@@ -35,6 +35,8 @@ def test_one_voice_setting_at_a_time(settings_client, caplog):
     stale = {"stt_key_for": ["nvidia", "https://local.example"], "stt_api_key": "demo-stale-key"}
     assert page.put(PATH, json=stale).status_code == 409
     assert not saved_key("nvidia", store)
+    page.put(PATH, json={"stt_base_url": "https://local.example "})  # pasted with a space, and shown with it
+    assert page.put(PATH, json={**stale, "stt_key_for": ["nvidia", "https://local.example "]}).is_success
     assert not any(key in caplog.text for key in ("demo-live-key", "demo-live-secret", "demo-speech-key", "demo-stale-key"))
 
 

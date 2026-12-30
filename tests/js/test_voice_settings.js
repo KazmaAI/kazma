@@ -20,10 +20,10 @@ function tab() {
                 writes.push(patch);
                 if (mode === "refused") return { ok: true, json: async () => ({ ok: false, error: "مرفوض" }) };
                 Object.assign(saved, patch);
-                if (mode === "lost") throw new TypeError("lost");
+                if (["lost", "gone"].includes(mode)) throw new TypeError("lost");
             } else {
                 reads++;
-                if (mode === "offline") return { ok: false, status: 503 };
+                if (["offline", "gone"].includes(mode)) return { ok: false, status: 503 };
                 if (opts.signal?.aborted) throw new Error("AbortError");
                 if (mode === "partial") return { ok: true, json: async () => ({ enabled: true }) };
             }
@@ -82,7 +82,11 @@ function tab() {
     assert.equal(b.app.voiceForm.enabled, false);
     assert.equal(b.app.voiceForm.stt_model, "half");
     assert.match(b.messages.at(-1)[0], /unknown|whether/i);
+    mode = "gone";
+    await Promise.all([b.change("voiceForm.tts_reply", false), b.change("voiceForm.cloud_when_local_unavailable", false)]);
     mode = "ok";
+    await b.retry();
+    assert.equal(b.app.voiceForm.cloud_when_local_unavailable, true, "a change that was never sent looks saved");
     const typing = b.change("voiceForm.stt_model", "small-1");
     b.app.voiceForm.stt_model = "small-12";
     await typing;
