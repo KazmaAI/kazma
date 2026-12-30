@@ -27,15 +27,18 @@ def _worker_checks(capacity):
             if capacity[pool]['quarantined'] else message} for pool, ident, message in definitions]
 
 
-def _accounting_check(policy, job_id):
+def _accounting_check(policy, job_id, space, within):
     from kazma_core.web_acquire import accounting, credits
     from kazma_core.web_acquire.result import AcquisitionError
 
     try:
         # An operator switching back to local-only must still be able to inspect
         # an earlier remote job. This reads cached evidence without granting egress.
-        evidence = accounting.snapshot(job_id) if policy.mode != 'local_only' or job_id else None
-        if evidence is not None:
+        evidence = None
+        if space:
+            evidence = accounting.space_snapshot(space, within, job_id)
+        elif policy.mode != 'local_only' or job_id:
+            evidence = accounting.snapshot(job_id)
             evidence['provider_balances'] = credits.snapshot()
         return evidence, {'id': 'acquisition_accounting', 'ok': True, 'level': 'warn',
             'message': 'Remote requests require durable job/UTC-day reservations; failures and unknown outcomes consume allowance. '
@@ -44,8 +47,12 @@ def _accounting_check(policy, job_id):
         return None, {'id': 'acquisition_accounting', 'ok': False, 'level': 'error', 'message': str(exc)}
 
 
-def _acquisition_status(policy, allowances, durable_jobs, capacity):
+def _acquisition_status(policy, allowances, durable_jobs, capacity, space):
     usage = allowances['provider_usage'] if allowances else None
+    if space:
+        return {"scope": "space", "mode": policy.mode, "allowances": allowances, "crawl_jobs": durable_jobs,
+                "remote_providers": sorted(p for p in policy.providers if policy.permits(p)),
+                "usage_available": bool(usage), "usage": usage}
     return {"mode": policy.mode, "allowances": allowances, "crawl_jobs": durable_jobs,
             "resources": capacity,
             "remote_providers": sorted(policy.providers) if policy.mode != "local_only" else [],
@@ -235,7 +242,10 @@ def _research_readiness(*, probe_search, job_id, within):
         }
     )
 
-    allowances, allowance_check = _accounting_check(policy, job_id)
+    from kazma_core.web_acquire.accounting import status_space
+
+    space = status_space(within)
+    allowances, allowance_check = _accounting_check(policy, job_id, space, within)
     checks.append(allowance_check)
     ok = ok and allowance_check['ok']
 
@@ -291,12 +301,19 @@ def _research_readiness(*, probe_search, job_id, within):
             }
         )
 
+    if space:
+        # Keep service availability, including quarantine failures, without
+        # live process counts or details of the install's configuration.
+        for check in checks:
+            if check["id"] not in {"searxng_configured", "search_path", "second_search", "hard_page_backends"}:
+                check["message"] = check["id"] + (" OK" if check["ok"] else " unavailable")
+
     return {
         "ok": ok,
         "ready": ok,
         "checks": checks,
         "hints": _hints(checks),
-        "acquisition": _acquisition_status(policy, allowances, durable_jobs, capacity),
+        "acquisition": _acquisition_status(policy, allowances, durable_jobs, capacity, space),
     }
 
 

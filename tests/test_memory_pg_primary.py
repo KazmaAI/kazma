@@ -159,7 +159,7 @@ def test_a_forget_the_mirror_missed_is_left_out_and_repaired_by_one_sync(local, 
     # Recall leaves it out: the local store is the truth for what was forgotten.
     assert eid not in _recalled(WORDS, tenant)
     with monkeypatch.context() as m:  # negative control: without the local check it comes back
-        m.setattr(recall, "_locally_forgotten", lambda rows, *, tenant_id: set())
+        m.setattr(recall, "_locally_forgotten", lambda rows, **_: set())
         assert eid in _recalled(WORDS, tenant)
 
     # One sync pass, in primary mode, repairs the mirror.
@@ -197,7 +197,7 @@ def test_a_turn_the_ledger_refuses_is_left_out_whoever_wrote_it(local, monkeypat
     assert theirs in {r["id"] for r in backend.search_episodes(WORDS, tenant_id=tenant)}
     assert theirs not in _recalled(WORDS, tenant)
     with monkeypatch.context() as m:  # negative control: the ledger is what keeps it out
-        m.setattr(recall, "_locally_forgotten", lambda rows, *, tenant_id: set())
+        m.setattr(recall, "_locally_forgotten", lambda rows, **_: set())
         assert theirs in _recalled(WORDS, tenant)
 
 

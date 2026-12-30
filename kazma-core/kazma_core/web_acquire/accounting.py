@@ -292,6 +292,8 @@ def reserve(provider, account, *, units=1):
             row['reserved'] += units
         state['recent'].append(dict(id=reservation, job_id=identity, provider=provider, account=account,
             units=units, created=now, state='unknown', http_status=None, provider_usage=None, provider_credits=None))
+        if space:  # A search may have no retained crawl to identify its space.
+            state['recent'][-1]['space'] = space
         state['recent'] = state['recent'][-_MAX_RECENT:]
         return reservation
     outcome = _mutate(change)
@@ -318,11 +320,53 @@ def record_response(reservation, status):
     _response_received(reservation, status)
 
 
+def status_space(within):
+    """The space whose figures to show, or None for the full report.
+
+    As for the journal, within=None declares the install's own work. The admin
+    gets the full report in their own space: what a shared space's chat keeps,
+    its members read.
+    """
+    from kazma_core.runs.spaces import install_notices_here
+    from kazma_core.spaces.scope import OWNER_SPACE_ID, require_scope, spaces_enforced
+
+    if within is None or not spaces_enforced():
+        return None
+    space = require_scope().space_id
+    return None if space == OWNER_SPACE_ID and install_notices_here() else space
+
+
+def space_snapshot(space, within, job_id):
+    """Count the whole space day even when recent receipts have expired."""
+    state = _read_evidence()
+    day = datetime.now(timezone.utc).date().isoformat()
+    job_limit, day_limit = limits()
+    _, space_limit = _scoped_limits(day_limit)
+    shared = state['days'].get(day, {})
+    own = state['scoped'].get(_scoped_key(day, 'space', space), {})
+    reserved = own.get('reserved', 0)
+    limit = min(space_limit, own.get('limit', space_limit))
+    job = state['jobs'].get(job_id, {}) if job_id in within else {}
+    fields = ('id', 'job_id', 'provider', 'units', 'created', 'state', 'http_status', 'provider_usage')
+    recent = [{key: row.get(key) for key in fields} for row in state['recent']
+              if (row['space'] == space if 'space' in row else row.get('job_id') in within)
+              and (job_id is None or row.get('job_id') == job_id)]
+    return dict(unit='reserved_request_upper_bound', day=day,
+        space_reserved={space: reserved}, space_limit=limit, space_remaining=max(0, limit - reserved),
+        install_day_exhausted=shared.get('reserved', 0) >= min(day_limit, shared.get('limit', day_limit)),
+        job_reserved=job.get('reserved', 0) if job_id else None,
+        job_limit=min(job_limit, job.get('limit', job_limit)) if job_id else None,
+        provider_usage=provider_usage._summary([(row['id'], row['provider_usage']) for row in recent], complete=False),
+        recent=recent)
+
+
 def snapshot(job_id=None):
     """Read local evidence only: no provider call or estimated credit balance."""
     state = _read_evidence()
     day = datetime.now(timezone.utc).date().isoformat()
     recent = [row for row in state['recent'] if job_id is None or row['job_id'] == job_id]
+    for row in recent:
+        row.pop('space', None)
     today = {kind: {key.split('|', 2)[2]: row['reserved'] for key, row in state['scoped'].items()
                     if key.startswith(f'{day}|{kind}|')} for kind in ('provider', 'space')}
     job_limit, day_limit = limits()

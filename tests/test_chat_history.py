@@ -83,7 +83,7 @@ def test_a_conversation_is_read_with_its_spooled_copy(data):
     assert chat_history.conversations_for("nobody", strict=True) == []
 
 
-def _checkpoint(thread_id, messages):
+def _checkpoint(thread_id, messages, **channels):
     from langgraph.checkpoint.base import empty_checkpoint
     from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -94,7 +94,7 @@ def _checkpoint(thread_id, messages):
     try:
         saver = SqliteSaver(conn, serde=kazma_checkpoint_serde())
         ckpt = empty_checkpoint()
-        ckpt["channel_values"] = {"messages": list(messages)}
+        ckpt["channel_values"] = {"messages": list(messages), **channels}
         ckpt["channel_versions"] = {"messages": 1}
         saver.put({"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}, ckpt,
                   {"source": "loop", "step": 1}, {"messages": 1})

@@ -421,6 +421,7 @@ class VoiceSettingsUpdate(BaseModel):
     # Independent of STT: leave enabled + tts_reply=false for listen-only.
     tts_reply: bool = True
     stt_provider: str = "openai"
+    cloud_when_local_unavailable: bool = False
     stt_model: str = "default"
     stt_base_url: str = ""
     tts_provider: str = "edgetts"

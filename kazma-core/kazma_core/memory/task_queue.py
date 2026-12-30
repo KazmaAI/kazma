@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 from kazma_core.background import spawn_background
+from kazma_core.memory.local_model import WaitForLocal
 
 logger = logging.getLogger(__name__)
 
@@ -744,6 +745,8 @@ class _MemoryWorker:
                     # failed for the database, not for itself (plan A3).
                     outage=not success and _database_away(),
                 )
+            except WaitForLocal as wait:
+                await asyncio.to_thread(self._put_back, task, str(wait))
             except Exception as exc:
                 await asyncio.to_thread(
                     self._ack, task,

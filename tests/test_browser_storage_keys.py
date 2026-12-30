@@ -77,10 +77,14 @@ KEYS: dict[tuple[str, str], tuple[str, str | None, str]] = {
     ("static/js/chat.js", "_chatModelKey(newId)"): (
         "per_chat", "function _chatModelKey(sid) { return 'kazma.chatModel.' + String(sid", "a moved chat's model"),
     ("static/js/chat.js", "_outboxKey()"): (
-        "per_chat", "function _outboxKey() { return 'kazma_outbox_' + (chatSessionId",
-        "a message parked before it was sent, read only in its own chat"),
-    ("static/js/chat.js", "'kazma_outbox_' + oldId"): (
-        "per_chat", "'kazma_outbox_' + oldId", "a moved chat's parked message ends with it"),
+        "bound", "var base = 'kazma_outbox_' + (sid || chatSessionId || ''); "
+        "return window.kazmaSpace ? window.kazmaSpace.storageKey(base) : base;",
+        "a parked message belongs to the sender in this space and chat"),
+    ("static/js/chat.js", "_oldOutboxKey()"): (
+        "per_chat", "function _oldOutboxKey() { return 'kazma_outbox_' + (chatSessionId || ''); }",
+        "a message parked before its key named the sender, read in a personal chat only"),
+    ("static/js/chat.js", "_outboxKey(oldId)"): (
+        "bound", "window.kazmaSpace.storageKey(base)", "a moved chat's parked message ends with it"),
     ("static/js/modules/delivery_cursor.js", "LS_PREFIX + sessionKey"): (
         "per_chat", "LS_PREFIX + sessionKey", "how far one chat's frames were read"),
     ("static/js/modules/turn_preferences.js", "storageKey()"): (

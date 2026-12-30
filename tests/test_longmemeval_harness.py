@@ -919,6 +919,8 @@ def test_the_reading_sheet_is_the_new_questions_and_labels_become_counts(lme, tm
         json.dumps({"questions": {q: held["questions"][q] for q in ids if q != "new-q"}}), encoding="utf-8")
     dest = tmp_path / "sheet.md"
     monkeypatch.setattr(lme, "load", lambda *_a, **_k: list(oracle.values()))
+    monkeypatch.setattr(lme, "SPLIT", tmp_path / "split.json")
+    lme.SPLIT.write_text(json.dumps({"dev": ids, "report": ["held"]}))
     monkeypatch.setattr(lme, "parallel_pool", lambda _oracle: (ids, {}))
     assert lme._cmd_reading_check(data, dest, None, "") == 2 and not dest.exists()
     (data / "arabic" / "translations.json").write_text(json.dumps(held), encoding="utf-8")
@@ -1657,6 +1659,8 @@ def test_rejudge_reorders_the_judges_from_the_cache_alone(lme):
 
 
 def test_the_reading_s_finding_is_kept_beside_its_labels(lme, tmp_path, monkeypatch):
+    monkeypatch.setattr(lme, "SPLIT", tmp_path / "split.json")
+    lme.SPLIT.write_text('{"dev":["a","b"],"report":["held"]}')
     run, _cache = _judged_run(lme)
     answers = tmp_path / "answers.json"
     answers.write_text(json.dumps(run), encoding="utf-8")
