@@ -167,8 +167,8 @@ def test_asking_again_for_the_undone_turn_takes_nothing_of_the_new_one(db, undon
 
 
 @pytest.mark.parametrize(("event", "first", "again"), [
-    ("the pottery exhibition", "The pottery exhibition was last Saturday.", "The pottery exhibition was on the 23rd."),
-    ("معرض الفخار", "معرض الفخار كان السبت اللي فات.", "معرض الفخار كان يوم ٢٣."),
+    ("the pottery exhibition", "The pottery exhibition was on May 30, 2026.", "The pottery exhibition was on May 23, 2026."),
+    ("معرض الفخار", "معرض الفخار كان يوم ٣٠ مايو ٢٠٢٦.", "معرض الفخار كان يوم ٢٣ مايو ٢٠٢٦."),
 ])
 def test_the_day_the_new_turn_gives_stays(db, event, first, again):
     """The day half (``_ledgered_days``)."""

@@ -69,7 +69,7 @@ from datetime import MAXYEAR, MINYEAR, UTC, date, datetime, timedelta
 from typing import Any
 
 __all__ = ["TIME_AFTER_EN", "TimeAsk", "is_weekday", "present_ar_words", "read_time", "says_day", "says_to_come",
-           "says_today_or_yesterday"]
+           "says_today_or_yesterday", "event_date"]
 
 DAY = 86400.0
 
@@ -908,7 +908,7 @@ _LAST_MONTH = ("last month", *_LAST_MONTH_AR)
 _MONTH = rf"(?:شهر )?({_MONTH_NAMES}|{'|'.join(_LAST_MONTH)}|this month|هالشهر|هذا الشهر)"
 _YEAR = "last year|" + "|".join((*_LAST_YEAR_AR, *sorted(_THIS_YEAR)))
 _DOM = r"(\d{1,2})(?:st|nd|rd|th)?\b"
-_NUMERIC_DAY = re.compile(r"\b((?:19|20)\d\d)-(\d{1,2})(?:-(\d{1,2}))?\b|\b(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?\b")
+_NUMERIC_DAY = re.compile(r"\b(\d{4})-(\d{1,2})(?:-(\d{1,2}))?\b|\b(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?\b")
 # Either end may supply the month or year for the other ("3 to 10 March 2024").
 _POINT = re.compile(
     rf"\b(?:(?:{_NUMERIC_DAY.pattern}|{_DOM}(?: (?:of |من )?{_MONTH})?|{_MONTH}(?: {_DOM})?)"
@@ -1146,7 +1146,7 @@ _SAID_DAYS_EN = {"today": 0, "tonight": 0, "this morning": 0, "this afternoon": 
 _SAID_DAYS_AR_RAW = {"اليوم": 0, "الليلة": 0, "هاليوم": 0, "أمس": -1, "امبارح": -1, "مبارح": -1, "البارحة": -1,
                      "البارح": -1, "أول أمس": -2, "أمس الأول": -2, "أول امبارح": -2, "قبل أمس": -2, "بكرة": 1,
                      "باجر": 1, "باكر": 1, "غدا": 1, "أول البارحة": -2, "أول البارح": -2, "قبل البارحة": -2,
-                     "قبل البارح": -2, "هالصبح": 0, "الصبح": 0, "هالليلة": 0, "أمس الصبح": -1, "البارحة الصبح": -1,
+                     "قبل البارح": -2, "هذا الصباح": 0, "هذا المساء": 0, "هالمسا": 0, "قبل شوي": 0, "هالصبح": 0, "الصبح": 0, "هالليلة": 0, "أمس الصبح": -1, "البارحة الصبح": -1,
                      "بكرة الصبح": 1, "بعد بكرة": 2, "عقب بكرة": 2, "بعد باجر": 2, "عقب باجر": 2, "بعد باكر": 2, "بعد غد": 2,
                  "عقب باكر": 2}
 _WEEKEND_EN = frozenset({"weekend"})
@@ -1170,18 +1170,18 @@ _AGO_SAID_EN = re.compile(
     r"\b(\d{1,3}|a couple of|couple of|a few|an|a|one|two|three|four|five|six|seven|eight|nine|ten|few) "
     r"(days?|weeks?|months?|years?) (?:ago|back)\b")
 _AGO_SAID_AR = re.compile(
-    r"(?:^|\s)(?:و|ف)?(?:قبل|من|صار لي|صارلي)\s+(?:حوالي\s+)?"
+    r"(?:^|\s)(?:و|ف)?(?:قبل|منذ|من|صار لي|صارلي)\s+(?:(?:حوالي|تقريبا)\s+)?"
     r"(?:(\d{1,3}|" + "|".join(_AGO_NUMBERS_AR) + r")\s+)?(يومين|اسبوعين|شهرين|سنتين|يوم|ايام|"
     r"اسبوع|اسابيع|شهر|شهور|اشهر|سنه|سنين|سنوات)(?=\s|$|[؟?.,،!])")
 #: A day of a month, a month, a year; a day of the month alone ("the 23rd").
 _NUM_MONTH_EN = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({_MONTH_WORDS})\b(?:,? ((?:19|20)\d\d))?")
-_MONTH_NUM_EN = re.compile(rf"\b({_MONTH_WORDS}) (\d{{1,2}})(?:st|nd|rd|th)?\b(?:,? ((?:19|20)\d\d))?")
+_MONTH_NUM_EN = re.compile(rf"\b({_MONTH_WORDS}) (?:the )?(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,? ((?:19|20)\d\d))?")
 _YEAR_SAID = re.compile(r"\b((?:19|20)\d\d)\b")
 _DOM_EN = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\b")
 _DOM_AR = re.compile(r"يوم (\d{1,2})(?!\d)")
 #: A month by its number: "شهر ٥".
 _MONTH_NUMBER_AR = re.compile(r"(?<!\w)(?:[بفو])?شهر (\d{1,2})(?!\d)(?:\s+((?:19|20)\d\d))?")
-_PLAIN_MONTH_EN = re.compile(rf"\b(?:in|during|on|since|of|from|by|early|mid|late|last|this) ({_MONTH_WORDS})\b"
+_PLAIN_MONTH_EN = re.compile(rf"\b(?:in|during|on|since|of|from|by|early|mid|late|last|this|until)[ -]({_MONTH_WORDS})\b"
                              rf"(?: ((?:19|20)\d\d))?")
 
 
@@ -1206,9 +1206,9 @@ def _said_words() -> type[_SaidWords]:
         _SaidWords.last = {fold(w): n for w, n in _LAST_AR_RAW.items()}
         _SaidWords.months = _ar_months()
         names = "|".join(sorted(_SaidWords.months, key=len, reverse=True))
-        _SaidWords.num_month = re.compile(rf"(\d{{1,2}})\s+(?:من\s+)?(?:شهر\s+)?({names})(?!\w)(?:\s+((?:19|20)\d\d))?")
+        _SaidWords.num_month = re.compile(rf"\b(\d{{1,2}})\s+(?:من\s+)?(?:شهر\s+)?({names})(?!\w)(?:\s+((?:19|20)\d\d))?")
         _SaidWords.month = re.compile(
-            rf"(?:^|\s)(?:في|خلال|شهر|من|ب)\s+(?:شهر\s+)?({names})(?!\w)(?:\s+((?:19|20)\d\d))?"
+            rf"(?:^|\s)(?:في|خلال|شهر|بشهر|من|ب|اول|اخر|بدايه|نهايه|منتصف|نص)\s+(?:شهر\s+)?({names})(?!\w)(?:\s+((?:19|20)\d\d))?"
             rf"|(?:^|\s)[وف]?ب({names})(?!\w)(?:\s+((?:19|20)\d\d))?")
         weekdays: dict[str, int] = {}
         for word, n in _WEEKDAYS_AR_RAW.items():
@@ -1217,8 +1217,17 @@ def _said_words() -> type[_SaidWords]:
     return _SaidWords
 
 
-def _weekdays_said(text: str) -> set[int]:
-    words = re.findall(r"\w+", text)
+_DAY_GONE = re.compile(r"\b(?:last|previous|past) \0|\0 (?:الماضيه?|السابقه?|الفايته?|الفائته?|اللي (?:فاتت?|طافت?|راحت?))\b")
+_DAY_TO_COME = re.compile(r"\b(?:next|coming|upcoming) \0|\0 (?:القادمه?|الجايه?|المقبله?|اللي جايه?)\b")
+
+
+def _weekdays_said(text: str, ahead: int) -> set[int]:
+    """A weekday means the nearest one in the direction the speaker gave."""
+    def fits(start: int, end: int) -> bool:
+        around = f"{text[max(0, start - 14):start]}\0{text[end:end + 18]}"
+        way = -1 if _DAY_GONE.search(around) else 1 if _DAY_TO_COME.search(around) else 0
+        return 0 < ahead * way < 14 if way else abs(ahead) <= 7
+    words = (m[0] for m in re.finditer(r"\w+", text) if fits(*m.span()))
     arabic = _said_words().weekdays
     out: set[int] = set()
     for word in words:
@@ -1236,6 +1245,8 @@ def _weekdays_said(text: str) -> set[int]:
                 break
             word = word[1:]
     for m in _BARE_WEEKDAY_AR.finditer(text):
+        if not fits(*m.span()):
+            continue
         bare = m[1] or m[2]
         out.update(n for name, n in arabic.items() if name == "ال" + bare)
     return out
@@ -1335,48 +1346,84 @@ def _dates_said(text: str) -> list[tuple[int | None, int | None, int | None]]:
     None for what it leaves out. "3/4" is read both ways."""
     words = _said_words()
     out: list[tuple[int | None, int | None, int | None]] = []
-    tied = _tied_month_names(text)
-    for m in _NUM_MONTH_EN.finditer(text):
-        out.append((int(m[3]) if m[3] else None, _EN_MONTHS[m[2]], int(m[1])))
-    for m in _MONTH_NUM_EN.finditer(text):
+    used = {a for a, _ in _tied_month_names(text)}
+
+    def unread(pattern: re.Pattern[str] | None) -> Any:  # a complete date owns its parts
+        for m in pattern.finditer(text) if pattern else ():
+            if min(m.start(n) for n in range(1, m.re.groups + 1) if m[n]) not in used:
+                used.update(range(*m.span()))
+                yield m
+
+    def days(m: re.Match[str]) -> list[int]:  # "from 3 to 6 March" says both
+        return [int(m[1]), *map(int, _RANGE_START.findall(text[max(0, m.start() - 12):m.start()]))]
+    for m in unread(_NUM_MONTH_EN):
+        out += [(int(m[3]) if m[3] else None, _EN_MONTHS[m[2]], d) for d in days(m)]
+    for m in unread(_MONTH_NUM_EN):
         out.append((int(m[3]) if m[3] else None, _EN_MONTHS[m[1]], int(m[2])))
-    for m in words.num_month.finditer(text):  # type: ignore[union-attr]
-        out.append((int(m[3]) if m[3] else None, words.months[m[2]], int(m[1])))
-    for m in _NUMERIC_DAY.finditer(text):
+    for m in unread(words.num_month):
+        out += [(int(m[3]) if m[3] else None, words.months[m[2]], d) for d in days(m)]
+    for m in unread(_NUMERIC_DAY):
         if m[1]:
             out.append((int(m[1]), int(m[2]), int(m[3]) if m[3] else None))
             continue
         year = int(m[6]) + (2000 if len(m[6]) == 2 else 0) if m[6] else None
         out += [(year, int(m[5]), int(m[4])), (year, int(m[4]), int(m[5]))]
-    for m in _PLAIN_MONTH_EN.finditer(text):
-        if _closes_counted_stretch(m.start(1), tied):
-            continue
+    for m in unread(_PLAIN_MONTH_EN):
         out.append((int(m[2]) if m[2] else None, _EN_MONTHS[m[1]], None))
-    for m in words.month.finditer(text):  # type: ignore[union-attr]
+    for m in unread(words.month):
         name, year = m[1] or m[3], m[2] or m[4]
-        at = m.start(1) if m[1] else m.start(3)
-        if _closes_counted_stretch(at, tied):
-            continue
         out.append((int(year) if year else None, words.months[name], None))
-    for m in _MONTH_NUMBER_AR.finditer(text):
+    for m in unread(_MONTH_NUMBER_AR):
         if 1 <= int(m[1]) <= 12:
             out.append((int(m[2]) if m[2] else None, int(m[1]), None))
-    for m in _YEAR_SAID.finditer(text):
+    for m in unread(_YEAR_SAID):
         out.append((int(m[1]), None, None))
     for pattern in (_DOM_EN, _DOM_AR):
-        out += [(None, None, int(m[1])) for m in pattern.finditer(text)]
+        out += [(None, None, int(m[1])) for m in unread(pattern)]
     for phrase, (month, dom) in _FIXED_DAYS.items():
         if phrase in text:
             out.append((None, month, dom))
     return out
 
 
-def says_day(text: str, day: str, said_on: str | None) -> bool:
+def reads_time(words: str) -> bool:
+    """Whether the lists read any time in *words* (folded)."""
+    return bool(_dates_said(words) or _days_counted(words) or _days_ahead(words) or _counts_back(words)
+                or any(_weekdays_said(_NAMED_FRIDAYS.sub(" ", words), n) for n in (-1, 1)) or _NEXT_MONTH.search(words)
+                or _NEXT_YEAR.search(words) or any(p in words for p in (*_LAST_EN, *_said_words().last)))
+
+
+def _calendar_says(folded: str, year: int, month: int, dom: int, said: date | None, filing: bool) -> bool:
+    """Match explicit calendar components without borrowing missing precision."""
+    return any(
+        y in (None, year) and (not month or m in (None, month)) and (not dom or d in (None, dom))
+        and not (filing and (bool(dom) != bool(d) or (not d and bool(month) != bool(m))))
+        and not (not dom and d is not None and m is None) and (month or y is not None)  # "the 23rd" says no month
+        and not (dom and d is None) and not (month and m is None and d is None)  # "2018" says no day of it
+        and not (said and not y and (abs(year - said.year) > 1 or (not m and abs((year - said.year) * 12 + month - said.month) > 1)))
+        for y, m, d in _dates_said(folded))
+
+
+def _count_says(folded: str, year: int, month: int, dom: int, said: date, near: int, far: int, filing: bool) -> bool:
+    """Counts in days or weeks resolve to days. Calendar units keep their scale."""
+    ahead = (year - said.year) * 12 + month - said.month
+    for count, unit, vague in _counts_back(folded):
+        if filing and (not dom or unit > 7):
+            if not dom and (unit, count) == ((30, -ahead) if month else (365, said.year - year)):
+                return True
+            continue
+        slack = int(vague) if unit == 1 or filing else unit * 0.75
+        if near <= count * unit + slack and far >= count * unit - slack:
+            return True
+    return not dom and bool(ahead == 1 and _NEXT_MONTH.search(folded) if month else year == said.year + 1 and _NEXT_YEAR.search(folded))
+
+
+def says_day(text: str, day: str, said_on: str | None, *, filing: bool = False) -> bool:
     """Whether *text*, told on *said_on*, says *day* (``YYYY-MM-DD``, or a
     month or a year): writes it out ("3 March 2019", "٣ مارس"), names its
     weekday near the turn ("last Saturday", "السبت اللي فات"), or counts to
     it ("yesterday", "two weeks ago", "قبل أسبوعين"), in English or Arabic.
-    A word list and a calendar, no model.
+    For *filing*, as exactly as the text says it: a period or a window gives an event no day.
 
     Not merely that it names a day: "check this email I got last week" names
     one, and the email's own "3 March 2019" passed for the user's day (the
@@ -1388,21 +1435,10 @@ def says_day(text: str, day: str, said_on: str | None) -> bool:
     year, month, dom = (*want, 0, 0)[:3]
     if not MINYEAR < year < MAXYEAR:
         return False  # the calendar ends there ("9999": the review of 0bbecc655)
-    for y, m, d in _dates_said(folded):
-        if y is not None and y != year:
-            continue
-        if m is not None and month and m != month:
-            continue
-        if d is not None and dom and d != dom:
-            continue
-        if not dom and d is not None and m is None:
-            continue  # "the 23rd" says no month and no year
-        if not month and y is None:
-            continue
-        if dom and d is None and m is None:
-            continue  # "2018" says no day of it
+    said = _as_date(said_on)
+    if _calendar_says(folded, year, month, dom, said, filing):
         return True
-    said, first = _as_date(said_on), _as_date(f"{year:04d}-{month or 1:02d}-{dom or 1:02d}")
+    first = _as_date(f"{year:04d}-{month or 1:02d}-{dom or 1:02d}")
     if said is None or first is None:
         return False
     if not dom:
@@ -1411,23 +1447,18 @@ def says_day(text: str, day: str, said_on: str | None) -> bool:
         last = first
     # How many days before the turn it was: (nearest, farthest).
     near, far = (said - last).days, (said - first).days
-    if dom and abs(near) <= 21 and first.weekday() in _weekdays_said(folded):
+    if ((dom and (first.weekday() in _weekdays_said(_NAMED_FRIDAYS.sub(" ", folded), -near) or -near in _days_ahead(folded)))
+            or ((dom or not filing) and any(near <= -n <= far for n in _days_counted(folded)))
+            or _count_says(folded, year, month, dom, said, near, far, filing)
+            or _last_period_says(folded, said, near, far, precision=len(day) if filing else 0)):
         return True
-    if any(near <= -n <= far for n in _days_counted(folded)):
-        return True
+    if filing:
+        return False
     weekend = any(w in folded for w in (*_WEEKEND_EN, *_said_words().weekend))
     if dom and weekend and abs(near) <= 14 and first.weekday() in (3, 4, 5, 6):
         return True
-    # A tied stretch says the days of its own month. Another phrase in the
-    # same text ("two weeks ago", "last month") still says its day.
     if _day_of_tied_month(folded, day, said_on):
         return True
-    if _last_period_says(folded, said, near, far):
-        return True
-    for count, unit in _counts_back(folded):
-        slack = 1.0 if unit == 1.0 else unit * 0.75
-        if near <= count * unit + slack and far >= count * unit - slack:
-            return True
     # A counted stretch is the window it covers, not a point: "past 10 days"
     # says today and the day ten back, and not the day before that.
     if _in_counted_span(folded, near, far):
@@ -1435,6 +1466,16 @@ def says_day(text: str, day: str, said_on: str | None) -> bool:
     return False
 
 
+#: Times no list reads, by how exact the model's reading of them may be: a day ("on Eid", "an hour ago"), a month, a year.
+_UNREAD = re.compile(
+    r"\b(?:((?:on|over|at|during|for|since) (?:[\w']+ ){0,2}(?:eid|birthday|anniversary|national day)|(?:hours?|minutes?|mins?|nights?|"
+    r"fortnight) ago|just now|the night before last|(?:black|good|white) friday|on the first|عيد (?:الاضحي|الفطر)|من شوي|"
+    r"(?:يوم |ايام |في |ب ?)(?:ال)?(?:عيد|ميلاد\w*|كريسمس|جمعه البيضاء?)|قبل (?:\w+ )?(?:ساعه|ساعات|دقايق|دقائق))"
+    r"|(ramadan|(?:start|beginning|end|middle) of (?:the |this |last |next )?(?:month|year)|رمضان|رجب|شعبان|شوال|محرم|"
+    r"(?:اول|بدايه|نهايه|اخر) (?:السنه|الشهر))|(summer|winter|spring|autumn|covid|(?:ال)?(?:صيف|شتاء?|ربيع|خريف)|كورونا))\b")
+_RANGE_START = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)? ?(?:-|–|to|and|until|till|الي|لي|حتي|و) ?$")
+_NEXT_MONTH = re.compile(r"\b(?:next month|الشهر (?:القادم|المقبل|الجاي))\b")
+_NEXT_YEAR = re.compile(r"\b(?:next year|السنه (?:القادمه|المقبله|الجايه)|العام (?:القادم|المقبل|الجاي))\b")
 #: A named day, no weekday: "Black Friday" told in May is last November's.
 _NAMED_FRIDAYS = re.compile(r"\b(?:black|good|white) friday\b|\bcyber monday\b"
                             r"|الجمعه (?:البيضاء|البيضا|السوداء|السودا|العظيمه)")
@@ -1445,7 +1486,7 @@ _PAST_MARK = re.compile(r"\b(?:last|past|ago|yesterday|earlier|previous|recently
 #: "I attended", "we just got", "بعت", "كنت رايح": what is told is done,
 #: whatever day it names.
 _TOLD_DONE = re.compile(r"\b(?:i|we)(?:'ve| have| had| just| also| actually| finally| only){0,3} "
-                        r"(?:\w{2,12}ed|got|bought|went|had|made|met|ran|saw|sold|took|won|found|ate|came|did)\b"
+                        r"(?:(?!need\b)\w{2,12}ed|got|bought|went|had|made|met|ran|saw|sold|took|won|found|ate|came|did)\b"
                         r"|(?<!\w)[وف]?(?:(?:كن|بع|شري|اشتري|رح|ذهب|زر|حضر|خلص|انهي|قابل|التقي|شف|راي|سافر|دفع|استلم|حصل|"
                         r"فز|اخذ|خذي|سوي|عمل|فعل|قدم|وصل|رجع|عد|كمل|اكمل|تخرج|تزوج|انتقل|بدي|بدا|ركب|جري|اكل|طلع|دخل|"
                         r"حجز|سجل|قرر|لقي|وجد)(?:ت|نا)(?:ه|ها|هم)?|كان|كانت)(?!\w)")
@@ -1463,11 +1504,13 @@ _TO_COME = re.compile(
 #: "سأ" is the future's of "I" and begins no noun; folded, "سا" begins many.
 _WILL_AR = re.compile(r"(?<!\w)([وف]?)سأ(?=\w\w)(?!ل(?!تق))")
 #: Days counted ahead by their number: "in two days", "بعد ٣ أيام".
-_IN_DAYS_EN = re.compile(r"\bin (\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten|a couple of|a few) "
+_IN_DAYS_EN = re.compile(r"\b(?:in|after) (\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten|a couple of|a few) "
                          r"(days?|weeks?)\b(?! ago)")
 _IN_DAYS_AR = re.compile(r"(?<!\w)(?:بعد|عقب) (?:(\d{1,2}|" + "|".join(_AGO_NUMBERS_AR) + r") )?"
                          r"(يومين|يوم|ايام|اسبوعين|اسبوع|اسابيع)(?!\w)")
-_SENTENCE = re.compile(r"[^.!?؟:;؛\n]+")
+_BOOKED = re.compile(r"\b(?:booked|reserved|scheduled|حجزت|حجزنا|(?:bought|purchased) (?:a |the )?tickets?|(?:شريت|اشتريت) تذاكر)\b")
+_COMPLETED = re.compile(r"\b(?:was|were|finished|went|bought|sold|met|attended|visited|paid|did|"
+                        r"done|(?<!be )back from|(?:i'm|we're) back(?! \w)|نجحت|توني|قبل شوي|فاتتني|رحت|حضرت|زرت|شريت|قابلت|رديت|ردينا|تمت)\b")
 
 
 def _days_ahead(folded: str) -> set[int]:
@@ -1487,30 +1530,56 @@ def _days_ahead(folded: str) -> set[int]:
     return out
 
 
+def _event_kind(words: str, day: str, today: str, predicate: str) -> str:
+    """Decide tense separately from precision. A reservation has two events."""
+    from kazma_core.memory.event_text import DID, is_event_name
+
+    now = today[:len(day)]
+    meant = re.search(r"\b(?:(?:was|were) going to|(?:كنت|كنا) (?:راح|رايح|رايحه|رايحين))\b", words)
+    done = _TOLD_DONE.search(words) or _COMPLETED.search(words)
+    if meant and done and not DID.search(words, meant.end()):  # "I was going to work when I met Omar" tells of Omar
+        return ""
+    booked = _BOOKED.search(words)
+    if booked and not predicate.startswith(("booked", "reserved", "bought", "purchased")):
+        tail = re.split(r"\b(?:for|to|لزياره|لحضور|للسفره?|لسفره|الي)\b", words[booked.end():], maxsplit=1)[-1]  # its own date
+        return "planned" if day >= now and says_day(tail, day, today, filing=True) else ""
+    future = _TO_COME.search(words) or re.search(r"\b(?:i|we) (?:fly|leave|depart|travel|go|visit|meet|start|arrive)\b", words)
+    if day > now:
+        ahead = future or any(n > 0 for n in _days_counted(words)) or _days_ahead(words) or predicate and not is_event_name(predicate)
+        return "planned" if ahead and not (done or booked or _PAST_MARK.search(words)) else ""
+    if day == now and len(day) == 10:
+        return "happened" if done else "planned" if future else "happened" if DID.search(words) else ""
+    return "happened" if not future or done or meant else "planned" if now == day else ""
+
+
+def event_date(text: str, day: str, said_on: str | None, predicate: str, value: str) -> tuple[str, str]:
+    """What the message supports of the proposed *day*, and whether it "happened", is "planned" or is "denied"."""
+    from kazma_core.memory.event_text import event_clauses
+
+    clauses = event_clauses(_WILL_AR.sub(r"\1سوف أ", text or ""), value)
+    if predicate.startswith(("missed", "lost", "skipped", "cancel", "left", "quit", "stopped")):  # "I didn't make it"
+        clauses = [(part, "" if mood == "denied" else mood) for part, mood in clauses]
+    if clauses and all(mood == "denied" for _, mood in clauses):
+        return "denied", ""
+    best = ("", "")
+    for words in [_folded(part) for part, mood in clauses if not mood] if said_on and _as_date(said_on) else []:
+        if not best[0] and not _TO_COME.search(words) and _event_kind(words, said_on, said_on, predicate) == "happened":
+            best = ("happened", "")  # Can confirm an earlier plan even without repeating its date.
+        unread = None if reads_time(words) else _UNREAD.search(words)
+        exact = (10, 7, 4)[(unread.lastindex or 1) - 1] if unread else 0
+        for candidate in dict.fromkeys((day[:exact] or day, day, day[:7], day[:4])):
+            if len(candidate) <= len(best[1]):
+                break
+            if exact or says_day(words, candidate, said_on, filing=True):
+                kind = _event_kind(words, candidate, said_on, predicate)
+                best = (kind, candidate) if kind else best
+                break
+    return best
+
+
 def says_to_come(text: str, day: str, said_on: str | None) -> bool:
-    """Whether *text*, told on *said_on*, says *day* as one to come: counts
-    ahead to it ("tomorrow", "in two days", "بكرة", "بعد يومين"), or says it in a sentence that speaks of
-    what is to come ("I'm visiting Dubai on 3 June", "راح أبيع سيارتي الجمعة
-    الجاية") and of nothing done. A date ahead told as done is none: "I
-    finished it on 20 March", told on 15 March, is a year left out or a slip
-    (29 of the pilots' 40 were)."""
-    said = _as_date(said_on)
-    first = _as_date((str(day) + "-01-01")[:10] if len(str(day)) < 10 else day)
-    if said is None or first is None or str(day) <= str(said_on)[: len(str(day))]:
-        return False
-    ahead = (first - said).days
-    exact = len(str(day)) == 10
-    whole = _WILL_AR.sub(r"\1سوف أ", text or "")
-    for sentence in _SENTENCE.findall(_NAMED_FRIDAYS.sub(" ", _folded(whole))):
-        if exact and ahead in _days_counted(sentence):
-            return True
-        if _PAST_MARK.search(sentence) or _TOLD_DONE.search(sentence):
-            continue
-        if exact and ahead in _days_ahead(sentence):
-            return True
-        if _TO_COME.search(sentence) and says_day(sentence, day, said_on):
-            return True
-    return False
+    """Does the speaker positively plan this particular day, including today?"""
+    return event_date(text, day, said_on, "", "") == ("planned", day)
 
 
 def _days_back(back: tuple[int, int] | str, said: date) -> tuple[int, int]:
@@ -1544,17 +1613,18 @@ def _every_occurrence_inside(text: str, phrase: str, spans: list[tuple[int, int]
     """Whether every time *phrase* occurs in *text* it sits inside *spans*."""
     if not spans:
         return False
+    covered = {pos for a, b in spans for pos in range(a, b - len(phrase) + 1)}
     start = 0
     while True:
         at = text.find(phrase, start)
         if at < 0:
             return True
-        if not _span_inside(at, at + len(phrase), spans):
+        if at not in covered:
             return False
         start = at + len(phrase)
 
 
-def _last_period_says(folded: str, said: date, near: int, far: int) -> bool:
+def _last_period_says(folded: str, said: date, near: int, far: int, *, precision: int = 0) -> bool:
     """Whether a "last week" / "الشهر الماضي" phrase covers the day.
 
     The "last month" that only closes a counted stretch does not say the
@@ -1567,6 +1637,8 @@ def _last_period_says(folded: str, said: date, near: int, far: int) -> bool:
     for _arabic, table, ties in tables:
         phrases = _last_month_phrases(_arabic)
         for phrase, back in table.items():
+            if precision and (not isinstance(back, str) or precision != (7 if back.endswith("month") else 4)):
+                continue
             if phrase not in folded:
                 continue
             if phrase in phrases and _every_occurrence_inside(folded, phrase, ties):
@@ -1633,17 +1705,24 @@ def _span_counts(folded: str) -> list[tuple[float, float]]:
     return found
 
 
-def _counts_back(folded: str) -> list[tuple[float, float]]:
+_VAGUE = re.compile("\\b(?:about|around|roughly|approximately|تقريبا|حوالي) \1|\0 (?:تقريبا|حوالي)\\b|"
+                    "\1[^\0]*\\b(?:couple of|few|تقريبا|حوالي|كم|بضعه|عده|كذا)\\b")
+
+
+def _counts_back(folded: str) -> list[tuple[float, float, bool]]:
     """"Two weeks ago", "قبل أسبوعين": (how many, the unit's days)."""
-    out: list[tuple[float, float]] = []
+    def vague(m: re.Match[str]) -> bool:
+        before, after = folded[max(0, m.start() - 16):m.start()].rstrip(), folded[m.end():m.end() + 10]
+        return bool(_VAGUE.search(f"{before} \1{m[0]}\0{after}"))
+    out: list[tuple[float, float, bool]] = []
     for m in _AGO_SAID_EN.finditer(folded):
         raw = m[1]
-        out.append((float(raw) if raw.isdigit() else float(_AGO_NUMBERS_EN.get(raw, 1)), _EN_UNITS[m[2]]))
+        out.append((float(raw) if raw.isdigit() else float(_AGO_NUMBERS_EN.get(raw, 1)), _EN_UNITS[m[2]], vague(m)))
     for m in _AGO_SAID_AR.finditer(folded):
         if m[2] in _AR_DUALS:
             count, unit = _AR_DUALS[m[2]]
-            out.append((float(count), unit))
+            out.append((float(count), unit, vague(m)))
         else:
             said = m[1] or "1"
-            out.append((float(said) if said.isdigit() else float(_AGO_NUMBERS_AR[said]), _AR_UNITS[m[2]]))
+            out.append((float(said) if said.isdigit() else float(_AGO_NUMBERS_AR[said]), _AR_UNITS[m[2]], vague(m)))
     return out

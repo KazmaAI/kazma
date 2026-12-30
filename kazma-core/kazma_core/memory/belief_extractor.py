@@ -727,7 +727,7 @@ def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "
     old = str(entry["object"] or "")
     same = same_thing(old, str(clean["object"]))
     event = is_event_name(entry["predicate"]) or is_event_name(clean["predicate"])
-    if held == told:
+    if held == told and (held or not clean.get("unsupported_on")):
         return same or not event or puts_right(user_text, old) or not says_once_more(user_text)
     if not held or not told:
         if not event:
@@ -752,8 +752,7 @@ def _came_to_pass(entry: dict[str, Any], clean: dict[str, Any]) -> bool:
     ("I'm attending it on the 10th")."""
     from kazma_core.memory.event_text import is_event_name
 
-    return bool(entry["meta"].get("planned")) and is_event_name(clean["predicate"]) and not (
-        clean.get("day") or {}).get("planned")
+    return bool(entry["meta"].get("planned") and clean.get("completed_event") and is_event_name(clean["predicate"]))
 
 
 def _keep_the_day(entry: dict[str, Any], clean: dict[str, Any], method: str, user_text: str = "") -> None:
@@ -990,31 +989,39 @@ def _read_days(clean: dict[str, Any], said_at: float | None, user_text: str = ""
     told now: a day to come is never one that happened, and a name that says
     it happened ("bought") keeps a day to come only as a plan the user told
     ("I'm going to the concert tomorrow", read as attended:
-    ``time_words.says_to_come``); one they did not say is the model's working
+    ``time_words.event_date``); one they did not say is the model's working
     out (the wrong year of "Black Friday")."""
     from kazma_core.memory.event_text import is_event_name, own_text
     from kazma_core.memory.fact_names import names_one_value
-    from kazma_core.memory.time_words import says_to_come
+    from kazma_core.memory.time_words import event_date
 
     since, on = clean.pop("since", None), clean.pop("on", None)
     clean["day"] = {}
-    if clean.get("ended") or not (since or on):
+    happens = is_event_name(clean["predicate"])
+    if clean.get("ended") or not (on or since or happens):
         return
     zone = _turn_zone()
     at = time.time() if said_at is None else said_at
     since = _started_on(since, at, zone)
-    happens = is_event_name(clean["predicate"])
     if on and (names_one_value(clean["subject"], clean["predicate"])
                or (clean["predicate_type"] in ("functional", "state") and not happens)):
         since, on = since or _started_on(on, at, zone), None
     clean["day"] = {"started": since} if since else {}
-    if not on:
+    if not on and not (happens and clean["predicate_type"] == "set"):
+        return
+    kind, supported = event_date(own_text(user_text), on or "", said_on_iso(at, zone),
+                                 clean["predicate"], str(clean.get("object") or ""))
+    clean["denied_event"] = kind == "denied" and bool(on or not clean.get("replaces"))
+    clean["completed_event"] = kind == "happened"
+    if not on or clean["denied_event"]:
         return
     clean["event"], clean["predicate_type"] = True, "set"
-    if _started_on(on, at, zone):
-        clean["day"] = {"started": on, "happened": True}
-    elif not happens or says_to_come(own_text(user_text), on, said_on_iso(at, zone)):
-        clean["day"]["planned"] = on
+    if supported and clean["completed_event"]:
+        clean["day"] = {"started": supported, "happened": True}
+    elif kind == "planned":
+        clean["day"]["planned"] = supported
+    else:
+        clean["unsupported_on"] = on
 
 
 def _in_users_words(value: str, user_text: str, told_before: str = "", day: str = "",
@@ -1037,6 +1044,8 @@ def _the_users_day(clean: dict[str, Any], user_text: str) -> bool:
     from kazma_core.memory.time_words import says_today_or_yesterday
 
     day, said_on, dropped = clean["day"], clean.get("said_on"), False
+    if clean.get("unsupported_on"):
+        dropped = days_elsewhere(clean["unsupported_on"], user_text, said_on)
     for key in ("started", "planned"):
         if day.get(key) and days_elsewhere(day[key], user_text, said_on):
             clean["day"] = day = {k: v for k, v in day.items() if k not in (key, "happened")}
@@ -1848,6 +1857,8 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     if method is None:
         return None
     _read_days(clean, now or None, user_text)  # 0: told at no known time
+    if clean.get("denied_event"):
+        return None
     clean["told_at"] = now
     clean["said_on"] = said_on_iso(time.time() if now is None else now, _turn_zone())
     pasted_day = bool(user_text) and _the_users_day(clean, user_text)
