@@ -95,6 +95,7 @@ def test_a_dump_that_failed_is_not_interrupted(tmp_path, monkeypatch):
 
 
 def _backup_ready(tmp_path: Path, monkeypatch, dump) -> None:
+    monkeypatch.setattr(pg_backup.availability, "_sign_in", lambda: (True, None))
     monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: True)
     monkeypatch.setattr("kazma_core.db.backend.get_database_url", lambda: "postgresql://k@127.0.0.1/k")
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path / "pg")
