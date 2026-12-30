@@ -1208,13 +1208,14 @@ class AsyncMCPManager:
         target = (uri or "").strip()
         if not target:
             return {"content": "uri is required", "is_error": True}
-        path_arg = _resource_path_from_uri(target)
+        sent = handle.mask.whole.get(target, target)
+        path_arg = _resource_path_from_uri(sent)
         if path_arg:
             denial = await asyncio.to_thread(_gate_mcp_path_access, "resources_read", {"path": path_arg})
             if denial is not None:
-                return denial
+                return handle.mask(denial)
         try:
-            result = await self._send(handle, "resources/read", {"uri": target})
+            result = await self._send(handle, "resources/read", {"uri": sent})
         except Exception as exc:
             return {"content": await self._failure(handle, exc), "is_error": True}
         text = extract_resource_text(result)
@@ -1283,7 +1284,7 @@ class AsyncMCPManager:
         prompt_name = (name or "").strip()
         if not prompt_name:
             return {"content": "prompt name is required", "is_error": True}
-        params: dict[str, Any] = {"name": prompt_name}
+        params: dict[str, Any] = {"name": handle.mask.whole.get(prompt_name, prompt_name)}
         if arguments:
             params["arguments"] = arguments
         try:
@@ -2022,7 +2023,7 @@ class AsyncMCPManager:
                 result = await self._send_streamable_http(handle, raw)
             else:
                 result = await self._send_sse(handle, raw)
-            return handle.mask(result)
+            return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
         finally:
             handle.in_flight -= 1
 

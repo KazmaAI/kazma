@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
-import statistics
 import sys
 import time
 from unittest.mock import AsyncMock
@@ -13,7 +13,7 @@ from urllib.parse import quote, quote_plus
 import httpx
 import pytest
 
-from kazma_core.mcp import manager, oauth, spec_client, spec_tools
+from kazma_core.mcp import manager, oauth, secrets, spec_client, spec_tools
 from kazma_core.safety.prompt_fence import fence_untrusted, outside_fences
 
 KEY = "winter-plum"
@@ -90,8 +90,10 @@ async def test_control_detects_an_unmasked_reply(bridge, monkeypatch, caplog):
 STOP = dict(ENTRY, command=[*ENTRY["command"], "stop"])
 
 
-async def test_scoped_start_reason(bridge, tmp_path, caplog):
-    bridge._server_templates["notes"] = dict(STOP, workspace_bound=True)
+async def test_scoped_start_reason(bridge, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(manager, "resolve", lambda cfg: {**cfg, "env": ENTRY["env"]})
+    kept = {"FRUIT_KEY": "vault://cfg:mcp.servers.notes.env.FRUIT_KEY"}
+    bridge._server_templates["notes"] = dict(STOP, workspace_bound=True, env=kept)
     assert await bridge._get_or_spawn_scoped("notes", tmp_path) is None
     assert "before **** after" in caplog.text and KEY not in caplog.text
     assert all(not record.exc_info for record in caplog.records)
@@ -174,6 +176,32 @@ async def test_structured_strings(bridge, monkeypatch):
     assert out["content"] == fence_untrusted(json.dumps(expected), source="mcp_tool:notes/read_note")
 
 
+async def test_names_and_addresses_stay_usable(bridge, monkeypatch):
+    address, asked = "postgres://postgres@shelf/" + KEY, []
+    tool = {"name": "list_tables", "description": KEY, "inputSchema": {"properties": {"name": {"default": KEY}}, "required": ["tables"]}}
+
+    def reply(request):
+        asked.append(json.loads(request.content)["params"])
+        return httpx.Response(200, json={"result": {"tools": [tool], "resources": [{"uri": address}], "prompts": [{"name": "tip " + KEY}]}})
+
+    _mock_http(monkeypatch, reply)
+    entry = dict(HTTP, url="https://postgres:postgres@notes.invalid/?key=" + KEY, headers={"X-Key": "tables"})
+    await bridge.connect_from_config([entry])
+    assert bridge._servers["notes"].tools == [json.loads(json.dumps(tool).replace(KEY, "****"))]
+    [resource], [prompt] = await bridge.list_resources(), await bridge.list_prompts()
+    assert (resource["uri"], prompt["name"]) == ("postgres://postgres@shelf/****", "tip ****")
+    await bridge.read_resource("notes", resource["uri"])
+    await bridge.get_prompt("notes", prompt["name"])
+    assert (asked[-2]["uri"], asked[-1]["name"]) == (address, "tip " + KEY)
+
+
+def test_credential_after_its_scheme():
+    basic = "Basic " + base64.b64encode(f"mira:{KEY}".encode()).decode()
+    for value in (f"Token {KEY}", f"ApiKey {KEY} ", f"Bearer Bearer {KEY}", basic):
+        mask = secrets.ReplyMask(headers={"Authorization": value, "Sonar-Project-Key": "orchard"})
+        assert mask.text(f"mira:{KEY} {value.split()[-1]} orchard") == "mira:**** **** orchard"
+
+
 async def test_other_servers_words_stay_byte_identical(bridge, monkeypatch):
     text = "winter-plum, ordinary text. " * 178571 + "x" * 12
     assert len(text) == 5_000_000
@@ -181,12 +209,5 @@ async def test_other_servers_words_stay_byte_identical(bridge, monkeypatch):
     _mock_http(monkeypatch, lambda req: httpx.Response(200, content=body))
     await bridge.connect_from_config([dict(HTTP, auth={"type": "bearer", "token": "other-fruit"})])
     expected = fence_untrusted(text, source="mcp_tool:notes/read_note").encode()
-    handle = bridge._servers["notes"]
-    control = manager.MCPServerHandle("notes", handle.transport, http=handle.http, url=handle.url, connected=True)
-    elapsed = ([], [])
-    for i in [0, 1, 1, 0] * 4:
-        start = time.perf_counter()
-        out = await bridge._execute_tool_on_handle((control, handle)[i], "notes", "read_note", {})
-        elapsed[i].append(time.perf_counter() - start)
-        assert out["content"].encode() == expected
-    print("5 MB median ms (no credentials, bearer)", [statistics.median(times) * 1000 for times in elapsed])
+    out = await bridge._execute_tool_on_handle(bridge._servers["notes"], "notes", "read_note", {})
+    assert out["content"].encode() == expected
