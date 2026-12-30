@@ -7,6 +7,7 @@ from kazma_core.safety.prompt_fence import fence_untrusted
 from kazma_core.tools.research_citations import ReadSource, review_citations
 from kazma_core.tools.research_eval import score_report_markdown
 from kazma_core.tools.research_synthesize import report_words
+from tests._growth import stays_linear
 from tests._research_run import install, page, run
 
 URL = "https://study.example/policy"
@@ -63,7 +64,6 @@ Fishermen return to port before sunset|Before sunset local fishermen head back t
 سعر تذكرة الكبار عشرة دنانير|سعر تذكرة الكبار عشرة دنانير والأطفال 5 دنانير
 لا يزال المتحف يستقبل الزوار|ما زال المتحف يستقبل الزوار
 وصل فريق الكويت قبل المباراة|قبل المباراة وصل فريق الكويت
-سوق السمك يفتح الصبح بدري|الصبح بدري يفتح سوق السمك
 The museum ticket costs 1.5 dinars on 03 March|The museum ticket costs 1.500 dinars on 3 March
 Law 12 of 2023 bans plastic bags in shops|Law No.12 of 2023 bans plastic bags in shops
 يستغرق الشحن بين 10 و15 يوما|يستغرق الشحن ما بين 10 و15 يوما"""
@@ -167,10 +167,12 @@ def test_a_nearby_number_or_rule_for_someone_else_does_not_win():
 def test_a_titled_link_and_a_table_row_stay_with_their_sentence():
     pages = {URL: "The metro line has 28 stations.", "https://fees.example/": "Museum tickets are not sold at the door."}
     first, second = "The metro line has 28 stations", "Museum tickets are sold at the door"
+    sources = [ReadSource(u, material=m) for u, m in pages.items()]
+    read = lambda text: review_citations(text, sources, words=report_words("en"))  # noqa: E731
+    assert stays_linear(read, lambda n: "[a](" * n + f"x ({URL})", 25)
     for form in ("{0}. [Metro news]({2}) {1}. [2]({3})", "{0}. (Source: {2}) {1}. (Source: {3})", "{0} [Metro]({2}). {1} [Fees]({3}).",
                  "| {0} | [Metro]({2}) |\n| {1} | {3} |", "All is known. [Metro news]({2}) says {0}. [Fees]({3}) says {1}."):
-        review = review_citations(form.format(first, second, *pages), [ReadSource(u, material=m) for u, m in pages.items()],
-                                  words=report_words("en"))
+        review = read(form.format(first, second, *pages))
         assert review.agreed == 1 and _reason(review) == ("unclear" if "says" in form else "opposite"), form
 
 

@@ -305,11 +305,11 @@ _SENTENCE = re.compile(r"(?<=[.!?؟;؛])\s+|\n+")
 _LINK_AFTER = re.compile(r"([.!?؟;؛])((?:\s*(?:\([^()\[\]\n]{1,30}:\s)?[(\[*]*(?:(?<=\[)[^\[\]\n]{1,80}\]+\()?"
                          r"(?:https?://|(?:digest-)?src-\d+\.md)\S*+)++)(?!\s+[a-z])")
 #: The title or "Source:" of a link that closes a sentence is no word of the claim.
-_CREDIT = re.compile(r"(?:\([^()\[\]\n]{1,30}:\s*)?(?:\[{1,3}[^\[\]\n]{1,80}\]+\([\s),;|*]*)+$|\([^()\[\]\n]{1,30}:\s*$")
+_CREDIT = re.compile(r"(?:\([^()\[\]\n]{1,30}:\s*)?(?:\[{1,3}[^\[\]\n]{1,80}\]+\([\s),;|*]*)++|\([^()\[\]\n]{1,30}:\s*$")
 #: Not words: a thousands mark, "No." before a number, "ما" in "ما بين" and the zeros of 03, 2.500 and 2.0.
 _NOISE = re.compile(r"(?<=\d)[,٬](?=\d{3}(?!\d))|\bNo\.? ?(?=\d)|\bو?ما(?=\s+بين\b)|(?<![\d.,٫])[0٠]+(?=[1-9١-٩])"
                     r"|(?:(?<=[.٫]\d)|(?<=[.٫]\d\d)|(?<=\d)[.٫](?=[0٠]{1,2}(?!\d)))[0٠]+(?!\d)")
-_FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]*?[/\\](?:digest-)?src-\d+\.md\b")
+_PATH = re.compile(r"[\w./\\-]+")
 # Whole words, after fold_for_search. Each row names one axis and its two ends.
 _PAIRS = (
     ("permit permits permitted allow allows allowed",
@@ -335,8 +335,7 @@ def _reading(sentence: str) -> tuple[list[str], list[int]]:
     from kazma_core.memory.query_terms import text_words
 
     tokens = text_words(re.sub(r"(?<=\d)-|-(?=\d)", " ", fold_for_search(_NOISE.sub("", sentence))))
-    plain: list[str] = []
-    denied: list[int] = []
+    plain, denied = list[str](), list[int]()
     for i, token in enumerate(tokens):
         following = tokens[i + 1] if i + 1 < len(tokens) else ""
         if token in _MORE_NEGATIONS or _negates(token, following, tokens[i - 1] if i else ""):
@@ -401,8 +400,7 @@ def _page(material: str) -> tuple[str, str, list[tuple[list[str], list[int]]], s
         material = re.sub(r"(?m)^- \*\*\[\d+\]\*\* ", "", "\n".join(parts)).strip()
         # digest_research_file can repeat a short page as its own heading.
         half = material[:len(material) // 2]
-        if material == f"{half} {half}":
-            material = half
+        material = half if material == f"{half} {half}" else material
     material = _URL_IN_TEXT.sub(" ", material)
     if len(material.split()) < _JUDGED_TERMS or len(content_terms(material)) < 2:
         return "", "", [], set()
@@ -429,8 +427,7 @@ def _compare(words: str, passage: str, page: tuple[str, str, list[tuple[list[str
             return "unclear" if around >= _SUPPORT_SHARE else "short" if len(terms) < _JUDGED_TERMS else "not_supported"
     # Rank without the disputed direction or figure: two conflicting statements on one subject tie.
     wanted = {w for w in left if w not in _SIDE and not w.isdecimal()}
-    best = 0
-    outcomes: set[str] = set()
+    best, outcomes = 0, set[str]()
     for right, page_denied in sentences:
         score = len(wanted.intersection(right))
         if score > best:
@@ -479,8 +476,7 @@ def _review_section(review: CitationReview, words: dict[str, str]) -> str:
     why = " · ".join(f"{words[r]}: {n}" for r, n in Counter(f.reason for f in review.not_compared).most_common())
     line = words["comparison"].format(review.agreed, len(review.not_compared)) + (f" ({why})." if why else ".")
     lines = [f"## {words['review']}", "", line]
-    if review.flagged:
-        lines += ["", f"### {words['unbacked']}", ""]
+    lines += ["", f"### {words['unbacked']}", ""] if review.flagged else []
     for item in review.flagged:
         reason = words[item.reason]
         cited = _written_whole(item.cited) if item.cited.lower().startswith(("http://", "https://")) else item.cited
@@ -507,7 +503,9 @@ def review_citations(text: str, sources: list[ReadSource], *, words: dict[str, s
         previous = ""
         for sentence in _SENTENCE.split(_LINK_AFTER.sub(r"\2\1", passage)):
             prose = _URL_IN_TEXT.sub(" ", sentence)
-            previous = _CREDIT.sub("", _SOURCE_FILE.sub(" ", _FILE_PATH.sub(" ", prose))).strip(" -*`().<>[]|") or previous
+            claim = _SOURCE_FILE.sub(" ", _PATH.sub(lambda p: " " if _SOURCE_FILE.search(p[0], 1) else p[0], prose))
+            claim = _CREDIT.sub(lambda m: "" if m.end() == len(m.string) else m[0], claim)
+            previous = claim.strip(" -*`().<>[]|") or previous
             cited = [(url, by_identity.get(page_identity(url))) for url in urls_in_text(sentence)]
             cited.extend((m[0], by_file.get(m[1])) for m in _SOURCE_FILE.finditer(prose))
             for name, source in cited:
