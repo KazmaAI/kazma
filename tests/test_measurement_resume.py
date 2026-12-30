@@ -50,8 +50,7 @@ def test_store_resume(scripts, tmp_path, monkeypatch, kind, change):
     def run(limit=None):
         if kind == "beam":
             conv = dict(conversation_id="c", chat=[messages])
-            return asyncio.run(scripts.beam.write_conversation(conv, "100K", tmp_path, client.spend,
-                                                               rounds_limit=limit))
+            return asyncio.run(scripts.beam.write_conversation(conv, "100K", tmp_path, client.spend, rounds_limit=limit))
         if kind == "group":
             return asyncio.run(scripts.group.write_channel("c", messages, "c", {"A": "gmb_a"}, tmp_path,
                                                            client.spend, rounds_limit=limit))

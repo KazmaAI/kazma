@@ -670,7 +670,7 @@ async def _one_question(qid: str, item: dict[str, Any], folder: Path, gate: asyn
                 Path(str(path) + suffix).unlink(missing_ok=True)  # a store a stop cut off: written again
         _STORE.set((str(db), str(ops)))
         rows = await asyncio.to_thread(_seed, item, db, ops)
-        stats = {"rounds": len(rows), "quick": 0, "deep": 0, "deep_failed": 0}
+        stats = {"split": item.get("split"), "rounds": len(rows), "quick": 0, "deep": 0, "deep_failed": 0}
         mapped: list[dict[str, Any]] = []
         started = time.monotonic()
         for row in rows:
@@ -706,7 +706,7 @@ async def _one_question(qid: str, item: dict[str, Any], folder: Path, gate: asyn
         mapping = {"split": item.get("split"), "stats": stats, "rounds": mapped}
         await asyncio.to_thread((folder / "map" / f"{qid}.json").write_text,
                                 json.dumps(mapping, ensure_ascii=False) + "\n", encoding="utf-8")
-        await asyncio.to_thread(finish_store, done, {"split": item.get("split"), **stats}, mark)
+        await asyncio.to_thread(finish_store, done, stats, mark)
         progress["questions"] += 1
         print(f"  {qid}: {stats}", flush=True)
         return stats
