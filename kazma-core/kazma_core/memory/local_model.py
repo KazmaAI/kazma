@@ -21,6 +21,21 @@ WAIT_REASON = "a local model"
 _ROUTE: ContextVar[dict[str, str] | None] = ContextVar("kazma_memory_route", default=None)
 
 
+def bind_route(state: dict) -> Token[dict[str, str] | None]:
+    """The tools about to run belong to *state*'s turn: what they store is marked as its row will be."""
+    return _ROUTE.set(turn_route(state))
+
+
+def reset_route(token: Token[dict[str, str] | None]) -> None:
+    _ROUTE.reset(token)
+
+
+def running_local_model(uid: str) -> str:
+    """The local model of the running turn *uid*, "" for a turn that a cloud model saw or that runs no tool now."""
+    route = _ROUTE.get() or {}
+    return str(route.get("local_model") or "") if uid and route.get("uid") == uid else ""
+
+
 class WaitForLocal(Exception):
     """The turn can be read when a local model is available."""
 
@@ -46,21 +61,6 @@ def saw_turn(route: dict, client: Any, model: str = "") -> None:
     # An empty reference stays empty through later calls and approval resumes.
     if route.get("local_model") != "":
         route["local_model"] = _local_ref(client, model)
-
-
-def bind_route(state: dict) -> Token[dict[str, str] | None]:
-    """The tools about to run belong to *state*'s turn: what they store is marked as its row will be."""
-    return _ROUTE.set(turn_route(state))
-
-
-def reset_route(token: Token[dict[str, str] | None]) -> None:
-    _ROUTE.reset(token)
-
-
-def running_local_model(uid: str) -> str:
-    """The local model of the running turn *uid*, "" for a turn that a cloud model saw or that runs no tool now."""
-    route = _ROUTE.get() or {}
-    return str(route.get("local_model") or "") if uid and route.get("uid") == uid else ""
 
 
 def _memory_client(local_model: str, failed: Any = None) -> Any:
