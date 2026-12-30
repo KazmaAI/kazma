@@ -607,6 +607,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تسجيل الدخول",
         "en": "Login",
     },
+    "mcp.service_changed": {
+        "ar": "سجّل الدخول من جديد. يحدّد الخادم الآن خدمة تسجيل دخول مختلفة عن التي استخدمتها.",
+        "en": "Sign in again. The server now names a different sign-in service.",
+    },
+    "mcp.service_unknown": {
+        "ar": "سجّل الدخول من جديد. لم يُحفظ اسم الخدمة التي سجّلت الدخول من خلالها.",
+        "en": "Sign in again. This saved sign-in does not say which service issued it.",
+    },
     "mcp.preset_label": {
         "ar": "إضافة سريعة (قالب)",
         "en": "Quick add (preset)",

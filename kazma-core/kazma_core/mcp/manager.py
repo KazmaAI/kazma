@@ -2301,11 +2301,17 @@ class AsyncMCPManager:
         # token always wins so operators can pin a PAT when preferred.
         if "Authorization" not in headers:
             try:
-                from kazma_core.mcp.oauth import get_valid_token
+                from kazma_core.mcp.oauth import get_valid_token, oauth_status, sign_in_message
 
                 oauth_token = await get_valid_token(name, resource_url=url)
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
+                else:
+                    status = await asyncio.to_thread(oauth_status, name, resource_url=url)
+                    if message := sign_in_message(status):
+                        raise MCPBridgeError(message)
+            except MCPBridgeError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
