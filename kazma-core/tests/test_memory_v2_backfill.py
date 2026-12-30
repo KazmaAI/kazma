@@ -179,6 +179,90 @@ def test_backfill_graph_to_beliefs_and_entities(isolated_data):
     conn.close()
 
 
+def test_offline_backfill_keeps_statements_and_preserves_notes(isolated_data):
+    from contextlib import closing
+
+    from kazma_core.memory import backfill_v2 as backfill
+    from kazma_core.paths import fts5_memory_path, knowledge_graph_db, primary_memory_db
+
+    rows = [
+        ("My name is Ahmed?", None),
+        ("It is false that I like tea", None),
+        ("Omar said I live in Rome", None),
+        ("قال سامي أنا أسكن في دبي", None),
+        ("اسمي أحمد؟", None),
+        ("أنا لا أحب الشاي", None),
+        ("My name is Omar", ("name_is", "Omar")),
+        ("اسمي عمر", ("name_is", "عمر")),
+        ("I live in Oslo", ("lives_in", "Oslo")),
+        ("أنا أسكن في دبي", ("lives_in", "دبي")),
+        ("User lives in Oslo", ("lives_in", "Oslo")),
+        ("User's favorite color is blue", ("favorite_color", "blue")),
+        ("User prefers dark mode.", ("prefers", "dark mode")),
+        ("User has skill in Python", ("has_skill", "Python")),
+        ("User's name is خالد.", ("name_is", "خالد")),
+        ("My GitHub is sam-42.", ("github_is", "sam-42")),
+        ("I have skill in Python", ("has_skill", "Python")),
+        ("I have skill in Python?", None),
+        ("Omar said my GitHub is sam-42", None),
+        ("User works at Aramco", ("works_at", "Aramco")),
+        ("The user lives in Kuwait City, Kuwait.", ("lives_in", "Kuwait City, Kuwait")),
+        ("User's favorite music is rock and roll", ("favorite_music", "rock and roll")),
+        ("User's GitHub username is sam-42", ("github_is", "sam-42")),
+        ("User lives in Oslo?", None),
+        ("Does the user like tea?", None),
+        ("I like this", None),
+        ("User lives in Oslo. That is false.", None),
+        ("User prefers tea but not coffee", None),
+        ("User's favorite color is blue؟", None),
+        ("I moved to Slack", None),
+        ("Hello. My name is Ali. I live in Rome.", ("name_is", "Ali")),
+        # An old reset date is not today's fact; two of them stood side by side.
+        ("SuperGrok next reset is July 9", None),
+        ("موعد تجديد Grok الأسبوعي: 16 يوليو", None),
+        # Only the sentence somebody else said goes.
+        ("قال سامي دبي حلوة. أنا أسكن في دبي.", ("lives_in", "دبي")),
+        # V1 wrote these for "My name is Omar and I work" and "اسمي عمر وأسكن في دبي".
+        ("User's name is Omar and I work.", None),
+        ("User's name is عمر وأسكن في دبي.", None),
+        ("User works on Kazma", ("works_at", "Kazma")),
+        ("User lives/works in Doha.", ("lives_in", "Doha")),
+        ("User has skill with Docker", ("has_skill", "Docker")),
+        ("User's GitLab handle is sam_42", ("github_is", "sam_42")),
+        ("User uses this", None),
+        ("User lives in St. Louis", ("lives_in", "St. Louis")),
+        ("User works at A. O. Smith", ("works_at", "A. O. Smith")),
+        ("User works at KOC. He left.", None),
+        ("User lives in Oslo, no longer in Rome", None),
+        ("User likes coffee, no sugar", ("prefers", "coffee, no sugar")),
+        ("User's favorite book is Never Let Me Go", ("favorite_book", "Never Let Me Go")),
+    ]
+    # V1 kept the same sentence in the memory table and as a graph chunk.
+    texts = {str(i): text for i, (text, _) in enumerate(rows)}
+    with closing(sqlite3.connect(fts5_memory_path())) as db, db:
+        db.execute("CREATE TABLE memories(id TEXT, content TEXT, timestamp REAL, source TEXT)")
+        db.executemany("INSERT INTO memories VALUES (?, ?, 123, 'consolidator')", texts.items())
+    with closing(sqlite3.connect(knowledge_graph_db())) as db, db:
+        db.execute("CREATE TABLE kg_nodes(id TEXT, entity_type TEXT, label TEXT, content TEXT)")
+        db.executemany("INSERT INTO kg_nodes VALUES (?, 'memory_chunk', '', ?)", texts.items())
+
+    for run in range(2):
+        stats = backfill.run_backfill(extract_beliefs=False)
+        with closing(sqlite3.connect(primary_memory_db())) as db:
+            facts = {key: (pred, obj) for key, pred, obj in db.execute("SELECT id, predicate, object FROM beliefs")}
+            notes = db.execute(
+                "SELECT id, user_text, created_at, json_extract(metadata_json, '$.legacy_source') FROM episodes"
+            ).fetchall()
+        assert set(notes) == {(backfill.memory_row_id(key), text, 123, "consolidator") for key, text in texts.items()}
+        for i, (text, expected) in enumerate(rows):
+            assert facts.get(backfill.chunk_fact_id(str(i))) == expected, text
+        assert len(facts) == sum(expected is not None for _, expected in rows)
+        assert stats["graph"]["beliefs_inserted"] == (0 if run else len(facts))
+        assert stats["graph"]["entities_inserted"] == (0 if run else len(rows))
+        assert stats["memories"]["episodes_inserted"] == (0 if run else len(rows))
+        assert stats["forgotten_rows_deleted"] == 0
+
+
 def test_backfill_idempotent(isolated_data):
     """Re-running backfill must NOT duplicate rows."""
     from kazma_core.memory.backfill_v2 import run_backfill

@@ -119,6 +119,10 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
     """
     import re
 
+    from kazma_core.memory.belief_extractor import extract_beliefs_heuristic
+    from kazma_core.memory.current_facts import is_functional_current_predicate
+    from kazma_core.memory.own_words import own_words
+
     t = (text or "").strip()
 
     # ── Object validation ──────────────────────────────────────────
@@ -139,7 +143,7 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
         ol = o.lower()
         # Reject sentence-fragment starters
         for rs in _REJECT_STARTS:
-            if ol.startswith(rs):
+            if f"{ol} ".startswith(rs):
                 return False
         # Reject if it contains sentence punctuation (likely a clause)
         if any(c in o for c in (";", "!", "?", "\n")):
@@ -149,45 +153,48 @@ def _extract_pred_from_text(text: str) -> tuple[str, str] | None:
             return False
         return True
 
-    patterns = [
-        # name — must be a proper noun (Capitalized)
-        (re.compile(r"(?i)\b(?:user(?:'s)? |my )name is ([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"), "name_is"),
-        (re.compile(r"\b(?:i am|i'm|call me)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"), "name_is"),
-        # favorite — category + value
-        (re.compile(r"(?i)\b(?:user(?:'s)? |my )favorite (\w+) is (.+)"), "favorite"),
-        # works at/on
-        (re.compile(r"(?i)\b(?:user |i )works? (?:at|on) (.+)"), "works_at"),
-        # lives in
-        (re.compile(r"(?i)\b(?:user |i )live[s]? in (.+)"), "lives_in"),
-        # prefers — strict object validation
-        (re.compile(r"(?i)\b(?:user |i )(?:prefer|like|love|use|need)s? (.+)"), "prefers"),
-        # has skill
-        (re.compile(r"(?i)\b(?:user |i )(?:has|have) skill (?:in|with) (.+)"), "has_skill"),
-        # github
-        (re.compile(r"(?i)\b(?:user(?:'s)? |my )(?:github|gitlab) (?:is|username is|handle is) (.+)"), "github_is"),
-    ]
-    for pat, default_pred in patterns:
-        m = pat.search(t)
-        if not m:
-            continue
-        if default_pred == "favorite":
-            cat = m.group(1).strip()
-            val = m.group(2).strip().rstrip(".")
-            if not _valid_obj(val):
+    # A chunk has just one fact id. Take the first stated, usable value
+    # in the same order as chat, never a guess such as "I moved to Slack".
+    if not re.match(r"(?:the )?user(?:'s)?\b", t, re.IGNORECASE):
+        # A verb before a named speaker can survive the shared filter
+        # without a colon ("قال سامي أنا أسكن في دبي"). That sentence goes,
+        # an independent statement in a different one stays.
+        said = re.sub(r"\b(?:قال|قالت|يقول|تقول|كتب|كتبت)\b[^.!?؟\n]*", " ", own_words(t))
+        for fact in extract_beliefs_heuristic(said):
+            value = fact["object"]
+            # The "next reset" of an old note is long past: no fact of today.
+            if fact.get("reading") or is_functional_current_predicate(fact["predicate"]) or not _valid_obj(value):
                 continue
-            return f"favorite_{cat}", val
-        obj = m.group(1).strip().rstrip(".")
-        if not _valid_obj(obj):
-            continue  # try the next pattern
-        return default_pred, obj
-    # An Arabic memory by the quick pass's Arabic reader, which refuses what
-    # these patterns refuse (a negation, another's statement, a question):
-    # 2026-12, "اسمي عمر" gave nothing where "My name is Omar" gave the name.
-    from kazma_core.memory.arabic_facts import extract_arabic_facts
+            return fact["predicate"], value
 
-    for fact in extract_arabic_facts(t):
-        if not fact.get("reading") and _valid_obj(fact["object"]):
-            return fact["predicate"], fact["object"]
+    # V1 also kept lines that Kazma wrote about the person, in English
+    # whatever the value's language. One is read only when it is the whole
+    # text: one sentence, no question, no denial. V1's name line often ran on
+    # into the rest of the sentence ("Omar and I live in Oslo"): no name.
+    user, value = r"(?:the )?user", r" (?P<value>.{2,60}?)\.?"
+    lines = (
+        (rf"{user}'s name is(?=(?: (?!and\b|وأ|وانا\b|وعمري\b)[^\s.]+){{1,4}}\.?$)" + value, "name_is"),
+        (rf"{user}'s favorite (?P<category>\w+) is" + value, "favorite_{category}"),
+        (rf"{user} works (?:at|on)" + value, "works_at"),
+        (rf"{user} lives in" + value, "lives_in"),
+        (rf"{user} lives/works in" + value, "located_in"),
+        (rf"{user} (?:prefers|likes|loves|uses|needs)" + value, "prefers"),
+        (rf"(?:{user} has|i have) skill (?:in|with)" + value, "has_skill"),
+        (rf"(?:{user}'s|my) (?:github|gitlab) (?:username |handle )?is(?= \S+$)" + value, "github_is"),
+    )
+    for pattern, predicate in lines:
+        match = re.fullmatch(pattern, t, re.IGNORECASE)
+        if not match:
+            continue
+        value = match["value"]
+        # "St. Louis" is one sentence, "coffee, no sugar" and the title
+        # "Never Let Me Go" deny nothing of the line.
+        if not _valid_obj(value) or own_words(t) != t or re.search(
+            r"(?<!\b[A-Z])(?<!\b[A-Z][a-z])\.\s|[!?؟;]\s|[?؟]$|\bno longer\b|(?<!, )\b(?:not|no|never|neither|nor|false"
+            r"|untrue|wrong|incorrect|if|unless|لا|ليس|ليست|مو|مش)\b", value,
+        ):
+            return None
+        return predicate.format(**match.groupdict()), value
     return None
 
 
