@@ -4000,7 +4000,9 @@ def _recall_summaries(conn: sqlite3.Connection, query: str, tenant_id: str) -> l
     level = {str(row["id"]): str(row["level"] or "week") for row in rows}
     weeks = _project_weeks(conn, rows)
     span = _spans(rows, weeks)
-    if ask is not None and ask.period and ask.said:
+    from kazma_core.memory.question_shape import names_our_talk
+
+    if ask is not None and ask.period and (ask.said or names_our_talk(query)):
         months = _months_said_in(query, ask, rows, level, span)
         if months:
             return months
