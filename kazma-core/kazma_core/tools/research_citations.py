@@ -270,11 +270,8 @@ class Flagged:
 
 @dataclass
 class CitationReview:
-    """Count comparisons per occurrence and keep the distinct agreeing URLs.
-
-    Unread links are flagged but have no text comparison. Skipped comparisons
-    have their own reasons and never contribute to checked or agreed.
-    """
+    """*checked* and *agreed* count comparisons per occurrence: an unread link and a skipped comparison are in
+    neither. *cited* holds the distinct agreeing URLs."""
 
     text: str
     flagged: list[Flagged] = field(default_factory=list)
@@ -285,7 +282,7 @@ class CitationReview:
 
 
 def _passages(body: str) -> list[str]:
-    """The body's passages: paragraphs, and each list item on its own."""
+    """The body's passages: paragraphs, and each list item and table row on its own."""
     body = re.sub(r"```.*?```", "", body or "", flags=re.S)
     out: list[str] = []
     for block in re.split(r"\n\s*\n", body):
@@ -294,7 +291,7 @@ def _passages(body: str) -> list[str]:
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
-            if re.match(r"^(?:[-*+]|\d+[.)])\s", stripped) and current:
+            if re.match(r"(?:[-*+]|\d+[.)])\s|\|", stripped) and current:
                 out.append(" ".join(current))
                 current = []
             current.append(stripped)
@@ -304,36 +301,45 @@ def _passages(body: str) -> list[str]:
 
 
 _SENTENCE = re.compile(r"(?<=[.!?؟;؛])\s+|\n+")
-#: "It opens in 2031. (link) Trains ...": the link belongs to the sentence before it.
-_LINK_AFTER = re.compile(r"([.!?؟;؛])((?:\s*[(\[]*(?:https?://|(?:digest-)?src-\d+\.md)\S*)+)")
-_THOUSANDS = re.compile(r"(?<=\d)[,٬](?=\d{3}(?!\d))")
+#: "It opens in 2031. (link) Trains ...", "... 2031. [Title](link) Trains ...": the link belongs to the sentence before it.
+_LINK_AFTER = re.compile(r"([.!?؟;؛])((?:\s*(?:\([^()\[\]\n]{1,30}:\s)?[(\[*]*(?:(?<=\[)[^\[\]\n]{1,80}\]+\()?"
+                         r"(?:https?://|(?:digest-)?src-\d+\.md)\S*+)++)(?!\s+[a-z])")
+#: The title or "Source:" of a link that closes a sentence is no word of the claim.
+_CREDIT = re.compile(r"(?:\([^()\[\]\n]{1,30}:\s*)?(?:\[{1,3}[^\[\]\n]{1,80}\]+\([\s),;|*]*)+$|\([^()\[\]\n]{1,30}:\s*$")
+#: Not words: a thousands mark, "No." before a number, "ما" in "ما بين" and the zeros of 03, 2.500 and 2.0.
+_NOISE = re.compile(r"(?<=\d)[,٬](?=\d{3}(?!\d))|\bNo\.? ?(?=\d)|\bو?ما(?=\s+بين\b)|(?<![\d.,٫])[0٠]+(?=[1-9١-٩])"
+                    r"|(?:(?<=[.٫]\d)|(?<=[.٫]\d\d)|(?<=\d)[.٫](?=[0٠]{1,2}(?!\d)))[0٠]+(?!\d)")
 _FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]*?[/\\](?:digest-)?src-\d+\.md\b")
 # Whole words, after fold_for_search. Each row names one axis and its two ends.
 _PAIRS = (
     ("permit permits permitted allow allows allowed",
      "forbid forbids forbidden ban bans banned prohibit prohibits prohibited"),
-    ("required mandatory compulsory", "optional"),
-    ("before", "after"), ("more", "less fewer"),
-    ("يسمح تسمح مسموح مسموحه", "يمنع تمنع ممنوع ممنوعه"),
+    ("required mandatory compulsory", "optional"), ("before", "after"), ("more", "less fewer"),
+    ("open opens opened", "closed closes close"),
+    ("rose rise rises risen increase increases increased grew grow grows higher",
+     "fell fall falls fallen decrease decreases decreased decline declined drop dropped lower"),
+    ("يسمح تسمح مسموح مسموحه", "يمنع تمنع ممنوع ممنوعه"), ("قبل", "بعد"), ("اكثر", "اقل"),
     ("الزامي الزاميه اجباري اجباريه مطلوب مطلوبه", "اختياري اختياريه"),
-    ("قبل", "بعد"), ("اكثر", "اقل"),
+    ("مفتوح مفتوحه يفتح تفتح فاتح", "مغلق مغلقه يغلق تغلق مسكر مسكره"),
+    ("ارتفع ارتفعت يرتفع ترتفع ارتفاع زاد زادت نما نمت اعلي",
+     "انخفض انخفضت ينخفض تنخفض انخفاض تراجع تراجعت هبط هبطت انكمش انكمشت ادني"),
 )
-_SIDE = {word: (axis, sign) for axis, row in enumerate(_PAIRS)
-         for sign, group in enumerate(row) for word in group.split()}
+_SIDE = {w: (axis, sign) for axis, row in enumerate(_PAIRS) for sign, group in enumerate(row) for w in group.split()}
 
 
 def _reading(sentence: str) -> tuple[list[str], list[int]]:
-    """Keep negations at the word they modify, even when the index drops them."""
+    """Keep negations at the word they modify, even when the index drops them. "30-day" holds a figure."""
     from kazma_core.documents.arabic import fold_for_search
     from kazma_core.memory.clause_subject import _negates
+    from kazma_core.memory.denial_adds import _MORE_NEGATIONS
     from kazma_core.memory.query_terms import text_words
 
-    tokens = text_words(fold_for_search(_THOUSANDS.sub("", sentence)))
+    tokens = text_words(re.sub(r"(?<=\d)-|-(?=\d)", " ", fold_for_search(_NOISE.sub("", sentence))))
     plain: list[str] = []
     denied: list[int] = []
     for i, token in enumerate(tokens):
         following = tokens[i + 1] if i + 1 < len(tokens) else ""
-        if _negates(token, following, tokens[i - 1] if i else ""):
+        if token in _MORE_NEGATIONS or _negates(token, following, tokens[i - 1] if i else ""):
             if following in {"only", "just", "فقط"}:
                 continue
             if token == "cannot":
@@ -352,8 +358,7 @@ def _reading(sentence: str) -> tuple[list[str], list[int]]:
 
 
 def _direction(left: list[str], right: list[str], denied: list[int], page_denied: list[int], figures: set[str]) -> str:
-    """A reversal needs the same ordered subject and context. A signal in
-    loosely related wording can withhold agreement but cannot prove conflict."""
+    """A reversal needs the same subject and context in the same order. Looser wording can only withhold agreement."""
     from kazma_core.memory.event_text import _stem
 
     if left == right and denied == page_denied:
@@ -362,22 +367,16 @@ def _direction(left: list[str], right: list[str], denied: list[int], page_denied
         changes = [i for i, (x, y) in enumerate(zip(left, right)) if x != y]
         if len(denied) + len(page_denied) == 1:
             at = (denied or page_denied)[0]
-            if at < len(left) and (not changes or (
-                changes == [at] and left[at].isascii() and _stem(left[at]) == _stem(right[at])
-            )):
+            same_verb = changes == [at] and left[at].isascii() and _stem(left[at]) == _stem(right[at])
+            if at < len(left) and (same_verb or not changes):
                 return "opposite"
         if len(changes) == 1 and denied == page_denied:
-            at = changes[0]
-            x, y = left[at], right[at]
+            x, y = left[changes[0]], right[changes[0]]
             if x.isdecimal() and y.isdecimal():
                 return "number"
-            if x in _SIDE and y in _SIDE:
-                axis, sign = _SIDE[x]
-                if _SIDE[y] == (axis, 1 - sign):
-                    return "opposite" if not denied else "unclear"
+            if x in _SIDE and _SIDE.get(y) == (_SIDE[x][0], 1 - _SIDE[x][1]):
+                return "opposite" if not denied else "unclear"
     # A qualification after the complete claim ("... but not on Fridays").
-    if right[:len(left)] == left and [i for i in page_denied if i < len(left)] == denied:
-        return "agree"
     if not denied and page_denied and set(left) <= set(right[:page_denied[0]]):
         return "agree"
     if len(denied) != len(page_denied) or (left == right and denied != page_denied):
@@ -385,8 +384,9 @@ def _direction(left: list[str], right: list[str], denied: list[int], page_denied
     sides = {_SIDE[w] for w in left if w in _SIDE}
     if any((axis, 1 - sign) in sides for axis, sign in (_SIDE[w] for w in right if w in _SIDE)):
         return "unclear"
-    # A figure can stand in another sentence of the page than the words do.
-    return "agree" if all(w in figures for w in left if w.isdecimal()) else "unclear"
+    # A figure can stand in another sentence of the page than the words do, unless theirs has figures of its own.
+    own = {w for w in right if w.isdecimal()}
+    return "agree" if all(w in (own or figures) for w in left if w.isdecimal()) else "unclear"
 
 
 def _page(material: str) -> tuple[str, str, list[tuple[list[str], list[int]]], set[str]]:
@@ -426,17 +426,15 @@ def _compare(words: str, passage: str, page: tuple[str, str, list[tuple[list[str
         if coverage(terms, material, asked=words) < _SUPPORT_SHARE:
             # "This matters for planning (link)." leans on the sentences around it.
             around = coverage(content_terms(passage), material, asked=passage)
-            return "unclear" if around >= _SUPPORT_SHARE else "not_supported"
-    # Rank without the disputed direction or figure so two conflicting
-    # statements on the same subject tie instead of favouring the claim.
+            return "unclear" if around >= _SUPPORT_SHARE else "short" if len(terms) < _JUDGED_TERMS else "not_supported"
+    # Rank without the disputed direction or figure: two conflicting statements on one subject tie.
     wanted = {w for w in left if w not in _SIDE and not w.isdecimal()}
     best = 0
     outcomes: set[str] = set()
     for right, page_denied in sentences:
         score = len(wanted.intersection(right))
         if score > best:
-            best = score
-            outcomes.clear()
+            best, outcomes = score, set()
         if score == best:
             outcomes.add(_direction(left, right, denied, page_denied, figures))
     return outcomes.pop() if len(outcomes) == 1 else "unclear"
@@ -509,24 +507,20 @@ def review_citations(text: str, sources: list[ReadSource], *, words: dict[str, s
         previous = ""
         for sentence in _SENTENCE.split(_LINK_AFTER.sub(r"\2\1", passage)):
             prose = _URL_IN_TEXT.sub(" ", sentence)
-            claim = _SOURCE_FILE.sub(" ", _FILE_PATH.sub(" ", prose)).strip(" -*`().<>[]")
-            if claim:
-                previous = claim
+            previous = _CREDIT.sub("", _SOURCE_FILE.sub(" ", _FILE_PATH.sub(" ", prose))).strip(" -*`().<>[]|") or previous
             cited = [(url, by_identity.get(page_identity(url))) for url in urls_in_text(sentence)]
             cited.extend((m[0], by_file.get(m[1])) for m in _SOURCE_FILE.finditer(prose))
             for name, source in cited:
                 reason = _compare(previous, _URL_IN_TEXT.sub(" ", passage), page(source.material)) if source else "not_read"
-                if reason == "agree" and source:
-                    review.cited.add(source.url)
-                    review.agreed += 1
-                    review.checked += 1
-                    continue
                 item = Flagged(name, reason, _excerpt(previous))
                 if reason in {"short", "language", "unclear"}:
                     review.not_compared.append(item)
                     continue
                 review.checked += source is not None
-                if item not in review.flagged:
+                if reason == "agree" and source:
+                    review.cited.add(source.url)
+                    review.agreed += 1
+                elif item not in review.flagged:
                     review.flagged.append(item)
     parts = [body.rstrip(), ""]
     if review.agreed or review.not_compared or review.flagged:

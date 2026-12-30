@@ -197,14 +197,11 @@ def score_report_markdown(
     text = report_md or ""
     # The review repeats the cited sentences. It is not additional analysis.
     body, sources_section = _split_sources(text)
-    if sources_section:
-        for words in REPORT_WORDS.values():
-            marker = f"## {words['review']}\n\n{words['comparison'].partition('{')[0]}"
-            before, found, _ = body.rpartition(marker)
-            if found and (not before or before.endswith("\n")):
-                text = before + text[len(body):]
-                body = before
-                break
+    for words in REPORT_WORDS.values() if sources_section else ():
+        before, found, _ = body.rpartition(f"## {words['review']}\n\n{words['comparison'].partition('{')[0]}")
+        if found and (not before or before.endswith("\n")):
+            text, body = before + text[len(body):], before
+            break
     checks: dict[str, bool] = {}
     detail: list[str] = []
 
