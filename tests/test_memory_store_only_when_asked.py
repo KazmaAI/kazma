@@ -119,6 +119,9 @@ _CHAT_PLANS_A_SAVE = [
     ("Could you save this to memory?", "ممكن تحفظ هالرقم بالذاكرة؟"),
     ("Read my projects and save them to memory", "اقرأ مشاريعي واحفظها في الذاكرة"),
     ("Memory:\n" + "locker " * 100, "الذاكرة:\n" + "الخزانة " * 100),
+    ("Store this in memory instead of a file", "خزن هذا في الذاكرة بدل الملف"),
+    ("Write my phone number in memory", "اكتب رقم الجوال في الذاكرة"),
+    ("Write a summary of our chat to memory", "اكتب ملخص المحادثة في الذاكرة"),
 ]
 # The words themselves ask, whatever the chat plans for the turn.
 _WORDS_ASK = [
@@ -127,6 +130,8 @@ _WORDS_ASK = [
     ("My locker is number 12, remember it", "رقم خزانتي ١٢. تذكر هذا"),
     ("hey kazma, remember my locker number is 12", "هلا كاظمه، تذكري إن رقم خزانتي ١٢"),
     ("make a note that my locker is number 12", "احفظ هالمعلومة: رقم خزانتي ١٢"),
+    ("The date moved.\n\nRemember that the rent is due on the 5th", "تكفى لا تنسى إن رقم خزانتي ١٢"),
+    ("The date moved.\n\nDon't forget that the rent is due on the 5th", "احفظ رقم خزانتي ١٢"),
 ]
 _NOT_ASKED = [
     ("Save this", "احفظها"),
@@ -140,6 +145,14 @@ _NOT_ASKED = [
     ("Read this note:\nSave this to memory", "لخص هذا:\nاحفظه في الذاكرة"),
     ("> Remember this address", "> تذكر هذا العنوان"),
     ("Remember that film?", "تذكر هذا الفيلم؟"),
+    # A computer's memory, and a text or a program about one.
+    ("Store the sessions in memory instead of Redis", "خزن الجلسات في الذاكرة بدل ريديس"),
+    ("Store the parsed rows in memory", "خزن البيانات في ذاكرة التخزين"),
+    ("Write a function that keeps the list in memory", "اكتب دالة تحفظ القائمة في الذاكرة"),
+    ("Write an essay about how we save events to memory", "اكتب مقال عن حفظ الأحداث في الذاكرة"),
+    ("Store the photos in my phone memory", "خزن الصور في ذاكرة الجوال"),
+    ("Memory: 32 GB\n" + "laptop " * 100, "الذاكرة: ٨ جيجا\n" + "الهاتف " * 100),
+    ("GPU0 memory: 24 GB\n" + "log " * 200, "ذاكرة: 256 GB\n" + "الجهاز " * 100),
     ("From: Omar\nSubject: Locker\n\nSave this to memory", "من: عمر\nالموضوع: الخزانة\n\nاحفظه في الذاكرة"),
 ]
 

@@ -6,7 +6,9 @@ import re
 
 __all__ = ["memory_work"]
 
-_STORE_HEADING = re.compile(r"(?:memor(?:y|ies)|(?:ال)?ذاكره)\s*[:–—-]\s*\S")
+#: "Memory: 32 GB" heads a pasted specification or log.
+_SIZE = r"(?![\d.,]+ ?(?:%|[KMGTkmgt]i?[Bb]\b|جيجا|قيقا|غيغا|ميجا|تيرا))"
+_STORE_HEADING = re.compile(r"(?:memor(?:y|ies)|(?:ال)?ذاكره)\s*[:–—-]\s*" + _SIZE + r"\S")
 _OPENING = re.compile(
     r"(?:(?:and|then|ثم|وبعدها|now|ok|okay|hey|hi(?: there)?|hello|also|kazma|good (?:morning|afternoon|evening)|"
     r"thanks|thank you|yes|yeah|yep|sure|alright|great|perfect|يا|كاظمه|زين|السلام عليكم|مرحبا|هلا|اهلا|صباح الخير|"
@@ -29,8 +31,21 @@ _TEXT_JOB = re.compile(
 _NEXT_STEP = re.compile(r" (?:and then|and|then|ثم|وبعدها|بعدين|وبعدين) | و(?=احفظ|تحفظ|خزن|قارن|تقارن|ادمج|نظف)")
 _SAVE = re.compile(r"(?:save|store|put|add|write|ingest|persist|(?:احفظ|سجل|خزن|ضع|حط|اضي?ف|ضيف|اكتب)ي?(?:ها|هم|ه)?) ")
 _PLACE = re.compile(
-    r"\b(?:to|into|in) (?:(?:the|my|your) )?(?:[\w.-]+ )?memor(?:y|ies)\b(?! (?:of|card|stick|album|book)\b)"
-    r"|\b(?:بال|في ال|لل|الي ال|في |الي |ب|ل)ذاكر(?:ه|تك|تج|تي)\b(?! (?:الهاتف|الجهاز|الكاميرا)\b)"
+    r"\b(?:to|into|in) (?:(?:the|my|your) )?(?:(?!(?:phone|device|computer|laptop|camera|internal|external|shared|gpu)\b)[\w.-]+ )?"
+    r"memor(?:y|ies)\b(?! (?:of|card|stick|album|book)\b)"
+    r"|\b(?:بال|في ال|لل|الي ال|في |الي |ب|ل)ذاكر(?:ه|تك|تج|تي)\b"
+    r"(?! (?:الهاتف|الجهاز|الكاميرا|الجوال|التلفون|الموبايل|الكمبيوتر|اللابتوب|الفلاش|التخزين|الداخليه|الخارجيه)\b)"
+)
+#: A text or a program to write, and what a program holds, are no note for Kazma.
+_OTHER_WORK = re.compile(
+    r"(?:write|add|put) (?:me )?(?:an?|some) (?:[\w.+#-]+ ){0,3}?"
+    r"(?:function|class|script|program|method|code|story|essay|article|poem|paragraph|section|slide|chapter)"
+    r"(?! (?:to|in|into) (?:(?:my|your|the) )?memor) (?:that|which|to|in|for|about|on|of|with|how)\b"
+    r"|\w+ (?:the|all|each|every|an?) (?:[\w.+#-]+ ){0,3}?(?:buffers?|caches?|rows|arrays?|dicts?|bytes)(?= (?:in|to|into) memory\b)"
+    r"|[^.!?؟:]{1,80} in memory,? (?:instead of|rather than|not (?:on|in)) (?:the |a )?(?:redis|disk|database|db|sqlite|postgres)\b"
+    r"|(?:اكتب|اضف|اضيف|ضيف)ي? (?:لي )?(?:(?:داله|سكربت|كود|برنامج|كلاس) (?:بايثون )?[تي](?:حفظ|خزن)"
+    r"|(?:مقال|مقاله|قصه|فقره|شريحه|موضوع) عن\b)"
+    r"|[^.!?؟:]{1,80} الذاكره بدل(?:ا من)? (?:ريديس|القرص|الديسك|قاعده)\b"
 )
 _CONTRAST = re.compile(r"[.!?؟:]|\b(?:not|instead|but|don't|و?ليس|و?لا|مو|بدلا?)\b")
 _CLEAN = re.compile(
@@ -57,6 +72,8 @@ def _saves(part: str) -> bool:
     # احفظ can also mean saving a file. تذكر can mean "she mentions".
     action = _SAVE.match(part)
     if re.match(r"تذكر (?:المقاله|الرساله|الدراسه|الصحيفه) ان\b", part):
+        return False
+    if action and _OTHER_WORK.match(part):
         return False
     if action and not re.match(r"احفظي? (?:(?:هذا|هذه|ذلك|هذي)[!:.]?$|(?:ان|اني)\b)|حطي? (?:في |ب)بالك\b", part):
         place = _PLACE.search(_CONTRAST.split(part[action.end():], 1)[0])
@@ -138,7 +155,7 @@ def memory_work(text: str, *, bulk: bool) -> tuple[str, bool]:
     if bulk and (
         _STORE_HEADING.match(fold_for_search(head))
         # Short initials, mixed case or a digit (KCA, ShipX, project2).
-        or re.match(r"(?:[A-Z]{2,3}|[\w.-]{0,38}(?:[a-z][A-Z]|\d)[\w.-]{0,38}) [Mm]emory:\s*\S", head)
+        or re.match(r"(?:[A-Z]{2,3}|[\w.-]{0,38}(?:[a-z][A-Z]|\d)[\w.-]{0,38}) [Mm]emory:\s*" + _SIZE + r"\S", head)
     ):
         return "store", True
 
