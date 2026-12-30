@@ -206,7 +206,7 @@ def _points_back_ar(text: str) -> bool:
     def owned(at: int, kind: str) -> bool:
         return _has_its_owner(folded[opens:], at - opens, kind)
 
-    for i, written in enumerate(as_typed):
+    for i, typed in enumerate(as_typed):
         token = folded[i]
         before = folded[i - 1] if i else ""
         prefix, pronoun = closed_word(token, _ANAPHOR_WORDS_AR)
@@ -221,7 +221,7 @@ def _points_back_ar(text: str) -> bool:
             if pronoun not in _POINTERS_AR and owned(i, "pronoun"):
                 continue
             return True
-        if written.endswith("ة") or not token.endswith(_THIRD_PERSON_AR):
+        if typed.endswith("ة") or not token.endswith(_THIRD_PERSON_AR):
             continue
         ending = next(s for s in _THIRD_PERSON_AR if token.endswith(s))
         for form in (token, without_prefix(token, "وفبل")):
