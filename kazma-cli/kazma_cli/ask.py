@@ -9,7 +9,11 @@ from typing import Any
 
 from kazma_core.cli.ask import (
     apply_repl_line,
+    approval_line,
+    approval_message,
     ask_help_text,
+    batch_calls,
+    batch_grant_label,
     parse_ask_argv,
     run_acp_stdio,
     run_ask,
@@ -27,19 +31,34 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     """
     from kazma_core.safety.card_notes import forget_fingerprints, forget_shown, note_lines
 
-    tool = payload.get("tool") or "danger tool"
-    msg = str(payload.get("message") or f"Approve {tool}?").strip()
+    label = batch_grant_label(payload)
+    tool = approval_line(payload.get("tool") or "danger tool")
+    msg = approval_message(payload, f"Approve {tool}?").strip()
     print(f"\n[HITL] {msg}", file=sys.stderr)
     # The card's notes, as every surface shows them: a forget by text lists
     # every form it forgets, or there are too many to show and it is denied.
     lang = str(payload.get("card_lang") or "")
-    for line in note_lines(payload.get("card_notes"), lang):
+    notes = note_lines(payload.get("card_notes"), lang)
+    if label is not None:
+        # Reserve the heading, omission notice, prompt and all card notes
+        # (especially the forms covered by a forget receipt).
+        room = 36 - sum(len(note.splitlines()) for note in notes)
+        for index, (_, _, lines) in enumerate(batch_calls(payload)):
+            rows = sum(1 + (len(line) + 6) // 80 for line in lines)
+            if rows > room:
+                count = len(payload["tools"]) - index
+                print(f"[HITL] Card truncated: {count} calls omitted.", file=sys.stderr)
+                break
+            for line in lines:
+                print(f"[HITL] {line}", file=sys.stderr)
+            room -= rows
+    for line in notes:
         print(f"[HITL] {line}", file=sys.stderr)
     shown = forget_shown(payload, lang)
     if forget_fingerprints(payload) and not shown:
         print("[HITL] denied: too many forms to show here; narrow the request.", file=sys.stderr)
         return {"approved": False}
-    one_time = bool(payload.get("always_ask"))
+    one_time = bool(payload.get("always_ask")) or label == ""
     if stdin_consumed or not sys.stdin.isatty():
         print(
             "[HITL] denied (no TTY). " + ("This asks every time: run it in a terminal." if one_time else
@@ -47,7 +66,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
             file=sys.stderr,
         )
         return {"approved": False}
-    choices = "[y/N]" if one_time else f"[y/N/a=allow {tool} for this chat]"
+    choices = "[y/N]" if one_time else f"[y/N/a=allow {label or tool} for this chat]"
     try:
         print(f"Allow this once? {choices} ", end="", file=sys.stderr, flush=True)
         ans = sys.stdin.readline().strip().lower()
