@@ -120,14 +120,12 @@ def register_v2_handlers() -> None:
     if _registered:
         return
     from kazma_core.memory.task_queue import register_handler
-    from kazma_core.skills.self_improvement import resume_lesson
 
     register_handler("macro_sleep", _handle_macro_sleep)
     register_handler("entity_merge", _handle_entity_merge)
     # micro_consolidation awaits an LLM call, so it cannot be offloaded
     # wholesale: its SQLite halves (prepare, apply) run in threads inside it.
     register_handler("micro_consolidation", _handle_micro_consolidation)
-    register_handler("turn_lesson", resume_lesson)
     register_handler("global_reconsolidation", _handle_global_reconsolidation)
     # A turn the post-turn pool could not take (Stage 2, W2).
     register_handler("post_turn_memory", _handle_post_turn_memory)

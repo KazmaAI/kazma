@@ -479,11 +479,14 @@ def checkpoint_message_versions(
             _checkpoint_versions(thread_id, "messages", containing, strict) if isinstance(msgs, list)]
 
 
-def checkpoint_models(thread_id: str, tenant: str) -> dict[str, str]:
-    return {post["turn_uid"]: post["local_model"]
-            for post in _checkpoint_versions(thread_id, "_post_turn_memory", b"local_model", True)
-            if isinstance(post, dict) and post.get("tenant_id") == tenant and post.get("turn_uid")
-            and post.get("local_model")}
+def checkpoint_models(thread_id: str) -> dict[str, str]:
+    """The local model of each turn, by turn id, also of a turn that was cut off. "": a cloud model saw it."""
+    models: dict[str, str] = {}
+    for route in _checkpoint_versions(thread_id, "memory_route", b"local_model", True):
+        if isinstance(route, dict) and "local_model" in route:
+            uid, model = route.get("uid"), route["local_model"]
+            models[uid] = models.get(uid, model) and model
+    return models
 
 
 def _checkpoint_versions(thread_id: str, channel: str, containing: bytes | None, strict: bool) -> list[Any]:

@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
-from contextlib import closing
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from kazma_core.agent import graph_respond, graph_supervisor
+from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.memory import consolidator, task_queue as tq, worker_bootstrap as wb
 
+from tests.test_chat_history import _checkpoint
+from tests.test_memory_event_time import _iso, _save, _user
 from tests.test_memory_every_turn import _with_the_pool_full
 from tests.test_memory_queue_retries import NOOR, _rows, mem  # noqa: F401
 from tests.test_memory_recall_part_f_supervisor import _Fake, _Response, _spy
@@ -35,7 +37,8 @@ def _process(limit=1):
 @pytest.fixture
 def models(mem, monkeypatch):
     cloud = _client("https://public.example", "other")
-    registry = NS(get_client=Mock(return_value=cloud), get_client_by_provider=Mock(return_value=cloud))
+    registry = NS(get_client=Mock(return_value=cloud), get_client_by_provider=Mock(return_value=cloud),
+                  release_client=AsyncMock())
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: registry)
     monkeypatch.setattr(tq, "_HANDLERS", {})
     monkeypatch.setattr(wb, "_registered", False)
@@ -45,8 +48,8 @@ def models(mem, monkeypatch):
     return cloud, _client("http://192.168.1.7/v1"), registry
 
 
-def test_home_answer_waits_through_restart(mem, monkeypatch, models):
-    cloud, home, registry = models
+def _answered(monkeypatch, cloud, home):
+    """The state of a turn that the home model was asked first."""
     monkeypatch.setattr("kazma_core.memory.recall.recall", _spy()[1])
     monkeypatch.setattr(graph_supervisor, "_turn_client", AsyncMock(return_value=(home, "alpha")))
     state = dict(messages=[dict(role="user", content=QUESTION)], iteration=0, max_iterations=5,
@@ -55,8 +58,27 @@ def test_home_answer_waits_through_restart(mem, monkeypatch, models):
     state.update(asyncio.run(graph_supervisor.supervisor_node(
         state, llm=cloud, system_prompt="You are Kazma.", tool_definitions=[], tool_executor=None,
         cost_breaker=fake, authority=fake, tracer=fake)))
-    state.update(asyncio.run(graph_respond.respond_node(state, llm=cloud)))
+    done = asyncio.run(graph_respond.respond_node(state, llm=cloud))
+    assert done["memory_route"]["uid"] == "home-turn"
+    state.update(done)
     home.chat.assert_awaited_once()
+    return state
+
+
+def test_a_backup_in_the_cloud_makes_the_turn_ordinary(mem, monkeypatch, models):
+    cloud, home, _ = models
+    home.chat.side_effect = LLMError("busy", transient=True)
+    monkeypatch.setattr(graph_supervisor, "_failover_clients", {})
+    monkeypatch.setattr("kazma_core.retry.load_retry_config", lambda: dict(max_attempts=1, min_wait=0, max_wait=0))
+    monkeypatch.setattr("kazma_core.agent.nonstop.get_nonstop_config", lambda: NS(
+        failover=NS(enabled=True, chain=["other:alpha"], cooldown_seconds=1)))
+    state = _answered(monkeypatch, cloud, home)
+    assert cloud.chat.await_count == 1 and "local_model" not in state["_post_turn_memory"]
+
+
+def test_home_answer_waits_through_restart(mem, monkeypatch, models):
+    cloud, home, registry = models
+    state = _answered(monkeypatch, cloud, home)
     _with_the_pool_full(lambda: consolidator.remember_turn(state))
     assert _process() == _process() == 1
     assert cloud.chat.await_count == 0
@@ -77,6 +99,10 @@ def test_day_of_waiting_and_ordinary_control(mem, monkeypatch, models):
 
     cloud, home, registry = models
     assert not local_model._local_ref(cloud)
+    monkeypatch.setenv("KAZMA_LITELLM_URL", "http://127.0.0.1:4000")
+    proxied = LLMProvider(LLMConfig(base_url="https://public.example/v1", api_key="k", model="m"))
+    assert "127.0.0.1" in proxied.config.base_url and not local_model._local_ref(proxied)
+    assert local_model.turn_route({"turn_uid": "b", "memory_route": {"uid": "a", "local_model": ""}}) == {"uid": "b"}
     route = {}
     for client in (home, cloud, home):
         local_model.saw_turn(route, client)
@@ -113,28 +139,32 @@ def test_day_of_waiting_and_ordinary_control(mem, monkeypatch, models):
     assert "local model" in line["en"] and "محلي" in line["ar"]
 
 
-def test_lesson_and_backfill_follow_the_episode(mem, monkeypatch, models):
-    from kazma_core.memory import backfill_v2 as bf
-    from kazma_core.skills import self_improvement as si
-    from kazma_core.skills.lesson_signal import LessonSignal
+def test_a_stopped_turn_keeps_its_model(mem, models, tmp_path):
+    """The turn never reached its end: the reconcile pass writes it, and the checkpoint names its models."""
+    from kazma_core.memory import turn_reconcile
 
-    cloud, home, registry = models
-    monkeypatch.setattr(si, "_llm_for_delta", lambda: cloud)
-    monkeypatch.setattr(si, "_held_lessons", lambda *args: [])
-    monkeypatch.setattr(si, "self_improvement_enabled", lambda: True)
-    monkeypatch.setattr(si, "get_self_improvement", lambda: NS(_enabled=True))
-    mem.db.execute("INSERT INTO episodes(id, session_id, turn_number, user_text, created_at, local_model, metadata_json) "
-                   """VALUES (?, 'chat', 1, ?, 1, 'home:alpha', '{"turn_uid":"uid"}')""", (bf.memory_row_id("1"), QUESTION))
-    mem.db.commit()
-    with closing(sqlite3.connect(":memory:")) as old:
-        old.row_factory = sqlite3.Row
-        old.execute("CREATE TABLE memories(id, content)")
-        old.execute("INSERT INTO memories VALUES ('1', ?)", (QUESTION,))
-        assert not bf._llm_extract_beliefs_from_memories(mem.db, old, {"id", "content"})
-    assert not cloud.chat.await_count
-    asyncio.run(si._learn_from_turn(QUESTION, "OK", session="chat", turn=1, tenant_id="default",
-                                    turn_uid="uid", local_model="home:alpha", signal=LessonSignal("feedback", QUESTION)))
-    assert not cloud.chat.await_count
-    monkeypatch.setattr(tq, "time", NS(time=lambda: 2e10))
+    for uid, model in (("one", "home:alpha"), ("two", "home:alpha"), ("two", "")):
+        _checkpoint("cut", [], memory_route={"uid": uid, "local_model": model})
+    _save(NS(dir=tmp_path), "cut", [{**_user("How large is the Gulbenkian museum?", _iso(1)), "turn_uid": "one"},
+                                    {**_user("Which flowers grow well here?", _iso(1)), "turn_uid": "two"}], thread_id="cut")
+    turn_reconcile.run_turn_reconcile_pass()
+    assert _process(2) == 2 and models[0].chat.await_count == 1
+    assert "flowers" in str(models[0].chat.await_args) and "Gulbenkian" not in str(models[0].chat.await_args)
+
+
+@pytest.mark.parametrize("cause, status, attempts", [(httpx.ConnectError("refused"), "pending", 0), (None, "failed", 6)])
+def test_only_a_model_that_is_away_is_waited_for(mem, monkeypatch, models, cause, status, attempts):
+    _, home, registry = models
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", Mock())
     registry.get_client_by_provider.return_value = home
-    assert _process(2) == home.chat.await_count == 2 and not cloud.chat.await_count
+    home.chat.side_effect = failure = LLMError("HTTP 400: the text is too long")
+    failure.__cause__ = cause
+    mem.db.execute("INSERT INTO episodes(id, session_id, turn_number, user_text, created_at, local_model) "
+                   "VALUES ('x', 'chat', 1, ?, 1, 'home:alpha')", (QUESTION,))
+    mem.db.commit()
+    assert tq.enqueue_task("micro_consolidation", {"episode_id": "x"})
+    for step in range(6):
+        monkeypatch.setattr(tq, "time", NS(time=lambda: 2e9 + 3601 * step))
+        assert _process() == 1
+    assert (_rows(mem)[0]["status"], _rows(mem)[0]["attempts"]) == (status, attempts)
+    assert registry.release_client.await_count == 6

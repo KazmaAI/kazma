@@ -327,7 +327,7 @@ def _reconcile_session(
         if uid and models is None:
             from kazma_core.memory.chat_history import checkpoint_models
 
-            models = checkpoint_models(thread, tenant)
+            models = checkpoint_models(thread)
         if mirror_episode(
             session_id=thread,
             turn_number=index,

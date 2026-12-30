@@ -579,8 +579,8 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
         "tool_calls_pending": [],
         "tool_calls_done": [],
         "next_node": "end",
+        "memory_route": route,
         "_post_turn_memory": {
-            **({"previous_local": True} if (state.get("_post_turn_memory") or {}).get("local_model") else {}),
             **({"local_model": route["local_model"]} if route.get("local_model") else {}),
             "session_id": state.get("thread_id"),
             "turn": user_turn_index(messages),

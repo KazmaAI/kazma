@@ -5,6 +5,8 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx
+
 from kazma_core.llm_provider import LLMError
 from kazma_core.model_refs import format_ref
 from kazma_core.observability.llm_ledger import provider_of
@@ -21,7 +23,9 @@ class WaitForLocal(Exception):
 
 def _local_ref(client: Any, model: str = "") -> str:
     config = getattr(client, "config", None)
-    if not url_is_local(str(getattr(config, "base_url", "") or "")):
+    base = str(getattr(config, "base_url", "") or "")
+    # A cloud provider reached through a LiteLLM proxy on this computer is a cloud model.
+    if not url_is_local(base) or not url_is_local(str(getattr(client, "_direct_base_url", "") or base)):
         return ""
     provider = provider_of(client)
     name = model or getattr(config, "model", "")
@@ -40,13 +44,13 @@ def saw_turn(route: dict, client: Any, model: str = "") -> None:
         route["local_model"] = _local_ref(client, model)
 
 
-def memory_client(local_model: str, ordinary: Any = None, failed: Any = None) -> Any:
+def memory_client(local_model: str, failed: Any = None) -> Any:
     """Resolve afresh in the person's scope. Check even a substituted client's address."""
     from kazma_core.model_registry import get_model_registry
     from kazma_core.spaces.person_models import model_for_work
 
     if not local_model:
-        return ordinary() if ordinary else get_model_registry().get_client()
+        return get_model_registry().get_client()
     for ref in ([local_model, None] if failed is None else [None]):
         try:
             registry = get_model_registry()
@@ -60,10 +64,27 @@ def memory_client(local_model: str, ordinary: Any = None, failed: Any = None) ->
     raise WaitForLocal(WAIT_REASON)
 
 
-async def read_turn(local_model: str, send: Any, ordinary: Any = None) -> Any:
-    client = None
-    for retry in (False, True):
-        client = await asyncio.to_thread(memory_client, local_model, ordinary, client)
+def _not_there(exc: BaseException) -> bool:
+    """No server answered, or it does not hold the model or still loads it."""
+    cause = exc.__cause__ or exc
+    status = getattr(getattr(cause, "response", None), "status_code", None)
+    return isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)) or status in (404, 502, 503)
+
+
+async def read_turn(local_model: str, send: Any) -> Any:
+    """Ask the model that may read the turn. A local turn is asked of a second local model too.
+
+    Only a model that is not there makes the work wait. One that is there and
+    fails is a failure like any other: the queue counts it and gives up.
+    """
+    from kazma_core.model_registry import get_model_registry
+
+    client, refusal = None, None
+    for _ in range(2):
+        try:
+            client = await asyncio.to_thread(memory_client, local_model, client)
+        except WaitForLocal:
+            break
         if client is None:
             raise LookupError("no active model")
         try:
@@ -71,5 +92,8 @@ async def read_turn(local_model: str, send: Any, ordinary: Any = None) -> Any:
         except (LLMError, OSError, RuntimeError) as exc:
             if not local_model:
                 raise
-            if retry:
-                raise WaitForLocal(WAIT_REASON) from exc
+            refusal = refusal if _not_there(exc) else exc
+        finally:
+            if local_model:  # built for this call alone; it would keep its connection open
+                await get_model_registry().release_client(client)
+    raise refusal or WaitForLocal(WAIT_REASON)
