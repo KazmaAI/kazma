@@ -891,7 +891,7 @@ def _spans_texts(earlier: list[str], last: str, answer: str) -> bool:
     return any(("\n\n" + "\n\n".join(earlier) + gap + last).endswith("\n\n" + answer) for gap in (" ", "\n\n"))
 
 
-_BEFORE_THE_CLOSE = ("tool", "memory")
+_BEFORE_THE_CLOSE = ("tool", "memory", "thinking", "plan")
 
 
 def _merge_ordered(
