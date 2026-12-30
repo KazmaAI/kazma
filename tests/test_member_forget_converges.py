@@ -100,6 +100,22 @@ def test_two_departures(team, monkeypatch, reverse):  # noqa: F811
         monkeypatch.setattr(forget_journal, "pending", lambda conn: entries[::-1])
     assert forget_journal.apply_pending(team.db)["applied"] == 2
     assert _snapshot(team.db) == new
+    cutoffs = [forget_journal.departure_cutoffs(e, identity.read_registry()) for e in (entries, entries[::-1])]
+    assert cutoffs[0] == cutoffs[1], "the last departure counts, whatever the journal's order"
+
+
+def test_a_return_during_the_leave_keeps_the_new_fact(team, monkeypatch):  # noqa: F811
+    _both_said_where_they_live(team)
+    confirm = forget_journal.confirm_departure
+
+    def back_at_once(*args):
+        confirm(*args)
+        people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
+        _say(SARA, "again", "I live in Dubai.", at=time.time())
+
+    monkeypatch.setattr(forget_journal, "confirm_departure", back_at_once)
+    people.leave_space(TEAM, by=SARA)
+    assert [r["object"] for r in _snapshot(team.db)] == ["Dubai"]
 
 
 def test_crash_after_publication(team, monkeypatch):  # noqa: F811
@@ -118,7 +134,11 @@ def test_crash_after_publication(team, monkeypatch):  # noqa: F811
     assert "committed_at" not in json.loads(forget_journal.pending(team.db)[0].detail)
     people.add_member(TEAM, SARA, by=OWNER_ACCOUNT_ID)
     _say(SARA, "again", "I live in Riyadh.", at=time.time())
+    with team.db:
+        team.db.execute("INSERT INTO entities (id, tenant_id, type, name) VALUES (?, ?, 'person', 'Sara')",
+                        (f"member_{SARA}", TEAM))
     assert forget_journal.apply_pending(team.db)["applied"] == 1
+    assert team.db.execute("SELECT 1 FROM entities WHERE id = ?", (f"member_{SARA}",)).fetchone()
     assert [r["object"] for r in _snapshot(team.db)] == ["Riyadh"]
     assert json.loads(forget_journal.entries_of("entry")[0].detail)["committed_at"]
 
@@ -144,6 +164,10 @@ def test_sweep_after_return(team):  # noqa: F811
     assert json.loads(archived[old[0]["id"]]) == {}
     assert json.loads(archived[new[0]["id"]])["object"] == "Riyadh"
     assert forget._forget_departed_entries(team.db) == {"forgotten": 0}
+    with team.db:
+        team.db.execute("UPDATE beliefs_archive SET original_belief_json = ? WHERE id = ?",
+                        (json.dumps(old[0], default=str), old[0]["id"]))
+    assert forget._forget_departed_entries(team.db) == {"forgotten": 1}, "found in the archive alone"
 
 
 def test_an_old_turn_read_after_the_return_teaches_nothing(team):  # noqa: F811
