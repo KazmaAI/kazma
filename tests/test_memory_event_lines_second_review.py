@@ -178,7 +178,7 @@ def _habits(mem, monkeypatch, visits: int, *, arabic: bool) -> None:
     for i in range(visits):
         when = now - (visits - i) * 7 * DAY
         for j, (predicate, value) in enumerate(VISITS_AR if arabic else VISITS):
-            mem.tell([event(predicate, value, _iso(when))], value, turn=10 + i * 3 + j, on=_iso(when + DAY))
+            mem.tell([event(predicate, value, _iso(when))], f"{value} {_iso(when)}", turn=10 + i * 3 + j, on=_iso(when + DAY))
 
 
 def _lines(mem, question: str) -> list[str]:
@@ -405,7 +405,7 @@ def test_a_phone_case_closes_no_phone(mem, phone, got, case, then):
 
 def test_what_was_told_by_then_bounds_an_event_told_in_other_words(mem, monkeypatch):
     """The mutation no test caught: ``could_have_happened_by`` on the path of other words."""
-    first = (TOLD, "I went to the charity spin class", [event("attended", "a charity spin class", "2026-05-24")])
+    first = (TOLD, "I went to the charity spin class on May 24", [event("attended", "a charity spin class", "2026-05-24")])
     then = ("2026-11-11", "The charity spin class at the gym was on Tuesday",
             [event("attended", "a charity spin class at the gym", "2026-11-10", replaces="f1")])
     assert [d for _p, _o, d in _tell(mem, first, then)] == ["2026-05-24", "2026-11-10"]
