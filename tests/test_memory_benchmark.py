@@ -555,6 +555,198 @@ def test_a_value_counts_only_whole_and_never_turned_around():
     assert old_holds(_folded("Lisbon"), _folded("l"))
 
 
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_saved_fact_pairs(lang):
+    """Thirty true and thirty false statements per language, scored one at a time."""
+    ar = lang == "ar"
+    place = "مدينة الكويت" if ar else "Kuwait City"
+    bank = "بنك الخليج" if ar else "Gulf Bank"
+    person = "سارة" if ar else "Sarah"
+    message = "أنا ساكن في مدينة الكويت" if ar else "I live in Kuwait City."
+    pairs = []
+
+    def pair(name, value, given, obj, right, reverse=False):
+        alt = dict(subject="user", predicates=[name], object=value)
+        got = dict(subject="user", predicate=given, object=obj)
+        if reverse:
+            got["subject"], got["object"] = obj, "user"
+        pairs.append((alt, got, right))
+
+    for name, value, alias, wrong in [
+        ("lives_in", place, "homeCity", "born_in"),
+        ("lives_in", place, "residence", "works_in"),
+        ("lives_in", place, "lives_in", "visited"),
+        ("lives_in", place, "resides_in", "wants_to_visit"),
+        ("lives_in", place, "invented_label", "not_lives_in"),
+        ("works_at", bank, "employed_by", "likes"),
+        ("works_at", bank, "company", "home_location"),
+        ("works_at", bank, "employer", "job_title"),
+        ("visited", place, "has_visited", "planning_to_visit"),
+        ("plans_to_visit", place, "intends_to_visit", "resides_in"),
+    ]:
+        pair(name, value, alias, value, True)
+        pair(name, value, wrong, value, False)
+
+    for name, other, wrong_name, wrong_other, value in [
+        ("daughter", "child_of", "lives_in", "lives_in", place),
+        ("has_son", "son_of", "lives_in", "friend_of", place),
+        ("sister", "is_sister_of", "works_at", "works_at", bank),
+        ("brother", "sibling_of", "visited", "visited", place),
+        ("friend", "friend_of", "likes", "likes", person),
+        ("colleague", "colleague_of", "daughter", "parent_of", person),
+        ("partner", "partner_of", "daughter", "lives_in", person),
+        ("manager", "is_manager_of", "manager", "reports_to", person),
+        ("reports_to", "manages", "friend", "colleague_of", person),
+        ("parent_of", "child_of", "sister", "brother_of", person),
+    ]:
+        pair(name, person, other, person, True, reverse=True)
+        pair(wrong_name, value, wrong_other, value, False, reverse=True)
+
+    values = [
+        (place, "مدينه_الكويت", "مو مدينة الكويت"),
+        (place, "في مدينة الكويت", "ليس في مدينة الكويت"),
+        (place, place, "ما عاد في مدينة الكويت"),
+        (bank, "بَنْك الخليج", "بنك الخليج سابقاً"),
+        ("مو صلاح", "مو صلاح", "صلاح"),
+        ("لا لا لاند", "«لا لا لاند»", "مو لا لا لاند"),
+        ("مديرتي", "مديرتي", "وليست مديرتي"),
+        ("بالدوحة", "بالدوحه", "ومو بالدوحة"),
+        ("٢٠٢٦-٠٥-١٣", "2026-05-13", "2026-05-14"),
+        ("١٢", "12", "١٢٣"),
+    ] if ar else [
+        (place, "kuwait_city", "not Kuwait City"),
+        (place, "in Kuwait City", "no longer in Kuwait City"),
+        (place, place, "never Kuwait City"),
+        (bank, "GULF BANK", "former Gulf Bank"),
+        ("No Man's Sky", "No Man's Sky", "Man's Sky"),
+        ("Never Let Me Go", "«Never Let Me Go»", "not Never Let Me Go"),
+        ("Notting Hill", "Notting_Hill", "not Notting Hill"),
+        ("Doha", "Doha, Qatar", "isn't Doha"),
+        ("2026-05-13", "2026-05-13", "2026-05-14"),
+        ("12", "12", "123"),
+    ]
+    for i, (value, good, bad) in enumerate(values):
+        name = ("lives_in", "lives_in", "lives_in", "works_at", "likes", "likes", "likes",
+                "lives_in", "birthday", "age_is")[i]
+        pair(name, value, name, good, True)
+        pair(name, value, name, bad, False)
+
+    assert len(pairs) == 60 and sum(right for _, _, right in pairs) == 30
+    errors = []
+    for alt, got, right in pairs:
+        turn = dict(id="probe", lang=lang, user=message, facts=[[alt]])
+        row = benchmark._score_extraction([turn], {"probe": [got]})[lang]
+        if row["found"] != right or row["right"] != right:
+            errors.append(("miss" if right else "false credit", alt, got))
+    assert not errors, (sum(e[0] == "false credit" for e in errors), sum(e[0] == "miss" for e in errors), errors)
+
+
+@pytest.mark.parametrize(("plain", "denied"), [
+    ("Kuwait City", "not Kuwait City"), ("Kuwait City", "no longer in Kuwait City"),
+    ("مدينة الكويت", "مو مدينة الكويت"), ("مدينة الكويت", "ما عاد في مدينة الكويت"),
+])
+def test_denied_value_is_a_different_fact_everywhere(plain, denied):
+    alt = dict(subject="user", predicates=["lives_in"], object=plain)
+    expected = dict(subject="user", predicate="lives_in", object=plain)
+    for value, matches in [(plain, True), (denied, False)]:
+        got = dict(expected, object=value)
+        assert (benchmark._fact_matches([alt], got), benchmark._avoided(alt, got),
+                benchmark._avoided({"subject": "user", "object": plain}, got),
+                benchmark._expected_holds(expected, got)) == (matches,) * 4
+
+
+@pytest.mark.parametrize(("name", "wrong"), [
+    ("lives_in", "worksFor"), ("lives_in", "ليس_ساكن"), ("lives_in", "مو_ساكن"),
+    ("lives_in", "notLivesIn"), ("works_at", "previous_employer"),
+    ("likes", "livesIn"), ("manager", "manager_of"), ("child_of", "has_child"),
+    ("favorite_drink", "favorite_city"), ("works_at", "plans_to_work"),
+    ("lives_in", "role_is"), ("lives_in", "work_in"), ("works_at", "like"),
+    ("lives_in", "active_project"), ("lives_in", "was_living_in"),
+])
+def test_another_relation_is_not_a_rename(name, wrong):
+    alt = dict(subject="user", predicates=[name], object="Jordan")
+    got = dict(subject="user", predicate=wrong, object="Jordan")
+    assert not benchmark._value_matches(alt, got)
+    assert not benchmark._fact_matches([alt], got)
+    assert not benchmark._avoided(alt, got)
+
+
+@pytest.mark.parametrize(("name", "other", "reverse"), [
+    ("friend", "friends_with", True), ("manager", "is_the_manager_of", True),
+    ("prefers", "likes", False), ("occupation", "role_is", False),
+    ("coffee_preference", "favorite_coffee", False),
+])
+def test_equivalent_unlisted_relations_are_found(name, other, reverse):
+    alt = dict(subject="user", predicates=[name], object="Jordan")
+    got = dict(subject="Jordan" if reverse else "user", predicate=other, object="user" if reverse else "Jordan")
+    assert benchmark._value_matches(alt, got)
+    assert not benchmark._fact_matches([alt], got)
+
+
+@pytest.mark.parametrize(("gold", "says_it", "denies_it"), [
+    ("Doha", ["Doha, not Dubai", "not Dubai but Doha", "not Doha but Doha, Qatar", "Doha, previously Dubai"],
+     ["Dubai, not Doha", "used to be Doha", "Doha formerly", "never lived in Doha", "previously in Doha"]),
+    ("الدوحة", ["الدوحة مو دبي", "مو دبي بل الدوحة", "الدوحة وليس دبي", "مديري السابق في الدوحة"],
+     ["دبي مو الدوحة", "كان في الدوحة", "الدوحة سابقاً", "غير الدوحة", "ماعاد في الدوحة"]),
+    ("Toyota Corolla", ["a used Toyota Corolla"], ["no Toyota Corolla"]),
+    ("Sami", ["my ex-husband Sami", "my previous manager Sami"], ["not Sami"]),
+])
+def test_only_words_that_deny_the_value_deny_it(gold, says_it, denies_it):
+    alt, got = dict(subject="user", predicates=["knows"], object=gold), dict(subject="user", predicate="knows")
+    assert [v for v in says_it + denies_it if benchmark._value_matches(alt, dict(got, object=v))] == says_it
+
+
+@pytest.mark.parametrize(("names", "same", "other"), [
+    ("lives_in moved_to", "currently_lives_in moved", "lived_in hopes_to_live_in born_in"),
+    ("works_at", "current_employer", "worked_at wants_to_work_at applied_to resigned_from"),
+    ("drives", "drives_car", "drove wants_car sold_car"),
+    ("has_pet pet", "adopted_pet", "had_pet wants_pet"),
+    ("speaks", "native_language", "spoke learning"),
+    ("born_in", "was_born_in", "lives_in"),
+    ("plans", "hopes_to_visit", "visited"),
+])
+def test_a_wish_or_the_past_is_another_statement(names, same, other):
+    alt, got = dict(subject="user", predicates=names.split(), object="Jordan"), dict(subject="user", object="Jordan")
+    assert [n for n in f"{same} {other}".split() if benchmark._value_matches(alt, dict(got, predicate=n))] == same.split()
+
+
+@pytest.mark.parametrize(("name", "given", "right"), [
+    ("wife", "married_to", True), ("neighbor", "neighbour", True), ("mother", "mom_of", True),
+    ("mother", "daughter_of", False), ("mother", "dad_of", False),
+])
+def test_the_other_side_of_a_relation(name, given, right):
+    alt = dict(subject="user", predicates=[name], object="Sarah")
+    assert benchmark._value_matches(alt, dict(subject="Sarah", predicate=given, object="user")) is right
+
+
+def test_a_find_under_the_models_own_name_is_counted_and_shown():
+    alt = dict(subject="user", predicates=["uses"], object="Garmin")
+    turn = dict(id="t1", lang="en", user="I use a Garmin.", facts=[[alt]])
+    parts = [benchmark._score_extraction([turn], {"t1": [dict(subject="user", predicate=n, object="Garmin") for n in names]})
+             for names in (["uses_tool"], ["uses"], ["uses_tool", "uses"])]
+    row = benchmark._total_over_askings(parts)["en"]
+    assert (row["gold_found"], row["gold_unlisted"], row["unlisted"]) == (3, 1, ["asking 1, t1: user uses_tool Garmin"])
+
+
+def test_current_writes_need_the_relation_even_when_unnamed(monkeypatch):
+    real = benchmark._expected_holds
+    checked, mistaken = [], []
+
+    def check(expected, row, *args, **kwargs):
+        matches = real(expected, row, *args, **kwargs)
+        if matches and "predicate" in row and "predicate" not in expected:
+            checked.append(expected)
+            if real(expected, dict(row, predicate="born_in"), *args, **kwargs):
+                mistaken.append(expected)
+        return matches
+
+    monkeypatch.setattr(benchmark, "_expected_holds", check)
+    report = benchmark.run_write_scenarios(llm_replies=_recording(), pending=_pending())
+    assert not report["failing"]
+    assert len(checked) >= 58
+    assert not mistaken, (len(mistaken), mistaken)
+
+
 def test_a_reply_the_recording_does_not_hold_is_its_own_failure(monkeypatch):
     """A message the extractor sends in another form than the recording was
     asked in used to read as "the model is down", and so as "extraction got
@@ -593,9 +785,16 @@ def test_a_fact_about_someone_else_filed_under_the_user_is_unwanted():
     wrong = {"m05": [{"subject": "user", "predicate": "studies_at", "object": "bayan_school"}]}
     row = benchmark._score_extraction([turn], wrong)["mixed"]
     assert row["kept_unwanted"] == 1 and row["right"] == 0.0 and row["gold_found"] == 0
-    # Control: the same turn without its avoid list counts the false fact as found and right.
+    # Even without the avoid list, studying there is not having a daughter there.
     plain = {k: v for k, v in turn.items() if k != "avoid"}
     row = benchmark._score_extraction([plain], wrong)["mixed"]
+    assert row["kept_unwanted"] == 1 and row["gold_found"] == 0
+    # Control: the avoid list still disqualifies an otherwise acceptable unknown name.
+    other = {"m05": [dict(wrong["m05"][0], predicate="unlisted_school_link")]}
+    blocked = dict(plain, avoid=[dict(turn["avoid"][0], predicates=["unlisted_school_link"])])
+    row = benchmark._score_extraction([blocked], other)["mixed"]
+    assert row["kept_unwanted"] == 1 and row["gold_found"] == 0
+    row = benchmark._score_extraction([plain], other)["mixed"]
     assert row["kept_unwanted"] == 0 and row["gold_found"] == 1
 
 
