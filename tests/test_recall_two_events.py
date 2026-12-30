@@ -78,6 +78,54 @@ def test_the_parts_name_each_event(question, first, second):
     assert not any(first in p and second in p for p in parts)
 
 
+@pytest.mark.parametrize("question,events", [
+    ("كم يوم بين تخرج وليد وزواج عمر؟", ["تخرج وليد", "زواج عمر"]),
+    ("چم ساعة بين رحلة وضحة وحفل وفاء؟", ["رحله وضحه", "حفل وفاء"]),
+    ("كم دقيقة بين وصول وسام ومغادرة وليد؟", ["وصول وسام", "مغادره وليد"]),
+    ("كم أسبوع مر بين تخرج وائل ووظيفة وضحة؟", ["تخرج وايل", "وظيفه وضحه"]),
+    ("شنو ترتيب زيارة وجدان وحفلة وليد؟", ["شنو ترتيب زياره وجدان", "حفله وليد"]),
+    ("كم يوم بين حفل وعد و ولادة وسام؟", ["حفل وعد", "ولاده وسام"]),
+    ("كم المدة بين ولادة وليد وعرسه؟", ["ولاده وليد", "عرسه"]),
+    ("شكثر بين رحلتي والحفلة؟", ["رحلتي", "الحفله"]),
+    ("كم يوم بين الجراحة ورفع الغرز؟", ["الجراحه", "رفع الغرز"]),
+    ("كم يوم بين عمليتي وبين المراجعة؟", ["عمليتي", "المراجعه"]),
+    ("كم يوم بين كسر يدي وفك الجبس؟", ["كسر يدي", "فك الجبس"]),
+    ("منو وصل أول، أحمد ولا سالم؟", ["منو وصل اول", "احمد", "سالم"]),
+    ("كم يوم بين زراعة ورد وقطفه؟", []),
+    ("كم ساعة بين وصول وضحة وزواج وائل وسفر وفاء؟", []),
+    ("How many hours were there between lunch and the show?", ["lunch", "the show"]),
+    ("How many minutes between sunrise and my alarm?", ["sunrise", "my alarm"]),
+    ("How much time elapsed between opening and closing?", ["opening", "closing"]),
+    ("How many hours between my call and dinner and bedtime?", []),
+])
+def test_only_the_events_are_searched_separately(question, events):
+    assert order_parts(question) == events
+    assert asks_order_or_span(question)
+    assert question_shape.asks_about_time(question)
+
+
+@pytest.mark.parametrize("english,gulf,formal", [
+    ("How far between Doha and Muscat?", "چم كيلومتر بين الديرة والمطار؟", "كم متر بين البيت والمدرسة؟"),
+    ("What is the price gap between gold and silver?", "كم فرق السعر بين السيارتين؟", "كم دينار بين العرضين؟"),
+    ("How many kilos between the bags?", "كم غرام بين العلبتين؟", "كم الفرق في الوزن بين الشنطتين؟"),
+    ("Should I put my first name or my surname here?", "شنو اسمي الأول؟", "ما هو اسمي الأول في الجواز؟"),
+    ("Is first aid or CPR mandatory?", "ولدي في أول ابتدائي؟", "ما كتب الصف الأول؟"),
+    ("What evidence was put before the committee?", "شكثر بين الكويت والدمام؟", "أول شيء، ما رأيك؟"),
+    ("Is my last name spelled correctly?", "شنو اسمك الأول؟", "ما الاسم الأول لأخي؟"),
+])
+def test_measurements_and_labels_are_not_times(english, gulf, formal):
+    for question in (english, gulf, formal):
+        assert not asks_order_or_span(question), question
+        assert not question_shape.asks_about_time(question), question
+
+
+@pytest.mark.parametrize("question", [
+    "When did I first use first aid?", "What was my first job?", "شنو كانت أول وظيفة لي؟",
+])
+def test_first_in_time(question):
+    assert question_shape.asks_about_time(question)
+
+
 DAY = 86400.0
 STORES = {
     "en": ("How many days between my dentist appointment and the Dubai trip?",
