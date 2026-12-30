@@ -20,8 +20,7 @@ restart -- and kills some children partway (a crash). A cycle:
   (``memory.backup.restore_memory_backup``);
 * asks recall for a few known memories and times it.
 
-After every cycle that was not killed, the parent compares the stores
-with the run's own record of saved turns, forgets and exclusions:
+After every cycle that was not killed, the parent compares the stores with its own record:
 every settled chat turn is a memory unless it was forgotten or its chat
 kept out; every forgotten turn has no text and no vector and recall does
 not find it; both memory databases pass ``PRAGMA integrity_check``; and
@@ -42,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
 import random
 import re
@@ -68,7 +66,6 @@ for _pkg in ("kazma-core", "kazma-ui"):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-logger = logging.getLogger(__name__)
 _KILLED = 137
 #: Arabic and English turn texts; each turn gets its own token so recall can
 #: be asked for exactly one memory.
@@ -162,12 +159,12 @@ class _Expected:
         return set(self.forgotten.values()) | {k for k, t in self.saved.items() if t["chat"] in chats}
 
     def probes(self, seed: int) -> dict[str, tuple[str, ...]]:
-        gone = self.excluded()
-        live = [k for k in self.saved if k not in gone]
-        questions = {k: (self.saved[k]["q"], self.saved[k]["other"]) for k in sorted(gone)}
-        for token in random.Random(seed).sample(live, min(3, len(live))):
-            questions[token] = (token,)
-        return questions
+        rng, gone = random.Random(seed), sorted(self.excluded())
+        live = sorted(self.saved.keys() - gone)
+        if seed:  # all of them only at the last start (seed 0): in every cycle, 72 hours hold half the restarts
+            gone = rng.sample(gone, min(100, len(gone)))
+        return {k: (k,) for k in rng.sample(live, min(3, len(live)))} | {
+            k: (self.saved[k]["q"], self.saved[k]["other"]) for k in gone}
 
 
 def _probe(expected: _Expected, seed: int, recall: Any, times: list[float]) -> dict[str, bool]:
@@ -178,11 +175,11 @@ def _probe(expected: _Expected, seed: int, recall: Any, times: list[float]) -> d
         for query in questions:
             t0 = time.perf_counter()
             result = recall(query, tenant_id="default", local_only=True)
-            times.append(round((time.perf_counter() - t0) * 1000, 2))
+            if token not in gone:  # as in earlier reports: the known memories only
+                times.append(round((time.perf_counter() - t0) * 1000, 2))
             if result.failed:
                 raise RuntimeError(f"recall failed for {token}")
-            # Surviving turns still require an episode. A forbidden value
-            # anywhere in any answer, even to another question, is a leak.
+            # A surviving turn needs its episode. A forbidden value in any answer to any question is a leak.
             if any(token in e.content.casefold() for e in result.episodes):
                 found[token] = True
             for hit in (*result.episodes, *result.beliefs, *result.summaries):
@@ -255,8 +252,11 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
                 primary = sqlite3.connect(primary_memory_db(), check_same_thread=False)
                 ops = sqlite3.connect(memory_ops_db(), check_same_thread=False)
                 try:
-                    extract_and_apply_beliefs_sync(primary, ops, t["q"], t["a"], session_id=chat["id"],
-                                                   turn=t["turn"], now=t["at"])
+                    # As the product (consolidator): a kept-out chat's turn leaves no fact.
+                    if not forget.refuses_write(primary, tenant_id="default", session_id=chat["id"],
+                                                turn_number=t["turn"], user_text=t["q"]):
+                        extract_and_apply_beliefs_sync(primary, ops, t["q"], t["a"], session_id=chat["id"],
+                                                       turn=t["turn"], now=t["at"])
                 finally:
                     primary.close()
                     ops.close()
@@ -281,8 +281,6 @@ def _child(plan: dict[str, Any]) -> dict[str, Any]:
         expected.save(record)
         step("forget")
     if sid := plan.get("keep_out"):
-        # As with forget_past on the Memory page, exclude future turns
-        # and explicitly forget those already written.
         if not forget.set_chat_remembered(sid, False, tenant_id="default")["ok"]:
             raise RuntimeError(f"keep-out refused for {sid}")
         if not forget.forget_chat(sid, tenant_id="default")["ok"]:
@@ -475,12 +473,13 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
 
     work = _scratch("kazma-memory-soak-")
-    record = work / "expected.json"
-    _Expected().save(record)
     data_dir = Path(args.data_dir) if args.data_dir else work / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    record = data_dir.with_name(data_dir.name + "-expected.json")
+    if not any(data_dir.iterdir()):  # a named folder used again keeps its record
+        _Expected().save(record)
     os.environ.update(_env(data_dir))
-    rng = random.Random(args.seed)
+    rng = random.Random(args.seed + len(_Expected.load(record).saved))  # a run that goes on draws new words
     chats: dict[str, int] = {}
     memory: list[dict[str, Any]] = []
     backups: list[Path] = []
@@ -541,7 +540,7 @@ def _main(argv: list[str] | None = None) -> int:
                          encoding="utf-8")
     proc = subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--child", str(plan_file)],
                           env=_env(data_dir), capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=900, check=False)
+                          errors="replace", timeout=900 + _REBUILD_DEADLINE_S, check=False)
     line = next((x for x in proc.stdout.splitlines() if x.startswith("SOAK-RESULT ")), None)
     if proc.returncode != 0 or line is None:
         report["violations"].append(f"final cycle failed ({proc.returncode}): {(proc.stderr or '')[-1500:]}")

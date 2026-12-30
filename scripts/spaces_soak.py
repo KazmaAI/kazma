@@ -340,7 +340,7 @@ def _setup(work: Path, args: argparse.Namespace) -> dict[str, Any]:
                                     by=scope.OWNER_ACCOUNT_ID)
         # Scheduled and Chat apps are off for a new person (S2-11): the admin
         # turns them on (their reminders go to their own chat app).
-        people.set_features(made["id"], {"scheduled": True, "chat_apps": True}, by=scope.OWNER_ACCOUNT_ID)
+        people.set_features(made["id"], {"scheduled": True, "chat_apps": True, "swarm": True}, by=scope.OWNER_ACCOUNT_ID)
         personal = str(made["personal_space"])
         ledger.people[key] = {"account": made["id"], "name": made["name"], "personal": personal,
                               "address": _link(made["id"], n + 1)}
@@ -1064,9 +1064,8 @@ def _store_rule(path: Path, data: Path) -> tuple[str, str]:
     return name, store_registry.space_rule(name).kind
 
 
-# The chat and its checkpoints echo the tools' inputs and answers. Only
-# each write's own table proves it survived. memory_list_beliefs reads the
-# local beliefs even on an install with a Postgres mirror.
+# The chat and its checkpoints echo the tools: only a write's own table proves it.
+# memory_list_beliefs reads the local beliefs even beside a Postgres mirror.
 _STORED_IN = {
     "chat": {("chat_sessions.db", "sessions"), ("postgres:kazma_chat_sessions", "kazma_chat_sessions")},
     "memory": {("memory_state.db", "beliefs")},

@@ -64,9 +64,7 @@ def test_memory_evidence(tmp_path, monkeypatch, keep, question, fault):
         OLD: dict(chat="soak-a", turn=1, q=question, other="another wording"),
         LIVE: dict(chat="soak-b", turn=1, q=other),
     }, kept_out=["soak-a"] if keep else [], forgotten={} if keep else {"old": OLD})
-    asked = {LIVE: fault != "missing", OLD: fault == "recall"}
-    if fault == "no result":
-        del asked[OLD]
+    asked = {LIVE: fault != "missing"} | ({} if fault == "no result" else {OLD: fault == "recall"})
     problems = memory._check(tmp_path, asked, expected, 0)
     if fault == "clean":
         assert problems == []
@@ -82,7 +80,7 @@ def test_memory_evidence(tmp_path, monkeypatch, keep, question, fault):
 def test_probes_after_restart(tmp_path, channel, wording):
     record = tmp_path / "expected.json"
     expected = memory._Expected()
-    queries = set()
+    queries, seen = set(), []
     for n, (q, _, other) in enumerate(memory._TOPICS):
         token = OLD[:-1] + chr(97 + n)
         fill = dict(t=token, T=token.capitalize())
@@ -95,22 +93,22 @@ def test_probes_after_restart(tmp_path, channel, wording):
         queries.update((q.format(**fill), other.format(**fill)))
     expected.saved[LIVE] = dict(chat="survivor", turn=1, q="live")
     expected.save(record)
-    seen = []
 
     def recall(query, *, tenant_id, local_only):
         assert tenant_id == "default" and local_only
         seen.append(query)
-        result = SimpleNamespace(episodes=[], beliefs=[], summaries=[], failed=False)
-        if query == LIVE:
-            result.episodes.append(SimpleNamespace(content=LIVE))
+        result = SimpleNamespace(episodes=[SimpleNamespace(content=LIVE)] if query == LIVE else [],
+                                 beliefs=[], summaries=[], failed=False)
         for token, t in expected.saved.items():
             if query == t.get({"original": "q", "other": "other"}.get(wording, "")):
                 getattr(result, channel).append(SimpleNamespace(content=token.upper()))
         return result
 
-    found = memory._probe(memory._Expected.load(record), 0, recall, [])
-    assert len(seen) == 2 * len(memory._TOPICS) + 1 and set(seen) == queries | {LIVE}
+    found = memory._probe(memory._Expected.load(record), 0, recall, times := [])
+    assert len(seen) == 2 * len(memory._TOPICS) + 1 and set(seen) == queries | {LIVE} and len(times) == 1
     assert found == {k: k == LIVE or wording != "neither" for k in expected.saved}
+    many = memory._Expected({str(n): dict(chat="a", q="", other="") for n in range(300)}, kept_out=["a"])
+    assert [len(many.probes(seed)) for seed in (5, 0)] == [100, 300]
 
 
 @pytest.mark.parametrize("keep", [False, True])
@@ -127,8 +125,7 @@ def test_crash_then_restore(tmp_path, monkeypatch, keep):
     rows = [_episode("e1", "soak-a", turn["q"])]
     db = SimpleNamespace(execute=lambda sql: rows, close=ok)
     monkeypatch.setattr(memory, "sqlite3", SimpleNamespace(connect=lambda *_: db, Row=dict))
-    env = {"KAZMA_DATA_DIR": str(tmp_path / "data")}
-    monkeypatch.setattr(memory, "os", SimpleNamespace(environ=env, _exit=sys.exit))
+    monkeypatch.setattr(memory, "os", SimpleNamespace(environ={"KAZMA_DATA_DIR": str(tmp_path)}, _exit=sys.exit))
     monkeypatch.setattr(memory, "peak_rss_bytes", lambda: 0)
     for name in ("embedder", "task_queue", "dual_write"):
         monkeypatch.setattr(core, name, SimpleNamespace(), raising=False)
@@ -160,8 +157,7 @@ def test_crash_then_restore(tmp_path, monkeypatch, keep):
     result = memory._child(dict(record=str(record), cycle=2, seed=0, chats=[], forgets=0, restore="backup"))
     assert restored == [Path("backup")] and result["found"] == {OLD: True}
     saved = memory._Expected.load(record)
-    assert saved.kept_out == (["soak-a"] if keep else [])
-    assert saved.forgotten == ({} if keep else {"e1": OLD})
+    assert (saved.kept_out, saved.forgotten) == ((["soak-a"], {}) if keep else ([], {"e1": OLD}))
     assert saved.saved[OLD]["q"] == turn["q"]
 
 
@@ -172,6 +168,7 @@ def test_last_restart(tmp_path, monkeypatch, leak, capsys):
         path = Path(plan["record"])
         assert path.parent == tmp_path and path.parent != Path(kw["env"]["KAZMA_DATA_DIR"])
         if plan["cycle"] == 1:
+            assert memory._Expected.load(path).kept_out == ["earlier run"]
             turn = dict(chat="soak-a", turn=1, q=OLD, other=f"Where is {OLD}?")
             memory._Expected(saved={OLD: turn}, forgotten={"old": OLD}).save(path)
             return SimpleNamespace(returncode=memory._KILLED)
@@ -188,15 +185,15 @@ def test_last_restart(tmp_path, monkeypatch, leak, capsys):
     monkeypatch.setattr(memory, "os", SimpleNamespace(environ={}))
     monkeypatch.setattr(memory, "_scratch", lambda _: tmp_path)
     monkeypatch.setattr(memory, "_held", lambda _: {})
+    (tmp_path / "data" / "used before").mkdir(parents=True)
+    memory._Expected(kept_out=["earlier run"]).save(tmp_path / "data-expected.json")
     assert memory._main(["--max-cycles", "1"]) == int(leak)
-    issues = json.loads(capsys.readouterr().out)["violations"]
-    assert issues == ([f"final: recall: {OLD} came back"] if leak else [])
+    assert json.loads(capsys.readouterr().out)["violations"] == ([f"final: recall: {OLD} came back"] if leak else [])
 
 
 @pytest.mark.parametrize("stored,shown", [(False, False), (False, True), (True, False), (True, True)])
 def test_chat_echo(tmp_path, monkeypatch, stored, shown):
-    ledger = spaces.Ledger(path=tmp_path / "unused", run="abcdef",
-                           spaces={"a": {"index": 0, "members": ["p"]}})
+    ledger = spaces.Ledger(path=tmp_path / "unused", run="abcdef", spaces={"a": {"index": 0, "members": ["p"]}})
     mark = ledger.mark("a", "memory", 0, 1)
     ledger.note(mark, space="a", domain="memory", cycle=0, by="p", lang="ar")
     text = f"أنا ساكن في مدينة الكويت {mark}"
@@ -223,5 +220,4 @@ def test_chat_echo(tmp_path, monkeypatch, stored, shown):
     assert lost == {where for where, ok in [("store", stored), ("reads", shown)] if not ok}
     for violation in check.violations:
         assert violation["mark"] == mark and violation["kind"] == spaces.LOST
-        assert (violation.get("store") == "memory_state.db.beliefs"
-                or violation.get("route") == "tool:memory_list_beliefs")
+        assert {"memory_state.db.beliefs", "tool:memory_list_beliefs"} & {violation.get("store"), violation.get("route")}

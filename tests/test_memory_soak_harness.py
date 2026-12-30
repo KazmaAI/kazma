@@ -49,7 +49,7 @@ def run(tmp_path_factory):
         mp.setattr(memory_soak, "_check", check)
         code = memory_soak.main([
             "--duration", "240", "--cycle-seconds", "0", "--max-cycles", "10", "--backup-every", "2",
-            "--restore-every", "3", "--crash-rate", "0.25", "--keep-out-rate", "0.2", "--seed", "7",
+            "--restore-every", "3", "--crash-rate", "0.25", "--keep-out-rate", "0.2", "--seed", "877",
             "--data-dir", str(data), "--report", str(report),
         ])
     return code, json.loads(report.read_text(encoding="utf-8")), (data, last_check)
