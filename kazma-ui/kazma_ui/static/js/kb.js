@@ -103,7 +103,9 @@ function knowledgePage() {
     const reason = (data && data.error) || "";
     const limit = data && data.limit != null ? String(data.limit) : "";
     if (data && data.code) {
-      return _k("knowledge.err." + data.code, reason || fallbackEn, { reason: reason, limit: limit });
+      return _k("knowledge.err." + data.code, reason || fallbackEn, {
+        reason: reason, limit: limit, name: data.library_name || "",
+      });
     }
     return reason || _k(fallbackKey, fallbackEn);
   }
@@ -220,7 +222,7 @@ function knowledgePage() {
     async ingest(mode) {
       if (!this.form.id || !this.form.seed_url) return;
       const lib_id = this.form.id.trim();
-      const name = (this.form.name || lib_id).trim();
+      const name = (this.form.name || "").trim() || lib_id;
       const url = this.form.seed_url.trim();
 
       const limit = this.chosenLimit();
