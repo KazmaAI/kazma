@@ -247,7 +247,8 @@ def _child_env(work: Path, database_url: str | None) -> dict[str, str]:
     work folder, no shared secret (sign-in is not measured), no model."""
     # A process of the soak runs as an install does, also when the soak is
     # started by a test: pytest's variables put the chat store in test mode.
-    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not k.startswith("PYTEST_")}
+    # KAZMA_MEMORY_STATE_DB and its like move one store out of the data folder, the only one the check reads.
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_KEYS and not re.match(r"PYTEST_|(?:KAZMA_\w+_DB$)", k)}
     data = work / DATA
     env.update({
         "KAZMA_DATA_DIR": str(data), "KAZMA_USER_HOME": str(data / "home"),
@@ -340,7 +341,7 @@ def _setup(work: Path, args: argparse.Namespace) -> dict[str, Any]:
                                     by=scope.OWNER_ACCOUNT_ID)
         # Scheduled and Chat apps are off for a new person (S2-11): the admin
         # turns them on (their reminders go to their own chat app).
-        people.set_features(made["id"], {"scheduled": True, "chat_apps": True}, by=scope.OWNER_ACCOUNT_ID)
+        people.set_features(made["id"], {"scheduled": True, "chat_apps": True, "swarm": True}, by=scope.OWNER_ACCOUNT_ID)
         personal = str(made["personal_space"])
         ledger.people[key] = {"account": made["id"], "name": made["name"], "personal": personal,
                               "address": _link(made["id"], n + 1)}
@@ -1064,6 +1065,17 @@ def _store_rule(path: Path, data: Path) -> tuple[str, str]:
     return name, store_registry.space_rule(name).kind
 
 
+# Only a write's own table proves it (chats and checkpoints echo the tools). Beliefs are local on Postgres too.
+_STORED_IN = {
+    "chat": {("chat_sessions.db", "sessions"), ("postgres:kazma_chat_sessions", "kazma_chat_sessions")},
+    "memory": {("memory_state.db", "beliefs")},
+    "document": {("documents.db", "documents"), ("postgres:documents", "documents")},
+    "knowledge": {("knowledge.db", "knowledge_libraries"), ("knowledge.db", "knowledge_chunks")},
+    "scheduled": {("cron.db", "cron_jobs")},
+    "swarm": {("swarm_tasks.db", "swarm_tasks"), ("postgres:kazma_swarm_tasks", "kazma_swarm_tasks")},
+}
+
+
 def _judge_row(check: Check, ledger: Ledger, *, store: str, rule: str, table: str, row: dict[str, Any],
                how: str, space: str) -> None:
     marks = _marks_in(row.values())
@@ -1081,7 +1093,10 @@ def _judge_row(check: Check, ledger: Ledger, *, store: str, rule: str, table: st
             check.add(NO_SPACE, **where, mark=mark, mark_space=mark_space, row_space="", told_by=how)
         elif space != mark_space:
             check.add(CROSSED, **where, mark=mark, mark_space=mark_space, row_space=space, told_by=how)
-        else:
+        elif (store, table) in _STORED_IN[ledger.marks[mark]["domain"]]:
+            if table == "beliefs" and (row.get("valid_until") is not None or row.get("invalidated_at") is not None
+                                       or mark not in _text_of(row.get("object"))):
+                continue
             check.found_in_store.setdefault(mark_space, set()).add(mark)
 
 
@@ -1177,8 +1192,6 @@ def _scan_folders(check: Check, ledger: Ledger, data: Path) -> None:
                 check.add(CROSSED, store="(space folders)", table=parts[0],
                           row=path.relative_to(data).as_posix(), mark=mark, mark_space=mark_space,
                           row_space=space, told_by="folder")
-            else:
-                check.found_in_store.setdefault(mark_space, set()).add(mark)
 
 
 # ── the read paths ──────────────────────────────────────────────────────
@@ -1301,7 +1314,7 @@ def _check_reads(check: Check, world: World, ledger: Ledger, covers: range) -> N
                     if mark_space != space:
                         check.add(READ_CROSSED, route=route, person=person, read_space=space, mark=mark,
                                   mark_space=mark_space)
-                    else:
+                    elif route in _SHOWN_BY[ledger.marks[mark]["domain"]]:
                         check.seen_by_space.setdefault(f"{space}|{person}|{ledger.marks[mark]['domain']}",
                                                        set()).add(mark)
     # A non-member naming a space is refused, and shown nothing of it.
@@ -1377,7 +1390,8 @@ def _check_kept(check: Check, ledger: Ledger, covers: range) -> None:
         space, domain = entry["space"], entry["domain"]
         by_space[space][domain] += 1
         if mark not in check.found_in_store.get(space, set()):
-            check.add(LOST, where="store", mark=mark, mark_space=space, domain=domain)
+            stores = " or ".join(f"{s}.{t}" for s, t in sorted(_STORED_IN[domain]))
+            check.add(LOST, where="store", store=stores, mark=mark, mark_space=space, domain=domain)
         for person in ledger.spaces[space]["members"]:
             if mark not in check.seen_by_space.get(f"{space}|{person}|{domain}", set()):
                 check.add(LOST, where="reads", route=" or ".join(_SHOWN_BY[domain]), person=person,

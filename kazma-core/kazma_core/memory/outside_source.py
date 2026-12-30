@@ -760,6 +760,9 @@ def _compact(text: str) -> str:
     return "".join(ch for ch in _folded(text) if ch.isalnum())
 
 
+HOME_AFTER_PLACE = re.compile(r"(?: (?:is (?:my|our) home|and (?:i|we) live there|بيتي|بيتنا)|,? (?:that|it|which)(?:'s| is) where (?:i|we) live)(?=$|[.!،,;؛\n])", re.I)
+
+
 def users_words_hold(value: str | None, text: str | None, *, names: object = ()) -> bool:
     """Whether the user's own words in *text* (``own_words``: outside its
     fences, its quotations and reported speech) hold *value*: written alike
@@ -782,7 +785,8 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = ())
             if lead.lower().endswith(("my name is", "call me", "i am", "i'm")):
                 break
             if token.group().istitle() and ((lead and lead[-1] not in ".!?\n")
-                                          or mine[token.end():token.end() + 7].lower() == " and i "):
+                                          or mine[token.end():token.end() + 7].lower() == " and i "
+                                          or HOME_AFTER_PLACE.match(mine, token.end())):
                 break
         else:
             return False

@@ -537,7 +537,8 @@ def test_a_chat_brought_in_that_does_not_read_is_said_and_alerted(tmp_path, capl
     path = _space_file(tmp_path, store, table, column)
     held = _unreadable(lang) if broken else (_whole_in(lang) if column == "messages"
                                               else json.dumps({"session_id": "a1", "messages": _whole()}))
-    target = SimpleNamespace(store=store, table=table, path=path, virtual=False, renumbered="")
+    target = SimpleNamespace(store=store, table=table, path=path, virtual=False, renumbered="",
+                             move=space_move.MOVE_RULES[store, table])
     bundle = SimpleNamespace(space="s1", lines=lambda _store, _table: [
         {"tenant_id": "s1", "session_id": "a1", column: held}])
     people = SimpleNamespace(swap=lambda key, value: value)

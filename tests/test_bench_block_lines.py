@@ -242,8 +242,10 @@ def _turn_entry(tools: dict, verdict: str, calls: list | None = None) -> dict:
     return {"kazma_turn": {"reader_usage": usage, "judged": {"judge-a": {"verdict": verdict}}}}
 
 
-def test_the_turn_tools_are_read_beside_the_verdicts(lme, tmp_path):
+def test_the_turn_tools_are_read_beside_the_verdicts(lme, tmp_path, monkeypatch):
     bench, _mab = lme
+    monkeypatch.setattr(bench, "SPLIT", tmp_path / "split.json")
+    bench.SPLIT.write_text('{"dev":["q1","q2","q3"],"report":["held"]}')
     cache = {"q1": _turn_entry({"memory_list": 1}, "no"),
              "q2": _turn_entry({"memory_search": 2}, "yes",
                                [{"tool": "memory_search", "arguments": {"query": "the secret words"}, "found": 0}]),

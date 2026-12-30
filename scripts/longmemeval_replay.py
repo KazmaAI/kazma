@@ -256,7 +256,7 @@ def _one(qid: str) -> tuple[str, dict[str, Any]]:
     finally:
         _STATE["embedder"].save()
     stats["written_with"] = _STATE["written_with"]
-    done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+    done.write_text(json.dumps({"split": pilot.bench.split_name([qid]), **stats}) + "\n", encoding="utf-8")
     return qid, stats
 
 
@@ -275,10 +275,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", required=True, help="the replayed run's name (its stores are kept apart)")
     p.add_argument("--model", default="replayed", help="the model the replies came from, for the store's records")
     p.add_argument("--vectors", default="", help="a run whose fact vectors are taken as a start (no model call)")
-    p.add_argument("--questions", choices=("pilot", "dev"), default="pilot")
+    p.add_argument("--questions", choices=pilot.QUESTION_SETS, default="pilot")
+    p.add_argument("--look", help="reason for reading report questions")
     p.add_argument("--procs", type=int, default=3, help="questions written at once, a process each")
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args(argv)
+    requested = pilot.bench.authorize(pilot.pilot_ids(args.questions), args.look, f"replay --map {args.map}")
     runs = args.data / "cache" / "facts-pilot"
     source = runs / args.map / "map"
     if not source.is_dir():
@@ -290,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     start = runs / args.vectors / "vectors-extra.npz" if args.vectors else None
     if start is not None and start.is_file() and not (folder / "vectors-extra.npz").exists():
         shutil.copy2(start, folder / "vectors-extra.npz")
-    ids = [q for q in pilot.pilot_ids(args.questions) if (source / f"{q}.json").is_file()][: args.limit or None]
+    ids = [q for q in requested if (source / f"{q}.json").is_file()][: args.limit or None]
     print(f"{len(ids)} questions replayed from {args.map} into {folder.name}, {args.procs} at once, "
           f"{datetime.now(UTC).strftime('%H:%M')} UTC", flush=True)
     failed = 0
