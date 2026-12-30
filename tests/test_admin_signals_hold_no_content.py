@@ -206,7 +206,7 @@ async def test_voice_memory_and_reminder_logs(monkeypatch, caplog, enforced):
     from kazma_core.agent.graph_helpers import _format_retrieved_memories
     from kazma_core.cron import scheduler, settings
     from kazma_core.safety import prompt_fence
-    from kazma_core.voice import stt
+    from kazma_core.voice import stt, tts
 
     monkeypatch.setattr(scope, "_enforced", enforced)
     caplog.set_level(logging.INFO)
@@ -215,10 +215,9 @@ async def test_voice_memory_and_reminder_logs(monkeypatch, caplog, enforced):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: AsyncMock(__aenter__=AsyncMock(return_value=client)))
     monkeypatch.setattr(stt, "shared_ssl_context", lambda: None)
     monkeypatch.setattr(stt, "_openai_stt_model", lambda: "fake")
-    hear = stt._openai_stt()
-    assert [await hear(b"fake", api_key="fake") for _ in range(2)] == [MESSAGE, None]
+    assert [await stt._openai_stt()(b"fake", api_key="fake") for _ in range(2)] == [MESSAGE, None]
     monkeypatch.setattr(prompt_fence, "is_override_delta", lambda text: True)
-    assert not _format_retrieved_memories([{"content": MESSAGE}])
+    assert not _format_retrieved_memories([{"content": MESSAGE}]) and await tts.synthesize(MESSAGE, provider="openai") is None
 
     job = scheduler.ScheduledJob("job9", "once", QUERY, "telegram", "t", tenant_id=OWNER_SPACE_ID, kind="reminder", delivery_target="telegram:1")
     store = AsyncMock(**{"get.return_value": job, "finish_fire.return_value": {"status": "done"}})
@@ -229,7 +228,7 @@ async def test_voice_memory_and_reminder_logs(monkeypatch, caplog, enforced):
     monkeypatch.setattr(cron, "_drain_alerts", AsyncMock())
     await cron._execute(job)
     assert QUERY in store.finish_fire.await_args.kwargs["result"].body
-    assert PLANT not in caplog.text and ARABIC not in caplog.text
+    assert PLANT not in caplog.text and ARABIC not in caplog.text and "OpenAI API key not configured" in caplog.text
     for marker, value in (("Transcribed:", MESSAGE), ("ValueError", QUERY), ("memory hit:", MESSAGE), ("Executing job9", QUERY)):
         assert any(marker in line and f"<{len(value)} chars>" in line for line in caplog.messages), marker
 
@@ -377,8 +376,7 @@ def _quoted_words(source):
 
 def test_log_arguments_use_lengths():
     root = Path(__file__).resolve().parents[1]
-    core = root / "kazma-core/kazma_core"
-    folders = [*(core / name for name in "memory voice agent cron swarm tools documents web_acquire".split()),
+    folders = [*(root / "kazma-core/kazma_core" / name for name in "memory voice agent cron swarm tools documents web_acquire".split()),
                root / "kazma-gateway/kazma_gateway", root / "kazma-ui/kazma_ui"]
     # The budget and health warnings take format strings. Webhook warnings take fixed refusal notices.
     allowed = {"turn_budget.py": "logger.warning(message, *args)", "turn_token_budget.py": "logger.warning(message,",
@@ -393,9 +391,8 @@ def test_log_arguments_use_lengths():
             for line in _quoted_words(source) if "log" in source else ():
                 if path.name not in allowed or allowed[path.name] not in lines[line - 1]:
                     found.append(f"{path.relative_to(root)}:{line}")
-    assert found == []
+    assert found == _quoted_words('logger.info("recall %s", words_for_log(query))') == []
     assert _quoted_words('logger.warning("recall %s", query[:80])') == _quoted_words('logger.info(f"said {msg.text}")') == [1]
-    assert not _quoted_words('logger.info("recall %s", words_for_log(query))')
 
 
 def test_a_log_line_says_how_long_words_are_once_enforced(monkeypatch) -> None:

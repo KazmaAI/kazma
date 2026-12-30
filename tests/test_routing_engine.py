@@ -109,7 +109,7 @@ async def test_unified_router_dialect_msa() -> None:
 
 
 @pytest.mark.anyio
-async def test_unified_router_no_capable_workers() -> None:
+async def test_unified_router_no_capable_workers(caplog) -> None:
     """Test UnifiedRouter raising NoCapableWorkersError when no matches found."""
     router = UnifiedRouter()
     
@@ -125,7 +125,7 @@ async def test_unified_router_no_capable_workers() -> None:
     try:
         routed = await router.route(task, workers)
     except NoCapableWorkersError:
-        pass
+        assert "<38 chars>" in caplog.text and "astrophysics" not in caplog.text
     else:
         pytest.fail("Should have raised NoCapableWorkersError")
 
