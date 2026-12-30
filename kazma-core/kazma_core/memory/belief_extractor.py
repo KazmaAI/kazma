@@ -798,8 +798,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     """A list entry replaced by another value ("I switched from vim to
     emacs"): the new entry is appended like any, and the old one closed when
     the trust gate lets this source change it (a list entry the user stated
-    yields only to the user's own words). *by* is the entry that took its
-    place and the turn that told it, kept on the closed one
+    yields only to the user's own words). Words said before the old one was
+    told close nothing, as in :func:`_apply_ending`. *by* is the entry that
+    took its place and the turn that told it, kept on the closed one
     (``closed_by``): forgetting that turn opens it again (``forget``)."""
     from kazma_core.memory.provenance import may_overrule
 
@@ -808,6 +809,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     if _same_value_text(entry["object"], clean["object"]) and not _came_to_pass(entry, clean):
         return
     if not by.get("belief_id") or by["belief_id"] == entry["id"]:
+        return
+    if now is not None and float(entry["told_at"] or 0.0) > now:
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     if not may_overrule(entry["method"], method):
         stats["replace_refused"] = stats.get("replace_refused", 0) + 1
