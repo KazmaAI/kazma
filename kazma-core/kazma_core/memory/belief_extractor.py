@@ -1786,7 +1786,7 @@ def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, s
 
 
 def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
-                    sources: list[str] | None = None, names: Any = (), previous: tuple[str, str] | None = None) -> str | None:
+                    sources: list[str] | None = None, names: Any = ()) -> str | None:
     """The source *clean* is filed with when its turn read outside text, or
     None when it is not filed (the memory poisoning fix, 2026-12-01).
 
@@ -1805,9 +1805,9 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names) and (_supports_home(
+    if users_words_hold(probe, user_text, names=names) and _supports_home(
         str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
-    ) or _answers_where(clean, user_text, previous)):
+    ):
         return method
     if about_user:
         stats["outside_text"] = stats.get("outside_text", 0) + 1
@@ -1834,10 +1834,11 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     from kazma_core.memory import fact_days
     from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.fact_names import users_predicate
-    from kazma_core.memory.outside_source import holds_outside
+    from kazma_core.memory.outside_source import holds_outside, users_words_hold
     from kazma_core.memory.speakers import is_member_entry
 
-    method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names(), previous=previous)
+    if not (_answers_where(clean, user_text, previous) and users_words_hold(str(clean.get("object") or ""), user_text, names=people.all_names())):
+        method = _outside_method(clean, method, user_text, stats, outside, names=people.all_names())
     if method is not None and not outside and not holds_outside(user_text):
         # A turn that read no outside text: the model's fact about a person
         # only Kazma's replies hold is not filed (2026-12).
