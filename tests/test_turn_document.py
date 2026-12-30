@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from kazma_ui.turn_document import (
     activity_of,
     merge_hitl_part,
@@ -582,3 +583,18 @@ def test_a_final_after_a_tool_stays_after_it() -> None:
         ("tool", "s2"),
         ("text", "It is Tuesday."),
     ]
+
+
+@pytest.mark.parametrize("last", [{"notice": True}, {}], ids=["a warning", "an answer"])
+def test_what_is_saved_after_the_closers_last_words_stands_above_them(last) -> None:
+    """The closer can write the turn's last words before the run saves its memory row and its tool."""
+    first = {"type": "text", "text": "I look it up.", "stretch": 0}
+    memory = {"type": "memory", "counts": {}, "hits": []}
+    tool = {"type": "tool", "name": "web_search", "call_id": "s1"}
+    row = [first, {"type": "text", "text": "The last words.", "stretch": 1, "placed": True, **last}]
+    for saved in ([memory, first], [memory, first, {**tool, "state": "running"}], [memory, first, {**tool, "state": "done"}]):
+        row = merge_parts(row, saved)
+    assert [p["type"] for p in row] == ["text", "memory", "tool", "text"]
+    assert row[2]["state"] == "done" and row[3]["text"] == "The last words."
+    alone = merge_parts([{"type": "text", "text": "No connection.", "stretch": 0, "placed": True, "notice": True}], [memory])
+    assert [p["type"] for p in alone] == ["memory", "text"]
