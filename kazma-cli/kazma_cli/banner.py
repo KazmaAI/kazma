@@ -7,7 +7,6 @@ and a quick reference hint for slash commands.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +289,7 @@ def check_config(project_root: Path | None = None) -> list[str]:
         2. .venv exists
         3. API key is set for active provider
     """
+    use_install = project_root is None  # then the saved settings count too
     if project_root is None:
         project_root = _find_project_root()
 
@@ -305,23 +305,24 @@ def check_config(project_root: Path | None = None) -> list[str]:
         warnings.append("⚠️  No .venv found. Run 'python -m venv .venv' to create one.")
 
     # 3. API key
-    api_key = ""
-    llm = config.get("llm", {})
-    if isinstance(llm, dict):
-        api_key = llm.get("api_key", "")
+    from kazma_core.llm_provider import missing_key_words, provider_key_env
+    from kazma_core.model_registry import ModelRegistry, get_model_registry
+    from kazma_core.runtime.live_llm import key_is_usable, url_is_local
 
-    # Also check environment variable
-    env_key = os.environ.get("OPENAI_API_KEY", "")
-
-    if not api_key and not env_key:
-        provider = "OpenAI"
-        if isinstance(config.get("models"), dict):
-            router = config["models"].get("router", "")
-            if "litellm" in str(router).lower():
-                provider = "OpenAI-compatible"
-        warnings.append(
-            f"⚠️  No API key set for {provider}. "
-            "Set OPENAI_API_KEY env var or update kazma.yaml."
-        )
+    registry = None
+    if use_install:
+        try:
+            registry = get_model_registry()
+        except RuntimeError:
+            logger.debug("Checking the YAML profile while settings are unavailable")
+    if registry is None:
+        llm = config.get("llm", {})
+        registry = ModelRegistry({f"llm.{k}": v for k, v in llm.items()} if isinstance(llm, dict) else {})
+    name = registry.get_active_profile()["provider"]
+    url, key = registry.resolve_provider_credentials(name)
+    if not url_is_local(url) and not key_is_usable(key):
+        variable = (provider_key_env(name, url) or "KAZMA_API_KEY") if url else "OPENAI_API_KEY"
+        host, note = missing_key_words(url, variable)
+        warnings.append(f"⚠️  No API key set for {host or 'OpenAI'}. Set {variable}. {note}".rstrip())
 
     return warnings

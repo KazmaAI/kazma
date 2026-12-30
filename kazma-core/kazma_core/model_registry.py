@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from kazma_core.http_tls import shared_ssl_context
-from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_key_env
+from kazma_core.llm_provider import LLMConfig, LLMProvider, _is_openai_api, http_scheme_lowercase, provider_key_env
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
 from kazma_core.model_registry_store import parse_providers_raw
@@ -434,12 +434,12 @@ class ModelRegistry:
         if entry:
             url, key = self._row_credentials(entry)
             return provider_name, url, key, model
-        base_url = str(self._config_store.get("llm.base_url", "") or "")
+        base_url = http_scheme_lowercase(str(self._config_store.get("llm.base_url", "") or "").strip())
         api_key = coerce_api_key(self._config_store.get("llm.api_key", ""))
         model = model or str(self._config_store.get("llm.model", "") or "")
         if not api_key:
             api_key = coerce_api_key(os.getenv(env_key_for("custom"), ""))
-            if not api_key and not self._url_is_local(base_url):
+            if not api_key and (not base_url or _is_openai_api(base_url)):
                 api_key = coerce_api_key(os.getenv("OPENAI_API_KEY", ""))
                 if api_key and not base_url:
                     return "openai", get_base_url("openai"), api_key, model or default_model_for("openai")
