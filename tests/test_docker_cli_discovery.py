@@ -214,7 +214,7 @@ def test_the_ops_alert_carries_the_reason(pg_on, monkeypatch):
     monkeypatch.setattr(pg_backup, "perform_pg_backup", failing_backup)
     assert asyncio.run(worker_bootstrap._handle_native_pg_backup({})) is False
     ((key, title, detail),) = sent
-    assert key == "backup.pg_dump" and title == "Postgres dump failed"
+    assert key == "backup.pg_dump" and title == "pg_dump is missing — The Postgres dump failed"
     assert "produced no dump: PgToolNotFound: 'pg_dump' not found on PATH" in detail
 
 
