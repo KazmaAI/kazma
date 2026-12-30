@@ -236,6 +236,10 @@ def tool_kind_for(name: str) -> str:
     return "other"
 
 
+#: What :func:`acp_tool_call_content` shows as a change of a file.
+_FILE_CHANGES = ("file_write", "file_apply_patch", "file_apply_patch_set")
+
+
 def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -445,15 +449,18 @@ def _grant_asked_tools(thread_id: str, payload: dict[str, Any], *, actor: str) -
 
 
 def approval_line(value: Any) -> str:
-    """Keep outside text on one line, including Windows line endings."""
-    from kazma_core.security.approval_args import redact_text, visible_marks
+    """Keep outside text on one line, including Windows line endings.
 
-    return visible_marks(redact_text(value).replace("\n", r"\n").replace("\t", r"\t"))[0]
+    What it holds of a call is masked before, by the one masker of every
+    approval card (``redact_arguments``)."""
+    from kazma_core.security.approval_args import visible_marks
+
+    return visible_marks(str(value or "").replace("\n", r"\n").replace("\t", r"\t"))[0]
 
 
 def _approval_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Mask before shortening. Only structured diff bodies keep their line breaks."""
-    from kazma_core.security.approval_args import redact_arguments, redact_text, visible_marks
+    """Mask before shortening. Only a path has to stay on one line here."""
+    from kazma_core.security.approval_args import redact_arguments, visible_marks
 
     def display(value: Any, key: str = "") -> Any:
         if isinstance(value, dict):
@@ -462,9 +469,7 @@ def _approval_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return [display(v) for v in value]
         if not isinstance(value, str):
             return value
-        if key in ("content", "patch", "old_string", "new_string"):
-            return visible_marks(redact_text(value))[0]
-        return approval_line(value)
+        return approval_line(value) if key == "path" else visible_marks(value)[0]
 
     return display(redact_arguments(name, args))
 
@@ -492,28 +497,45 @@ def batch_grant_label(payload: dict[str, Any]) -> str | None:
     return ", ".join(approval_line(n) for n in tools_to_grant(tools, tool) if n not in once)
 
 
+def _unseen_arguments(name: str, args: dict[str, Any], summary: str) -> list[str]:
+    """The masked arguments *summary* cuts, and a text (code, a message, a post),
+    which it gives by its size alone. An editor shows a file's text as a change."""
+    from kazma_core.agent.graph_helpers import _HITL_BLOB_KEYS
+
+    return [f"{key}={value}" for key, value in args.items()
+            if (name not in _FILE_CHANGES if key in _HITL_BLOB_KEYS else "…" in summary)]
+
+
+def single_call_details(payload: dict[str, Any], message: str) -> list[str]:
+    """What *message* leaves out of a single call, so nobody approves a part they
+    can't see. Each line starts with ``|``: the call's text can't pass for Kazma's."""
+    name = str(payload.get("tool") or "")
+    raw = payload.get("args")
+    details = _unseen_arguments(name, _approval_args(name, raw) if isinstance(raw, dict) else {}, message)
+    return ["| " + approval_line(part) for text in details for part in _clip(text, 20_000).split("\n")]
+
+
 def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], list[str]]]:
     """Each call in order, with the same summary and sandbox details as one call."""
-    from kazma_core.agent.graph_helpers import _HITL_BLOB_KEYS, _hitl_message_parts
+    from kazma_core.agent.graph_helpers import _hitl_message_parts
     from kazma_core.safety.card_notes import note_lines
+    from kazma_core.security.approval_args import redact_arguments
     from kazma_core.tools.code_exec import localize_jail_note
 
     lang = str(payload.get("card_lang") or "")
     jails = set()
     for index, item in enumerate(payload["tools"], 1):
         name = str(item["name"])
-        args = _approval_args(name, item.get("args") or item.get("arguments") or {})
-        summary, jail = _hitl_message_parts(name, args)
-        lines = [summary]
-        # The compact summary can shorten individual hints as well as the whole call.
-        if "…" in summary:
-            for key, value in args.items():
-                if key not in _HITL_BLOB_KEYS:
-                    lines.append(f"{key}={value}")
+        raw = item.get("args") or item.get("arguments") or {}
+        if not isinstance(raw, dict):
+            raw = {"arguments": raw}
+        args = _approval_args(name, raw)
+        summary, jail = _hitl_message_parts(name, raw)
+        lines = [summary, *_unseen_arguments(name, args, summary)]
         if item.get("login_lines"):
-            lines.append(item["login_lines"])
+            lines.append(redact_arguments(name, item["login_lines"]))
         for draft in (item.get("proposal") or {}).get("items") or []:
-            lines.append(draft.get("text") or "")
+            lines.append(redact_arguments(name, draft.get("text") or ""))
         lines.extend(note_lines(item.get("card_notes"), lang))
         jail = item.get("jail_note") or localize_jail_note(jail, lang)
         if jail:
@@ -1411,7 +1433,7 @@ async def _acp_run_prompt(
             args = {"tools": [approval_line(t["name"]) for t in tools]}
             diffs, locs = await asyncio.to_thread(_acp_batch, payload, ws)
         else:
-            args = _approval_args(tool_name, args)
+            args = await asyncio.to_thread(_approval_args, tool_name, args)
             diffs = await asyncio.to_thread(acp_tool_call_content, tool_name, args, workspace=ws)
             locs = await asyncio.to_thread(acp_locations, tool_name, args, workspace=ws)
             try:

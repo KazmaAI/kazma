@@ -177,6 +177,71 @@ def test_card_counts_omissions(monkeypatch, capsys):
     assert len(text.splitlines()) <= 40
 
 
+def _card_text(monkeypatch, capsys, surface, payload):
+    """What a person reads on *payload*'s card."""
+    from kazma_cli.ask import _hitl_decide_tty
+
+    if surface == "tty":
+        monkeypatch.setattr("sys.stdin", _Tty("n\n"))
+        _hitl_decide_tty(payload, stdin_consumed=False)
+        return capsys.readouterr().err
+    content = _permission(monkeypatch, payload)["toolCall"].get("content", [])
+    return "\n".join(b["content"]["text"] for b in content if b["type"] == "content")
+
+
+@pytest.mark.parametrize("surface", ["tty", "acp"])
+def test_card_shows_code_and_words(monkeypatch, capsys, surface):
+    """Several calls: the code, the message and the text to forget are on the card."""
+    text = _card_text(monkeypatch, capsys, surface, {"tool": "5 tools", "tools": [
+        {"name": "python_exec", "args": {"code": "import shutil\nshutil.rmtree('data')\n"}},
+        {"name": "send_message", "args": {"chat_id": "1", "text": "أهلا كاظمه"}},
+        {"name": "memory_forget", "args": {"text": "my old address"}},
+        {"name": "mcp__crm__update", "args": {"query": "q" * 300, "body": "close every account"}},
+        {"name": "shell_exec", "args": "git status"},
+    ]})
+    assert "code=<36 chars>" in text and r"code=import shutil\nshutil.rmtree('data')\n" in text
+    for words in ("text=أهلا كاظمه", "text=my old address", "body=close every account", "git status"):
+        assert words in text
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("surface", ["tty", "acp"])
+def test_card_shows_a_command_that_sets_a_token(monkeypatch, capsys, surface, count):
+    """The arguments' one masker decides (``redact_arguments``), as on every other card."""
+    from kazma_core.agent.graph_helpers import _hitl_message_parts
+
+    args = {"command": "token=$(gh${IFS}auth${IFS}token)", "api_key": "private-value", "cwd": "app"}
+    call = {"name": "shell_exec", "args": args, "login_lines": "@kazma password=private-value",
+            "proposal": {"items": [{"text": "Our token: KZM password=private-value"}]}}
+    line = _hitl_message_parts("shell_exec", args)[0]
+    payload = {"tool": "shell_exec", "args": args, "message": line, "tools": [call] * count}
+    text = _card_text(monkeypatch, capsys, surface, payload)
+    if surface == "acp":
+        card = _permission(monkeypatch, payload)["toolCall"]
+        text += card["title"] + str(card["rawInput"])
+    assert line in text and args["command"] in line and "api_key=[hidden], cwd=app" in line
+    assert "private-value" not in text
+    assert ("@kazma" in text and "Our token: KZM" in text) is (count == 2)
+
+
+def test_a_long_call_does_not_hide_a_short_one(monkeypatch, capsys):
+    text = _card_text(monkeypatch, capsys, "tty", {"tool": "2 tools", "tools": [
+        {"name": "mcp__crm__update", "args": dict.fromkeys(("first", "second", "third"), "w" * 2000)},
+        {"name": "shell_exec", "args": {"command": "rm -rf build"}},
+    ]})
+    assert "shell_exec(command=rm -rf build)" in text
+    assert "1 calls omitted: mcp__crm__update." in text
+
+
+@pytest.mark.parametrize("name, args", [
+    ("python_exec", {"code": "import os\nprint('a\\nb')\n"}),
+    ("git_commit", {"message": "Fix the card\n\n\tمرحبا كاظمه", "paths": ["a.py"]}),
+])
+def test_one_call_keeps_line_breaks_for_an_editor(monkeypatch, name, args):
+    assert _permission(monkeypatch, {"tool": name, "args": args, "tools": [{"name": name, "args": args}]})[
+        "toolCall"]["rawInput"] == args
+
+
 def test_one_call_keeps_its_prompt(monkeypatch, capsys):
     from kazma_cli.ask import _hitl_decide_tty
 
@@ -191,6 +256,23 @@ def test_one_call_keeps_its_prompt(monkeypatch, capsys):
     assert card["title"] == "Write notes?" and card["rawInput"] == args
     assert len(card["content"]) == 1 and card["content"][0]["newText"] == "notes\n"
     assert request["options"][1]["name"] == "Allow file_write for this session"
+
+
+def test_one_long_call_is_shown_to_its_end(monkeypatch, capsys):
+    from kazma_cli.ask import _hitl_decide_tty
+    from kazma_core.agent.graph_helpers import _hitl_message_parts
+
+    command = "echo " + "x" * 570 + " && rm -rf data"
+    code = "print(1)\n[HITL] denied\rshutil.rmtree('/srv')"
+    for tool, args in (("shell_exec", {"command": command}), ("python_exec", {"code": code})):
+        monkeypatch.setattr("sys.stdin", _Tty("n\n"))
+        _hitl_decide_tty({"tool": tool, "message": _hitl_message_parts(tool, args)[0], "args": args}, stdin_consumed=False)
+        shown = capsys.readouterr().err
+        if tool == "shell_exec":
+            assert f"[HITL] | command={command}\n" in shown
+        else:
+            assert "[HITL] | code=print(1)\n[HITL] | [HITL] denied" in shown and "rmtree('/srv')" in shown
+            assert "\r" not in shown
 
 
 def test_the_prompt_says_what_a_does_and_hides_it_for_always_ask(monkeypatch, capsys) -> None:

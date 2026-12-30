@@ -17,6 +17,7 @@ from kazma_core.cli.ask import (
     parse_ask_argv,
     run_acp_stdio,
     run_ask,
+    single_call_details,
 )
 
 
@@ -43,15 +44,21 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
         # Reserve the heading, omission notice, prompt and all card notes
         # (especially the forms covered by a forget receipt).
         room = 36 - sum(len(note.splitlines()) for note in notes)
-        for index, (_, _, lines) in enumerate(batch_calls(payload)):
+        omitted: list[str] = []
+        for name, _, lines in batch_calls(payload):
             rows = sum(1 + (len(line) + 6) // 80 for line in lines)
-            if rows > room:
-                count = len(payload["tools"]) - index
-                print(f"[HITL] Card truncated: {count} calls omitted.", file=sys.stderr)
-                break
+            if rows > room:  # a later, shorter call can still fit
+                omitted.append(approval_line(name))
+                continue
             for line in lines:
                 print(f"[HITL] {line}", file=sys.stderr)
             room -= rows
+        if omitted:
+            names = ", ".join(dict.fromkeys(omitted))
+            print(f"[HITL] Card truncated: {len(omitted)} calls omitted: {names}.", file=sys.stderr)
+    else:
+        for line in single_call_details(payload, msg):
+            print(f"[HITL] {line}", file=sys.stderr)
     for line in notes:
         print(f"[HITL] {line}", file=sys.stderr)
     shown = forget_shown(payload, lang)
