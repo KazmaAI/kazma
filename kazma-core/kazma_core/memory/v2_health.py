@@ -20,6 +20,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from kazma_core.memory.local_model import WAIT_REASON
 from kazma_core.memory.tenant_view import sees_every_tenant
 
 logger = logging.getLogger(__name__)
@@ -101,8 +102,11 @@ def _queue_ages(ops_conn: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"oldest_pending_s": None, "oldest_processing_s": None, "last_success": {}}
     try:
         row = ops_conn.execute(
-            "SELECT MIN(CASE WHEN status = 'pending' THEN created_at END), "
-            "MIN(CASE WHEN status = 'processing' THEN updated_at END) FROM memory_task_queue").fetchone()
+            "SELECT MIN(CASE WHEN status = 'pending' AND error_log IS NOT ? THEN created_at END), "
+            "MIN(CASE WHEN status = 'processing' THEN updated_at END), "
+            "COUNT(*) FILTER (WHERE status='pending' AND error_log=?) FROM memory_task_queue",
+            ("waits: " + WAIT_REASON,) * 2).fetchone()
+        out["local_wait"] = row[2]
         if row and row[0] is not None:
             out["oldest_pending_s"] = round(now - float(row[0]), 1)
         if row and row[1] is not None:

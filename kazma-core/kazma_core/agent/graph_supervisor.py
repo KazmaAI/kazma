@@ -49,6 +49,7 @@ from kazma_core.agent.task_ledger import (
 )
 from kazma_core.llm_provider import LLMProvider
 from kazma_core.llm_stream import invoke_llm_chat
+from kazma_core.memory.local_model import saw_turn, turn_route
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import bound_asker, space_of_state
 from kazma_core.summarizer import _normalize_msg
@@ -2012,6 +2013,10 @@ async def supervisor_node(
 
     start = time.monotonic()
 
+    memory_route = intent_patch["memory_route"] = turn_route(state)
+    if getattr(_decision, "source", "") == "mixed":
+        saw_turn(memory_route, llm)
+
     async def _record_call_failure(exc: Exception, started: float) -> None:
         # Per-call ledger (observability §A): durable record of the failure.
         # Off the loop: the ledger is a SQLite write per call, and its switch
@@ -2099,6 +2104,7 @@ async def supervisor_node(
                 _reasoning = await chat_reasoning_kwargs(turn_llm)
             for attempt in range(1, cfg["max_attempts"] + 1):
                 try:
+                    saw_turn(memory_route, turn_llm, routed_model)
                     return await invoke_llm_chat(
                         turn_llm,
                         messages=with_source_grounding(_llm_messages),
@@ -2242,6 +2248,7 @@ async def supervisor_node(
                         "was refused by its provider's content filter" if refused else "failed transiently",
                         fb_model,
                     )
+                    saw_turn(memory_route, client, fb_model)
                     response = await invoke_llm_chat(
                         client,
                         messages=with_source_grounding(_llm_messages),
@@ -2325,7 +2332,7 @@ async def supervisor_node(
 
         await _record_call_failure(exc, start)
         if checking_answer:
-            return finish_check()
+            return finish_check(memory_route=memory_route)
 
         # Name the endpoint that rejected us. `turn_llm` is the client
         # actually used for this call (registry-resolved, not the compile-time
@@ -2594,6 +2601,7 @@ async def supervisor_node(
             if refusal:
                 return {
                     **breaker_reset,
+                    "memory_route": memory_route,
                     **_ec("terminal" if _task_spent else "budget"),
                     "next_node": NodeName.RESPOND,
                     "turn_budget_stopped": bool(token_stop),
@@ -2631,6 +2639,7 @@ async def supervisor_node(
             ]
             nudge_started = time.monotonic()
             try:
+                saw_turn(memory_route, turn_llm, routed_model)
                 nudge_response = await invoke_llm_chat(
                     turn_llm,
                     messages=with_source_grounding(pruned_nudge_msgs),

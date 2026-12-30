@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
+import json
 import logging
 from collections.abc import Callable
 from time import perf_counter
@@ -39,6 +41,7 @@ async def _index_worker_l4_memory(
     prompt: str,
     output: str,
     task_id: str = "",
+    pipeline_step: int | None = None,
     chat: str = "",
     turn_uid: str = "",
     tenant_id: str = "",
@@ -57,16 +60,17 @@ async def _index_worker_l4_memory(
     head = (prompt or "").strip()
     if not body and not head:
         return
-    # Keep snippets short — V2 episode text caps content below.
+    # Keep the compact text for recall and identify the complete result.
+    task_text, result_text = head[:600], body[:2000]
     snippet = ""
     if head:
-        snippet += f"Task: {head[:600]}\n"
+        snippet += f"Task: {task_text}\n"
     if body:
-        snippet += f"Result: {body[:2000]}"
+        snippet += f"Result: {result_text}"
     snippet = snippet.strip()
     if len(snippet) < 12:
         return
-    meta = {
+    meta: dict[str, Any] = {
         "worker": name,
         "source": "swarm_worker",
         "task_id": task_id or "",
@@ -74,6 +78,8 @@ async def _index_worker_l4_memory(
     }
     if turn_uid and chat:
         meta["turn_uid"] = turn_uid
+    if pipeline_step is not None:
+        meta["pipeline_step"] = pipeline_step
     # V2-native write: store the snippet as a V2 episode (source="swarm_result").
     # No worker→produced belief is written — nothing reads it and it flooded
     # the Beliefs UI; per-worker recall is served by the episode's worker
@@ -81,12 +87,14 @@ async def _index_worker_l4_memory(
     # to_thread: store_swarm_result → embedder.encode → SentenceTransformer
     # cold-start (~12s first-use) BLOCKS the event loop if run inline.
     try:
-        import asyncio as _aio
-
         from kazma_core.memory.swarm_bridge import store_swarm_result
 
-        await _aio.to_thread(store_swarm_result, name, task_id or "", snippet, meta, tenant_id or None,
-                             chat=chat or None)
+        def store() -> None:
+            if head != task_text or body != result_text:
+                meta["full_text_sha"] = hashlib.sha256(json.dumps([head, body]).encode()).hexdigest()
+            store_swarm_result(name, task_id or "", snippet, meta, tenant_id or None, chat=chat or None)
+
+        await asyncio.to_thread(store)
     except Exception:
         logger.debug("[SwarmEngine] V2 swarm_result store failed for %s", name, exc_info=True)
 
@@ -559,7 +567,9 @@ async def dispatch_worker(
                         worker_name=getattr(worker, "name", "") or "default",
                         prompt=prompt or "",
                         output=str(worker_result.output or ""),
-                        task_id=getattr(context, "task_id", "") if context is not None else "",
+                        task_id=getattr(context, "task_id", ""),
+                        pipeline_step=context.metadata.get("pipeline_step")
+                        if isinstance(context, SwarmDispatchContext) else None,
                         chat=_source_chat(context),
                         turn_uid=_source_field(context, "source_turn_uid"),
                         tenant_id=_task_space,
