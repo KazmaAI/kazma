@@ -19,7 +19,6 @@ def test_bundle_words(tmp_path, monkeypatch):
     from tests._space_world import A, own_install, plant_world
     from tests.test_space_bundle_round_trip import PASSWORD, TARGET_KEY
     from tests.test_space_move_review import _a_thread, _clone, _rows
-
     bundle = tmp_path / "move.zip"
     code = "member_count = 0  # أنا ساكن في شارع رقم 0"
     text = '{"author":"owner","subject":"member_owner"}'
