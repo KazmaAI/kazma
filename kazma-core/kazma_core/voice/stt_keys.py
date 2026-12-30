@@ -95,10 +95,11 @@ def note_old_key(store: Any) -> None:
         return
     service = rows[0][1]
     if _key_setting(service):
-        logger.info("[STT] the saved speech key belongs to %s alone now", words_for_log(service))
+        logger.info("[STT] the saved speech key belongs to %s alone now", service)
     else:
         logger.warning("[STT] the saved speech key is not used: %s takes none, so whose it is is not known. "
-                       "Type it again on Settings -> Voice, beside its service", words_for_log(service))
+                       "Type it again on Settings -> Voice, beside its service",
+                       service if service == "faster-whisper" else words_for_log(service))
 
 
 def save_choice(store: Any, service: str | None, address: str | None, typed: str,

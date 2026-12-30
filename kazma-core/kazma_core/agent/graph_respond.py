@@ -23,6 +23,7 @@ from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import SupervisorState
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import saw_turn, turn_route
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.summarizer import _normalize_msg
 
 
@@ -534,7 +535,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         summary="asking for a final summary got an empty answer",
                     )})
             except Exception as exc:
-                logger.warning("[Respond] Could not synthesize final answer: %s", exc)
+                logger.warning("[Respond] Could not synthesize final answer: %s", error_for_log(exc))
                 from kazma_core.agent.content_refusal import person_text
                 from kazma_core.retry import friendly_llm_error
 

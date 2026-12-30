@@ -36,6 +36,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.runtime.live_llm import header_key
 
 __all__ = [
@@ -353,15 +354,12 @@ async def synthesize(
         return await p(text, voice=voice, api_key=api_key, output_format=output_format)
     except TTSError as err:
         _last_error.set(err)
-        if err.is_config:
-            logger.error("[TTS/%s] %s", provider, err)
-        else:
-            logger.exception("[TTS/%s] %s", provider, err)
+        logger.error("[TTS/%s] %s", provider, err if err.is_config else error_for_log(err))
         return None
     except Exception as err:  # provider didn't raise TTSError
         wrapped = TTSError(str(err) or "TTS synthesis failed")
         _last_error.set(wrapped)
-        logger.exception("[TTS/%s] Failed", provider)
+        logger.error("[TTS/%s] Failed: %s", provider, error_for_log(err))
         return None
 
 

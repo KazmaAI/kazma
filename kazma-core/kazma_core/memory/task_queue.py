@@ -32,6 +32,7 @@ from typing import Any
 from kazma_core.background import spawn_background
 from kazma_core.db import availability
 from kazma_core.memory.local_model import WaitForLocal
+from kazma_core.observability.log_words import words_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ def _report_dead_letters(task_types: list[str], error: str | None) -> None:
     logger.warning(
         "[task_queue] %d memory task(s) gave up after their last attempt (%s): %s -- kept as dead "
         "letters until retried or cleared on the Memory page",
-        len(task_types), ", ".join(sorted(set(task_types))), (error or "")[:200],
+        len(task_types), ", ".join(sorted(set(task_types))), words_for_log(error),
     )
     from kazma_core.memory import quality_watch
 

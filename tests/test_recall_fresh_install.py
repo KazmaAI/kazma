@@ -92,7 +92,7 @@ def test_negative_control_without_the_check_the_error_comes_back(
     monkeypatch.setattr(rec, "_memory_schema_present", lambda conn: True)
     caplog.set_level(logging.DEBUG, logger="kazma_core.memory")
     rec.recall("what did we decide about the deploy", limit=5)
-    assert any("no such table" in m for m in _loud(caplog) + degraded), (_loud(caplog), degraded)
+    assert any("OperationalError SQLITE_ERROR" in m for m in _loud(caplog) + degraded), (_loud(caplog), degraded)
 
 
 def test_recall_still_reads_a_real_memory(data_dir) -> None:

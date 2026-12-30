@@ -393,6 +393,7 @@ def test_an_invitation_token_never_reaches_a_log(app, enforced) -> None:
     assert _client(app, "192.0.2.9").get(f"/invite/{token}").status_code == 404
     assert token not in _access_line(f"/invite/{token}?x=1", NoTokensInPaths()), (
         "the token is in the access line")
+    assert _access_line("/api/memory/v2/beliefs?q=plum", NoTokensInPaths()).endswith('/beliefs?… HTTP/1.1" 404')
     assert any(isinstance(f, NoTokensInPaths) for f in logging.getLogger("uvicorn.access").filters)
 
 
