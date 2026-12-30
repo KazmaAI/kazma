@@ -39,7 +39,7 @@ import httpx
 
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, redacted_argv, resolve, secret_values
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
 from kazma_core.mcp.spec_client import request_address
 
 __all__ = ["MCPClient", "MCPConnectionError", "MCPError", "MCPServerConfig"]
@@ -194,6 +194,7 @@ class MCPClient:
 
     def __init__(self) -> None:
         self._config: MCPServerConfig | None = None
+        self._mask = ReplyMask()
         self._connected: bool = False
         self._tools: list[dict[str, Any]] = []
         self._process: subprocess.Popen[bytes] | None = None
@@ -207,7 +208,7 @@ class MCPClient:
 
     def stderr_tail(self) -> str:
         """The last bytes the stdio server wrote to stderr (kept after it exits)."""
-        return self._stderr_tail.text()
+        return self._mask.text(self._stderr_tail.text())
 
     @property
     def connected(self) -> bool:
@@ -266,10 +267,12 @@ class MCPClient:
         except asyncio.CancelledError:
             await self.disconnect()
             raise
-        except Exception:
+        except Exception as exc:
             # A test/start failure must never leave a child process or HTTP
             # connection alive for the caller to discover and clean up.
             await self.disconnect()
+            if (reason := self._mask.text(str(exc))) != str(exc):
+                raise MCPConnectionError(reason) from None
             raise
 
     async def list_tools(self) -> list[dict[str, Any]]:
@@ -326,17 +329,17 @@ class MCPClient:
             try:
                 self._process.stdin.close()  # type: ignore[union-attr]
             except Exception as exc:
-                logger.debug("Failed to close MCP stdin: %s", exc)
+                logger.debug("Failed to close MCP stdin: %s", self._mask.text(str(exc)))
             try:
                 self._process.terminate()
                 await asyncio.to_thread(self._process.wait, timeout=5)
             except Exception as exc:
-                logger.debug("MCP terminate failed: %s, trying kill", exc)
+                logger.debug("MCP terminate failed: %s, trying kill", self._mask.text(str(exc)))
                 try:
                     self._process.kill()
                     await asyncio.to_thread(self._process.wait, timeout=5)
                 except Exception as kill_exc:
-                    logger.warning("Failed to kill MCP process: %s", kill_exc)
+                    logger.warning("Failed to kill MCP process: %s", self._mask.text(str(kill_exc)))
             self._process = None
             self._process_tree = None
 
@@ -361,6 +364,7 @@ class MCPClient:
         # line was ``{**os.environ, **cfg.env}`` until 2026-09-30, so Test
         # handed a server being tried out the vault key and every API key.
         env = mcp_child_env(cfg.name, {"env": cfg.env, "auth": cfg.auth})
+        self._mask = ReplyMask(vars(cfg), env=env)
 
         command = list(cfg.command)
         # Windows fix: subprocess.Popen does NOT resolve .cmd/.bat shim
@@ -420,13 +424,14 @@ class MCPClient:
         elif auth.get("type") == "header" and auth.get("name") and auth.get("value") is not None:
             headers[str(auth["name"])] = str(auth["value"])
 
+        self._mask = ReplyMask(vars(cfg), headers=headers)
         self._http = httpx.AsyncClient(
             base_url=cfg.url,
             headers=headers,
             timeout=cfg.timeout,
             verify=shared_ssl_context(),
         )
-        logger.debug("Created SSE HTTP client for %s", cfg.url)
+        logger.debug("Created SSE HTTP client for %s", redacted_url(cfg.url))
 
     # -- internal: JSON-RPC transport --------------------------------------
 
@@ -438,9 +443,14 @@ class MCPClient:
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
 
-        if self._config.transport == "stdio":
-            return await self._send_stdio(raw)
-        return await self._send_sse(raw, method)
+        try:
+            if self._config.transport == "stdio":
+                result = await self._send_stdio(raw)
+            else:
+                result = await self._send_sse(raw, method)
+        except MCPError as exc:
+            raise type(exc)(self._mask.text(str(exc))) from None
+        return self._mask(result)
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:
         """Send a JSON-RPC notification (no response expected)."""
@@ -526,7 +536,7 @@ class MCPClient:
         to the end."""
         if self._stderr_thread is not None:
             await asyncio.to_thread(self._stderr_thread.join, 0.5)
-        stderr_hint = self._stderr_tail.text().strip()[-4096:]
+        stderr_hint = self.stderr_tail().strip()[-4096:]
         detail = f": {stderr_hint}" if stderr_hint else " (no stderr output)"
         return MCPConnectionError(f"Server closed stdout (EOF){detail}")
 
@@ -558,7 +568,7 @@ class MCPClient:
             if expected is not None and data.get("id") != expected:
                 logger.debug(
                     "MCP '%s': skipped a reply to id %r while waiting for %r",
-                    self.server_name, data.get("id"), expected,
+                    self.server_name, self._mask(data.get("id")), expected,
                 )
                 continue
             return line
@@ -596,7 +606,7 @@ class MCPClient:
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
-                    detail = exc.response.text.strip().replace("\n", " ")[:400]
+                    detail = self._mask.text(exc.response.text).strip().replace("\n", " ")[:400]
                 except Exception:
                     pass
             suffix = f" — response: {detail}" if detail else ""

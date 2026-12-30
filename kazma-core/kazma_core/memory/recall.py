@@ -71,6 +71,7 @@ from kazma_core.memory.limits import (
     RECALL_OTHER_STEP,
 )
 from kazma_core.memory.vector_engine import BELIEF_ACTIVE_SQL, RECALLABLE_TIERS
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -1327,7 +1328,7 @@ def _recall(
             _bump_access(conn, beliefs, episodes)
         return result
     except Exception as exc:
-        logger.warning("[recall] failed — returning empty", exc_info=True)
+        logger.warning("[recall] failed — returning empty: %s", error_for_log(exc))
         # Surface the failure to the health system so the Dashboard can
         # flag "DEGRADED — recall failures detected" instead of the
         # operator inferring amnesia from empty results.
@@ -1456,7 +1457,7 @@ def _recall_postgres_primary(
             beliefs=beliefs, episodes=episodes, summaries=_local_summaries(query, tenant_id),
         )
     except Exception as exc:
-        logger.warning("[recall] postgres-primary search failed: %s", exc)
+        logger.warning("[recall] postgres-primary search failed: %s", error_for_log(exc))
         try:
             from kazma_core.memory.health import mark_recall_degraded
 
@@ -1552,13 +1553,19 @@ def _candidate_shown(user_text: Any, assistant_text: Any, summary_text: Any, *, 
     """:func:`_shown` as a :class:`_Candidate`'s fields."""
     who = _who(metadata, user_text or assistant_text)
     text, more = display_parts(user_text, assistant_text, summary_text, who=who)
-    return {"display": text, "more": more, "who": who, "outside": bool(_outside_flag(user_text))}
+    return {"display": text, "more": more, "who": who,
+            "outside": bool(outside_source.episode_sources(metadata, user_text))}
 
 
 def _state_episode_texts(row: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """(match text, display fields) of a mirrored episode, as :func:`_episode_texts` locally."""
     sides = (row.get("user_text"), row.get("assistant_text"), row.get("summary_text"))
-    return match_text(*sides), _shown(*sides, metadata=row.get("metadata_json"))
+    metadata = row.get("metadata_json") or row.get("metadata")
+    shown = _shown(*sides, metadata=metadata)
+    # _mark_outside can add local stamps, but has no row for a mirror-only hit.
+    if outside_source.episode_sources(metadata):
+        shown["outside"] = True
+    return match_text(*sides), shown
 
 
 class _ForgetCheckError(Exception):
@@ -1708,7 +1715,7 @@ def _pg_primary_episodes(
                 content=match_text(row.get("user_text"), row.get("assistant_text"),
                                    row.get("summary_text")),
                 **_candidate_shown(row.get("user_text"), row.get("assistant_text"),
-                                   row.get("summary_text"), metadata=row.get("metadata_json")),
+                                   row.get("summary_text"), metadata=row.get("metadata_json") or row.get("metadata")),
                 # The reranker reads what the local path gives it (W3), as it
                 # read it before lines were labelled by source (C1: a label
                 # moves no line).
@@ -4411,7 +4418,7 @@ def _episode_word_fallback(
             params,
         ).fetchall()
     except sqlite3.Error as exc:
-        logger.warning("[recall] episode keyword fallback failed: %s", exc, exc_info=True)
+        logger.warning("[recall] episode keyword fallback failed: %s", error_for_log(exc))
         return []
     hits: list[RecallHit] = []
     for r in rows:

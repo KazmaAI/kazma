@@ -151,6 +151,43 @@ def test_chat_switches_before_store(monkeypatch):
             assert store.forget.called is body.get("forget_past", False)
 
 
+def test_memory_card_settings(monkeypatch):
+    from kazma_core import config_store
+    from kazma_ui.routes_direct.settings import register_settings_routes
+
+    store = config_store._InMemoryStore(writable=True)
+    monkeypatch.setattr(config_store, "get_config_store", lambda: store)
+    monkeypatch.setattr("kazma_ui.auth.admin_decision", lambda request: "ok")
+    app = FastAPI()
+    register_settings_routes(SimpleNamespace(app=app))
+    url = "/api/settings/memory/merge-kb"
+    with TestClient(app) as client:
+        store.set("memory.v2.merge_knowledge_into_chat", 2)  # read as the chat reads it: on
+        assert client.get(url).json()["merge_knowledge_into_chat"] is True
+        store.set("memory.v2.merge_knowledge_into_chat", "false")
+        current = client.get(url).json()
+        assert current["merge_knowledge_into_chat"] is False
+        for field in ("merge_knowledge_into_chat", "smart_search", "explain_recall"):
+            for value in ("false", " On ", "0", "YES", "no", "1", "off", "true", "", True, False):
+                response = client.put(url, json={field: value})
+                assert response.status_code == 200, response.text
+                current[field] = value in (" On ", "YES", "1", "true", True)
+                assert response.json() == {"ok": True, **current}
+                assert client.get(url).json() == current
+        current["max_pages"] = 42
+        assert client.put(url, json={"max_pages": 42}).json() == {"ok": True, **current}
+        for field, bad in (("unknown_switch", True), ("smart_search", "maybe"), ("max_pages", False)):
+            response = client.put(url, json={"explain_recall": True, field: bad})
+            assert response.status_code in (400, 422) and field in response.json()["error"]
+            assert client.get(url).json() == current
+        # A read can fail independently of a successful write.
+        monkeypatch.setattr(store, "snapshot", config_store._InMemoryStore().snapshot)
+        assert client.get(url).status_code == 503
+        response = client.put(url, json={"smart_search": True})
+        assert response.status_code == 503 and response.json()["saved"] is True
+        assert store.get("knowledge.smart_search") is True
+
+
 def test_switch_routes(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
@@ -173,6 +210,9 @@ def test_switch_routes(monkeypatch):
     from kazma_ui.swarm_panel import routes_general, routes_tasks
 
     store = Mock()
+    store.snapshot.return_value = {}
+    store.get.return_value = None
+    store.batch_set.side_effect = len
     monkeypatch.setattr(config_store, "get_config_store", lambda: store)
     monkeypatch.setattr(settings_validation, "validate_setting", lambda k, v: (v, "knowledge"))
     monkeypatch.setattr(memory_api, "_conn", store.connection)
@@ -241,6 +281,9 @@ def test_switch_routes(monkeypatch):
                     body.update(extras.get(name, {}))
                     store.reset_mock()
                     r = client.request(method, "/api/" + path, json=body)
+                    if name == "_settings_memory_merge_kb_put" and value in ("false", "0", "off", "true"):
+                        # Only this route also takes the settings reader's written switches.
+                        body[field] = value = value == "true"
                     if name == "a2a" and value is None:
                         assert r.json()["error"]["code"] == -32010
                         body["params"]["configuration"] = None

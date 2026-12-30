@@ -49,6 +49,7 @@ _INLINE_IMAGE_MIMES = frozenset(
 
 # Where over-cap / non-image attachments are persisted so the agent can
 # open them with file_read. Relative to CWD, matching tools/image_gen.py.
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.paths import data_dir as _data_dir
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
@@ -375,7 +376,7 @@ def build_user_content(
                 data = _fetch_attachment_url(att.url)
             except Exception as exc:  # noqa: BLE001 — network is best-effort
                 logger.warning(
-                    "[attachments] failed to fetch %s: %s", att.url, exc
+                    "[attachments] failed to fetch %s: %s", words_for_log(att.url), error_for_log(exc)
                 )
                 text_parts.append(
                     f"[Attached: {file_label(att.filename or att.url)} — fetch failed]"
@@ -386,7 +387,7 @@ def build_user_content(
             if total_attachment_bytes + len(data) > MAX_TOTAL_ATTACHMENT_BYTES:
                 logger.warning(
                     "[attachments] aggregate attachment byte limit exceeded at %s",
-                    att.filename or att.url,
+                    att.filename or words_for_log(att.url),
                 )
                 text_parts.append(
                     f"[Attached: {file_label(att.filename or att.url or att.kind)} — skipped: "
@@ -409,7 +410,7 @@ def build_user_content(
             logger.info(
                 "[attachments] active model is text-only — downgrading "
                 "image %s to file reference (no image_url)",
-                att.filename or att.url,
+                att.filename or words_for_log(att.url),
             )
 
         if is_inlinable_image and data is not None:

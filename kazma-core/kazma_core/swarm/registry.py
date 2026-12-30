@@ -21,6 +21,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
+
 __all__ = ["WorkerEntry", "WorkerRegistry", "default_registry_path", "get_worker_registry"]
 
 logger = logging.getLogger(__name__)
@@ -479,7 +481,7 @@ class WorkerRegistry:
                 if result:
                     logger.info(
                         "[WorkerRegistry] Unified routing: %s → %s",
-                        task_description[:60],
+                        words_for_log(task_description),
                         [e.name for e in result],
                     )
                     return result
@@ -491,7 +493,7 @@ class WorkerRegistry:
         if generalists:
             logger.info(
                 "[WorkerRegistry] No specialist via unified routing — falling back to generalists for %r: %s",
-                task_description[:60],
+                words_for_log(task_description),
                 [g.name for g in generalists],
             )
             return generalists

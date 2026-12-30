@@ -73,6 +73,7 @@ def _soak(work: Path, report: Path, *extra: str, record: bool = False) -> tuple[
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(spaces_soak, "_write_report", recorded)
+            mp.setenv("KAZMA_MEMORY_STATE_DB", str(report.with_suffix(".db")))  # the soak keeps to its own folder
             code = spaces_soak.main(argv)
     return code, json.loads(report.read_text(encoding="utf-8"))
 
@@ -604,7 +605,7 @@ def test_a_short_soak_on_postgres_is_healthy(tmp_path, soak_database):
     it was found."""
     code, report = _soak(tmp_path / "work", tmp_path / "report.json", "--cycles", "1",
                          "--database-url-from", "KAZMA_SPACES_SOAK_DATABASE_URL")
-    assert code == 0 and report["healthy"], report["violations"][:10]
+    assert code == 0 and report["healthy"], json.dumps(report["violations"][:10], indent=1)
     assert report["database"] == "postgres"
     stores = report["last_check"]["stores"]
     assert stores.get("postgres:kazma_swarm_tasks", {}).get("marked_rows"), sorted(stores)

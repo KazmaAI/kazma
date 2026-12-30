@@ -50,6 +50,7 @@ from kazma_core.agent.task_ledger import (
 from kazma_core.llm_provider import LLMProvider
 from kazma_core.llm_stream import invoke_llm_chat
 from kazma_core.memory.local_model import saw_turn, turn_route
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import bound_asker, space_of_state
 from kazma_core.summarizer import _normalize_msg
 from kazma_core.turn_notes import note_kind, opens_with
@@ -842,6 +843,7 @@ async def supervisor_node(
                         messages,
                         keep_last_n_user_turns=1,
                         keep_assistant_prose=(_intent_mode == "shift_inferred"),
+                        receipts=state.get("tool_results"),
                     )
                     _stubbed_segments = max(0, _pre_stub_n - len(messages))
             except Exception:
@@ -856,7 +858,7 @@ async def supervisor_node(
             intent_patch["task_goal_summary"] = (_store_focus or last_user_content)[:240]
             logger.info(
                 "[Supervisor] intent_mode=cleanup recall=%r (no session_boost)",
-                (_recall_query or "")[:80],
+                words_for_log(_recall_query),
             )
         elif _store_intent or _multi_part:
             _store_focus = extract_store_focus_query(last_user_content)
@@ -875,7 +877,7 @@ async def supervisor_node(
             logger.info(
                 "[Supervisor] intent_mode=%s recall=%r (no session_boost)",
                 "multi_part" if _multi_part else "store",
-                (_recall_query or "")[:80],
+                words_for_log(_recall_query),
             )
         elif _is_continue:
             prev_users = prior_substantive_user_texts(
@@ -887,7 +889,7 @@ async def supervisor_node(
                 intent_patch["task_goal_summary"] = _recall_query[:240]
                 logger.info(
                     "[Supervisor] intent_mode=continue phrase=%r expanded_recall from %d prior user turns",
-                    last_user_content[:40],
+                    words_for_log(last_user_content),
                     len(prev_users[-3:]),
                 )
             # Keep open focus; only re-open if we were idle/completed.
@@ -1001,8 +1003,7 @@ async def supervisor_node(
                                 _led_store.save(_ledger)
                             logger.info(
                                 "[Supervisor] ledger binding: %r -> %r",
-                                (last_user_content or "")[:40],
-                                str(_led_res.get("next_action", ""))[:80],
+                                words_for_log(last_user_content), words_for_log(_led_res.get("next_action")),
                             )
                             return _format_ledger_block(_ledger, binding=str(_led_res["binding"])), False, False, 0
                         if _led_res["mode"] == "post_clarify":
@@ -1070,14 +1071,12 @@ async def supervisor_node(
             messages.insert(_ins, {"role": "system", "content": _prio})
 
         if iteration == 0:
-            from kazma_core.observability.log_words import words_for_log
-
             logger.info(
                 "[Supervisor] intent_mode=%s task_status=%s session_boost=%s recall_q=%r",
                 _intent_mode,
                 intent_patch.get("task_status", _prev_status),
                 _recall_session_id is not None,
-                words_for_log(_recall_query, 80),
+                words_for_log(_recall_query),
             )
         # Mid-turn ReAct: keep prior focus fields; do not re-supersede from the
         # same user message re-read as "latest" after tool messages.
@@ -1576,11 +1575,8 @@ async def supervisor_node(
                 # framework audit's F13, decision 13): a tally is not a
                 # procedure, and it cost tokens on every call. They stay for
                 # memory health (memory/procedural.py).
-            except Exception:
-                logger.warning(
-                    "[Supervisor] V2 recall failed — skipping memory injection",
-                    exc_info=True,
-                )
+            except Exception as exc:
+                logger.warning("[Supervisor] V2 recall failed — skipping memory injection: %s", error_for_log(exc))
                 if _recall_started is not None and not _recall_kept:
                     await _record_turn_recall(_recall_turn_key(state, messages), state, None, _recall_started,
                                               error=True)
@@ -2132,7 +2128,7 @@ async def supervisor_node(
                             "[Supervisor] LLM call attempt %d/%d failed: %s (retrying in %ds)",
                             attempt,
                             cfg["max_attempts"],
-                            exc,
+                            error_for_log(exc),
                             wait_time,
                         )
                         import asyncio
@@ -2183,7 +2179,7 @@ async def supervisor_node(
                             "(retrying in %ds)",
                             attempt,
                             cfg["max_attempts"],
-                            exc,
+                            error_for_log(exc),
                             wait_time,
                         )
                         import asyncio
@@ -2295,7 +2291,7 @@ async def supervisor_node(
                     logger.warning(
                         "[Failover] model '%s' also failed: %s (cooldown %.0fs)",
                         fb_model,
-                        fb_exc,
+                        error_for_log(fb_exc),
                         ns.failover.cooldown_seconds,
                     )
             return None
@@ -2331,7 +2327,7 @@ async def supervisor_node(
                 logger.warning("[Supervisor] could not mark the memory changes told; the next turn tells them again",
                                exc_info=True)
     except Exception as exc:
-        logger.error("[Supervisor] LLM call failed after retries: %s", exc)
+        logger.error("[Supervisor] LLM call failed after retries: %s", error_for_log(exc))
         from kazma_core.agent.content_refusal import person_text
         from kazma_core.retry import friendly_llm_error
 
@@ -2655,7 +2651,7 @@ async def supervisor_node(
                     thread_id=str(state.get("thread_id") or ""),
                 )
             except Exception as nudge_exc:
-                logger.warning("[Supervisor] Nudge retry failed: %s — routing to synthesis fallback", nudge_exc)
+                logger.warning("[Supervisor] Nudge retry failed: %s — routing to synthesis fallback", error_for_log(nudge_exc))
                 await _record_call_failure(nudge_exc, nudge_started)
             else:
                 _under_steps, _task_spent = await _account_call(
@@ -2885,7 +2881,7 @@ async def supervisor_node(
             "[Supervisor] Tool LOOP detected (iteration=%d, sig=%s…) — "
             "breaking to respond with loop-notice",
             iteration,
-            _loop_sig[:80],
+            _loop_sig.partition(":")[0],
         )
         _loop_synth = [
             {

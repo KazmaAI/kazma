@@ -219,8 +219,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "memory.page.connect_merge": {"en": "Join into one", "ar": "ادمجهما في واحد"},
     "memory.page.connect_merge_hint": {
-        "en": "From and To are the same thing: move every fact of From to To. This cannot be undone.",
-        "ar": "«من» و«إلى» شيء واحد: انقل كل حقائق «من» إلى «إلى». لا يمكن التراجع عن هذا.",
+        "en": "Join the first name into the second. This cannot be undone.",
+        "ar": "ادمج الاسم الأول في الثاني. لا يمكن التراجع عن هذا.",
     },
     "memory.page.connect_clear": {"en": "Clear", "ar": "مسح"},
     "memory.page.connect_relations_in_use": {"en": "Relations already used:", "ar": "علاقات مستخدمة من قبل:"},
@@ -235,8 +235,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "memory.page.merge_confirm_title": {"en": "Join into one? This cannot be undone", "ar": "دمج في واحد؟ لا يمكن التراجع"},
     "memory.page.merge_confirm": {
-        "en": "Every fact about {from} will move to {to}, and {from} will be removed. This cannot be undone.",
-        "ar": "تنتقل كل الحقائق عن {from} إلى {to}، ويختفي {from}. لا يمكن التراجع عن هذا.",
+        "en": "Move facts from {from} to {to}? Facts with only a shared name stay in place. This cannot be undone.",
+        "ar": "نقل الحقائق من {from} إلى {to}؟ تبقى الحقائق التي لا تذكر سوى اسم مشترك في مكانها. لا يمكن التراجع.",
     },
     "memory.page.merge_confirm_button": {"en": "Join them", "ar": "ادمجهما"},
 
@@ -359,9 +359,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الأشخاص والأماكن والأشياء التي تعرفها كاظمه. أعد تسمية أحدها، أو احمِه، أو احذف اسمًا لا يحمل شيئًا.",
     },
     "memory.page.tab_joins_hint": {
-        "en": "Pairs Kazma thinks are the same thing under two names. Joining moves every fact to one of them "
-              "and cannot be undone.",
-        "ar": "أزواج تظن كاظمه أنها الشيء نفسه باسمين. الدمج ينقل كل الحقائق إلى أحدهما ولا يمكن التراجع عنه.",
+        "en": "You decide whether these names belong together. You can undo a join for a few seconds.",
+        "ar": "قرّر ما إذا كان الاسمان لشيء واحد. يمكنك التراجع عن الدمج لبضع ثوانٍ.",
     },
     "memory.page.tab_tidy_hint": {
         "en": "Clean-ups you can run by hand. Pick the ones you want, then run them.",
@@ -429,16 +428,23 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "memory.page.joins_none": {"en": "No joins to decide.", "ar": "لا يوجد دمج بانتظار قرارك."},
     "memory.page.join_yes": {"en": "Join them", "ar": "ادمجهما"},
     "memory.page.join_yes_hint": {
-        "en": "Move every fact to the second name. Cannot be undone.",
-        "ar": "انقل كل الحقائق إلى الاسم الثاني. لا يمكن التراجع عنه.",
+        "en": "Move the facts that identify the first entry to the second.",
+        "ar": "انقل الحقائق التي تحدد الاسم الأول إلى الثاني.",
     },
     "memory.page.join_no": {"en": "Keep apart", "ar": "أبقهما منفصلين"},
     "memory.page.join_no_hint": {"en": "They are different things; don't ask again", "ar": "هما شيئان مختلفان؛ لا تسأل مجددًا"},
-    "memory.page.join_confirm_title": {"en": "Join them? This cannot be undone", "ar": "دمجهما؟ لا يمكن التراجع"},
+    "memory.page.join_confirm_title": {"en": "Join them?", "ar": "دمجهما؟"},
     "memory.page.join_confirm": {
-        "en": "Every fact about {from} will move to {to}, and {from} will be removed.",
-        "ar": "تنتقل كل الحقائق عن {from} إلى {to}، ويختفي {from}.",
+        "en": "Move facts from {from} to {to}? Facts with only a shared name stay in place.",
+        "ar": "نقل الحقائق من {from} إلى {to}؟ تبقى الحقائق التي لا تذكر سوى اسم مشترك في مكانها.",
     },
+    "memory.page.merge_tier_tier2_vector": {"en": "Similar names", "ar": "اسمان متشابهان"},
+    "memory.page.ambiguous_facts.zero": {"en": "No ambiguous facts.", "ar": "لا توجد حقائق ملتبسة."},
+    "memory.page.ambiguous_facts.one": {"en": "One fact stayed because the name is shared.", "ar": "بقيت حقيقة واحدة لأن الاسم مشترك."},
+    "memory.page.ambiguous_facts.two": {"en": "Two facts stayed because the name is shared.", "ar": "بقيت حقيقتان لأن الاسم مشترك."},
+    "memory.page.ambiguous_facts.few": {"en": "{n} facts stayed because the name is shared.", "ar": "بقيت {n} حقائق لأن الاسم مشترك."},
+    "memory.page.ambiguous_facts.many": {"en": "{n} facts stayed because the name is shared.", "ar": "بقيت {n} حقيقةً لأن الاسم مشترك."},
+    "memory.page.ambiguous_facts.other": {"en": "{n} facts stayed because the name is shared.", "ar": "بقيت {n} حقيقة لأن الاسم مشترك."},
     "memory.page.merge_tier_exact": {"en": "Same name", "ar": "الاسم نفسه"},
     "memory.page.merge_tier_alias": {"en": "Same name written another way", "ar": "الاسم نفسه بكتابة أخرى"},
     "memory.page.merge_tier_vector": {"en": "Very close in meaning", "ar": "قريبان جدًا في المعنى"},

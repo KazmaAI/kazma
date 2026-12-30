@@ -1712,29 +1712,37 @@
             <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:12px;text-align:start;">
                 {{ t('settings.memory_kb_merge_hint') }}
             </p>
-            <div style="display:flex;flex-direction:column;align-items:flex-start;gap:12px;width:100%;">
+            <p role="status" x-show="!memoryKbSaved && memoryKbBusy" x-cloak>{{ t('common.loading') }}</p>
+            <div class="notice tone-warning" x-show="!memoryKbSaved && !memoryKbBusy" x-cloak>
+                <span role="alert">{{ t('settings.memory_kb_load_failed') }}</span>
+                <button type="button" class="btn btn-secondary btn-sm" @click="loadMemoryKbMerge()">{{ t('spaces.refused.try_again') }}</button>
+            </div>
+            {# While it saves, a click is stopped. Disabling the controls would take the keyboard's place away. #}
+            <fieldset x-show="memoryKbSaved !== null" x-cloak :disabled="!memoryKbSaved" :aria-busy="memoryKbBusy ? 'true' : 'false'"
+                      @click.capture="if (memoryKbBusy) $event.preventDefault()"
+                      class="flex flex-col items-start" style="border:0;padding:0;margin:0;min-width:0;gap:12px;width:100%;">
                 {% if install_settings_here() %}
-                <form @submit.prevent="saveMemoryKbMerge(true)" class="flex items-center gap-2 flex-wrap">
-                    <span role="status" x-show="invalidKnowledgeLimit" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
+                <form @submit.prevent="saveMemoryKbMerge('max_pages')" class="flex items-center gap-2 flex-wrap">
+                    <span role="status" x-show="memoryKbSaved?.max_pages === null" x-cloak>{{ t('knowledge.invalid_limit') }}</span>
                     <label for="knowledge-max-pages">{{ t('knowledge.install_limit') }}</label>
                     <input id="knowledge-max-pages" type="number" class="form-input" style="width:8rem;"
-                        min="1" step="1" :max="knowledgePageCeiling" required x-model.number="knowledgeMaxPages">
-                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="!knowledgePageCeiling">{{ t('knowledge.save_limit') }}</button>
+                        min="1" step="1" :max="memoryKb.page_ceiling" required x-model.number="memoryKb.max_pages">
+                    <button type="submit" class="btn btn-secondary btn-sm" :disabled="memoryKb.max_pages === memoryKbSaved?.max_pages">{{ t('knowledge.save_limit') }}</button>
                 </form>
                 {% endif %}
                 <label for="mem-merge-kb" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryMergeKb" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-merge-kb" x-model="memoryKb.merge_knowledge_into_chat" @change="saveMemoryKbMerge('merge_knowledge_into_chat')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_inject') }}</span>
                 </label>
                 <label for="mem-smart-search" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memorySmartSearch" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-smart-search" x-model="memoryKb.smart_search" @change="saveMemoryKbMerge('smart_search')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_kb_smart_search') }}</span>
                 </label>
                 <label for="mem-explain-recall" class="toggle-row" style="margin:0;max-width:520px;">
-                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryExplainRecall" @change="saveMemoryKbMerge()"><span class="toggle-slider"></span></span>
+                    <span class="toggle"><input type="checkbox" id="mem-explain-recall" x-model="memoryKb.explain_recall" @change="saveMemoryKbMerge('explain_recall')"><span class="toggle-slider"></span></span>
                     <span>{{ t('settings.memory_explain_recall') }}</span>
                 </label>
-            </div>
+            </fieldset>
             <p style="font-size:0.72rem;color:var(--text-muted);margin-top:10px;text-align:start;">
                 {{ t('settings.memory_kb_smart_search_hint') }}
             </p>
@@ -4862,7 +4870,13 @@
          TAB 14: VOICE SETTINGS
          ═══════════════════════════════════════════════════════════════ -->
     <div x-show="tab === 'voice'" x-transition x-cloak>
-        <div class="settings-group mb-6">
+        <p role="status" x-show="!voiceSaved && voiceBusy" x-cloak>{{ t('common.loading') }}</p>
+        <div class="notice tone-warning" x-show="!voiceSaved && !voiceBusy" x-cloak>
+            <span role="alert">{{ t('settings.voice_load_failed') }}</span>
+            <button type="button" class="btn btn-secondary btn-sm" @click="loadVoiceSettings()">{{ t('spaces.refused.try_again') }}</button>
+        </div>
+        <fieldset class="settings-group mb-6" x-show="voiceSaved !== null" x-cloak :disabled="!voiceSaved"
+                  :aria-busy="voiceBusy ? 'true' : 'false'">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
                 <div>
                     <h3 style="margin:0;">{{ t('voice.title') }}</h3>
@@ -4874,7 +4888,7 @@
                     </p>
                 </div>
                 <label class="toggle" style="scale: 1.2;" title="{{ t('voice.title') }}">
-                    <input type="checkbox" x-model="voiceForm.enabled" aria-label="{{ t('voice.title') }}" @change="saveVoiceSettings()">
+                    <input type="checkbox" x-model="voiceForm.enabled" aria-label="{{ t('voice.title') }}" @change="saveVoiceSettings('enabled')">
                     <span class="toggle-slider"></span>
                 </label>
             </div>
@@ -4893,7 +4907,7 @@
                         </p>
                     </div>
                     <label class="toggle" style="flex-shrink:0; scale: 1.1;" title="{{ t('voice.tts_reply_title') }}">
-                        <input type="checkbox" x-model="voiceForm.tts_reply" aria-label="{{ t('voice.tts_reply_title') }}" @change="saveVoiceSettings()">
+                        <input type="checkbox" x-model="voiceForm.tts_reply" aria-label="{{ t('voice.tts_reply_title') }}" @change="saveVoiceSettings('tts_reply')">
                         <span class="toggle-slider"></span>
                     </label>
                 </div>
@@ -4917,7 +4931,7 @@
 
                         <div style="margin-bottom:16px">
                             <label class="toggle-row">
-                                <span class="toggle"><input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable" aria-describedby="voice-cloud-help" @change="saveVoiceSettings()"><span class="toggle-slider"></span></span>
+                                <span class="toggle"><input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable" aria-describedby="voice-cloud-help" @change="saveVoiceSettings('cloud_when_local_unavailable')"><span class="toggle-slider"></span></span>
                                 <span>{{ t('voice.cloud_when_local_unavailable') }}</span>
                             </label>
                             <p id="voice-cloud-help" class="form-help">{{ t('voice.cloud_help') }}</p>
@@ -4941,7 +4955,7 @@
 
                         <div class="form-group" x-show="sttModelType === 'custom'" style="margin-top:8px;" x-cloak>
                             <label for="f-voice-form-stt-model">{{ t('voice.stt_custom_id') }}</label>
-                            <input id="f-voice-form-stt-model" type="text" class="form-input" x-model="voiceForm.stt_model" placeholder="e.g. openai/whisper-large-v3" @change="saveVoiceSettings()">
+                            <input id="f-voice-form-stt-model" type="text" class="form-input" x-model="voiceForm.stt_model" placeholder="e.g. openai/whisper-large-v3" @change="saveVoiceSettings('stt_model')">
                             <p class="form-help" style="margin-top:4px;">{{ t('voice.stt_custom_help') }}</p>
                         </div>
 
@@ -4949,11 +4963,11 @@
                            (faster-whisper, a local whisper.cpp) needs it, and the operator's
                            install had one pointed at 127.0.0.1:9000 with no way to see or
                            change it here. #}
-                        <div class="form-group" x-show="voiceForm.stt_provider !== 'openai' || voiceForm.stt_base_url" style="margin-top:8px;" x-cloak>
+                        <div class="form-group" x-show="voiceForm.stt_provider !== 'openai' || voiceSaved?.stt_base_url || voiceForm.stt_base_url" style="margin-top:8px;" x-cloak>
                             <label for="f-voice-form-stt-base-url">{{ t('voice.stt_base_url') }}</label>
                             <input id="f-voice-form-stt-base-url" type="text" class="form-input" x-model="voiceForm.stt_base_url"
                                    placeholder="http://127.0.0.1:9000/v1"
-                                   @change="saveVoiceSettings()">
+                                   @change="saveVoiceSettings('stt_base_url')">
                             <p class="form-help" style="margin-top:4px;">
                                 {{ t('voice.stt_base_help') }}
                             </p>
@@ -4967,7 +4981,7 @@
                             <input id="f-voice-form-stt-api-key" type="password" class="form-input" x-model="voiceForm.stt_api_key"
                                    placeholder="{{ t('settings.keep_stored_key') }}"
                                    autocomplete="new-password"
-                                   @change="saveVoiceSettings()">
+                                   @change="saveVoiceSettings('stt_api_key')">
                             <p class="form-help" style="margin-top:4px;">
                                 {{ t('settings.stored_in_vault_hint') | safe }}
                             </p>
@@ -5001,7 +5015,7 @@
                         </div>
                         <div class="form-group" x-show="sttLanguageType === 'custom'" style="margin-top:8px;" x-cloak>
                             <label for="f-voice-form-stt-language">{{ t('voice.stt_language_code') }}</label>
-                            <input id="f-voice-form-stt-language" type="text" class="form-input" x-model="voiceForm.stt_language" translate="no" placeholder="ISO-639-1, e.g. ar" @change="saveVoiceSettings()">
+                            <input id="f-voice-form-stt-language" type="text" class="form-input" x-model="voiceForm.stt_language" translate="no" placeholder="ISO-639-1, e.g. ar" @change="saveVoiceSettings('stt_language')">
                         </div>
                     </div>
 
@@ -5015,7 +5029,7 @@
                         <div class="form-group">
                             {{ list_retry('voiceModels', 'settings.voices_load_failed', 'loadVoiceModels') }}
                             <label for="f-voice-form-tts-provider">{{ t('voice.tts_provider') }}</label>
-                            <select id="f-voice-form-tts-provider" class="form-select" x-model="voiceForm.tts_provider" @change="saveVoiceSettings(); loadVoiceModels()">
+                            <select id="f-voice-form-tts-provider" class="form-select" x-model="voiceForm.tts_provider" @change="saveVoiceSettings('tts_provider')">
                                 {# A saved provider its maker stopped is shown as saved, never offered. #}
                                 <template x-for="provider in ttsProviderChoices()" :key="provider">
                                     <option :value="provider" x-text="provider" translate="no" :disabled="!voiceProviders.tts.includes(provider)"></option>
@@ -5046,7 +5060,7 @@
                         <div x-show="ttsVoiceType === 'auto'" x-cloak>
                             <div class="form-group">
                                 <label for="f-voice-form-tts-voice-en">{{ t('settings.english_voice') }}</label>
-                                <select id="f-voice-form-tts-voice-en" class="form-select" x-model="voiceForm.tts_voice_en" @change="saveVoiceSettings()">
+                                <select id="f-voice-form-tts-voice-en" class="form-select" x-model="voiceForm.tts_voice_en" @change="saveVoiceSettings('tts_voice_en')">
                                     <option value="">{{ t('settings.voice_default', voice='en-US-AriaNeural') }}</option>
                                     <template x-for="model in latinVoices()" :key="'en-' + model">
                                         <option :value="model" x-text="model"></option>
@@ -5055,7 +5069,7 @@
                             </div>
                             <div class="form-group">
                                 <label for="f-voice-form-tts-voice-ar">{{ t('settings.arabic_voice') }}</label>
-                                <select id="f-voice-form-tts-voice-ar" class="form-select" x-model="voiceForm.tts_voice_ar" @change="saveVoiceSettings()">
+                                <select id="f-voice-form-tts-voice-ar" class="form-select" x-model="voiceForm.tts_voice_ar" @change="saveVoiceSettings('tts_voice_ar')">
                                     <option value="">{{ t('settings.voice_default', voice='ar-SA-HamedNeural') }}</option>
                                     <template x-for="model in arabicVoices()" :key="'ar-' + model">
                                         <option :value="model" x-text="model"></option>
@@ -5069,14 +5083,14 @@
 
                         <div class="form-group" x-show="ttsVoiceType === 'custom'" style="margin-top:8px;" x-cloak>
                             <label for="f-voice-form-tts-voice">{{ t('voice.tts_custom_id') }}</label>
-                            <input id="f-voice-form-tts-voice" type="text" class="form-input" x-model="voiceForm.tts_voice" placeholder="{{ t('settings.custom_voice_placeholder') }}" @change="saveVoiceSettings()">
+                            <input id="f-voice-form-tts-voice" type="text" class="form-input" x-model="voiceForm.tts_voice" placeholder="{{ t('settings.custom_voice_placeholder') }}" @change="saveVoiceSettings('tts_voice')">
                             <p class="form-help" style="margin-top:4px;">{{ t('voice.tts_custom_help') }}</p>
                         </div>
 
 
                         <div class="form-group">
                             <label for="f-voice-form-tts-output-format">{{ t('voice.audio_format') }}</label>
-                            <select id="f-voice-form-tts-output-format" class="form-select" x-model="voiceForm.tts_output_format" @change="saveVoiceSettings()">
+                            <select id="f-voice-form-tts-output-format" class="form-select" x-model="voiceForm.tts_output_format" @change="saveVoiceSettings('tts_output_format')">
                                 <option value="mp3">{{ t('voice.format_mp3') }}</option>
                                 <option value="wav">{{ t('voice.format_wav') }}</option>
                                 <option value="opus">{{ t('voice.format_opus') }}</option>
@@ -5096,21 +5110,21 @@
                             <label for="f-voice-form-livekit-url">{{ t('settings.livekit_url') }}</label>
                             <input id="f-voice-form-livekit-url" type="text" class="form-input" x-model="voiceForm.livekit_url"
                                    placeholder="wss://your-project.livekit.cloud"
-                                   @change="saveVoiceSettings()">
+                                   @change="saveVoiceSettings('livekit_url')">
                         </div>
                         <div class="form-group">
                             <label for="f-voice-form-livekit-api-key">{{ t('settings.livekit_api_key') }}</label>
                             <input id="f-voice-form-livekit-api-key" type="password" class="form-input" x-model="voiceForm.livekit_api_key"
                                    placeholder="{{ t('settings.keep_stored_key') }}"
                                    autocomplete="new-password"
-                                   @change="saveVoiceSettings()">
+                                   @change="saveVoiceSettings('livekit_api_key')">
                         </div>
                         <div class="form-group">
                             <label for="f-voice-form-livekit-api-secret">{{ t('settings.livekit_api_secret') }}</label>
                             <input id="f-voice-form-livekit-api-secret" type="password" class="form-input" x-model="voiceForm.livekit_api_secret"
                                    placeholder="{{ t('settings.keep_stored_secret') }}"
                                    autocomplete="new-password"
-                                   @change="saveVoiceSettings()">
+                                   @change="saveVoiceSettings('livekit_api_secret')">
                             <p class="form-help" style="margin-top:4px;">
                                 {{ t('settings.livekit_vault_hint') | safe }}
                             </p>
@@ -5118,7 +5132,7 @@
                     </div>
                 </div>
             </div>
-        </div>
+        </fieldset>
     </div>
     {% endif %}
 

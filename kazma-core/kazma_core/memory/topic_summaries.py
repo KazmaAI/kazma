@@ -74,6 +74,7 @@ from kazma_core.memory.limits import turn_key
 from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record
 
 logger = logging.getLogger(__name__)
@@ -970,7 +971,7 @@ async def summarize_period(
             except LLMError as exc:
                 if not await asyncio.to_thread(_summaries_enabled):
                     return await asyncio.to_thread(_pause_week, tenant_id, period_key)
-                logger.warning("[summaries] the model call for %s failed: %s -- retried later", period_key, exc)
+                logger.warning("[summaries] the model call for %s failed: %s -- retried later", period_key, error_for_log(exc))
                 if not mark:
                     return False
                 failed = True  # its local model is there and fails: the other topics do not wait for it
@@ -1066,7 +1067,7 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         except LLMError as exc:
             if not await asyncio.to_thread(_summaries_enabled):
                 return True
-            logger.warning("[summaries] the model call for %s failed: %s -- retried later", summary_id, exc)
+            logger.warning("[summaries] the model call for %s failed: %s -- retried later", summary_id, error_for_log(exc))
             return False
         if not await asyncio.to_thread(_summaries_enabled):
             return True

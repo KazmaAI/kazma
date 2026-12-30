@@ -48,6 +48,7 @@ from kazma_gateway.gateway import (
     RateLimiter,
 )
 from kazma_gateway.adapters.telegram_receive import TELEGRAM_REASONS, message_of, update_kind, where_of
+from kazma_core.observability.log_words import words_for_log
 from kazma_gateway.receive_log import ReceiveLog, logged_text
 from kazma_gateway.sender_rule import LINK_CODE, SenderGate
 from kazma_core.http_tls import shared_ssl_context
@@ -594,7 +595,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                     "committing offset to avoid redelivery loop",
                     update_id,
                     type(exc).__name__,
-                    str(exc)[:200],
+                    words_for_log(exc),
                 )
         self._pending_updates.discard(update_id)
         # Everything strictly below the oldest still-running update is safe to

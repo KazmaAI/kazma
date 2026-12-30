@@ -12,15 +12,41 @@ import logging
 from typing import Any
 
 from fastapi import Depends, Request
+from fastapi.responses import JSONResponse
 from kazma_core.background import spawn_background
-from kazma_core.errors import safe_error
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.errors import refusal_message, safe_error, validation_error
+from kazma_core.settings_validation import SettingRejected, _strict_bool, switch_is_on
 
+from kazma_ui.json_body import InvalidJsonBody, check_switches, invalid_json_response, read_json
 from kazma_ui.rate_limit import rate_limit
-from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["register_settings_routes"]
+
+_MEMORY_SWITCHES = ("merge_knowledge_into_chat", "explain_recall")
+_CARD_SWITCHES = (*_MEMORY_SWITCHES, "smart_search")
+
+
+def _memory_kb_values():
+    from kazma_core.config_store import get_config_store
+    from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _to_bool
+    from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
+    from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING, displayed_page_limit
+
+    # The runtime memory reader can fall back to defaults during an outage.
+    # Settings must distinguish an absent row from an unreadable store.
+    store = get_config_store()
+    memory = store.snapshot("memory.v2")
+    knowledge = store.snapshot("knowledge")
+    return {
+        **{field: _to_bool(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
+           for field in _MEMORY_SWITCHES},
+        "smart_search": switch_is_on(knowledge.get(KB_SMART_SEARCH_KEY)),
+        "max_pages": displayed_page_limit(install=True),
+        "page_ceiling": KB_PAGE_CEILING,
+    }
 
 
 def register_settings_routes(self: Any) -> None:
@@ -28,46 +54,39 @@ def register_settings_routes(self: Any) -> None:
     # ── Phase D: Memory backends Settings API ─────────────────────────
     @self.app.get("/api/settings/memory/merge-kb")
     def _settings_memory_merge_kb_get():
-        from kazma_core.config_store import get_config_store
-        from kazma_core.memory.config import read_memory_cfg
-
-        v2 = (read_memory_cfg() or {}).get("v2") or {}
-        from kazma_core.settings_validation import switch_is_on
-        from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
-        from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING, displayed_page_limit
-
-        # Knowledge smart search lives under knowledge.* (ConfigStore)
-        smart = False
         try:
-            smart = switch_is_on(get_config_store().get(KB_SMART_SEARCH_KEY))
-        except Exception:
-            smart = False
-        return {
-            "merge_knowledge_into_chat": bool(v2.get("merge_knowledge_into_chat", True)),
-            "explain_recall": bool(v2.get("explain_recall", True)),
-            "smart_search": smart,
-            "max_pages": displayed_page_limit(install=True),
-            "page_ceiling": KB_PAGE_CEILING,
-        }
+            return _memory_kb_values()
+        except store_errors() as exc:
+            return JSONResponse({"ok": False, "error": safe_error(exc)}, status_code=503)
+
     @self.app.put("/api/settings/memory/merge-kb")
     async def _settings_memory_merge_kb_put(request: Request):
         # A refusal answers a non-2xx status (Knowledge audit KB-S10): a 200
         # {"ok": false} made the Settings toggles say "saved" over it.
-        from fastapi.responses import JSONResponse
-
-        body = {}
         try:
             body = await read_json(request)
         except InvalidJsonBody:
             return invalid_json_response()
         if not isinstance(body, dict):
             return JSONResponse({"ok": False, "error": "a JSON object is required"}, status_code=422)
-        if (refused := check_switches(body, "merge_knowledge_into_chat", "explain_recall", "smart_search")) is not None:
+        for field, raw in body.items():
+            if field == "max_pages":
+                continue
+            if field not in _CARD_SWITCHES:
+                error = validation_error(ValueError(f"Unknown memory setting: {field!r}"))
+                return JSONResponse({"ok": False, "error": error}, status_code=400)
+            # Only normalize strings. Numeric 0/1 must still fail the JSON check.
+            if isinstance(raw, str):
+                try:
+                    body[field] = _strict_bool(raw)
+                except SettingRejected as exc:
+                    error = f"{field}: {refusal_message(exc)}"
+                    return JSONResponse({"ok": False, "error": error}, status_code=400)
+        if (refused := check_switches(body, *_CARD_SWITCHES)) is not None:
             return refused
         try:
             from kazma_core.config_store import get_config_store
-
-            from kazma_core.settings_validation import SettingRejected, validate_setting
+            from kazma_core.settings_validation import validate_setting
             from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
             from kazma_core.stores.knowledge_ingest import KB_MAX_PAGES_KEY
 
@@ -83,21 +102,25 @@ def register_settings_routes(self: Any) -> None:
                     try:
                         value, category = await asyncio.to_thread(validate_setting, key, body[field])
                     except SettingRejected as exc:
-                        return JSONResponse({"ok": False, "error": safe_error(exc)}, status_code=422)
+                        return JSONResponse({"ok": False, "error": refusal_message(exc)}, status_code=422)
                     items.append((key, value, category))
-            for field in ("merge_knowledge_into_chat", "explain_recall"):
+            for field in _MEMORY_SWITCHES:
                 if field in body:
                     items.append((f"memory.v2.{field}", body[field], "memory"))
 
-            def _save() -> None:
-                if items:
-                    get_config_store().batch_set(items)
+            def _save():
+                if items and get_config_store().batch_set(items) != len(items):
+                    raise RuntimeError("Incomplete memory settings write")
+                try:
+                    return {"ok": True, **_memory_kb_values()}
+                except store_errors() as exc:
+                    # A committed change must not be presented as a refused write.
+                    return JSONResponse({"ok": False, "saved": bool(items), "error": safe_error(exc)}, status_code=503)
 
-            # Off the loop: a settings write is a database round trip.
-            await asyncio.to_thread(_save)
-            return {"ok": True}
+            return await asyncio.to_thread(_save)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": safe_error(exc)}, status_code=500)
+
     # The memory-backend routes below that never await are plain ``def``s:
     # they read config, open databases and probe remote servers, and FastAPI
     # runs a ``def`` in its threadpool instead of on the loop that serves

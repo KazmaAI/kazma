@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
+from kazma_core.db import availability
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +169,7 @@ def archiver_status(dsn: str) -> dict[str, Any]:
     import psycopg
 
     with psycopg.connect(dsn, connect_timeout=5, autocommit=True) as conn:
+        availability.check_connection(conn, dsn)
         mode = conn.execute("SHOW archive_mode").fetchone()[0]
         row = conn.execute(
             "SELECT archived_count, last_archived_wal, extract(epoch FROM last_archived_time), "
@@ -742,8 +744,8 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
         _waiting_after = _segment_waits(status, evidence)
         if _waiting_after is None:
             problem = None
-        elif not owed and previous != _waiting_after:
-            return False
+        elif previous != _waiting_after and (not owed or owed.get("cause") == _OFF):
+            return False  # also just after archiving came on again: its first copy takes minutes
     if not problem:
         if owed:
             detail = (f"Archiving is on again, but you cannot restore to a time after {_at(gap['since'])} until a new "
@@ -759,9 +761,9 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     told, same = _has_any_sink() != bool(held), bool(owed) and owed.get("cause") == evidence.cause
     if told and same and now - float(owed.get("paged_at") or 0) < REMIND_S:
         return False
-    refused = held and not same and held[0].startswith(evidence.cause)
-    detail = "The latest restore time is unknown." if evidence.last_at is None else \
-        f"You can restore the database only up to {_at(evidence.last_at)}."
+    until = min(gap["since"], evidence.last_at) if gap and evidence.last_at else evidence.last_at  # never past a gap
+    detail = f"You can restore the database only up to {_at(until)}." if until else "The latest restore time is unknown."
+    refused = held and not same and held[0].startswith(evidence.cause or detail)
     logger.warning("[backup] WAL archive: %s", problem)
     receipt = _keep_receipt(owed)
     note_outage_page(_STALE, since=owed["since"] if owed else evidence.last_at or now, cause=evidence.cause)
@@ -779,6 +781,8 @@ def _at(when: float) -> str:
 
 def wal_sweep(now: float | None = None) -> str:
     """The maintenance sweep "WAL archive" (see the module docstring)."""
+    if availability.is_away():
+        return "database_away_read_only"
     from kazma_core.db.backend import get_database_url
     from kazma_core.postgres_service import read_record
 
@@ -793,8 +797,12 @@ def wal_sweep(now: float | None = None) -> str:
     from kazma_core.observability.ops_alerts import alert
     from kazma_core.observability.outage_pages import settle_outage_page
 
+    from kazma_core.db.postgres_pool import PostgresUnreachable
+
     try:
         status = archiver_status(dsn)
+    except PostgresUnreachable:
+        return "database_away_read_only"
     except (psycopg.Error, OSError) as exc:
         return f"not read ({type(exc).__name__})"
     evidence = _ArchiveEvidence()

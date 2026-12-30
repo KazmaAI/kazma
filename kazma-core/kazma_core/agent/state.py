@@ -100,6 +100,8 @@ class ToolResult(TypedDict, total=False):
     # missing argument, a policy that refused it): correctable, counted on
     # its own allowance by the loop breaker, never as a hard failure.
     refused: bool
+    # True when nobody knows whether the call took effect (a send cut off).
+    effect_uncertain: bool
 
 
 # ── Scratchpad merge reducer (context-integrity S1-1) ───────────────────

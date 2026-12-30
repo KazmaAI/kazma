@@ -390,7 +390,10 @@ def test_the_users_words_are_filed_and_the_assistants_are_not(beam, private):
     held = _beliefs(store)
     assert ("user", "lives_in", "Lisbon") in held, (held, model.last_user)
     assert not any("dentist" in (obj or "") for _s, _p, obj in held), (held, model.last_user)
-    again = asyncio.run(beam.write_conversation(_home(), "100K", private, beam.pilot.Spend()))
+    with mock.patch("kazma_core.model_registry.get_model_registry") as registry:
+        cached = beam.pilot.CachedModel(model, private / "replies.jsonl")
+        registry.return_value.get_client.return_value = cached
+        again = asyncio.run(beam.write_conversation(_home(), "100K", private, cached.spend))
     assert again["rounds"] == stats["rounds"] and model.calls == 1
     conv = _home()
     question = {"conv": "lisbon", "question": "Where do I live?", "ability": "information_extraction"}

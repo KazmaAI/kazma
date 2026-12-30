@@ -15,7 +15,6 @@ from kazma_core.agent.raw_document_guard import raw_document_refusal
 from kazma_core.agent.graph_helpers import (
     _hitl_message_parts,
     _resolve_tool_timeout,
-    _summarize_args_for_hitl,
     truncate_tool_result,
 )
 from kazma_core.agent.state import (
@@ -25,6 +24,7 @@ from kazma_core.agent.state import (
     ToolResult,
 )
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.observability.log_words import args_for_log, error_for_log, words_for_log
 from kazma_core.spaces.scope import require_space_id, space_of_state
 from kazma_core.summarizer import _normalize_msg
 
@@ -215,7 +215,7 @@ async def _refuse_unrunnable_calls(
         if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
             if reason:
-                logger.info("[ToolWorker] %s refused before approval: %s", name, reason[:120])
+                logger.info("[ToolWorker] %s refused before approval: %s", name, words_for_log(reason))
                 refused.append(ToolResult(
                     tool_call_id=str(tc.get("id") or ""),
                     name=name,
@@ -361,8 +361,7 @@ def _commitment_resolve_gate(
                         logger.error(
                             "[ToolWorker] semantic authz crashed for %s: %s",
                             _tname,
-                            _exc,
-                            exc_info=True,
+                            error_for_log(_exc),
                         )
                         _block_unhealthy(_tname, _tc.get("id"))
                         continue
@@ -1616,11 +1615,9 @@ async def tool_worker_node(
                 _tier = get_tool_tier(tc["name"])
             except Exception:
                 _tier = "unknown"
-            from kazma_core.observability.log_words import args_for_log
-
             logger.info(
                 "[ToolWorker] exec name=%s tier=%s args=%s",
-                tc["name"], _tier, args_for_log(_args, _summarize_args_for_hitl(_args)),
+                tc["name"], _tier, args_for_log(_args),
             )
             # Workbench activity. LangGraph emits no on_tool_* for this
             # worker (it calls the registry directly, not a LangChain tool
@@ -1728,7 +1725,7 @@ async def tool_worker_node(
 
                     _unknown_answers.append(await asyncio.to_thread(_said_unknown))  # the catalog, the plan
                     state["error_message"] = "\n\n".join(_unknown_answers)
-                    logger.error("[ToolWorker] effect withheld for %s: %s", tc["name"], _note)
+                    logger.error("[ToolWorker] effect withheld for %s: %s", tc["name"], error_for_log(exc))
                 else:
                     logger.error(
                         "[ToolWorker] %s timed out after %.0fs — returning tool error",
@@ -1765,6 +1762,7 @@ async def tool_worker_node(
                     is_error=True,
                     duration_ms=duration_ms,
                     outcome="terminal" if uncertain_effect else "error",
+                    effect_uncertain=uncertain_effect,
                 )
             duration_ms = (time.monotonic() - start) * 1000
 
@@ -2278,8 +2276,7 @@ async def tool_worker_node(
             for tc, outcome in zip(safe_tools, gathered):
                 if isinstance(outcome, BaseException):
                     logger.error(
-                        "[ToolWorker] tool %s raised: %s", tc.get("name"), outcome,
-                        exc_info=True,
+                        "[ToolWorker] tool %s raised: %s", tc.get("name"), error_for_log(outcome),
                     )
                     results.append(
                         ToolResult(

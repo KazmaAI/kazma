@@ -467,10 +467,12 @@ async def write_rest(conv: dict[str, Any], tier: str, folder: Path, model: str, 
     cid = conversation_id(conv, index)
     name = safe_id(cid)
     done = folder / "written" / "done" / f"conv-{name}.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
-    if not (folder / "done" / f"conv-{name}.json").is_file():
-        return f"{cid}: its facts are not written (run extract first)"
+    rows = await asyncio.to_thread(history_rows, conv, tier, index=index)
+    _, source = await asyncio.to_thread(pilot.check_store, folder / "done" / done.name, rows)
+    now = await asyncio.to_thread(asked_at, conv, tier)
+    previous, mark = await asyncio.to_thread(pilot.check_store, done, [source], writing=True, now=now)
+    if previous:
+        return previous
     targets = []
     for suffix in (".db", ".ops.db"):
         target = folder / "written" / "stores" / f"conv-{name}{suffix}"
@@ -480,12 +482,11 @@ async def write_rest(conv: dict[str, Any], tier: str, folder: Path, model: str, 
         await asyncio.to_thread(snapshot_copy, folder / "stores" / f"conv-{name}{suffix}", target, read_only=True)
         targets.append(target)
     pilot._STORE.set((str(targets[0]), str(targets[1])))
-    rest = await written.write_rest(targets[0], asked_at(conv, tier), model, tenant_of(tier, cid))
+    rest = await written.write_rest(targets[0], now, model, tenant_of(tier, cid))
     if isinstance(rest, str):
         return f"{cid}: {rest}"
     stats = {"conv": cid, **rest}
-    done.parent.mkdir(parents=True, exist_ok=True)
-    done.write_text(json.dumps(stats, ensure_ascii=False) + "\n", encoding="utf-8")
+    await asyncio.to_thread(pilot.finish_store, done, stats, mark)
     print(f"  conv {cid}: {({k: v for k, v in stats.items() if k not in ('summaries', 'merge')})}", flush=True)
     return stats
 
@@ -580,14 +581,15 @@ async def write_conversation(conv: dict[str, Any], tier: str, folder: Path, spen
     cid = conversation_id(conv, index)
     name = safe_id(cid)
     done = folder / "done" / f"conv-{name}.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
+    rows = (await asyncio.to_thread(history_rows, conv, tier, index=index))[: rounds_limit or None]
+    previous, mark = await asyncio.to_thread(pilot.check_store, done, rows, writing=True)
+    if previous:
+        return previous
     db, ops = folder / "stores" / f"conv-{name}.db", folder / "stores" / f"conv-{name}.ops.db"
     for path in (db, ops):
         for suffix in ("", "-wal", "-shm"):
             Path(str(path) + suffix).unlink(missing_ok=True)
     pilot._STORE.set((str(db), str(ops)))
-    rows = history_rows(conv, tier, index=index)[: rounds_limit or None]
     await asyncio.to_thread(_seed, rows, db, ops)
     by_session: dict[int, str] = {}
     for entry in rows:
@@ -618,8 +620,7 @@ async def write_conversation(conv: dict[str, Any], tier: str, folder: Path, spen
             stats["deep_failed"] += 1
     stats.update(await asyncio.to_thread(pilot.store_counts, db))
     stats["seconds"] = round(time.monotonic() - started)
-    done.parent.mkdir(parents=True, exist_ok=True)
-    done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+    await asyncio.to_thread(pilot.finish_store, done, stats, mark)
     print(f"  conv {cid}: {stats}", flush=True)
     return stats
 
@@ -812,6 +813,13 @@ def build_contexts(items: list[dict[str, Any]], asked: list[dict[str, Any]], fol
     embedder = bench.CachedEmbedder(get_embedder(), data / "cache" / "kazma_vectors.npz",
                                     get_embedding_model_name())
     rows = {conversation_id(c, i): history_rows(c, tier, index=i) for i, c in enumerate(items)}
+    for cid in {q["conv"] for q in asked}:
+        done = folder / "done" / f"conv-{safe_id(cid)}.json"
+        if folder.name == "written":
+            _, source = pilot.check_store(folder.parent / "done" / done.name, rows[cid])
+            pilot.check_store(done, [source], now=asked_at(by_conv[cid], tier))
+        else:
+            pilot.check_store(done, rows[cid])
     embedder.fill([e["row"]["embed_text"] for held in rows.values() for e in held if e["row"]["embed_text"]]
                   + [q["question"] for q in asked])
     shown: dict[str, dict[str, Any]] = {}
@@ -1303,4 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except pilot.StoreMismatch as exc:
+        sys.exit(str(exc))

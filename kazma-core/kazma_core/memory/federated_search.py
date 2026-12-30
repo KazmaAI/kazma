@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -195,7 +196,7 @@ def federated_search(
                 )
                 mem_n += 1
         except Exception as exc:
-            logger.warning("[federated] memory search failed: %s", exc, exc_info=True)
+            logger.warning("[federated] memory search failed: %s", error_for_log(exc))
             from kazma_core.memory.recall import RECALL_FAILED
 
             memory_degraded = f"{RECALL_FAILED}federated_error"
@@ -225,7 +226,7 @@ def federated_search(
             hits.extend(kb_hits)
             kb_n = len(kb_hits)
         except Exception as exc:
-            logger.warning("[federated] knowledge search failed: %s", exc)
+            logger.warning("[federated] knowledge search failed: %s", error_for_log(exc))
             knowledge_error = "knowledge_search_failed"
 
     return {
