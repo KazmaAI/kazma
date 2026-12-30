@@ -28,8 +28,8 @@ list and the pipeline log's discovery and failure lines, so an unread link
   manifest of sources read (:class:`ReadSource`): a page not among them is
   flagged ``not_read``; a passage whose words the page's material (what the
   synthesis was given) does not hold is flagged ``not_supported``, in either
-  language -- a passage in another script than its page is not judged by
-  words, only by having been read;
+  language. Only comparisons with enough text in the same language count.
+  A close match with reversed wording or a changed number is flagged;
 * the model's own Sources list is replaced by one made from the manifest,
   and flagged citations are listed in a section of their own before it, in
   the report's language.
@@ -42,7 +42,9 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+from functools import cache
 from urllib.parse import urlsplit, urlunsplit
 
 import idna
@@ -77,7 +79,7 @@ _UNPARSED = "\x00unparsed\x00"
 _SOURCE_FILE = re.compile(r"(?<![\w-])(?:digest-)?(src-\d+)\.md\b")
 #: Where a section ends: the next second-level heading or a rule.
 _SECTION_END = re.compile(r"^(?:##\s|(?:---\s*$))", re.M)
-#: A passage with fewer content words than this is not judged by its words.
+#: Require this many words on both sides, including words such as "not".
 _JUDGED_TERMS = 4
 #: The share of a passage's content words its page's material must hold.
 _SUPPORT_SHARE = 0.2
@@ -259,8 +261,7 @@ class ReadSource:
 
 @dataclass(frozen=True)
 class Flagged:
-    """A citation the sources read do not back: *cited* (a link or a source
-    file), *reason* (``not_read`` / ``not_supported``) and the passage."""
+    """A citation needing attention, its report_words reason and a bounded excerpt."""
 
     cited: str
     reason: str
@@ -269,12 +270,18 @@ class Flagged:
 
 @dataclass
 class CitationReview:
-    """The checked report text, what was flagged and which sources were cited."""
+    """Count comparisons per occurrence and keep the distinct agreeing URLs.
+
+    Unread links are flagged but have no text comparison. Skipped comparisons
+    have their own reasons and never contribute to checked or agreed.
+    """
 
     text: str
     flagged: list[Flagged] = field(default_factory=list)
     cited: set[str] = field(default_factory=set)
     checked: int = 0
+    agreed: int = 0
+    not_compared: list[Flagged] = field(default_factory=list)
 
 
 def _passages(body: str) -> list[str]:
@@ -296,23 +303,143 @@ def _passages(body: str) -> list[str]:
     return out
 
 
-def _supports(passage: str, material: str) -> bool:
-    """Whether *material* holds enough of *passage*'s content words to back
-    it. A short passage, or one in another script than its material (an
-    Arabic report over English pages), is not judged by words."""
-    from kazma_core.documents.arabic import is_rtl_dominant
-    from kazma_core.memory.query_terms import content_terms, coverage
+_SENTENCE = re.compile(r"(?<=[.!?؟;؛])\s+|\n+")
+#: "It opens in 2031. (link) Trains ...": the link belongs to the sentence before it.
+_LINK_AFTER = re.compile(r"([.!?؟;؛])((?:\s*[(\[]*(?:https?://|(?:digest-)?src-\d+\.md)\S*)+)")
+_THOUSANDS = re.compile(r"(?<=\d)[,٬](?=\d{3}(?!\d))")
+_FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]*?[/\\](?:digest-)?src-\d+\.md\b")
+# Whole words, after fold_for_search. Each row names one axis and its two ends.
+_PAIRS = (
+    ("permit permits permitted allow allows allowed",
+     "forbid forbids forbidden ban bans banned prohibit prohibits prohibited"),
+    ("required mandatory compulsory", "optional"),
+    ("before", "after"), ("more", "less fewer"),
+    ("يسمح تسمح مسموح مسموحه", "يمنع تمنع ممنوع ممنوعه"),
+    ("الزامي الزاميه اجباري اجباريه مطلوب مطلوبه", "اختياري اختياريه"),
+    ("قبل", "بعد"), ("اكثر", "اقل"),
+)
+_SIDE = {word: (axis, sign) for axis, row in enumerate(_PAIRS)
+         for sign, group in enumerate(row) for word in group.split()}
 
-    words = _URL_IN_TEXT.sub(" ", passage)
-    words = _SOURCE_FILE.sub(" ", words)
+
+def _reading(sentence: str) -> tuple[list[str], list[int]]:
+    """Keep negations at the word they modify, even when the index drops them."""
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.clause_subject import _negates
+    from kazma_core.memory.query_terms import text_words
+
+    tokens = text_words(fold_for_search(_THOUSANDS.sub("", sentence)))
+    plain: list[str] = []
+    denied: list[int] = []
+    for i, token in enumerate(tokens):
+        following = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if _negates(token, following, tokens[i - 1] if i else ""):
+            if following in {"only", "just", "فقط"}:
+                continue
+            if token == "cannot":
+                plain.append("can")
+            if plain and plain[-1] in {"does", "do", "did"}:
+                plain.pop()
+            denied.append(len(plain))
+        else:
+            if len(token) >= 6 and token.startswith("ما") and token.endswith("ش"):
+                denied.append(len(plain))
+                token = token[2:-1]
+            elif i and tokens[i - 1] == "ما" and token.endswith("ش"):
+                token = token[:-1]
+            plain.append(token)
+    return plain, denied
+
+
+def _direction(left: list[str], right: list[str], denied: list[int], page_denied: list[int], figures: set[str]) -> str:
+    """A reversal needs the same ordered subject and context. A signal in
+    loosely related wording can withhold agreement but cannot prove conflict."""
+    from kazma_core.memory.event_text import _stem
+
+    if left == right and denied == page_denied:
+        return "agree"
+    if len(left) == len(right):
+        changes = [i for i, (x, y) in enumerate(zip(left, right)) if x != y]
+        if len(denied) + len(page_denied) == 1:
+            at = (denied or page_denied)[0]
+            if at < len(left) and (not changes or (
+                changes == [at] and left[at].isascii() and _stem(left[at]) == _stem(right[at])
+            )):
+                return "opposite"
+        if len(changes) == 1 and denied == page_denied:
+            at = changes[0]
+            x, y = left[at], right[at]
+            if x.isdecimal() and y.isdecimal():
+                return "number"
+            if x in _SIDE and y in _SIDE:
+                axis, sign = _SIDE[x]
+                if _SIDE[y] == (axis, 1 - sign):
+                    return "opposite" if not denied else "unclear"
+    # A qualification after the complete claim ("... but not on Fridays").
+    if right[:len(left)] == left and [i for i in page_denied if i < len(left)] == denied:
+        return "agree"
+    if not denied and page_denied and set(left) <= set(right[:page_denied[0]]):
+        return "agree"
+    if len(denied) != len(page_denied) or (left == right and denied != page_denied):
+        return "unclear"
+    sides = {_SIDE[w] for w in left if w in _SIDE}
+    if any((axis, 1 - sign) in sides for axis, sign in (_SIDE[w] for w in right if w in _SIDE)):
+        return "unclear"
+    # A figure can stand in another sentence of the page than the words do.
+    return "agree" if all(w in figures for w in left if w.isdecimal()) else "unclear"
+
+
+def _page(material: str) -> tuple[str, str, list[tuple[list[str], list[int]]], set[str]]:
+    """A page's own words, their language, its sentences and its figures."""
+    from kazma_core.language_lock import language_by_words
+    from kazma_core.memory.query_terms import content_terms
+    from kazma_core.safety.prompt_fence import fenced_parts
+
+    # The digest's English header, footer and chunk numbers are not evidence.
+    parts = [body for _, _, source, body in fenced_parts(material) if source.startswith("research_digest:")]
+    if parts:
+        material = re.sub(r"(?m)^- \*\*\[\d+\]\*\* ", "", "\n".join(parts)).strip()
+        # digest_research_file can repeat a short page as its own heading.
+        half = material[:len(material) // 2]
+        if material == f"{half} {half}":
+            material = half
+    material = _URL_IN_TEXT.sub(" ", material)
+    if len(material.split()) < _JUDGED_TERMS or len(content_terms(material)) < 2:
+        return "", "", [], set()
+    sentences = [_reading(s) for s in _SENTENCE.split(material) if s.strip()]
+    return material, language_by_words(material), sentences, {w for s, _ in sentences for w in s if w.isdecimal()}
+
+
+def _compare(words: str, passage: str, page: tuple[str, str, list[tuple[list[str], list[int]]], set[str]]) -> str:
+    """What the page says about the sentence *words* of *passage*."""
+    from kazma_core.language_lock import language_by_words
+    from kazma_core.memory.query_terms import content_terms, coverage, normalised_once
+
+    material, language, sentences, figures = page
+    left, denied = _reading(words)
     terms = content_terms(words)
-    if len(terms) < _JUDGED_TERMS or not material.strip():
-        return len(terms) < _JUDGED_TERMS
-    if is_rtl_dominant(words) != is_rtl_dominant(material):
-        return True
-    # The passage as written: an Arabic word of it also meets the page's
-    # word without the preposition or the "my" it carries (query_terms).
-    return coverage(terms, material, asked=words) >= _SUPPORT_SHARE
+    if not material or len(words.split()) < _JUDGED_TERMS or not terms:
+        return "short"
+    if language_by_words(words) != language:
+        return "language"
+    with normalised_once():
+        if coverage(terms, material, asked=words) < _SUPPORT_SHARE:
+            # "This matters for planning (link)." leans on the sentences around it.
+            around = coverage(content_terms(passage), material, asked=passage)
+            return "unclear" if around >= _SUPPORT_SHARE else "not_supported"
+    # Rank without the disputed direction or figure so two conflicting
+    # statements on the same subject tie instead of favouring the claim.
+    wanted = {w for w in left if w not in _SIDE and not w.isdecimal()}
+    best = 0
+    outcomes: set[str] = set()
+    for right, page_denied in sentences:
+        score = len(wanted.intersection(right))
+        if score > best:
+            best = score
+            outcomes.clear()
+        if score == best:
+            outcomes.add(_direction(left, right, denied, page_denied, figures))
+    return outcomes.pop() if len(outcomes) == 1 else "unclear"
 
 
 def _excerpt(passage: str) -> str:
@@ -349,9 +476,14 @@ def _sources_section(sources: list[ReadSource], words: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _flagged_section(flagged: list[Flagged], words: dict[str, str]) -> str:
-    lines = [f"## {words['unbacked']}", ""]
-    for item in flagged:
+def _review_section(review: CitationReview, words: dict[str, str]) -> str:
+    # Why, and how many: an Arabic report over English pages would repeat itself here.
+    why = " · ".join(f"{words[r]}: {n}" for r, n in Counter(f.reason for f in review.not_compared).most_common())
+    line = words["comparison"].format(review.agreed, len(review.not_compared)) + (f" ({why})." if why else ".")
+    lines = [f"## {words['review']}", "", line]
+    if review.flagged:
+        lines += ["", f"### {words['unbacked']}", ""]
+    for item in review.flagged:
         reason = words[item.reason]
         cited = _written_whole(item.cited) if item.cited.lower().startswith(("http://", "https://")) else item.cited
         lines.append(f"- {cited} — {reason}: “{item.passage}”")
@@ -372,28 +504,33 @@ def review_citations(text: str, sources: list[ReadSource], *, words: dict[str, s
         if source.file_key():
             by_file.setdefault(source.file_key(), source)
     review = CitationReview(text="")
-    seen: set[tuple[str, str]] = set()
+    page = cache(_page)  # One digest per page, held only for this review.
     for passage in _passages(body):
-        cited: list[tuple[str, ReadSource | None]] = []
-        for url in urls_in_text(passage):
-            cited.append((url, by_identity.get(page_identity(url))))
-        for match in _SOURCE_FILE.finditer(passage):
-            cited.append((match.group(0), by_file.get(match.group(1))))
-        for name, source in cited:
-            review.checked += 1
-            if source is None:
-                reason = "not_read"
-            elif not _supports(passage, source.material):
-                reason = "not_supported"
-            else:
-                review.cited.add(source.url)
-                continue
-            if (name, reason) not in seen:
-                seen.add((name, reason))
-                review.flagged.append(Flagged(cited=name, reason=reason, passage=_excerpt(passage)))
+        previous = ""
+        for sentence in _SENTENCE.split(_LINK_AFTER.sub(r"\2\1", passage)):
+            prose = _URL_IN_TEXT.sub(" ", sentence)
+            claim = _SOURCE_FILE.sub(" ", _FILE_PATH.sub(" ", prose)).strip(" -*`().<>[]")
+            if claim:
+                previous = claim
+            cited = [(url, by_identity.get(page_identity(url))) for url in urls_in_text(sentence)]
+            cited.extend((m[0], by_file.get(m[1])) for m in _SOURCE_FILE.finditer(prose))
+            for name, source in cited:
+                reason = _compare(previous, _URL_IN_TEXT.sub(" ", passage), page(source.material)) if source else "not_read"
+                if reason == "agree" and source:
+                    review.cited.add(source.url)
+                    review.agreed += 1
+                    review.checked += 1
+                    continue
+                item = Flagged(name, reason, _excerpt(previous))
+                if reason in {"short", "language", "unclear"}:
+                    review.not_compared.append(item)
+                    continue
+                review.checked += source is not None
+                if item not in review.flagged:
+                    review.flagged.append(item)
     parts = [body.rstrip(), ""]
-    if review.flagged:
-        parts += [_flagged_section(review.flagged, words)]
+    if review.agreed or review.not_compared or review.flagged:
+        parts += [_review_section(review, words)]
     parts += [_sources_section(sources, words)]
     if rest.strip():
         parts += [rest.strip(), ""]
