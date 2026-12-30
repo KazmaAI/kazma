@@ -27,6 +27,7 @@ import asyncio
 import importlib.util
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -216,7 +217,8 @@ def test_the_old_chat_scan_keeps_the_forgotten_turn_out_and_scans_its_repeat(mem
         conn.close()
     scanned: list[tuple[int, str]] = []
 
-    def extraction(primary, ops, user, answer, *, session_id, turn, tenant_id, said_by=None, turn_uid=""):
+    def extraction(primary, ops, user, answer, *, turn, turn_uid, now, outside, not_again, **_who):
+        assert now == 0 and not outside and not not_again
         scanned.append((turn, turn_uid))
         return 0
 
@@ -224,5 +226,6 @@ def test_the_old_chat_scan_keeps_the_forgotten_turn_out_and_scans_its_repeat(mem
     session = {"session_id": "s-old", "thread_id": "s-old", "tenant_id": "default", "messages": [
         {"role": "user", "content": q, UID: "uid-first"}, {"role": "assistant", "content": "Noted."},
         {"role": "user", "content": q, UID: "uid-second"}, {"role": "assistant", "content": "Noted again."}]}
-    asyncio.run(scan.scan_session(mem.db, mem.ops, session))
+    with closing(sqlite3.connect(mem.dir / "memory_state.db", check_same_thread=False)) as db:
+        asyncio.run(scan.scan_session(db, mem.ops, session))
     assert scanned == [(2, "uid-second")], scanned
