@@ -195,13 +195,10 @@ def _passages(tool: str, text: str) -> Iterator[tuple[str, str]]:
     elif tool == "memory_read" and spans:
         header = re.match(r"(?:Memory|الذاكرة) (\S+):", text)
         if header:
-            yield header[1], body
+            yield header[1], body.replace("\n\nAssistant: ", " / Assistant: ")  # as the block writes it
     elif tool == "memory_list":
-        for line in body.splitlines():
-            passage, _, tail = line.rpartition(" (")
-            kind, _, mid = tail.removesuffix(")").partition(" ")
-            if line.startswith("- [") and kind in ("conversation", "fact"):
-                yield mid, passage.partition("] ")[2]
+        for words, mid in re.findall(r"^- \[[^\]\n]*\] (.*) \((?:conversation|fact) (\S+)\)$", body, re.M):
+            yield mid, words
 
 
 class MemoryTools:
@@ -241,8 +238,8 @@ class MemoryTools:
         flags = reply if isinstance(reply, dict) else {}
         call.update(characters=len(text), error=bool(flags.get("is_error")), refused=bool(flags.get("refused")))
         hits = [] if call["error"] or call["refused"] else [
-            (mid, words.strip()) for mid, words in _passages(tool_name, text) if mid in self.known]
-        block = self.client.recall_block if self.client else ""
+            (mid, " ".join(words.split())) for mid, words in _passages(tool_name, text) if mid in self.known]
+        block = " ".join(self.client.recall_block.split()) if self.client else ""
         new = {s for _, s in hits if s and s not in block and s not in self.seen}
         call.update(matching_ids=len({mid for mid, _ in hits}), new_passages=len(new))
         self.seen.update(new)

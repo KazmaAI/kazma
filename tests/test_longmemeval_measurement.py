@@ -31,6 +31,7 @@ def test_unmatched(bench, missing):
             assert result["unmatched"] == 1 and result["questions"] == len(rows) - 1
             if len(rows) == 1:
                 assert result["status"] == "nothing to compare"
+    assert bench.noise(run, dict(run, results=[dict(other, id="c")]))["unmatched"] == len(rows) + 1  # different ids
     assert noise["flips"] == 0 and noise["a"] == noise["b"] == 1
     assert tools["lost"]["n"] == 0 and tools["overall"]["n"] == 1
 
@@ -42,10 +43,14 @@ def test_disagreements(bench):
     assert "nothing to compare" in str(bench.model_read_summary([dict(judge=True, judge2=False, read=None)]))
 
 
-@pytest.mark.parametrize("answer,verdict", [("", "yes"), ("نعم", " "), ("yes", "yes and no")])
-def test_unjudged(bench, answer, verdict):
-    row = bench.condition_columns(dict(hypothesis=answer, judged={"j": dict(verdict=verdict)}), "x", "j", None)
-    assert row.get("x_unasked")
+@pytest.mark.parametrize("answer,verdict,calls", [("", "yes", 0), ("نعم", " ", 3), ("نعم", "صح", 2), ("yes", "yes and no", 2)])
+def test_unjudged(bench, answer, verdict, calls):
+    entry, chat = dict(hypothesis=answer), Mock(model="j")
+    chat.ask.return_value = verdict, {}
+    for _ in range(3):  # a paid verdict that can't be read is asked once more, then left alone
+        bench.judge_entry(entry, dict(question_id="a", question_type="", question="?", answer="1"), judge=chat)
+    assert bench._lacking_verdicts({"a": {"x": entry}}, dict(results=[dict(id="a")], conditions=["x"]), "j") == (verdict == " ")
+    assert chat.ask.call_count == calls and bench.condition_columns(entry, "x", "j", None).get("x_unasked")
 
 
 def test_plain_run(bench, tmp_path, monkeypatch):
@@ -64,26 +69,31 @@ def test_plain_run(bench, tmp_path, monkeypatch):
     assert run(["yes", "no"])["answered"] == 0.5
     assert run(["**yes**", "yesterday"])["right"] == ["a"]
     assert run(["Yes.", "yes and no"]) == {"answered": 1.0, "right": ["a"]}
-    assert run(["Yes, it holds the answer", "No, it says 3"]) == {"answered": 0.5, "right": ["a"]}
+    assert run(["Yes, no doubt", "No, it says 3"]) == {"answered": 0.5, "right": ["a"]}
     assert run(["", ""])["answered"] is None
 
 
-@pytest.mark.parametrize("fault", ["blank", "cut", "number", "role", "length", "name", "words", "dropped"])
+@pytest.mark.parametrize("fault", ["blank", "cut", "number", "role", "length", "name", "words", "dropped", "msa", "outage"])
 def test_translation(bench, fault):
     message = dict(role="user", content="Ali called 2 times", has_answer=True)
     oracle = {"a": dict(question="Did Ali call?", answer="2", haystack_session_ids=["s"],
                         haystack_sessions=[[message]])}
     text = {"number": "٣", "words": "مرتين", "blank": " ", "dropped": "استلمت"}.get(fault, "٢")
-    question = dict(question="Did Bob call?" if fault == "name" else "اتصل علي؟", question_msa="هل اتصل علي؟", answer=text)
+    question = dict(question="Did Bob call?" if fault == "name" else "اتصل علي؟", answer=text,
+                    question_msa=" " if fault == "msa" else "هل اتصل علي؟")
     translated = dict(message, content="اتصل علي " + text, role="assistant" if fault == "role" else "user")
-    usage = {"cut_at_limit": int(fault == "cut")}
+    usage = {"error": 429} if fault == "outage" else {"cut_at_limit": int(fault == "cut")}
     held = {"questions": {}, "sessions": {}}
     chat = Mock()
     chat.ask.return_value = json.dumps(question), usage
     bench.translate_question("a", oracle, held, chat)
-    chat.ask.return_value = json.dumps({"messages": [] if fault == "length" else [text]}), usage
+    chat.ask.side_effect = lambda p, **_: (  # a JSON reply cut short: each message is asked for alone
+        "" if fault == "outage" else json.dumps({"messages": [text] * (fault != "length")}) if "messages" in p[-90:] else text, usage)
     bench.translate_session("s", [message], held, chat)
-    assert fault != "length" or not held["sessions"]
+    assert fault != "length" or held["sessions"]["s"][0]["content"] == text
+    assert fault != "msa" or held["questions"]["a"] == dict(question="اتصل علي؟", answer=text)
+    todo = bench.parallel_scope(["a"], oracle, held)  # an outage is work not done yet, never a bad translation
+    assert fault != "outage" or (todo["missing"], todo["missing_questions"]) == (["s"], ["a"])
     if fault in ("cut", "blank"):
         assert not held["questions"] and not held["sessions"]
         assert bench.parallel_scope(["a"], oracle, held)["left_out"]
@@ -94,20 +104,23 @@ def test_translation(bench, fault):
         assert not bench.translate_session("s", [message], old, None)
     if fault in ("words", "dropped"):
         assert scope["kept"] == ["a"] and scope["review"]["a"] == ["a number may stand in words"]
-    else:
+    elif fault != "outage":
         assert not scope["kept"] and scope["left_out"][0]["why"]
+    assert fault != "msa" or bench.translate_question("a", oracle, old, chat) and old["questions"]["a"]["answer"] == text
 
 
 def test_numbers_in_another_form_are_the_same(bench):
-    for original, text in (("$1,500 at 7:30", "١٥٠٠ دولار الساعة ٧:٣٠"), ("1500", "١٬٥٠٠"), ("the 1st", "الأول")):
-        flags, source = set(), dict(role="user", content=original)
+    for original, text in (("$1,500 at 7:30", "١٥٠٠ دولار الساعة ٧:٣٠"), ("1500", "١٬٥٠٠"), ("10,000", "10 آلاف"), ("the 1st", "الأول")):
+        flags, source = set(), dict(role="user", content=original, has_answer=True)
         assert not bench._translation_issue(source, dict(source, content=text), flags)
         assert bool(flags) == (text == "الأول")
+        assert not bench._translation_issue(dict(source, has_answer=False), dict(source, content="٩"), flags) and flags
 
 
 @pytest.mark.parametrize("text", ["I visited Paris twice.", "رحت البحرين مرتين."])
 async def test_calls(bench, text):
     import longmemeval_turn as turn
+    from kazma_core.safety.prompt_fence import fence_untrusted
 
     tools = turn.MemoryTools()
     tools.known = {"e_a"}
@@ -125,3 +138,8 @@ async def test_calls(bench, text):
     assert [c["matching_ids"] for c in (failed, first, second, refused, old)] == [0, 1, 1, 0, 0]
     assert [c["new_passages"] for c in (failed, first, second, refused, old)] == [0, 1, 0, 0, 0]
     assert text not in json.dumps(out, ensure_ascii=False)
+    tools.client = Mock(recall_block=f"- User: {text} / Assistant: ok (memory e_a)")  # shown whole: nothing new
+    page = "Memory e_a: 1-9.\n" + fence_untrusted(f"User: {text}\n\nAssistant: ok", source="memory_read")
+    tools.registry.execute = AsyncMock(return_value=dict(content=page))
+    await tools.execute("memory_read", {})
+    assert (tools.calls[-1]["matching_ids"], tools.calls[-1]["new_passages"]) == (1, 0)

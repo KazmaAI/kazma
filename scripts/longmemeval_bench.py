@@ -597,8 +597,7 @@ def kept_summary(rows: list[dict[str, Any]], *, verdict: str | None = None) -> d
         out["cut"]["all"] = len(cut)
         if verdict:
             judged = [r for r in cut if _measured(r, verdict)]
-            out["cut_comparison"] = _comparison(len(judged), len(cut))
-            out["cut_judged"] = len(judged)
+            out.update(cut_comparison=_comparison(len(judged), len(cut)), cut_judged=len(judged))
             if not judged:
                 return out
             out["cut_wrong"] = {k: sum(1 for r in judged if r["cut"] == k and not r[verdict]) for k in CUT_KINDS}
@@ -1955,11 +1954,12 @@ def judge_entry(entry: dict[str, Any], item: dict[str, Any], *, judge: Any, seco
         raise ValueError("a verdict kept by place names no judge: run tag-judges on this cache first")
     judged = entry.setdefault("judged", {})
     for chat in (judge, second):
-        if chat is None or _judge_word(verdict_of(entry, chat.model)) is not None:
+        held = judged_by(judged, chat.model) if chat else None
+        if chat is None or held and (_judge_word(held.get("verdict")) is not None or "asked_twice" in held):
             continue
         verdict, usage = chat.ask(judge_prompt(item, entry["hypothesis"]), max_tokens=VERDICT_TOKENS + THINKING_ROOM)
-        if usable_verdict(verdict, usage) and _judge_word(verdict) is not None:
-            judged[chat.model] = {"verdict": verdict, "usage": usage}
+        if usable_verdict(verdict, usage):
+            judged[chat.model] = {"verdict": verdict, "usage": usage, **({"asked_twice": True} if held else {})}
 
 
 def usable_verdict(verdict: str, usage: dict[str, Any]) -> bool:
@@ -1996,10 +1996,9 @@ def tag_judges(cache: dict[str, Any], judge: str, judge2: str | None) -> int:
 
 
 def _judge_word(verdict: str | None) -> bool | None:
-    """The judge's first word: "yes", "**Yes.**" and "Yes, it does" are a yes.
-    "yesterday" and "yes and no" are no verdict."""
-    first, *rest = re.findall(r"[^\W\d_]+", str(verdict or "").lower())[:3] or [""]
-    return first == "yes" if first in ("yes", "no") and not {"yes", "no"} - {first} & set(rest) else None
+    """The judge's first word: "**Yes.**" and "Yes, no doubt" are a yes, "yesterday" and "yes and no" no verdict."""
+    found = re.match(r"[\W\d_]*(yes|no)\b(?![^\w/]*(?:/|and|or|but)[^\w/]*(?:yes|no)\b)", str(verdict or "").lower())
+    return found[1] == "yes" if found else None
 
 
 def _says_yes(verdict: str | None) -> bool:
@@ -2675,7 +2674,7 @@ def _lacking_verdicts(cache: dict[str, Any], run: dict[str, Any], model: str) ->
     """How many of *run*'s answers *model* holds no verdict on."""
     return sum(1 for r in run["results"] for c in run["conditions"]
                if str(cache[r["id"]][c].get("hypothesis") or "").strip()
-               and _judge_word(verdict_of(cache[r["id"]][c], model)) is None)
+               and verdict_of(cache[r["id"]][c], model) is None)
 
 
 def _cmd_judge(data: Path, answers: Path, cache_path: Path, judge_model: str, judge2: str | None, base_url: str,
@@ -2729,10 +2728,6 @@ def _cmd_rejudge(answers: Path, cache_path: Path, judge: str, judge2: str | None
     return 0
 
 
-def _second_conditions(row: dict[str, Any]) -> set[str]:
-    return {k.removesuffix("_judge2") for k in row if k.endswith("_judge2")}
-
-
 def judges_agree(results: list[dict[str, Any]]) -> dict[str, Any]:
     """How often the second judge gives the first judge's verdict, per
     condition and overall (the memory plan's W0: the judge is checked).
@@ -2742,20 +2737,17 @@ def judges_agree(results: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     pairs_all = 0
     same_all = 0
-    judged = sorted(set().union(*map(_second_conditions, results)))
-    if judged:
-        out["comparisons"] = {}
+    judged = sorted({k[: -len("_judge2")] for r in results for k in r if k.endswith("_judge2")})
     for c in judged:
         pairs = [(r[c], r[f"{c}_judge2"]) for r in results
                  if _measured(r, c, f"{c}_judge2")]
-        out["comparisons"][c] = _comparison(len(pairs), len(results))
+        out.setdefault("comparisons", {})[c] = _comparison(len(pairs), len(results))
         if pairs:
             same = sum(1 for a, b in pairs if a == b)
             out[c] = round(same / len(pairs), 4)
             pairs_all += len(pairs)
             same_all += same
-    if judged:
-        out.update(_comparison(pairs_all, len(results) * len(judged)))
+    out.update(_comparison(pairs_all, len(results) * len(judged)) if judged else {})
     if pairs_all:
         out["overall"] = round(same_all / pairs_all, 4)
         out["n"] = pairs_all
@@ -2802,7 +2794,7 @@ def pick_model_read(results: list[dict[str, Any]], size: int = MODEL_READ_SIZE) 
     disagree: list[dict[str, str]] = []
     agree: list[dict[str, str]] = []
     for r in results:
-        for c in _second_conditions(r):
+        for c in [k.removesuffix("_judge2") for k in r if k.endswith("_judge2")]:
             # A second verdict held as None was never given (a run stopped
             # at its spend cap): no pair to read, never a disagreement, as in
             # judges_agree (the review of 2 Dec). An unasked answer neither.
@@ -3057,14 +3049,14 @@ def note_translator(held: dict[str, Any], model: str, *, had_questions: bool) ->
 
 def _numbers(text: str) -> Counter[str]:
     text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+    text = re.sub(r"(?<=\d) (?:thousand|ألف|الف|آلاف|الاف)\b", "000", text)
     return Counter(re.findall(r"\d+", re.sub(r"(?<=\d)[,٬،](?=\d{3}(?!\d))", "", text)))
 
 
 def _translation_issue(source: Any, target: Any, review: set[str] | None = None, *, partial: bool = False) -> str:
     """Why a fresh or a cached translation is not whole ("" when it is).
-    With *review* (before scoring) its numbers and names are read too: what
-    was changed is a reason, what may stand in words is only marked there. A
-    paid reply is never thrown away for those. No reason holds source text."""
+    With *review* (before scoring) its numbers and names are read too: one changed
+    in the question, its answer or the evidence is a reason, another is only marked."""
     if isinstance(source, list):
         if not isinstance(target, list) or len(target) != len(source):
             return "message count changed"
@@ -3076,7 +3068,7 @@ def _translation_issue(source: Any, target: Any, review: set[str] | None = None,
         return ""
     if not isinstance(target, dict) or target.get("cut_at_limit"):
         return "invalid or truncated translation"
-    msa = [] if partial and "question_msa" not in target else ["question_msa"]
+    msa = [] if partial else ["question_msa"]
     for field in ["content"] if "role" in source else ["question", "answer", *msa]:
         original, text = str(source[field.removesuffix("_msa")]), target.get(field)
         if not isinstance(text, str) or (original.strip() and not text.strip()):
@@ -3084,7 +3076,7 @@ def _translation_issue(source: Any, target: Any, review: set[str] | None = None,
         if review is None:
             continue
         before, after = _numbers(original), _numbers(text)
-        if before - after and after - before:
+        if before - after and after - before and source.get("has_answer", "role" not in source):
             return f"{field}: number changed"
         if before - after:
             review.add("a number may stand in words")
@@ -3110,7 +3102,7 @@ def translate_question(q: str, oracle: dict[str, dict[str, Any]], held: dict[str
         if current is not None and _translation_issue(oracle[q], current, partial=True):
             del held["questions"][q]
             current = None
-        if current and "question_msa" in current:
+        if current and str(current.get("question_msa") or "").strip():
             return False
         msa_only = current is not None
         fields = {"question": str(oracle[q]["question"])}
@@ -3122,13 +3114,14 @@ def translate_question(q: str, oracle: dict[str, dict[str, Any]], held: dict[str
     with gate:
         _add_usage(held, usage)
         if "error" in usage:
-            return _quarantine(held, "questions", q, "question translation failed")
+            print(f"  {q}: the question was not answered ({usage['error']})", flush=True)
+            return True
         try:
             got = _json_reply(text)
         except (ValueError, KeyError, TypeError):
             return _quarantine(held, "questions", q, "invalid question JSON")
         stored = {**current, "question_msa": got.get("question_msa")} if msa_only else {
-            k: got[k] for k in ("question", "answer", "question_msa") if k in got}
+            k: str(got[k]) for k in ("question", "answer", "question_msa") if str(got.get(k) or "").strip()}
         why = _translation_issue(oracle[q], stored, partial=not msa_only)
         if usage.get("cut_at_limit") or why:
             return _quarantine(held, "questions", q, why or "truncated question reply")
@@ -3185,10 +3178,9 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
     """
     gate = lock or contextlib.nullcontext()
     with gate:
-        cached = held.get("sessions", {})
-        if sid in cached and _translation_issue(messages, cached[sid]):
-            del cached[sid]
-        if sid in cached or sid in (held.get("refused") or {}):
+        if _translation_issue(messages, (held.get("sessions") or {}).get(sid)):
+            (held.get("sessions") or {}).pop(sid, None)
+        if sid in (held.get("sessions") or {}) or sid in (held.get("refused") or {}):
             return False
     out: list[str | None] = [None] * len(messages)
     for part in _chunks(messages):
@@ -3205,12 +3197,11 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
                 got = _json_reply(text)["messages"]
             except (ValueError, KeyError, TypeError):
                 continue
-            if usage.get("cut_at_limit") or not isinstance(got, list) or len(got) != len(part):
-                with gate:
-                    return _quarantine(held, "sessions", sid, "truncated reply or message count changed")
-            for i, translated in zip(part, got, strict=True):
-                out[i] = translated
-            break
+            if (not usage.get("cut_at_limit") and isinstance(got, list) and len(got) == len(part)
+                    and all(str(t or "").strip() or not messages[i]["content"].strip() for i, t in zip(part, got))):
+                for i, translated in zip(part, got, strict=True):
+                    out[i] = str(translated)
+                break
         else:
             alone, alone_refused = _translate_part_alone(messages, part, held, chat, gate=gate)
             if alone is None:
@@ -3218,9 +3209,11 @@ def translate_session(sid: str, messages: list[dict[str, Any]], held: dict[str, 
                     with gate:
                         held.setdefault("refused", {})[str(sid)] = REFUSED_TRANSLATION
                     print(f"  {sid}: {REFUSED_TRANSLATION}", flush=True)
+                elif "error" in usage:  # an outage or a spent cap: work not done yet, never a bad translation
+                    print(f"  {sid}: a part did not come back whole; ask again later", flush=True)
                 else:
                     with gate:
-                        return _quarantine(held, "sessions", sid, "a part did not come back whole; ask again later")
+                        return _quarantine(held, "sessions", sid, "a part did not come back whole")
                 return True
             for i, translated in zip(part, alone, strict=True):
                 out[i] = translated
@@ -3383,8 +3376,8 @@ def parallel_scope(ids: list[str], oracle: dict[str, dict[str, Any]],
     """Which questions ``parallel`` measures.
 
     A question that needs a session the content filter refused is left out,
-    named, with the reason. Invalid translations are also left out. Missing
-    work without a recorded failure still stops the run.
+    named, with the reason. A session that is neither translated nor refused,
+    or a question not asked, stops the run; one not whole is left out too.
     ``kept`` is empty when the run is refused, so a caller cannot measure it.
     """
     questions = held.get("questions") or {}
@@ -4300,11 +4293,10 @@ TURN_TOOLS = FIXTURES / "turn_tools.json"
 
 
 def _export_call(call: dict[str, Any]) -> dict[str, Any]:
-    failed = call.get("error") or call.get("refused")
     return {"tool": call.get("tool"), "arguments": sorted(call.get("arguments") or {}),
             "error": bool(call.get("error")), "refused": bool(call.get("refused")),
             "characters": call.get("characters", call.get("found")),
-            **{k: 0 if failed else call.get(k) for k in ("matching_ids", "new_passages")}}
+            **{k: 0 if call.get("error") or call.get("refused") else call.get(k) for k in ("matching_ids", "new_passages")}}
 
 
 def turn_tools(cache: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
