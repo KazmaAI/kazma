@@ -244,8 +244,10 @@ def test_create_bounds(api):
                   json={"id": "x", "seed_url": "https://e.test/" + "p" * 2040}).status_code == 422
     long_id = c.post("/api/kb/libraries", json={"id": "Long Library " * 12})
     assert long_id.status_code == 200 and len(long_id.json()["library"]["id"]) <= kb_module.MAX_LIBRARY_ID
-    # An id with no letter or digit takes the fallback slug, never an empty id.
-    assert c.post("/api/kb/libraries", json={"id": "!!!"}).json()["library"]["id"] == "library"
+    # A symbol-only name must never address the legacy fallback library.
+    invalid = c.post("/api/kb/libraries", json={"id": "!!!"})
+    assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_library_name"
+    assert not api.store.library_exists("library")
 
 
 def test_the_agent_tool_clamps_top_k(api, monkeypatch):

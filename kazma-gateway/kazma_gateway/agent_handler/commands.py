@@ -1144,14 +1144,14 @@ async def _try_kb_command(
         if len(tokens) < 3:
             await _reply("⚠️ Usage: `/kb add <library_id> <url>`")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
+        lib_id = await asyncio.to_thread(kb_store.library_id_for, tokens[1])  # its space's (S1-13)
         url = tokens[2]
         await _reply(f"⏳ Ingesting page `{url}` into library `{lib_id}`…")
         try:
             from kazma_core.stores.knowledge_ingest import ingest_url
 
             # The library is created once the page was fetched (KB-S09).
-            result = await ingest_url(lib_id, url, name=lib_id)
+            result = await ingest_url(lib_id, url, name=tokens[1])
         except Exception as exc:
             logger.warning("[AgentHandler] /kb add failed: %s", exc)
             await _reply(f"⚠️ Ingest failed: {exc}")
@@ -1172,7 +1172,7 @@ async def _try_kb_command(
         if len(tokens) < 3:
             await _reply("⚠️ Usage: `/kb crawl <library_id> <url> [max_pages]`")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
+        lib_id = await asyncio.to_thread(kb_store.library_id_for, tokens[1])  # its space's (S1-13)
         max_pages = None
         if len(tokens) >= 4:
             try:
@@ -1181,7 +1181,7 @@ async def _try_kb_command(
                 await _reply("⚠️ `max_pages` must be a whole number.")
                 return True
         await _kb_run_crawl(msg, store, manager, thread_id, lib_id, tokens[2],
-                            max_pages=max_pages, kind="site", name=lib_id)
+                            max_pages=max_pages, kind="site", name=tokens[1])
         return True
 
     # ── /kb refresh <id>  (re-crawl from seed_url, background) ──────
@@ -1189,7 +1189,7 @@ async def _try_kb_command(
         if len(tokens) < 2:
             await _reply("⚠️ Usage: `/kb refresh <library_id>`")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
+        lib_id = await asyncio.to_thread(kb_store.library_id_for, tokens[1])  # its space's (S1-13)
         lib = await asyncio.to_thread(kb_store.get_library, lib_id)
         if not lib:
             await _reply(f"⚠️ Library `{lib_id}` not found.")
@@ -1207,7 +1207,7 @@ async def _try_kb_command(
         if len(tokens) < 2:
             await _reply("⚠️ Usage: `/kb status <library_id>`")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
+        lib_id = await asyncio.to_thread(kb_store.library_id_for, tokens[1])  # its space's (S1-13)
         from kazma_core.web_acquire.result import AcquisitionError
 
         try:
@@ -1241,7 +1241,7 @@ async def _try_kb_command(
         if len(tokens) < 3:
             await _reply("⚠️ Usage: `/kb search <library_id> <query>`")
             return True
-        lib_id = kb_store.library_id_for(tokens[1])  # its space's (S1-13)
+        lib_id = await asyncio.to_thread(kb_store.library_id_for, tokens[1])  # its space's (S1-13)
         query = " ".join(tokens[2:])[:2000]
         if not await asyncio.to_thread(kb_store.get_library, lib_id):
             await _reply(f"⚠️ Library `{lib_id}` not found.")
@@ -1270,7 +1270,7 @@ async def _try_kb_command(
 
     # ── /kb delete <id> ─────────────────────────────────────────────
     if sub == "delete":
-        lib_id = _kb_delete_id(kb_store, tokens)
+        lib_id = await asyncio.to_thread(_kb_delete_id, kb_store, tokens)
         if not lib_id:
             await _reply("Nothing changed. Send only `/kb delete <library_id>` with the id from `/kb list`.")
             return True
