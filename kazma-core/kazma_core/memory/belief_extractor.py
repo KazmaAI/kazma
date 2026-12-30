@@ -1154,6 +1154,48 @@ def extract_beliefs_heuristic(user_text: str) -> list[dict[str, Any]]:
     text = own_words(user_text)
     if not text:
         return []
+    from kazma_core.memory.arabic_facts import _facts_by_part, _merge_parts, _parts
+
+    cut, parts = _parts(text), []
+    for (mode, part), arabic in zip(cut, _facts_by_part(cut), strict=True):
+        facts = _english_statements(part)
+        taken = {b["predicate"] for b in facts}
+        facts.extend(f for f in arabic if f["predicate"] not in taken)
+        parts.append((mode, part, facts))
+    beliefs = _merge_parts(parts)
+    # Rotating entitlement / next-reset facts (functional supersede)
+    try:
+        from kazma_core.memory.current_facts import parse_current_facts
+
+        for fact in parse_current_facts(text):
+            beliefs.append(
+                {
+                    "subject": fact["subject"],
+                    "predicate": fact["predicate"],
+                    "predicate_type": fact.get("predicate_type") or "functional",
+                    "object": fact["object"],
+                    "confidence": float(fact.get("confidence") or 0.95),
+                    "importance": int(fact.get("importance") or 5),
+                }
+            )
+    except Exception:
+        logger.debug("[belief_extract] current_facts parse skipped", exc_info=True)
+    return beliefs[:5]
+
+
+def states_a_fact(user_text: str) -> bool:
+    """Whether the user's own words state a fact, also one the same message
+    corrects with a bare word: what stands then is for the slower reading."""
+    if extract_beliefs_heuristic(user_text):
+        return True
+    from kazma_core.memory.arabic_facts import _facts_by_part, _parts
+
+    parts = _parts(own_words(user_text) or "")
+    return any(_facts_by_part(parts)) or any(_english_statements(part) for _mode, part in parts)
+
+
+def _english_statements(text: str) -> list[dict[str, Any]]:
+    home = False
     beliefs: list[dict[str, Any]] = []
     end = _value_end_en()
     patterns: list[tuple[re.Pattern[str], str]] = [
@@ -1187,12 +1229,14 @@ def extract_beliefs_heuristic(user_text: str) -> list[dict[str, Any]]:
             beliefs.append({"subject": "user", "predicate": "name_is", "predicate_type": "functional",
                             "object": val, "confidence": 0.9, "importance": 5})
         elif kind == "location":
+            home = True
             val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "lives_in", "predicate_type": "functional",
                             "object": val, "confidence": 0.85, "importance": 4})
         elif kind in ("moved_home", "moved"):
-            if any(b["predicate"] == "lives_in" for b in beliefs):
+            if home:
                 continue  # "I live in Braga" said in the same message wins
+            home = True
             val = m.group(1).strip().rstrip(".,!")
             belief = {"subject": "user", "predicate": "lives_in", "predicate_type": "functional",
                       "object": val, "confidence": 0.85 if kind == "moved_home" else 0.8, "importance": 4}
@@ -1215,28 +1259,7 @@ def extract_beliefs_heuristic(user_text: str) -> list[dict[str, Any]]:
             val = m.group(1).strip().rstrip(".,!")
             beliefs.append({"subject": "user", "predicate": "allergic_to", "predicate_type": "set",
                             "object": val, "confidence": 0.85, "importance": 5})
-    from kazma_core.memory.arabic_facts import extract_arabic_facts
-
-    taken = {b["predicate"] for b in beliefs}
-    beliefs.extend(f for f in extract_arabic_facts(text) if f["predicate"] not in taken)
-    # Rotating entitlement / next-reset facts (functional supersede)
-    try:
-        from kazma_core.memory.current_facts import parse_current_facts
-
-        for fact in parse_current_facts(text):
-            beliefs.append(
-                {
-                    "subject": fact["subject"],
-                    "predicate": fact["predicate"],
-                    "predicate_type": fact.get("predicate_type") or "functional",
-                    "object": fact["object"],
-                    "confidence": float(fact.get("confidence") or 0.95),
-                    "importance": int(fact.get("importance") or 5),
-                }
-            )
-    except Exception:
-        logger.debug("[belief_extract] current_facts parse skipped", exc_info=True)
-    return beliefs[:5]
+    return beliefs
 
 
 # ── End-to-end: extract + apply via mutate_belief ────────────────────────

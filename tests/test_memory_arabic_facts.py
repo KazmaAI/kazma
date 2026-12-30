@@ -115,7 +115,7 @@ def test_without_the_arabic_pass_the_benchmark_reads_no_arabic(monkeypatch):
     data = json.loads(benchmark.EXTRACTION_PATH.read_text(encoding="utf-8"))
     audited = {"version": data["version"], "turns": [t for t in data["turns"] if not t.get("new_in")]}
     assert any(t["lang"] == "ar" for t in audited["turns"])
-    monkeypatch.setattr("kazma_core.memory.arabic_facts.extract_arabic_facts", lambda _t: [])
+    monkeypatch.setattr("kazma_core.memory.arabic_facts.extract_arabic_facts", lambda *_: [])
     report = benchmark.run_extraction_benchmark(audited)
     assert report["heuristic"]["ar"]["recall"] == 0.0
     on = benchmark.run_extraction_benchmark  # the same run with the pass
