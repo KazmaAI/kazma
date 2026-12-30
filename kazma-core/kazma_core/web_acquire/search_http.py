@@ -426,8 +426,7 @@ def _request(request, transport=None):
                     time.sleep(request['delay'])
                 with ExitStack() as stack:
                     if backend == 'searxng' and not request['proxy']:
-                        # The isolated child has no application imports. Keep the
-                        # logical authority for TLS, redirects and rate feedback.
+                        # No application imports here. The name stays in Host, TLS, redirects and rate feedback.
                         asked = httpx.URL(url)
                         pins = [str(ipaddress.ip_address(ip)) for ip in request['addresses']]
                         if not pins:

@@ -130,13 +130,13 @@ class PinHostAsyncTransport(httpx.AsyncHTTPTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.raw_host.decode("ascii")
-        if not self.server_host:
+        if host and not self.server_host:  # no host: httpx says what the address lacks
             self.checked_pins(host)
         headers = httpx.Headers(request.headers)
         # The URL remains the logical origin. Preserve its HTTP authority
         # (including a non-default port and IPv6 brackets) independently of
         # the connect IP; TLS SNI below uses only the hostname.
-        if "host" not in headers:
+        if host and "host" not in headers:
             headers["host"] = httpx.Request(request.method, request.url).headers["host"]
         extensions = dict(request.extensions)
         extensions["sni_hostname"] = host

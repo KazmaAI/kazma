@@ -61,8 +61,7 @@ async def pinned_request(
 
     *content* is a raw body (bytes), for a request that is not a form or
     JSON -- a Web Push message, encrypted by its sender.
-    *checked_public_ips* carries the configured server's initial discovery
-    lookup. The transport still verifies that every pin is public.
+    *checked_public_ips*: the caller's own lookup; each must still be public.
 
     Returns the response with its body read (bounded). Raises
     :class:`~kazma_core.security.ssrf.SSRFError` (or the acquisition layer's

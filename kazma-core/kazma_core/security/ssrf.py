@@ -140,13 +140,12 @@ def own_network_addresses(url: str) -> tuple[str, ...]:
 
 
 def checked_server_addresses(url: str, *, block_unresolved: bool = True) -> tuple[str, ...]:
-    """The addresses Kazma may connect to for a server the owner set up, IPv4
-    first, from one lookup: on their own network (:func:`own_network_ip`) or
-    public. Any other (link-local, cloud metadata) is left out.
-    Blocking (DNS): async callers use ``asyncio.to_thread``."""
+    """Where Kazma may connect for a server the owner set up, IPv4 first, from
+    one lookup: the own network (:func:`own_network_ip`) or public addresses,
+    never link-local or cloud metadata. Blocking (DNS): use ``asyncio.to_thread``."""
     host = (urlparse(url).hostname or "").strip("[]")
-    try:
-        ips = [ipaddress.ip_address(host.split("%", 1)[0])]
+    try:  # a server written as "listens on every address" is on this computer
+        ips = [ipaddress.ip_address({"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host.split("%", 1)[0]))]
     except ValueError:
         ips = [ipaddress.ip_address(raw.split("%", 1)[0]) for raw in (_resolve_host_ips(host) if host else ())]
     usable = [ip for ip in dict.fromkeys(ips) if own_network_ip(ip) or not _is_blocked_ip(ip)]

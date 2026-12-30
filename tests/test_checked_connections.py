@@ -14,7 +14,7 @@ from kazma_core.mcp import oauth
 from kazma_core.security import ssrf
 from kazma_core.web_acquire import search_http
 from tests import _pinned_stand_in as net
-from tests.test_mcp_http_servers import WAYS, _entry, manager, servers  # noqa: F401
+from tests.test_mcp_http_servers import WAYS, MCPClient, MCPConnectionError, _entry, manager, servers  # noqa: F401
 from tests.test_mcp_oauth_pinned import local_server  # noqa: F401
 from tests.test_search_http_worker import child_http  # noqa: F401
 
@@ -52,15 +52,21 @@ async def test_oauth_connects_once_per_request(dns, local_server):
     assert dns.call_count == len(local_server["hits"]) == 2
 
 
-@pytest.mark.parametrize("first,second", [(LOOP, net.PUBLIC_IP), (net.PUBLIC_IP, LOOP)])
-async def test_oauth_stops_if_the_network_changes(monkeypatch, dns, first, second):
-    wire = net.install(monkeypatch, dns={"office.example": [first]}, routes={})
-    url = "https://office.example/mcp"
+@pytest.mark.parametrize("first,then,dialled", [
+    ([LOOP], [net.PUBLIC_IP], []), ([net.PUBLIC_IP], [LOOP], []),  # another kind of address: nothing is sent
+    ([LOOP], [LOOP, "::1"], [LOOP, "::1"]), ([LOOP, "::1"], [], [LOOP, "::1"]), ([net.PUBLIC_IP, "fd00::5"], [], []),
+    ([net.PUBLIC_IP, net.OTHER_PUBLIC_IP], [], [net.PUBLIC_IP, net.OTHER_PUBLIC_IP]),
+])
+async def test_oauth_dials_only_what_it_checked(monkeypatch, dns, first, then, dialled):
+    url = "https://خادم.example/mcp"
+    wire = net.install(monkeypatch, dns={"خادم.example": first}, routes={})
     place = await oauth._server_place(url)
-    wire.dns["office.example"] = [second]
+    wire.dns["خادم.example"] = then
+    refuse = Mock(side_effect=httpcore.ConnectError("refused"))
+    monkeypatch.setattr(net._Backend, "connect_tcp", refuse)
     with pytest.raises(oauth.MCPOAuthError):
-        await oauth._oauth_request("POST", url, place, "token endpoint")
-    assert not wire.connects
+        await oauth._oauth_request("POST", url, place, "token endpoint", initial=not then)
+    assert [call.args[0] for call in refuse.call_args_list] == dialled
 
 
 @pytest.mark.parametrize("transport", WAYS)
@@ -87,11 +93,14 @@ async def test_each_new_mcp_socket_gets_one_answer(servers, manager, dns, monkey
         await client.get(entry["url"])
     assert (await client.get(entry["url"])).status_code == 501
     assert dns.call_count == 3
+    dns.side_effect = lambda host: threading.Event().wait(1) or [LOOP]
+    with pytest.raises(httpx.ConnectTimeout):  # the lookup counts too
+        await client.get(entry["url"], timeout=0.2)
 
 
 @pytest.mark.parametrize("name,ips", [
     ("localhost", [LOOP, "::1"]), ("searxng", ["172.18.0.4", "fd00::1"]),
-    ("public.example", [net.PUBLIC_IP, net.OTHER_PUBLIC_IP]), ("[::1]", ["::1"]),
+    ("public.example", [net.PUBLIC_IP, net.OTHER_PUBLIC_IP]), ("[::1]", ["::1"]), ("0.0.0.0", [LOOP]),
     ("nas.local", ["192.168.1.5", "2606:4700:4700::1111"]),
 ])
 async def test_mcp_tries_checked_addresses_and_keeps_tls_name(manager, monkeypatch, dns, name, ips):
@@ -142,20 +151,16 @@ async def test_mcp_environment_route(manager, servers, monkeypatch, dns, scheme,
     assert bool(dns.call_count) == bypass
 
 
-async def test_mcp_rechecks_each_change_of_network(manager, monkeypatch, dns):
-    wire = net.install(monkeypatch, dns={}, routes={})
-    for ip in ("10.0.0.8", net.PUBLIC_IP, "10.0.0.9"):
-        wire.dns["office.example"] = [ip]
-        await manager.connect_from_config([dict(name="notes", transport="sse", url="https://office.example")], quiet=True)
-        assert wire.connects.pop() == (ip, 443)
-
-
 async def test_failed_dns_never_quotes_credentials(dns, manager):
     dns.return_value = []
     url = "https://user:demo-password@office.example/mcp?key=demo-key"
-    await manager.connect_from_config([dict(name="notes", transport="sse", url=url)])
+    entries = dict(notes=url, bare="localhost:8080/mcp")
+    await manager.connect_from_config([dict(name=name, transport="sse", url=at) for name, at in entries.items()])
     error = manager.connection_errors["notes"]
     assert "Handshake failed" in error and "demo-" not in error
+    assert "unsupported protocol" in manager.connection_errors["bare"]  # what the address lacks is said
+    with pytest.raises(MCPConnectionError, match="looked up"):  # the MCP page's Test connects the same way
+        await MCPClient().connect(dict(name="notes", transport="sse", url=url))
     with pytest.raises(oauth.MCPOAuthError, match="reach|address") as caught:
         await oauth.discover_auth_requirements(url.replace("user:demo-password@", ""))
     assert "demo-" not in str(caught.value)
@@ -177,14 +182,14 @@ def test_search_child_uses_only_the_parent_answer(servers, child_http, monkeypat
         'import socket\nreal=socket.getaddrinfo\ndef numeric(host,*a,**kw):\n'
         ' if host not in ("127.0.0.1","::1"): raise socket.gaierror("unchecked")\n'
         ' return real(host,*a,**kw)\nsocket.getaddrinfo=numeric\n', encoding="utf-8")
-    resolve = Mock(side_effect=[[LOOP], [METADATA], []])
+    resolve = Mock(side_effect=[[LOOP], [METADATA], [], search_http.AcquisitionError(search_http.FetchErrorCode.TIMEOUT, "late")])
     monkeypatch.setattr(ssrf, "_resolve_host_ips", resolve)
     base = server.base.replace(LOOP, "searxng")
-    for status in ("ok", "error", "error"):
+    for status in ("ok", "error", "error", "timeout"):
         result = search_http.run_http_search("searxng", "fixture", 1, base=base, local=True)
         assert result["status"] == status
     assert hosts == [httpx.URL(base).netloc.decode()] * 2
-    assert resolve.call_count == 3 and len(child_http[2]) == 1
+    assert resolve.call_count == 4 and len(child_http[2]) == 1
 
 
 def test_search_rechecks_each_network_and_keeps_tls_name(child_http, monkeypatch):
