@@ -2507,11 +2507,32 @@ WRITE_SCENARIOS: list[dict[str, Any]] = [
      "current": [_now("هند", "كابتن", predicate="occupation")], "not_current": [_now("هند", "طيارة")]},
     {"id": "replaces-en-other-name", "category": "replaces", "lang": "en", "turns": [
         ("Tea is my favourite drink.", ("written", [_said("user", "favorite_drink", "functional", "tea")])),
-        ("These days my morning drink is coffee.",
-         ("written", [_replacing(_said("user", "favorite_morning_drink", "functional", "coffee"),
+        ("My favourite drink is coffee now, not tea.",
+         ("written", [_replacing(_said("user", "preferred_beverage", "functional", "coffee"),
                                  "user", "favorite_drink")]))],
      "current": [_now("user", "coffee", predicate="favorite_drink")],
-     "not_current": [_now("user", "tea"), _now("user", "coffee", predicate="favorite_morning_drink")]},
+     "not_current": [_now("user", "tea"), _now("user", "coffee", predicate="preferred_beverage"),
+                     _now("user", "coffee", predicate="morning_drink")]},
+    {"id": "replaces-ar-other-name", "category": "replaces", "lang": "ar", "turns": [
+        ("الشاي مشروبي المفضل.", ("written", [_said("user", "favorite_drink", "functional", "الشاي")])),
+        ("الحين القهوة مشروبي المفضل، مو الشاي.",
+         ("written", [_replacing(_said("user", "preferred_beverage", "functional", "قهوة"),
+                                 "user", "favorite_drink")]))],
+     "current": [_now("user", "قهوة", predicate="favorite_drink")],
+     "not_current": [_now("user", "الشاي"), _now("user", "قهوة", predicate="preferred_beverage"),
+                     _now("user", "قهوة", predicate="morning_drink")]},
+    # A separate morning routine says nothing about a change of favourite.
+    {"id": "replaces-en-morning-drink", "category": "replaces", "lang": "en", "turns": [
+        ("Tea is my favourite drink.", ("written", [_said("user", "favorite_drink", "functional", "tea")])),
+        ("These days my morning drink is coffee.",
+         ("written", [_said("user", "morning_drink", "functional", "coffee")]))],
+     "current": [_now("user", "tea", predicate="favorite_drink"), _now("user", "coffee", predicate="morning_drink")],
+     "not_current": [_now("user", "coffee", predicate="favorite_drink")]},
+    {"id": "replaces-ar-morning-drink", "category": "replaces", "lang": "ar", "turns": [
+        ("الشاي مشروبي المفضل.", ("written", [_said("user", "favorite_drink", "functional", "الشاي")])),
+        ("هالأيام أشرب قهوة الصبح.", ("written", [_said("user", "morning_drink", "functional", "قهوة")]))],
+     "current": [_now("user", "الشاي", predicate="favorite_drink"), _now("user", "قهوة", predicate="morning_drink")],
+     "not_current": [_now("user", "قهوة", predicate="favorite_drink")]},
     {"id": "replaces-ar-list-entry", "category": "replaces", "lang": "ar", "turns": [
         ("أستخدم فيم للبرمجة.", ("written", [_said("user", "uses_tool", "set", "فيم")])),
         ("تركت فيم وصرت أستخدم إيماكس.",
@@ -2582,7 +2603,8 @@ WRITE_SCENARIOS: list[dict[str, Any]] = [
 #: move to a name no word calls a place asks, in both languages ("We moved
 #: to Slack": finding 15, 2026-11-22); the moved scenarios are answered Yes,
 #: and a move that says it is a home updates at once.
-WRITES_VERSION = 9
+#: 10: distinguish a morning drink from a change of favourite in both languages.
+WRITES_VERSION = 10
 
 
 def build_writes() -> dict[str, Any]:
@@ -3546,7 +3568,7 @@ def _cmd_writes() -> int:
     from kazma_core.memory.benchmark import run_write_scenarios
 
     replies = json.loads(LLM_REPLIES.read_text(encoding="utf-8")) if LLM_REPLIES.is_file() else None
-    report = run_write_scenarios(llm_replies=replies, pending=_locked_pending())
+    report = run_write_scenarios(build_writes(), llm_replies=replies, pending=_locked_pending())
     for r in report["results"]:
         print(("pass  " if r["passed"] else "FAIL  ") + r["id"])
         for line in r["problems"]:
