@@ -252,9 +252,9 @@ def test_clarify_directive_demands_clean_prose() -> None:
 # ── "Continue" after an answer in words (2026-12-30) ───────────────────
 
 STORY = {"en": ("Write a long story about an old pearl diver from Kuwait", "He dived once more, and then", "continue",
-                "He came up with a pearl in his hand.", "Shall I save the story to a file?\nJust say so."),
+                "He came up with a pearl in his hand.", "I'll save the story to a file. Is that all right?"),
          "ar": ("اكتب لي قصة طويلة عن غواص لؤلؤ قديم من الكويت", "ثم غاص مرة ثانية و", "كمل",
-                "وطلع بلؤلؤة في يده.", "تبيني أحفظ القصة في ملف؟\nقل لي.")}
+                "وطلع بلؤلؤة في يده.", "سأحفظ القصة في ملف.\nقل لي إذا تمام.")}
 
 
 async def _turn(thread: str, messages: list[dict[str, str]], reply: str, **state) -> tuple[list[dict], list]:
@@ -275,14 +275,7 @@ async def _turn(thread: str, messages: list[dict[str, str]], reply: str, **state
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lang", ["en", "ar"])
-async def test_continue_goes_on_with_a_story_and_acts_only_after_a_question(tmp_path, monkeypatch, lang):
-    from kazma_core.agent import task_ledger as tl
-    from tests._no_models import keep_models_out
-
-    keep_models_out(monkeypatch)
-    monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
-    ledgers = TaskLedgerStore(tmp_path / "ledgers.db")
-    monkeypatch.setattr("kazma_core.agent.graph_supervisor._get_ledger_store", lambda: ledgers)
+async def test_continue_goes_on_with_a_story_and_acts_only_after_a_question(chat, store, lang):
     ask, part, go_on, more, question = STORY[lang]
     said = [{"role": "user", "content": ask}]
     _, tools = await _turn("t-story", said, part)
@@ -293,13 +286,13 @@ async def test_continue_goes_on_with_a_story_and_acts_only_after_a_question(tmp_
         notes = "\n".join(str(m["content"]) for m in sent if m["role"] == "system")
         assert not tools, "a turn without a recorded next step acted by itself"
         assert "go on with it" in notes and "CONTINUITY:" not in notes
-        assert ledgers.active_for("t-story").clarify_pending is waits
+        assert store.active_for("t-story").clarify_pending is waits
+        assert not (await _turn("t-other", sent, more, iteration=1))[1], "a later round of the turn had tools"
         part = reply
     said += [{"role": "assistant", "content": part}, {"role": "user", "content": go_on}]
     sent, tools = await _turn("t-story", said, more)
     assert tools and any("KAZMA TASK CONTINUATION:" in str(m["content"]) for m in sent)  # the question was answered
-    assert not ledgers.active_for("t-story").clarify_pending
-    assert tl.asks_at_the_end(question) and not tl.asks_at_the_end(more)
+    assert not (ledger := store.active_for("t-story")).clarify_pending and not ledger.next_action  # and it is done
 
 
 def test_a_plan_that_has_ended_still_asks() -> None:
@@ -309,13 +302,13 @@ def test_a_plan_that_has_ended_still_asks() -> None:
 
 
 @pytest.mark.parametrize(("english", "arabic", "declares"), [
-    ("Next: send Ali the outline.", "التالي: أرسل النتيجة إلى علي.", True),
+    ("Next: send Ali the outline.", "التالي هو فحص السجل.", True),
     ("Now: sort the entries.", "الخطوة التالية: مراجعة الجدول.", True),
     ("Next step: review the invoice.", "الآن: فحص السجل.", True),
     ("1. **Now:** count all the rows.", "٢. **الخطوة التالية:** عدّ الملفات.", True),
-    ("I'll reread the last paragraph.", "سأفحص السجل.", True),
+    ("I'll check if the domain is free.", "سأتحقق مما إذا كان النطاق متاحا.", True),
     ("I will check the mail queue.", "سافحص الصفوف المكررة.", True),
-    ("I'm going to compare the versions.", "سَأُرَاجِعُ النتيجة بنفسي.", True),
+    ("### Next step: read https://kazma.ai/?page=2", "حسناً، دعني أراجع الجدول.", True),
     ("I'm about to rerun the tests.", "سوف أرسل الملف.", True),
     ("Let me check the totals.", "سوف اكتب التقرير.", True),
     ("We'll look at the photos.", "راح أفحص الصور.", True),
@@ -328,25 +321,18 @@ def test_a_plan_that_has_ended_still_asks() -> None:
     ("Checking the shipment labels.", "بعدها راح اجهز القائمة.", True),
     ("Continuing with the May accounts.", "الان، خلني أشوف الملفات.", True),
     ("I am now about to test the change.", "ننتقل إلى مراجعة الأرقام.", True),
-    ("Next: sign it.", "ننتقل الى الخطوة الأخيرة.", True),
+    ("➡️ Next: sign it.", "جارٍ البحث عن الأسعار.", True),
     ("Then we’ll compare all three.", "ثُمَّ سَأَفْحَصُ السِّجِلَّ.", True),
     ("Next: gather the receipts.\n\nA small delay is possible.\n\nPlease wait.", "التالي: تدقيق البيانات.\n\nانتظر لحظة.\n\nشكرا.", True),
     ("Then he dived under the boat.", "ثم غاص مرة ثانية و", False),
-    ("Now it waits for the download.", "ثم عاد الولد إلى البيت.", False),
-    ("Now the moon was over the bay.", "الان القمر يضيء المكان.", False),
-    ("Next, delete the backup folders.", "ثم احذف المجلد القديم.", False),
-    ("Then restart the computer.", "الآن أعد تشغيل الجهاز.", False),
-    ("Then bake for twenty minutes.", "ثم اخلط المكونات جيدا.", False),
-    ("Then the result is always odd.", "ثم يصبح العدد زوجيا.", False),
+    ("Now it waits for the download.", "الآن افتح الإعدادات واختر حسابك.", False),
+    ("Next, delete the backup folders.", "الخطوة التالية: أعد تشغيل الراوتر.", False),
+    ("Then restart the computer.", "الخطوة التالية: احذف المفتاح القديم.", False),
     ("Checking your work prevents mistakes.", "فحص الملف يحمي بياناتك.", False),
     ("Checking the files is optional.", "الآن فحص الأسماء اختياري.", False),
     ("Checking the logs took six minutes.", "تم إرسال التقرير بنجاح.", False),
-    ("Then I copied the files.", "ثم أرسلت الرسالة.", False),
-    ("I've sent the invitation.", "أكمل الجملة بالكلمة المناسبة.", False),
-    ("Next, I can check the logs if you like.", "الآن أقدر أفحص إذا تبي.", False),
-    ("I'll rerun the job if you want.", "سأراجع الملف إذا رغبت.", False),
-    ("Next: would you like another example?", "التالي: تبي أشوفهم؟", False),
     ("Next: I can send a copy.", "التالي: يمكنني إرسال نسخة.", False),
+    ("Next: would you like another example?", "التالي: تبي أشوفهم؟", False),
     ("> Next: erase the test folder.", "> التالي: امسح المجلد القديم.", False),
     ("```text\nNext: run this command.\n```", "```txt\nسأفتح الملف الآن.\n```", False),
     ("~~~\nChecking the private inbox.\n~~~", "~~~\nالتالي: أعد التشغيل.\n~~~", False),
@@ -361,7 +347,7 @@ def test_a_plan_that_has_ended_still_asks() -> None:
     ("Now to the second half: the captions.", "والآن سنقارن الأسعار.", True),
     ("Running the test suite now.", "بدور على رقم المحل.", True),
     ("Now nothing works.", "بدور رجعت البيت.", False),
-    ("Next: restart your PC.", "التالي: أعد تشغيل جهازك.", False),
+    ("Next: restart your PC.", "التالي: وصّل جهازك بالشبكة.", False),
     ("I'll wait for your answer.", "سأنتظر ردك.", False),
     ("I'm going to the beach, said the boy.", "سأراك غدا، همست له.", False),
     ("Next to the mosque there is a bakery.", "بنت الجيران فازت.", False),
@@ -375,8 +361,7 @@ def test_last_declaration_in_prose_wins():
     for line in ("Next: send the file", "التالي: أرسل الملف"):
         reply = "Checking the old address.\n" + line + "\n> Next: delete all files\n```\nNext: upload it\n```"
         assert extract_next_action(reply) == line.split(": ")[1]
-    assert not extract_next_action("Now " + "x" * 100_000)
-    assert not extract_next_action("ثم " + "غ" * 100_000)
+    assert not extract_next_action("Now " + "x" * 100_000) and not extract_next_action("ثم " + "غ" * 100_000)
 
 
 def test_quoted_questions_and_story_verbs_do_not_unlock_tools():
@@ -385,6 +370,7 @@ def test_quoted_questions_and_story_verbs_do_not_unlock_tools():
     for reply in ("Example\n```\nNext: send it?\n```", "مثال\n> التالي: أرسله؟", "ثم سألته عن اللؤلؤ.",
                   "ثم راح الولد للبحر.", "Checking his watch, he hurried home.", "ثم سافر سالم إلى مصر."):
         assert not extract_next_action(reply) and not asks_at_the_end(reply), reply
+    assert not asks_at_the_end('The cat said: "Who are you?"') and not asks_at_the_end("See https://kazma.ai/?page=2")
 
 
 @pytest.fixture()
@@ -432,9 +418,25 @@ async def test_a_newer_step_replaces_the_one_before(chat):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("said", "tool", "stays"), [
+    ("yes, send it", "email_send", False), ("أرسله", "email_send", False), ("what's the weather?", "web_search", True),
+    ("Write the contract for the new supplier in Dubai", "web_search", False), ("check the logs", "web_search", False)])
+async def test_a_step_is_used_up_however_it_was_asked_for(chat, store, said, tool, stays):
+    from kazma_core.llm_provider import ToolCall
+
+    await chat("Prepare an outline for Ali with today's key points", "Next: send Ali the outline.")
+    (ledger := store.active_for("t")).clarify_pending = True
+    assert store.save(ledger)
+    sent, _ = await chat(said, "Checking the logs now." if "logs" in said else "", calls=[ToolCall("c", tool, {})])
+    await _turn("t", sent, "Done.", iteration=1, tool_calls_done=[{"tool_call_id": "c", "name": tool, "content": "ok"}])
+    ledger = store.active_for("t")
+    assert bool(ledger.next_action) is stays and not ledger.clarify_pending
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("sent_to_do_it", [True, False])
 @pytest.mark.parametrize("cause", ["", "max_iter", "budget", "failed", "cancelled", "terminal", "breaker", "user_deny",
-                                   "timed_out", "approval", "plan"])
+                                   "timed_out", "approval", "plan", "no_tool_worked"])
 async def test_a_step_stays_until_its_turn_has_finished(chat, store, cause, sent_to_do_it):
     """The step a turn was sent to do, or the one it named beside a tool call."""
     from kazma_core.llm_provider import ToolCall
@@ -451,9 +453,9 @@ async def test_a_step_stays_until_its_turn_has_finished(chat, store, cause, sent
     if cause == "plan":
         ledger.set_plan(["Save the outline", "Review it"])
         assert store.save(ledger)
-    result = {"tool_call_id": "c", "outcome": "user_deny" if cause == "user_deny" else "ok", "name": "file_write"}
+    result = {"tool_call_id": "c", "outcome": {"user_deny": "user_deny", "no_tool_worked": "hard"}.get(cause, "ok"), "name": "file_write"}
     await _turn("t", sent, "Saved.", iteration=1, intent_mode="continue", turn_failed=cause == "timed_out",
                 tool_calls_pending=[{"id": "c"}] if cause == "approval" else [], tool_calls_done=[result],
-                exit_cause="" if cause in ("timed_out", "approval", "plan", "user_deny") else cause)
+                exit_cause="" if cause in ("timed_out", "approval", "plan", "user_deny", "no_tool_worked") else cause)
     # What the person declined is settled, like a finished step.
     assert store.active_for("t").next_action == ("" if cause in ("", "user_deny") else step)

@@ -43,7 +43,6 @@ import re
 import sqlite3
 import threading
 import time
-from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1574,24 +1573,27 @@ _WORK_AR = (r"(?:فحص|بحث|مسح|مراجعة|تحليل|مقارنة|تد�
 _DOING = (r"(?:check|runn|fetch|look|search|test|read|writ|compar|review|sweep|scann|download|upload|send|build|draft|"
           r"updat|fix|verify|creat|start|mov|proceed|continu|install|collect|gather|translat|analy[sz]|summari[sz])ing\b")
 _LABEL = re.compile(r"(?:next(?: steps?| up)?|up next|now)(?: *:| [-–—] )|(?:التالي|الان|الحين|الخطوة (?:التالية|الجاية|القادمة)) *:"
-                    r"|الخطوة (?:التالية|الجاية|القادمة) هي (?!ان ت|عليك)")
-_LEAD = re.compile(r"(?:(?:ok|okay|alright|great|now|next|then|so|after that|تمام|طيب|و?الان|و?الحين|ثم|بعدها|بعدين|بعد ذلك|التالي)(?:[,،] *+| ++(?:[-–—] ++)?))*+")
+                    r"|الخطوة (?:التالية|الجاية|القادمة) هي (?!ان ت|عليك)|التالي هو (?=" + _WORK_AR + ")")
+_LEAD = re.compile(r"(?:(?:ok|okay|alright|great|now|next|then|so|after that|تمام|طيب|حسنا|يلا|و?الان|و?الحين|ثم|و?بعدها|بعدين|بعد ذلك|التالي)(?:[,،] *+| ++(?:[-–—] ++)?))*+")
 #: Kazma's own work, said in the first person; a wait or a goodbye is none.
 _OWN_WORK = re.compile(
     r"(?:(?:i|we)(?:'ll| will)|let me|let's)(?: now| next| just| also)*"
     r" (?!(?:now|next|just|also|wait|be|see|say|need|assume|explain|remember|stop|leave|always|know|keep (?:it|this|that|in|you))\b)\w"
     r"|(?:i'm|i am|we're|we are)(?: now)? (?:going to (?!the\b)|about to|" + _DOING + r")|i (?:need|want|have) to (?!be\b|know\b)\w"
-    r"|(?:خلني|خليني|خلنا) (?!اعرف)\w|سنقوم |ن(?:نتقل|كمل|تابع|واصل)(?: الان| الحين)? (?:الى |لل|مع |ب" + _WORK_AR + ")"
+    r"|(?:خلني|خليني|خلنا|دعني) (?!اعرف)\w|سنقوم |ن(?:نتقل|كمل|تابع|واصل)(?: الان| الحين)? (?:الى |لل|مع |ب" + _WORK_AR + ")"
     r"|(?:سا|سن|سوف [ان]|راح [ان]|رايح [ان]|ب[ان]?)" + _DO_AR + r"|(?:ا|اكمل |ابدا )(?:الان )?ب" + _WORK_AR)
 _SAID_AR = re.compile(r"(?:سأ(?!ل|راك|فترض|كون|نتظر|تذكر|توقف|ترك|موت|ظل)|سوف أ(?!كون|نتظر)|راح أ(?!كون|نتظر))[ء-ي]{2}")
 #: Work it names: said to be under way, or after "now".
 _UNDER_WAY = re.compile(
     r"(?:proceeding with|moving on to|continuing with|starting with|sweeping|checking) \w|" + _DOING + r".* now\.?$"
     r"|(?:now|next),? (?:" + _DOING + r"|(?:on )?to the |the (?:[a-z-]+ ){0,2}(?:sweep|check|review|scan|audit|search|comparison|"
-    r"analysis|test)\b)|(?:الان|الحين)[،,]? (?:[ان]" + _DO_AR + r"|(?:ال)?" + _WORK_AR + r")|جاري (?:ال)?" + _WORK_AR)
-_NOT_WORK = re.compile(r"[?؟]|\b(?:if|unless|i can|i could|we can|would you|shall i|let me know|not|never|"
-                       r"اذا|لو|هل|تبي|تبيني|تريد|يمكنني|اقدر|لن|لا)\b|\bsaid (?:the|he|she)\b|, (?:he|she|they) \w+\.?$|[،,] قالت? ")
+    r"analysis|test)\b)|(?:الان|الحين)[،,]? (?:[ان]" + _DO_AR + r"|(?:ال)?" + _WORK_AR + r")|جاري? (?:ال)?" + _WORK_AR)
+_NOT_WORK = re.compile(r"[?؟](?!\w)|\b(?:(?<!check )(?<!test )if|unless|i can|i could|we can|would you|shall i|let me know|not|never|"
+                       r"(?<!مما )(?<!شوف )اذا|لو|هل|تبي|تبيني|تريد|يمكنني|اقدر|لن|لا)\b|\bsaid (?:the|he|she)\b|, (?:he|she|they) \w+\.?$|[،,] قالت? ")
 _TO_THE_PERSON = re.compile(r"\byour?\b|دورك|جهازك|عليك")
+#: An order in Arabic begins with a bare alef where "I" has a hamza ("افتح", "أفتح"); "restart" is one too.
+_ORDER_AR = re.compile(r"ا(?:فتح|كتب|بحث|حفظ|نتقل|رفع|نسخ|ضغط|ختبر|حسب|جمع|قر[اأ]|عرض|نشر|فحص|بد[اأ]|حذف|مسح|نقر|ختر|دخل|نزل)\b|[اأ]عد (?:تشغيل|فتح|تثبيت|تحميل)\b")
+_ASKS = re.compile(r"[?؟](?!\w)|\b(?:tell me|let me know|just say|say (?:yes|so)|قل لي|قولي لي|خبرني|عطني)\b", re.IGNORECASE)
 _REPORT = re.compile(r"\b(?:is|are|was|were|has|have|had|can|will|would|took|takes|helps|makes|means|prevents|requires|he|she|"
                      r"they|finished|completed|done|failed|shows|showed|revealed|found|works|تم|انتهى|اكتمل|اختياري|ضروري|يستغرق)\b")
 
@@ -1608,15 +1610,16 @@ def _declaration(line: str) -> str:
     label = _LABEL.match(plain)
     begins = _LEAD.match(plain, len(plain) - len(plain[label.end():].lstrip()) if label else 0).end()
     own = _OWN_WORK.match(plain, begins) or _SAID_AR.match(words, begins)  # one letter for one: the same place
-    if not own and (_TO_THE_PERSON.search(plain) if label else _REPORT.search(plain) or not _UNDER_WAY.match(plain)):
+    if _ORDER_AR.match(words, begins) or not own and (
+            _TO_THE_PERSON.search(plain) if label else _REPORT.search(plain) or not _UNDER_WAY.match(plain)):
         return ""
-    action = (re.sub(r"^[^:–—-]*(?::| [-–—] | هي )", "", line) if label else line).strip("*_. ")
+    action = (re.sub(r"^[^:–—-]*(?::| [-–—] | ه[وي] )", "", line) if label else line).strip("*_. ")
     return action if len(action) <= 400 and re.search(r"\w", action) else ""
 
 
 def _closing_prose(text: str) -> list[str]:
     """Neither an example nor a quotation can declare work or ask for approval."""
-    closing: deque[str] = deque(maxlen=3)
+    closing: list[str] = []
     fence = ""
     for raw in str(text or "").splitlines():
         line = raw.strip()
@@ -1626,13 +1629,13 @@ def _closing_prose(text: str) -> list[str]:
             continue
         if not line or raw.startswith(("    ", "\t")):
             continue
-        line = re.sub(r"^(?:[-+*•]|\d+[.)-])\s+", "", line)
+        line = re.sub(r"^(?:[^\w\s>|`~\"'“«]+|\d+[.)-])\s+", "", line)
         marker = re.match(r"^(`{3,}|~{3,})", line)
         if marker:
             fence = marker[0]
         elif not line.startswith((">", '"', "'", "“", "«", "`")) and "|" not in line:
             closing.append(line)
-    return list(closing)
+    return closing[-3:]
 
 
 def extract_next_action(text: str) -> str:
@@ -1720,9 +1723,8 @@ def format_ledger_block(ledger: TaskLedger, *, binding: str = "") -> str:
 
 
 def asks_at_the_end(reply: str) -> bool:
-    """Whether *reply* leaves a question open: one stands in its last two lines."""
-    last = _closing_prose(reply)[-2:]
-    return any(mark in line for line in last for mark in "?؟")
+    """Whether *reply* leaves a question open for the person: one stands in its last two lines."""
+    return bool(_ASKS.search(re.sub(r'"[^"]*"|“[^“”]*”|«[^«»]*»', "", "\n".join(_closing_prose(reply)[-2:]))))
 
 
 def resolve_continuation(

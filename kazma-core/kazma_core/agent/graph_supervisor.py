@@ -36,9 +36,6 @@ from kazma_core.agent.plan_fence import (
 from kazma_core.agent.source_grounding import with_source_grounding
 from kazma_core.agent.state import NodeName, PendingToolCall, SupervisorState
 from kazma_core.agent.task_ledger import (
-    asks_at_the_end as _asks_at_the_end,
-)
-from kazma_core.agent.task_ledger import (
     extract_next_action as _extract_next_action,
 )
 from kazma_core.agent.task_ledger import (
@@ -709,10 +706,10 @@ async def supervisor_node(
     # Merged into every supervisor return after classification (focus lifecycle).
     intent_patch: dict[str, Any] = {}
     _decision = None
-    _ledger_clarify = False
-    # Fresh turns get their note below. A tool round keeps the note the
-    # supervisor originally sent, even if this call trims the context.
+    # Fresh turns get their note below. A later round of the turn keeps the
+    # note it was sent, and a turn without tools stays without them.
     _led_block = next((m["content"] for m in messages if note_kind(m) == "task_ledger"), "") if iteration else ""
+    _ledger_clarify = _led_block.startswith("KAZMA CLARIFY-ONLY TURN:")
     try:
         from kazma_core.agent.state import TaskStatus
         from kazma_core.agent.turn_input import (
@@ -966,7 +963,6 @@ async def supervisor_node(
         # and a continuation with no declared target locks the turn to a
         # clarifying question (tools are filtered out below) so a misread
         # costs a question, never an action (2026-08-27 git-commit incident).
-        _ledger_clarify = False
         if iteration == 0:
             try:
                 _thread_id = str(state.get("thread_id", "") or "")
@@ -2510,39 +2506,42 @@ async def supervisor_node(
             response.content = ""
         breaker_reset["checked_answer"] = first
 
-    # Every reply can bring a plan or say what Kazma does next. A step without
-    # a plan is used up by the finished answer of the turn that was sent to do
-    # it or named it; words beside a tool call never replace the step sent.
+    # A step without a plan is used up by the finished answer to a "continue" or
+    # a longer request, of the turn that named it or one that did more than look
+    # things up ("yes, send it"). Words beside a tool call never replace the step sent.
     def _persist_reply(_led_content: str, answer: dict[str, Any] | None = None) -> None:
-        from kazma_core.agent.plan_fence import is_plan_only
-        from kazma_core.agent.task_check import _declined_calls, _resolve_exit_cause
+        from kazma_core.agent import task_check as check
+        from kazma_core.agent.task_ledger import asks_at_the_end
+        from kazma_core.safety.side_effects import is_plain_read
 
         try:
             _led_store = _get_ledger_store()
             _ledger = _led_store.active_for(_sg_tid)
             if _ledger is None:
                 return
+            _plan_txt, _prose = _split_plan_fence(_led_content)
             if not _task_runtime_on:
-                _plan_txt, _ = _split_plan_fence(_led_content)
                 if _plan_txt.strip():
                     _items = [ln.strip().lstrip("-*0123456789.) ").strip() for ln in _plan_txt.splitlines()]
                     _items = [i for i in _items if len(i) >= 3][:12]
                     if _items:
                         _ledger.set_plan(_items)
             _nxt = _extract_next_action(_led_content)
-            _sent = "CONTINUATION BINDING:" in _led_block
-            if _nxt and (answer or _ledger.steps or not _sent):
+            _ran = check._collect_tool_results(state).values()
+            if _nxt and (answer or _ledger.steps or "CONTINUATION BINDING:" not in _led_block):
                 _ledger.declare_next(_nxt)
             elif answer and _ledger.next_action and not _ledger.steps and (
-                    _sent or f"NEXT STEP (declared): {_ledger.next_action}" not in _led_block):
-                finished = (not _task_spent and not _ledger.waiting_on and not state.get("tool_calls_pending")
-                            and _ledger.task_state not in ("stopped", "failed", "waiting")
-                            and getattr(response, "finish_reason", "") != "length" and not is_plan_only(_led_content)
-                            and _resolve_exit_cause({**state, "messages": [answer]}) == "model_done")
-                if finished or _declined_calls(state):  # "no" settles a step, as in a plan
+                    _intent_mode == "continue" or len(last_user_content.strip()) >= 40
+                    or f"NEXT STEP (declared): {_ledger.next_action}" not in _led_block
+                    or not all(is_plain_read(str(r.get("name") or "")) for r in _ran)):
+                finished = (not state.get("tool_calls_pending") and (_prose or not _plan_txt)
+                            and getattr(response, "finish_reason", "") != "length"
+                            and (not _ran or any(map(check._is_successful_tool_result, _ran)))
+                            and check._resolve_exit_cause({**state, "messages": [answer]}) == "model_done")
+                if finished or check._declined_calls(state):  # "no" settles a step, as in a plan
                     _ledger.next_action = ""
-            if _ledger_clarify and _asks_at_the_end(_led_content):
-                _ledger.clarify_pending = True
+            if answer and not _ledger.steps:  # an answer since then settles a question, too
+                _ledger.clarify_pending = _ledger_clarify and asks_at_the_end(_led_content)
             if not _led_store.save(_ledger):
                 logger.info("[Supervisor] task-ledger reply was not saved (stopped or forgotten meanwhile)")
         except Exception:

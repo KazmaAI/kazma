@@ -65,11 +65,12 @@ When your message is a short continuation ("proceed", "keep going", "continue",
   escape clause so a genuinely-new task still overrides it. The running step
   comes first, then the next one not begun.
 - **Without a plan, a declared step is used once.** If Kazma says *"Next:
-  send the summary to Ali"* and answers *"Sent"* when you say *"continue"*,
-  another *"continue"* won't send it again. A new step in that answer takes
-  its place. A stop, a failure, a limit or an approval that still waits leaves
-  the step in place, and so does a question about the weather in between. An
-  approval you decline settles the step.
+  send the summary to Ali"* and answers *"Sent"* when you say *"continue"* or
+  *"yes, send it"*, another *"continue"* won't send it again. A new step in that
+  answer takes its place. The step stays after a stop, a limit, an approval
+  that still waits or a turn whose tools all failed, and after a short question
+  about the weather in between. After a longer request Kazma asks before it
+  goes back to the step. An approval you decline settles it.
 - **A task on record, but no open step → STRUCTURAL CLARIFY.** **All tools are
   removed for that turn** — the agent physically cannot act on a guess. A
   misread costs one question, never an action. When the task never had a plan,
