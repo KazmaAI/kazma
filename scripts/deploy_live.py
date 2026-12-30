@@ -13,8 +13,9 @@ Then it checks, in order:
 
 1. the server answers ``/health/ready`` and ``/health/deep`` with the new
    commit (``/health/live``'s build);
-2. a private test chat kept out of memory where supported, with approvals
-   denied and cleanup checked. Only a wrong answer gets one fresh chat;
+2. a private test chat, kept out of memory where the server can, is answered
+   OK; an approval card is denied, never left waiting, and the chat deleted.
+   Only a wrong answer gets one fresh chat;
 3. no ERROR or CRITICAL line in the server's log since the new boot.
 
 When a check fails it undoes the deploy the only way the live install allows:
@@ -352,6 +353,7 @@ class Server:
         self.base = base or live_base(live)
         self.secret = env_value(live / ".env", "KAZMA_SECRET")
         self.token = owner_token(live)
+        self.failed_deletes = 0  # test chats' deletions the server answered with an error, and logged
 
     def _open(self, method: str, path: str, body: dict | None, timeout: float):
         data = json.dumps(body).encode() if body is not None else None
@@ -440,10 +442,14 @@ def _refused(data: dict) -> bool:
     return not isinstance(data, dict) or data.get("status") == "error" or data.get("ok") is False
 
 
+#: The line the server logs for a chat it could not delete.
+DELETE_FAILED = "ERROR kazma_ui.sse_chat: delete_session failed"
+
+
 def test_turn(server: Server) -> str:
     """Retry a finished but wrong answer once. Cleanup alone never triggers a revert,
-    nor does a model that says OK with more words around it both times."""
-    warnings, wordy = [], False
+    nor does a model that says OK with more words around it: the server works."""
+    warnings = []
     for _ in range(2):
         session = f"deploy-check-{uuid.uuid4().hex[:12]}"
         try:
@@ -460,12 +466,12 @@ def test_turn(server: Server) -> str:
         words = "".join(c if c.isalnum() else "" if unicodedata.combining(c) else " " for c in answer).casefold().split()
         if "".join(words) in {"ok", "okay", "أوكي", "اوكي", "حسنا"}:
             return ""
-        wordy |= any(word in ("ok", "okay") and before not in ("not", "t", "no", "مو", "ليس", "غير")
-                     for before, word in zip(["", *words], words, strict=False))
-    else:
-        if wordy:
-            say("   warning: the test chat said more than OK, both times")
+        if any(word in ("ok", "okay") and before not in ("not", "t", "no", "مو", "ليس", "غير")
+               for before, word in zip(["", *words], words, strict=False)):
+            # No second chat: it could only turn a passed check into a failed one.
+            say("   warning: the test chat said more than OK")
             return ""
+    else:
         problem = "the test turn answered incorrectly twice"
     return ". ".join([problem, *warnings])
 
@@ -478,6 +484,7 @@ def _delete_test_chat(server: Server, session: str) -> str:
             status, data = 0, {}
         if status in (204, 404) or (status == 200 and not _refused(data)):
             return ""
+        server.failed_deletes += status == 200
     return f"the test chat {session} could not be deleted (HTTP {status})"
 
 
@@ -943,6 +950,10 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
         if problem:
             return fail(live, dev, shipped, after, problem, revert, packages=packages, run=run)
     errors = log_errors(live, new_boot(live, boot_from))
+    for _ in range(server.failed_deletes):  # the check's own deletions, said as a warning already
+        own = next((line for line in errors if line.startswith(DELETE_FAILED)), None)
+        if own is not None:
+            errors.remove(own)
     if errors:
         say("   errors in the log since the boot:")
         for line in errors[:10]:

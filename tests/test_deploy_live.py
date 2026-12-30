@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -100,6 +101,7 @@ class _Stub(BaseHTTPRequestHandler):
     memory = (200, {"ok": True})
     bind_status = 200
     deletions: list[tuple[int, dict]] | None = None
+    log: Path | None = None
     answers: list[str] | None = None
     stream = None
     calls: list[str] = []
@@ -126,7 +128,12 @@ class _Stub(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.calls.append(f"DELETE {self.path}")
-        self._send(*(self.deletions.pop(0) if self.deletions else (200, {"ok": True})))
+        status, answer = self.deletions.pop(0) if self.deletions else (200, {"ok": True})
+        if self.log is not None and answer.get("status") == "error":  # as sse_chat's delete_session does
+            with self.log.open("a", encoding="utf-8") as log:
+                log.write(json.dumps({"timestamp": datetime.now(UTC).isoformat(), "level": "ERROR",
+                                      "logger": "kazma_ui.sse_chat", "message": "delete_session failed: locked"}) + "\n")
+        self._send(status, answer)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
@@ -252,11 +259,30 @@ def test_test_chat_accepts_whole_answers(stub, tmp_path, answer):
 
 @pytest.mark.parametrize("answer", ["Sure, OK.", "OK, I'm here", "حسنًا، OK"])
 def test_test_chat_with_more_than_ok_is_a_warning(stub, tmp_path, capsys, answer):
-    """A chatty model is no reason to take a good update back."""
+    """A chatty model is no reason to take a good update back, and a second
+    chat could only fail what passed."""
     handler, url = stub
     handler.answer = answer
     assert deploy_live.test_turn(deploy_live.Server(tmp_path, base=url)) == ""
-    assert "said more than OK" in capsys.readouterr().out and handler.calls.count("POST /api/chat/stream") == 2
+    assert "said more than OK" in capsys.readouterr().out and handler.calls.count("POST /api/chat/stream") == 1
+
+
+@pytest.mark.parametrize("deletions,others,code", [(2, 0, 0), (1, 0, 0), (2, 1, 1)])
+def test_a_test_chat_the_server_cannot_delete_takes_no_update_back(repos, stub, recorded, deletions, others, code):
+    """The server logs an ERROR for it, and the log check counted that line.
+    Any other ERROR still fails the deploy, another chat's failed deletion too."""
+    dev, live = repos
+    handler, url = stub
+    after = _push(dev, "v2\n")
+    handler.log = live / ".kazma" / "kazma.log"
+    handler.log.parent.mkdir(exist_ok=True)
+    handler.deletions = [(200, {"status": "error"})] * deletions
+    if others:
+        handler.log.write_text(json.dumps({"timestamp": "2999-01-01T00:00:00+00:00", "level": "ERROR",
+                                           "logger": "kazma_ui.sse_chat", "message": "delete_session failed: x"}) + "\n",
+                               encoding="utf-8")
+    assert deploy_live.deploy(live, dev=dev, server=_server(live, url, handler, after)) == code
+    assert len(recorded["pages"]) == code
 
 
 def test_test_chat_retries_in_a_new_private_chat(stub, tmp_path):
