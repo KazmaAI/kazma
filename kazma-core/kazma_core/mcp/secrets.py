@@ -318,6 +318,7 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
     if moved and (vault := _vault()) is not None:
         # Read before the first write below: a moved key's new name is often another's old one.
         moved = {ref: _read_ref(ref, vault) or "" for ref in moved}
+    lost = [ref for ref, secret in moved.items() if vault is not None and not secret]
     for path in _secret_paths(out):
         value = _get(out, path)
         own = _own_ref(name, path)
@@ -325,8 +326,7 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
             continue
         if not isinstance(value, str) or not value or is_masked_secret_placeholder(value):
             at = places.get(path) if path[0] == "command" else path
-            if previous and value and (at is None or not _get(previous, at)
-                                       or (vault is not None and moved.get(_get(previous, at)) == "")):
+            if previous and value and (at is None or not _get(previous, at) or _get(previous, at) in lost):
                 raise unmatched_key()
             kept = _get(previous, at) if previous and at else None
             if not (isinstance(kept, str) and kept and not is_masked_secret_placeholder(kept)):
