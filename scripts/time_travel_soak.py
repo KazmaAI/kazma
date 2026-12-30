@@ -1639,7 +1639,7 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
                 try:
                     # A new process shows its parent's command line and memory until it runs its own
                     # program. The line is read first: a reading after it is the cycle's own. One
-                    # cycle's first reading was exactly the parent's 1722 MiB (CI, 2026-12-30).
+                    # cycle's first reading was the parent's 1722 MiB (CI, 2026-12-30; cause not proven).
                     own_program = own_program or str(plan_file) in child.cmdline()
                     if own_program:
                         seen = child.memory_info().rss
