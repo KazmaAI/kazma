@@ -369,6 +369,10 @@ the code.
 
 > Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
 
+Kazma refuses example secrets on every start. On a network address or behind a proxy declared in `KAZMA_TRUSTED_PROXIES`, it also refuses a hand-set secret with fewer than eight characters, a repeated block of up to eight characters, a sequence of letters or digits, or a common password even with trailing digits or exclamation marks.
+
+Generate 32 random characters with `python -P -c "import secrets; print(secrets.token_hex(16))"`. Set `KAZMA_SECRET` in the file named at startup and in the environment if you set it there too. For local use without a proxy, Kazma warns about short secrets. Other secrets of 8 to 19 characters also get a warning on a network bind. The cloud profile requires at least 20 characters when you set the secret yourself.
+
 ---
 
 ## 8. Security config files
@@ -385,7 +389,7 @@ Each check measures the property it names, using the same answer the rest of Kaz
 |---|---|---|
 | `check_no_hardcoded_secrets` | The install's product files, as its git repository lists them. Tests, docs, generated folders and `.env` are left out. The values are judged by `security/secret_scan.py`: issuer formats (private key blocks, AWS, GitHub, Slack, Google, Stripe, OpenAI, Anthropic, Telegram, JWT), random-looking values assigned to credential names, and URL passwords. Placeholders, templates, vault pointers and environment-variable names are not counted. Findings name the file and line, never the value. | critical |
 | `check_mcp_sandboxing` | MCP servers that keep a secret as typed rather than as a vault pointer (`mcp_servers_store.servers_with_plaintext_secrets`), and the per-task workspace guard (`KAZMA_MCP_SCOPE_GUARD`). | high |
-| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` that matches an example or is shorter than 20 characters. | critical for exposed switches, high for examples, medium for short secrets |
+| `check_rbac_enforcement` | Who reaches the API, including the bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE` and the startup check for `KAZMA_SECRET`. | critical for exposed sign-in bypasses, high for refused secrets or demo mode, medium for other hand-set secrets under 20 characters |
 | `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical for open advisories, high for unmet minimums, medium for an OSV failure alone |
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
 | `check_encrypted_communications` | Whether traffic from other machines arrives over TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. | high for a non-loopback bind, medium behind a proxy only |

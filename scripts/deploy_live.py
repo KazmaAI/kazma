@@ -842,6 +842,22 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
         return 1
     run["to"] = after
     progress(live, run, "pull")
+    # Ask the pulled version before either a package update or a reload can stop Kazma.
+    code, out = run_live(live, "-c", (
+        "from kazma_core.env_files import load_env_files\n"
+        "load_env_files()\n"
+        "from kazma_core.security.boot_guard import restart_secret_refusal\n"
+        "raise SystemExit(restart_secret_refusal() or 0)"
+    ))
+    if code:
+        progress(live, run, "pull", failed=True)
+        say(f"Deployment paused before stopping Kazma. {out}")
+        # Not reverted: the code is not at fault. The live tree holds it, so any start reads it.
+        page(live, "A deploy paused: the new version would not start",
+             f"{after[:12]} is pulled; Kazma keeps running the version it had. A restart would start the new"
+             f" version and stop at this: {essential(out)}. Repair it, then deploy again: the next deploy carries"
+             " this one on.")
+        return 1
     changed = git(live, "diff", "--name-only", start, after).splitlines()
     say(f"-> deployed {start[:12]}..{after[:12]} ({len(changed)} files)")
     packages = "pyproject.toml" in changed

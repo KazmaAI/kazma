@@ -2156,6 +2156,11 @@ class _ServerHold:
                 console.print(self._refusal(plan), soft_wrap=True)
                 return False
             return True
+        from kazma_core.security.boot_guard import restart_secret_refusal
+
+        if refusal := restart_secret_refusal():
+            console.print(refusal, markup=False, soft_wrap=True)
+            return False
         if running:
             console.print("[cyan]Stopping Kazma through its guard once no chat turn is running…[/cyan]")
         else:
