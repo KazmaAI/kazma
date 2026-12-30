@@ -108,12 +108,12 @@ def has_several_asks(text: str) -> bool:
 _FORMAT_TOKENS = re.compile(
     r"\b(pdf|docx|xlsx|pptx|powerpoint)\b"
     r"|\.pdf\b|\.docx\b|\.xlsx\b|\.pptx\b"
-    r"|\bms\s*word\b|\bword\s+doc\b|\bword\s+document\b|\bto\s+word\b"
+    r"|\bms\s*word\b|\bword\s+(?:doc(?:ument)?|file|format)\b|(?<=\bto )word\b|(?<=\bas )word\b|(?<=\bin )word\b|(?<=\binto )word\b"
     r"|\bexcel\b|\bspreadsheet\b"
     # (?:ال)? -- the article whole: "ال?" made only its ل optional, so a bare
     # مستند or وثيقة never matched (roadmap theme 6, 2026-11). And the names
     # the formats go by in Arabic, as English has "word document" and "excel".
-    r"|\b(?:(?:ال)?(?:مستند|وثيقه)ا?|ملف pdf|وورد|اكسل|با?وربوينت|بي ?دي ?اف)\b",
+    r"|\b(?:مستندا?|المستند|(?:ال)?وثيقه|ملف pdf|وورد|اكسل|با?وربوينت|بي ?دي ?اف)\b",
     re.IGNORECASE,
 )
 
@@ -123,31 +123,26 @@ _FORMAT_MAP = {
     "xlsx": "xlsx", ".xlsx": "xlsx",
     "pptx": "pptx", ".pptx": "pptx",
     "powerpoint": "pptx",
-    "ms word": "docx", "msword": "docx", "word doc": "docx",
-    "word document": "docx", "to word": "docx",
     "excel": "xlsx", "spreadsheet": "xlsx",
-    "مستند": "docx", "المستند": "docx", "وثيقه": "docx", "الوثيقه": "docx", "ملف pdf": "pdf",
+    "مستند": "docx", "المستند": "docx", "مستندا": "docx", "وثيقه": "docx", "الوثيقه": "docx", "ملف pdf": "pdf",
     "وورد": "docx", "اكسل": "xlsx",
     "بوربوينت": "pptx", "باوربوينت": "pptx",
 }
 
-_GENERATE_VERBS = re.compile(
-    r"^(?:dispatch a worker to )?(?:reproduce|recreate|create|generate|make|convert|export|write|draft|produce|prepare"
-    r"|انشي|اصنع|اعد|اعيد|حول|صدر|انجز|اكمل|استمر|تابع|سوي?(?:لي)?|سوو"
-    r"|(?:اكتب|جهز|حضر|اعمل|طلع)(?:ي|لي)?)\b"
-)
-
-
+_GENERATE = ("reproduce recreate create generate make convert export write draft produce prepare"
+             " انشي اصنع اعد اعيد حول صدر انجز اكمل استمر تابع سو سوي سوو اكتب جهز حضر اعمل طلع")
+_GENERATE_RE = re.compile(rf"^(?:{'|'.join(_GENERATE.split())})\b")
 # A document can be the topic of a message or a post.
 _OTHER_OUTPUT = re.compile(
-    r"^(?:اعد تسميه|(?:write|draft|create|make|generate|prepare) (?:me )?(?:(?:an?|the) )?"
+    r"^(?:make sure|اعد تسميه|(?:write|draft|create|make|generate|prepare) (?:me )?(?:(?:an?|the) )?"
     r"(?:e-?mail|message|tweet|post|script|code)"
-    r"|(?:اكتب|سوي?|جهز|حضر) (?:لي )?(?:رساله|ايميل|تغريده|منشور|كود|سكري?بت))\b"
+    r"|(?:اكتب|سوي?|جهز|حضر) (?:لي )?(?:رساله|ايميل|تغريده|منشور|كود|سكري?بت))\b(?!.*\b(?:as|in|into|بملف|بصيغه) )"
 )
-_RESEARCH_ORDER = re.compile(
-    r"^(?:research|investigate|look up|find out|survey|compare vendors|what do sources"
-    r"|ابحثي?|دور|شوف لي|تحري|استقص)(?! (?:is|was|has|shows|says)\b)\b"
+_RESEARCH_RE = re.compile(
+    r"^(?:research|investigate|look up|find out|survey|compare vendors|ابحث|دور|شوف لي|تحري|استقص)\b"
+    r"|^\w+ .*\b(?:market analysis|literature)\b"
 )
+_RESEARCH_TOPIC = re.compile(r"(?:^|[,.!؛] ?)(?:what do sources|market analysis|literature)\b")
 
 _DOCUMENT_ATTACHMENT_RE = re.compile(
     r"\.(pdf|docx|xlsx|pptx)$",
@@ -165,175 +160,229 @@ _SEND_TO_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Read one clause at a time. Keep a placeholder for quotations so that
-# removing a subject cannot turn reported speech into an imperative.
-_QUOTES = {'"': '"', "'": "'", "‘": "’", "“": "”", "«": "»", "`": "`", "~~~": "~~~", "```": "```"}
+# A quotation asks for nothing. A quoted file name keeps its ending.
+_QUOTED = re.compile(
+    r"```.*?```|~~~.*?~~~|`[^`]*`|\"[^\"]*\"|“[^“”]*”|«[^«»]*»|‘[^‘’]*’(?!\w)|(?<!\w)'[^']*'(?!\w)", re.DOTALL)
+_QUOTED_FILE = re.compile(r".[\w .()/-]+(\.(?:pdf|docx|xlsx|pptx|py|sh)).", re.IGNORECASE)
 
-
-def _unquoted(text: str) -> str:
-    end = ""
-    out = []
-    start = 0
-    for mark in re.finditer(r"""~~~|```|[`"“”«»‘]|(?<!\w)['’]|['’](?!\w)""", text):
-        if end:
-            if mark[0] == end:
-                # Keep a quoted filename's extension for the existing format
-                # rule without reading any part of its name as an order.
-                name = text[start:mark.start()]
-                if re.fullmatch(r"[\w .()/-]+\.(?:pdf|docx|xlsx|pptx|py|sh)", name, re.I):
-                    out.append("." + name.rsplit(".", 1)[1] + " ")
-                end = ""
-                start = mark.end()
-        elif mark[0] in _QUOTES:
-            end = _QUOTES[mark[0]]
-            out.extend((text[start:mark.start()], " _ "))
-            start = mark.end()
-    if not end:
-        out.append(text[start:])
-    return "".join(out)
-
-
-_BOUNDARY = re.compile(
-    r"([,،;؛!?؟\n…]|[.](?!\w)| [—–-] |\b(?:and|then|but|instead|و|ثم|وبعدين|بعدين|لكن|ولكن|بل|بس)\b)"
+# A verb asks wherever it stands in its sentence, unless the words in front of
+# it question, refuse, report or tell. Those words are a closed class in both
+# languages; the ways to open a request are not.
+_SENTENCE = re.compile(r"[؛!?؟\n…]|[.](?!\w)")
+_PART = re.compile(r"[,،;]| [—–-] |\b(?:but|instead|so(?! (?:that|much|many|far|long|\w+ as)\b)|لكن|ولكن|بل|بس)\b")
+_AND = frozenset("and then or و ثم او بعدين وبعدين بعدها عقبها".split())
+#: "I need a …", "could I get this as …", "ابي …": a wish for a thing.
+_WISH = re.compile(
+    r"\b(?:(?:i|we)(?:'d| would) (?:like|love)|(?:i|we) (?:(?!never|hardly)\w+ )?(?:need|want)|(?:can|could|may) (?:i|we) (?:get|have))"
+    r"(?= (?:an?|some|this|that|these|those|it|them|the) )|\b(?:ابي|ابغي|اريد|اود|احتاج|نحتاج|نبي)(?:ه|ها|هم)?\b"
 )
-_REPORTED = re.compile(r"\b(?:said|says|told me|wrote|reads|قال|قالت|قلت|يقول|مكتوب)(?: لي)?$")
-_LEAD = re.compile(
-    r"(?:hi(?: there)?|hey|hello|good (?:morning|afternoon|evening)|kazma|thanks|ok(?:ay)?|please|kindly"
-    r"|just|only|also|now|first|next|finally|(?:don'?t|do not) forget to|do|(?:can|could|would|will) you(?: mind| be able to)?"
-    r"|i(?:'d like| would like| need| want) you to|i'd appreciate it if you could"
-    r"|when you can|if possible"
-    r"|السلام عليكم|صباح الخير|مساء الخير|هلا(?: والله)?|مرحبا|اهلا|(?:يا )?كاظمه|لو سمحتي?|من فضلك|رجاءا?"
-    r"|الحين|يلا|اول شي|فضلا|(?P<address>لا تنسي?(?: ان)?|(?:هل )?(?:يمكنك|بامكانك|تستطيع|ممكن|تقدر(?:ين)?|ابيك|ابيج"
-    r"|ابي|بغيتك|ابغي|اريدك|اريد منك|احتاجك|ودي|ياريت|يا ليت|ارجو منك)(?: ان| انك)?)) "
+_EN_VERBS = frozenset(
+    f"{_GENERATE} run execute eval organize organise move copy delete rename archive analyze analyse chart visualize"
+    " visualise research investigate look find survey compare ingest index redact remind set schedule add use start"
+    " launch dispatch deploy delegate activate ask have split assign let get give show calculate draw save put turn"
+    " do send deliver share swarm /swarm fan spin wish".split()
 )
-_SECOND_PERSON = {
-    "تشغل": "شغل", "تنفذ": "نفذ", "تنظم": "نظم", "تنقل": "انقل", "تحذف": "احذف", "تنسخ": "انسخ",
-    "ترتب": "رتب", "تحلل": "حلل", "تقارن": "قارن", "ترسم": "ارسم", "تذكرني": "ذكرني",
-    "تسوي": "سوي", "تكتب": "اكتب", "تجهز": "جهز", "تحضر": "حضر", "تعمل": "اعمل", "تنشي": "انشي",
-    "تستخدم": "استخدم", "تحول": "حول", "تصدر": "صدر", "تحط": "حط", "تضبط": "اضبط",
-    "تذكير": "حط تذكير", "تبحث": "ابحث", "تشغيل": "شغل", "تنفيذ": "نفذ", "حذف": "احذف",
-    "انشاء": "انشي", "تحليل": "حلل", "استخدام": "استخدم",
-}
-_GERUNDS = {
-    "running": "run", "executing": "execute", "deleting": "delete", "renaming": "rename",
-    "moving": "move", "copying": "copy", "analyzing": "analyze", "analysing": "analyse",
-    "creating": "create", "making": "make", "drafting": "draft", "generating": "generate",
-    "preparing": "prepare", "reminding": "remind", "setting": "set", "using": "use",
-}
-
-
-def _request(clause: str) -> str:
-    """Only an imperative, or a verb addressed to the assistant, can match."""
-    pos = 0
-    indirect = gerund = False
-    while lead := _LEAD.match(clause, pos):
-        indirect |= bool(lead["address"])
-        gerund |= lead[0].endswith(" mind ")
-        pos = lead.end()
-    verb, space, rest = clause[pos:].partition(" ")
-    if indirect:
-        verb = _SECOND_PERSON.get(verb, verb)
-    if gerund:
-        verb = _GERUNDS.get(verb, verb)
-    return verb + space + rest
-
-
-# A bare conjunction carries a reported subject or a refusal forward.
-_JOINED_VERBS = frozenset(
-    "ذكرني شغل نفذ نظم انقل احذف انسخ رتب اعد حلل قارن ارسم اكتب جهز سو سوي استخدم انشي ابحث".split()
-)
-_ORDER = re.compile(
-    r"(?:run|execute|eval|organi[sz]e|move|copy|delete|rename|archive|analy[sz]e|chart|visuali[sz]e"
-    r"|read|check|(?:deep )?research|investigate|find|use|dispatch|send|open|review|summari[sz]e"
-    r"|redact|ingest|index|remind|set|schedule|look up|ابحث|اقرا|افتح|ارسل|لخص)\b"
+#: As often a noun or a past tense: "the run", "a backup copy", "my wife set".
+_EN_ALSO_TOLD = frozenset("run copy move chart draft export archive research survey index set put use look swarm".split())
+_AR_VERBS = f"{_GENERATE.partition(' prepare ')[2]} امسح احذف انقل انسخ ارشف ارسم اعرض احفظ خل عط اعط ارسل دز طرش استخدم استعن استعمل اطلق ابحث شوف ذكرني نبهني فكرني".split()
+#: Written like "he did it": "شغل" is "run it" and "he ran it".
+_AR_ALSO_TOLD = frozenset(
+    "شغل نفذ نظم رتب غير ارشف حلل قارن اعد حول صدر تابع جهز حضر سوي طلع حط فعل وزع كلف اضبط ضع جدول دور دز طرش".split()
 )
 
 
-def _separate_order(match: re.Match[str]) -> str:
-    prefix, verb = closed_word(match[0], _JOINED_VERBS)
-    if prefix in ("و", "ف") and match[0] == prefix + verb:
-        return " و " + verb
-    return match[0]
+def _arabic_forms() -> dict[str, tuple[str, str, bool]]:
+    """Every written form of an order: (its verb, the object joined to it, whether "ممكن" or
+    another asking word must stand in front of it: "تحذف", "نحذف", "أحذف", "حذف")."""
+    forms = {form: ("اعد", "", True) for form in ("اعاده", "اعداد")}
+    for verb in dict.fromkeys((*_AR_ALSO_TOLD, *_AR_VERBS)):
+        stem = verb.removeprefix("ا")
+        asked = ["ت" + stem, "ن" + stem, "ا" + stem, stem, verb[:-1] + "ا" + verb[-1], verb.removesuffix("ي") + "اء",
+                 "م" + verb + "ه", stem[:2] + "ا" + stem[2:] + "ه", "ت" + verb[:2] + "ي" + verb[2:].replace("ني", "ي")]
+        for form in (verb, *asked):
+            for tail in ("", "ه", "ها", "هم", "ي", "و", "لي", "لنا", "ني"):
+                forms.setdefault(form + tail, (verb, tail if tail in ("ه", "ها", "هم") else "", form != verb))
+    return forms
 
 
-def _clauses(text: str) -> list[str]:
-    from kazma_core.safety.prompt_fence import outside_fences
+_AR_FORMS = _arabic_forms()
+_FILLER = re.compile(
+    r"\b(?:why (?:don't you|not)|please|kindly|just|now|also|first|maybe|perhaps|again|still|already|even|ever|only|always"
+    r"|often|sometimes|go ahead|so|ok(?:ay)?|kazma|hi|hey|hello|thank(?:s| you)(?: a lot| so much)?|\w+ly|\d+|لو سمحتي?|من فضلك|رجاءا?|الرجاء|فضلا|يا \w+"
+    r"|كاظمه|هلا|مرحبا|صباح الخير|مساء الخير|السلام عليكم|يعطيك العافيه|تكفي|طيب|خلاص|اوكي|تمام|زين|انزين|ايوه|نعم|يلا|شكرا|مشكور|الحين|الان|اول شي|كمان|رد|مره ثانيه|بسرعه|حبيبي|عزيزي)\b"
+)
+_QUESTION = r"(?:how|why|what(?:'s)?|who(?:'s)?|whose|which|where|whether|كيف|شلون|ليش|لماذا|شنو|وش|ايش|شو|ماذا|منو|مين|وين|اين|متي(?! ما))"
+_REPORT = (
+    r"(?:(?<!\bi )\b(?:said|says|told|tells|asked|asks|wrote|writes|reads|suggest(?:s|ed)|according)\b"
+    r"|\b(?:قال|قالت|قالوا|قالي|يقول|تقول|يقولون|طلب(?:ت|وا)? من\w*|مكتوب|كتب|كتبت|حسب|قلت(?! لك))\b)"
+)
+_NOT_ASKED = re.compile(
+    # A question about it, a report of it.
+    rf"\b{_QUESTION}\b|{_REPORT}"
+    r"|^(?:when )?(?:do (?:you|i|we|they|people|(?!this|us)\w+s)|(?:does|did|is|are|was|were|has|had)(?:n't)?)\b(?!.*\b(?:you (?:can|could|would|mind)|able|possible|way|chance)\b)"
+    # A refusal, also of what follows its "and".
+    r"|(?:n't|\b(?:not|never|without|dont|cannot|stop|avoid|no))(?: (?:you|we|let|\w+ (?:.* )?(?:and|or)))? $"
+    r"|\b(?:لا|ما|مو|مب|مش|لم|لن|ليس|بدون|عدم|مستحيل|ممنوع)(?: ان)? $"
+    # Somebody else does it, or it is told as a habit.
+    r"|\b(?:i|they|who|people|every(?:one|body)|nobody|انا|احنا|نحن|هو|هي|هم)(?:'\w+)? $"
+    r"|(?<!can )(?<!could )(?<!shall )\b(?:we|(?:some|any)(?:one|body)) $"
+    r"|(?:^|\b(?:if|when|before|after|that|because|as|once|while|do|did|have|had|until|unless|since|whenever|and) )you $"
+    r"|(?:^|(?<!you) )(?:will|would|can|could|should|must|may|might|shall|does|did) $"
+    r"|\b(?:let|makes?|made|saw|watch(?:ed)?) (?:me|him|her|them|it) $"
+    r"|^(?:i|we|they|he|she|it|people|(?:the|my|our|your|his|her|their|most|some|many|all) \w+)\b.* (?:and|or) $"
+    r"|^(?:the|my|our|your|his|her|their|most|some|many|all) (?:(?!is|are|was|were|has|have)\w+ ){0,2}\w+s $"
+)
+#: "to run" belongs to a statement unless a wish or an appeal carries it.
+_ASKED_TO = re.compile(
+    r"\b(?:(?:need|want|like|love|told|asked) you|possible|(?:you|be) able|forget|remember|sure|free|try|(?:would|could) (?:it|you) .*"
+    r"|i (?:\w+ )?(?:need|want)|you (?:need|have)|(?:'d|would) like|(?:^|you )(?:use|dispatch|start|help) (?:\w+ ){1,4}) ?to $"
+)
+_OBJECT = frozenset("the a an my our your this these those it them all".split())
+_NOUN_HERE = re.compile(
+    r"(?:^|\b(\w+) )(?:the|an?|my|our|your|his|her|their|its) (\w+ )?$"
+    r"|\b(?:of|for|in|into|on|by|as|with|from|across|through|about|no|any|this|every|another|new) $")
+_FRONT = re.compile(
+    r"(?:in|on|at|by|for|from|with|using|after|before|once|when|if|as|since|next|until|while|during|بعد|عقب|قبل|متي|مهما"
+    r"|في|فوق|تحت|مع|علي|الي|حق|كل|اذا|لما|لمن|اول|عشان|بما|نص|وانا|مثل|عن)\b|من \w+ |لل\w+ |بال\w+ |هال\w+ "
+)
+#: The words that turn "تحذف" (you delete) and "حذف" (deleting) into a request.
+_ASKS = re.compile(
+    r"\b(?<!ما )(?<!مو )(?:ممكن|(?:ت|ي)قدرين?|تقدر|يمكنك|بامكانك|بالامكان|تستطيع|ابيك|ابيج|ابغاك|اريدك|wish|ودي|بودي|يا ?ليت|لو"
+    r"|ارجو|نرجو|يرجي|الرجاء|رجاءا?|اتمني|لا تنسي?|لازم|خلنا|خلينا|عليك|تكفي|جرب|حاول)\b"
+)
 
-    body = _unquoted(outside_fences(_asking_part(text)))
-    # Fold after preserving line breaks. A greeting or a sentence of
-    # background before the request does not change its subject.
-    body = fold_for_search(body.replace("\n", "؛")).replace("’", "'")
-    if not body.isascii():
-        body = re.sub(r"\w+", _separate_order, body)
-    clauses: list[str] = []
-    join = ""
-    reported = ordered = False
-    for piece in _BOUNDARY.split(body):
-        if _BOUNDARY.fullmatch(piece):
-            join = piece
-            continue
-        part = piece.strip()
-        if not part:
-            continue
-        if join in (",", "،", "؛") and reported:
-            continue
-        if join in ("and", "و", "then", "ثم") and clauses and not ordered:
-            continue
-        if join in (",", "،") and clauses and _LEAD.fullmatch(clauses[-1] + " "):
-            part = clauses.pop() + " " + part
-        clause = _request(part)
-        reported = bool(_REPORTED.search(clause))
-        ordered = bool(_ORDER.match(clause) or _GENERATE_VERBS.match(clause)
-                       or clause.partition(" ")[0] in _JOINED_VERBS)
-        clauses.append(clause)
-    return clauses
+
+_HE = re.compile(
+    r"^هل |^(?:(?!علي |في |من |عن |مع |مثل )\w+ ){0,2}(?:ال\w{3,}|(?!ثاني|عادي|ضروري|يعني)\w{2,}(?:ي|نا|هم|ها)) $")
+_TOLD = re.compile(rf"{_REPORT}(?: (?:me|us|لي|لنا))? ?$")
 
 
+def _is_asked(front: str, near: str, verb: str, thing: bool, needs: bool) -> bool | None:
+    """Whether the words in *front* of a verb (*near*: since the last "and") leave it a request.
+    None: no order here, a noun or a past tense with its subject."""
+    if needs and not _ASKS.search(front):
+        return None
+    time = _BOOKING_TIME_RE.search(near)
+    front, near = (re.sub(" +", " ", _FILLER.sub(" ", words)).lstrip() for words in (front, near))
+    noun = verb in _EN_ALSO_TOLD and _NOUN_HERE.search(near)
+    if noun and not thing and not (noun[2] and _FRONT.match(noun[1] or "")):
+        return None
+    # "tell me what it says and make a PDF": the question ends at its "and".
+    front = re.sub(rf"(?<=\w ){_QUESTION}\b.* (?:and|then|و|ثم) ", "", front)
+    if _NOT_ASKED.search(front) or (front.endswith("to ") and not _ASKED_TO.search(front)):
+        return False
+    if verb in _AR_ALSO_TOLD and not (needs or thing):  # "هالملف حوله" names the thing first
+        # Its subject stands right in front of it ("زميلي شغل", "المدير اليديد نظم"), unless
+        # that ends a time, a place or a sentence of the writer's ("خلصت التعديل").
+        told = _HE.search(near) and not (time or _FRONT.match(near) or re.match(r"(?!ال)\w{2,}[^ا\W]ت\b", near))
+        return None if told else True
+    # "أخاف أحذف", "نسيت أكتب": the writer speaks of their own doing.
+    own = verb.startswith("ا") and not (needs or _FRONT.match(near))
+    return not (own and re.search(r"\b(?:ا(?!ل|سمع|فتح)\w{3,}|(?!ال)\w{2,}[^ا\W]ت|كنت|لازم|عشان|قبل|يوم) $", near))
+
+
+def _verb(word: str, before: str) -> tuple[str, str, str, bool]:
+    """(a joined "و", the verb, its joined object, whether it must be asked for)."""
+    if before == "mind" and word.endswith("ing"):
+        word = next((w for w in (word[:-3], word[:-3] + "e", word[:-4]) if w in _EN_VERBS), word)
+    if word.isascii():
+        return "", word if word in _EN_VERBS else "", "", False
+    joined, form = closed_word(word, _AR_FORMS)
+    return (joined, *_AR_FORMS[form]) if joined in ("", "و", "ف") and joined + form == word else ("", "", "", False)
+
+
+def _requests(body: str) -> tuple[list[tuple[str, str]], str]:
+    """Each request as (its words from the verb on, its sentence without what is refused
+    in it), and the whole text without what is refused."""
+    asks: list[tuple[str, str]] = []
+    kept: list[str] = []
+    for sentence in _SENTENCE.split(body):
+        found: list[list[str]] = []
+        open_parts: list[str] = []
+        told = False  # "he told me to open it, delete the files": the comma goes on telling
+        for part in _PART.split(sentence):
+            words = re.findall(r"[\w./][^\s:()\[\]{}|*]*", part)
+            clause: list[str] = []
+            refused = did = False  # did: "he ran it and sorted …"
+            near = 0
+            for i, word in enumerate(words):
+                joined, verb, thing, needs = _verb(word, words[i - 1] if i else "")
+                after = bool(joined) or (i > 0 and words[i - 1] in _AND)
+                near = i if after else max(near, i - 16)
+                if verb:
+                    front = " ".join((*words[max(0, i - 16):i], *filter(None, [joined]), ""))
+                    # "a moment use the swarm": a verb has its object after it, a noun has not.
+                    takes = thing or (verb not in ("set", "put") and " ".join(words[i + 1:i + 2]) in _OBJECT)
+                    asked = _is_asked(front, " ".join((*words[near:i], "")), verb, bool(takes), needs)
+                    if asked and verb in _AR_ALSO_TOLD and after and did:
+                        asked = None
+                    if asked and told and not i:
+                        asked = False
+                    did = asked is None and verb in _AR_ALSO_TOLD
+                    refused |= asked is False and verb not in ("have", "do", "get")  # "I have to leave at 5"
+                    if asked:
+                        found.append(clause := [verb, *filter(None, [thing])])
+                        continue
+                    if asked is False and words[i - 1] != "to":
+                        clause = []
+                if len(clause) < 40:
+                    clause.append(word)
+            told = bool(_TOLD.search(part)) or (refused and (told or bool(re.search(_REPORT, part))))
+            if not refused:
+                open_parts.append(part)
+        kept.append(" , ".join(open_parts))
+        asks += [(" ".join(clause), kept[-1]) for clause in found]
+    return asks, " . ".join(kept)
+
+
+_SWARM = r"(?:swarm(?! of (?!workers|agents))|multi[- ]?agents?|parallel workers|السرب|سرب|جواق|عده وكلاء)"
 _SWARM_RE = re.compile(
-    r"^(?:/swarm|swarm (?:it|this)|delegate to (?:workers|agents)|fan[. ]?out"
-    r"|(?:use|start|launch|run|dispatch|deploy|spin up|activate|create|ask|have|split|assign)"
-    r" .*\b(?:swarm|multi[- ]?agents?|parallel workers)"
-    r"|(?:استخدم|شغل|فعل|استعن|وزع|اطلق|استعمل|كلف) .*\b(?:السرب|سرب|جواق|بعده وكلاء|عده وكلاء))\b"
+    rf"^(?:/swarm|swarm (?:\w+(?<!s) )?(?:it|this|these|them|the)|delegate to (?:workers|agents)|fan[. ]?out|(?:use|start|launch|run|dispatch|deploy|spin|activate"
+    rf"|create|ask|have|let|wish|split|assign|استخدم|شغل|فعل|استعن|وزع|اطلق|استعمل|كلف|خل)\b.*\b{_SWARM}"
+    rf"|\w+ .*\b(?:(?:with|by|via|using|through|to|عن طريق|مع|علي) (?:(?:the|a|my) )?{_SWARM}|بالسرب))\b"
 )
-_CODE_EXEC_RE = re.compile(
-    r"^(?:run|execute|eval)\b.*(?:\b(?:script|code|file)|\.(?:py|sh))\b"
-    r"|^(?:شغلي?|نفذي?) .*\b(?:الكود|هالكود|الكودات|البرنامج|الامر|الاوامر|الملف|السكري?بت|الشفره|النص البرمجي"
-    r"|كود|برنامج|امر|ملف|سكري?بت|شفره|بايثون|python|script|code|py|sh)\b"
-)
-_FILE_MGMT_RE = re.compile(
-    r"^(?:organi[sz]e|move|copy|delete|rename|archive)\b.*\b(?:files?|folders?)\b"
-    r"|^(?:نظم|انقل|احذف|انسخ|رتب|اعد تسميه|غير اسم|ارشف)ي? .*\b(?:الملفات|الملف|ملفات|ملف|ملفا"
-    r"|هالملف|هالملفات|ملفاتي|المجلدات|المجلد|مجلد|مجلدات|النسخه)\b"
-)
+_CODE = re.compile(
+    r"\b(?:script|code|file|python|(?:ال|هال)?(?:كود|برنامج|امر|اوامر|ملف|سكري?بت|شفره)|النص البرمجي|بايثون)\b|\.(?:py|sh)\b")
+_FILES = re.compile(r"\b(?:files?|folders?|photos?|pictures?|(?:ال|هال)?(?:ملفات|ملف|مجلد|مجلدات|صور|صوره|نسخه)|ملفاتي|ملفاته|ملفا)\b")
+_DATA = re.compile(r"\b(?:data(?:set)?|csv|xlsx|numbers|results?|statistics|(?:ال|هال)?(?:بيانات|ارقام|نتايج))\b")
+_CODE_VERB = re.compile(r"^(?:run|execute|eval|شغل|نفذ)\b")
+_FILE_VERB = re.compile(r"^(?:organi[sz]e|move|copy|delete|rename|archive|نظم|انقل|احذف|امسح|انسخ|رتب|اعي?د تسمي(?:ه|ته|تها|تهم)|غير (?:اسم|اسماء|اسامي)|ارشف)\b")
+_DATA_VERB = re.compile(r"^(?:analy[sz]e|chart|visuali[sz]e|(?:give|show|calculate) (?:me )?statistics|ارسم)\b")
 _ANALYSIS_RE = re.compile(
-    r"^(?:analy[sz]e|chart|visuali[sz]e|(?:give|show|calculate) (?:me )?statistics)\b"
-    r".*\b(?:data(?:set)?|csv|xlsx|numbers|results?)\b"
-    r"|^(?:حللي?|قارني?) .+"
-    r"|^(?:make|draw|create|show|generate|give) (?:me )?(?:a )?(?:chart|graph|statistics)\b"
-    r"|^(?:ارسم|اعرض|اعمل|سوي?|عطني) (?:لي )?(?:الرسم البياني|رسما? بيانيا?|احصاييات)\b"
-    r"|^ارسم .*\b(?:البيانات|الارقام|النتايج)\b"
+    r"^(?:حلل|قارن) .+"
+    r"|^(?:do|make|draw|create|show|generate|give|prepare|wish|get) (?:me |us )?(?:an? |some )?(?:\w+ ){0,2}(?:chart|graph|statistics)\b"
+    r"|^(?:ارسم|اعرض|اعمل|سوي?|عط|wish|طلع|حط|انشي|جهز) (?:لي )?(?:الرسم البياني|رسما? بيانيا?|احصاييات)\b"
 )
 _DOC_INTEL_RE = re.compile(r"^(?:ingest|index this (?:document|pdf)|redact)\b")
 _LIBRARY_RE = re.compile(r"\b(?:document search|document library)\b|/documents|/docs", re.IGNORECASE)
+_THIS = re.compile(r"^\w+ (?:it|them|this|that|these|those|ه|ها|هم|هذا|هذي|هذه|تسمي(?:ته|تها|تهم))\b")
+#: "save it as docx", "put them in an Excel sheet", "خله ملف وورد": a document
+#: is asked for by the form the thing is to get.
+_AS_DOCUMENT = re.compile(
+    rf"^(?:save|put|turn|give|get|send|wish) (?:.*\b(?:as|in|into|to) (?:an? )?(?:\w+ )?|(?:me )?(?:an?|some) (?:(?!of |the )\w+ ){{0,2}})"
+    rf"(?:{_FORMAT_TOKENS.pattern})"
+    rf"|^(?:احفظ|حط|خل|عط|اعط|ارسل|دز|طرش|wish) (?:.*\b(?:في|الي|بصيغه|صيغه|شكل|بملف|كملف) (?:ملف )?|(?:(?:ه|ها|هم) (?:لي )?)?(?:ملف )?)"
+    rf"(?:{_FORMAT_TOKENS.pattern})|^wish (?:(?!ال|th(?:at|is|ese|ose) )\w+ ){{0,3}}(?:{_FORMAT_TOKENS.pattern})"
+)
 
 # A question word introduces the thing to recall. A time inside that
 # question belongs to the past event, even when it looks like a booking.
 _RECALL_ASK_RE = re.compile(
     r"^(?:(?:about|of) )?(?:what|who|whom|whose|where|when|which|how|why|whether|if"
-    r"|شنو|وش|ايش|اش|شو|ماذا|ما|مين|من|منو|وين|اين|كيف|شلون|ليش|لماذا|هل|اي|متي|كم|اسم|اسمي)\b"
+    r"|شنو|وش|ايش|اش|شو|ماذا|ما|مين|من|منو|وين|اين|كيف|شلون|ليش|لماذا|هل|اذا|اي|متي|كم|اسم|اسمي)\b"
 )
 _BOOKING_TIME_RE = re.compile(
-    r"\b(?:tomorrow|tonight|later|every (?:day|week|month|morning|evening|night)|daily|weekly"
+    r"\b(?:tomorrow|tonight|later|every \w+|daily|weekly"
     r"|next (?:week|month|year)|(?:next |on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
-    r"|in (?:\d{1,3}|an?|one|two|three|half an) ?(?:min(?:ute)?s?|hours?|days?|weeks?)"
-    r"|at (?:\d{1,2}(?::\d{2})?|noon|midnight)|\d{1,2}(?::\d{2})? ?(?:am|pm)"
-    r"|بكره|باجر|غدا?|الليله|الساعه ?\d{1,2}|كل يوم|الاسبوع الجاي|الصبح|المسا|المساء"
+    r"|in (?:\d{1,3}|an?|one|two|three|half an) ?(?:min(?:ute)?s?|hours?|days?|weeks?)|(?:min(?:ute)?s?|hours?|days?) (?:before|earlier)"
+    r"|(?:on|by) (?:the )?\d{1,2}(?:st|nd|rd|th)?|at (?:\d{1,2}(?::\d{2})?|noon|midnight|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)|\d{1,2}(?::\d{2})? ?(?:am|pm)"
+    r"|بكره|با[جچ]ر|غدا?|اليوم|الليله|الساعه ?\w{1,6}|قبله?ا? (?:\w+ )?ب\w+|كل \w+|الاسبوع الجاي|الفجر|الصبح|الظهر|العصر|المغرب|المسا|المساء|العشا"
     r"|بعد (?:\d+|ساعه|ساعتين|شوي|يوم|يومين|اسبوع|دقيقه|دقايق|نص|ربع ساعه)"
     r"|(?:يوم )?(?:الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|السبت)|الشهر القادم)\b"
 )
 _SET_REMINDER = re.compile(
-    r"^(?:(?:schedule|set(?: up)?|create|make|add) (?:me )?(?:a )?reminder|schedule a task"
-    r"|(?:حط|اضبط|ضع|سوي?|اعمل|انشي|جدول) (?:لي )?(?:تذكير|تذكيرا|تنبيه))\b"
+    r"^(?:(?:schedule|set(?: up)?|create|make|add|put|give|wish) (?:me )?(?:an? )?(?:\w+ )?reminder|schedule a task"
+    r"|(?:حط|اضبط|ضع|سوي?|اعمل|انشي|جدول|wish) (?:لي )?(?:تذكير|تذكيرا|تنبيه))\b"
 )
 
 
@@ -341,43 +390,37 @@ def _books_a_reminder(text: str) -> bool:
     """An explicit booking, a time, or a task whose time we need to ask for."""
     if _SET_REMINDER.match(text):
         return True
-    ask = re.match(r"^(?:remind me (?:again )?|ذكرني (?:مره ثانيه )?)", text)
+    ask = re.match(r"^(?:remind me (?:again )?|(?:ذكر|نبه|فكر)ني (?:مره ثانيه )?)", text)
     if not ask:
         return False
-    tail = text[ask.end():]
+    tail, _, front = text[ask.end():].partition(" | ")
     if _RECALL_ASK_RE.match(tail):
         return False
-    if re.match(r"to \w", tail):
+    if re.match(r"(?:to|that) \w", tail):
         return True
-    if re.search(r"\b(?:yesterday|last|ago|was|were|did|امس|الماضي|اللي فات|كان|كنا)\b", tail):
+    if re.search(r"\b(?:yesterday|last|ago|was|were|did|امس|الماضي|اللي فات|كان|كنا)\b"
+                 r"|^(?:about|of) .*\b(?:i|we|you|they|he|she)\b", tail):
         return False
-    # In Arabic the first-person action follows directly ("ذكرني أتصل").
-    # A noun with its article or a preposition needs an actual booking time.
-    if re.match(r"(?:ان )?ا(?!ل)\w{2,}\b", tail):
-        return True
-    if re.match(r"(?:about|of) .*\b(?:i|we|you|they|he|she)\b", tail):
-        return False
-    return bool(_BOOKING_TIME_RE.search(tail))
+    # In Arabic the first-person action follows directly ("ذكرني أتصل"). A noun needs a time.
+    return bool(re.match(r"(?:ان )?ا(?!ل)\w{2,}\b", tail) or _BOOKING_TIME_RE.search(f"{tail} {front}"))
 
 
 #: Words that say "a document" without naming its format: a format named
 #: anywhere in the message wins over them ("مستند PDF" is a PDF; in English
 #: the format comes first, in Arabic it follows the noun).
-_GENERIC_DOCUMENT_TOKENS = frozenset({"مستند", "المستند", "وثيقه", "الوثيقه"})
+_GENERIC_DOCUMENT_TOKENS = frozenset({"مستند", "المستند", "مستندا", "وثيقه", "الوثيقه"})
 
 
 def _format_of(token: str) -> str:
     if re.fullmatch(r"بي ?دي ?اف", token):
         return "pdf"
-    return _FORMAT_MAP.get(token, "")
+    return "docx" if "word" in token else _FORMAT_MAP.get(token, "")
 
 
 def _extract_format(text: str) -> str:
     generic = ""
     for m in _FORMAT_TOKENS.finditer(text):
         token = m.group(0).lower().strip()
-        if token in ("مستندا", "وثيقها"):
-            token = token[:-1]
         found = _format_of(token)
         if not found:
             continue
@@ -385,13 +428,6 @@ def _extract_format(text: str) -> str:
             return found
         generic = generic or found
     return generic
-
-
-def _extract_delivery(clauses: list[str]) -> str:
-    for clause in clauses:
-        if match := _SEND_TO_RE.match(clause):
-            return match[1]
-    return ""
 
 
 def _has_document_attachment(attachments: list[dict] | None) -> tuple[bool, str]:
@@ -423,31 +459,49 @@ def detect_acts(
     attachments: list[dict] | None = None,
 ) -> tuple[IntentAct, ...]:
     """Multi-label act detection. Returns all matching acts, no first-match-wins."""
+    from kazma_core.safety.prompt_fence import outside_fences
+
     t = (text or "").strip()
     if not t:
         return (IntentAct(kind=ActKind.GENERAL, confidence=NO_MATCH),)
 
     acts: list[IntentAct] = []
-    clauses = _clauses(t)
-    generation = [c for c in clauses if _GENERATE_VERBS.match(c) and not _OTHER_OUTPUT.match(c)]
+    body = _QUOTED.sub(lambda m: f" _ {name[1]} " if (name := _QUOTED_FILE.fullmatch(m[0])) else " _ ",
+                       outside_fences(_asking_part(t)))
+    body = fold_for_search(body.replace("\n", "؛")).replace("’", "'")
+    asks, kept = _requests(_WISH.sub("wish", body))
+    clauses = [clause for clause, _rest in asks]
+    generation = [a for a in asks if _GENERATE_RE.match(a[0]) and not _OTHER_OUTPUT.match(a[0])]
     has_doc_att, att_fmt = _has_document_attachment(attachments)
-    fmt = _extract_format(" ".join(generation)) or att_fmt
-    # "Don't just read this PDF, create a new one" refers to the source.
-    if not fmt and any(re.match(r"\w+ (?:a new one|another one)\b", c) for c in generation):
-        fmt = _extract_format(" ".join(clauses))
-    generic_file = any(re.match(
-        r"(?:(?:make|create|prepare|generate) (?:me )?(?:a|the) (?:file|document)"
-        r"|(?:سوي?|انشي|اعمل|جهز) (?:لي )?(?:الملف|ملف))\b", c,
-    ) for c in generation)
-    if generation and (fmt or has_doc_att or generic_file):
-        slots: dict[str, Any] = {}
-        if fmt or has_doc_att:
-            slots["format"] = fmt or "pdf"
-        if deliver := _extract_delivery(clauses):
-            slots["deliver_to"] = deliver
-        if not has_doc_att and len(t) > 60:
-            slots["inline_content"] = True
-        acts.append(IntentAct(kind=ActKind.DOCUMENT_GENERATE, confidence=HIGH_PRECISION, slots=slots))
+    # The format may stand beside the order: "I need a PDF, please prepare it".
+    places = (*(c for c, _ in generation), *dict.fromkeys(rest for _, rest in generation),
+              *([kept] if any(_THIS.match(c) for c, _ in generation) else ()))
+    fmt = next(filter(None, map(_extract_format, places)), "")
+    if not fmt and (named := next(filter(None, map(_AS_DOCUMENT.match, clauses)), None)):
+        fmt = _extract_format(named[0])
+        generation.append((named[0], ""))
+    no_format = any(re.match(r"\w+ (?:me |لي )?(?:an? |the )?(?:file|document|الملف|ملف)\b", c) for c, _ in generation)
+
+    def about(verb: re.Pattern[str], thing: re.Pattern[str]) -> bool:
+        """Whether a request with *verb* names *thing*, or says "it" of one."""
+        mine = [c for c in clauses if verb.match(c)]
+        return any(thing.search(c) for c in mine) or (any(map(_THIS.match, mine)) and bool(thing.search(body)))
+
+    if generation:
+        effective_fmt = fmt or att_fmt or ("pdf" if has_doc_att else "")
+        if effective_fmt or no_format:
+            slots: dict[str, Any] = {"format": effective_fmt} if effective_fmt else {}
+            deliver = next((m[1] for m in map(_SEND_TO_RE.match, clauses) if m), "")
+            if deliver:
+                slots["deliver_to"] = deliver
+            # Inline content: no attachment but user provided content in the message
+            if not has_doc_att and len(t) > 60:
+                slots["inline_content"] = True
+            acts.append(IntentAct(
+                kind=ActKind.DOCUMENT_GENERATE,
+                confidence=HIGH_PRECISION,
+                slots=slots,
+            ))
 
     # ── research / research_deep (delegate to research_policy) ──────
     try:
@@ -458,8 +512,7 @@ def detect_acts(
             is_research_intent,
         )
 
-        deep = is_deep_research_intent(t)
-        if deep and has_extractable_topic(t):
+        if is_deep_research_intent(t) and has_extractable_topic(t):
             # RESEARCH_DEEP is on the EXECUTE allowlist — the act fires the
             # pipeline automatically. Without an extractable SUBJECT the
             # old fallback fed the raw instruction to the web pipeline as
@@ -470,7 +523,8 @@ def detect_acts(
                 confidence=HIGH_PRECISION,
                 slots={"topic": extract_topic_hint(t)},
             ))
-        elif deep or (is_research_intent(t) and any(_RESEARCH_ORDER.match(c) for c in clauses)):
+        elif is_research_intent(t) and (is_deep_research_intent(t) or any(map(_RESEARCH_RE.match, clauses))
+                                        or _RESEARCH_TOPIC.search(body)):
             acts.append(IntentAct(
                 kind=ActKind.RESEARCH,
                 confidence=0.70,
@@ -479,22 +533,19 @@ def detect_acts(
         logger.debug("[intent_heuristics] research_policy not available")
 
     # ── swarm ────────────────────────────────────────────────────────
-    if any(_SWARM_RE.match(c) for c in clauses):
+    if any(map(_SWARM_RE.match, clauses)):
         acts.append(IntentAct(kind=ActKind.SWARM, confidence=0.80))
 
     # ── code_exec ────────────────────────────────────────────────────
-    if any(_CODE_EXEC_RE.match(c) for c in clauses):
+    if about(_CODE_VERB, _CODE):
         acts.append(IntentAct(kind=ActKind.CODE_EXEC, confidence=0.70))
 
     # ── file_mgmt ────────────────────────────────────────────────────
-    rename = any(re.match(r"(?:rename (?:it|them)|اعد تسميته|غير اسمه)\b", c) for c in clauses)
-    if any(_FILE_MGMT_RE.match(c) for c in clauses) or (
-        rename and any(re.search(r"\b(?:files?|الملف|الملفات)\b", c) for c in clauses)
-    ):
+    if about(_FILE_VERB, _FILES):
         acts.append(IntentAct(kind=ActKind.FILE_MGMT, confidence=0.70))
 
     # ── analysis ─────────────────────────────────────────────────────
-    if any(_ANALYSIS_RE.match(c) for c in clauses):
+    if about(_DATA_VERB, _DATA) or any(map(_ANALYSIS_RE.match, clauses)):
         acts.append(IntentAct(kind=ActKind.ANALYSIS, confidence=0.70))
 
     # ── document_intel ───────────────────────────────────────────────
@@ -502,13 +553,12 @@ def detect_acts(
     # decision (documents.chat_reach), so the plan note names document_read.
     from kazma_core.documents.chat_reach import names_my_documents
 
-    if (any(_DOC_INTEL_RE.match(c) for c in clauses) or _LIBRARY_RE.search(t) or names_my_documents(t)) and not (
-        generation and fmt
-    ):
+    library = any(map(_DOC_INTEL_RE.match, clauses)) or _LIBRARY_RE.search(t) or names_my_documents(t)
+    if library and not (generation and (fmt or att_fmt)):
         acts.append(IntentAct(kind=ActKind.DOCUMENT_INTEL, confidence=0.70))
 
     # ── remind ───────────────────────────────────────────────────────
-    if any(_books_a_reminder(c) for c in clauses):
+    if any(_books_a_reminder(f"{clause} | {rest[:300]}") for clause, rest in asks):
         acts.append(IntentAct(kind=ActKind.REMIND, confidence=0.70))
 
     if not acts:

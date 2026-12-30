@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from kazma_core.agent.intent import ActKind, RouteKind, classify_turn_sync
-from kazma_core.agent.intent import config, policy
+from kazma_core.agent.intent import ActKind, RouteKind, classify_turn_sync, config, policy
 from kazma_core.agent.intent.types import EntitySet, IntentAct
+
+CODE, FILES, DATA, DOC = ActKind.CODE_EXEC, ActKind.FILE_MGMT, ActKind.ANALYSIS, ActKind.DOCUMENT_GENERATE
+SWARM, REMIND = ActKind.SWARM, ActKind.REMIND
 
 
 @pytest.fixture(autouse=True)
@@ -23,94 +25,70 @@ def _check(text, *expected):
     return decision.plan_note
 
 
-def test_recall():
-    for text in (
-        "Remind me what I said on Monday", "Remind me when I went to Rome",
-        "Remind me who called at 8", "Remind me of the name we chose on Friday",
-        "تذكرني؟", "ذكرني شنو قلت عن المسابقة؟", "ذكرني وين كنا الساعة ٨؟",
-        "ذكّرني باسم الفندق اللي حجزناه أمس",
-    ):
-        _check(text)
+@pytest.mark.parametrize("text", [
+    "Remind me what I said on Monday", "Remind me when I went to Rome", "Remind me who called at 8", "تذكرني؟",
+    "Remind me of the name we chose on Friday", "Remind me about what happened on Tuesday", "ذكرني وين كنا الساعة ٨؟",
+    "ذكّرني باسم الفندق اللي حجزناه أمس", "ذكرني شنو قلت عن المسابقة؟", "ذكرني أمس وين رحنا؟", "ذكرني اسم المطعم",
+    "أنا بالشغل", "مو شغلك", "نفذت التذاكر", "منو كان ينظم المباراة؟", "من هذا المحلل؟", "هل أعد خالد مستند السفر؟",
+    "قلت له احذف الصور القديمة", "شفت رسالة تقول «سو لي ملف PDF»", "لا تقارن بين الناس", "بحثت عن تاريخ الحي أمس",
+    "Translate 'run the code'", "Translate ‘run the code’", "Please do not delete files", "Don't create a PDF",
+    "I like to chart numbers on paper", "Can I execute this file on my phone?", "The email asked us to export to Word",
+    "Is a swarm of bees dangerous?", "I forgot to redact the text", "Please don't run the file yet",
+    "The post on X says “run the script, then archive the file”", "Don't move and delete the files", "I am reading a survey",
+    "Translate 'make a PDF', then write it in French", "They said, run the script", "اكتب تغريدة عن مستند وورد",
+    "Please draft an email about the PDF", "Don't make a PDF, write it in plain text",
+    # A verb in the middle of a sentence that tells, asks about or refuses it.
+    "How can you run a script without Python?", "Before you delete a file, does Windows warn you?", "Let me run the script first",
+    "He told me to delete the old files, run the script and go home", "My kids make a PowerPoint every week",
+    "Run the tests and don't delete the file", "We open the folder and delete the files every Friday",
+    "Do banks archive old files forever?", "The lawyer will prepare the PDF", "On Fridays we copy the files home",
+    "I want that PDF gone", "Remind me what we said an hour before", "أخوي دز لي ملف PDF", "ذكرني وين كنا الساعة خمس",
+    "زميلي شغل السكربت ونظم الملفات", "السباك سوى لي فاتورة PDF", "المدير الجديد نظم الملفات", "أخاف أحذف الملف الغلط", "ممكن ما تحذف الملفات؟",
+])
+def test_mentions(text):
+    _check(text)
 
 
-def test_booking():
-    for text in (
-        "Remind me on Monday to call Sara", "Remind me to call Sara",
-        "ذكّرني باجر أتصل", "ذكرني باجر أتصل", "أبيك تذكّرني أدق على الوالدة",
-        "My rent is due soon. Please remind me tomorrow.",
-    ):
-        note = _check(text, ActKind.REMIND)
-        assert "schedule_task" in note and "Confirm the date/time" in note
-
-
-def test_mentions():
-    for text in (
-        "أنا بالشغل", "مو شغلك", "نفذت التذاكر", "منو كان ينظم المباراة؟", "من هذا المحلل؟",
-        "هل أعد خالد مستند السفر؟", "قلت له احذف الصور القديمة", "شفت رسالة تقول «سو لي ملف PDF»",
-        "Translate 'run the code'", "Translate ‘run the code’", "Please do not delete files",
-        "Don't create a PDF", "I like to chart numbers on paper", "Can I execute this file on my phone?",
-        "The email asked us to export to Word", "Is a swarm of bees dangerous?",
-        "I forgot to redact the text", "The post on X says “run the script, then archive the file”",
-        "لا تقارن بين الناس", "Please don't run the file yet", "Don't move and delete the files",
-    ):
-        _check(text)
-
-
-def test_positive_clauses():
-    for text, kind in (
-        ("Don't delete the file, just rename it", ActKind.FILE_MGMT),
-        ("Don't run this script, just copy the file", ActKind.FILE_MGMT),
-        ("لا تشغل البرنامج، بس احذف الملف", ActKind.FILE_MGMT),
-        ("Don't forget to create the PDF", ActKind.DOCUMENT_GENERATE),
-        ("لا تنسى تسوي الملف", ActKind.DOCUMENT_GENERATE),
-        ("استخدم السرب", ActKind.SWARM),
-        ("Would you mind running this script?", ActKind.CODE_EXEC),
-        ("هلا، شغل السكربت مرة ثانية", ActKind.CODE_EXEC),
-        ("Hello, I need you to analyze the sales numbers", ActKind.ANALYSIS),
-        ("الميزانية جاهزة، حلل البيانات الحين", ActKind.ANALYSIS),
-        ("Could you prepare an Excel sheet?", ActKind.DOCUMENT_GENERATE),
-        ("ممكن تجهّز لي ملف إكسل؟", ActKind.DOCUMENT_GENERATE),
-        ("لو سمحت، أنشئ وثيقة عن السفر", ActKind.DOCUMENT_GENERATE),
-    ):
-        _check(text, kind)
+@pytest.mark.parametrize(("text", "kind"), [
+    ("Remind me on Monday to call Sara", REMIND), ("Remind me to call Sara", REMIND), ("ذكّرني باجر أتصل", REMIND),
+    ("ذكرني باجر أتصل", REMIND), ("أبيك تذكّرني أدق على الوالدة", REMIND), ("ذكرني باجتماعي يوم الخميس", REMIND),
+    ("My rent is due soon. Please remind me tomorrow.", REMIND), ("لا تنسى تذكرني بعد ربع ساعة", REMIND),
+    ("Don't delete the file, just rename it", FILES), ("Don't run this script, just copy the file", FILES),
+    ("When you get a moment use the swarm", SWARM), ("In the evening run backup.py", CODE), ("لما تفضى شغل السكربت", CODE),
+    ("قبل لا أنسى احذف الملفات القديمة", FILES), ("ممكن تحط الجدول في ملف اكسل؟", DOC),
+    ("لا تشغل البرنامج، بس احذف الملف", FILES), ("لا تحذف الملف بل أعد تسميته", FILES), ("استخدم السرب", SWARM),
+    ("Don't forget to create the PDF", DOC), ("لا تنسى تسوي الملف", DOC), ('Reproduce "minutes.pdf"', DOC),
+    ("Would you mind running this script?", CODE), ("هلا، شغل السكربت مرة ثانية", CODE), ("يا كاظمه لو سمحتي شغلي الكود", CODE),
+    ("Hello, I need you to analyze the sales numbers", DATA), ("الميزانية جاهزة، حلل البيانات الحين", DATA),
+    ("سو لي رسم بياني للنتائج", DATA), ("Please make a chart of the results", DATA), ("Could you prepare an Excel sheet?", DOC),
+    ("ممكن تجهّز لي ملف إكسل؟", DOC), ("لو سمحت، أنشئ وثيقة عن السفر", DOC),
+    # A time, a lead-in or a wish in front of the verb, and the format beside it.
+    ("In the evening run the backup script", CODE), ("I have to leave at 5, remind me earlier", REMIND), ("At noon remind me to move the car", REMIND),
+    ("باچر الصبح ذكرني أشتري خبز", REMIND), ("My flight is on Friday at 9, remind me an hour before", REMIND),
+    ("بعد ما تخلص نفذ السكربت", CODE), ("باچر الصبح شغل السكربت", CODE), ("خلصت التعديل شغل السكربت", CODE), ("التقرير جاهز حلل البيانات", DATA),
+    ("I have a call, remind me ten minutes before", REMIND), ("ذكرني قبل الاجتماع بربع ساعة", REMIND), ("ذكرني بالموعد الساعة تسع", REMIND),
+    ("Could I get those numbers in a spreadsheet?", DOC), ("دز لي الوصفة بصيغة PDF", DOC), ("ارسم لي هالأرقام", DATA),
+    ("Tell me what it says and make a PDF", DOC), ("My teacher wants a PDF, so convert the essay", DOC),
+    ("The bank wants a PDF. Can you make it?", DOC), ("Write a short story and save it as docx", DOC),
+    ("التقرير حوله PDF", DOC), ("خذ الجدول اللي فوق وصدره اكسل", DOC), ("ابي تقرير وورد", DOC),
+])
+def test_requests(text, kind):
+    note = _check(text, kind)
+    assert kind != REMIND or ("schedule_task" in note and "Confirm the date/time" in note)
 
 
 def test_whole_request():
-    note = _check("Run the script, then analyze the results", ActKind.CODE_EXEC, ActKind.ANALYSIS)
-    assert "several things" in note
-
-
-def test_arguments_belong_to_the_request():
+    assert "several things" in _check("Run the script, then analyze the results", CODE, DATA)
+    _check("حَلِّل النتائج وشغّل البرنامج", DATA, CODE)
     for text in ("Make the file", "لا تنسى تسوي الملف"):
-        assert "format" in _check(text, ActKind.DOCUMENT_GENERATE)
+        assert "format" in _check(text, DOC)
     for text in ("Create a PDF, don't send it to email", "Create a PDF titled 'send to Slack'"):
-        decision = classify_turn_sync(text, focus="normal")
-        assert decision.primary.slots == {"format": "pdf"}
-    _check('Reproduce "minutes.pdf"', ActKind.DOCUMENT_GENERATE)
-    _check("Translate 'make a PDF', then write it in French")
-    _check("They said, run the script")
-    _check("Please draft an email about the PDF")
-    _check("اكتب تغريدة عن مستند وورد")
-    _check("Don't make a PDF, write it in plain text")
-    _check("I am reading a survey")
-    _check("بحثت عن تاريخ الحي أمس")
-    _check("ذكرني باجتماعي يوم الخميس", ActKind.REMIND)
-    _check("لا تنسى تذكرني بعد ربع ساعة", ActKind.REMIND)
-    _check("يا كاظمه لو سمحتي شغلي الكود", ActKind.CODE_EXEC)
-    _check("سو لي رسم بياني للنتائج", ActKind.ANALYSIS)
-    _check("Please make a chart of the results", ActKind.ANALYSIS)
-    _check("ذكرني أمس وين رحنا؟")
-    _check("ذكرني اسم المطعم")
-    _check("Remind me about what happened on Tuesday")
-    _check("حَلِّل النتائج وشغّل البرنامج", ActKind.ANALYSIS, ActKind.CODE_EXEC)
-    _check("لا تحذف الملف بل أعد تسميته", ActKind.FILE_MGMT)
+        assert classify_turn_sync(text, focus="normal").primary.slots == {"format": "pdf"}
 
 
-def test_refinement_cannot_prescribe_refused_work():
-    requested = IntentAct(ActKind.CODE_EXEC, 0.7)
-    refused = IntentAct(ActKind.REMIND, 0.9, source="llm")
-    *_, note = policy.decide(
-        focus="normal", request="Run the script, don't remind me later", registry=None,
-        acts=(requested, refused), first_pass_acts=(requested,), entities=EntitySet(),
-    )
-    assert "file_apply_patch" in note and "remind" not in note
+def test_refinement_neither_adds_refused_work_nor_forgets_the_format():
+    first = (IntentAct(ActKind.CODE_EXEC, 0.7), IntentAct(DOC, 0.9, {"format": "docx"}))
+    refined = tuple(IntentAct(kind, 0.9, source="llm") for kind in (CODE, DOC, REMIND))
+    *_, note = policy.decide(focus="normal", request="Run it, make a Word document, don't remind me", registry=None,
+                             acts=refined, first_pass_acts=first, entities=EntitySet())
+    assert "code_exec" in note and "generate_docx" in note and "remind" not in note
