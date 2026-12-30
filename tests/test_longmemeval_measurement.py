@@ -55,11 +55,9 @@ def test_unjudged(bench, answer, verdict, calls):
 
 def test_plain_run(bench, tmp_path, monkeypatch):
     import recall_block_bounds as bounds
-
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")
     monkeypatch.setattr(bench, "Chat", Mock(return_value=None))
-    cache = tmp_path / "cache"
-    cache.mkdir()
+    (cache := tmp_path / "cache").mkdir()
     def run(words):
         items = {q: dict(question_id=q, question_type="", question=q, answer=q, question_date="") for q in "ab"}
         entries = {hashlib.sha256(f"{q}\n{q}".encode()).hexdigest(): dict(
