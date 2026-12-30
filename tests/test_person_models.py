@@ -26,7 +26,9 @@ import ast
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from kazma_core.model_registry import ModelRegistry
 from kazma_core.spaces import identity, people, person_models, scope
@@ -239,6 +241,140 @@ def _ask(client: Any, model: str | None = None, *, stream: bool = False) -> str:
         return (await client.chat([{"role": "user", "content": "hi"}], model=model)).content
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize("preset,port,prefix", [("ollama", 11434, "ollama/"), ("lm-studio", 1234, "openai/")])
+def test_deep_pass_uses_the_allowed_home_model(y_with_one_model, monkeypatch, preset, port, prefix):
+    from kazma_core.llm_provider import LLMConfig
+    from kazma_core.memory.local_model import read_turn
+    from kazma_core.observability.llm_ledger import ledgered_chat
+    from kazma_core.provider_adapters import build_client
+
+    m = y_with_one_model
+    monkeypatch.setitem(OFFERED, "home", ["alpha"])
+    people.set_models(m.account_a, ["home:alpha"], "", by=OWNER_ACCOUNT_ID)
+    config = LLMConfig.from_dict({"model": "alpha", "base_url": f"http://localhost:{port}/v1"})
+    assert config.model == prefix + "alpha"
+    client = build_client("home", config, {"preset": preset})
+    post = AsyncMock(return_value=httpx.Response(
+        200, request=httpx.Request("POST", config.base_url),
+        json={"choices": [{"message": {"content": '{"beliefs":[]}'}}]},
+    ))
+    client._get_client = AsyncMock(return_value=Mock(post=post))
+    m.registry.get_client_by_provider = Mock(return_value=client)
+    m.registry.get_client = Mock(return_value=None)
+    m.registry.release_client = AsyncMock()
+    monkeypatch.setattr("kazma_core.observability.llm_ledger.arecord_llm_call", AsyncMock())
+    messages = [{"role": "user", "content": "I live in Kuwait."}]
+    with m.as_a():
+        reply = asyncio.run(read_turn("home:alpha", lambda c: ledgered_chat(c, messages, work="deep_pass")))
+    assert reply.content == '{"beliefs":[]}'
+    m.registry.get_client_by_provider.assert_called_once_with("home", "alpha")
+    m.registry.get_client.assert_not_called()
+    post.assert_awaited_once()
+    assert post.await_args.kwargs["json"]["model"] == "alpha"
+
+
+@pytest.mark.parametrize("preset,raw,sent,wrong", [
+    ("ollama", "beta", "beta", "home:alpha"),
+    ("ollama", "ollama/beta", "beta", "home:ollama/beta"),
+    ("ollama", "ollama/alpha:8b", "alpha:8b", "home:alpha"),
+    ("lm-studio", "lm-studio/alpha", "alpha", "home:beta"),
+    ("lm-studio", "openai/alpha", "alpha", "openai:alpha"),
+    ("ollama", "ollama/meta-llama/llama-3", "meta-llama/llama-3", "home:llama-3"),
+    ("ollama", "meta-llama/llama-3", "meta-llama/llama-3", "home:llama-3"),
+    ("openrouter", "openai/gpt-4o", "openai/gpt-4o", "home:gpt-4o"),
+    ("litellm", "openai/alpha", "openai/alpha", "home:alpha"),
+    ("custom", "vendor/alpha", "alpha", "home:vendor/alpha"),
+    ("openrouter", "ollama/alpha", "alpha", "ollama:alpha"),
+    ("ollama", "openrouter:model-b", "openrouter:model-b", "openrouter:model-b"),
+    ("ollama", "ollama/openrouter:model-b", "openrouter:model-b", "openrouter:model-b"),
+    ("anthropic", "ollama/alpha", "ollama/alpha", "home:alpha"),
+    ("bedrock", "lm-studio/alpha", "lm-studio/alpha", "home:alpha"),
+    ("azure", "ollama/deployment", "ollama/deployment", "home:deployment"),
+    ("google", "ollama/alpha", "alpha", "home:ollama/alpha"),
+    ("vertex_key", "alpha", "google/alpha", "home:alpha"),
+])
+def test_permission_follows_the_sent_model(y_with_one_model, monkeypatch, preset, raw, sent, wrong):
+    from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
+    from kazma_core.provider_adapters import build_client
+    from tests.test_llm_stream import _FakeStreamCM
+
+    m = y_with_one_model
+    monkeypatch.setitem(OFFERED, "home", [sent])
+    monkeypatch.setattr(LLMProvider, "_known_models_for", staticmethod(lambda url: {sent}))
+    monkeypatch.setenv("KAZMA_LLM_STREAM", "1")
+    monkeypatch.setattr("kazma_core.providers.vertex_key_from_environment", lambda: ("", "", ""))
+    url = {"ollama": "http://localhost:11434", "lm-studio": "http://localhost:1234",
+           "litellm": "http://localhost:4000", "openrouter": "https://openrouter.ai/api/v1"
+           }.get(preset, "https://models.invalid/v1")
+    for explicit in (False, True):
+        default, model = ("other", raw) if explicit else (raw, None)
+        if preset == "azure":
+            default, model = raw, "ignored" if explicit else None
+        config = LLMConfig(base_url=url, api_key="test", model=default)
+        client = build_client("home", config, {"preset": preset, "project_id": "test"})
+        transport = Mock()
+        if preset == "bedrock":
+            transport.converse.return_value = {}
+            transport.converse_stream.return_value = {"stream": []}
+            client._get_client = Mock(return_value=transport)
+        else:
+            transport.post = AsyncMock(return_value=httpx.Response(
+                200, request=httpx.Request("POST", url),
+                json={"choices": [{"message": {"content": "ok"}}], "content": []},
+            ))
+            transport.stream.return_value = _FakeStreamCM(lines=[
+                'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}', 'data: [DONE]'])
+            client._get_client = AsyncMock(return_value=transport)
+        people.set_models(m.account_a, [wrong], "", by=OWNER_ACCOUNT_ID)
+        for stream in (False, True):
+            with m.as_a(), pytest.raises(LLMError) as refused:
+                _ask(client, model, stream=stream)
+            assert refused.value.kind == "model_not_allowed" and not refused.value.transient
+            assert f"the model home:{sent} is not one" in str(refused.value)
+        client._get_client.assert_not_called()
+        people.set_models(m.account_a, [f"home:{sent}"], "", by=OWNER_ACCOUNT_ID)
+        with m.as_a():
+            _ask(client, model)
+            _ask(client, model, stream=True)
+        if preset == "bedrock":
+            for request in (transport.converse, transport.converse_stream):
+                assert request.call_args.kwargs["modelId"] == sent
+        elif preset == "azure":
+            assert client._deployment == sent  # Azure routes by path, ignoring the body.
+        else:
+            for request in (transport.post, transport.stream):
+                assert request.call_args.kwargs["json"]["model"] == sent
+
+
+@pytest.mark.parametrize("may_use_it", [False, True])
+def test_a_fallback_model_needs_the_same_permission(y_with_one_model, monkeypatch, may_use_it):
+    from kazma_core.llm_provider import LLMConfig, LLMError
+    from kazma_core.provider_adapters import build_client
+
+    m = y_with_one_model
+    monkeypatch.setitem(OFFERED, "home", ["alpha", "beta"])
+    people.set_models(m.account_a, ["home:alpha", *(["home:beta"] if may_use_it else [])], "", by=OWNER_ACCOUNT_ID)
+    url = "http://localhost:11434/v1"
+    client = build_client("home", LLMConfig(base_url=url, model="ollama/alpha", fallback_model="ollama/beta"),
+                          {"preset": "ollama"})
+    sent = []
+
+    async def post(path, json):
+        sent.append(json["model"])
+        body = {"error": "model is down"} if len(sent) == 1 else {"choices": [{"message": {"content": "ok"}}]}
+        return httpx.Response(500 if len(sent) == 1 else 200, request=httpx.Request("POST", url), json=body)
+
+    client._get_client = AsyncMock(return_value=Mock(post=post))
+    with m.as_a():
+        if may_use_it:
+            _ask(client)
+        else:
+            with pytest.raises(LLMError, match="HTTP 500.*alpha") as failed:
+                _ask(client)
+            assert failed.value.transient
+    assert sent == (["alpha", "beta"] if may_use_it else ["alpha"])
 
 
 def test_the_call_refuses_a_model_the_person_may_not_use(y_with_one_model) -> None:
