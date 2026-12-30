@@ -12,7 +12,7 @@ from kazma_core.agent.intent.types import (
     IntentAct,
 )
 from kazma_core.documents.arabic import fold_for_search
-from kazma_core.memory.query_terms import closed_word
+from kazma_core.memory.query_terms import closed_word, closed_words_apart
 
 __all__ = ["detect_acts", "has_several_asks"]
 
@@ -424,7 +424,71 @@ def _format_of(token: str) -> str:
     return "docx" if "word" in token else _FORMAT_MAP.get(token, "")
 
 
+# Keep the stricter stand-alone test for "Word". In a conversion it can
+# also stand alone on either side, as in "a Word copy of the PDF".
+_CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
+_FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
+_SOURCE_NAME = re.compile(r"(?<![\w.-])(?:[\w.-]+|_ )\.(?:pdf|docx|xlsx|pptx)\b")
+_DIRECTION = re.compile(
+    r"\b(?:to|into|as|in|الي|ل|ك|بصيغه|علي شكل|نسخه) "
+    r"(?:(?:an?|the) (?:\w+ )?|ملف |مستند |وثيقه )?$"
+)
+# "Write a PDF about how to convert Word files": what follows is the subject.
+_ITS_SUBJECT = re.compile(
+    r"(?: \w+){0,2} (?:about|explaining|describing|comparing|covering|titled|called|on how|عن|يشرح|يقارن|بعنوان)\b"
+)
+_CONVERTS = re.compile(r"\b(?:convert|turn|change|transform|حول\w*|اقلب\w*)\b")
+_NEGATED = re.compile(r"\b(?:not|no|never|مو|مب|مش|ليس|لا|بدون) (?:\w+ ){0,3}$")
+
+
+def _format_words(text: str) -> str:
+    # Read the spoken name as one word before splitting off its prefixes.
+    return closed_words_apart(re.sub(r"(?:بي ?دي ?اف|pdf)\b", "بيدياف", text), _FORMAT_WORDS)
+
+
+def _conversion_target(text: str) -> str:
+    """Return only a clear choice between formats, leaving lists to the original rule."""
+    text, files = _SOURCE_NAME.subn("_", text)
+    arabic = bool(re.search(r"[ء-ي]", text))
+    text = _format_words(text)
+    matches = list(_CONVERSION_FORMAT.finditer(text))
+    if len(matches) + files < 2:
+        return ""
+    if not files and not _CONVERTS.search(text[:matches[0].start()]):
+        lead = text[:matches[0].start()]
+        if _ITS_SUBJECT.match(text, matches[0].end()) and not re.search(r"\b(?:the|this|that|my|your|our|ال) (?:\w+ )?$", lead):
+            return ""
+    directed = adjacent = first = ""
+    previous = 0
+    refused = False
+    for match in matches:
+        before = text[max(previous, match.start() - 64):match.start()]
+        # In "إلى مستند إكسل" the noun belongs to the following format.
+        if match[0] in _GENERIC_DOCUMENT_TOKENS and _CONVERSION_FORMAT.match(text, match.end() + 1):
+            continue
+        if _NEGATED.search(before):
+            refused = True
+        else:
+            fmt = _format_of(match[0])
+            first = first or fmt
+            if directed and re.search(r"\b(?:and|or|و|او) ", before):
+                return ""
+            # "A PDF and a Word version of the report" wants both.
+            made = text.startswith((" version of", " copy of"), match.end())
+            if made and previous and re.search(r"\b(?:and|or) (?:an? )?$", before):
+                return ""
+            if made or _DIRECTION.search(before):
+                directed = fmt
+            elif previous and before == " " and arabic:
+                adjacent = fmt
+        previous = match.end()
+    return directed or adjacent or (first if files or refused else "")
+
+
 def _extract_format(text: str) -> str:
+    target = _conversion_target(text)
+    if target:
+        return target
     generic = ""
     for m in _FORMAT_TOKENS.finditer(text):
         token = m.group(0).lower().strip()
@@ -435,6 +499,30 @@ def _extract_format(text: str) -> str:
             return found
         generic = generic or found
     return generic
+
+
+def _requested_format(generation: list[tuple[str, str]], kept: str) -> str:
+    # The format may stand beside the order: "I need a PDF, please prepare it".
+    # Keep a correction after a comma with its request ("not as PDF, as Word").
+    sentences = dict.fromkeys(rest for _, rest in generation)
+    corrections = {s for s in sentences if re.search(r", +(?:not|مو|مش|مب) ", s)}
+    places = (*(c for c, rest in generation if rest not in corrections), *sentences,
+              *([kept] if any(_THIS.match(c) for c, _ in generation) else ()))
+    return next(filter(None, map(_extract_format, places)), "")
+
+
+def _as_document_format(clause: str) -> str:
+    named = _AS_DOCUMENT.match(clause)
+    if named:
+        return _conversion_target(clause) or _extract_format(named[0])
+    # Only for a pair: apply the same request check to "a Word version of"
+    # and "نسخة وورد" as to "a Word file" and "ملف وورد".
+    target = _conversion_target(clause)
+    if target:
+        words = re.sub(r"\bword (?:version|copy) of\b", "word file of", _format_words(clause))
+        if _AS_DOCUMENT.match(re.sub(r"\bنسخه\b", "ملف", words)):
+            return target
+    return ""
 
 
 def _has_document_attachment(attachments: list[dict] | None) -> tuple[bool, str]:
@@ -480,13 +568,15 @@ def detect_acts(
     clauses = [clause for clause, _rest in asks]
     generation = [a for a in asks if _GENERATE_RE.match(a[0]) and not _OTHER_OUTPUT.match(a[0])]
     has_doc_att, att_fmt = _has_document_attachment(attachments)
-    # The format may stand beside the order: "I need a PDF, please prepare it".
-    places = (*(c for c, _ in generation), *dict.fromkeys(rest for _, rest in generation),
-              *([kept] if any(_THIS.match(c) for c, _ in generation) else ()))
-    fmt = next(filter(None, map(_extract_format, places)), "")
-    if not fmt and (named := next(filter(None, map(_AS_DOCUMENT.match, clauses)), None)):
-        fmt = _extract_format(named[0])
-        generation.append((named[0], ""))
+    fmt = _requested_format(generation, kept)
+    if not fmt:
+        for clause, sentence in asks:
+            # The verb reader can split "نسخة" (a copy) off as "انسخه" (copy it).
+            if clause == "wish" and sentence.startswith("wish نسخه "):
+                clause = sentence
+            if fmt := _as_document_format(clause):
+                generation.append((clause, ""))
+                break
 
     def about(verb: re.Pattern[str], thing: re.Pattern[str]) -> bool:
         """Whether a request with *verb* names *thing*, or says "it" of one."""

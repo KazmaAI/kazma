@@ -52,6 +52,18 @@ def _resolve_candidate(raw: str, filename: str = "", mime: str = "") -> Resolved
     return None
 
 
+def _named_files(files: list[ResolvedFile], text: str) -> list[ResolvedFile]:
+    """A full name takes precedence over a shared stem. Keep dots inside names."""
+    folded = text.casefold()
+
+    def mentioned(name: str) -> bool:
+        return bool(re.search(rf"(?<![\w.-]){re.escape(name.casefold())}(?![\w-]|\.\w)", folded))
+
+    return [f for f in files if mentioned(f.filename)] or [
+        f for f in files if len(stem := Path(f.filename).stem) >= 3 and mentioned(stem)
+    ]
+
+
 def resolve_entities(
     *,
     text: str,
@@ -113,20 +125,14 @@ def resolve_entities(
             a.kind == ActKind.DOCUMENT_GENERATE and a.slots.get("inline_content")
             for a in acts
         )
-        if not has_inline:
-            if len(all_files) == 0:
-                unresolved.append("source_file")
-            elif len(all_files) > 1:
-                # Try to disambiguate by filename stem in text
-                text_lower = (text or "").lower()
-                named = [
-                    rf for rf in all_files
-                    if Path(rf.filename).stem.lower() in text_lower
-                ]
-                if len(named) == 1:
-                    all_files = named
-                else:
-                    ambiguous.append("source_file")
+        if not has_inline and not all_files:
+            unresolved.append("source_file")
+        elif not has_inline and len(all_files) > 1:
+            named = _named_files(all_files, text or "")
+            if len(named) == 1:
+                all_files = named
+            else:
+                ambiguous.append("source_file")
 
     files_tuple = tuple(all_files)
     if unresolved or ambiguous:
