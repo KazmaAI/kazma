@@ -31,7 +31,9 @@ question, as before.
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import time
 import uuid
 from collections.abc import Iterable
 from typing import Any
@@ -40,11 +42,14 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "KEY",
+    "TURN_SENT",
     "carry",
     "new_turn_uid",
     "open_turn",
     "running_uid",
+    "sent_at",
     "stamp",
+    "turn_time",
     "uid_of",
     "without_uids",
 ]
@@ -102,6 +107,23 @@ def without_uids(messages: Iterable[Any]) -> list[Any]:
     ]
 
 
+def turn_time(value: Any, *, now: float) -> float:
+    """Accept epoch seconds from 2020-01-01 UTC through now, including fractions."""
+    if isinstance(value, (float, int)) and 1_577_836_800 <= value <= now:
+        return float(value)
+    return now
+
+
+#: ``(id, time sent)`` of the turn whose tools run now (the tool worker's).
+TURN_SENT: contextvars.ContextVar[tuple[str, Any]] = contextvars.ContextVar("kazma_turn_sent", default=("", None))
+
+
+def sent_at(uid: str) -> float | None:
+    """When the running turn *uid*'s message was sent; None for any other."""
+    running, at = TURN_SENT.get()
+    return turn_time(at, now=time.time()) if uid and uid == running else None
+
+
 def open_turn(graph_input: Any) -> str:
     """Name the turn *graph_input* opens, and return its id.
 
@@ -125,6 +147,10 @@ def open_turn(graph_input: Any) -> str:
     from kazma_core.agent.message_authors import stamp_author
 
     uid = uid_of(last) or new_turn_uid()
+    # Only a surface that named this very question can supply its stored time.
+    # A previous checkpoint may still carry the preceding turn's fields.
+    sent = graph_input.get("turn_sent_at") if graph_input.get(KEY) == uid else None
+    graph_input["turn_sent_at"] = turn_time(sent, now=time.time())
     stamp(last, uid)
     stamp_author(last)
     graph_input[KEY] = uid
