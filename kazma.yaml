@@ -111,8 +111,6 @@ memory:
     api_key_env: KAZMA_EMBED_API_KEY
   v2:
     use_new_stack: true
-    # Suggest a join below this name distance. Only you can approve it.
-    entity_vector_merge_threshold: 0.12
 git:
   bot_identity:
     enabled: false
