@@ -192,7 +192,7 @@ def _users_words(text: str | None) -> str:
 
 # Keep separators inside a quantity, clock or numeric date. Search tokens
 # alone would make 7.5 support 7, 5 and (with the marks dropped) 75.
-_FIGURE = re.compile(r"(?<!\d[.:/٫-])(?<!\w)(-?\d++(?:[.:/٫-]\d++)++|-\d++)(?!_)")
+_NUMBER = re.compile(r"(?<!\d[.:/٫-])(?<!\w)-?\d++(?:[.:/٫-]\d++)*+")
 _GROUP = re.compile(r"(?<=\d)[,٬،](?=\d{3}(?!\d))")
 _STREET_SUFFIX = {"st": "street", "rd": "road", "ave": "avenue", "blvd": "boulevard"}
 
@@ -267,9 +267,9 @@ def _evidence(text: str, names: frozenset[str] | None) -> tuple[set[str], dict[t
     from kazma_core.memory.time_words import _DOM_EN, _said_words
 
     light = _GROUP.sub("", fold_keeping_word_ends(text)).replace("٫", ".")
-    segments = _FIGURE.split(light)
-    evidence = set(segments[1::2])
-    words = _counts(text_words(re.sub(r"(?<=\d)(?=[^\W\d_]{2})", " ", _DOM_EN.sub(r"\1", " ".join(segments[::2])))))
+    evidence = {number for number in _NUMBER.findall(light) if not number.isdigit()}
+    light = _NUMBER.sub(lambda number: number[0] if number[0].isdigit() else " ", light)
+    words = _counts(text_words(re.sub(r"(?<=\d)(?=[^\W\d_]{2})", " ", _DOM_EN.sub(r"\1", light))))
     # A capitalized name can include a search stopword or end in s. Check the end separately: a trailing digit
     # must not force a rescan from every capital in a long run.
     proper = {part.lower() for group in re.finditer(r"\b[A-Z][a-z]++(?:[ \t]++[A-Z][a-z]++)++", text)
@@ -1037,7 +1037,7 @@ def users_words_hold(value: str | None, text: str | None, *, names: object = (),
     known = _name_words(names)
     if _one_arabic_word(word):
         return _holds_one_word(word, mine, known, personal=True)
-    joined = "." not in word and sum(map(str.isdigit, word)) >= 7 or not (_FIGURE.search(word) or _FIGURE.search(mine))
+    joined = "." not in word and sum(map(str.isdigit, word)) >= 7 or all(map(str.isdigit, _NUMBER.findall(f"{word}\n{mine}")))
     if joined and _written_alike(_compact(word), mine, known):
         return True
     return _whole(word, mine, known)
