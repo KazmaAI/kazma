@@ -475,28 +475,41 @@ def checkpoint_message_versions(
     will not decode is skipped; a store that cannot be read gives ``[]``, or
     raises when *strict*.
     """
+    return [[normalize_message(m) for m in msgs] for msgs in
+            _checkpoint_versions(thread_id, "messages", containing, strict) if isinstance(msgs, list)]
+
+
+def checkpoint_models(thread_id: str) -> dict[str, str]:
+    """The local model of each turn, by turn id, also of a turn that was cut off. "": a cloud model saw it."""
+    models: dict[str, str] = {}
+    for route in _checkpoint_versions(thread_id, "memory_route", b"local_model", True):
+        if isinstance(route, dict) and "local_model" in route:
+            uid, model = route.get("uid"), route["local_model"]
+            models[uid] = models.get(uid, model) and model
+    return models
+
+
+def _checkpoint_versions(thread_id: str, channel: str, containing: bytes | None, strict: bool) -> list[Any]:
     if not thread_id:
         return []
     try:
         from kazma_core.checkpoint_serde import kazma_checkpoint_serde
 
         serde = kazma_checkpoint_serde()
-        versions: list[list[dict[str, Any]]] = []
+        versions: list[Any] = []
         if _postgres():
             from kazma_core.db.pg_helpers import get_pool
 
             sql = (
                 "SELECT type, blob FROM checkpoint_blobs "
-                "WHERE thread_id = %s AND channel = 'messages' AND blob IS NOT NULL"
+                "WHERE thread_id = %s AND channel = %s AND blob IS NOT NULL"
             )
-            params: list[Any] = [thread_id]
+            params: list[Any] = [thread_id, channel]
             if containing:
                 sql += " AND position(%s::bytea in blob) > 0"
                 params.append(containing)
             for r in get_pool().execute(sql, params):
-                msgs = _decode(serde, str(r["type"]), bytes(r["blob"]))
-                if isinstance(msgs, list):
-                    versions.append([normalize_message(m) for m in msgs])
+                versions.append(_decode(serde, str(r["type"]), bytes(r["blob"])))
             return versions
         from kazma_core.paths import checkpoints_db
 
@@ -511,11 +524,8 @@ def checkpoint_message_versions(
                 args.append(containing)
             for typ, blob in conn.execute(sql, args):
                 ckpt = _decode(serde, str(typ), bytes(blob))
-                msgs = ((ckpt or {}).get("channel_values") or {}).get("messages") if isinstance(
-                    ckpt, dict
-                ) else None
-                if isinstance(msgs, list):
-                    versions.append([normalize_message(m) for m in msgs])
+                if isinstance(ckpt, dict):
+                    versions.append((ckpt.get("channel_values") or {}).get(channel))
         finally:
             conn.close()
         return versions

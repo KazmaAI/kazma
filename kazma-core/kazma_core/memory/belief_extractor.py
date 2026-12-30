@@ -403,25 +403,25 @@ async def _llm_extract(
     said_on: str | None = None,
     previous: tuple[str, str] | None = None,
     held: list[dict[str, Any]] | None = None,
+    local_model: str = "",
 ) -> tuple[list[dict[str, Any]] | None, bool]:
     """``(beliefs, model_unavailable)``: None with True when the model could
     not be asked or did not answer (no client, the call raised -- retry
     later); None with False when it answered with nothing usable (Memory audit
     M12: the two were one None, and an outage counted as "nothing to learn")."""
-    from kazma_core.model_registry import get_model_registry
+    from kazma_core.memory.local_model import WaitForLocal, read_turn
     from kazma_core.observability.llm_ledger import ledgered_chat
 
     try:
-        client = get_model_registry().get_client()
-        if client is None:
-            raise LookupError("no active LLM client returned by the model registry")
         messages = [
             {"role": "system", "content": _EXTRACT_SYSTEM},
             {"role": "user", "content": turn_message(user_text, assistant_text, vocabulary=vocabulary,
                                                      entities=entities, said_on=said_on, previous=previous,
                                                      held=held)},
         ]
-        raw = await ledgered_chat(client, messages, work="deep_pass")
+        raw = await read_turn(local_model, lambda client: ledgered_chat(client, messages, work="deep_pass"))
+    except WaitForLocal:
+        raise
     except Exception as exc:  # noqa: BLE001 - no client, or no answer: retry later
         logger.warning("[belief_extract] LLM extraction call failed: %s", exc)
         return None, True
@@ -1307,6 +1307,7 @@ async def extract_beliefs_for_turn(
     said_on: str | None = None,
     previous: tuple[str, str] | None = None,
     held: list[dict[str, Any]] | None = None,
+    local_model: str = "",
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
     """The extraction half, with no database: ``(raw_beliefs, stats)``.
 
@@ -1340,7 +1341,7 @@ async def extract_beliefs_for_turn(
         else:
             raw_beliefs, unavailable = await _llm_extract(
                 user_text, assistant_text, vocabulary=vocabulary, entities=entities, said_on=said_on,
-                previous=previous, held=held,
+                previous=previous, held=held, **({"local_model": local_model} if local_model else {}),
             )
             if unavailable:
                 stats["model_unavailable"] = True

@@ -754,7 +754,7 @@ def ensure_primary_schema(conn: Any) -> None:
     # column (NOT metadata_json — bytes are not JSON-serializable and
     # stuffing them there was a latent bug). Added via ALTER so existing
     # DBs upgrade in place, matching the schema.py convention.
-    add_missing_columns(conn, "episodes", (("embedding", "BLOB"),))
+    add_missing_columns(conn, "episodes", (("embedding", "BLOB"), ("local_model", "TEXT")))
     # The user's other list entries an update closed with the replaced fact
     # (a JSON list of ids): an undo reopens them all (memory/changes.py).
     add_missing_columns(conn, "memory_changes", (("also_closed", "TEXT NOT NULL DEFAULT '[]'"),
