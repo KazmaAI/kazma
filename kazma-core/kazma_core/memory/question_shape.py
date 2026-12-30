@@ -192,13 +192,13 @@ def _has_its_owner(words: list[str], i: int, kind: str) -> bool:
             and not words[i].endswith("هم"))
 
 
-def _points_back_ar(text: str) -> bool:
+def _points_back_ar(message: str) -> bool:
     """Read pronouns and attached owners, preserving a written taa marbuta."""
     from kazma_core.memory.clause_subject import _is_person_stem
     from kazma_core.memory.query_terms import closed_word, content_terms, text_words, without_prefix
     from kazma_core.memory.word_search import fold, unmarked
 
-    as_typed = text_words(unmarked(text))
+    as_typed = text_words(unmarked(message))
     folded = [fold(w) for w in as_typed]
     asks_age = not {"كم", "جم", "چم", "شكثر", "شنو", "ما"}.isdisjoint(folded)
     opens = 1 if len(folded) > 1 and _LEAD_IN_AR.fullmatch(folded[0]) else 0
@@ -206,7 +206,7 @@ def _points_back_ar(text: str) -> bool:
     def owned(at: int, kind: str) -> bool:
         return _has_its_owner(folded[opens:], at - opens, kind)
 
-    for i, typed in enumerate(as_typed):
+    for i, written in enumerate(as_typed):
         token = folded[i]
         before = folded[i - 1] if i else ""
         prefix, pronoun = closed_word(token, _ANAPHOR_WORDS_AR)
@@ -221,7 +221,7 @@ def _points_back_ar(text: str) -> bool:
             if pronoun not in _POINTERS_AR and owned(i, "pronoun"):
                 continue
             return True
-        if typed.endswith("ة") or not token.endswith(_THIRD_PERSON_AR):
+        if written.endswith("ة") or not token.endswith(_THIRD_PERSON_AR):
             continue
         ending = next(s for s in _THIRD_PERSON_AR if token.endswith(s))
         for form in (token, without_prefix(token, "وفبل")):
