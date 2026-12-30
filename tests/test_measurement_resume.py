@@ -25,7 +25,7 @@ def scripts(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["beam", "group", "pilot"])
-@pytest.mark.parametrize("change", ["input", "text", "model", "provider", "level", "prompt", "legacy"])
+@pytest.mark.parametrize("change", ["input", "text", "model", "provider", "level", "prompt", "legacy", "newer"])
 def test_store_resume(scripts, tmp_path, monkeypatch, kind, change):
     p = scripts.pilot
     config = NS(model="writer-A", base_url="https://first.invalid")
@@ -62,19 +62,29 @@ def test_store_resume(scripts, tmp_path, monkeypatch, kind, change):
     assert run(1) == run(1) and deep.await_count == 1
     done = next((tmp_path / "done").glob("*.json"))
     if change == "legacy":
-        done.write_text('{"rounds":1}', encoding="utf-8")
+        done.write_text('{"rounds":1,"written_with":{}}', encoding="utf-8")
+        assert p.check_store(done, [])[0]["rounds"] == 1  # a replayed store is read, never written on
     if change == "text":
         messages[0]["content"] = "I live in Rome."
     if change == "prompt":
         monkeypatch.setattr("kazma_core.memory.belief_extractor._EXTRACT_SYSTEM", "other")
-    if change == "model":
-        config.model = "writer-B"
-    if change == "provider":
-        config.base_url = "https://other.invalid"
+    config.model = "writer-B" if change == "model" else config.model
+    config.base_url = "https://other.invalid" if change == "provider" else config.base_url
+    if change == "newer":
+        from kazma_core.call_bounds import BOUNDS
+        from kazma_core.memory import dual_write
+        row, config.timeout = dual_write.episode_row, 90
+        monkeypatch.setattr(dual_write, "episode_row", lambda **kw: {**row(**kw), "new_field": 1})
+        monkeypatch.setitem(BOUNDS, "deep_pass", NS(**vars(BOUNDS["deep_pass"]), new_field=1))
+        assert run(1) and deep.await_count == 1
+        return
     old = done.read_bytes()
     with p.deep_pass_bound(level="high" if change == "level" else None), pytest.raises(p.StoreMismatch):
         run(None if change == "input" else 1)
     assert done.read_bytes() == old and deep.await_count == 1
+    if change == "prompt":
+        with pytest.raises(p.StoreMismatch, match=r"marks \(count, input_sha256\)"):
+            p.check_store(done, [])
     if change == "input" and kind != "pilot":
         legacy = tmp_path / "written" / "done" / (done.name if kind == "beam" else "domain.json")
         legacy.parent.mkdir(parents=True)
@@ -104,6 +114,8 @@ def test_record_resume(scripts, tmp_path, monkeypatch, change):
     data = dict(version=1, turns=[dict(id="x", user="I live in Paris.")])
     out = tmp_path / "record.json"
     first = scripts.recorder.record_to(out, limit=1, dataset=data, askings=1)
+    more = dict(version=1, turns=[dict(data["turns"][0], facts=[["user", "is", "x"]]), dict(id="y", user="I like tea.")])
+    assert scripts.recorder.record_to(out, limit=0, dataset=more, askings=1)["calls"] == first["calls"]
     if change == "model":
         client.model = "writer-B"
     if change == "provider":

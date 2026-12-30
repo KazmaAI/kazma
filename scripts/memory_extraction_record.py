@@ -161,7 +161,6 @@ def main(argv: list[str] | None = None) -> int:
     named = mock.patch("kazma_core.model_registry.get_model_registry", lambda *a, **k: registry)         if args.provider else contextlib.nullcontext()
     dataset = json.loads(args.dataset.read_text(encoding="utf-8")) if args.dataset else None
     from kazma_core.memory.benchmark import StaleRecordingError
-
     with named, deep_pass_bound(level=args.level):
         try:
             recording = record_to(args.out, limit=args.limit, askings=args.askings, dataset=dataset)

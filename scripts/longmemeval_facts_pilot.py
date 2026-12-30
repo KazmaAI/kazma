@@ -579,6 +579,7 @@ class StoreMismatch(ValueError):
 
 
 _MARK_LOCK = threading.Lock()
+_SAID = ("session_id", "turn_number", "user_text", "assistant_text", "created_at", "embedding_model_version")  # not a newer Kazma's own fields
 
 
 def _digest(value: Any) -> str:
@@ -587,13 +588,14 @@ def _digest(value: Any) -> str:
 
 def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: Any = None,
                 now: float | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """Pin the shared replies before the first call, then check each store's own inputs.
-    Readers have no writer options, so require the label's recorded writer and full rows.
-    """
+    """Pin the label's writer before the first call, then check each store's own rows; a reader minds the rows only."""
     from kazma_core.call_bounds import BOUNDS
     from kazma_core.memory import belief_extractor, topic_rollups, topic_summaries
     from kazma_core.model_registry import get_model_registry
 
+    stats = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
+    if not writing and "written_with" in stats:  # longmemeval_replay.py's store names its own source
+        return stats, {}
     folder = done.parents[1]
     header = folder / "writer.json"
 
@@ -611,30 +613,28 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
             client = get_model_registry().get_client()
             cfg = client.config
             endpoint = [getattr(cfg, key, None) for key in ("base_url", "auth_header")]
+            bound = BOUNDS["deep_pass" if now is None else "summaries"]
             writer = {"model": cfg.model, "provider": getattr(client.provider, "provider_name", "") or "unknown",
                       "endpoint_sha256": _digest(endpoint), "prompt_sha256": _digest(prompt),
-                      "settings": {key: getattr(cfg, key, None) for key in ("temperature", "max_tokens", "timeout")},
-                      "bound": vars(BOUNDS["deep_pass" if now is None else "summaries"])}
+                      **{key: getattr(cfg, key, None) for key in ("temperature", "max_tokens")},
+                      "level": bound.reasoning, "time_limit_s": bound.timeout_s}
             if saved is None:
                 folder.mkdir(parents=True, exist_ok=True)
                 with header.open("x", encoding="utf-8") as out:
                     json.dump(writer, out)
             elif writer != saved:
-                diff = ", ".join(k for k in writer if writer[k] != saved.get(k))
-                raise mismatch(f"the writer differs ({diff})")
+                raise mismatch(f"the writer differs ({', '.join(k for k in writer if writer[k] != saved.get(k))})")
         else:
             writer = saved
-            if writer.get("prompt_sha256") != _digest(prompt):
-                raise mismatch("the prompt differs")
     count = len(rows) if now is None else sum(source["count"] for source in rows)
-    mark = {**writer, "count": count, "input_sha256": _digest([rows, members, now])}
+    given = [{**e, "row": {key: e["row"][key] for key in _SAID}} if "row" in e else e for e in rows]
+    mark = {**writer, "count": count, "input_sha256": _digest([given, members, now])}
     if not done.exists() and writing:
         return None, mark
-    stats = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
     previous = stats.pop("recipe", None) or {}
     if previous != mark:
-        diff = ", ".join(k for k in mark if previous.get(k) != mark[k])
-        raise mismatch(f"{done.name} has missing or different marks ({diff})")
+        raise mismatch(f"{done.name} has missing or different marks "
+                       f"({', '.join(k for k in mark if previous.get(k) != mark[k])})")
     if not (folder / "stores" / f"{done.stem}.db").is_file():
         raise mismatch(f"the store for {done.name} is missing")
     return stats, mark
