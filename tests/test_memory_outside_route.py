@@ -272,6 +272,34 @@ def test_a_page_cannot_supply_part_of_a_personal_value(said, held, outside):
         assert _outside_method(fact, LLM_INFERRED, said, {}) == LLM_INFERRED
 
 
+@pytest.mark.parametrize(("value", "said", "held"), [
+    ("القهوة العربية", "أحب القهوه العربيه", True),
+    ("Lisbon", "I live in Lisbon. No, I don't need directions.", True),
+    ("الجهراء", "أسكن في الجهراء. لا، ما أبي توصيل.", True),
+    ("Lisbon", "I live in Lisbon. No, I live in Porto.", False),
+    ("الجهراء", "أسكن في الجهراء. لا، أسكن في السالمية.", False),
+    ("Lisbon", "I live in Lisbon, actually near the river", True),
+    ("Lisbon", "I live in Lisbon. Actually, I live in Porto.", False),
+    ("Lisbon", "I'm not sure about the bus. I live in Lisbon.", True),
+    ("الجهراء", "ما أدري عن الباص. أسكن في الجهراء.", True),
+    ("Shell", "I don't work at BP, I work at Shell", True),
+    ("BP", "I don't work at BP, I work at Shell", False),
+    ("running every morning", "I run every morning", True),
+    ("hiking and swimming", "I love to hike and swim", True),
+    ("win", "I like wine", False),
+    ("the blue house on Main Street", "I live in the blue house on Main St", True),
+    ("شقة 12 الدور 5", "شقتي 12 بالدور 5", True),
+    ("12 Elm Street, New York", "I live at 12 Elm St", True),
+    ("حي النرجس، الرياض ٢", "عنواني الجديد حي النرجس", False),
+    ("wife Sara, three kids", "my wife Sara and our two kids", False),
+    ("Sami, Northwind Clinic", "my doctor is Sami", False),
+])
+def test_which_words_the_person_affirms(value, said, held):
+    from kazma_core.memory.outside_source import users_words_hold
+
+    assert users_words_hold(value, said) is held
+
+
 def test_a_gulf_arabic_statement_beside_a_file_is_the_users(mem):
     from kazma_core.agent.attached_text import AttachedText, model_text
 
