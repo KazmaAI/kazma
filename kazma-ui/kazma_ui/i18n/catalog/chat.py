@@ -1986,8 +1986,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "On danger tools you can also **Allow tool (session)** to stop repeat prompts without full YOLO.",
     },
     "chat.msg_edit": {
-        "ar": "تعديل نسخة لإعادة إرسالها",
-        "en": "Edit a copy to resend",
+        "ar": "تعديل",
+        "en": "Edit",
     },
     "chat.msg_copy": {
         "ar": "نسخ",

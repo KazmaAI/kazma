@@ -984,6 +984,7 @@
     var base = 'kazma_outbox_' + (sid || chatSessionId || '');
     return window.kazmaSpace ? window.kazmaSpace.storageKey(base) : base;
   }
+  function _oldOutboxKey() { return 'kazma_outbox_' + (chatSessionId || ''); }
   function _outboxWrite(text) {
     try { localStorage.setItem(_outboxKey(), JSON.stringify({ text: text, ts: Date.now() })); } catch (e) { /* private mode */ }
   }
@@ -1011,6 +1012,12 @@
     if (_spacesOn() && (!_pageAccount() || !window.kazmaSpace || !window.kazmaSpace.id)) return;
     try {
       var raw = localStorage.getItem(_outboxKey());
+      if (!raw && _spacesOn() && _personalChat()) {
+        // Parked before the key named its sender: here only the reader sends.
+        raw = localStorage.getItem(_oldOutboxKey());
+        if (raw) localStorage.setItem(_outboxKey(), raw);
+        localStorage.removeItem(_oldOutboxKey());
+      }
       if (!raw) return;
       var entry;
       try { entry = JSON.parse(raw); } catch (e) { _outboxClear(); return; }
@@ -4029,11 +4036,13 @@
   }
 
   // Resolve the request beside this answer, never a newer question or
-  // an older one found by skipping a different speaker.
+  // an older one found by skipping a different speaker. In a personal chat
+  // there is one speaker: an earlier part of the answer is passed over.
   function _requestFor(source) {
     var answer = source && source.closest('.message-assistant');
     var row = answer && answer.previousElementSibling;
-    while (row && row.classList.contains('context-compacted-chip')) row = row.previousElementSibling;
+    while (row && (row.classList.contains('context-compacted-chip')
+        || (_personalChat() && row.classList.contains('message-assistant')))) row = row.previousElementSibling;
     return row;
   }
 
@@ -5845,7 +5854,7 @@
 
   function _msgActionHtml(kind) {
     var spec = {
-      edit: { key: 'msg_edit', fallback: 'Edit a copy to resend', tone: 'msg-act-edit', action: 'edit', icon: 'edit' },
+      edit: { key: 'msg_edit', fallback: 'Edit', tone: 'msg-act-edit', action: 'edit', icon: 'edit' },
       copy: { key: 'msg_copy', fallback: 'Copy', tone: 'msg-act-copy', action: 'copy', icon: 'copy' },
       regenerate: { key: 'msg_regenerate', fallback: 'Regenerate', tone: 'msg-act-retry', action: 'regenerate', icon: 'refresh' },
       speak: { key: 'msg_read_aloud', fallback: 'Read aloud', tone: 'msg-act-speak', extra: 'speak-action', action: 'speak', icon: 'volume' },
@@ -5957,19 +5966,19 @@
   function _personalChat() {
     if (!_spacesOn()) return true;
     var space = window.kazmaSpace;
-    return !!(space && space.id && _pageAccount() && (space.spaces || []).some(function(s) {
+    return !!(space && space.id && (space.spaces || []).some(function(s) {
       return s.id === space.id && s.personal === true;
     }));
   }
 
   function _canResend(row) {
     if (!row || !row.classList.contains('message-user')) return false;
-    // An unenforced page has no account meta, even for rows stamped by
-    // the single owner's session. A named author always takes precedence.
-    var people = window.KazmaPersonColours;
-    var mine = _pageAccount() || (!_spacesOn() ? 'owner' : '');
+    var people = window.KazmaPersonColours, mine = _pageAccount();
     if (people && people.isOwn(row, mine)) return true;
-    return !row.getAttribute('data-author') && _personalChat();
+    // Nobody else writes in a personal chat, and without Spaces every chat
+    // works as before. A row's named author decides only where the page names
+    // the reader: not without Spaces, nor on a local browser's first page.
+    return _personalChat() && (!mine || !row.getAttribute('data-author'));
   }
 
   function _paintUserActions(row, actions) {
@@ -5980,7 +5989,7 @@
 
   // Old history can arrive before the switcher confirms a personal space.
   function _refreshMessageActions() {
-    messagesEl.querySelectorAll('.message-user:not([data-author]):not([data-own])').forEach(function(row) {
+    messagesEl.querySelectorAll('.message-user').forEach(function(row) {
       _paintUserActions(row, row.querySelector('.message-actions'));
     });
     messagesEl.querySelectorAll('.turn-header').forEach(function(header) {

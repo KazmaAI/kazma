@@ -116,6 +116,7 @@ test("shared history keeps Copy alone and guards stale clicks, Edit and Retry", 
 
 test("personal and own shared requests keep all actions and respect pending memory choices", () => {
   for (const [reader, personal, author] of [["", null, ""], ["", null, "owner"],
+    ["", null, "sara"], ["", true, ""], ["", true, "reader"],
     ["reader", true, ""], ["reader", true, "reader"], ["reader", false, "reader"]]) {
     const p = page(reader, personal);
     const row = p.row("my request", author, "old name");
@@ -133,6 +134,7 @@ test("personal and own shared requests keep all actions and respect pending memo
     row.press("edit");
     assert.equal(p.input.value, "my request");
     assert.equal(p.sent.length, 2);
+    assert.equal(p.rows.length, personal === false ? 1 : 0, "a shared chat keeps what follows");
   }
 });
 
@@ -148,6 +150,12 @@ test("reload and fork use recorded authors, even when the personal space list ar
   p.kazmaSpace.spaces = [{ id: "here", personal: true }];
   p.api._refreshMessageActions();
   assert.deepEqual(p.rows.map(actions), [all, all, ["copy"]]);
+  const first = page("", false);
+  const row = first.row("المكتوب قبل", "reader");
+  first.kazmaSpace.spaces = [{ id: "here", personal: true }];
+  first.api._refreshMessageActions();
+  assert.deepEqual(actions(row), all, "a first page that names no account");
+  assert.match(source, /'kazma:spaces', function\(\) \{\s+if [^\r\n]+\s+_refreshMessageActions\(\);/);
   p.api.loadSession("fork");
   await new Promise(setImmediate);
   assert.deepEqual(p.rows.map(actions), [all, all, ["copy"]]);
@@ -179,6 +187,31 @@ test("Retry belongs to the failed answer even after another person speaks", () =
     button.click({ preventDefault: noop });
     assert.deepEqual(p.sent, mine ? ["first"] : []);
     assert.equal(button.hidden, !mine);
+  }
+});
+
+test("Retry passes an earlier part of the answer in a personal chat only", () => {
+  for (const [personal, sent] of [[null, ["q"]], [true, ["q"]], [false, []]]) {
+    const p = page("reader", personal);
+    p.row("older", "reader");
+    p.row("q", "reader");
+    p.messages.appendChild(Object.assign(p.document.createElement("div"), { className: "context-compacted-chip" }));
+    p.api.retry(p.api.appendMessage("assistant", "part one"));
+    assert.deepEqual(p.sent, ["q"], "a compaction chip is passed over");
+    p.api.retry(p.api.appendMessage("assistant", "part two"));
+    assert.deepEqual(p.sent.slice(1), sent);
+  }
+  // The turn header, a failed answer and an empty one all ask whose request it was.
+  assert.equal(source.match(/_canResend\(_requestFor\(/g).length, 3);
+});
+
+test("a message parked before its key named the sender is shown in a personal chat only", () => {
+  for (const personal of [true, false]) {
+    const storage = new Map([["kazma_outbox_", JSON.stringify({ text: "لم تصل" })]]);
+    const p = page("reader", personal, storage);
+    p.api._restoreUndeliveredOutbox([]);
+    assert.equal(p.rows.length, personal ? 2 : 0);
+    assert.deepEqual([...storage.keys()], [personal ? "kazma_outbox_:reader:here" : "kazma_outbox_"]);
   }
 });
 

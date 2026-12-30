@@ -33,7 +33,7 @@ _ANSWER = "Python 3.15.3 is the latest stable release."
 
 _NAMES = {
     "en": {
-        "edit": "Edit a copy to resend",
+        "edit": "Edit",
         "copy": "Copy",
         "regenerate": "Regenerate",
         "speak": "Read aloud",
@@ -43,7 +43,7 @@ _NAMES = {
         "stop": "Stop reading",
     },
     "ar": {
-        "edit": "تعديل نسخة لإعادة إرسالها",
+        "edit": "تعديل",
         "copy": "نسخ",
         "regenerate": "إعادة التوليد",
         "speak": "قراءة بصوت عالٍ",

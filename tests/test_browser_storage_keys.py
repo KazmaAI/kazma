@@ -80,6 +80,9 @@ KEYS: dict[tuple[str, str], tuple[str, str | None, str]] = {
         "bound", "var base = 'kazma_outbox_' + (sid || chatSessionId || ''); "
         "return window.kazmaSpace ? window.kazmaSpace.storageKey(base) : base;",
         "a parked message belongs to the sender in this space and chat"),
+    ("static/js/chat.js", "_oldOutboxKey()"): (
+        "per_chat", "function _oldOutboxKey() { return 'kazma_outbox_' + (chatSessionId || ''); }",
+        "a message parked before its key named the sender, read in a personal chat only"),
     ("static/js/chat.js", "_outboxKey(oldId)"): (
         "bound", "window.kazmaSpace.storageKey(base)", "a moved chat's parked message ends with it"),
     ("static/js/modules/delivery_cursor.js", "LS_PREFIX + sessionKey"): (

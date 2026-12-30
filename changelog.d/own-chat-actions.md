@@ -1,5 +1,5 @@
 ## Shared chats keep Edit and Regenerate with the writer (2026-12-30)
 
-**Spaces** · You can copy another member's message, but only the writer can edit a copy or send it again.
+**Spaces** · In a shared chat, Edit and Regenerate now show only on your own messages. You can still copy every message.
 
-Retry uses the request that led to the failed answer, even if someone else has written since.
+Retry sends your failed request again, even if someone else has written since.
