@@ -204,7 +204,6 @@ remind me tomorrow about copilot|ذكرني باجر عن copilot
 
 
 def test_named_reminder_times(monkeypatch):
-    from collections import Counter
     from zoneinfo import ZoneInfo
 
     from kazma_core.safety.commitment import authorize, resolve_remind, store
@@ -220,7 +219,6 @@ def test_named_reminder_times(monkeypatch):
     failures = []
     for hours in (0, 24, 12):
         for guarded, rows in ((False, plain), (True, controls)):
-            counts = Counter()
             for row in rows:
                 when, *pair = (("0 17:00|" if guarded else "") + row).split("|")
                 day, clock = when.split()
@@ -237,7 +235,6 @@ def test_named_reminder_times(monkeypatch):
                     if outcome == "allow":
                         booked = datetime.fromisoformat(result.rewritten_args["timing"])
                         outcome = "right" if not guarded and booked == due else "wrong"
-                    counts[outcome] += 1
                     if hours and not guarded:
                         # A mismatch takes the old chat path, including any rewrite.
                         old = resolve_remind(text, request_at=now, memory_beliefs=memory, zone=zone)
@@ -247,7 +244,6 @@ def test_named_reminder_times(monkeypatch):
                         assert outcome == ("clarify" if row == controls[-1] else "deny"), text
                     elif outcome != "right" or result.reason != "absolute timing (user_asserted)":
                         failures.append(text)
-            print(hours, guarded, counts)
     assert not failures, failures
 
 
