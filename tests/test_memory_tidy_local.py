@@ -55,6 +55,18 @@ def test_what_a_cloud_model_is_shown(mem, models, route):
     assert run["stop_reason"] == ("" if whole else "local_only")
 
 
+def test_the_newest_facts_are_shown_first(mem, models):
+    _topic(mem, "LCCC")
+    for n in range(12):  # ids that sort another way than the days they were told
+        mem.db.execute("INSERT INTO beliefs(id,subject,predicate,object,source_session,source_turn,valid_from,"
+                       "ingested_at,predicate_type) VALUES (?,'rose','note',?,'orchid',2,?,?,'set')",
+                       (f"{n * 5 % 12:02}", f"note {n}.", FIRST + n, FIRST + n))
+    mem.db.execute("INSERT INTO entities(id,type,name) VALUES ('rose','concept','rose')")
+    mem.db.commit()
+    shown = _shown_to_a_cloud_model(models)
+    assert "note 11." in shown and "note 0." not in shown
+
+
 def _shown_to_a_cloud_model(models):
     stub = StubModel({})
     stub.config.base_url = models[0].config.base_url

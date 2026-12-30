@@ -626,6 +626,7 @@ def _cloud_graph(g: Graph) -> Graph:
             for eid, label in ((fact.subject_id, fact.subject), (fact.object_id, fact.object)):
                 if eid and label.strip() and slug(label) == eid and eid not in g.person:
                     safe.entities[eid] = replace(g.entities[eid], name=label, aliases=())
+    safe.facts = {fid: fact for fid, fact in g.facts.items() if fid in safe.facts}  # newest first, as read
     return safe
 
 
