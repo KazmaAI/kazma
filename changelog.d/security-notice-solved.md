@@ -1,5 +1,5 @@
 ## Kazma tells you when a security notice is solved (2026-12-30)
 
-**Security** · Kazma follows up when the last open notice for a package clears.
+**Security** · A short message comes when a security notice you got is solved.
 
-The message says what changed and when the notice opened and closed.
+It names the part, says what happened (Kazma has a repaired version, the part is gone, or the notice no longer applies to your version) and from when to when the notice was open. A message that could not be delivered is sent again at the next check.
