@@ -101,7 +101,8 @@ def test_two_departures(team, monkeypatch, reverse):  # noqa: F811
     assert forget_journal.apply_pending(team.db)["applied"] == 2
     assert _snapshot(team.db) == new
     cutoffs = [forget_journal.departure_cutoffs(e, identity.read_registry()) for e in (entries, entries[::-1])]
-    assert cutoffs[0] == cutoffs[1], "the last departure counts, whatever the journal's order"
+    last = max(json.loads(e.detail)["committed_at"] for e in entries)
+    assert cutoffs == [{(TEAM, f"member_{SARA}"): last}] * 2, "the last departure counts, whatever the journal's order"
 
 
 def test_a_return_during_the_leave_keeps_the_new_fact(team, monkeypatch):  # noqa: F811
