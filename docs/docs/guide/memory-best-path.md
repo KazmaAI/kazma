@@ -124,7 +124,7 @@ Admins can open Memory → Health and maintenance for **Merge duplicate facts no
 
 - Do **not** dump KB chunks into the `beliefs` table as raw SPO without provenance.  
 - Do **not** require Neo4j for a normal install.  
-- Do **not** set `KAZMA_MEMORY_STATE_ROLE=primary` until `python scripts/reconcile_memory_mirror.py --dry-run` reports no dead-in-mirror / only-in-mirror rows.  
+- Before setting `KAZMA_MEMORY_STATE_ROLE=primary`, run `python scripts/reconcile_memory_mirror.py --dry-run`. Resolve any errors and pending repairs. Review the retained IDs with the installs that wrote them. A shared mirror can legitimately hold facts missing here.
 - Do **not** treat “memory V2” as a product version entity (hygiene blocks subjects like `kazma_v2_4_0`).  
 - Do **not** rewrite belief **subject** ids by hand to “fix” labels — use **Rename** (display) or **Join into one** (identity).
 - Do **not** expect empty person shells with zero beliefs to appear as extra graph nodes — self shells focus the hub.

@@ -361,9 +361,11 @@ compares `*_docsize` vs base and rebuilds (`fts_health.fts_drift_check`).
 supersede / archive / graph-clear now tombstone the mirror, and the 15-minute
 mirror sync pushes what differs (memory health: `mirror`). A one-off repair,
 look first: `python scripts/reconcile_memory_mirror.py --dry-run` changes
-nothing. Check that `SoT:` names this install's own database and that you want
-the `deleted_mirror_only` facts gone from the mirror; then run it without
-`--dry-run` ([Memory & RAG](../guide/memory-and-rag)).
+nothing to the facts. Check that `SoT:` names this install's own database.
+Review `planned_deletions` and the IDs under `kept_mirror_only_ids`. Check
+retained facts on the install that wrote them. Run without `--dry-run` to
+repair this install's copy and check `errors` and `deleted_mirror_only`
+([Memory & RAG](../guide/memory-and-rag)).
 
 **“Could not deliver your message after several retries” (Web, V2 cursor):**
 not a memory bug — a function-local `get_active_turn` import shadowed the
