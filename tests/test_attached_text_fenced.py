@@ -201,6 +201,16 @@ def test_a_web_page_keeps_its_parser():
     assert _text_preview(Attachment(kind="file", mime="text/plain", filename="page.txt", data=page)) is not None
 
 
+@pytest.mark.parametrize("name,data", [
+    ("prod.env", b"API_KEY=example"), ("notes.txt", "\ufeff\x01\x02".encode("utf-16-le")), ("notes.txt", b"\xe3\xd1\xcd"),
+])
+def test_keys_and_files_that_hold_no_text_give_only_their_place(name, data):
+    from kazma_gateway.agent_handler.attachments import _text_preview
+    from kazma_gateway.gateway import Attachment
+
+    assert _text_preview(Attachment(kind="file", mime="application/octet-stream", filename=name, data=data)) is None
+
+
 def test_a_stored_row_of_the_old_shape_gives_nothing():
     old = _old_page_message("please keep this", "notes.md", FILE_EN)
     assert own_words(old) == "please keep this" and _facts(old) == set()

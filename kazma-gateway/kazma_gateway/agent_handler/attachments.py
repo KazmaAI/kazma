@@ -325,9 +325,10 @@ def _stub_name(att: Attachment, path: str) -> str:
 
 # The web composer's _isTextFile types. Read these as source text, without
 # a document parser's reformatting, page limits or UTF-8-only sniff. A web
-# page is left out: its parser finds the words behind the page's head.
+# page is left out: its parser finds the words behind the page's head. So is
+# a file of keys (.env): the model gets its place, not its text.
 _TEXT_EXTENSIONS = frozenset(
-    "txt md markdown json csv py js ts yaml yml xml css sh sql log toml ini cfg env bash".split()
+    "txt md markdown json csv py js ts yaml yml xml css sh sql log toml ini cfg bash".split()
 )
 _TEXT_MIMES = frozenset(
     "text/plain text/markdown application/json text/csv text/x-python text/javascript "
@@ -346,7 +347,7 @@ def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
         text = data.decode(encoding)
     except UnicodeDecodeError:
         return None
-    if not text or "\x00" in text:
+    if not text or re.search(r"[\x00-\x08\x0e-\x1a\x1c-\x1f]", text):  # no text file
         return None
     return text[:2000], len(text), encoding
 

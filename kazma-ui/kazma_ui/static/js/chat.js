@@ -3180,6 +3180,16 @@
       KS.toast(ti('uploading', 'Uploading\u2026'), 'info', 2000);
       return;
     }
+    var first = pendingUploads[0];
+    var textAttachment = first && first.text ? { name: first.filename, text: first.text } : null;
+    var readyUploads = pendingUploads.slice(textAttachment ? 1 : 0);
+    // attachments_from_client_payload skips files beyond either bound.
+    var bytes = readyUploads.reduce(function(sum, u) { return sum + u.size; }, 0);
+    if (readyUploads.length > 10 || bytes > 50 * 1024 * 1024) {
+      var excess = readyUploads.length > 10 ? readyUploads.length + ' > 10' : '> 50 MiB';
+      KS.toast(tiFmt('upload_failed', 'Upload failed: {error}', { error: excess }), 'error', 3500);
+      return;
+    }
     if (!text && !pendingUploads.length) {
       diag('send-skipped-empty');
       return;
@@ -3455,16 +3465,6 @@
     // line of three backticks ended its code block early.
     var content = text;
     var displayAttachName = pendingUploads.map(function(u) { return u.filename; }).join(', ');
-    var first = pendingUploads[0];
-    var textAttachment = first && first.text ? { name: first.filename, text: first.text } : null;
-    var readyUploads = pendingUploads.slice(textAttachment ? 1 : 0);
-    // attachments_from_client_payload skips files beyond either bound.
-    var bytes = readyUploads.reduce(function(sum, u) { return sum + u.size; }, 0);
-    if (readyUploads.length > 10 || bytes > 50 * 1024 * 1024) {
-      var excess = readyUploads.length > 10 ? readyUploads.length + ' > 10' : '> 50 MiB';
-      KS.toast(tiFmt('upload_failed', 'Upload failed: {error}', { error: excess }), 'error', 3500);
-      return;
-    }
     if (!textAttachment && readyUploads.length && !text) {
       content = '[' + (readyUploads[0].kind || 'file') + ']';
     }

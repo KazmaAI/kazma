@@ -26,12 +26,13 @@ function page() {
         finish: id => resolve({ ok: true, json: () => ({ id, filename: body.file.name }) }) }));
     },
     bubbles, zone, sent, uploads, reads, strip,
+    type(words) { ctx.box.value = words; },
     remove(i) { ctx.removePendingAttachment([...strip.innerHTML.matchAll(/data-remove-attach="([^"]+)"/g)][i][1]); },
     names() { return [...strip.innerHTML.matchAll(/class="chat-attach-name"[^>]*>([^<]+)/g)].map(m => m[1]); },
   };
   ctx.window = ctx;
   vm.runInNewContext(source.slice(0, source.lastIndexOf("})();")) + `
-    inputEl = { value: "read" }; chatSessionId = "example";
+    inputEl = window.box = { value: "read" }; chatSessionId = "example";
     _memoryChoiceHolds = _clearComposer = disableInput = noteSessionActivity = noop;
     _startReconciler = _outboxWrite = scrollToBottomForce = noop;
     appendMessage = (role, words, names) => bubbles.push(names);
@@ -120,6 +121,9 @@ test("send never silently drops the eleventh upload", async () => {
   p.reads[0]();
   p.uploads.forEach(u => u.finish("same"));
   await settle();
+  p.type("/reset");  // held before the page clears anything: this stub has no transcript to clear
+  p.sendMessage();
+  p.type("read");
   p.sendMessage();
   assert.equal(p.sent.length, 0);
   p.remove(1);

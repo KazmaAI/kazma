@@ -243,7 +243,7 @@ The multimodal content follows the OpenAI vision format
    paste them there. Each file gets its own chip. Remove a chip to leave
    that file out. If an upload fails, remove it before sending.
 2. If the first file is text and fits in 8,000 characters and 1 MiB,
-   the browser sends its text with the message. Chat history shows the filenames.
+   the browser sends its text with the message. An empty file is uploaded. Chat history shows the filenames.
 3. Longer texts and all other files go through `POST /api/chat/upload`
    in full (up to 10 uploads, 20 MiB each and 50 MiB total).
 
