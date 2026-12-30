@@ -248,7 +248,7 @@ _BETWEEN = re.compile(r"(?:(?:back|out|it) )?(?:(?!(?:over|about|after|before|be
 DID = re.compile(rf"\b(?:{'|'.join(sorted(_EVENT_VERBS))})\b(?!')|\bكنا\b|(?:^(?:اليوم |توني )?|\bو)"
                  r"(?!(?:بيت|بنت|وقت|اخت|انت|هنا|احنا|كلنا|لدينا|بيتنا|(?:عند|مع|علي)نا)\b)\w{2,}(?:ت|نا)\b")
 _TOLD_ANYWAY = re.compile(rf"\b(?:since|until|till|الا)\b|\bمن (?:سنه|عام|شهر|\d)|\b(?:i|we) (?:{'|'.join(sorted(_EVENT_VERBS))})\b(?!')")
-_NOT_THEN = re.compile(r"\b(?:not|مو|مب|مش|ليس) (?:(?:in|on|at|في|يوم) \S+|yesterday|today|tomorrow|last \w+|\w+day|امس|اليوم|باجر|غدا)")
+_NOT_THEN = re.compile(r"\b(?:not|مو|مب|مش|ليس) (?:(?:in|on|at|في|يوم) \S+|tomorrow|last \w+|\w+day|امس|اليوم|باجر|غدا)")
 
 
 def _denied(after: str, wanted: list[str], word: str) -> bool:
