@@ -279,21 +279,31 @@ _EVERY_SPAN_AR = (r"(?:يوم|اليوم|ايام|اسبوع|الاسبوع|اس
 _ALL_AR = re.compile(
     r"(?:^|\s)(?:كم مره|كل\s+(?!" + _EVERY_SPAN_AR + r")(?:ال|ا)\S+|كل\s+(?!" + _EVERY_SPAN_AR
     + r")(?:\S{3,30}(?:ي|نا|ك|كم|ها|هم)|\S{2,30}اته)|كل\s+(?:مره|واحد|واحده|وحده|هذي|هذه|هاذي|هذول|هذولا|هولاء|تلك|هذيك|ذيك)|"
-    r"(?<!قبل\s)كل\s+(?:شي|شيء)|كلها|كلهم|جميع|اذكر لي|اذكرلي|عدد|قوايم|لستات|ليسته)"
+    r"(?<!قبل\s)كل\s+(?:شي|شيء)|كلها|كلهم|جميع|اذكر لي|اذكرلي|عدد|قوايم|لستات|ليسته|اللسته)"
     r"(?=\s|$|[؟?.,،!])"
 )
 #: The list words read behind "و" / "ف" and the article by the one prefix
 #: reader (``query_terms.closed_words_apart``): "وكل مرة" is "and every
 #: time", "القائمة" "the list". "بكل" (with all, "بكل صراحة") and "لكل" (per)
 #: keep their preposition: two letters are left.
-_ALL_CLOSED_AR = ("كم", "كل", "كلها", "كلهم", "قايمه", "قوايم", "لسته", "ليسته", "لستات")
+_ALL_CLOSED_AR = ("كم", "كل", "كلها", "كلهم", "قايمه", "قوايم", "لسته", "اللسته", "ليسته", "لستات")
 #: What stands right before the thing asked for (folded): a request, a
 #: question word, "for me", a preposition. After one of them "ليست" is the
-#: borrowed "list" and "لسته" is no "for six".
-_BEFORE_A_LIST_AR = frozenset((
-    "لي لنا عطني عطنا اعطني اعطنا اعطيني ورني ورنا وريني اريني هات هاتي جيب ابي ابغي ابغا اريد احتاج نحتاج "
-    "اعرض ارسل افتح اقرا اطبع حدث امسح شوف ممكن وين اين شنو ايش وش في من علي عن الي عندي عندنا"
+#: borrowed "list" and "لسته" is no "for six". A word of wanting or making
+#: takes a noun, named or not («أبي ليست أفلام»): never "is not".
+_WANTS_A_LIST_AR = frozenset((
+    "عطني عطنا اعطني اعطنا اعطيني هات هاتي جيب ابي ابغي ابغا اريد احتاج نحتاج اكتب كمل سو سوي"
 ).split())
+_BEFORE_A_LIST_AR = _WANTS_A_LIST_AR | frozenset((
+    "لي لنا ورني ورنا وريني اريني اعرض ارسل افتح اقرا اطبع حدث امسح شوف ممكن وين اين شنو ايش وش في من علي عن "
+    "الي عندي عندنا عندك"
+).split())
+#: What stands right after "standing" (folded): nothing, a preposition, a
+#: time. A list's own words stand there otherwise («في التلفون قائمة طويلة»).
+_AFTER_STANDING_AR = frozenset((
+    " من منذ حتي لين في بين بيننا بينهم ضد رغم مع عند عندي عندنا الي بعد وقتها "
+    "الان الحين للحين حاليا امس باجر بكره هناك هنا ولا او و لا"
+).split(" "))
 
 
 def _names_a_list_ar(apart: str) -> bool:
@@ -308,16 +318,20 @@ def _names_a_list_ar(apart: str) -> bool:
         before, after = (words[at - 1] if at else ""), (words[at + 1] if at + 1 < len(words) else "")
         named = after.startswith(("ال", "لل", "بال")) or after.endswith(("ي", "نا")) and len(after) > 3
         if word == "قايمه":
-            standing = after == "علي" or not named and (
-                before.startswith("ال") and len(before) > 3 or before in ("زالت", "مازالت", "تزال", "كانت"))
+            # "قائمة علي" is "standing on" and "Ali's list": a list where one is asked for.
+            if after == "علي":
+                standing = before not in _BEFORE_A_LIST_AR and before not in ("", "هل", "ب", "ل", "و")
+            else:
+                standing = after in _AFTER_STANDING_AR and (
+                    before.startswith("ال") and len(before) > 3 or before in ("زالت", "مازالت", "تزال", "كانت"))
             if not standing:
                 return True
-        elif before in _BEFORE_A_LIST_AR and (word == "لسته" or named):
+        elif before in _WANTS_A_LIST_AR or before in _BEFORE_A_LIST_AR and (word == "لسته" or named):
             return True
         elif word == "لسته" and (named or after == "ب"):
             return True
-        elif len(words) == 2 and named and not at:
-            return True  # «ليست المشتريات» alone: a sentence with "is not" has a predicate too
+        elif named and not at and (len(words) == 2 or words[2] in ("شنو", "ايش", "وش", "وين", "اين")):
+            return True  # «ليست المشتريات» alone or asked about: a sentence with "is not" has a predicate too
     return False
 #: "كم", the word after it and the one after that: Arabic asks "how many" as
 #: "كم" before a noun ("كم وصفة جربت؟", "how many recipes have I tried?"; "وكم
