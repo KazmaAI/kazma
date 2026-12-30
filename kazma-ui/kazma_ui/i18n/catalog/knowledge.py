@@ -678,6 +678,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "A library with this id already exists.",
         "ar": "توجد مكتبة بهذا المعرّف بالفعل.",
     },
+    "knowledge.err.invalid_library_name": {
+        "en": "Use at least one letter or number in the library ID and name.",
+        "ar": "استخدم حرفًا أو رقمًا واحدًا على الأقل في كل من معرّف المكتبة واسمها.",
+    },
+    "knowledge.err.library_name_conflict": {
+        "en": "This ID belongs to “{name}”. Use its name to add pages there or choose another ID.",
+        "ar": "هذا المعرّف يخص مكتبة «{name}». اكتب اسمها لإضافة صفحات إليها أو اختر معرّفًا آخر.",
+    },
     "knowledge.err.url_refused": {
         "en": "Only http and https addresses can be used: {reason}",
         "ar": "لا يُقبل إلا عنوان يبدأ بـ http أو https.",

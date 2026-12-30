@@ -109,7 +109,8 @@ MAX_TOP_K = 20
 # of meaning ranks 4-15 -- plus the share of the question's content words it
 # holds (``memory/query_terms``: English and Arabic stopwords out, Arabic
 # folded). Below the floor nothing is shown; behind the best by more than
-# the gap, nothing either. The order is the evidence too: the fusion gave
+# the gap, nothing either, except for one literal passage (see
+# _literal_hit). The order is the evidence too: the fusion gave
 # every library's best chunk the same score, so a near miss in another
 # library tied with the answer (benchmark MRR 0.80 by fusion, 0.95 by
 # evidence, both with no floor). With no vector to judge by, the words
@@ -200,22 +201,65 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
             if cov > 0 or payroll:
                 cov = max(cov, coverage(bare_terms, passage, asked=query))
         scored.append((hit, round(lift + cov_weight * cov, 12)))
-    passing = [row for row in scored if row[1] >= floor]
-    if not passing:
-        return []
-    best = max(ev for _hit, ev in passing)
-    kept = [row for row in passing if row[1] >= best - gap]
-    exact = _sole_exact_match(terms, candidates)
+    best = max(ev for _hit, ev in scored)
+    cutoff = max(floor, best - gap)
+    kept = [row for row in scored if row[1] >= cutoff]
+    exact = _sole_exact_match(terms, candidates) if kept else None
     if exact is not None:
         # The one chunk naming everything the question names leads, on the
         # evidence of the best kept chunk: it changes the order of what is
         # kept, never what is kept.
         kept = [(hit, max(ev, best)) if hit is exact else (hit, ev) for hit, ev in kept]
     kept.sort(key=lambda row: (row[0] is exact, row[1]), reverse=True)  # stable: fusion order breaks a tie
+    if sims and kept and len(kept) < len(scored):
+        # A literal answer may still be waiting for its vector. Give it a
+        # spare slot after the better answers, at its own evidence score.
+        # With nothing above the floor the answer stays "nothing found": a
+        # number the question shares with a page is no proof on its own.
+        literal = _literal_hit(query, terms, scored)
+        if literal and literal[1] < cutoff:
+            kept.append(literal)
     for hit, ev in kept:
         hit.score = round(ev, 4)
         hit.strength = "strong" if ev >= strong else "weak"
     return [hit for hit, _ev in kept]
+
+
+_GENERIC_TERMS = frozenset({"server", "project", "خادم", "مشروع"})
+_LITERAL_TOKEN = re.compile(r"\w+(?:[.-]\w+)*")
+
+
+def _literal_hit(query: str, terms: list[str],
+                 scored: list[tuple[KnowledgeHit, float]]) -> tuple[KnowledgeHit, float] | None:
+    """The best literal phrase or whole identifier in a passage, never
+    a match assembled from the title and scattered body words."""
+    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.query_terms import content_terms
+
+    words = _LITERAL_TOKEN.findall(fold_for_search(query))
+    identifiers = {w for w in words if any(c.isdigit() for c in w) or "_" in w or "-" in w}
+    phrase = len(terms) >= 2 and not _GENERIC_TERMS.issuperset(terms)
+    if not identifiers and not phrase:
+        return None
+    # Trim question words at the edges only. Keep order and repetitions.
+    start, end = 0, len(words)
+    while start < end and not content_terms(words[start], digits=True):
+        start += 1
+    while end > start and not content_terms(words[end - 1], digits=True):
+        end -= 1
+    needle = " " + " ".join(words[start:end]) + " "
+    named = []
+    for row in sorted(scored, key=lambda row: row[1], reverse=True):
+        tokens = _LITERAL_TOKEN.findall(fold_for_search(row[0].content))
+        if phrase and needle in " " + " ".join(tokens) + " ":
+            return row
+        if identifiers and identifiers.issubset(tokens):
+            named.append(row)
+    # A bare number that stands in several passages ("in 3 steps", "for 20
+    # people") names none of them.
+    if len(named) > 1 and all(w.isdigit() for w in identifiers):
+        return None
+    return named[0] if named else None
 
 
 def _sole_exact_match(terms: list[str], candidates: list[KnowledgeHit]) -> KnowledgeHit | None:

@@ -111,13 +111,15 @@ async def test_a_failure_after_dispatch_is_answered_plainly_and_not_repeated(lan
 async def test_a_timeout_after_sending_is_answered_plainly(lang, monkeypatch):
     from kazma_core.agent import graph_tool_worker
 
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda name: 0.5)
+    # The limit counts from before the journal opens its store: half a second
+    # ran out before the tool was called on a busy CI machine (2026-12-30).
+    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda name: 3.0)
 
     sent: list[str] = []
 
     async def slow(*_a: Any) -> dict[str, Any]:
         sent.append("sent")
-        await asyncio.sleep(5)
+        await asyncio.sleep(30)
         return {"content": "written"}
 
     executor = Mock(execute=slow)

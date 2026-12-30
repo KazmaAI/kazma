@@ -48,8 +48,9 @@ def test_slugify_normalizes_user_input():
     assert _slugify_library_id("ShipX-API") == "shipx-api"
     assert _slugify_library_id("  foo / bar!!") == "foo_bar"
     assert _slugify_library_id("already_ok-id") == "already_ok-id"
-    assert _slugify_library_id("") == "library"
-    assert _slugify_library_id("   ") == "library"
+    assert _slugify_library_id("") == ""
+    assert _slugify_library_id("   ") == ""
+    assert _slugify_library_id("library") == "library"
 
 
 def test_create_library_slugifies_id():

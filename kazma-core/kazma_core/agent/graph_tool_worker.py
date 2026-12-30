@@ -1769,6 +1769,7 @@ async def tool_worker_node(
                     is_error=True,
                     duration_ms=duration_ms,
                     outcome="terminal" if uncertain_effect else "error",
+                    effect_uncertain=uncertain_effect,
                 )
             duration_ms = (time.monotonic() - start) * 1000
 

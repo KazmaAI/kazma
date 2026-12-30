@@ -5,6 +5,7 @@ Routes requests to appropriate processing pipeline based on detected dialect.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -182,7 +183,7 @@ class DialectRouter:
 
     async def route(self, request: AgentRequest) -> AgentResponse:
         """Route a request to the appropriate pipeline."""
-        token_result = self.tokenizer.tokenize(request.text)
+        token_result = await asyncio.to_thread(self.tokenizer.tokenize, request.text)
 
         dialect = token_result.dialect.dialect
         pipeline = self.pipelines.get(dialect, self.pipelines["msa"])
