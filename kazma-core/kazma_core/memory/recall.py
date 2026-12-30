@@ -5451,6 +5451,8 @@ def build_memory_explain_payload(
     episodes = [_hit(h) for h in (result.episodes if result else [])[:max_items]]
     weekly = [_hit(h) for h in (result.summaries if result else [])[:max_items]]
     knowledge: list[dict[str, Any]] = []
+    from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+
     # Every injected Knowledge chunk, never a shortened list: the record says
     # exactly what the turn injected (Knowledge audit KB-S02); the inject is
     # bounded by its own top-k (at most 10).
@@ -5461,7 +5463,8 @@ def build_memory_explain_payload(
             {
                 "id": h.get("id") or "",
                 "kind": "knowledge",
-                "content": str(h.get("content") or "")[:content_n],
+                # Both the live and stored turn render at most 160 characters.
+                "content": knowledge_excerpt(str(h.get("content") or ""), query, min(content_n, 160)),
                 "score": h.get("score"),
                 "sources": list(h.get("sources") or ["kb_rrf"])[
                     : (6 if detail == "full" else 2)

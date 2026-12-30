@@ -1255,15 +1255,17 @@ async def _try_kb_command(
         if not hits:
             await _reply(f"🔍 No hits in `{lib_id}` for: {query}" + partial)
             return True
+        from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+
         lines = [f"🔍 `{lib_id}` — {len(hits)} hit(s) for `{query}`" + partial, ""]
         for i, h in enumerate(hits, start=1):
             lines.append(
                 f"[{i}] score={h.score:.4f} — {h.source_url}"
                 + (f" ({h.section_header})" if h.section_header else "")
             )
-            lines.append("```")
-            lines.append(h.content[:800] + ("…" if len(h.content) > 800 else ""))
-            lines.append("```")
+            shown = await asyncio.to_thread(knowledge_excerpt, h.content, query, 800)
+            fenced = any(line.lstrip().startswith(("```", "~~~")) for line in shown.splitlines())
+            lines.append(shown if fenced else f"```\n{shown}\n```")
             lines.append("")
         await _reply("\n".join(lines))
         return True

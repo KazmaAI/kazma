@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,8 @@ def federated_search(
             # side may be missing matches, hits or none (KnowledgeResults).
             knowledge_partial = bool(getattr(kb_hits, "partial", False))
             kb_hits = kb_hits[:limit_kb]
+            for hit in kb_hits:
+                hit["preview"] = knowledge_excerpt(hit["content"], q, 220)
             hits.extend(kb_hits)
             kb_n = len(kb_hits)
         except Exception as exc:
@@ -267,7 +270,7 @@ def _search_knowledge(
     khits = index.search_all_sync(query, lib_ids, top_k=max(1, min(limit, 20)))
     out: list[dict[str, Any]] = []
     for h in khits:
-        content = (h.content or "")[:2000]
+        content = knowledge_excerpt(h.content or "", query, 2000)
         if not content:
             continue
         out.append(
@@ -338,5 +341,5 @@ def format_kb_hits_for_prompt(hits: list[dict[str, Any]], *, max_hits: int = 3) 
         lines.append(head if i == 1 else f"\n{head}")
         if title:
             lines.append(f"_(page: {title})_")
-        lines.append((h.get("content") or "")[:2000])
+        lines.append(knowledge_excerpt(h.get("content") or "", "", 2000))
     return "\n".join(lines)

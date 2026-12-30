@@ -1373,7 +1373,9 @@
           : ((h.sources && h.sources.join(',')) || h.source || '');
         return '<div class="mem-row" style="margin-bottom:6px;padding-bottom:6px;">' +
           '<span translate="no" class="mem-hit-kind" style="--mem-c:' + color + ';">' + store + '/' + _esc(kind) + '</span> ' +
-          '<span translate="no">' + _esc((h.content || '').slice(0, 220)) + '</span>' +
+          (h.store === 'knowledge'
+            ? '<span translate="no" dir="auto" style="white-space:pre-wrap">' + _esc(h.preview || '') + '</span>'
+            : '<span translate="no">' + _esc((h.content || '').slice(0, 220)) + '</span>') +
           (extra ? ' <span translate="no" class="mem-muted" style="font-size:0.68rem;">[' + _esc(String(extra).slice(0, 80)) + ']</span>' : '') +
           (h.store === 'knowledge' ? '' : _hitForget(h.kind === 'weekly_summary' ? 'summary' : h.kind, h.id)) +
           '</div>';

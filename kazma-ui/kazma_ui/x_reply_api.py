@@ -1527,9 +1527,11 @@ async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONRes
                 proposal = await asyncio.to_thread(_guide_proposal)
                 if proposal:
                     return JSONResponse({"ok": True, "suggestion": proposal})
-            notes = await _knowledge_notes(
-                card.target + " " + PROFILE_QUERY, libraries=tuple(card.libraries[:20]))
-            excerpts = "\n".join(str(row["content"])[:320] for row in notes.sources[:3])
+            from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+
+            query = card.target + " " + PROFILE_QUERY
+            notes = await _knowledge_notes(query, libraries=tuple(card.libraries[:20]))
+            excerpts = "\n".join(knowledge_excerpt(str(row["content"]), query, 320) for row in notes.sources[:3])
             return JSONResponse({"ok": True, "suggestion": excerpts})
         if body.safety_only:
             from kazma_ui.auth import require_admin
