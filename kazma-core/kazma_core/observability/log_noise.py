@@ -57,7 +57,8 @@ class QuietPolls(logging.Filter):
 #: are ``/invite#<token>`` (the token after the '#', which a browser never
 #: sends); an old or hand-made ``/invite/<token>`` is cut from the access log
 #: all the same (the review of S4-02, item 6).
-_TOKEN_PATH = re.compile(r"^(/invite/)\S*")
+#: What follows a '?' is cut too: a page sends the words a person searches for there.
+_TOKEN_PATH = re.compile(r"(^/invite/|\?)\S+")
 
 
 class NoTokensInPaths(logging.Filter):

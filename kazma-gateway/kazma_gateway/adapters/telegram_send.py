@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from kazma_core.observability.log_words import error_for_log, words_for_log
+from kazma_core.observability.log_words import error_for_log
 from kazma_gateway import send_report
 from kazma_gateway.adapters.message_parts import boundary
 
@@ -189,6 +189,10 @@ def _halves(text: str, parse_mode: str | None) -> list[str]:
     return chunk_message(text, max_len=half, parse_mode=parse_mode)
 
 
+def _reason(answer: dict[str, Any]) -> str:  # Telegram's own words, without what it quotes of a message
+    return re.sub(r'"[^"]*"', '"…"', str(answer.get("description") or ""))
+
+
 async def send_chunks_with_retry(
     *,
     http: httpx.AsyncClient,
@@ -262,7 +266,7 @@ async def send_chunks_with_retry(
                     chunk_sent = True
                     send_report.part_delivered()
                     break
-                logger.error("[telegram] sendMessage not ok: %s", words_for_log(result))
+                logger.error("[telegram] sendMessage not ok: %s", _reason(result))
                 chunk_sent = False
                 break
 
@@ -295,7 +299,7 @@ async def send_chunks_with_retry(
                     continue
                 send_report.part_failed(exc)
                 try:
-                    err_body = words_for_log(exc.response.text)
+                    err_body = _reason(exc.response.json())
                 except Exception:
                     err_body = "<unreadable>"
                 logger.error(

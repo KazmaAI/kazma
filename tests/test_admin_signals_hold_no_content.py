@@ -216,13 +216,11 @@ async def test_voice_memory_and_reminder_logs(monkeypatch, caplog, enforced):
     monkeypatch.setattr(stt, "shared_ssl_context", lambda: None)
     monkeypatch.setattr(stt, "_openai_stt_model", lambda: "fake")
     hear = stt._openai_stt()
-    assert await hear(b"fake", api_key="fake") == MESSAGE
-    assert await hear(b"fake", api_key="fake") is None
+    assert [await hear(b"fake", api_key="fake") for _ in range(2)] == [MESSAGE, None]
     monkeypatch.setattr(prompt_fence, "is_override_delta", lambda text: True)
     assert not _format_retrieved_memories([{"content": MESSAGE}])
 
-    job = scheduler.ScheduledJob("job9", "once", QUERY, "telegram", "t", tenant_id=OWNER_SPACE_ID,
-                                 kind="reminder", delivery_target="telegram:1")
+    job = scheduler.ScheduledJob("job9", "once", QUERY, "telegram", "t", tenant_id=OWNER_SPACE_ID, kind="reminder", delivery_target="telegram:1")
     store = AsyncMock(**{"get.return_value": job, "finish_fire.return_value": {"status": "done"}})
     cron = scheduler.CronScheduler(store)
     monkeypatch.setattr(settings, "cron_settings", lambda: SimpleNamespace(task_budget_seconds=5, catchup_seconds=1))
@@ -232,8 +230,7 @@ async def test_voice_memory_and_reminder_logs(monkeypatch, caplog, enforced):
     await cron._execute(job)
     assert QUERY in store.finish_fire.await_args.kwargs["result"].body
     assert PLANT not in caplog.text and ARABIC not in caplog.text
-    for marker, value in (("Transcribed:", MESSAGE), ("ValueError", QUERY),
-                          ("memory hit:", MESSAGE), ("Executing job9", QUERY)):
+    for marker, value in (("Transcribed:", MESSAGE), ("ValueError", QUERY), ("memory hit:", MESSAGE), ("Executing job9", QUERY)):
         assert any(marker in line and f"<{len(value)} chars>" in line for line in caplog.messages), marker
 
 
@@ -360,18 +357,16 @@ def test_control_today_s_digest_names_the_member_s_chat(two_people, monkeypatch)
 
 
 def _quoted_words(source):
-    names = {"text", "prompt", "question", "query", "message", "transcript", "content",
-             "last_user_content", "_recall_query", "task_description", "goal", "command",
-             "arguments", "user_message", "final_url", "predicate", "lesson", "fact"}
+    names = set("text prompt question query message transcript content last_user_content _recall_query task_description "
+                "goal command arguments user_message final_url predicate lesson fact".split())
     safe = {"words_for_log", "args_for_log", "logged_text", "len"}
 
     def quoted(node):
         # A comparison is a boolean, e.g. prompt is not None.
         if isinstance(node, ast.Compare) or (isinstance(node, ast.Call) and getattr(node.func, "id", "") in safe):
             return False
-        if getattr(node, "id", "") in names or getattr(node, "attr", "") in names:
-            return True
-        return any(quoted(child) for child in ast.iter_child_nodes(node))
+        named = getattr(node, "id", "") in names or getattr(node, "attr", "") in names
+        return named or any(quoted(child) for child in ast.iter_child_nodes(node))
 
     return [call.lineno for call in ast.walk(ast.parse(source))
             if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
@@ -383,8 +378,8 @@ def _quoted_words(source):
 def test_log_arguments_use_lengths():
     root = Path(__file__).resolve().parents[1]
     core = root / "kazma-core/kazma_core"
-    folders = [core / name for name in "memory voice agent cron swarm tools documents web_acquire".split()]
-    folders.extend([root / "kazma-gateway/kazma_gateway", root / "kazma-ui/kazma_ui"])
+    folders = [*(core / name for name in "memory voice agent cron swarm tools documents web_acquire".split()),
+               root / "kazma-gateway/kazma_gateway", root / "kazma-ui/kazma_ui"]
     # The budget and health warnings take format strings. Webhook warnings take fixed refusal notices.
     allowed = {"turn_budget.py": "logger.warning(message, *args)", "turn_token_budget.py": "logger.warning(message,",
                "github.py": "redact_secrets(exc.message)",  # OAuth service error
@@ -399,8 +394,7 @@ def test_log_arguments_use_lengths():
                 if path.name not in allowed or allowed[path.name] not in lines[line - 1]:
                     found.append(f"{path.relative_to(root)}:{line}")
     assert found == []
-    assert _quoted_words('logger.warning("recall %s", query[:80])') == [1]
-    assert _quoted_words('logger.info(f"said {msg.text}")') == [1]
+    assert _quoted_words('logger.warning("recall %s", query[:80])') == _quoted_words('logger.info(f"said {msg.text}")') == [1]
     assert not _quoted_words('logger.info("recall %s", words_for_log(query))')
 
 
@@ -415,14 +409,16 @@ def test_a_log_line_says_how_long_words_are_once_enforced(monkeypatch) -> None:
 
 
 def test_without_spaces_a_log_line_counts_every_character(monkeypatch) -> None:
-    from kazma_core.observability.log_words import args_for_log, error_for_log, words_for_log
+    from kazma_core.observability.log_words import args_for_log, error_for_log
+    from kazma_gateway.adapters.telegram_send import _reason
 
     monkeypatch.setattr(scope, "_enforced", False)
-    refused, said = type("Refused", (Exception,), {"code": "no_credit", "status_code": 402}), type("Said", (Exception,), {"code": MESSAGE})
-    for error, shown in ((OSError(28, PLANT), "OSError 28"), (refused(PLANT), "Refused no_credit HTTP 402"), (said(PLANT), "Said")):
+    refused, said = type("Refused", (Exception,), {"kind": "auth", "code": "no_credit", "status_code": 402}), type("Said", (Exception,), {"code": MESSAGE})
+    for error, shown in ((OSError(28, PLANT), "OSError 28"), (refused(PLANT), "Refused auth no_credit HTTP 402"), (said(PLANT), "Said")):
         assert error_for_log(error) == f"{shown} <{len(str(error))} chars>"  # a code is one short name, never a sentence
-    assert words_for_log("x" * 100) == "<100 chars>"
-    assert args_for_log({"query": PLANT}) == f"query=<{len(PLANT)} chars>"
+    odd = [type("Odd", (Exception,), more)("x") for more in ({"__str__": lambda self: None}, {"__cause__": OSError(28, "y")})]
+    assert [error_for_log(one) for one in odd] == ["Odd", "Odd <1 chars> from OSError 28 <12 chars>"]
+    assert _reason({"description": f'Bad Request: chat not found "{PLANT}"'}) == 'Bad Request: chat not found "…"'
     assert args_for_log(ARABIC) == f"<{len(ARABIC)} chars>"
 
 

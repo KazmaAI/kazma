@@ -218,7 +218,7 @@ class DocumentReadResult:
 def _log_retry_refusal(result: SandboxResult) -> None:
     logger.error("Parser retry refused returncode=%s timed_out=%s output_limit=%s stderr=%r stdout=%r",
                  result.returncode, result.timed_out, result.output_limit_exceeded,
-                 words_for_log(result.stderr), words_for_log(result.stdout))
+                 result.stderr[-500:], words_for_log(result.stdout))
 
 
 def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
@@ -1764,8 +1764,7 @@ class DocumentService:
                     result.returncode,
                     result.timed_out,
                     result.output_limit_exceeded,
-                    words_for_log(result.stderr),
-                    words_for_log(result.stdout),
+                    result.stderr[-500:], words_for_log(result.stdout),
                     run_dir,
                 )
                 raise DocumentSandboxError(

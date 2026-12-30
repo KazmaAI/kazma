@@ -1124,8 +1124,7 @@ class CronScheduler:
             # never retrieved") and the job sits RUNNING with nobody saying
             # why (SCH-E04). The next pass recovers the fire.
             if not t.cancelled() and t.exception() is not None:
-                logger.error("[CronScheduler] fire of %s ended with an error; it will be recovered: %s",
-                             job_id, error_for_log(t.exception()))
+                logger.error("[CronScheduler] fire of %s ended with an error; it will be recovered: %s", job_id, error_for_log(t.exception()))
         return done
 
     async def _execute_bounded(self, job: ScheduledJob, sem: asyncio.Semaphore) -> None:
@@ -1380,7 +1379,7 @@ class CronScheduler:
         if error or failed or interrupted:
             reason = str(error or ("The turn stopped at an approval nobody can answer."
                                    if interrupted else "The turn failed."))
-            logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, words_for_log(reason))
+            logger.warning("[CronScheduler] %s: the agent turn failed: %s", job.job_id, words_for_log(error) if error else reason)
             return FireResult(success=False, outcome="turn_failed", result_text=f"Turn failed: {reason[:500]}")
         summary = getattr(turn, "text", "") or ""
         if weekly is not None:

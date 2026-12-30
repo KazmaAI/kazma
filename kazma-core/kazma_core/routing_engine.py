@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.router import AgentRequest, DialectRouter
 
 # The swarm package imports this module (swarm/__init__ -> engine ->
@@ -215,8 +216,8 @@ class UnifiedRouter:
 
         if not selected_names:
             logger.warning(
-                "[RoutingEngine] No capable workers matched (%s). Task prompt: '%s'; available workers: %s",
-                strategy, task.prompt[:100], [w['name'] for w in available_workers],
+                "[RoutingEngine] No capable workers matched (%s). Task prompt: %s; available workers: %s",
+                strategy, words_for_log(task.prompt), [w['name'] for w in available_workers],
             )
             raise NoCapableWorkersError(
                 "No capable workers matched the task requirements. "

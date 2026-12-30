@@ -323,8 +323,7 @@ async def handle_voice_websocket(
                             from kazma_core.errors import safe_error
 
                             info = safe_error(exc, log=False)
-                            logger.error("[ws-voice] Processing failed ref=%s code=%s: %s",
-                                         info.ref, info.code, error_for_log(exc))
+                            logger.error("[ws-voice] Processing failed ref=%s code=%s: %s", info.ref, info.code, error_for_log(exc))
                             await _send_error(str(info))
                         finally:
                             processing = False

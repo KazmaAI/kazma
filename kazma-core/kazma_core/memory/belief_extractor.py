@@ -480,8 +480,7 @@ def _sanitize_belief(b: dict[str, Any]) -> dict[str, Any] | None:
 
         if is_blocked_belief_triple(subject, predicate, obj):
             logger.info(
-                "[belief_extract] rejected blocked subject: %s",
-                words_for_log(subject),
+                "[belief_extract] rejected blocked subject: %s", words_for_log(subject),
             )
             return None
     except Exception:

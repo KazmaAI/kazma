@@ -1000,8 +1000,7 @@ async def supervisor_node(
                                 _led_store.save(_ledger)
                             logger.info(
                                 "[Supervisor] ledger binding: %r -> %r",
-                                words_for_log(last_user_content),
-                                words_for_log(_led_res.get("next_action")),
+                                words_for_log(last_user_content), words_for_log(_led_res.get("next_action")),
                             )
                             return _format_ledger_block(_ledger, binding=str(_led_res["binding"])), False, False, 0
                         if _led_res["mode"] == "post_clarify":

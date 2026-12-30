@@ -32,8 +32,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kazma_core.observability.log_words import words_for_log
-
 logger = logging.getLogger(__name__)
 
 _MAX_HOOKS = 8
@@ -382,7 +380,7 @@ async def _call_command_hook(entry: dict[str, Any], event: ToolHookEvent) -> Too
             "[tool_hooks] command exit %s matcher=%s stderr=%s",
             proc.returncode,
             entry.get("matcher"),
-            words_for_log(proc.stderr),
+            (proc.stderr or "")[:200],
         )
         return ToolHookDecision()
     return _normalize_decision(parsed)
@@ -434,7 +432,7 @@ async def apply_pre_tool_hooks(
         nonlocal args, event
         if decision.decision == "deny":
             reason = decision.reason or "pre-tool hook denied"
-            logger.info("[tool_hooks] PreToolUse deny tool=%s reason=%s", tool_name, words_for_log(reason))
+            logger.info("[tool_hooks] PreToolUse deny tool=%s reason=%s", tool_name, reason)
             return {
                 "content": f"[hook] blocked {tool_name}: {reason}",
                 "is_error": True,

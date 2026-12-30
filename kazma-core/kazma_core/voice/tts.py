@@ -354,7 +354,7 @@ async def synthesize(
         return await p(text, voice=voice, api_key=api_key, output_format=output_format)
     except TTSError as err:
         _last_error.set(err)
-        logger.error("[TTS/%s] %s", provider, error_for_log(err))
+        logger.error("[TTS/%s] %s", provider, err if err.is_config else error_for_log(err))
         return None
     except Exception as err:  # provider didn't raise TTSError
         wrapped = TTSError(str(err) or "TTS synthesis failed")
