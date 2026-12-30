@@ -4910,15 +4910,14 @@
                             <label for="f-voice-form-stt-provider">{{ t('voice.stt_provider') }}</label>
                             <select id="f-voice-form-stt-provider" class="form-select" x-model="voiceForm.stt_provider" @change="onSttProviderChange()">
                                 <template x-for="provider in [...new Set([...voiceProviders.stt, voiceForm.stt_provider])]" :key="provider">
-                                    <option :value="provider" :selected="provider === voiceForm.stt_provider" x-text="provider"></option>
+                                    <option :value="provider" :selected="provider === voiceForm.stt_provider" x-text="provider" translate="no"></option>
                                 </template>
                             </select>
                         </div>
 
                         <div style="margin-bottom:16px">
                             <label class="toggle-row">
-                                <span class="toggle"><input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable"
-                                       aria-describedby="voice-cloud-help" @change="saveVoiceSettings()"><span class="toggle-slider"></span></span>
+                                <span class="toggle"><input id="f-voice-cloud" type="checkbox" x-model="voiceForm.cloud_when_local_unavailable" aria-describedby="voice-cloud-help" @change="saveVoiceSettings()"><span class="toggle-slider"></span></span>
                                 <span>{{ t('voice.cloud_when_local_unavailable') }}</span>
                             </label>
                             <p id="voice-cloud-help" class="form-help">{{ t('voice.cloud_help') }}</p>
@@ -5019,7 +5018,7 @@
                             <select id="f-voice-form-tts-provider" class="form-select" x-model="voiceForm.tts_provider" @change="saveVoiceSettings(); loadVoiceModels()">
                                 {# A saved provider its maker stopped is shown as saved, never offered. #}
                                 <template x-for="provider in ttsProviderChoices()" :key="provider">
-                                    <option :value="provider" x-text="provider" :disabled="!voiceProviders.tts.includes(provider)"></option>
+                                    <option :value="provider" x-text="provider" translate="no" :disabled="!voiceProviders.tts.includes(provider)"></option>
                                 </template>
                             </select>
                             <p class="form-help" style="margin-top:4px" x-show="(voiceProviders.tts_instead || {})[voiceForm.tts_provider]" x-cloak>
@@ -5032,7 +5031,7 @@
                             <select id="f-tts-voice-type" class="form-select" x-model="ttsVoiceType" @change="onTtsVoiceTypeChange()">
                                 <option value="auto">{{ t('settings.tts_voice_auto') }}</option>
                                 <template x-for="model in voiceModels" :key="model">
-                                    <option :value="model" x-text="model"></option>
+                                    <option :value="model" x-text="model" translate="no"></option>
                                 </template>
                                 <option value="custom">{{ t('voice.tts_voice_custom') }}</option>
                             </select>
