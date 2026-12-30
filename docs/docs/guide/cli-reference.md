@@ -216,7 +216,7 @@ the same gate the chat window uses — that is the difference from
 | Env var | Meaning |
 |---|---|
 | `KAZMA_MCP_TOOLS` | Comma-separated allowlist, enforced on `tools/call` as well as `tools/list`. |
-| `KAZMA_MCP_ALLOW_UNGATED` | Publish danger tools even with **no verified approval path**. Fail-closed is the default: ungated, danger tools are withheld entirely (155 tools become 100), not advertised and refused, and `crawl_site` returns its pages without saving them. |
+| `KAZMA_MCP_ALLOW_UNGATED` | Publish danger tools even with **no verified approval path**. Fail-closed is the default: ungated, danger tools are withheld entirely (155 tools become 100), not advertised and refused, and `crawl_site` gives the list of pages it found without saving them (`read_url` reads one). |
 
 Tiers map onto MCP's own `destructiveHint` / `readOnlyHint`, so danger tools
 render as destructive in the client's approval UI without reading our docs.
