@@ -86,6 +86,84 @@ def _asking_part(text: str) -> str:
     return text
 
 
+_MORE_ORDERS = frozenset(
+    "read open summarise summarize translate explain review check edit correct rewrite print email list "
+    "close sort filter extract download upload verify report describe outline publish test fix update "
+    "inspect tell recommend identify improve revise shorten answer clean search count unzip call book multiply".split()
+)
+#: As often a thing: "the address and email of Ali", "read and write speed".
+_ALSO_A_THING = frozenset("email list test report update answer review print book call count search close run copy".split())
+_TAKES = re.compile(
+    r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b"
+)
+_JOINED_FORMS = {
+    verb + ending + obj
+    for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
+    for ending in ("", "ي", "وا", "و")
+    for obj in ("", "ه", "ها", "هم", "هما", "هن")
+}
+_START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
+_TIME_QUESTION = re.compile(
+    r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
+    r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b"
+)
+_NARRATION = re.compile(
+    r"^(?:(?:i|we|he|she|they|it) (?:(?!need)\w+ed|was|were|had|went|saw|left|did)|كنت|كنا|كان|كانت)\b"
+)
+_AFTER_MARK = re.compile(r"[ ,،]*(\w+)")
+
+
+def _order(word: str) -> tuple[str, bool]:
+    """Conjunction (if joined) and whether the word can open an order."""
+    if word.isascii():
+        return "", word in _MORE_ORDERS or word in _EN_VERBS
+    joined, form = closed_word(word, _JOINED_FORMS)
+    if form and joined in ("", "و") and joined + form == word:
+        return joined, True
+    joined, verb, _, needs = _verb(word, "")
+    return joined, bool(verb) and not needs
+
+
+def _joined_orders(sentence: str) -> bool:
+    if _TIME_QUESTION.match(sentence):
+        return False
+    words = re.findall(r"\w+", _START_ORDER.sub("", sentence))
+    if not words or not _order(words[0])[1]:
+        return False
+    for i, word in enumerate(words[1:], 1):
+        before = words[i - 1]
+        if before not in ("and", "و") and not word.startswith("و"):
+            continue
+        joined, order = _order(word)
+        if not order or (joined != "و" and before not in ("and", "و")):
+            continue
+        # "Open and close times", "copy and paste shortcut" name one thing.
+        after = words[i + 1] if i + 1 < len(words) else ""
+        if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING):
+            if not _TAKES.match(after):
+                continue
+        return True
+    return False
+
+
+def _sequenced(text: str) -> bool:
+    # A time in a question can stand first, last or inside the event.
+    # Keep ambiguous sequences, especially a second command after a question.
+    about_time = _TIME_QUESTION.match(text) or _NARRATION.match(text)
+    for mark in _THEN_RE.finditer(text):
+        following = _AFTER_MARK.match(text, mark.end())
+        if not following:
+            if not about_time and mark.end() < len(text):
+                return True
+            continue
+        if mark.start() == 0 and _TIME_QUESTION.match(following[1]):
+            continue
+        if about_time and not _order(following[1])[1]:
+            continue
+        return True
+    return False
+
+
 def has_several_asks(text: str) -> bool:
     """True when the message asks for more than one piece of work.
 
@@ -101,7 +179,14 @@ def has_several_asks(text: str) -> bool:
         return False
     # The larger count, never the sum: "1) x" at a line's start is both.
     items = max(len(_LIST_ITEM_RE.findall(t)), len(_INLINE_ITEM_RE.findall(t)))
-    return items >= 2 or bool(_THEN_RE.search(t))
+    if items >= 2:
+        return True
+    body = fold_for_search(t.replace("\n", " ; "))
+    for sentence in _SENTENCE.split(body):
+        s = sentence.strip()
+        if s and (_sequenced(s) or _joined_orders(s)):
+            return True
+    return False
 
 # ─── Format tokens (whole words / extensions only — never docx?) ────────
 

@@ -87,8 +87,6 @@ def _paths_data_dir():
 # Short follow-ups that inherit the prior task (same-session continuity).
 _CONTINUATION_PHRASES = frozenset(
     {
-        "proceed",
-        "continue",
         "try now",
         "try again",
         "go",
@@ -100,27 +98,41 @@ _CONTINUATION_PHRASES = frozenset(
         "okay",
         "same",
         "again",
-        "retry",
-        "keep going",
         "finish",
         "finish it",
         "pick up",
-        "resume",
-        # Arabic short-continuations (exact phrases only — NOT أنجز which
-        # is a generate verb). "أكمل هذا المستند PDF" is too long and has
-        # substance → focus=normal, acts=document_generate (§16).
-        # "كمل" with or without its shadda: a budget stop asked for "كمل"
-        # and only "كمّل" was recognised (2026-11-05). Marks are stripped
-        # before this set is read.
-        "كمل",
-        "أكمل",
-        "استمر",
-        "تابع",
     }
 )
 
 # Vowel marks (harakat, shadda, sukun, superscript alef) and the tatweel.
 _ARABIC_MARKS_RE = re.compile("[\u064b-\u065f\u0670\u0640]")
+_COURTESY = r"(?:please|kindly|لو سمحتي?|من فضلك|رجاءا?|فضلا|تكفى|تكفين)"
+_POLITE_OPEN = re.compile(rf"^{_COURTESY}[,،]? ")
+_POLITE_END = re.compile(rf"[,،]? {_COURTESY}$")
+_ASSENT = re.compile(
+    r"^(?:yes|yeah|yep|ok|okay|sure|great|نعم|[أا]يوه?|[إا]ي|[أا]وكي?|تمام|يلا|طيب|زين|حسنا)[,،.!]* (?=\w)"
+)
+_CONTINUE_EN = re.compile(r"(proceed|continue|resume|retry|go on|carry on|keep going)\b(.*)")
+# What follows the word when it is talked about or a new wish starts.
+_NOT_ONWARD = re.compile(
+    r"[^\w]*(?:is|was|are|means?|does|vs|versus|or|but)\b| and (?!finish|complete)"
+)
+_CV = re.compile(r" (?:writing|formats?|templates?|examples?|samples?|tips|reviews?|builder|advice|for an?)\b")
+# "Go on vacation", "carry on luggage": these two need a word that leads on.
+_LEADS_ON = re.compile(r" (?:with|from|to|until|till|as|where|now|like|and)\b")
+_CONTINUE_AR = re.compile(r"([أا]?كمل|[إا]ستمر|تابع|واصل)(?:ي|وا|و)?(?:ه|ها|هم)?(?: (.+))?")
+_ONWARD_AR = r"(?:من|في|لين|[إا]ل[ىي]|حت[ىي]|علي نفس|على نفس|بنفس|يا|زي|مثل|كما|الحين|ال[آا]ن|لل[ء-ي]+|بال[ء-ي]+)(?: \w+){0,3}"
+_OBJECT_AR = r"(?:لي )?(?:ال[ء-ي]+(?: ال[ء-ي]+| \d+)?|(?:خطوة|جزء|نقطة) \w+|و[ا]?خلص[ء-ي]*)"
+# "He continued" is written the same, and «تابع» is also "follow": «تابع أسعار الذهب».
+_AFTER_AR = {
+    "كمل": re.compile(f"(?:{_ONWARD_AR}|{_OBJECT_AR})"),
+    "واصل": re.compile(f"(?:{_ONWARD_AR}|{_OBJECT_AR})"),
+    "ستمر": re.compile(_ONWARD_AR),
+    "تابع": re.compile(
+        r"(?:من \w+(?: \w+){0,3}|(?:في )?ال(?:شرح|عمل|شغل|كلام|قراءة|كتابة|مهمة|موضوع|حل|باقي|خطوات|تنفيذ|ترجمة|قصة|تقرير))"
+    ),
+}
+_ABOUT_WORD_AR = re.compile(r"\b(?:يعني|تعني|معن[ىا]ه?ا?|شنو|وش|ماذا|ليش|كيف|هل|لا|بس|لكن|ثم|بعدين|ولا)\b")
 
 # "… to the ShipX memory" / "ShipX memory:"
 _STORE_SUBJECT_RE = re.compile(
@@ -140,11 +152,24 @@ def is_short_continuation(text: str) -> bool:
     s = " ".join(_ARABIC_MARKS_RE.sub("", (text or "")).strip().lower().split())
     if not s or len(s) > 48:
         return False
+    s = re.sub(r"(?<=\w)[^\w?؟]+$", "", s)
+    s = _POLITE_OPEN.sub("", _ASSENT.sub("", _POLITE_END.sub("", s)))
     if s in _CONTINUATION_PHRASES:
         return True
-    # "proceed with cleanup", "continue please"
-    head = s.split()[0] if s.split() else ""
-    return head in ("proceed", "continue", "resume", "retry") and len(s) < 40
+    if len(s) >= 40:
+        return False
+    if said := _CONTINUE_EN.fullmatch(s):
+        verb, rest = said.groups()
+        if not rest.strip(" ?"):
+            return not rest
+        if _NOT_ONWARD.match(rest) or (verb == "resume" and _CV.match(rest)):
+            return False
+        return " " not in verb or bool(_LEADS_ON.match(rest))
+    if said := _CONTINUE_AR.fullmatch(s):
+        verb, rest = said.groups()
+        after = _AFTER_AR[verb if verb in _AFTER_AR else verb[1:]]
+        return not rest or bool(after.fullmatch(rest)) and not _ABOUT_WORD_AR.search(rest)
+    return False
 
 
 # Explicit topic pivots — user is abandoning / suspending the open task.
@@ -480,22 +505,85 @@ _BLANK = re.compile(
     r"<\s*(?:fill\s*in|your\s|enter\s|insert\s|todo|tbd|placeholder|"
     r"اكتب|أدخل|ادخل|املأ)"
     r"[^<>\n]{0,160}>"
-    r"|\[\s*(?:fill\s*in|todo|tbd|placeholder|اكتب|أدخل|املأ)"
+    r"|\[\s*(?:fill\s*in|todo|tbd|placeholder|اكتب|أدخل|ادخل|املأ)"
     r"[^\[\]\n]{0,160}\]"
     r"|\{\{\s*[A-Za-z_؀-ۿ][\w ؀-ۿ-]{0,40}\}\}",
     re.IGNORECASE,
 )
+#: "Translate this: Hello {{name}}": the text stands behind the order.
+_EDIT_TEXT = re.compile(
+    r"^(?:(?:can|could|would|will) you |ممكن |تقدر(?:ين)? )?"
+    rf"(?:{_COURTESY} )?"
+    r"(?:translate|explain|correct|rewrite|rephrase|proofread|edit|paraphrase"
+    r"|ت?(?:ترجم|اشرح|شرح|صحح|عدل|فسر|عيد صياغة|[أا]عد (?:صياغة|كتابة)|صيغ)(?:ي|وا|ين)?)\b"
+)
+#: "Translate [FILL IN]": the marker itself, with nothing it names.
+_BARE_MARKER = re.compile(
+    r"[\[<]\s*(?:fill\s*in|todo|tbd|placeholder|(?:enter|insert) here|(?:اكتب|أدخل|ادخل|املأ)(?: هنا)?)\s*[\]>]",
+    re.IGNORECASE,
+)
+_ABOUT_BLANK = re.compile(
+    r"^(?:what is|what's|what are|ما هو|ما هي|ما|شنو|وش|ايش) [«\"']?§\W*$"
+    r"|\b(?:how (?:do|can|should) (?:i|we) use|(?:شلون|كيف) [أا]ستخدم) §\W*$"
+    r"|\b(?:means?|meaning|placeholder|syntax|stands? for|refer to|jinja|handlebars|mustache"
+    r"|what (?:goes|belongs) (?:in|inside)|معنى|معنا[هت]ا?|يعني|تعني|المقصود|يرمز)\b"
+)
+_THIS_MARK = re.compile(r"\b(?:this|the) (?:tag|placeholder|variable|field|marker|word)\b|\b(?:الوسم|العلامة|الكلمة|كلمة)\b")
+
+
+def _template_text(text: str) -> str:
+    from kazma_core.documents import image_refs
+
+    lines = []
+    for line, code in image_refs._lines(text):
+        if code:
+            continue
+        # A form often highlights the entire empty value: - Area: `<FILL IN ...>`.
+        label, _, value = line.partition(":")
+        field = value.strip().strip("`")
+        if label.strip().startswith(("-", "*", "•")) and field.startswith("<") and _BLANK.fullmatch(field):
+            lines.append(line)
+        else:
+            lines.append(image_refs._without_code_spans(line))
+    return "\n".join(lines)
+
+
+def _is_the_text(body: str) -> bool:
+    """Whether the person wants the text that holds the blanks translated,
+    explained or corrected. "Explain {{topic}} to a child" is a template."""
+    plain = _ARABIC_MARKS_RE.sub("", _BLANK.sub("§", body)).lower()
+    order, _, held = plain.partition(":" if ":" in plain.partition("\n")[0] else "\n")
+    order = _POLITE_OPEN.sub("", " ".join(order.split()))
+    edit = _EDIT_TEXT.match(order)
+    if not edit:
+        return False
+    if "§" in order:
+        first = _BLANK.search(body)
+        return bool(first and _BARE_MARKER.fullmatch(first[0])
+                    and re.match(r"\W*(?:(?:me|this|لي|لنا)\W+)?§", order[edit.end():]))
+    return bool(re.search(r"\w", held)) or bool(_THIS_MARK.search(order))
 
 
 def unfilled_blanks(text: str, *, limit: int = 5) -> list[str]:
     """The template blanks *text* still holds, in order, each once."""
+    if not _BLANK.search(text or ""):
+        return []
+    body = _template_text(text)
+    if _is_the_text(body):
+        return []
     found: list[str] = []
-    for match in _BLANK.finditer(text or ""):
-        blank = match.group(0).strip()
-        if blank not in found:
-            found.append(blank)
-        if len(found) >= limit:
-            break
+    for line in re.split(r"(?<=[?؟])|\n", body):
+        context = _ARABIC_MARKS_RE.sub("", _BLANK.sub("§", line)).lower().strip()
+        if _ABOUT_BLANK.search(context) and re.search(
+            r"[?؟]|\b(?:what|which|how|why|does|is|شنو|وش|ما|ماذا|ايش|كيف|شلون|هل)\b", context
+        ):
+            continue
+        for match in _BLANK.finditer(line):
+            blank = match.group(0).strip()
+            if blank not in found:
+                found.append(blank)
+            if len(found) >= limit:
+                return found
     return found
 
 
