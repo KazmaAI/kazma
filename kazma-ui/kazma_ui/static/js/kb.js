@@ -103,9 +103,7 @@ function knowledgePage() {
     const reason = (data && data.error) || "";
     const limit = data && data.limit != null ? String(data.limit) : "";
     if (data && data.code) {
-      return _k("knowledge.err." + data.code, reason || fallbackEn, {
-        reason: reason, limit: limit, name: data.library_name || "",
-      });
+      return _k("knowledge.err." + data.code, reason || fallbackEn, { reason, limit, name: data.library_name || "" });
     }
     return reason || _k(fallbackKey, fallbackEn);
   }

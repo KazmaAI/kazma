@@ -1,6 +1,5 @@
-## Arabic library names get distinct IDs and description edits preserve automatic inclusion (2026-12-30)
+## Each library name is its own library (2026-12-30)
 
-**Web UI** · The Knowledge page warns you when a different library already uses the ID you entered.
+**Web UI** · Two Arabic library names could share one ID, so their pages were mixed. Each name now gets its own library. A library you already have keeps its ID and its pages, and is still found by its name. Pages that were mixed stay in the library that was made first; add them again under their own name.
 
-Arabic and mixed-language names now get stable IDs. Existing IDs stay the same.
-Editing a description leaves a simultaneous change to automatic inclusion intact.
+The Knowledge page tells you when the ID you typed belongs to another library. When two different changes to a library are saved at the same moment, both are now kept.

@@ -571,8 +571,10 @@ def create_kb_router() -> APIRouter:
     # ── Ingestion (page now / site in the background) ───────────────────
 
     def _name_conflict(lib_id: str, name: str) -> JSONResponse | None:
+        from kazma_core.stores.knowledge import names_library
+
         existing = _store().get_library(lib_id) if name else None
-        if existing and existing["name"] != name:
+        if existing and not names_library(name, existing):
             return _fail("library_name_conflict", f"This ID belongs to “{existing['name']}”. "
                          "Use its name to add pages there or choose another ID.", 409,
                          library_name=existing["name"])
@@ -589,7 +591,7 @@ def create_kb_router() -> APIRouter:
         # knowledge_ingest_url's work, a crawl knowledge_ingest_site's.
         from kazma_core.spaces.features import tool_door_refusal
         from kazma_core.spaces.identity import IdentityUnavailable
-        from kazma_core.stores.knowledge import ingest_target, valid_library_name
+        from kazma_core.stores.knowledge import valid_library_name
 
         tool = "knowledge_ingest_url" if data.mode == "page" else "knowledge_ingest_site"
         try:
@@ -600,22 +602,16 @@ def create_kb_router() -> APIRouter:
         if refused:
             return _fail("tool_off", refused, 403)
         lib_id = await asyncio.to_thread(lambda: _store().library_id_for(data.library_id))
-        if not lib_id or not valid_library_name(data.name or data.library_id):
+        name = data.name or data.library_id
+        if not lib_id or not valid_library_name(name):
             return _invalid_name()
-        # A caller can address a listed ID (or its local slug) directly.
-        # Free text that had to be slugged is itself a name.
-        named = data.name or ("" if data.library_id in (lib_id, lib_id.partition(".")[0]) else data.library_id)
-        conflict = await asyncio.to_thread(_name_conflict, lib_id, named)
+        conflict = await asyncio.to_thread(_name_conflict, lib_id, name)
         if conflict:
             return conflict
-        token = ingest_target.set((lib_id, named) if named else None)
-        try:
-            if data.mode == "page":
-                return await _ingest_page(lib_id, data.url, name=named)
-            return await _start_site(lib_id, data.url, max_pages=data.max_pages, kind="site", name=named,
-                                     scope=_crawl_scope(data.scope), request=request)
-        finally:
-            ingest_target.reset(token)
+        if data.mode == "page":
+            return await _ingest_page(lib_id, data.url, name=name)
+        return await _start_site(lib_id, data.url, max_pages=data.max_pages, kind="site", name=name,
+                                 scope=_crawl_scope(data.scope), request=request)
 
     def _crawl_scope(word: str | None) -> str | None:
         from kazma_core.stores.knowledge_ingest import PREVIEW_SCOPES
@@ -649,12 +645,11 @@ def create_kb_router() -> APIRouter:
         except KnowledgeStorageFull as exc:
             return _capacity_refusal(lib_id, exc)
         try:
-            result = await ingest_url(lib_id, url, name=name)
+            result = await ingest_url(lib_id, url, name=name, only_named=True)
         except Exception as exc:
-            if isinstance(exc, sqlite3.IntegrityError):
-                conflict = await asyncio.to_thread(_name_conflict, lib_id, name)
-                if conflict:
-                    return conflict
+            if isinstance(exc, sqlite3.IntegrityError) and (
+                    conflict := await asyncio.to_thread(_name_conflict, lib_id, name)):
+                return conflict
             logger.exception("[kb_api] page ingest failed")
             return _fail("internal_error", safe_error(exc), 500)
         reached = getattr(result, "capacity_refusal", None)  # a limit reached since the check above
@@ -718,8 +713,9 @@ def create_kb_router() -> APIRouter:
                 if store.get_library(lib_id) is None:
                     store.create_library(lib_id, name=name or lib_id, seed_url=url)
                 elif kind == "site" and not resume_job_id:
-                    if not store.update_library(lib_id, seed_url=url):
-                        return _name_conflict(lib_id, name) or _not_found()
+                    refused = _name_conflict(lib_id, name)
+                    if refused or not store.update_library(lib_id, seed_url=url):
+                        return refused or _not_found()
                 if scope is not None:
                     store.set_crawl_scope(lib_id, scope)  # its refreshes keep it
                 if kind == "site" and not resume_job_id and max_pages is not None:
@@ -768,10 +764,9 @@ def create_kb_router() -> APIRouter:
         except KnowledgeStorageFull as exc:  # another library took the last place meanwhile
             return _capacity_refusal(lib_id, exc)
         except Exception as exc:
-            if isinstance(exc, sqlite3.IntegrityError):
-                conflict = await asyncio.to_thread(_name_conflict, lib_id, name)
-                if conflict:
-                    return conflict
+            if isinstance(exc, sqlite3.IntegrityError) and (
+                    conflict := await asyncio.to_thread(_name_conflict, lib_id, name)):
+                return conflict
             logger.exception("[kb_api] crawl %s could not start", job_id)
             return _fail("internal_error", safe_error(exc), 500)
         finally:

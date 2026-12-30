@@ -55,11 +55,11 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import EllipsisType
@@ -87,12 +87,12 @@ __all__ = [
     "KnowledgeUrlRefused",
     "REMOVAL_COPIES",
     "get_knowledge_store",
-    "ingest_target",
     "KnowledgeSpaceFull",
     "KnowledgeSpaceLibraryLimit",
     "library_ceiling",
     "library_name_part",
     "library_of_space",
+    "names_library",
     "reset_knowledge_store",
     "valid_library_name",
     "validate_web_url",
@@ -258,17 +258,30 @@ def library_ceiling() -> int:
     return ceiling()
 
 
-# Carry a named add across the fetch to the transaction that publishes it.
-# An id-only operation (including refresh) has no display name to compare.
-ingest_target: ContextVar[tuple[str, str] | None] = ContextVar("kb_ingest_target", default=None)
-
-
 def _letter_or_number(char: str) -> bool:
     return char.isalnum()
 
 
 def valid_library_name(text: str) -> bool:
     return any(map(_letter_or_number, text)) and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def _name_key(text: str) -> str:
+    """*text* as a person reads it: case, width, extra spaces and unseen marks do not count."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").split())
+
+
+def names_library(name: str, library: dict[str, Any]) -> bool:
+    """Whether a person who types *name* means *library*: its name or its id."""
+    return _name_key(name) in (_name_key(library["name"]), library["id"], library["id"].partition(_SPACE_MARK)[0])
+
+
+def _ascii_slug(raw: str) -> str:
+    """The rule for every name until 2026-12-30: all but a-z, 0-9, _ and - is lost."""
+    s = _SLUG_RE.sub("_", raw.strip().lower())
+    s = re.sub(r"_+", "_", s).strip("_")
+    return s[:MAX_LIBRARY_ID].strip("_-") or "library"
 
 
 def _slugify_library_id(raw: str) -> str:
@@ -285,17 +298,14 @@ def _slugify_library_id(raw: str) -> str:
       ``"ShipX-API"``                       → ``"shipx-api"``
       ``"  foo / bar!!"``                   → ``"foo_bar"``
     """
-    text = (raw or "").strip()
+    text = unicodedata.normalize("NFC", raw or "").strip()
     if not valid_library_name(text):
         return ""  # no id, never the existing library named "library"
     # Keep the old ASCII spelling. If filtering would lose a letter or
-    # number, use the full spelling (including marks) before either cap.
+    # number, use the whole name (vowel marks too) before either cap.
     if any(not c.isascii() and _letter_or_number(c) for c in text):
-        return "lib_" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
-    s = _SLUG_RE.sub("_", text.lower())
-    s = re.sub(r"_+", "_", s).strip("_")
-    s = s[:MAX_LIBRARY_ID].strip("_-")
-    return s or "library"
+        return "lib_" + hashlib.sha256(_name_key(text).encode("utf-8")).hexdigest()[:32]
+    return _ascii_slug(text)
 
 
 #: Between a library's slug and its space's mark (Spaces S1-13). A slug never
@@ -311,7 +321,7 @@ def _space_suffix(space_id: str) -> str:
     return hashlib.sha256(space_id.encode("utf-8")).hexdigest()[:_SPACE_SUFFIX_CHARS]
 
 
-def _library_id_in_space(raw: str, space_id: str) -> str:
+def _library_id_in_space(raw: str, space_id: str, slugify: Callable[[str], str] = _slugify_library_id) -> str:
     """The id of the library *raw* names in *space_id* (Spaces S1-13).
 
     A library's id is its Chroma collection's name and a path segment, one
@@ -327,11 +337,11 @@ def _library_id_in_space(raw: str, space_id: str) -> str:
 
     text = (raw or "").strip()
     if space_id == OWNER_SPACE_ID:
-        return _slugify_library_id(text)
+        return slugify(text)
     suffix = _space_suffix(space_id)
     mark = _SPACE_MARK + suffix
     base = text[: -len(mark)] if text.endswith(mark) else text
-    slug = _slugify_library_id(base)
+    slug = slugify(base)
     if not slug:
         return ""
     return (slug[: MAX_LIBRARY_ID - len(mark)].strip("_-") or "library") + mark
@@ -1239,12 +1249,17 @@ class KnowledgeStore:
     def library_id_for(self, raw: str) -> str:
         """The id a library made from *raw* gets in the caller's space
         (:func:`_library_id_in_space`). Not enforced: the slug, exactly as
-        before Spaces."""
-        from kazma_core.spaces.scope import spaces_enforced
+        before Spaces. A library made under this very name by the old rule
+        (:func:`_ascii_slug`) is still the one it names. Reads the store."""
+        from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
-        if not spaces_enforced():
-            return _slugify_library_id(raw)
-        return _library_id_in_space(raw, self._current_tenant())
+        space = self._current_tenant() if spaces_enforced() else OWNER_SPACE_ID
+        lib_id, old = (_library_id_in_space(raw, space, rule) for rule in (_slugify_library_id, _ascii_slug))
+        if lib_id == old:
+            return lib_id
+        with self._lock:
+            row = self._get_conn().execute("SELECT name FROM knowledge_libraries WHERE id = ?", (old,)).fetchone()
+        return old if row and _name_key(row[0]) == _name_key(raw or "") else lib_id
 
     def own_library_id(self, raw: str) -> str:
         """The id *raw* names when it is looked up, in the caller's space.
@@ -1257,7 +1272,7 @@ class KnowledgeStore:
 
         if not spaces_enforced():
             return str(raw or "")
-        return _library_id_in_space(raw, self._current_tenant())
+        return self.library_id_for(raw)
 
     def create_library(
         self,
@@ -1724,13 +1739,10 @@ class KnowledgeStore:
         # Only the literal column names above enter the SQL. The single
         # autocommit statement checks the generation as it writes.
         assignments = ", ".join(f"{key} = ?" for key in fields)
-        target = ingest_target.get()
-        expected = target[1] if target and target[0] == library_id else None
         with self._lock:
             changed = self._get_conn().execute(
-                f"UPDATE knowledge_libraries SET {assignments}, updated_at = ? "
-                "WHERE id = ? AND created_at = ? AND (? IS NULL OR name = ?)",
-                (*fields.values(), _now_iso(), library_id, existing["created_at"], expected, expected),
+                f"UPDATE knowledge_libraries SET {assignments}, updated_at = ? WHERE id = ? AND created_at = ?",
+                (*fields.values(), _now_iso(), library_id, existing["created_at"]),
             )
         if not changed.rowcount:
             return None
@@ -2418,13 +2430,10 @@ class KnowledgeStore:
             try:
                 _fault("begin")
                 conn.execute("BEGIN IMMEDIATE")
-                held = conn.execute("SELECT tenant_id, created_at, name FROM knowledge_libraries WHERE id = ?",
+                held = conn.execute("SELECT tenant_id, created_at FROM knowledge_libraries WHERE id = ?",
                                     (library_id,)).fetchone()
                 if held is None:
                     raise KnowledgeLibraryGone(f"knowledge library {library_id!r} no longer exists")
-                target = ingest_target.get()
-                if target and target[0] == library_id and target[1] != held[2]:
-                    raise KnowledgeLibraryGone("The library name changed while the page was fetched.")
                 if generation is not None and str(held[1]) != generation:
                     raise KnowledgeLibraryGone(
                         f"knowledge library {library_id!r} was deleted and made again since the page was added")
