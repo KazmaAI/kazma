@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "kazma-core"))
 
 from kazma_core.stores.knowledge_chunker import (
     KnowledgeChunk,
+    _PROSE_SEPARATORS,
+    _recursive_split,
     chunk_markdown_doc,
     chunk_to_dict,
 )
@@ -153,3 +155,77 @@ def test_no_headers_falls_under_general():
 def test_empty_input_returns_empty():
     assert chunk_markdown_doc("", source_url="u", library_id="lib") == []
     assert chunk_markdown_doc("   \n\n  ", source_url="u", library_id="lib") == []
+
+
+def _without_separators(text: str) -> str:
+    """Prose with the chunker's separators removed, so a boundary drop still matches."""
+    for sep in ("\n\n", "\n", "·", " "):
+        text = text.replace(sep, "")
+    return text
+
+
+def _pieces(shape: str, left: str, long: str, right: str) -> list[str]:
+    pool = {"L": long, "A": left, "B": right}
+    return [pool[item] for item in shape]
+
+
+def test_long_paragraph_is_stored_once_in_order():
+    """Text before a piece longer than max_chars is written once, then the piece, then what follows."""
+    max_chars = 24
+    languages = (
+        ("alpha", "gamma", "Q"),
+        ("مقدمة", "خاتمة", "م"),
+    )
+    # Middle, long first, long last, and two long pieces in a row.
+    for left, right, unit in languages:
+        long = unit * (max_chars + 5)
+        for sep in _PROSE_SEPARATORS:
+            for shape in ("ALB", "LAB", "ABL", "ALLB"):
+                text = sep.join(_pieces(shape, left, long, right))
+                chunks = _recursive_split(text, max_chars, _PROSE_SEPARATORS)
+                assert chunks and all(len(chunk) <= max_chars for chunk in chunks)
+                assert _without_separators("".join(chunks)) == _without_separators(text)
+
+    for left, right, unit in (
+        ("short alpha", "short gamma", "Q"),
+        ("مقدمة قصيرة", "خاتمة قصيرة", "م"),
+    ):
+        long = unit * 700
+        for shape in ("ALB", "LAB", "ABL", "ALLB"):
+            text = "\n\n".join(_pieces(shape, left, long, right)) + "\n"
+            stored = [
+                chunk.content
+                for chunk in chunk_markdown_doc(
+                    text, source_url="u", library_id="lib", max_chars=500
+                )
+            ]
+            assert stored and all(len(chunk) <= 500 for chunk in stored)
+            assert _without_separators("".join(stored)) == _without_separators(text)
+            blob = "".join(stored)
+            cursor = -1
+            marks = {"A": left, "B": right, "L": long[:8]}
+            for item in shape:
+                found = blob.find(marks[item], cursor + 1)
+                assert found > cursor
+                cursor = found
+
+
+def test_random_prose_keeps_every_word_once():
+    """Joined passages hold every non-separator character of a made-up text once, in order."""
+    import random
+
+    rng = random.Random(20261231)
+    words = ("alpha", "gamma", "brief", "مقدمة", "خاتمة", "قصيرة")
+    seps = tuple(sep for sep in _PROSE_SEPARATORS if sep)
+    for n in range(80):
+        max_chars = 8 + (n % 25)
+        parts: list[str] = []
+        for k in range(2 + (n % 4)):
+            if (n + k) % 3 == 0:
+                parts.append(rng.choice(("Q", "م", "Z")) * (max_chars + 1 + (k % 7)))
+            else:
+                parts.append(rng.choice(words))
+        text = seps[n % len(seps)].join(parts)
+        chunks = _recursive_split(text, max_chars, _PROSE_SEPARATORS)
+        assert all(len(chunk) <= max_chars for chunk in chunks)
+        assert _without_separators("".join(chunks)) == _without_separators(text)
