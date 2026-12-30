@@ -144,6 +144,9 @@ class HardwareMonitor:
 
     def __init__(self) -> None:
         self._nvidia_available: bool | None = None  # None = not yet checked
+        # True after a timeout until an answer arrives. The warning is once
+        # per that stretch: the page asks about once a second.
+        self._nvidia_timed_out = False
         self._nvidia_cmd: list[str] = [
             "nvidia-smi",
             "--query-gpu=utilization.gpu,memory.used,memory.total",
@@ -228,16 +231,17 @@ class HardwareMonitor:
         """Get GPU%, VRAM used (GB), VRAM total (GB) via nvidia-smi.
 
         Returns (0.0, 0.0, 0.0) if nvidia-smi is not available.
+        A timeout returns zeros for this look and asks again next time.
         """
         # Check availability once
         if self._nvidia_available is False:
             return (0.0, 0.0, 0.0)
 
-        try:
-            # Windows: the server's SelectorEventLoop (psycopg compat) cannot
-            # host asyncio subprocesses — run nvidia-smi via a worker thread.
-            import subprocess
+        # Windows: the server's SelectorEventLoop (psycopg compat) cannot
+        # host asyncio subprocesses — run nvidia-smi via a worker thread.
+        import subprocess
 
+        try:
             result = await asyncio.to_thread(
                 subprocess.run,
                 list(self._nvidia_cmd),
@@ -250,8 +254,12 @@ class HardwareMonitor:
             self._nvidia_available = False
             logger.info("nvidia-smi not found — GPU telemetry disabled")
             return (0.0, 0.0, 0.0)
-        except TimeoutError:
-            logger.warning("nvidia-smi timed out after 5s")
+        except subprocess.TimeoutExpired:
+            # One try per look. Retrying here would hold a worker for the
+            # whole 5s on a card that is slow every time.
+            if not self._nvidia_timed_out:
+                self._nvidia_timed_out = True
+                logger.warning("nvidia-smi timed out after 5s")
             return (0.0, 0.0, 0.0)
         except Exception as exc:
             self._nvidia_available = False
@@ -266,6 +274,7 @@ class HardwareMonitor:
             return (0.0, 0.0, 0.0)
 
         self._nvidia_available = True
+        self._nvidia_timed_out = False
         raw = stdout.decode(errors="replace")
         gpu_pct, vram_used_mb, vram_total_mb = parse_nvidia_smi_output(raw)
 
