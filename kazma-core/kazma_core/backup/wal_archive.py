@@ -280,7 +280,7 @@ def _statistics_untrusted(status: dict[str, Any]) -> bool:
     return status.get("archived_count") == 0 and status.get("stats_reset_at") is not None
 
 
-def _newest_segment_mtime(archive_dir: Path) -> float | None:
+def _newest_segment_mtime(archive_dir: Path, evidence: _ArchiveEvidence | None = None) -> float | None:
     """Modification time of the newest finished segment, or None.
 
     A ``.part`` copy still in progress and a ``.backup`` history file are
@@ -292,6 +292,8 @@ def _newest_segment_mtime(archive_dir: Path) -> float | None:
     for path in archive_dir.iterdir():
         if not path.is_file() or _SEGMENT.fullmatch(path.name) is None:
             continue
+        if evidence:
+            evidence.last_wal = max(evidence.last_wal, path.name)
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -301,7 +303,7 @@ def _newest_segment_mtime(archive_dir: Path) -> float | None:
     return newest
 
 
-def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
+def _folder_witness(archive_dir: Path, evidence: _ArchiveEvidence | None = None) -> tuple[float | None, str]:
     """The newest finished segment's mtime, and why there is none.
 
     A relative path is not opened. ``OSError`` from the listing is a note
@@ -314,7 +316,7 @@ def _folder_witness(archive_dir: Path) -> tuple[float | None, str]:
     try:
         if not archive_dir.is_dir():
             return None, "the archive folder is missing"
-        mtime = _newest_segment_mtime(archive_dir)
+        mtime = _newest_segment_mtime(archive_dir, evidence)
     except OSError:
         return None, "the archive folder could not be read"
     if mtime is None:
@@ -328,6 +330,7 @@ class _ArchiveEvidence:
     last_at: float | None = None
     cause: str = ""
     age_only: bool = False
+    last_wal: str = ""  # the highest segment in the folder, when the server names none
 
 
 def archive_problem(
@@ -357,14 +360,14 @@ def archive_problem(
         return f"the last copy failed (segment {status.get('last_failed_wal')}); {stats}"
     source = stats
     if _statistics_untrusted(status) and archive_dir is not None:
-        mtime, note = _folder_witness(archive_dir if isinstance(archive_dir, Path) else Path(archive_dir))
+        mtime, note = _folder_witness(archive_dir if isinstance(archive_dir, Path) else Path(archive_dir), evidence)
         if mtime is not None:
             evidence.last_at = mtime
             source = folder_src
         elif evidence.last_at is None:
             source = f"{note}; {stats}"
     if evidence.last_at is None:
-        evidence.cause = "No archived copy was found."
+        evidence.cause = "Kazma cannot read the archive folder." if "not be read" in source else "No archived copy was found."
         evidence.age_only = True  # a new server copies its first segment within minutes
         return f"nothing has been archived yet; {source}"
     if now - evidence.last_at > STALE_AFTER_S:
@@ -715,16 +718,13 @@ def _keep_receipt(owed: dict[str, Any] | None) -> Any:
     return receipt
 
 
-def _segment_waits(status: dict[str, Any], archive_dir: Path) -> str | None:
+def _segment_waits(status: dict[str, Any], evidence: _ArchiveEvidence) -> str | None:
     """The last archived segment when the server finished a later one, else None."""
-    last = str(status.get("last_archived_wal") or "")[:24]
-    if not last:  # os.walk: a missing or unreadable folder holds no segment
-        last = max(filter(_SEGMENT.fullmatch, next(os.walk(archive_dir), ("", [], []))[2]), default="")
+    last = str(status.get("last_archived_wal") or "")[:24] or evidence.last_wal
     return last if str(status.get("finished_wal") or "") > last else None
 
 
-def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict[str, Any],
-                   archive_dir: Path, now: float) -> bool:
+def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict[str, Any], now: float) -> bool:
     """Say what changed. True when the archive is current but archiving was off before: a restore to a later time
     needs a new base backup."""
     from kazma_core.observability.alerts import AlertDispatcher
@@ -739,7 +739,7 @@ def _archive_alert(problem: str | None, evidence: _ArchiveEvidence, status: dict
     if evidence.age_only:
         # Age alone counts only when a finished segment waits for its copy at two sweeps in a row: a server that
         # just started, slept or has nothing to write has none waiting.
-        _waiting_after = _segment_waits(status, archive_dir)
+        _waiting_after = _segment_waits(status, evidence)
         if _waiting_after is None:
             problem = None
         elif not owed and previous != _waiting_after:
@@ -799,7 +799,7 @@ def wal_sweep(now: float | None = None) -> str:
         return f"not read ({type(exc).__name__})"
     evidence = _ArchiveEvidence()
     problem = archive_problem(status, now, archive_dir=archive_dir, evidence=evidence)
-    gap = _archive_alert(problem, evidence, status, archive_dir, now)
+    gap = _archive_alert(problem, evidence, status, now)
     root = _base_root(record)
     newest = _base_backups(root)
     if gap or not newest or now - int(newest[0].name) >= BASE_EVERY_S:

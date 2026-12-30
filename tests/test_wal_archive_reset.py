@@ -169,10 +169,9 @@ def _assert_page(pages: list[dict], last_at: float | None, cause: str = "") -> N
     assert len(pages) == 1, pages
     page = pages[0]
     assert page["key"] == "backup.wal_archive_stale"
-    assert page["title"] == "The database archive is behind"
+    assert page["title"] == "The database archive is behind" and page["detail"].startswith(cause)
     assert page["kw"]["severity"] == "warn"
     assert not any(words in page["detail"] for words in (STATS, FOLDER, "pg_stat_archiver"))
-    assert page["detail"].startswith(cause)
     when = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last_at))
     until = "latest restore time is unknown" if last_at is None else f"restore the database only up to {when}"
     assert until in page["detail"]
@@ -232,8 +231,7 @@ def test_still_old_pages_once_then_recovers_once_across_a_restart(tmp_path, monk
     assert [p["key"] for p in pages] == [key, key + ".resolved"]
     assert (pages[-1]["title"], pages[-1]["kw"]["severity"]) == ("The database archive is current again", "info")
     since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(last))
-    assert f"behind from {since}" in pages[-1]["detail"]
-    assert outage_pages.outage_page_owed(key) is None
+    assert f"behind from {since}" in pages[-1]["detail"] and outage_pages.outage_page_owed(key) is None
 
 
 def test_continuous_writes_warn_by_the_third_sweep_after_the_last_copy(tmp_path, monkeypatch):
@@ -288,10 +286,9 @@ def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path
     status.update(mode="on", last_failed_at=None, archived_count=1, last_archived_at=NOW + 900)
     for minute in (15, 16, 17):  # the first base backup fails, the second is made, a third is not needed
         wal_archive.wal_sweep(now=NOW + minute * 60)
-    solved = [p for p in pages if p["key"].endswith(".resolved")]
+    assert base.call_count == 2 and (solved := [p for p in pages if p["key"].endswith(".resolved")])
     since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW - 60))
-    assert (len(solved), base.call_count) == (1, 2)
-    assert f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
+    assert len(solved) == 1 and f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
 
 
 @pytest.mark.parametrize("fixed", [False, True])
@@ -410,14 +407,14 @@ def test_the_sweep_pages_nothing_archived_when_the_folder_is_empty(tmp_path, mon
     folder.mkdir()
     pages: list[dict] = []
     _sweep(monkeypatch, _record(tmp_path, folder), _emptied() | {"finished_wal": LATER}, pages)
-    wal_archive.wal_sweep(now=NOW)
-    assert pages == []  # a new server: its first copy is still to come
+    assert wal_archive.wal_sweep(now=NOW) and not pages  # a new server: its first copy is still to come
     result = wal_archive.wal_sweep(now=NOW + 900)
     _assert_page(pages, None, "No archived copy was found.")
     assert "nothing has been archived" in result and "the archive folder has no finished segment" in result
     assert STATS in result and FOLDER not in result and result in caplog.text
-    monkeypatch.setattr(os, "scandir", Mock(side_effect=PermissionError))  # it can't be read: the segment waits too
-    assert wal_archive._segment_waits({"finished_wal": LATER}, folder) == ""
+    for read in ("listdir", "scandir"):  # it can't be read: that is said, and the check goes on
+        monkeypatch.setattr(os, read, Mock(side_effect=PermissionError))
+    assert wal_archive.wal_sweep(now=NOW + 1800) and "Kazma cannot read the archive folder. The" in pages[-1]["detail"]
 
 
 def test_a_failing_archiver_pages_while_a_segment_is_fresh(tmp_path):
