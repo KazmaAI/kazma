@@ -2282,12 +2282,62 @@ _REMOVAL_FAILED = ("The library still holds this page's old text: the store woul
                    "A later Refresh tries again; the server log names the cause.")
 
 
+# Preserve inline literals while folding the whitespace between prose words.
+_LITERAL_OR_SPACE = re.compile(r'''"[^"\n]*+"|(?<!\w)'[^'\n]*+'|`[^`\n]*+`|“[^“”\n]*+”|\s+''')
+
+
 def _text_digest(text: str) -> str:
-    """A page's text, named for finding the same text under another address
-    (whitespace does not count)."""
+    """Compare what the documentation reader kept. Its <pre> blocks are
+    fenced and its table cells start with tabs. Neither is reflowable."""
+    import base64
     import hashlib
 
-    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256()
+    fence = ""
+    for line in text.replace("\r\n", "\n").split("\n"):
+        # The HTML reader lengthens its fence when the example contains
+        # backticks. The chunker's triple-only splitter would miss these.
+        if fence:
+            digest.update(b"\n" + line.encode())
+            end = line.strip()
+            if end.startswith(fence) and not end.strip(fence[0]):
+                fence = ""
+            continue
+        opener = re.match(r"`{3,}|~{3,}", line.lstrip())
+        if opener:
+            fence = opener[0]
+            digest.update(b"\xffcode" + line.encode())
+        elif "\t" in line or line.count("|") >= 2:
+            digest.update(b"\xffrow" + line.encode() + b"\xff")
+        else:
+            prose = _LITERAL_OR_SPACE.sub(lambda m: " " if m[0].isspace() else m[0], line).strip()
+            if prose:
+                digest.update(b" " + prose.encode())
+    # The journal allows 16 characters. A non-hex prefix distinguishes
+    # these from its old 16 hex digits without shortening the hash.
+    return "v2-" + base64.urlsafe_b64encode(digest.digest())[:13].decode()
+
+
+def _completed_texts(store: Any, library_id: str, pages: list[dict]) -> dict[str, str]:
+    """On an old resume, recover structure from the published chunks.
+    A folded digest alone can never justify retiring another address.
+    Fresh crawls and new journals need no reads here."""
+    texts = {}
+    for page in pages:
+        digest = page.get("digest")
+        if not digest or page["status"] != "completed":
+            continue
+        url = page.get("stored_as") or page["url"]
+        if not digest.startswith("v2-"):
+            ids = store.list_chunk_ids_for_source(library_id, url)
+            rows = [row for i in range(0, len(ids), 500)
+                    for row in store.get_chunks_by_ids(ids[i:i + 500]).values() if not row["document_id"]]
+            if not rows or len(rows) != len(ids):
+                continue
+            rows.sort(key=lambda row: row["chunk_index"])
+            digest = _text_digest("\n".join(row["content"] for row in rows))
+        texts[digest] = url
+    return texts
 
 
 class _RetryBudget:
@@ -2805,8 +2855,7 @@ async def _ingest_site_impl(
     # duplicate. Kept in the journal, so a resumed crawl knows them too.
     # The page each text was stored under (a redirect's own address, when
     # the journal names it): a resumed crawl never takes it for a duplicate.
-    texts: dict[str, str] = {page['digest']: page.get('stored_as') or page['url'] for page in saved['pages']
-                             if page.get('digest') and page['status'] == 'completed'}
+    texts = await call(_completed_texts, store, library_id, saved["pages"])
     stopped = ""  # why the crawl stopped early, if it did
 
     pages_unchanged = saved['pages_unchanged']
@@ -2911,7 +2960,7 @@ async def _ingest_site_impl(
                     continue
                 # The page is stored under where the fetch landed: two links
                 # that redirect to one page index it once (KB-E14).
-                seen, identity, digest, first = _seen_in_this_crawl(url, text, stored_as, texts)
+                seen, identity, digest, first = await call(_seen_in_this_crawl, url, text, stored_as, texts)
                 held = await _held_elsewhere(checkpoint, result, index, library_id, url, (seen, identity, first),
                                              stored_as, streak, generation)
                 if held == "failed":
