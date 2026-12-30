@@ -28,6 +28,7 @@ from typing import Any
 from kazma_core.background import spawn_background
 from kazma_core.memory.local_model import WaitForLocal
 from kazma_core.memory.task_queue import failed_because
+from kazma_core.observability import program_watch
 from kazma_core.spaces.scope import space_of_record
 
 logger = logging.getLogger(__name__)
@@ -1654,6 +1655,7 @@ _MAINTENANCE_SWEEPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("swarm approval rows", _purge_swarm_approvals),
     ("run incident retention", _run_incident_retention),
     ("chat outbox retention", _prune_chat_outbox),
+    ("backup programs", program_watch.sweep),
     ("WAL archive", _wal_archive),
     ("checkpoint retention", _prune_checkpoints),
     ("supervisor watch", _watch_supervisor),
@@ -2277,6 +2279,10 @@ def _enqueue_pg_offsite_retry(path: Any) -> None:
         logger.warning("[memory_worker] could not queue pg offsite retry", exc_info=True)
 
 
+class _FailedCopies(list[str]):
+    reason = ""
+
+
 def _alert_pg_offsite(failed: list[str]) -> None:
     """Say which copy of a Postgres dump failed. The offsite copy is the one
     that survives the machine: critical. The local copy alone is a warning,
@@ -2285,20 +2291,21 @@ def _alert_pg_offsite(failed: list[str]) -> None:
     try:
         from kazma_core.observability.ops_alerts import alert
 
+        reason = getattr(failed, "reason", "")
         if any(name != "local" for name in failed):
             alert(
                 "backup.pg_offsite",
-                "Postgres offsite copy failed",
+                *program_watch.copy_words("backup.pg_offsite", reason, "Postgres offsite copy failed",
                 "Destinations still missing this dump: " + ", ".join(failed)
-                + ". The copy is tried again; restic's answer is in kazma.log.",
+                + ". The copy is tried again; restic's answer is in kazma.log."),
                 severity="critical",
             )
         else:
             alert(
                 "backup.pg_local_copy",
-                "The Postgres dump was not copied into the local repository",
+                *program_watch.copy_words("backup.pg_local_copy", reason, "The Postgres dump was not copied into the local repository",
                 "The offsite copy is not affected. The local restic repository refused the dump; "
-                "the copy is tried again, and restic's answer is in kazma.log.",
+                "the copy is tried again, and restic's answer is in kazma.log."),
                 severity="warn",
             )
     except Exception:
@@ -2338,9 +2345,9 @@ def _alert_repo_unhealthy(name: str, error: str) -> None:
 
         alert(
             "backup.restic_check_failed",
-            f"The {name} backup repository failed verification.",
+            *program_watch.copy_words("backup.restic_check_failed", error, f"The {name} backup repository failed verification.",
             f"{error[:250]} Snapshots in this repository may not restore. "
-            "Investigate before relying on it.",
+            "Investigate before relying on it."),
             severity="critical",
         )
     except Exception:
@@ -2357,7 +2364,7 @@ def _snapshot_pg_to_restic(path: Any) -> list[str]:
     failure. The caller retries those copies without running ``pg_dump``
     again.
     """
-    failed: list[str] = []
+    failed = _FailedCopies()
     try:
         from kazma_core.backup.restic_repo import (
             backup,
@@ -2371,7 +2378,9 @@ def _snapshot_pg_to_restic(path: Any) -> list[str]:
             return []
         if not restic_available():
             logger.warning("[memory_worker] pg dump not copied: restic is not installed")
-            return sorted(paths)
+            failed.reason = "restic is not installed"
+            failed.extend(sorted(paths))
+            return failed
         password, _ = ensure_password()
         if not password:
             from kazma_core.backup.restic_repo import alert_missing_password
@@ -2385,9 +2394,10 @@ def _snapshot_pg_to_restic(path: Any) -> list[str]:
                 logger.warning("[memory_worker] pg dump copy to %s raised", name, exc_info=True)
                 failed.append(name)
                 continue
-            if res.ok:
+            if res.ok and not res.skipped:
                 logger.info("[memory_worker] pg dump snapshotted to %s", name)
             else:
+                failed.reason += " " + (res.error or res.skipped)
                 logger.warning("[memory_worker] pg dump -> %s failed: %s",
                                name, res.error[:200])
                 failed.append(name)
@@ -2435,9 +2445,9 @@ async def _handle_native_pg_backup(payload: dict[str, Any]) -> bool:
                 await asyncio.to_thread(
                     alert,
                     "backup.pg_dump",
-                    "Postgres dump failed",
+                    *program_watch.copy_words("backup.pg_dump", reason or "", "Postgres dump failed",
                     "native_pg_backup produced no dump"
-                    + (f": {reason[:300]}" if reason else " (see kazma.log)"),
+                    + (f": {reason[:300]}" if reason else " (see kazma.log)")),
                     severity="critical",
                 )
             except Exception:

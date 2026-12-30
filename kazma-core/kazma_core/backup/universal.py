@@ -25,6 +25,7 @@ from kazma_core.atomic_files import atomic_write_text
 from kazma_core.backup import rclone_policy
 from kazma_core.backup.data_files import copy_asset
 from kazma_core.db import availability
+from kazma_core.observability.program_watch import copy_words
 
 logger = logging.getLogger(__name__)
 
@@ -1391,10 +1392,10 @@ def _alert_cloud_copy_failed(error: str, zip_state: str) -> None:
 
     alert(
         "backup.offsite_failed",
-        "Backups are LOCAL ONLY -- the encrypted cloud copy is failing.",
+        *copy_words("backup.offsite_failed", error, "Backups are LOCAL ONLY -- the encrypted cloud copy is failing.",
         f"{str(error or 'unknown error')[:300]} The unencrypted copy is off, so no copy of this "
         "backup left the machine. Settings -> Backup -> Encrypted cloud copy: Test the cloud copy "
-        "shows what is wrong; the next backup (6 h) tries again.",
+        "shows what is wrong; the next backup (6 h) tries again."),
         severity="critical",
         cooldown_s=_OFFSITE_ALERT_COOLDOWN_S,
     )
@@ -1446,6 +1447,11 @@ def _snapshot_to_restic(dest: Path) -> dict[str, Any] | None:
         if not restic_available():
             if cloud_on:
                 return {"cloud": _no_cloud_copy(missing_cloud or "restic is not installed")}
+            from kazma_core.backup.restic_repo import configured_repos
+
+            if repos := configured_repos():
+                _alert_snapshot_failed(next(iter(repos)), "restic is not installed")
+                return {key: {"ok": False, "error": "restic is not installed"} for key in repos}
             return None
         password, _ = ensure_password()
         if not password:
@@ -1478,6 +1484,8 @@ def _snapshot_to_restic(dest: Path) -> dict[str, Any] | None:
                 # count (encrypted_cloud.snapshots_to_forget): say which it is.
                 tags.append(encrypted_cloud.COMPLETE if _backup_complete(dest) else encrypted_cloud.INCOMPLETE)
             res = restic_backup(repo, password, [str(dest)], tags=tags)
+            if res.skipped:
+                res.ok, res.error = False, res.error or res.skipped
             out[name] = res.as_dict()
             if name == "cloud":
                 encrypted_cloud.record_copy(
@@ -1519,11 +1527,11 @@ def _alert_snapshot_failed(name: str, error: str, *, zip_went: bool = True) -> N
 
         alert(
             "backup.restic_snapshot_failed",
-            f"The {name} restic repository missed a snapshot.",
+            *copy_words("backup.restic_snapshot_failed", error, f"The {name} restic repository missed a snapshot.",
             f"{str(error or 'unknown error')[:300]} "
             + ("The local generations and the offsite zip still ran; " if zip_went
                else "The local generations still ran; ")
-            + "the next backup (6 h) tries again.",
+            + "the next backup (6 h) tries again."),
             severity="warn",
             cooldown_s=12 * 3600,
         )
@@ -1633,11 +1641,11 @@ def _alert_on_backup_gaps(
             # them by hand.
             alert(
                 "backup.offsite_prune_failed",
-                "Old offsite backup copies could not be deleted.",
+                *copy_words("backup.offsite_prune_failed", str(offsite["prune_error"]), "Old offsite backup copies could not be deleted.",
                 f"{str(offsite.get('prune_error'))[:300]} "
                 "This run's copy was uploaded. The copies past "
                 "backups.offsite.keep stay on the remote until a later run "
-                "deletes them, so it keeps growing until this is fixed.",
+                "deletes them, so it keeps growing until this is fixed."),
                 severity="warn",
                 cooldown_s=_OFFSITE_ALERT_COOLDOWN_S,
             )
@@ -1649,7 +1657,7 @@ def _alert_on_backup_gaps(
                 "backup.offsite_degraded",
                 "Offsite backups are running on the FALLBACK path only.",
                 f"The primary provider failed: "
-                f"{str(offsite.get('primary_error') or '')[:200]} "
+                f"{_copy_message(offsite.get('primary_error'))[:200]} "
                 f"rclone succeeded, so backups are still going offsite. "
                 "Fix the primary before the fallback is the only thing left.",
                 severity="warn",
@@ -1659,11 +1667,12 @@ def _alert_on_backup_gaps(
         if not offsite.get("ok"):
             alert(
                 "backup.offsite_failed",
+                *copy_words("backup.offsite_failed", f"{offsite.get('note')} {offsite.get('error')}",
                 "Backups are LOCAL ONLY -- the offsite copy is failing.",
                 f"{_copy_message(offsite.get('error'))} "
                 "A single disk failure would take the data and every backup "
                 "generation with it. Re-authorise the cloud provider in "
-                "Settings to restore offsite protection.",
+                "Settings to restore offsite protection."),
                 severity="critical",
                 cooldown_s=_OFFSITE_ALERT_COOLDOWN_S,
             )
