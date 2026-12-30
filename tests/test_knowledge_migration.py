@@ -22,6 +22,7 @@ import subprocess
 import sys
 import textwrap
 import zipfile
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -208,6 +209,142 @@ def _legacy_settings(path: Path) -> None:
         conn.execute("INSERT INTO knowledge_chunks_fts (chunk_id, content) VALUES (?, ?)", (chunk_id, text))
     conn.commit()
     conn.close()
+
+
+def _contents(conn):
+    return [tuple(row) for table in ("knowledge_libraries", "knowledge_chunks", "knowledge_chunks_fts")
+            for row in conn.execute(f"SELECT * FROM {table}")]
+
+
+@contextmanager
+def _old_and_new(tmp_path):
+    """An older settings.db with Knowledge in it, and the store it moves to."""
+    from kazma_core.stores.knowledge import KnowledgeStore
+
+    path = tmp_path / "settings.db"
+    _legacy_settings(path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as old, closing(
+            KnowledgeStore(str(tmp_path / "knowledge.db"))) as store:
+        yield old, store, str(path)
+
+
+@pytest.mark.parametrize("column", [
+    "created_at", "id", "library_id", "source_url", "chunk_index", "content_hash", "content"])
+def test_chunks_without_a_needed_column_stop_the_move(tmp_path, caplog, column):
+    from kazma_core.stores.knowledge import copy_legacy_knowledge
+
+    with _old_and_new(tmp_path) as (old, store, path):
+        old.execute(f"ALTER TABLE knowledge_chunks RENAME COLUMN {column} TO unknown")
+        store.create_library("other", "Other")
+        conn = store._get_conn()
+        before = _contents(old), _contents(conn)
+        assert copy_legacy_knowledge(conn, path) is False
+        assert not conn.in_transaction and before == (_contents(old), _contents(conn))
+    assert "knowledge_chunks (2 rows)" in caplog.text
+    assert not any(word in caplog.text for word in ("Webhooks", "Docs", "example.test"))
+
+
+@pytest.mark.parametrize("claimed", [2, 0])
+def test_a_missing_chunk_table_stops_the_move_when_a_library_has_chunks(tmp_path, claimed):
+    from kazma_core.stores.knowledge import copy_legacy_knowledge
+
+    with _old_and_new(tmp_path) as (old, store, path):
+        old.execute("DROP TABLE knowledge_chunks")
+        old.execute("UPDATE knowledge_libraries SET chunk_count = ?", (claimed,))
+        assert copy_legacy_knowledge(store._get_conn(), path) is (not claimed)
+        assert store.all_library_ids() == ([] if claimed else ["docs"])
+
+
+@pytest.mark.parametrize("change", [
+    None,
+    "UPDATE knowledge_libraries SET name = 'Changed' WHERE id = 'docs'",
+    "UPDATE knowledge_chunks SET content = 'changed' WHERE chunk_index = 0",
+    "UPDATE knowledge_chunks SET active = 0 WHERE chunk_index = 0",
+    "DELETE FROM knowledge_chunks WHERE chunk_index = 0",
+    "INSERT INTO knowledge_removals_due (library_id, copy, generation, since) VALUES ('new', 'vectors', '', 'a')",
+    "CREATE TRIGGER t BEFORE INSERT ON knowledge_libraries BEGIN SELECT RAISE(IGNORE); END",
+])
+def test_the_store_keeps_its_own_rows_and_nothing_is_half_moved(tmp_path, change):
+    """'docs' is in both stores, 'new' only in the old one: an equal row
+    counts as moved, a row that differs, was withdrawn or is being removed
+    here stops the move, and so does a row the database didn't take."""
+    from kazma_core.stores.knowledge import copy_legacy_knowledge
+
+    with _old_and_new(tmp_path) as (old, store, path):
+        conn = store._get_conn()
+        store.create_library("other", "Other")
+        assert copy_legacy_knowledge(conn, path)
+        old.execute("INSERT INTO knowledge_libraries (id, name, created_at, updated_at) VALUES ('new', 'N', 'a', 'b')")
+        if change:
+            conn.execute(change)
+        before = _contents(old), _contents(conn)
+        assert copy_legacy_knowledge(conn, path) is (change is None)
+        if change:
+            assert not conn.in_transaction and before == (_contents(old), _contents(conn))
+        else:
+            assert store.count_chunks("docs") == 2 and set(store.all_library_ids()) == {"docs", "other", "new"}
+
+
+@pytest.mark.parametrize("stop", ["index", "drop"])
+@pytest.mark.parametrize("deleted", [False, True])
+def test_the_next_start_finishes_a_move_and_brings_nothing_back(tmp_path, monkeypatch, stop, deleted):
+    from kazma_core.stores import knowledge as kb
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    path = tmp_path / "settings.db"
+    _legacy_settings(path)
+    with monkeypatch.context() as patch:
+        if stop == "index":
+            patch.setattr(kb.KnowledgeStore, "_rebuild_fts_locked", lambda *a, **kw: None)
+        else:
+            patch.setattr(kb, "_drop_legacy_tables", lambda *a: False)
+        with closing(kb.KnowledgeStore()) as store:
+            assert _has_kb_tables(path) and store.count_chunks("docs") == 2
+            if deleted:
+                assert store.delete_library("docs")
+    with closing(kb.KnowledgeStore()) as store:
+        assert not _has_kb_tables(path) and store.all_library_ids() == ([] if deleted else ["docs"])
+        for word in ("webhooks", "المستخدم"):
+            assert bool(store.fts_search(word, "docs")) is not deleted
+    monkeypatch.setattr(kb, "copy_legacy_knowledge", lambda *a, **kw: pytest.fail("already moved"))
+    kb.KnowledgeStore().close()
+
+
+def test_an_earlier_builds_record_does_not_remove_chunks_it_could_not_read(tmp_path, monkeypatch):
+    from kazma_core.stores.knowledge import KnowledgeStore
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    with _old_and_new(tmp_path) as (old, store, path):
+        old.execute("ALTER TABLE knowledge_chunks DROP COLUMN created_at")
+        store._set_meta(store._get_conn(), "legacy_settings_moved", "2026-10-15")
+        before = _contents(old)
+        KnowledgeStore().close()
+        assert _contents(old) == before
+
+
+@pytest.mark.parametrize("failure", [None, "index", "layout"])
+def test_an_older_bundle_is_staged_whole_or_not_at_all(tmp_path, monkeypatch, failure):
+    """What the bundle holds replaces the installed Knowledge, as a newer
+    bundle does, so the staged file holds the bundle's libraries only."""
+    from kazma_core.migration.importer import ImportReport, _stage_legacy_knowledge
+    from kazma_core.stores.knowledge import KnowledgeStore
+
+    with closing(KnowledgeStore(str(tmp_path / "knowledge.db"))) as installed:
+        installed.create_library("docs", "Installed")
+    stage = tmp_path / "data"
+    stage.mkdir()
+    _legacy_settings(stage / "settings.db")
+    if failure == "index":
+        monkeypatch.setattr(KnowledgeStore, "rebuild_fts", lambda *a, **kw: None)
+    if failure == "layout":
+        with closing(sqlite3.connect(stage / "settings.db", isolation_level=None)) as old:
+            old.execute("ALTER TABLE knowledge_chunks DROP COLUMN created_at")
+    report = ImportReport(target_data_dir=str(tmp_path))
+    assert _stage_legacy_knowledge(stage, report, print) is (failure is None)
+    assert bool(report.errors) is bool(failure) and (stage / "knowledge.db").exists() is (failure is None)
+    if not failure:
+        with closing(KnowledgeStore(str(stage / "knowledge.db"))) as store:
+            assert [r["name"] for r in store.list_libraries()] == ["Docs"] and store.fts_coverage()["ok"]
 
 
 def _as_legacy_bundle(bundle: Path, out: Path, settings: Path) -> None:
