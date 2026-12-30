@@ -48,7 +48,7 @@ def fact(db, key, stamp, start="", kind="set", subject="user"):
 
 def test_local_midnights(db):
     start, end = at("12-15"), at("12-16")
-    for question in SAID:
+    for question in (*SAID, "What did we talk about yesterday?"):
         ask = recall._time_ask(question, end + 3600)
         assert ask.said and (ask.start, ask.end) == (start, end)
         hits = [recall.RecallHit(str(i), "", 1, metadata={"at": t})
@@ -65,7 +65,7 @@ def test_crowded_day_and_follow_up(db, question):
     topic = "garden الحوش الحديقة"
     turn(db, "right", end - 1, topic, "chat")
     turn(db, "after", end, "Yes, book it for Saturday at 10.", "chat", 2)
-    fact(db, topic, end - 1)
+    fact(db, f"{topic} beside the old gate", end - 1)
     for i in range(55):
         turn(db, str(i), end + i, f"{topic} {i}")
         fact(db, f"{topic} {i}", end + i)
@@ -74,7 +74,7 @@ def test_crowded_day_and_follow_up(db, question):
     result = recall.recall(question, conn=db, local_only=True, tenant_id="default", now=end + 3600, limit=1)
     assert not result.failed
     assert [h.id for h in result.episodes] == ["right"]
-    assert [h.id for h in result.beliefs] == [topic]
+    assert [h.id for h in result.beliefs] == [f"{topic} beside the old gate"]
     assert "Saturday" not in recall.format_recall_block(result)
 
 
@@ -86,28 +86,31 @@ def test_uncertain_times_and_unchanged_periods(db):
         assert recall._turns_in_time([near], recall._time_ask(q, end + 1)) == [near]
     ask = SimpleNamespace(start=at("12-15"), end=end, period=True, said=True, exact=False)
     assert recall._turns_in_time([near], ask) == [near]
-    ask.exact = True
-    near.metadata["zone"] = None
-    assert recall._turns_in_time([near], ask) == [near]
-    assert recall._facts_in_time([near], {"edge": {"valid_from": end, "zone": None}}, ask) == [near]
 
 
-def test_uncertain_row_cannot_displace_a_known_day(db):
+def test_a_full_day_keeps_its_turn_beside_stronger_matches_after_midnight(db):
     end = at("12-16")
-    for key, stamp in (("edge", end), ("right", end - 1)):
-        turn(db, key, stamp, f"garden {key}")
-        fact(db, f"garden {key}", stamp)
-    db.execute("UPDATE episodes SET metadata_json = ? WHERE id='edge'", ('{"zone":null}',))
-    db.execute("UPDATE beliefs SET metadata_json = ? WHERE id='garden edge'", ('{"zone":null}',))
-    for limit in (1, 2):
-        result = recall.recall(SAID[0], conn=db, local_only=True, tenant_id="default", now=end + 1, limit=limit)
-        assert [h.id for h in result.episodes] == ["right", "edge"][:limit]
-        assert [h.id for h in result.beliefs] == ["garden right", "garden edge"][:limit]
-    # A stronger word match outside the day cannot set the gap for the day.
-    db.execute("UPDATE episodes SET user_text='garden fence' WHERE id='edge'")
+    turn(db, "right", end - 3600, "garden beside the old gate")
+    for i in range(55):
+        turn(db, f"same{i}", end - 60 + i, "paint")
+        turn(db, f"after{i}", end + i, "garden fence")
     result = recall.recall("What did I say yesterday about the garden fence?", conn=db, local_only=True,
-                           tenant_id="default", now=end + 10, limit=1)
+                           tenant_id="default", now=end + 60, limit=1)
     assert [h.id for h in result.episodes] == ["right"]
+
+
+def test_a_waiting_change_and_an_older_value_are_not_that_days_words(db):
+    end, flat, old = at("12-16"), "garden الحوش", "old garden"
+    fact(db, old, at("12-01"), kind="state")
+    fact(db, flat, end - 1, kind="state")
+    db.execute("UPDATE beliefs SET valid_until=? WHERE id=?", (end - 1, old))
+    db.execute("UPDATE beliefs SET supersedes_id=? WHERE id=?", (old, flat))
+    db.execute("INSERT INTO memory_changes(id,kind,subject,predicate,old_belief_id,new_value,created_at) "
+               "VALUES('mc','pending','user','lives_in',?,'Porto',?)", (flat, end))
+    for question, shown in ((SAID[0], False), (SAID[1], False), ("What did I tell you about the garden?", True)):
+        hits = recall.recall(question, conn=db, local_only=True, tenant_id="default", now=end + 9).beliefs
+        meta = {h.id: h.metadata for h in hits}[flat]
+        assert ("before" in meta, "waiting" in meta) == (shown, shown)
 
 
 def test_active_state_reported_months_later(db):
@@ -123,19 +126,41 @@ def test_mirror_and_summary_respect_the_day(db, monkeypatch):
     end = at("12-16")
     ask = recall._time_ask(SAID[0], end + 1)
     assert not recall._overlaps((at("12-14"), at("12-21")), ask)
-    rows = [dict(id=key, user_text="garden", created_at=t, valid_from=t, subject="user",
-                 predicate="visited", object="garden") for key, t in (("wrong", end), ("right", end - 1))]
+    assert recall._overlaps((at("11-30"), at("12-07")), recall._time_ask("What did I say from 1 to 14 December?", end))
+    rows = [dict(id=key, user_text="garden", created_at=t, valid_from=t, subject="user", predicate="visited",
+                 object="garden") for key, t in (*((f"wrong{i}", end + i) for i in range(60)), ("right", end - 1))]
+
+    def search(*_a, limit, between=None, **_kw):
+        return [r for r in rows if not between or between[0] <= r["created_at"] < between[1]][:limit]
+
     monkeypatch.setattr(state_backend, "get_state_backend", lambda: SimpleNamespace(name="fake", available=True))
     monkeypatch.setattr(state_backend, "written_elsewhere", lambda row: True)
-    monkeypatch.setattr(state_backend, "search_state_episodes", lambda *a, **kw: rows)
+    monkeypatch.setattr(state_backend, "search_state_episodes", search)
+    monkeypatch.setattr(state_backend, "state_episodes_between", lambda *w, limit, **kw: search(limit=limit, between=w))
     monkeypatch.setattr(state_backend, "search_state_beliefs", lambda *a, **kw: rows)
-    token = recall._ASK.set(ask)
-    try:
-        turns, facts = recall._merge_remote_state_hits(SAID[0], tenant_id="default", limit=1,
-                                                       episodes=[], beliefs=[], explain=False, local_conn=db)
-    finally:
-        recall._ASK.reset(token)
-    assert [h.id for h in turns] == [h.id for h in facts] == ["right"]
+    for question, shown in ((SAID[0], {"right"}), ("What did I tell you last month about the garden?", set())):
+        token = recall._ASK.set(recall._time_ask(question, end + 1))
+        try:
+            found = recall._merge_remote_state_hits(question, tenant_id="default", limit=1, episodes=[], beliefs=[],
+                                                    explain=False, local_conn=db)
+            primary = recall._primary_period_rows(question, "default", 1)
+        finally:
+            recall._ASK.reset(token)
+        assert [{h.id for h in hits} for hits in found] == [shown, shown] and {r["id"] for r in primary} == shown
+
+
+@pytest.mark.parametrize("question,day,zone", [
+    ("What did I tell you last week?", "12-08", KUWAIT), ("شنو قلت لك الأسبوع اللي فات؟", "12-08", KUWAIT),
+    ("What did I say yesterday or the day before?", "12-14", KUWAIT), ("شنو قلت لك أمس ولا أول أمس؟", "12-14", KUWAIT),
+    ("What did I say 2 days ago?", "12-12", KUWAIT), ("Where was I yesterday?", "12-16", KUWAIT),
+    (SAID[0], "12-14", UTC), (SAID[1], "12-14", UTC)])
+def test_a_loose_time_or_an_unset_zone_keeps_the_day_beside_it(db, monkeypatch, question, day, zone):
+    monkeypatch.setattr(recall, "_memory_zone", lambda: zone)
+    monkeypatch.delenv("KAZMA_TZ", raising=False)
+    row = recall.RecallHit("beside", "", 1, metadata={"at": at(day, zone)})
+    ask = recall._time_ask(question, at("12-16", zone) + 9)
+    window = recall._statement_window(ask)
+    assert recall._turns_in_time([row], ask) == [row] and recall._in_period(at(day, zone), window)
 
 
 def test_month_and_year_keep_their_margin(db):
@@ -189,6 +214,7 @@ def test_late_statement_and_local_start(db, monkeypatch, zone, day):
 
 def test_iso_day_ends_at_next_local_midnight():
     zone = ZoneInfo("America/New_York")
+    assert not any(memory_list._read_when(w, now=0, zone=zone) for w in ("2026-02-30", "2026-00", "2026-01..2026-13"))
     for date, following in [("03-08", "03-09"), ("11-01", "11-02")]:
         assert memory_list._read_when("2026-" + date, now=at("12-16"), zone=zone) == (
             at(date, zone), at(following, zone))
