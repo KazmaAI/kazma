@@ -599,7 +599,8 @@ def _who_is_meant(raw_beliefs: list[dict[str, Any]], held: list[dict[str, Any]] 
         said, theirs = str(fact.get("subject") or "").strip(), shown.get(_ref_of(fact))
         if not said or not theirs or said == theirs or "user" in (said.casefold(), theirs) or is_member_entry(theirs):
             continue
-        if people.member_named(said) is not None:
+        # Even an ambiguous member name must stay as written.
+        if people.matching_members(said):
             continue
         if slug(said) == theirs:
             out[slug(said)] = theirs

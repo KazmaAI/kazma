@@ -1009,21 +1009,15 @@ def _named_facts(query: str, rows: dict[str, Any]) -> frozenset[str]:
 
 
 def _whose_facts(people: Any, asker: str | None, query: str) -> Any:
-    """The study's "named first" and "self first" (section 2.4), as a test
-    of a fact's subject: a question that names a member is about that
-    member's facts and the facts about no member; a question about the asker
-    is about theirs and the facts about no member; any other question is
-    about everyone's. None: keep every fact."""
+    """Keep the people asked about together, plus shared facts. With no
+    identified subject keep every fact."""
     from kazma_core.memory.speakers import account_of_entry, refers_to_asker
 
-    named = people.named_in(query) - {asker}
-    if named:
-        wanted: set[str | None] = {None, *named}
-    elif asker and refers_to_asker(query, people.all_names()):
-        wanted = {None, asker}
-    else:
+    first_person = asker if asker and refers_to_asker(query, people.all_names()) else None
+    wanted = people.named_in(query, first_person=first_person)
+    if not wanted:
         return None
-    return lambda subject: account_of_entry(subject) in wanted
+    return lambda subject: (account := account_of_entry(subject)) is None or account in wanted
 
 
 #: A member's entry -> the name recall ranks it by (``speakers.Room
