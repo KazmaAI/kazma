@@ -603,7 +603,7 @@ def _cloud_graph(g: Graph) -> Graph:
             "SELECT b.id,b.subject,b.predicate,b.object,b.ingested_at,b.metadata_json,COUNT(e.id),"
             "MAX(e.local_model != '' OR e.tier='forgotten'),e.metadata_json,e.user_text "
             "FROM beliefs b LEFT JOIN episodes e ON +e.tenant_id=b.tenant_id AND e.session_id=b.source_session "
-            "AND e.turn_number=b.source_turn WHERE b.tenant_id=? "
+            "AND e.turn_number=b.source_turn WHERE +b.tenant_id=? "
             "AND b.id IN (SELECT value FROM json_each(?)) GROUP BY b.id",
             (g.tenant, json.dumps(list(g.facts))),
         ):
