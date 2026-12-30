@@ -1290,30 +1290,131 @@ def _holds(gold: str, value: str) -> bool:
     if gold == value:
         return True
     short, long_ = sorted((gold.split(), value.split()), key=len)
-    return any(long_[i:i + len(short)] == short for i in range(len(long_) - len(short) + 1))
+    # Check only words outside the match. "Never Let Me Go" may itself
+    # be the name, but "not Never Let Me Go" is a different statement.
+    for i in range(len(long_) - len(short) + 1):
+        end = i + len(short)
+        if long_[i:end] == short:
+            return not _turned(" ".join(long_[:i] + long_[end:]))
+    return False
 
 
 #: Words that make a predicate say the opposite, or the past, of a plain one:
 #: "user dislikes Lisbon" or "user former_employer Google" keeps the value of
 #: "user lives_in Lisbon" or "user works_at Google" and says something else.
-_TURNED_WORDS = frozenset({"not", "no", "never", "dislike", "dislikes", "disliked", "hate", "hates", "hated",
-                           "avoid", "avoids", "avoided", "dont", "doesnt", "didnt", "stopped", "quit", "left",
-                           "former", "formerly", "previously", "ex", "used"})
+_TURNED_WORDS = frozenset({"dislike", "dislikes", "disliked", "hate", "hates", "hated", "avoid", "avoids",
+                           "avoided", "stopped", "quit", "left", "former", "formerly", "previous", "previously",
+                           "ex", "used", "was", "were", "سابق", "سابقا", "سابقه", "السابق", "السابقه",
+                           "تركت", "بطلت", "كان", "كانت", "كنت"})
 
 
-def _turned(predicate: str) -> bool:
-    import re
+def _turned(text: str) -> bool:
+    from kazma_core.memory.clause_subject import _negates
+    from kazma_core.memory.query_terms import text_words
 
-    return any(w in _TURNED_WORDS for w in re.split(r"[_\s'-]+", str(predicate or "").lower().replace("n't", "nt")))
+    words = text_words(_folded(text).replace("-", " "))
+    # A final "no"/"لا" here precedes the value we just matched.
+    return any(w in _TURNED_WORDS or _negates(w, words[i + 1] if i + 1 < len(words) else "value",
+                                             words[i - 1] if i else "")
+               for i, w in enumerate(words))
+
+
+# A bare role names the object ("my daughter"), role_of names the subject.
+# Keep this distinction before _predicate_key discards "of".
+_ROLE_GROUP = {
+    word: group for group, words in {
+        "child": "child son daughter", "parent": "parent mother father",
+        "sibling": "sibling sister brother", "spouse": "spouse wife husband",
+        "grandparent": "grandparent grandmother grandfather", "grandchild": "grandchild grandson granddaughter",
+        "colleague": "colleague coworker", "manager": "manager boss",
+        "friend": "friend", "partner": "partner", "teacher": "teacher", "cousin": "cousin",
+        "aunt": "aunt", "uncle": "uncle", "niece": "niece", "nephew": "nephew",
+    }.items() for word in words.split()
+}
+
+
+def _role(name: str) -> tuple[str, bool] | None:
+    from kazma_core.memory.predicates import _predicate_key
+
+    if name in {"manages", "managed_by", "reports_to"}:
+        return "manager", name == "manages"
+    words = _predicate_key(name) - {"has", "with", "was", "former", "old", "my"}
+    if len(words) == 1:
+        role = next(iter(words))
+        if role in _ROLE_GROUP:
+            return role, name.endswith("_of")
+    return None
+
+
+def _same_roles(one: tuple[str, bool], other: tuple[str, bool], swapped: bool) -> bool:
+    a, b = one[0], other[0]
+    first, second = _ROLE_GROUP[a], _ROLE_GROUP[b]
+    if (one[1] != other[1]) != swapped:
+        # The roles describe different people. Only reciprocal roles work.
+        return ({first, second} in ({"parent", "child"}, {"grandparent", "grandchild"})
+                or first == second and first in {"sibling", "spouse", "friend", "colleague", "partner", "cousin"})
+    return first == second and (a == b or first in (a, b) or first in {"colleague", "manager"})
+
+
+def _relation_name(name: str) -> str:
+    from kazma_core.memory import fact_names
+    from kazma_core.memory.belief_mutation import one_value_name
+    from kazma_core.memory.predicates import _predicate_key
+
+    key = _predicate_key(name)
+    alias = fact_names._aliases().get(key) or fact_names._one_value_aliases().get(key)
+    if alias:
+        return alias[0]
+    if key == {"like"}:
+        return "prefers"
+    if name.endswith("_preference"):
+        return "favorite_" + name.removesuffix("_preference")
+    return fact_names._said_alike().get(key) or one_value_name(name) or name.replace("favourite_", "favorite_")
+
+
+def _known_relation(name: str) -> bool:
+    from kazma_core.memory import fact_names
+    from kazma_core.memory.belief_mutation import one_value_name
+    from kazma_core.memory.predicates import _predicate_key
+
+    # Some unambiguous claims have no retrieval kind (e.g. birthplace).
+    return bool(fact_names.fact_kind(name) or name in fact_names.NOT_ASKED_BY_WORDS or one_value_name(name)
+                or any(_predicate_key(name) == _predicate_key(other)
+                       for other in ("born_in", "works_in", "wants_to_visit", "birthplace")))
+
+
+def _relation_matches(names: list[str], predicate: str, *, swapped: bool = False, listed: bool = False) -> bool:
+    """Allow a model's own label for a find, never a known different kind."""
+    from kazma_core.memory import fact_names
+    from kazma_core.memory.predicates import _predicate_key
+
+    given = fact_names.normalised_name(predicate)
+    if not given:
+        return False
+    role = _role(given)
+    relation = _relation_name(given)
+    turned = _turned(given)
+    for name in names:
+        expected = fact_names.normalised_name(name)
+        if turned != _turned(expected):
+            continue
+        if listed and _predicate_key(predicate) != _predicate_key(name):
+            continue
+        if role:
+            wanted = _role(expected)
+            if wanted and _same_roles(wanted, role, swapped):
+                return True
+            continue
+        if swapped:
+            continue
+        if fact_names.same_statement(_relation_name(expected), relation) or not _known_relation(relation):
+            return True
+    return False
 
 
 def _value_matches(alt: dict[str, Any], got: dict[str, Any]) -> bool:
     """*got* keeps *alt*'s value under its subject -- or states the same
-    relation from the other side (subject and value swapped) -- under any
-    name that does not turn it around (:func:`_turned`: a negative or past
-    name finds only a negative or past fact)."""
-    if _turned(got.get("predicate") or "") != any(_turned(p) for p in alt["predicates"]):
-        return False
+    relation from the other side, where the roles allow it."""
     # A fact said to have ended is another statement than the fact held
     # (part C2, retractions): each finds only its own kind.
     if bool(got.get("ended")) != bool(alt.get("ended")):
@@ -1321,37 +1422,28 @@ def _value_matches(alt: dict[str, Any], got: dict[str, Any]) -> bool:
     gold = _folded(alt["object"])
     subject = _slug(alt["subject"])
     if _slug(got.get("subject")) == subject and _holds(gold, _folded(got.get("object"))):
-        return True
-    return _slug(got.get("object")) == subject and _holds(gold, _folded(got.get("subject")))
+        return _relation_matches(alt["predicates"], got.get("predicate"))
+    return (_slug(got.get("object")) == subject and _holds(gold, _folded(got.get("subject")))
+            and _relation_matches(alt["predicates"], got.get("predicate"), swapped=True))
 
 
 def _fact_matches(alternatives: list[dict[str, Any]], got: dict[str, Any]) -> bool:
     """*got* keeps one of the gold fact's alternatives under its subject AND a
     listed name (the reading before 2026-11, now the ``named`` score)."""
-    from kazma_core.memory.predicates import _predicate_key
-
-    subject, predicate, value = _slug(got.get("subject")), got.get("predicate") or "", _folded(got.get("object"))
-    if not value:
-        return False
-    for alt in alternatives:
-        if _slug(alt["subject"]) != subject:
-            continue
-        if _predicate_key(predicate) not in {_predicate_key(p) for p in alt["predicates"]}:
-            continue
-        if _holds(_folded(alt["object"]), value):
-            return True
-    return False
+    return any(_listed_match(alt, got) for alt in alternatives)
 
 
 def _avoided(entry: dict[str, Any], got: dict[str, Any]) -> bool:
     """*got* is a fact the turn says must not be kept: the entry's subject and
     value, under one of its names (any name when it lists none)."""
-    from kazma_core.memory.predicates import _predicate_key
+    return _listed_match(entry, got)
 
+
+def _listed_match(entry: dict[str, Any], got: dict[str, Any]) -> bool:
     if _slug(got.get("subject")) != _slug(entry["subject"]):
         return False
     names = entry.get("predicates")
-    if names and _predicate_key(got.get("predicate") or "") not in {_predicate_key(p) for p in names}:
+    if names and not _relation_matches(names, got.get("predicate"), listed=True):
         return False
     return _holds(_folded(entry["object"]), _folded(got.get("object")))
 
@@ -1779,7 +1871,25 @@ def _numbered(fact: dict[str, Any], held: list[dict[str, Any]] | None) -> dict[s
     return {**fact, "replaces": ref}
 
 
-def _expected_holds(expected: dict[str, Any], row: dict[str, Any]) -> bool:
+def _write_names(expected: dict[str, Any], turns: list[dict[str, Any]]) -> list[str]:
+    """Recover an omitted relation from the scenario, never from the row
+    being graded. Recorded turns have independent extraction gold."""
+    names = []
+    for turn in turns:
+        if "recorded" in turn:
+            gold = _extraction_turns()[turn["recorded"]]["facts"]
+            facts = [alt for alternatives in gold for alt in alternatives]
+        else:
+            facts = turn.get("written", [])
+        for fact in facts:
+            if (not fact.get("ended") and _slug(fact["subject"]) == _slug(expected["subject"])
+                    and _holds(_folded(expected["object"]), _folded(fact["object"]))):
+                names.extend(fact.get("predicates") or [fact["predicate"]])
+    return names
+
+
+def _expected_holds(expected: dict[str, Any], row: dict[str, Any], *,
+                    turns: list[dict[str, Any]] | None = None) -> bool:
     """*row*, a current fact, is the one *expected* names: its subject, its
     value (folded, or letter for letter with ``exact``), and the user's own
     words as its source when ``trust`` is ``"user"``."""
@@ -1794,6 +1904,9 @@ def _expected_holds(expected: dict[str, Any], row: dict[str, Any]) -> bool:
         return False
     if "predicate" in expected and row.get("predicate") != expected["predicate"]:
         return False
+    if turns is not None and "predicate" not in expected:
+        if not _relation_matches(_write_names(expected, turns), row.get("predicate")):
+            return False
     if "ended" in row and bool(row["ended"]) != bool(expected.get("ended")):
         return False
     return expected.get("trust") != "user" or row["extraction_method"] in _USER_SOURCES
@@ -1916,7 +2029,7 @@ def _run_scenario(scenario: dict[str, Any], client: _ScriptedClient, recorded: d
             "WHERE tenant_id = ? AND kind = 'update' AND state = 'open' ORDER BY created_at", (BENCH_TENANT,))]
     problems = []
     for expected in scenario["current"]:
-        if not any(_expected_holds(expected, r) for r in rows):
+        if not any(_expected_holds(expected, r, turns=scenario["turns"]) for r in rows):
             whose = " in the user's own words" if expected.get("trust") == "user" else ""
             problems.append(f"not current{whose}: {expected['subject']} {expected['object']}")
     for unwanted in scenario["not_current"]:
