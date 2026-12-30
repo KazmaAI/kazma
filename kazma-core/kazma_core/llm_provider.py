@@ -1392,11 +1392,34 @@ class LLMProvider:
             return
         from kazma_core.spaces.person_models import call_refusal
 
-        why = await asyncio.to_thread(
-            call_refusal, str(getattr(self, "provider_name", "") or ""), str(model or self.config.model or ""),
-        )
+        def refusal() -> str | None:
+            # Only the inherited chat and stream route the id through
+            # _chat_payload (including Gemini). Anthropic and Bedrock send
+            # it verbatim. Azure passes its deployment, which routes the URL.
+            inherited = type(self).chat is LLMProvider.chat
+            provider, asked = str(getattr(self, "provider_name", "") or ""), str(model or self.config.model or "")
+            name = LLMProvider._wired_model(self, model) if inherited else asked
+            why = call_refusal(provider, name)
+            # The admin's list holds a name as the provider's row has it
+            # ("openai/gpt-oss-20b" on LM Studio, a hand-typed
+            # "z-ai/glm-5.3"): choosing that one sends this name.
+            return why if why and (asked == name or call_refusal(provider, asked)) else None
+
+        why = await asyncio.to_thread(refusal)  # Prefix reconciliation can read the provider catalog.
         if why:
             raise LLMError(f"Not sent: {why}", kind="model_not_allowed", transient=False)
+
+    async def _usable_fallback(self) -> str:
+        """The configured fallback model as it is sent, or "" where there is
+        none or the person this work is for may not use it (S2-03)."""
+        if not self.config.fallback_model:
+            return ""
+        try:
+            await self._refuse_a_model_not_allowed(self.config.fallback_model)
+        except LLMError as exc:
+            logger.info("The fallback model is left out: %s", self._log_text(exc))
+            return ""
+        return await asyncio.to_thread(LLMProvider._wired_model, self, self.config.fallback_model)
 
     async def _person_call(self, model: str | None) -> LLMProvider | None:
         """What every ``chat`` and ``chat_stream`` of every provider class
@@ -1885,9 +1908,9 @@ class LLMProvider:
                 return self._parse_response(data, (time.monotonic() - start) * 1000)
 
             # Try fallback model if configured
-            if self.config.fallback_model:
-                logger.info("Retrying with fallback model: %s", self._log_text(self.config.fallback_model))
-                payload["model"] = self.config.fallback_model
+            if fallback := await self._usable_fallback():
+                logger.info("Retrying with fallback model: %s", self._log_text(fallback))
+                payload["model"] = fallback
                 try:
                     resp = await client.post("/chat/completions", json=payload)
                     resp.raise_for_status()
@@ -2098,6 +2121,14 @@ class LLMProvider:
 
         return combine(base or {}, into or {}, details=True)
 
+    def _wired_model(self, model: str | None) -> str:
+        """The model id the request carries for *model* (or the configured one). Blocking."""
+        from kazma_core.providers import GOOGLE_API_KEY_HEADER, google_model_id
+
+        wired = LLMProvider._strip_routing_prefix(model or self.config.model, self.config.base_url)
+        google = str(getattr(self.config, "auth_header", "") or "") == GOOGLE_API_KEY_HEADER
+        return google_model_id(wired) if google else wired
+
     def _chat_payload(
         self,
         messages: list[dict[str, Any]],
@@ -2116,13 +2147,7 @@ class LLMProvider:
         from kazma_core.call_bounds import call_reasoning
 
         reasoning = call_reasoning(reasoning)
-        wired = LLMProvider._strip_routing_prefix(
-            model or self.config.model, self.config.base_url
-        )
-        from kazma_core.providers import GOOGLE_API_KEY_HEADER, google_model_id
-
-        if str(getattr(self.config, "auth_header", "") or "") == GOOGLE_API_KEY_HEADER:
-            wired = google_model_id(wired)
+        wired = LLMProvider._wired_model(self, model)
         from kazma_core.agent.message_authors import without_authors
         from kazma_core.agent.turn_identity import without_uids
 

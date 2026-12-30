@@ -311,23 +311,9 @@ def call_refusal(provider: str, model: str) -> str | None:
 
     if not spaces_enforced() or not bound_asker():
         return None
-    text = str(model or "").strip()
-    # A model that already names its provider (a ``provider:model`` a
-    # caller passed on) is judged as it is; a bare id is the client's.
-    return refusal(text if not provider or _names_a_provider(text) else format_ref(provider, text))
-
-
-def _names_a_provider(ref: str) -> bool:
-    """Whether *ref* is ``provider:model`` for a provider row (Ollama's
-    ``llama3:8b`` is a bare id). Blocking."""
-    if ":" not in ref:
-        return False
-    try:
-        from kazma_core.model_registry import get_model_registry
-
-        return bool(get_model_registry().split_model_ref(ref)[0])
-    except _lookup_errors():  # no registry: a bare id
-        return False
+    # The client has already been chosen. Even a model id containing
+    # another row's name and a colon is sent literally to this provider.
+    return refusal(format_ref(provider, model))
 
 
 def model_for_work(asked: str | None) -> str | None:
