@@ -156,13 +156,12 @@ def test_the_counts_follow_the_fact_at_once(mem):
 ASKED_BY_ID = {"recompute_entity_counts", "retire_empty_entities"}
 #: The callers that hold entities' ids, not a fact: each with where they come from.
 HOLD_IDS = {
-    ("kazma-core/kazma_core/agent/tool_builtins/memory.py", "_mem_merge_entities"): "the two entities merged",
     ("kazma-core/kazma_core/agent/tool_builtins/memory.py", "_mem_purge_empty_entities"): "plain_empty_shells",
     ("kazma-core/kazma_core/memory/entity_counts.py", "repair_entity_counts"): "the entities whose counts differ",
     ("kazma-core/kazma_core/memory/entity_repair.py", "repair_collapsed"): "the collapsed id",
-    ("kazma-core/kazma_core/memory/entity_resolution.py", "decide_entity_merge"): "the two entities merged",
+    ("kazma-core/kazma_core/memory/entity_resolution.py", "join_entities"): "the two entities merged",
     ("kazma-core/kazma_core/memory/schema_v2.py", "_backfill_entity_counts"): "the entities with no counts yet",
-    ("kazma-ui/kazma_ui/memory_api.py", "_merge_entities_sync"): "the two entities merged",
+    ("kazma-ui/kazma_ui/memory_api.py", "restore_join"): "the two ids in the approved join",
     ("kazma-ui/kazma_ui/memory_api.py", "_purge_empty_entities_sync"): "plain_empty_shells",
 }
 

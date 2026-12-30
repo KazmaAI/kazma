@@ -36,6 +36,7 @@ import httpx
 from kazma_core.background import spawn_background
 from kazma_core.english_count import count_noun
 from kazma_core.env_files import env_credential
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_gateway.adapters.slack_parse import is_new_message, without_bot_mention
 from kazma_gateway.adapters.slack_receive import SLACK_REASONS, drop_reason, event_key, where_of
 from kazma_gateway.adapters.slack_send import sanitize_outbound
@@ -439,8 +440,8 @@ class SlackAdapter(SenderGate, BaseAdapter):
                 headers=self._headers(),
             )
             data = resp.json()
-        except (httpx.HTTPError, OSError, ValueError):
-            logger.warning("[Slack] plan send failed", exc_info=True)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.warning("[Slack] plan send failed: %s", error_for_log(exc))
             return ""
         if resp.status_code >= 400 or not data.get("ok"):
             logger.warning("[Slack] plan send %s", data.get("error") or resp.status_code)
@@ -466,8 +467,8 @@ class SlackAdapter(SenderGate, BaseAdapter):
                 headers=self._headers(),
             )
             data = resp.json()
-        except (httpx.HTTPError, OSError, ValueError):
-            logger.warning("[Slack] plan edit failed", exc_info=True)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.warning("[Slack] plan edit failed: %s", error_for_log(exc))
             return False
         if resp.status_code >= 400 or not data.get("ok"):
             logger.warning("[Slack] plan edit %s", data.get("error") or resp.status_code)
@@ -608,10 +609,10 @@ class SlackAdapter(SenderGate, BaseAdapter):
 
                 except httpx.HTTPStatusError as exc:
                     send_report.part_failed(exc)
-                    logger.exception("[Slack] HTTP error sending to channel=%s", channel_id)
+                    logger.error("[Slack] HTTP error sending to channel=%s: %s", channel_id, error_for_log(exc))
                     return False
                 except Exception as exc:
-                    logger.exception("[Slack] Send exception: %s", exc)
+                    logger.error("[Slack] Send exception: %s", error_for_log(exc))
                     # A read timeout after the request left: it may have
                     # arrived (the chat outbox never sends it twice).
                     send_report.part_failed(exc)
@@ -641,8 +642,8 @@ class SlackAdapter(SenderGate, BaseAdapter):
                     pass
             try:
                 await coro
-            except Exception:
-                logger.exception("[Slack] Channel work failed (ch=%s)", channel_id)
+            except Exception as exc:
+                logger.error("[Slack] Channel work failed (ch=%s): %s", channel_id, error_for_log(exc))
 
         task = loop.create_task(_run())
         self._event_chains[channel_id] = task
@@ -696,9 +697,9 @@ class SlackAdapter(SenderGate, BaseAdapter):
             except asyncio.QueueFull:
                 logger.warning("[Slack] Queue full — dropping event")
                 self._receive.drop("queue_full", message_id=event_key(event), author_id=event.get("user"))
-        except Exception:
+        except Exception as exc:
             self._receive.drop("processing_failed", message_id=event_key(event), author_id=event.get("user"))
-            logger.exception("[Slack] Event finalize failed")
+            logger.error("[Slack] Event finalize failed: %s", error_for_log(exc))
 
     async def _prefetch_private_files(self, msg: IncomingMessage) -> IncomingMessage:
         """Download Slack ``url_private_download`` with the bot token (audit M-5).
@@ -770,7 +771,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
             except Exception as exc:
                 logger.warning(
                     "[Slack] private file prefetch failed for %s: %s",
-                    att.filename or att.url, exc,
+                    att.filename or words_for_log(att.url), error_for_log(exc),
                 )
                 filled.append(att)
         msg.attachments = filled
@@ -1174,7 +1175,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                             except Exception as exc:
                                                 logger.warning(
                                                     "[Slack] Failed to update interactive card: %s",
-                                                    exc,
+                                                    error_for_log(exc),
                                                 )
                                     elif action.kind == "swarm":
                                         # Decide the shared request with the user who
@@ -1248,7 +1249,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                         except Exception as exc:
                                             logger.warning(
                                                 "[Slack] Failed to enqueue interaction: %s",
-                                                exc,
+                                                error_for_log(exc),
                                             )
                             continue
 

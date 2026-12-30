@@ -1,4 +1,4 @@
-"""One-shot mirror reconciliation: make kazma_beliefs (PG) match the SQLite SoT.
+"""Repair this install's facts in the shared Postgres memory mirror.
 
 Usage:
     python scripts/reconcile_memory_mirror.py [--dry-run] [--db PATH]
@@ -53,8 +53,7 @@ def main() -> int:
     if n < 10 and not args.force:
         print(
             f"ABORT: {db_path} contains only {n} belief row(s). That looks like "
-            "the WRONG data dir (empty clone / fresh install) — reconciling "
-            "against it would delete the real mirror rows. Point --db at the "
+            "the WRONG data dir (empty clone / fresh install). Point --db at the "
             "production memory_state.db or pass --force to override."
         )
         conn.close()
@@ -69,6 +68,11 @@ def main() -> int:
     print("mirror reconciliation " + ("(dry-run) " if args.dry_run else "") + "->")
     for k, v in stats.items():
         print(f"  {k}: {v}")
+    if stats.get("kept_mirror_only"):
+        print("  Check the IDs shown by --dry-run on the writing install. "
+              "Use Forget there to remove unwanted facts. Leave unidentified facts in place.")
+    if stats.get("errors"):
+        print("  Repair incomplete. Check the mirror connection and permissions, then review --dry-run.")
     return 1 if stats.get("errors") else 0
 
 

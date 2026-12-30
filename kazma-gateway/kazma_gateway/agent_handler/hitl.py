@@ -920,6 +920,26 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]
     return lines
 
 
+def _reminder_buttons(options: list[dict[str, Any]], lang: str, platform: str) -> list[dict[str, Any]]:
+    """The two times, short enough for WhatsApp's twenty-character buttons."""
+    from datetime import datetime
+
+    from kazma_gateway.approval_words import install_word
+
+    buttons = []
+    for option in options:
+        if option["kind"] == "cancel":
+            key = "scheduled.clarify_opt_cancel"
+            label = word(key, lang) if lang else install_word(key)
+        else:
+            when = option["label"]
+            if platform == "whatsapp":
+                when = datetime.fromisoformat(option["slots_patch"]["timing"]).strftime("%Y-%m-%d %H:%M")
+            label = word("scheduled.clarify_opt_time", lang, when=when)
+        buttons.append({**option, "label": label})
+    return buttons
+
+
 def _approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
@@ -998,6 +1018,9 @@ def _approval_prompt(
         question = ((items[0].get("question") if items else "")
                     or payload.get("message", "")) or say_key("chat.needs_clarification", lang)
         options = (items[0].get("options") if items else []) or []
+        if options and options[0].get("anchor") == "choice":
+            question = say_key("scheduled.clarify_remind_choice", lang)
+            options = _reminder_buttons(options, lang, (platform or "telegram").lower())
         question = visible_marks(str(question))[0]
         text = f"❓ {question}\n\n{say_key('gateway.hitl.choose_option', lang)}"
         from kazma_gateway.adapters.markup import semantic_markup

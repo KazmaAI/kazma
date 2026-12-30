@@ -216,7 +216,7 @@ def test_another_event_never_closes_this_one(mem, first, other, day):
     """``replaces`` naming another event: both stay, each with its own day."""
     mem.tell([event("bought", first, "2026-05-23")], f"I bought {first} on the 23rd.")
     held, refs = mem.held()
-    mem.tell([event("bought", other, day, replaces=refs[first])], f"I bought {other}.", turn=2, held=held)
+    mem.tell([event("bought", other, day, replaces=refs[first])], f"I bought {other}{' yesterday' if day else ''}.", turn=2, held=held)
     assert mem.facts() == [("bought", first), ("bought", other)]
     assert [m.get("started") for _v, m in mem.days()] == ["2026-05-23", day]
 
@@ -420,8 +420,8 @@ def test_a_day_an_older_build_put_on_the_users_fact_is_tagged_too(mem):
 
 
 @pytest.mark.parametrize(("bike", "sofa", "said", "question"), [
-    ("a road bike", "a green sofa", "I bought a road bike and a green sofa.", "What did I buy last month?"),
-    ("دراجة هوائية", "كنبة خضراء", "اشتريت دراجة هوائية و كنبة خضراء.", "شنو اشتريت الشهر الماضي؟"),
+    ("a road bike", "a green sofa", "I bought a road bike on May 16 and a green sofa on March 10.", "What did I buy last month?"),
+    ("دراجة هوائية", "كنبة خضراء", "اشتريت دراجة هوائية يوم ١٦ مايو و كنبة خضراء يوم ١٠ مارس.", "شنو اشتريت الشهر الماضي؟"),
 ])
 def test_what_i_did_last_month_is_that_months_events_only(mem, bike, sofa, said, question):
     mem.tell([event("bought", bike, "2026-05-16"), event("bought", sofa, "2026-03-10")], said, on="2026-05-20")
@@ -475,7 +475,7 @@ def test_a_planned_day_that_came_is_the_day_it_happened(mem):
 
 
 def test_told_at_no_known_time_a_day_to_come_is_not_one_that_happened(mem):
-    mem.tell([event("scheduled_event", "the jazz concert", "2199-06-07")], "I'm going to the jazz concert.", now=None)
+    mem.tell([event("scheduled_event", "the jazz concert", "2199-06-07")], "I'm going to the jazz concert on 2199-06-07.", now=None)
     meta = mem.days()[0][1]
     assert not meta.get("happened") and meta.get("planned") == "2199-06-07"
 
@@ -531,7 +531,7 @@ def test_a_day_told_of_something_held_need_not_name_it_again(mem, obj, first, sa
 @pytest.mark.parametrize(("day", "label"), [("2026-05-30", "[on 30 May 2026]"), ("2026-04", "[in Apr 2026]"),
                                             ("2005", "[in 2005]")])
 def test_a_month_or_a_year_is_said_in(mem, day, label):
-    mem.tell([event("visited", "Rome", day)], "I visited Rome.")
+    mem.tell([event("visited", "Rome", day)], f"I visited Rome in {day}.")
     assert f"{label} user visited Rome" in mem.block("Rome")
 
 
@@ -540,7 +540,7 @@ def test_what_kazma_knows_says_when_an_event_happened(mem):
 
     mem.tell([event("visited", "Rome", "2026-04"), event("bought", "a road bike", "2026-05-30"),
               event("scheduled_event", "the jazz concert", "2026-06-07")],
-             "I visited Rome, bought a road bike and have the jazz concert.")
+             "I visited Rome in April, bought a road bike yesterday and have the jazz concert on June 7.")
     listed = facts_about(mem.db, tenant_id="default", now=at("2026-06-01"))["facts"]
     when = {f["value"]: (f["when"]["kind"], f["when"]["day"]) for f in listed}
     assert when == {"Rome": ("in", "2026-04"), "a road bike": ("on", "2026-05-30"),
@@ -552,7 +552,7 @@ def test_what_kazma_knows_says_when_an_event_happened(mem):
 def test_a_corrected_event_keeps_its_day(mem):
     from kazma_core.memory.about_you import correct_fact
 
-    mem.tell([event("visited", "Rome", "2026-05-30")], "I visited Rome.")
+    mem.tell([event("visited", "Rome", "2026-05-30")], "I visited Rome yesterday.")
     bid = mem.db.execute("SELECT id FROM beliefs").fetchone()[0]
     assert correct_fact(mem.db, bid, "Florence", tenant_id="default", now=at("2026-06-01"))["ok"]
     ((value, meta),) = mem.days()
@@ -564,7 +564,7 @@ def test_memory_list_shows_an_events_day_and_lists_it_by_it(mem):
     from kazma_core.memory.memory_list import list_memories
 
     mem.tell([event("bought", "a road bike", "2026-05-16"), event("bought", "a green sofa", "2026-03-10")],
-             "I bought a road bike and a green sofa.", on="2026-06-05")
+             "I bought a road bike on May 16 and a green sofa on March 10.", on="2026-06-05")
     every = list_memories(tenant_id="default", about="bought", conn=mem.db, now=at("2026-06-15"), zone=UTC)
     assert {ln["text"]: ln["date"] for ln in every.lines} == {"user bought a road bike": "on 16 May 2026",
                                                               "user bought a green sofa": "on 10 Mar 2026"}

@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.safety.prompt_fence import format_untrusted_block
 
 from .config import DocumentConfig
@@ -217,7 +218,7 @@ class DocumentReadResult:
 def _log_retry_refusal(result: SandboxResult) -> None:
     logger.error("Parser retry refused returncode=%s timed_out=%s output_limit=%s stderr=%r stdout=%r",
                  result.returncode, result.timed_out, result.output_limit_exceeded,
-                 result.stderr[-500:], result.stdout[-500:])
+                 result.stderr[-500:], words_for_log(result.stdout))
 
 
 def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
@@ -1756,8 +1757,6 @@ class DocumentService:
                     code="parser_output_limit",
                 )
             if not result_path.is_file():
-                _debug_stderr = result.stderr[:500] if result.stderr else b"<empty>"
-                _debug_stdout = result.stdout[:500] if result.stdout else b"<empty>"
                 logger.error(
                     "[documents.service] Parser produced no result.json "
                     "(returncode=%s, timed_out=%s, output_limit=%s, "
@@ -1765,8 +1764,7 @@ class DocumentService:
                     result.returncode,
                     result.timed_out,
                     result.output_limit_exceeded,
-                    _debug_stderr,
-                    _debug_stdout,
+                    result.stderr[-500:], words_for_log(result.stdout),
                     run_dir,
                 )
                 raise DocumentSandboxError(

@@ -426,6 +426,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لا يوجد عنوان للإرسال. اضبط محادثة تيليجرام في الإعدادات.",
         "en": "No delivery address. Set a Telegram chat in Settings.",
     },
+    "scheduled.clarify_remind_choice": {
+        "ar": "أفهم كلامك بطريقتين. متى تريد أن أذكّرك؟",
+        "en": "I can read this in two ways. When should I remind you?",
+    },
+    "scheduled.clarify_opt_time": {
+        "ar": "{when}",
+        "en": "{when}",
+    },
     "scheduled.clarify_remind_when": {
         "ar": "متى تريد التذكير؟ في الذاكرة موعد قريب، فاختر الوقت المقصود.",
         "en": "When should the reminder go off? Memory holds a date nearby, so pick the time you mean.",

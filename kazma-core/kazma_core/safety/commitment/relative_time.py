@@ -482,7 +482,7 @@ def is_recurring_request(text: str | None) -> bool:
 
 
 _RE_CLOCK_EN = re.compile(
-    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?::(\d{2}))?\s*(?:o['’]clock\s*)?([ap]\.?m\b\.?|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
+    r"\b(?:at\s+|(?:tomorrow|days?|weeks?|month)\s+(?=\d\d?(?::\d\d)?\s*[ap]\.?m\b)|(?=\d\d?(?::\d\d)?\s*[ap]\.?m\.?\s+tomorrow))(\d{1,2})(?:[:.](\d{2}))?\s*(?:o['’]clock\s*)?([ap]\.?m\b\.?|in the (?:morning|afternoon|evening)|at night)?(?![\d:])", re.IGNORECASE)
 _RE_CLOCK_NAMED = re.compile(
     r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
@@ -498,6 +498,8 @@ _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
     r"((?:ال)?فجر|ص(?!\w)|الصباح|الصبح|صباحا|صباحاً|صباحًا|صباح|الظهر|العصر|مساء|مساءً|مساءا|المساء|المسا|المغرب|العشاء|العشا|الليل|بالليل|ليلا|ليلاً)?"
 )
+# «الساعة ٩ ونص», «الساعة ٩ إلا ربع»: read as 9:30 and 8:45. Before twelve stays unread, noon and night differ.
+_RE_CLOCK_PART_AR = re.compile(r"(الساع[ةه]\s+)(?!12\s*[إا]لا)(\d{1,2})\s*(?:و\s?|([إا]لا\s))(?:ال)?(ن|ر|ث)(?:صف?|بع|لث)(?!\w)")
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
 
 
@@ -511,7 +513,9 @@ def _clock_in_text(text: str | re.Match[str] | None, *, proposed: time | None = 
             hour, minute = hour - 1 or 12, 60 - minute
         marker = {"ص": "am", "م": "pm"}.get(text["period"], text["period"])
     else:
-        norm = normalize_digits(text or "")
+        part = {"ن": 30, "ر": 15, "ث": 20}
+        norm = _RE_CLOCK_PART_AR.sub(lambda m: f"{m[1]}{int(m[2]) - 1 or 12}:{60 - part[m[4]]}" if m[3] else f"{m[1]}{m[2]}:{part[m[4]]}",
+                                     normalize_digits(text or ""))
         m = _RE_CLOCK_EN.search(norm)
         if m:
             hour, minute, marker = int(m[1]), int(m[2] or 0), m[3]
@@ -870,6 +874,9 @@ class RemindResolution:
     # Phase 3: the concrete fire_at options for the clarify card. "memory_anchor"
     # = event_at − lead; "from_now" = request_at + lead. The card offers both.
     option_fire_ats: dict[str, datetime] = field(default_factory=dict)
+    # "Tomorrow" and "tomorrow morning" name a day and leave its hour open:
+    # any of these hours of that day is what was asked. None: a time was named.
+    open_hours: range | None = None
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -981,7 +988,7 @@ def _is_reminders_day(folded: str, day: str) -> bool:
     *told, between = _RE_ASKED.split(left)
     if not told:
         between = re.split(r"[.!?؟:;؛،,]", left)[-1] + "|" + _RE_ASKED.split(right)[0] if _RE_ASKED.search(right) else ""
-    between = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b", "", between)
+    between = re.sub(r"\|? ?(?:(?:at|الساعه) )?\b\d[\d:]*+(?: ?[ap]\.?m\b| o'clock| و(?:نصف?|ربع|ثلث)\b)?|\| (?:after|before|at|بعد|عقب|قبل) (?:the |my )?\w+|^er\b|\b(?:for|early|sometime|حق)\b", "", between)
     return bool(_RE_TO_ASK.fullmatch(between + " remind"))
 
 
@@ -1308,13 +1315,16 @@ def resolve_remind(
             whole_days = expr.lead.total_seconds() % 86400 == 0
             clock = _clock_in_text(timing_text) if whole_days and zone is not None else None
             part = next((beside for beside in _RE_DAY_PART.finditer(fold_for_search(timing_text)) if beside.lastindex), None) if whole_days and zone is not None else None
-            missed = part and fire_at.astimezone(zone).hour not in (range(4, 12), range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1]
+            hours = (range(4, 12), range(4, 12), range(11, 18), range(16, 24))[part.lastindex - 1] if part else range(24)
+            missed = part and fire_at.astimezone(zone).hour not in hours
             if clock is None and whole_days and zone is not None and (missed or _RE_CLOCK_NAMED.search(timing_text)):
                 res.decision, res.reason = "clarify", "a time of day was named but not understood - ask"
                 return res
             if clock is not None:
                 day = (request_at.astimezone(zone) + expr.lead).date()
                 fire_at = _to_utc(datetime.combine(day, time(*clock), tzinfo=zone)) - offset
+            elif whole_days and zone is not None and not re.search(r"hour|\bhr|\dh\b|ساع", expr.phrase):
+                res.open_hours = hours
             # check for a *relevant* unmentioned nearby event → ambiguous
             window = relevance_window if relevance_window is not None else _RELEVANCE_WINDOW
             nearby = _nearby_unmentioned_event(fire_at, memory_beliefs, window)

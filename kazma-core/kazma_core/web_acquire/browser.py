@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kazma_core.errors import redact_secrets
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.web_acquire.browser_network import BrowserNetwork
 from kazma_core.web_acquire.document import PAGE_TEXT_MAX
 from kazma_core.web_acquire.parser import parse_document
@@ -345,7 +346,7 @@ async def _render_in_job(owner, url, *, challenge, profile):
     document = await _render_once(owner, url, challenge=challenge, profile=profile)
     if document.lost and not owner._closed:
         logger.warning("[browser] the browser was lost rendering %s (%s); relaunched, the page is tried once more",
-                       url[:200], document.result.error_code)
+                       words_for_log(url), document.result.error_code)
         document = await _render_once(owner, url, challenge=challenge, profile=profile)
     return document
 

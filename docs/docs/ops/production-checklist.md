@@ -108,7 +108,7 @@ answer it generates.
 - [ ] `KAZMA_PUBLIC_URL` correct for redirects
 - [ ] HA compose / LB retains one active owner; Postgres and the complete state volume are backed up and restored together
 - [ ] Memory: tenant scoping is automatic with `KAZMA_PRODUCTION=1`, multi-user mode or Spaces enforced; set `KAZMA_MEMORY_ENFORCE_TENANT=1` to require it otherwise
-- [ ] Before `KAZMA_MEMORY_STATE_ROLE=primary`: `python scripts/reconcile_memory_mirror.py --dry-run` is clean (no dead-in-mirror rows)
+- [ ] Before switching to `KAZMA_MEMORY_STATE_ROLE=primary`, confirm that `python scripts/reconcile_memory_mirror.py --dry-run` reports no pending repairs or errors and review any retained mirror-only IDs.
 - [ ] Document catalog, job and intake tables are on `KAZMA_PG_TABLES` when the document store is on Postgres (H-13)
 
 ## Document Intelligence (if enabled)

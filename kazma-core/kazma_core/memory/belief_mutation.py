@@ -48,6 +48,7 @@ from typing import Any
 
 # The one id rule (Memory audit M02): a copy here kept a-z0-9 only.
 from kazma_core.memory.entity_resolution import slug as _slug
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -327,7 +328,7 @@ def _established_kind(
             return ptype
         if held:
             logger.info("[belief_mutate] %s %s is the user's single value: this list-labelled value is one too",
-                        subject, predicate)
+                        words_for_log(subject), words_for_log(predicate))
             return str(held[0])
         return ptype
     if ptype not in ("functional", "state"):
@@ -343,7 +344,7 @@ def _established_kind(
         return ptype
     if holds_list:
         logger.info("[belief_mutate] %s %s holds a list: writing this %s value as one more entry",
-                    subject, predicate, ptype)
+                    words_for_log(subject), words_for_log(predicate), ptype)
         return "set"
     return ptype
 
@@ -562,15 +563,20 @@ def _the_hub_in_a_shared_space(sub: str, obj: object, tenant_id: str) -> str | N
     return None
 
 
-def _refused_as_filed(sub: str, obj: object, tenant_id: str) -> str | None:
+def _refused_as_filed(sub: str, obj: object, tenant_id: str, said: float | None, private: bool) -> str | None:
     """Why the fact as filed (slugged, merges followed) is not written, else
     None: the hub in a shared space (:func:`_the_hub_in_a_shared_space`,
     asked before the mutation lock, for a writer that did not ask
-    ``speakers.Room.writing``), or a blocked subject after slugify (spaces
-    -> underscores)."""
+    ``speakers.Room.writing``), an old turn's fact that left with the member
+    (*said*), or a blocked subject after slugify (spaces -> underscores)."""
+    from kazma_core.memory.forget_journal import told_before_departure
+    from kazma_core.memory.speakers import account_of_entry
+
     hub = _the_hub_in_a_shared_space(sub, obj, tenant_id)
     if hub:
         return hub
+    if not private and said and account_of_entry(sub) and told_before_departure(sub, tenant_id, float(said)):
+        return "forgotten"
     try:
         from kazma_core.memory.hygiene import is_blocked_belief_subject
 
@@ -697,7 +703,7 @@ def mutate_belief(
         if is_blocked_belief_triple(subject, predicate, obj):
             logger.info(
                 "[belief_mutate] rejected blocked subject %r",
-                (subject or "")[:60],
+                words_for_log(subject),
             )
             return {
                 "action": "noop",
@@ -725,7 +731,7 @@ def mutate_belief(
                 "rejected": "empty_subject"}
     sub = subject_id if subject_id else _slug(subject)
     sub, obj = _canonical_ids(primary_conn, sub, obj, tenant_id=tenant_id)
-    refused = _refused_as_filed(sub, obj, tenant_id)
+    refused = _refused_as_filed(sub, obj, tenant_id, now, private)
     if refused:
         return {"action": "noop", "belief_id": "", "superseded_id": None, "rejected": refused}
     trust = _trust_weight(extraction_method, cfg)
@@ -815,7 +821,7 @@ def mutate_belief(
                     logger.info(
                         "[belief_mutate] functional_supersede predicate=%s "
                         "source=%s trust=%.2f subject=%s",
-                        pred, extraction_method, trust, sub,
+                        words_for_log(pred), extraction_method, trust, words_for_log(sub),
                     )
             except Exception:
                 pass
@@ -1485,7 +1491,7 @@ def _mutate_functional_locked(
             logger.info(
                 "[belief_mutate] blocked_supersede predicate=%s subject=%s "
                 "existing_source=%s incoming_source=%s — user fact stands",
-                pred, sub, existing_method, kw["extraction_method"],
+                words_for_log(pred), words_for_log(sub), existing_method, kw["extraction_method"],
             )
             _write_audit(
                 ops_conn, tenant_id=tenant_id, event_type="blocked_supersede",
@@ -1531,7 +1537,7 @@ def _mutate_functional_locked(
     except sqlite3.IntegrityError:
         logger.warning(
             "[belief_mutate] insert ignored after supersede close — rolling back "
-            "subject=%s pred=%s", sub, pred,
+            "subject=%s pred=%s", words_for_log(sub), words_for_log(pred),
         )
         if began:
             try:
@@ -1670,7 +1676,7 @@ def _record_earlier_statement(
             and not may_overrule(_col(prev, "extraction_method", 2), kw["extraction_method"])):
         logger.info(
             "[belief_mutate] blocked_history predicate=%s subject=%s -- a %s statement "
-            "cannot cut short a %s one", pred, sub, kw["extraction_method"],
+            "cannot cut short a %s one", words_for_log(pred), words_for_log(sub), kw["extraction_method"],
             _col(prev, "extraction_method", 2),
         )
         return _nothing({"blocked": "lower_trust_source"})
@@ -1847,7 +1853,7 @@ def _mutate_set(
         )
     except sqlite3.IntegrityError:
         logger.warning(
-            "[belief_mutate] set-append insert ignored subject=%s pred=%s", sub, pred
+            "[belief_mutate] set-append insert ignored subject=%s pred=%s", words_for_log(sub), words_for_log(pred)
         )
         return {"action": "noop", "belief_id": "", "superseded_id": None, "blocked": "insert_ignored"}
     bid = str(state_after.get("id") or bid)

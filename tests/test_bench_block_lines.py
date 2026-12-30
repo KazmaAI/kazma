@@ -259,7 +259,8 @@ def test_the_turn_tools_are_read_beside_the_verdicts(lme, tmp_path, monkeypatch)
     assert held["arguments_kept"] == 1
     # A call's kind is kept, never its words.
     assert "the secret words" not in json.dumps(held)
-    assert held["results"][1]["calls"] == [{"tool": "memory_search", "arguments": ["query"], "found": 0}]
+    assert held["results"][1]["calls"] == [{"tool": "memory_search", "arguments": ["query"], "characters": 0,
+                                            "error": False, "refused": False, "matching_ids": None, "new_passages": None}]
     run = tmp_path / "answers.json"
     run.write_text(json.dumps({"split": "dev", "judge": "judge-a", "conditions": ["kazma", "kazma_turn"],
                                "results": rows}), encoding="utf-8")

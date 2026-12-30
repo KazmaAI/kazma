@@ -15,7 +15,6 @@ from kazma_core.agent.raw_document_guard import raw_document_refusal
 from kazma_core.agent.graph_helpers import (
     _hitl_message_parts,
     _resolve_tool_timeout,
-    _summarize_args_for_hitl,
     truncate_tool_result,
 )
 from kazma_core.agent.state import (
@@ -25,6 +24,7 @@ from kazma_core.agent.state import (
     ToolResult,
 )
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.observability.log_words import args_for_log, error_for_log, words_for_log
 from kazma_core.spaces.scope import require_space_id, space_of_state
 from kazma_core.summarizer import _normalize_msg
 
@@ -215,7 +215,7 @@ async def _refuse_unrunnable_calls(
         if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
             if reason:
-                logger.info("[ToolWorker] %s refused before approval: %s", name, reason[:120])
+                logger.info("[ToolWorker] %s refused before approval: %s", name, words_for_log(reason))
                 refused.append(ToolResult(
                     tool_call_id=str(tc.get("id") or ""),
                     name=name,
@@ -251,6 +251,7 @@ def _commitment_resolve_gate(
     *,
     allow_interrupt: bool = True,
     asked: list[int] | None = None,
+    choice_words: list[str] | None = None,
 ) -> tuple[list[PendingToolCall], list[ToolResult]]:
     """Phase 2.5 (SRP): the semantic commitment gate, extracted from
     tool_worker_node for independent testing + cleaner separation of policy
@@ -361,8 +362,7 @@ def _commitment_resolve_gate(
                         logger.error(
                             "[ToolWorker] semantic authz crashed for %s: %s",
                             _tname,
-                            _exc,
-                            exc_info=True,
+                            error_for_log(_exc),
                         )
                         _block_unhealthy(_tname, _tc.get("id"))
                         continue
@@ -415,15 +415,6 @@ def _commitment_resolve_gate(
                 else:
                     _kept.append(_tc)
             pending = _kept
-
-    # Audit H-14: Filter out superseded/dropped tool calls before commitment clarify
-    if semantic_hold:
-        active_ids = {str(tc.get("id") or "") for tc in pending}
-        if active_ids:
-            semantic_hold = [
-                (tc, dec) for tc, dec in semantic_hold
-                if str(tc.get("id") or "") in active_ids or not tc.get("id")
-            ]
 
     # Proposal check: a publish tool runs only if the resolver above verified
     # it against a stored proposal in this pass. That is the designed route
@@ -529,6 +520,10 @@ def _commitment_resolve_gate(
                             else f"{len(_items)} actions need clarification"),
             }
             # Who answers it (Spaces S2-05): this function runs in a thread.
+            if _items[0]["question_kind"] == "remind_when":
+                from kazma_core.safety.card_notes import card_language
+
+                _sem_payload["card_lang"] = card_language(_user_text)
             _sem_payload.update(_whose_card(_tc["name"] for _tc, _ in semantic_hold))
             if asked is not None:
                 asked[0] += 1
@@ -578,6 +573,8 @@ def _commitment_resolve_gate(
                         _record_terminal("clarify_expired")
                     else:
                         _tc["arguments"] = {**(_tc.get("arguments") or {}), **_patch}
+                        if choice_words is not None and _opt.get("kind") == "remind_at":
+                            choice_words.append(f"The user chose {_patch['timing']} for the reminder.")
                         pending.append(_tc)
                 else:
                     semantic_blocked.append(ToolResult(
@@ -1301,8 +1298,10 @@ async def tool_worker_node(
         # to_thread copies -- the way a sync node's interrupt runs in a
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
+        choice_words: list[str] = []
         pending, semantic_blocked = await asyncio.to_thread(
-            _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked
+            _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
+            choice_words=choice_words,
         )
         semantic_blocked = [*preflight_refused, *semantic_blocked]
 
@@ -1616,11 +1615,9 @@ async def tool_worker_node(
                 _tier = get_tool_tier(tc["name"])
             except Exception:
                 _tier = "unknown"
-            from kazma_core.observability.log_words import args_for_log
-
             logger.info(
                 "[ToolWorker] exec name=%s tier=%s args=%s",
-                tc["name"], _tier, args_for_log(_args, _summarize_args_for_hitl(_args)),
+                tc["name"], _tier, args_for_log(_args),
             )
             # Workbench activity. LangGraph emits no on_tool_* for this
             # worker (it calls the registry directly, not a LangChain tool
@@ -1728,7 +1725,7 @@ async def tool_worker_node(
 
                     _unknown_answers.append(await asyncio.to_thread(_said_unknown))  # the catalog, the plan
                     state["error_message"] = "\n\n".join(_unknown_answers)
-                    logger.error("[ToolWorker] effect withheld for %s: %s", tc["name"], _note)
+                    logger.error("[ToolWorker] effect withheld for %s: %s", tc["name"], error_for_log(exc))
                 else:
                     logger.error(
                         "[ToolWorker] %s timed out after %.0fs — returning tool error",
@@ -2279,8 +2276,7 @@ async def tool_worker_node(
             for tc, outcome in zip(safe_tools, gathered):
                 if isinstance(outcome, BaseException):
                     logger.error(
-                        "[ToolWorker] tool %s raised: %s", tc.get("name"), outcome,
-                        exc_info=True,
+                        "[ToolWorker] tool %s raised: %s", tc.get("name"), error_for_log(outcome),
                     )
                     results.append(
                         ToolResult(
@@ -2534,6 +2530,12 @@ async def tool_worker_node(
                 approval_tools, results, approved=bool(approved),
                 approved_ids=approved_ids, mode=approval_mode,
             ))
+        if choice_words:
+            if not approval_tools:
+                from kazma_core.turn_notes import TURN_NOTE_KINDS
+
+                tool_messages.append({"role": "system", "content": TURN_NOTE_KINDS["approval_scope"][0]})
+            tool_messages[-1]["content"] += "\n" + "\n".join(choice_words)
 
         # Soft research-depth gate + R4 pipeline prefer (nudge once each)
         try:

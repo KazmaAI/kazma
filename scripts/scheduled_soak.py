@@ -418,7 +418,7 @@ class _LogTally(logging.Handler):
         text = msg
         if record.exc_info and record.exc_info[1] is not None:
             text += f" {record.exc_info[1]}"
-        if "database is locked" in text:
+        if "database is locked" in text or "SQLITE_BUSY" in text:  # the log names an error by its kind and code
             self.locked += 1
             if "ended with an error" in msg:
                 self.locked_fires += 1

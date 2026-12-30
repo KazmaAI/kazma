@@ -27,7 +27,7 @@ CHAT_JS = ROOT / "kazma-ui/kazma_ui/static/js/chat.js"
 FMT_JS = ROOT / "kazma-ui/kazma_ui/static/js/locale_format.js"
 
 
-def _options(zone="Asia/Kuwait"):
+def _options(zone="Asia/Kuwait", *, choice=False):
     from zoneinfo import ZoneInfo
 
     from kazma_core.safety.commitment.authorize import _build_remind_clarify_options
@@ -35,7 +35,7 @@ def _options(zone="Asia/Kuwait"):
     a = datetime(2026, 10, 14, 6, 0, tzinfo=UTC)
     b = datetime(2026, 10, 14, 15, 0, tzinfo=UTC)
     return _build_remind_clarify_options(
-        SimpleNamespace(option_fire_ats={"memory_anchor": a, "from_now": b}),
+        SimpleNamespace(option_fire_ats={"earlier": a, "later": b} if choice else {"memory_anchor": a, "from_now": b}),
         zone=ZoneInfo(zone), zone_name=zone)
 
 
@@ -80,8 +80,9 @@ def _js_functions(src: str) -> str:
     return "\n".join(out)
 
 
+@pytest.mark.parametrize("choice", [False, True])
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_the_page_words_the_card_with_date_time_and_zone(tmp_path, lang) -> None:
+def test_the_page_words_the_card_with_date_time_and_zone(tmp_path, lang, choice) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
@@ -99,15 +100,19 @@ def test_the_page_words_the_card_with_date_time_and_zone(tmp_path, lang) -> None
         "vm.runInContext(`function ti(k,f){var v=window.CHAT_I18N[k];return (v!=null&&String(v)!=='')?String(v):(f||k);}"
         "function tiFmt(k,f,vars){var s=ti(k,f);Object.keys(vars||{}).forEach(function(x){s=s.split('{'+x+'}').join(String(vars[x]));});return s;}`,ctx);\n"
         f"vm.runInContext({json.dumps(fns)},ctx);\n"
-        f"const opts={json.dumps(_options())};\n"
-        "const out={q:vm.runInContext('semanticQuestion',ctx)({question_kind:'remind_when',question:'diag'}),"
+        f"const opts={json.dumps(_options(choice=choice))};\n"
+        "const out={q:vm.runInContext('semanticQuestion',ctx)({question_kind:'remind_when',question:'diag',options:opts}),"
         "labels:opts.map(o=>vm.runInContext('semanticOptionLabel',ctx)(o))};\n"
         "process.stdout.write(JSON.stringify(out));\n",
         encoding="utf-8")
     proc = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["q"] != "diag" and out["q"] == bridge["clarify_remind_when"]
+    assert out["q"] != "diag" and out["q"] == bridge["clarify_remind_choice" if choice else "clarify_remind_when"]
+    if choice:
+        assert out["q"] == QUESTIONS[lang]
+        assert out["labels"][-1] == bridge["clarify_opt_cancel"]
+        assert all("2026" in label and "14" in label and "(" not in label for label in out["labels"][:2])
     remind = out["labels"][:2]
     assert remind[0] != remind[1]
     for label in remind:
@@ -125,3 +130,23 @@ def test_the_cancel_card_words_its_jobs(tmp_path) -> None:
     assert "question_kind=\"cancel_which\"" in Path(
         ROOT / "kazma-core/kazma_core/safety/commitment/authorize.py").read_text(encoding="utf-8")
     assert callable(_resolve_cancel_job_act)
+
+
+QUESTIONS = {"en": "I can read this in two ways. When should I remind you?",
+             "ar": "أفهم كلامك بطريقتين. متى تريد أن أذكّرك؟"}
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_telegram_time_choice(lang):
+    from kazma_gateway.agent_handler.hitl import _build_approval_prompt
+
+    item = {"question_kind": "remind_when", "question": "diag", "options": _options(choice=True)}
+    payload = {"kind": "semantic_clarify", "items": [item], "card_lang": lang}
+    prompt = _build_approval_prompt(payload, "t", platform="telegram")
+    assert QUESTIONS[lang] in prompt["text"] and QUESTIONS[{"en": "ar", "ar": "en"}[lang]] not in prompt["text"]
+    assert [row[0]["text"] for row in prompt["markup"]["inline_keyboard"]] == [
+        "2026-10-14 09:00 Asia/Kuwait", "2026-10-14 18:00 Asia/Kuwait",
+        "لا تجدوله" if lang == "ar" else "Don't schedule it"]
+    whatsapp = _build_approval_prompt(payload, "t", platform="whatsapp")
+    assert [label for _, label in whatsapp["markup"]["buttons"][:2]] == [
+        "2026-10-14 09:00", "2026-10-14 18:00"]

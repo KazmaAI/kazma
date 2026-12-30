@@ -27,6 +27,7 @@ import asyncio
 import base64
 import errno
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -164,6 +165,7 @@ class _ServerPlace:
 
     url: str
     own_network: bool
+    addresses: tuple[str, ...] = ()
 
 
 def _origin(url: str) -> tuple[str, str, int | None] | None:
@@ -188,13 +190,17 @@ def _same_origin(url: str, other: str) -> bool:
 
 
 async def _server_place(resource_url: str) -> _ServerPlace:
-    from kazma_core.security.ssrf import resolves_to_own_network
+    from kazma_core.security.ssrf import checked_server_addresses, own_network_ip
+    from kazma_core.web_acquire.dns_worker import validate_public_url
+    from kazma_core.web_acquire.result import AcquisitionError
 
     if _origin(resource_url) is None:
         raise MCPOAuthError("The MCP server's address is not an http(s) URL")
-    # A DNS lookup: off the loop.
-    own = await asyncio.to_thread(resolves_to_own_network, resource_url)
-    return _ServerPlace(url=resource_url, own_network=own)
+    try:
+        ips = tuple(await validate_public_url(resource_url, validator=checked_server_addresses))
+    except (ValueError, OSError, AcquisitionError) as exc:
+        raise MCPOAuthError("Could not reach the MCP server address") from exc
+    return _ServerPlace(resource_url, all(own_network_ip(ipaddress.ip_address(ip)) for ip in ips), ips)
 
 
 def _check_address(url: str, place: _ServerPlace, what: str) -> None:
@@ -218,22 +224,28 @@ async def _oauth_request(
     *,
     data: dict[str, Any] | None = None,
     json_body: Any = None,
+    initial: bool = False,
 ) -> httpx.Response:
     """One OAuth request, with no redirect followed (see the rules above)."""
     from kazma_core.security.pinned_request import AnswerTooLarge, pinned_request
-    from kazma_core.security.ssrf import SSRFError
+    from kazma_core.security.ssrf import SSRFError, own_network_addresses
+    from kazma_core.security.ssrf_pin import PinHostAsyncTransport
     from kazma_core.web_acquire.http import read_response_capped
     from kazma_core.web_acquire.result import AcquisitionError
 
     _check_address(url, place, what)
     headers = {"Accept": "application/json"}
+    checked = place.addresses if initial and _same_origin(url, place.url) else None
     try:
         if place.own_network and _same_origin(url, place.url):
-            # The owner's own server, on their own machine or network: its
-            # private address is the point. Its origin only, never a redirect.
+            ips = checked or await asyncio.to_thread(own_network_addresses, url)
+            if not ips:
+                raise MCPOAuthError(f"Could not reach the {what} on your network")
+            transport = PinHostAsyncTransport({httpx.URL(url).raw_host.decode(): ips[0]},
+                                              alternatives=ips[1:], own=True, verify=shared_ssl_context())
             async with httpx.AsyncClient(
                 timeout=_HTTP_TIMEOUT_S, follow_redirects=False, trust_env=False,
-                verify=shared_ssl_context(),
+                verify=shared_ssl_context(), transport=transport,
             ) as http:
                 async with http.stream(method, url, headers=headers, data=data, json=json_body) as raw:
                     answer, _text, truncated = await read_response_capped(raw, _MAX_ANSWER_BYTES)
@@ -242,7 +254,7 @@ async def _oauth_request(
             return answer
         return await pinned_request(
             method, url, headers=headers, data=data, json_body=json_body,
-            timeout=_HTTP_TIMEOUT_S, max_bytes=_MAX_ANSWER_BYTES,
+            timeout=_HTTP_TIMEOUT_S, max_bytes=_MAX_ANSWER_BYTES, checked_public_ips=checked,
         )
     except MCPOAuthError:
         raise
@@ -252,7 +264,7 @@ async def _oauth_request(
         raise MCPOAuthError(
             f"The {what} is not a public address Kazma may ask ({type(exc).__name__})"
         ) from exc
-    except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+    except (httpx.HTTPError, ValueError, OSError) as exc:
         raise MCPOAuthError(f"Could not reach the {what} ({type(exc).__name__})") from exc
 
 
@@ -363,6 +375,7 @@ async def discover_auth_requirements(
 
         {
             "resource_metadata_url": str,
+            "own_network": bool,
             "issuer": str,
             "outage": bool,
             "authorization_endpoint": str,
@@ -389,7 +402,7 @@ async def discover_auth_requirements(
              f"/.well-known/oauth-protected-resource{suffix}", "", "", "")
         )
 
-    r = await _oauth_request("GET", resource_meta_url, place, "OAuth resource metadata address")
+    r = await _oauth_request("GET", resource_meta_url, place, "OAuth resource metadata address", initial=True)
     if r.status_code != 200:
         raise MCPOAuthError(
             f"OAuth resource metadata not found at {resource_meta_url} "
@@ -445,6 +458,7 @@ async def discover_auth_requirements(
     challenge_scopes = (params.get("scope") or "").split()
     return {
         "resource_metadata_url": resource_meta_url,
+        "own_network": place.own_network,
         "issuer": issuer,
         "outage": as_meta["outage"],
         "authorization_endpoint": endpoints["authorization_endpoint"] or "",
@@ -571,10 +585,10 @@ async def start_oauth_flow(
             "aiohttp is required for MCP OAuth login callbacks"
         ) from exc
 
-    place = await _server_place(resource_url)
     endpoints = await discover_auth_requirements(
         resource_url, www_authenticate=www_authenticate
     )
+    place = _ServerPlace(resource_url, endpoints.get("own_network", False))
     if not endpoints.get("registration_endpoint"):
         raise MCPOAuthError(
             "Authorization server does not support dynamic client registration"
@@ -858,14 +872,15 @@ async def _refresh(pending_record: dict[str, Any]) -> dict[str, Any] | None:
     resource_url = pending_record["resource_url"]
     endpoints = await discover_auth_requirements(resource_url)
     if not _same_service(pending_record, endpoints):
-        if endpoints.get("outage"):
+        if endpoints.get("outage") and pending_record["issuer"].rstrip("/") == endpoints["issuer"].rstrip("/"):
             raise MCPOAuthError("The sign-in service did not answer in full")
         raise _SignInRequired(endpoints["issuer"])
     # The refresh token goes only where discovery allows a token request:
     # an https public address on the issuer's origin (or the owner's own
     # server), pinned, never a redirect.
+    place = _ServerPlace(resource_url, endpoints.get("own_network", False))
     r = await _oauth_request(
-        "POST", endpoints["token_endpoint"], await _server_place(resource_url), "token endpoint",
+        "POST", endpoints["token_endpoint"], place, "token endpoint",
         data={
             "grant_type": "refresh_token",
             "refresh_token": pending_record["refresh_token"],

@@ -32,6 +32,7 @@ from typing import Any
 from kazma_core.background import spawn_background
 from kazma_core.db import availability
 from kazma_core.memory.local_model import WaitForLocal
+from kazma_core.observability.log_words import words_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ _BACKOFF_MAX_SEC = 3600.0
 #: Task types that write what a user said into memory. They have slots of
 #: their own: a pg_dump or a restic check never holds up a user's turn
 #: (Memory audit M13). Everything else is maintenance.
-MEMORY_LANE = frozenset({"post_turn_memory", "micro_consolidation", "entity_merge", "topic_summary_rebuild"})
+MEMORY_LANE = frozenset({"post_turn_memory", "turn_lesson", "micro_consolidation", "entity_merge", "topic_summary_rebuild"})
 
 
 #: A task that failed because Postgres is away is tried again after this, its
@@ -97,7 +98,7 @@ def _report_dead_letters(task_types: list[str], error: str | None) -> None:
     logger.warning(
         "[task_queue] %d memory task(s) gave up after their last attempt (%s): %s -- kept as dead "
         "letters until retried or cleared on the Memory page",
-        len(task_types), ", ".join(sorted(set(task_types))), (error or "")[:200],
+        len(task_types), ", ".join(sorted(set(task_types))), words_for_log(error),
     )
     from kazma_core.memory import quality_watch
 
@@ -134,7 +135,7 @@ _HANDLERS: dict[str, TaskHandler] = {}
 #: * it names its tenant (``tenant_id`` in the payload);
 TENANT_TASKS = frozenset({
     "macro_sleep", "entity_merge", "global_reconsolidation", "post_turn_memory",
-    "topic_summaries", "nightly_export",
+    "topic_summaries", "nightly_export", "turn_lesson",
 })
 #: * it names the row it works on, and that row's tenant is its space
 #:   (task type -> the table and the payload key of the row's id);
@@ -148,8 +149,8 @@ ROW_NAMED_TASKS: dict[str, tuple[str, str]] = {
 #: space's maker. Those that call a model (:data:`_PERSON_MODEL_TASKS`)
 #: wait while the person is disabled or past their daily limit, and are not
 #: run for a person who left the space.
-_PERSON_TASKS = frozenset({"post_turn_memory", "micro_consolidation"})
-_PERSON_MODEL_TASKS = frozenset({"micro_consolidation"})
+_PERSON_TASKS = frozenset({"post_turn_memory", "turn_lesson", "micro_consolidation"})
+_PERSON_MODEL_TASKS = frozenset({"micro_consolidation", "turn_lesson"})
 #: How long a person's task waits before it is asked again.
 _PERSON_WAIT_S = 900.0
 #: * it is the install's own work: whole stores, no space's content.
@@ -372,6 +373,7 @@ def enqueue_task(
     payload: dict[str, Any],
     *,
     max_attempts: int | None = None,
+    wait: str | None = None,
     space: str | None = None,
 ) -> str | None:
     """Enqueue a durable task. Returns the task id, or None on failure.
@@ -402,10 +404,11 @@ def enqueue_task(
                 max_attempts = 6 if task_type in MEMORY_LANE else 3
             conn.execute(
                 """INSERT INTO memory_task_queue
-                   (id, task_type, payload_json, status, max_attempts, created_at, updated_at, claim_space)
-                   VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)""",
+                   (id, task_type, payload_json, status, max_attempts, created_at, updated_at, claim_space,
+                    next_attempt_at, error_log) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)""",
                 (tid, task_type, json.dumps(payload, ensure_ascii=False), max_attempts, now, now,
-                 _claim_space_of(payload, space)),
+                 _claim_space_of(payload, space), now + _PERSON_WAIT_S if wait else None,
+                 "waits: " + wait if wait else None),
             )
             conn.commit()
             # Nudge the worker to wake up and poll. enqueue_task may be called

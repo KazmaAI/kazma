@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.memory.own_words import own_words
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -50,10 +51,6 @@ __all__ = [
 # KAZMA_AUTO_STORE_BELIEFS env (plan §2.3 #10).
 
 _CONSERVATIVE_CONF_THRESHOLD = 0.7
-
-# resolve_entity outcomes that mean "this name is an existing entity".
-_RESOLVED_ONTO_EXISTING = frozenset({"exact_match", "auto_merge"})
-
 
 def _names_an_entity(conn: Any, text: str, *, tenant_id: str) -> bool:
     """True when one of *tenant_id*'s entities has *text* as its id or display name."""
@@ -423,7 +420,7 @@ async def _llm_extract(
     except WaitForLocal:
         raise
     except Exception as exc:  # noqa: BLE001 - no client, or no answer: retry later
-        logger.warning("[belief_extract] LLM extraction call failed: %s", exc)
+        logger.warning("[belief_extract] LLM extraction call failed: %s", error_for_log(exc))
         return None, True
     try:
         if hasattr(raw, "content"):
@@ -445,7 +442,7 @@ async def _llm_extract(
             logger.info("[belief_extract] %d facts in one reply: the first %d are kept", len(beliefs), _MAX_BELIEFS)
         return beliefs[:_MAX_BELIEFS], False
     except (ValueError, TypeError, AttributeError) as exc:  # an unusable answer: nothing to learn
-        logger.warning("[belief_extract] LLM extraction answer unusable: %s", exc)
+        logger.warning("[belief_extract] LLM extraction answer unusable: %s", error_for_log(exc))
         return None, False
 
 
@@ -479,8 +476,7 @@ def _sanitize_belief(b: dict[str, Any]) -> dict[str, Any] | None:
 
         if is_blocked_belief_triple(subject, predicate, obj):
             logger.info(
-                "[belief_extract] rejected blocked subject: %.60s",
-                subject,
+                "[belief_extract] rejected blocked subject: %s", words_for_log(subject),
             )
             return None
     except Exception:
@@ -491,7 +487,7 @@ def _sanitize_belief(b: dict[str, Any]) -> dict[str, Any] | None:
     # be shown to every later turn (the framework audit's F10).
     triple = f"{subject} {predicate} {obj}"
     if is_override_delta is not None and (is_override_delta(triple) or _carries_injection(triple)):
-        logger.warning("[belief_extract] rejected injection-like belief: %.60s", obj)
+        logger.warning("[belief_extract] rejected injection-like belief: %s", words_for_log(obj))
         return None
     try:
         confidence = max(0.0, min(1.0, float(b.get("confidence", 0.5))))
@@ -599,7 +595,8 @@ def _who_is_meant(raw_beliefs: list[dict[str, Any]], held: list[dict[str, Any]] 
         said, theirs = str(fact.get("subject") or "").strip(), shown.get(_ref_of(fact))
         if not said or not theirs or said == theirs or "user" in (said.casefold(), theirs) or is_member_entry(theirs):
             continue
-        if people.member_named(said) is not None:
+        # Even an ambiguous member name must stay as written.
+        if people.matching_members(said):
             continue
         if slug(said) == theirs:
             out[slug(said)] = theirs
@@ -730,7 +727,7 @@ def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "
     old = str(entry["object"] or "")
     same = same_thing(old, str(clean["object"]))
     event = is_event_name(entry["predicate"]) or is_event_name(clean["predicate"])
-    if held == told:
+    if held == told and (held or not clean.get("unsupported_on")):
         return same or not event or puts_right(user_text, old) or not says_once_more(user_text)
     if not held or not told:
         if not event:
@@ -755,8 +752,7 @@ def _came_to_pass(entry: dict[str, Any], clean: dict[str, Any]) -> bool:
     ("I'm attending it on the 10th")."""
     from kazma_core.memory.event_text import is_event_name
 
-    return bool(entry["meta"].get("planned")) and is_event_name(clean["predicate"]) and not (
-        clean.get("day") or {}).get("planned")
+    return bool(entry["meta"].get("planned") and clean.get("completed_event") and is_event_name(clean["predicate"]))
 
 
 def _keep_the_day(entry: dict[str, Any], clean: dict[str, Any], method: str, user_text: str = "") -> None:
@@ -993,31 +989,39 @@ def _read_days(clean: dict[str, Any], said_at: float | None, user_text: str = ""
     told now: a day to come is never one that happened, and a name that says
     it happened ("bought") keeps a day to come only as a plan the user told
     ("I'm going to the concert tomorrow", read as attended:
-    ``time_words.says_to_come``); one they did not say is the model's working
+    ``time_words.event_date``); one they did not say is the model's working
     out (the wrong year of "Black Friday")."""
     from kazma_core.memory.event_text import is_event_name, own_text
     from kazma_core.memory.fact_names import names_one_value
-    from kazma_core.memory.time_words import says_to_come
+    from kazma_core.memory.time_words import event_date
 
     since, on = clean.pop("since", None), clean.pop("on", None)
     clean["day"] = {}
-    if clean.get("ended") or not (since or on):
+    happens = is_event_name(clean["predicate"])
+    if clean.get("ended") or not (on or since or happens):
         return
     zone = _turn_zone()
     at = time.time() if said_at is None else said_at
     since = _started_on(since, at, zone)
-    happens = is_event_name(clean["predicate"])
     if on and (names_one_value(clean["subject"], clean["predicate"])
                or (clean["predicate_type"] in ("functional", "state") and not happens)):
         since, on = since or _started_on(on, at, zone), None
     clean["day"] = {"started": since} if since else {}
-    if not on:
+    if not on and not (happens and clean["predicate_type"] == "set"):
+        return
+    kind, supported = event_date(own_text(user_text), on or "", said_on_iso(at, zone),
+                                 clean["predicate"], str(clean.get("object") or ""))
+    clean["denied_event"] = kind == "denied" and bool(on or not clean.get("replaces"))
+    clean["completed_event"] = kind == "happened"
+    if not on or clean["denied_event"]:
         return
     clean["event"], clean["predicate_type"] = True, "set"
-    if _started_on(on, at, zone):
-        clean["day"] = {"started": on, "happened": True}
-    elif not happens or says_to_come(own_text(user_text), on, said_on_iso(at, zone)):
-        clean["day"]["planned"] = on
+    if supported and clean["completed_event"]:
+        clean["day"] = {"started": supported, "happened": True}
+    elif kind == "planned":
+        clean["day"]["planned"] = supported
+    else:
+        clean["unsupported_on"] = on
 
 
 def _in_users_words(value: str, user_text: str, told_before: str = "", day: str = "",
@@ -1040,6 +1044,8 @@ def _the_users_day(clean: dict[str, Any], user_text: str) -> bool:
     from kazma_core.memory.time_words import says_today_or_yesterday
 
     day, said_on, dropped = clean["day"], clean.get("said_on"), False
+    if clean.get("unsupported_on"):
+        dropped = days_elsewhere(clean["unsupported_on"], user_text, said_on)
     for key in ("started", "planned"):
         if day.get(key) and days_elsewhere(day[key], user_text, said_on):
             clean["day"] = day = {k: v for k, v in day.items() if k not in (key, "happened")}
@@ -1239,6 +1245,7 @@ async def extract_and_apply_beliefs(
     ignore_filler: bool = False,
     said_by: str | None = None,
     turn_uid: str = "",
+    now: float | None = None, outside: list[str] | None = None, not_again: set[tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """ASYNC extraction pipeline — turns conversation into bi-temporal beliefs.
 
@@ -1258,7 +1265,8 @@ async def extract_and_apply_beliefs(
     """
     tenant_id = space_named_or_bound(tenant_id)
     raw_beliefs, stats = await extract_beliefs_for_turn(
-        user_text, assistant_text, use_llm=use_llm, ignore_filler=ignore_filler
+        user_text, assistant_text, use_llm=use_llm, ignore_filler=ignore_filler,
+        said_on=said_on_iso(now, await asyncio.to_thread(_turn_zone)) if now else None,
     )
     if not raw_beliefs:
         return stats
@@ -1277,6 +1285,7 @@ async def extract_and_apply_beliefs(
         tenant_id=tenant_id,
         cfg=cfg,
         extraction_method=extraction_method,
+        now=now, outside=outside, not_again=not_again,
         user_text=user_text,
         said_by=said_by,
         # The turn's reply; no turn before is known here.
@@ -1847,7 +1856,9 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
                                    previous=previous)
     if method is None:
         return None
-    _read_days(clean, now, user_text)
+    _read_days(clean, now or None, user_text)  # 0: told at no known time
+    if clean.get("denied_event"):
+        return None
     clean["told_at"] = now
     clean["said_on"] = said_on_iso(time.time() if now is None else now, _turn_zone())
     pasted_day = bool(user_text) and _the_users_day(clean, user_text)
@@ -2041,14 +2052,9 @@ def _apply_beliefs_to_v2(
                           now=now, session_id=session_id, turn=turn, user_text=user_text, stats=stats,
                           turn_uid=turn_uid)
             continue
-        # Resolve entities through the 3-tier cascade (Tier-2 vector active).
         # Payload objects (status strings, paths) must NOT be minted as
         # concept entities — that mint made write-time payload detection
         # fail and left leaf subjects unanchored (audit follow-up).
-        # A name that resolves onto an existing entity (an alias, or a vector
-        # merge) is filed under THAT entity's id: the merge records only an
-        # alias, so a fact stored under the raw name matched no entity and
-        # the merged concept never gained it.
         subject_id: str | None = None
         try:
             from kazma_core.memory.ego_anchor import (
@@ -2067,7 +2073,7 @@ def _apply_beliefs_to_v2(
                     entity_type="concept", tenant_id=tenant_id, cfg=cfg,
                     candidate_vectors=candidate_vecs, query_vector=sub_vec,
                 )
-                if sub_res.get("action") in _RESOLVED_ONTO_EXISTING:
+                if sub_res.get("action") == "exact_match":
                     subject_id = sub_res.get("canonical_id") or None
             # An object is an entity only beside a subject that is one: a
             # link needs two ends, and "<path> mentions install" would mint
@@ -2089,7 +2095,7 @@ def _apply_beliefs_to_v2(
                 )
                 merged_onto = obj_res.get("canonical_id") or ""
                 if (
-                    obj_res.get("action") in _RESOLVED_ONTO_EXISTING
+                    obj_res.get("action") == "exact_match"
                     and merged_onto
                     and not _names_an_entity(primary_conn, clean["object"], tenant_id=tenant_id)
                 ):
@@ -2184,7 +2190,7 @@ def extract_and_apply_beliefs_sync(
     now: float | None = None,
     private: bool = False,
     said_by: str | None = None,
-    outside: list[str] | None = None,
+    outside: list[str] | None = None, not_again: set[tuple[str, ...]] | None = None,
     turn_uid: str = "",
 ) -> dict[str, Any]:
     """SYNC extraction pipeline (heuristic only — NO LLM, NO httpx).
@@ -2232,5 +2238,5 @@ def extract_and_apply_beliefs_sync(
         private=private,
         user_text=user_text,
         said_by=said_by,
-        outside=outside,
+        outside=outside, not_again=not_again,
     )

@@ -48,6 +48,8 @@ import time
 import uuid
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -379,7 +381,7 @@ def _insert(
     )
     _prune(conn, tenant, when)
     conn.commit()
-    logger.info("[memory] %s of the user's fact recorded: %s %s (change %s)", kind, subject, predicate, change_id)
+    logger.info("[memory] %s of the user's fact recorded: %s %s (change %s)", kind, words_for_log(subject), words_for_log(predicate), change_id)
     return change_id
 
 

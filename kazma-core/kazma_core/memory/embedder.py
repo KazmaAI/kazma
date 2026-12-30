@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from kazma_core.observability.log_words import error_for_log
 from kazma_core.provider_endpoints import ENDPOINTS
 from kazma_core.providers import get_base_url
 
@@ -668,7 +669,7 @@ class OpenAICompatibleEmbedder:
                 else:
                     period = self.breaker.failure(f"encode failed: {exc}")
                     logger.warning("[Embedder:openai-compatible] encode failed: %s; next try in %.0f s",
-                                   exc, period)
+                                   error_for_log(exc), period)
                     return []
         self.breaker.success()
         # Cache store — only successful (non-empty) results, so a transient
@@ -697,7 +698,7 @@ class OpenAICompatibleEmbedder:
             for item in sorted(data["data"], key=lambda d: d.get("index", 0)):
                 results.append(item["embedding"])
         except Exception as exc:
-            logger.warning("[Embedder:openai-compatible] batch encode failed: %s", exc)
+            logger.warning("[Embedder:openai-compatible] batch encode failed: %s", error_for_log(exc))
             results = [[] for _ in texts]
         return results
 

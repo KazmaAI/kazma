@@ -34,7 +34,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 _M = "kazma-core/kazma_core/memory/"
 _UI = "kazma-ui/kazma_ui/"
-_TOOLS = "kazma-core/kazma_core/agent/tool_builtins/memory.py"
 
 # ── 1. a write names its speaker ─────────────────────────────────────────
 
@@ -65,11 +64,7 @@ _UPDATE_RE = re.compile(r"UPDATE\s+beliefs\s+SET\b", re.IGNORECASE)
 UNASKED = {
     (_UI + "memory_api.py", "_link_entities_sync._restore_link"):
         "the undo of the fact this request itself just wrote",
-    (_UI + "memory_api.py", "_merge_entities_sync"):
-        "rewires an entity's facts after entity_protection.merge_refusal, which refuses a member's entry "
-        "and a shared space's hub as the target; a member's entry is never a source (core)",
-    (_TOOLS, "register_memory_tools._mem_merge_entities"):
-        "the same merge, by the same merge_refusal",
+    (_UI + "memory_api.py", "approve_proposal.restore_join"): "the undo of the join this request just made",
 }
 
 # ── 3. an in-place label is the writer helper's ──────────────────────────

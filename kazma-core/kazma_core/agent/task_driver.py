@@ -191,12 +191,14 @@ async def drive_turn(
     # A new turn is named here, whatever mouth it came through: its user
     # message keeps the id its surface gave it, or gets one.
     from kazma_core.agent.turn_identity import open_turn
+    from kazma_core.memory.local_model import begin_turn
 
     from kazma_core.safety import file_task, task_grants
 
     opened = open_turn(graph_input)
     if opened:
         file_task.opened(thread_id, graph_input)
+        await asyncio.to_thread(begin_turn, graph_input)
         if thread_id:
             await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
     document_nonce = file_task.active(thread_id)

@@ -28,7 +28,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from kazma_core.http_tls import shared_ssl_context
-from kazma_core.observability.log_words import words_for_log
+from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.runtime.live_llm import header_key, url_is_local
 from kazma_core.safety.deployment_policy import policy_read_failures
 from kazma_core.voice.stt_keys import saved_key
@@ -428,11 +428,11 @@ def _openai_stt() -> STTProvider:
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/openai] Transcribed: %s", words_for_log(text, 100))
+                    logger.info("[STT/openai] Transcribed: %s", words_for_log(text))
                 return text
         except Exception as exc:
             _note_error(f"{type(exc).__name__}: {exc}")
-            logger.exception("[STT/openai] Failed")
+            logger.error("[STT/openai] Failed: %s", error_for_log(exc))
             return None
 
     return _transcribe
@@ -479,11 +479,11 @@ def _groq_stt() -> STTProvider:
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/groq] Transcribed: %s", words_for_log(text, 100))
+                    logger.info("[STT/groq] Transcribed: %s", words_for_log(text))
                 return text
         except Exception as exc:
             _note_error(f"{type(exc).__name__}: {exc}")
-            logger.exception("[STT/groq] Failed")
+            logger.error("[STT/groq] Failed: %s", error_for_log(exc))
             return None
 
     return _transcribe
@@ -535,11 +535,11 @@ def _cohere_stt() -> STTProvider:
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/cohere] Transcribed: %s", words_for_log(text, 100))
+                    logger.info("[STT/cohere] Transcribed: %s", words_for_log(text))
                 return text
         except Exception as exc:
             _note_error(f"{type(exc).__name__}: {exc}")
-            logger.exception("[STT/cohere] Failed")
+            logger.error("[STT/cohere] Failed: %s", error_for_log(exc))
             return None
 
     return _transcribe
@@ -723,11 +723,11 @@ def _nvidia_stt(address: str | None = None) -> STTProvider:
                         text = transcriptions[0].get("text", "")
                 text = (text or "").strip()
                 if text:
-                    logger.info("[STT/nvidia] Transcribed via %s: %s", model, words_for_log(text, 100))
+                    logger.info("[STT/nvidia] Transcribed via %s: %s", model, words_for_log(text))
                 return text
         except Exception as exc:
             _note_error(f"{type(exc).__name__}: {exc}")
-            logger.exception("[STT/nvidia] Failed url=%s model=%s", target_url, model)
+            logger.error("[STT/nvidia] Failed model=%s: %s", model, error_for_log(exc))
             return None
 
     return _transcribe
@@ -784,7 +784,7 @@ def _faster_whisper_stt() -> STTProvider:
                     "[STT/faster-whisper] Transcribed (%s, %.1fs): %s",
                     info.language,
                     info.duration,
-                    words_for_log(text, 100),
+                    words_for_log(text),
                 )
             return text
         finally:
@@ -802,14 +802,14 @@ def _faster_whisper_stt() -> STTProvider:
         except ModuleNotFoundError as exc:
             if (exc.name or "").split(".")[0] != "faster_whisper":
                 _note_error(f"{type(exc).__name__}: {exc}")
-                logger.exception("[STT/faster-whisper] Failed")
+                logger.error("[STT/faster-whisper] Failed: %s", error_for_log(exc))
                 return None
             _note_error("ModuleNotFoundError: faster-whisper is not installed")
             logger.error("[STT/faster-whisper] pip install faster-whisper required")
             return None
         except Exception as exc:
             _note_error(f"{type(exc).__name__}: {exc}")
-            logger.exception("[STT/faster-whisper] Failed")
+            logger.error("[STT/faster-whisper] Failed: %s", error_for_log(exc))
             return None
 
     return _transcribe

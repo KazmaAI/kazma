@@ -273,21 +273,21 @@ def test_an_open_alert_is_told_again_when_it_worsens_or_lasts(tmp_path, monkeypa
 
 @pytest.mark.parametrize("then_failed", [False, True])
 def test_after_archiving_was_off_the_gap_is_said_and_a_base_backup_made(tmp_path, monkeypatch, then_failed):
-    status = {"mode": "off", "last_archived_at": NOW - 60}
+    status = {"mode": "off", "last_archived_at": NOW - 60, "last_archived_wal": SEGMENT, "finished_wal": LATER}
+    since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW - 60))
     pages, base = [], Mock(side_effect=[RuntimeError("disk full"), Path("base")])
     _sweep(monkeypatch, _record(tmp_path, tmp_path / "wal"), status, pages)
     wal_archive.wal_sweep(now=NOW)
     monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "made-up")
     monkeypatch.setattr(wal_archive, "_base_backups", lambda root: [Path(str(int(NOW)))])
     monkeypatch.setattr(wal_archive, "_base_backup", base)
-    if then_failed:
-        status.update(_failing())
-        wal_archive.wal_sweep(now=NOW + 450)
-    status.update(mode="on", last_failed_at=None, archived_count=1, last_archived_at=NOW + 900)
-    for minute in (15, 16, 17):  # the first base backup fails, the second is made, a third is not needed
+    status.update(_failing() | {"last_archived_at": NOW + 300, "last_failed_at": NOW + 400} if then_failed else {"mode": "on"})
+    wal_archive.wal_sweep(now=NOW + 900)  # nothing new while the first copy is still to come
+    assert len(pages) == 1 + then_failed and f"only up to {since}" in pages[-1]["detail"]
+    status.update(mode="on", last_failed_at=None, archived_count=1, last_archived_at=NOW + 1000)
+    for minute in (17, 18, 19):  # the first base backup fails, the second is made, a third is not needed
         wal_archive.wal_sweep(now=NOW + minute * 60)
     assert base.call_count == 2 and (solved := [p for p in pages if p["key"].endswith(".resolved")])
-    since = time.strftime("%H:%M on %Y-%m-%d", time.localtime(NOW - 60))
     assert len(solved) == 1 and f"cannot restore to a time after {since} until a new base backup" in solved[0]["detail"]
 
 
@@ -347,15 +347,17 @@ def test_chat_apps_that_refuse_are_not_asked_at_every_sweep_and_get_no_solved_me
     monkeypatch.setattr(ops_alerts, "alert", real)
     monkeypatch.setattr(ops_alerts, "_dispatch", lambda text, receipt: asked.append(receipt.key) or receipt(False))
     monkeypatch.setattr(alerts.AlertDispatcher, "_recent_alerts", [])
-    for hour, times in ((0, 1), (0.25, 1), (0.5, 2), (0.75, 2), (7, 3)):
+    for hour, times in ((0, 1), (0.25, 1), (0.5, 1), (0.75, 2), (1, 2), (1.25, 3), (8, 4)):
         monkeypatch.setattr(ops_alerts, "time", Mock(time=lambda now=clock + hour * 3600: now))
-        if hour == 0.5:  # another cause is told at once
-            status.update(_failing() | {"last_archived_at": clock, "last_failed_at": clock + 1})
+        if hour == 0.5:  # on again, but its copies hang: told at the second sweep, not after six hours
+            status.update(mode="on", last_archived_at=clock - 3600, last_archived_wal=SEGMENT, finished_wal=LATER)
+        if hour == 1.25:  # another named cause is told at once
+            status.update(last_failed_at=clock)
         wal_archive.wal_sweep(now=clock + hour * 3600)
         assert asked == ["backup.wal_archive_stale"] * times
-    status.update(archived_count=1, last_archived_at=clock + 7.25 * 3600)
-    wal_archive.wal_sweep(now=clock + 7.25 * 3600)
-    assert len(asked) == 3 and not alerts.AlertDispatcher.get_recent_alerts()
+    status.update(archived_count=1, last_archived_at=clock + 8.25 * 3600)
+    wal_archive.wal_sweep(now=clock + 8.25 * 3600)
+    assert len(asked) == 4 and not alerts.AlertDispatcher.get_recent_alerts()
 
 
 def test_a_refused_recovery_is_still_owed(tmp_path, monkeypatch, key="backup.wal_archive_stale"):

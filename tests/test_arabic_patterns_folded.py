@@ -35,6 +35,7 @@ _WORD = re.compile("[\u0621-\u0652\u0670-\u06d3]+")
 DECLARED = {
     ("commitment/relative_time.py", frozenset({"ساعة"})): "_clock_in_text reads the original words beside normalized digits",
     ("commitment/relative_time.py", frozenset({"أاإ"})): "_RE_CALENDAR_AR reads the original spelling after digit conversion",
+    ("commitment/relative_time.py", frozenset({"إا", "ةه"})): "_RE_CLOCK_PART_AR reads the original spelling after digit conversion",
     ("commitment/relative_time.py", frozenset({"أا", "أاآ", "أاإ", "ألـ", "ية", "عليّ"})): "_RE_THAT reads the person's own spelling",
     ("commitment/relative_time.py", frozenset({"جمعة", "ليلة"})): "is_recurring_request only normalizes digits",
     ("memory/arabic_facts.py", frozenset({"يٱ"})): "a range of letters",
@@ -42,6 +43,7 @@ DECLARED = {
     ("memory/clause_subject.py", frozenset({"أ"})): "the word as written: folded, أ is no 'I'",
     ("memory/speakers.py", frozenset({"آ", "آخر", "آدم", "آسف", "آلة", "آمن", "آية"})): "refers_to_asker reads the word as "
                                                                                  "written (unjoined)",
+    ("memory/speakers.py", frozenset({"ى"})): "asker_words reads the word as written: folded, 'تسوى' ends as 'mine' does",
     ("memory/held_facts.py", frozenset({"ة"})): "_Said reads whether the word was written with a taa marbuta",
     ("memory/outside_source.py", frozenset({"إلكتروني", "رسالة", "صفحة", "محوّلة"})):
         "_OPENER_RE finds the labels quote_outside writes, as it writes them (the C5 review's High)",

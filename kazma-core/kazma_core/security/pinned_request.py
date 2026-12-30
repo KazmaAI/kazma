@@ -55,11 +55,13 @@ async def pinned_request(
     timeout: float = 20.0,
     max_bytes: int = DEFAULT_MAX_BYTES,
     require_https: bool = True,
+    checked_public_ips: tuple[str, ...] | None = None,
 ) -> httpx.Response:
     """Send one request to the public address *url* names; never follow a redirect.
 
     *content* is a raw body (bytes), for a request that is not a form or
     JSON -- a Web Push message, encrypted by its sender.
+    *checked_public_ips*: the caller's own lookup; each must still be public.
 
     Returns the response with its body read (bounded). Raises
     :class:`~kazma_core.security.ssrf.SSRFError` (or the acquisition layer's
@@ -84,11 +86,13 @@ async def pinned_request(
     if not host:
         raise SSRFError("Blocked URL: the address names no host.")
     async with asyncio.timeout(timeout):
-        ips = tuple(await dns_worker.validate_public_url(url))
+        if parts.username is not None or parts.password is not None:
+            raise SSRFError("Blocked URL: embedded credentials are not allowed.")
+        ips = checked_public_ips if checked_public_ips is not None else tuple(await dns_worker.validate_public_url(url))
         if not ips:
             raise SSRFError("Blocked URL: the host has no checked public address.")
         tls = shared_ssl_context()
-        transport = PinHostAsyncTransport({host: ips[0]}, verify=tls)
+        transport = PinHostAsyncTransport({httpx.URL(url).raw_host.decode(): ips[0]}, alternatives=ips[1:], verify=tls)
         async with httpx.AsyncClient(
             transport=transport,
             follow_redirects=False,
