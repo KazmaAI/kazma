@@ -256,6 +256,7 @@ def test_only_the_reminders_own_time_counts(monkeypatch):
 
     from kazma_core.safety.commitment import authorize, store
     from kazma_core.safety.commitment.relative_time import validate_timing_against_memory
+    from kazma_core.safety.prompt_fence import format_untrusted_block
 
     zone = ZoneInfo("Asia/Kuwait")
     monkeypatch.setattr(authorize, "_operator_zone", lambda: zone)
@@ -291,6 +292,12 @@ def test_only_the_reminders_own_time_counts(monkeypatch):
         ("remind me this evening", "29T19:00", "29T14:00"),
         ("remind me on Friday 9am: call the bank", "01T09:00", "01T11:00"),
         ("ذكرني الجمعة الساعة ٩ الصبح: أكلم البنك", "01T09:00", "01T11:00"),
+        ("Reminder: this Friday around 3pm", "01T15:00", "01T05:00"), ("Before I forget, remind me on Friday not to park here", "01T10:00", "02T10:00"),
+        ("remind me on the 1st of the month at 9am", "01T09:00", "01T10:00"),
+        *((text + " الجمعة الجاية العصر", "01T15:00", "01T05:00") for text in ("لا تنسى تذكرني", "قبل لا أنسى ذكرني", "لا تخليني أنسى، ذكرني")),
+        ("ذكرني يوم الجمعة: على الساعة ٤ إلا ربع العصر كل شي جاهز", "01T15:45", "01T16:00"),
+        ("yes, the 8th of January at 09:00", "08T09:00", "08T21:00"), ("don't forget to remind me on Tuesday at 9am", "05T09:00", "12T09:00"),  # Tuesday's nine has passed.
+        ("remind me on Friday to call Ali at 4pm", "01T16:00", "01T10:00"),
     ):
         for stamp, expected in ((good, "user_asserted"), (bad, "conflict")):
             timing = ("2026-12-" if stamp[:2] >= "29" else "2027-01-") + stamp
@@ -305,10 +312,21 @@ def test_only_the_reminders_own_time_counts(monkeypatch):
                  "my flight is at 5pm, remind me to pack", "ذكرني إن الطيارة الساعة ٥ العصر", "yes", "تمام"):
         assert validate_timing_against_memory("2026-12-29T17:00", COPILOT, user_text=text,
                                               request_at=now, zone=zone)[0] == "conflict", text
-    assert validate_timing_against_memory("2026-12-29T22:00Z", COPILOT, user_text="at 1am",
-                                          request_at=now.replace(hour=21), zone=zone)[0] == "user_asserted"
+    sent_on = format_untrusted_block("Remind me on Friday at 3pm to pay", source="forwarded_message")
+    for text in (sent_on, "yes\n" + sent_on, "don't remind me on Friday at 3pm", "لا تذكرني الجمعة الساعة ٣ العصر", "Friday at 3pm Ali visits, remind me to bake",
+                 *("remind me on " + when for when in (
+                     "Friday or Saturday", "Friday and Saturday", "Friday next month", "Friday after next", "Friday week", "Friday until 3",
+                     "Friday between 3 and 5", "Friday from 3 to 5", "Friday before 3pm", "Friday not at 3pm", "Friday at three past five",
+                     "Friday at three thirty", "Friday 3 things", "January 1 2028", "the 1st of March", "the 1st of every month", "Friday in two weeks", "Friday 1530")),
+                 *("ذكرني الجمعة " + when for when in (
+                     "أو السبت", "كل شهر", "اللي بعدها", "بين ٣ و٥", "من ٣ إلى ٥", "قبل الساعة ٣", "بعد الساعة ٣", "عقب العصر", "مو الساعة ٣",
+                     "الأسبوع الجاي", "الساعة ٣ وعشر", "الساعة ٣ إلا خمس", "نص الليل", "أكلم علي الساعة ٤ العصر"))):
+        assert validate_timing_against_memory("2027-01-01T15:00", COPILOT, user_text=text,
+                                              request_at=now, zone=zone)[0] == "conflict", text
+    for text, stamp in (("at 1am", "2026-12-29T22:00Z"), *((when, "2027-01-05T09:00") for when in ("remind me on the 5th of next month at 9am", "ذكرني يوم ٥ من الشهر الساعة ٩ الصبح", "ذكرني يوم ٥ الشهر الجاي الساعة ٩ الصبح"))):
+        assert validate_timing_against_memory(stamp, COPILOT, user_text=text, request_at=now.replace(hour=21), zone=zone)[0] == "user_asserted", text
     # Words that give a time by themselves keep it: "at 9" isn't 21:00.
-    for text in ("remind me tomorrow at 9 to call Sara", "ذكرني باجر الساعة ٩ أكلم سارة"):
+    for text in ("remind me tomorrow at 9 to call Sara", "ذكرني باجر الساعة ٩ أكلم سارة", "remind me tomorrow to book a table for Friday at 8", "remind me on the 30th of next month"):
         result = authorize_effect("schedule_task", {"timing": "2026-12-30T21:00"}, user_text=text, request_at=now,
                                   memory_beliefs=COPILOT, cfg={"mode": "balanced"})
         assert "2026-12-30T21:00" not in str(result.rewritten_args), text
