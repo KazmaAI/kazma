@@ -70,6 +70,8 @@ def test_bad_last_image_leaves_site_intact(tmp_path, captures):
 
 def test_failed_spaces_run_leaves_site_intact(tmp_path, captures, monkeypatch):
     out, _, _ = captures
+    original = out / "chat-answer-en.webp"
+    original.write_bytes(b"original")
     capture = shots.subprocess.run
 
     def fail_last(cmd, *, env, **kwargs):
@@ -79,4 +81,5 @@ def test_failed_spaces_run_leaves_site_intact(tmp_path, captures, monkeypatch):
 
     monkeypatch.setattr(shots.subprocess, "run", fail_last)
     assert shots.main(["--site", str(tmp_path)]) == 3
-    assert not list(out.iterdir())
+    assert list(out.iterdir()) == [original]
+    assert original.read_bytes() == b"original"
