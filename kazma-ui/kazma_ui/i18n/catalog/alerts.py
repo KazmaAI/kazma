@@ -302,8 +302,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.alerts.watch_pair": {"en": "Pair", "ar": "ربط"},
     "settings.alerts.watch_pairing": {"en": "Pairing…", "ar": "جارٍ الربط…"},
     "settings.alerts.watch_paired": {
-        "en": "Paired. The guard sends its first heartbeat within a minute.",
-        "ar": "تم الربط. يرسل الحارس أول نبضة خلال دقيقة.",
+        "en": "Paired. The guard sends its first heartbeat within a minute, if it is running and the outside watch is on.",
+        "ar": "تم الربط. يرسل الحارس أول نبضة خلال دقيقة إذا كان يعمل والمراقبة الخارجية مفعّلة.",
     },
     "settings.alerts.watch_paired_untold": {
         "en": "Paired, but Kazma Watch was not told the time zone yet: press \"Tell Kazma Watch\".",

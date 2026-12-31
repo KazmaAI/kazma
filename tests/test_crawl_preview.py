@@ -128,7 +128,7 @@ def _client():
 async def _finished(job_id):
     import asyncio
 
-    for _ in range(200):
+    for _ in range(1200):  # a hung crawl, not a slow one: 239 pages took over ten seconds on a busy machine
         row = crawl_jobs.inspect_jobs(job_id)
         if row and row["status"] != "running":
             return row

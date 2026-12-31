@@ -16,9 +16,10 @@ restore preview).
 from __future__ import annotations
 
 import functools
+import unicodedata
 from collections.abc import Callable
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from kazma_core import paths
@@ -680,6 +681,10 @@ def _folder_keep(value: Any) -> int:
     return number
 
 
+class _RelativeFolder(SettingRejected):
+    """An absolute folder from another OS can look relative here."""
+
+
 def _folder_path(value: Any) -> str:
     """``backups.folder.path``: empty (no folder), or a folder
     ``folder_copy.path_problem`` finds nothing wrong with. Every code it
@@ -699,7 +704,8 @@ def _folder_path(value: Any) -> str:
         "device": "must be a folder (a drive letter or \\\\server\\share), not a device path",
         "inside_data": "must not be inside Kazma's data folder: it would not survive that disk",
     }
-    raise SettingRejected(f"{PATH_KEY} {reasons.get(problem, f'cannot be used ({problem})')}")
+    refusal = _RelativeFolder if problem == "relative" else SettingRejected
+    raise refusal(f"{PATH_KEY} {reasons.get(problem, f'cannot be used ({problem})')}")
 
 
 def _projects_folder(value: Any) -> str:
@@ -716,7 +722,8 @@ def _projects_folder(value: Any) -> str:
     problem = path_problem(text)
     if problem is None:
         return str(Path(text).expanduser().resolve())
-    raise SettingRejected(f"{SETTING_KEY} cannot be {text}: {problem_words(problem)}")
+    refusal = _RelativeFolder if problem == "relative" else SettingRejected
+    raise refusal(f"{SETTING_KEY} cannot be {text}: {problem_words(problem)}")
 
 
 def _nav_menus(value: Any) -> dict[str, Any]:
@@ -980,7 +987,21 @@ def _invalid_mapping(key: str, value: Any, leaves: set[str], longest: int) -> st
     return None
 
 
-def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *, with_passwords: bool | None = None):
+def _other_systems_folder(value: Any) -> bool:
+    """Whether *value* is a whole path of the other system: ``C:\\x`` on
+    Linux, ``/home/x`` on Windows. It can't exist here. A name may hold an
+    Arabic, Persian or emoji mark or a no-break space, never a line break or
+    a control character."""
+    if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value):
+        return False
+    text = value.strip()
+    foreign = PurePosixPath(text) if text.startswith("/") else PureWindowsPath(text)
+    return foreign.is_absolute() and not Path(text).is_absolute()
+
+
+def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *,
+                         with_passwords: bool | None = None,
+                         missing_folder: Callable[[str, str], None] | None = None):
     """Apply the Settings rules before the single import write. Retain
     migration rows of other classes intact and never report their values."""
     from kazma_core.config_store import is_vault_ref
@@ -1013,6 +1034,9 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
             try:
                 value, _ = validate_setting(key, value, _moving=moving)
             except SettingRejected as exc:
+                if missing_folder is not None and isinstance(exc, _RelativeFolder) and _other_systems_folder(value):
+                    missing_folder(key, value.strip())
+                    continue
                 if with_passwords is False and exc.message == OFFSITE_NEW_SERVER:  # bundle without a vault
                     raise SettingRejected(f"{operator_message('settings.migrate.offsite')} ({key})") from None
                 refused(key)

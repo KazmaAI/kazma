@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from kazma_core.agent.intent.types import ActKind, EntitySet, ResolvedFile
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.memory.query_terms import closed_words_apart
 
-__all__ = ["resolve_entities"]
+__all__ = ["named_files", "resolve_entities"]
 
 logger = logging.getLogger(__name__)
+
+# "Convert the file" doesn't name file.docx: these stems count only with their ending.
+_ANY_FILE = frozenset("file document attachment ملف مستند مرفق وثيقه".split())
 
 _EXPLICIT_PATH_RE = re.compile(
     r"(?:\"([^\"]+\.\w{2,5})\"|'([^']+\.\w{2,5})'"
@@ -50,6 +56,26 @@ def _resolve_candidate(raw: str, filename: str = "", mime: str = "") -> Resolved
         pass
 
     return None
+
+
+def named_files(files: Sequence[ResolvedFile], text: str, *, stems: bool = True) -> list[ResolvedFile]:
+    """A full name takes precedence over a shared stem. Keep dots inside names."""
+
+    def says(words: str, name: str) -> bool:
+        if not name or name not in words:
+            return False
+        # "حول التقرير" names تقرير.docx: read the name behind its article and prefixes.
+        words = closed_words_apart(words, frozenset(re.findall(r"\w+", name)))
+        return bool(re.search(rf"(?<![\w.-])(?<!\bnot )(?<!\bمو ){re.escape(name)}(?![\w-]|\.\w)", words))
+
+    folded = fold_for_search(text)
+    names = [fold_for_search(f.filename) for f in files]
+    if stems and not any(says(folded, name) for name in names):
+        names = [stem if len(stem := Path(name).stem) >= 3 and stem not in _ANY_FILE else "" for name in names]
+    said = {name for name in names if says(folded, name)}
+    # In "my report.docx" the shorter "report.docx" is not named.
+    said -= {name for name in said if any(says(other, name) for other in said - {name})}
+    return [f for f, name in zip(files, names, strict=True) if name in said]
 
 
 def resolve_entities(
@@ -113,20 +139,15 @@ def resolve_entities(
             a.kind == ActKind.DOCUMENT_GENERATE and a.slots.get("inline_content")
             for a in acts
         )
-        if not has_inline:
-            if len(all_files) == 0:
-                unresolved.append("source_file")
-            elif len(all_files) > 1:
-                # Try to disambiguate by filename stem in text
-                text_lower = (text or "").lower()
-                named = [
-                    rf for rf in all_files
-                    if Path(rf.filename).stem.lower() in text_lower
-                ]
-                if len(named) == 1:
-                    all_files = named
-                else:
-                    ambiguous.append("source_file")
+        if not has_inline and not all_files:
+            unresolved.append("source_file")
+        elif not has_inline and len(all_files) > 1:
+            named = named_files(all_files, text or "")
+            # Several full names mean them all; words like "report" may only describe.
+            if len(named) == 1 or named_files(named, text or "", stems=False):
+                all_files = named
+            else:
+                ambiguous.append("source_file")
 
     files_tuple = tuple(all_files)
     if unresolved or ambiguous:

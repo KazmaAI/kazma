@@ -137,7 +137,9 @@ class PdfEngine:
                 )
                 produced = tmp_dir / (output.stem + ".pdf")
                 if not produced.is_file():
-                    return False
+                    # A clean exit that wrote nothing is the same failure as a
+                    # crash: the handler below warns and the simpler path runs.
+                    raise RuntimeError("LibreOffice produced no PDF")
                 # Atomic move to the final output location.
                 import shutil
                 shutil.move(str(produced), str(output))
@@ -368,7 +370,6 @@ class PdfEngine:
         align = _ta(self.profile.pdf_align("start"))   # headings/title/bullets/cite
         body_align = _ta(self.profile.pdf_align("justify"))
         accent = th["accent"]
-        heading_fill = th["heading_fill"]
         body_color = th["body"]
 
         title_style = ParagraphStyle(
@@ -442,7 +443,7 @@ class PdfEngine:
             "h1": h1_bar, "h2": h2_bar, "h3": h3_style,
             "bullet": bullet_style, "number": number_style,
             "quote": quote_style, "code": code_style, "cite": cite_style,
-            "heading_fill": heading_fill, "title": title_style,
+            "title": title_style,
             "accent": accent,
         }
 

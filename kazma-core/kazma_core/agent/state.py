@@ -412,6 +412,9 @@ class SupervisorState(TypedDict, total=False):
     approval's resume, and carried on every memory row the turn produces.
     ``""`` in a checkpoint from before 2026-12."""
 
+    turn_sent_at: float
+    """Epoch seconds of this turn's user row or opening, retained across resumes."""
+
     turn_tasks: dict[str, Any]
     """The long tasks that are this turn's (``agent/turn_tasks.py``):
     ``{"turn": <turn_uid>, "live": [task ids seen running or waiting],

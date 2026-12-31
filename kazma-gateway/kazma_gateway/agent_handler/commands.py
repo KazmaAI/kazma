@@ -706,7 +706,7 @@ async def _try_ide_command(
                 f"⚠️ Usage: /ide skill {skill_name} <file>",
             )
             return True
-        res = await ide.send_skill_to_swarm(skill_name, target_file)
+        res = await ide.send_skill_to_swarm(skill_name, target_file, chat=thread_id)
         if not res["ok"]:
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {res['error']}")
             return True
@@ -900,7 +900,7 @@ async def _try_ide_command(
         if not task:
             await _send_model_reply(msg, store, manager, thread_id, "⚠️ Usage: /ide swarm <task>")
             return True
-        res = await ide.send_to_swarm(task, pattern="auto")
+        res = await ide.send_to_swarm(task, pattern="auto", chat=thread_id)
         if not res["ok"]:
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {res['error']}")
             return True
@@ -1255,15 +1255,17 @@ async def _try_kb_command(
         if not hits:
             await _reply(f"🔍 No hits in `{lib_id}` for: {query}" + partial)
             return True
+        from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+        from kazma_core.security.approval_args import fence_safe
+
         lines = [f"🔍 `{lib_id}` — {len(hits)} hit(s) for `{query}`" + partial, ""]
         for i, h in enumerate(hits, start=1):
             lines.append(
                 f"[{i}] score={h.score:.4f} — {h.source_url}"
                 + (f" ({h.section_header})" if h.section_header else "")
             )
-            lines.append("```")
-            lines.append(h.content[:800] + ("…" if len(h.content) > 800 else ""))
-            lines.append("```")
+            shown = await asyncio.to_thread(knowledge_excerpt, h.content, query, 800)
+            lines.append(f"```\n{fence_safe(shown)}\n```")  # a page's own fence never ends the block
             lines.append("")
         await _reply("\n".join(lines))
         return True

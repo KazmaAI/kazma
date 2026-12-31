@@ -61,7 +61,7 @@ def check_skill(ref: str, *, project_root: Path | None = None) -> dict[str, Any]
     folder inside one of Kazma's skill folders (a relative one is read against
     each of them, never the working directory). Raises :class:`SkillNotFound`
     when there is none, ValueError for a folder outside the skill folders."""
-    from kazma_core.agent_skills.catalog import skill_integrity
+    from kazma_core.agent_skills.catalog import NOT_LOADED, skill_integrity
     from kazma_core.agent_skills.discovery import discover_skills, skill_base_dirs
     from kazma_core.agent_skills.parser import parse_skill_md, validate_manifest
 
@@ -103,11 +103,9 @@ def check_skill(ref: str, *, project_root: Path | None = None) -> dict[str, Any]
     state, reason = skill_integrity(skill)
     errors = validate_manifest({**skill.parsed.raw_frontmatter, "name": skill.name},
                                source=str(skill.location))
-    if state == "refused":
+    if state in NOT_LOADED:  # activation loads neither
         errors.append(reason)
-    warnings = list(skill.warnings) + (
-        [reason] if state in {"unsigned", "unchecked"} and reason else []
-    )
+    warnings = list(skill.warnings) + ([reason] if state == "unsigned" and reason else [])
     return {"name": skill.name, "kind": "agent_skill", "scope": skill.scope,
             "location": str(skill.location.parent), "passed": not errors, "state": state,
             "errors": errors, "warnings": warnings}

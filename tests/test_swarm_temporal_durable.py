@@ -269,11 +269,13 @@ async def test_a_pipeline_runs_each_step_once_and_journals_them(temporal, tmp_pa
 # ── one deadline owner ───────────────────────────────────────────────────
 
 
-def _blocking_writer(started: asyncio.Event | None = None):
+def _blocking_writer(started: asyncio.Event | None = None, arm=None):
     async def worker(prompt: str, context=None) -> dict:
         from kazma_core.agent.dispatch_effects import note_effect_invocation
 
         note_effect_invocation("file_write")
+        if arm is not None:  # the one-second deadline starts here, after the effect is noted
+            arm()
         if started is not None:
             started.set()
         await asyncio.sleep(3600)
@@ -281,19 +283,54 @@ def _blocking_writer(started: asyncio.Event | None = None):
     return worker
 
 
+class _DeadlineFromTheWork:
+    def __init__(self, delay: float, timeout) -> None:
+        self.delay = delay
+        self._timeout = timeout
+        self._inner: asyncio.Timeout | None = None
+        self._begun = False
+
+    def arm(self) -> None:
+        self._begun = True
+        if self._inner is not None:
+            self._inner.reschedule(asyncio.get_running_loop().time() + self.delay)
+
+    def expired(self) -> bool:
+        return self._inner is not None and self._inner.expired()
+
+    async def __aenter__(self) -> asyncio.Timeout:
+        self._inner = self._timeout(None)
+        entered = await self._inner.__aenter__()
+        if self._begun:
+            self.arm()
+        return entered
+
+    async def __aexit__(self, *exc: object) -> bool | None:
+        assert self._inner is not None
+        return await self._inner.__aexit__(*exc)
+
+
 async def _deadline_record(tmp_path: Path, *, durable_on: bool, monkeypatch) -> dict[str, Any]:
     if not durable_on:
         monkeypatch.setenv("KAZMA_TEMPORAL", "0")
         monkeypatch.delenv("KAZMA_TEMPORAL_REQUIRED", raising=False)
     engine, store = _engine(tmp_path, "w")
-    engine.get_worker("w").dispatch = _blocking_writer()
-    task = SwarmTask(prompt="p", workers=["w"], timeout=1.0)
-    limits: list[tuple[float, asyncio.Timeout]] = []
+    limits: list[tuple[float | None, Any]] = []
+    pending: list[_DeadlineFromTheWork] = []
     timeout = asyncio.timeout
 
-    def noted(delay: float | None) -> asyncio.Timeout:
-        limits.append((delay, timeout(delay)))
-        return limits[-1][1]
+    def noted(delay: float | None):
+        if delay == 1.0:  # the task's own second; later limits keep their clock
+            held = _DeadlineFromTheWork(delay, timeout)
+            pending.append(held)
+            limits.append((delay, held))
+            return held
+        limit = timeout(delay)
+        limits.append((delay, limit))
+        return limit
+
+    engine.get_worker("w").dispatch = _blocking_writer(arm=lambda: [item.arm() for item in pending])
+    task = SwarmTask(prompt="p", workers=["w"], timeout=1.0)
 
     try:
         with monkeypatch.context() as patch:

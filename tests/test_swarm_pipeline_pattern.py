@@ -14,6 +14,7 @@ from kazma_core.swarm.engine import SwarmEngine, get_swarm_engine
 from kazma_ui.swarm_panel import _reset_swarm_state, create_swarm_router
 
 from tests._no_models import finish_turn_memory, keep_models_out
+from tests._work_clock import WorkClock
 
 
 @pytest.fixture(autouse=True)
@@ -184,10 +185,12 @@ async def test_engine_pipeline_halts_on_midstream_failure_and_preserves_prior_re
 
 
 @pytest.mark.asyncio
-async def test_engine_pipeline_enforces_timeout_per_step(empty_config):
+async def test_engine_pipeline_enforces_timeout_per_step(empty_config, monkeypatch):
     engine = SwarmEngine(empty_config)
     for name in ("alpha", "beta", "gamma"):
         engine.add_worker(WorkerConfig(name=name, type="in_process"))
+    # The half-second counts once beta's body runs, not during the breaker-store hops.
+    clock = WorkClock(monkeypatch)
 
     engine.get_worker("alpha").dispatch = AsyncMock(return_value={
         "worker": "alpha",
@@ -198,6 +201,7 @@ async def test_engine_pipeline_enforces_timeout_per_step(empty_config):
     })  # type: ignore[assignment,union-attr]
 
     async def slow_beta(task: str, context: str = "") -> dict[str, str | None]:
+        clock.run()
         await asyncio.sleep(2.0)
         return {
             "worker": "beta",
@@ -222,10 +226,7 @@ async def test_engine_pipeline_enforces_timeout_per_step(empty_config):
             prompt="Process the request",
             workers=["alpha", "beta", "gamma"],
             type=TaskType.PIPELINE,
-            # Per step: room for a step's thread hops (the breaker's shared
-            # state is read and written off the loop, SW-E07), far below
-            # beta's 2 s.
-            timeout=0.5,
+            timeout=0.5,  # per step; beta sleeps 2 s
         )
     )
 

@@ -583,7 +583,7 @@ def test_a_skill_check_that_raises_is_unchecked(monkeypatch) -> None:
     def boom(skill, warn=False):
         raise RuntimeError("api_key=demo-plain-value-123")
 
-    monkeypatch.setattr("kazma_core.agent_skills.catalog.activation_integrity", boom)
+    monkeypatch.setattr("kazma_core.agent_skills.catalog._activation_integrity", boom)
     state, reason = skill_integrity(SimpleNamespace())
     assert state == "unchecked"
     assert "demo-plain-value-123" not in reason

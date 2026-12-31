@@ -396,6 +396,15 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
 
         # A typed Help request goes on with its words alone (guide_command.help_as_typed).
         if m.media_id and not help_as_typed(m.text, forwarded=m.forwarded):
+            if m.kind == "audio":
+                # The sender's "Images and voice" first, as on Telegram: with it off nothing is fetched.
+                from kazma_gateway.adapters.voice_helpers import VOICE_OFF, tell_voice_off, voice_refused
+
+                words = await voice_refused("whatsapp", m.from_id, m.text)
+                if words:
+                    self._note_drop(VOICE_OFF, m)
+                    await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
+                    return
             try:
                 data, mime = await self._client.download_media(m.media_id)
             except _META_FAILURES as exc:
@@ -447,6 +456,9 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         if self._queue is None:
             self._note_drop("processing_failed", m)
             return
+        from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+        words = msg.context_metadata.pop(VOICE_KEPT, "")
         try:
             self._queue.put_nowait(msg)
         except asyncio.QueueFull:
@@ -454,6 +466,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             return
         self._receive.note_passed_on(m.message_id)
         logger.info("[whatsapp] Enqueued from %s: %s", m.name or m.from_id, logged_text(msg.text))
+        tell_voice_kept(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
 
     async def _button(self, m: WaInbound) -> None:
         """A press on one of Kazma's buttons: the callback scheme every chat app shares."""

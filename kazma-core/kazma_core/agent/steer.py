@@ -310,6 +310,16 @@ def opens_turn(message: object) -> bool:
     return role == "user" and not is_steer_row(message)
 
 
+def is_question(message: Any) -> bool:
+    """Whether a chat row opens a person's turn: no added words, no prompt of
+    Kazma's own. A row that carries a turn's id is the person's, even when it
+    quotes such a prompt."""
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.turn_identity import uid_of
+
+    return opens_turn(message) and (bool(uid_of(message)) or not is_graph_nudge(str(message.get("content") or "")))
+
+
 def _abort_marker(ts: str | None = None) -> str:
     """System marker written to the checkpoint on /abort (suppresses resume)."""
     return (
@@ -318,6 +328,11 @@ def _abort_marker(ts: str | None = None) -> str:
         "abandoned. Only revisit the work if the user explicitly asks you to "
         "redo it."
     )
+
+
+def is_abort_marker(message: object) -> bool:
+    """Whether a chat row is the note an abort or a stop left behind its turn."""
+    return _role(message) == "system" and row_role_and_text(message)[1].startswith("[KAZMA ABORT]")
 
 
 #: The answer an aborted request is left with: it was cancelled, not pending.

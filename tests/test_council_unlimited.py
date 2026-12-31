@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kazma_core.council import engine, steps, store, view
-from kazma_ui import auth
+from kazma_ui import auth, rate_limit
 from kazma_ui.council_api import create_council_router
 
 from tests._council_world import make_world, paused_after_opening, seats_of, wait_for
@@ -103,6 +103,7 @@ def test_stop_and_resume_keep_unlimited(monkeypatch):
 
 @pytest.fixture
 def api(monkeypatch):
+    rate_limit.clear()  # Each case has its own client at the same test address.
     world = make_world(monkeypatch, 2)
     monkeypatch.setattr(auth, "get_kazma_secret", lambda: "test-only")
     monkeypatch.setattr(auth, "is_authenticated", lambda *_: True)
@@ -152,6 +153,27 @@ def test_only_admin_can_raise_to_unlimited(api, reason, monkeypatch):
     assert client.post(url, json=body, headers=_ADMIN).status_code == 200
     c = client.portal.call(wait_for, cid, ("done", "paused"))["council"]
     assert c["status"] == "done" and c["cap_unlimited"] and c["spent_usd"] > 21
+
+
+def test_every_offer_covers_both_reserves_and_still_checks_the_daily_limit(api, monkeypatch):
+    client, world = api
+    cid = client.portal.call(paused_after_opening, world)
+    url = f"/api/council/{cid}"
+    with store._connection() as conn:
+        conn.execute("UPDATE councils SET pause_reason = 'overrun', cap_tokens = 250000, "
+                     "spent_usd = 3 - close_reserve_usd, spent_tokens = 500000 - close_reserve_tokens WHERE id = ?",
+                     (cid,))
+    c = client.get(url).json()["council"]
+    assert c["cap_limit"] == "both" and c["short_of_room"]
+    assert c["raises"][0] == {"cap_usd": 4, "cap_tokens": 1_000_000}
+    monkeypatch.setattr(engine, "_install_over", lambda: True)
+    refused = client.post(url + "/continue", json={"cap_usd": 3, "cap_tokens": 500_000}).json()
+    assert refused["info"] == {"need_usd": 3.01, "need_tokens": 500_001}
+    for offer in c["raises"]:
+        assert client.post(url + "/continue", json=offer).json()["code"] == "daily_limit"
+    with store._connection() as conn:
+        conn.execute("UPDATE councils SET spent_tokens = 5000000 WHERE id = ?", (cid,))
+    assert client.get(url).json()["council"]["raises"] == []
 
 
 @pytest.mark.parametrize("bad", [-1, 0, 20.01, "abc", float("inf"), float("nan")])

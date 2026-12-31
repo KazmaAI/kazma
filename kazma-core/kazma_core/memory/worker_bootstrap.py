@@ -1393,15 +1393,15 @@ def _repair_old_turn_damage() -> None:
     # (journaled), unless the chat remembers another turn of its number; the
     # rest is left and counted, and emptied facts are counted on their turn.
     # After the old file copies (which decide the turns with a file).
-    from kazma_core.memory.old_turn_damage import run_old_damage_pass
+    from kazma_core.memory.old_turn_damage import _relearn_on, run_old_damage_pass
     from kazma_core.memory.sweep_cursors import idle_skip
 
-    with idle_skip("memory old turn damage") as cursor:
+    with idle_skip("memory old turn damage", extra=str(_relearn_on())) as cursor:
         if cursor.skip:
             return
         report = run_old_damage_pass()
         cursor.idle = not (report["written_back"] or report["kept_out"] or report["facts_turns"]
-                           or report["kept"] or report["failed"] or report["waiting"]
+                           or report["relearn_queued"] or report["kept"] or report["failed"] or report["waiting"]
                            or any(report["left"].values()))
 
 

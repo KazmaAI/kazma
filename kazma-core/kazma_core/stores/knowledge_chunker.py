@@ -222,6 +222,8 @@ def _recursive_split(text: str, max_chars: int, separators: tuple[str, ...]) -> 
         else:
             if buf:
                 out.append(buf)
+                # Already written. A piece that is still too long must not leave it to be written again.
+                buf = ""
             # The piece itself may still be too long → recurse.
             if len(piece) > max_chars:
                 out.extend(_recursive_split(piece, max_chars, rest))

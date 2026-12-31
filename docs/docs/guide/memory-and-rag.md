@@ -651,7 +651,10 @@ You decide what Kazma keeps:
     learn their facts anew: `relearn_emptied_facts: true` under `memory:` /
     `v2:` in `kazma.yaml` (the stored setting
     `memory.v2.relearn_emptied_facts`). It is off by default, and each turn
-    read again is one model call.
+    read again is one model call. Small talk stays out, and so does any turn
+    that could bring back what you took away: you removed one of its facts,
+    keep its chat out, or forgot something by its words or a single fact at
+    any time after it.
   Whatever it cannot prove -- a keep-out from before Kazma kept records of
   them, a forget that could have been either of two turns, or a turn whose
   forget would also reach another turn's facts -- it leaves as it is and lists

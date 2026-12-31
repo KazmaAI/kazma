@@ -12,7 +12,9 @@ The chat apps' path is the same stop, held by the source check below.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,8 +26,6 @@ class _Graph:
         self.values = {"messages": [{"role": "user", "content": "keep researching"}]}
 
     async def aget_state(self, config):
-        from types import SimpleNamespace
-
         return SimpleNamespace(values=self.values, next=())
 
     async def aupdate_state(self, config, values, **kw):
@@ -100,3 +100,51 @@ def test_both_abort_paths_stop_the_task_and_neither_pauses_a_preset():
     assert "pause_long_task" not in block and "pause_long_task" not in web
     assert "stop_task_and_children" in web
     assert "pause_long_task" not in end
+
+
+async def _abort(door: str, thread: str, graph) -> None:
+    from kazma_ui.turn_abort import abort_turn
+    from tests.test_long_runs_stage3_4_mouths import _gateway_stop
+
+    await (abort_turn(thread, graph) if door == "web" else _gateway_stop(door, thread, graph))
+
+
+@pytest.mark.parametrize("runtime", [True, False], ids=["runtime-on", "runtime-off"])
+@pytest.mark.parametrize("door", ["web", "telegram"])
+async def test_an_abort_in_a_quiet_chat_drops_its_plan(running, door, runtime):
+    """The plan of a turn that ended has no task id: "continue" went on with it."""
+    from kazma_core.config_store import get_config_store
+
+    thread, store = running
+    led = store.active_for(thread)
+    led.task_id, led.task_state, led.next_action = "", "", "delete the old backups"
+    store.save(led)
+    get_config_store().set("agent.task_runtime.enabled", runtime, "agent")
+    await _abort(door, thread, _Graph())
+    assert (store.active_for(thread) is None) == runtime
+
+
+@pytest.mark.parametrize("door", ["web", "telegram"])
+@pytest.mark.parametrize("graph", ["slow", "broken", "absent"])
+async def test_an_abort_stops_the_work_whatever_the_store_does(monkeypatch, door, graph):
+    from langgraph.errors import EmptyChannelError
+
+    order, limit = [], asyncio.timeout
+
+    class Graph(_Graph):
+        async def aget_state(self, config):
+            try:
+                if graph == "slow" and "read" not in order:
+                    await asyncio.sleep(60)  # the read's own limit ends it
+            finally:
+                order.append("read")
+            raise EmptyChannelError
+
+    async def stop(*args, **kwargs):
+        order.append("stop")
+
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: limit(min(seconds, 0.2)))
+    monkeypatch.setattr("kazma_core.agent.task_stop.stop_task_and_children", stop)
+    async with limit(20):
+        await _abort(door, "t-abort-store", None if graph == "absent" else Graph())
+    assert "stop" in order and (graph != "slow" or order[0] == "stop")

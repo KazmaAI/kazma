@@ -29,7 +29,7 @@ from kazma_core.security import cloud_profile
 from kazma_core.security.boot_guard import OPEN_SWITCHES
 from kazma_core.security.cloud_profile import CHECKS, PROFILE_SWITCH, REFUSE, WARN
 
-SECRET = "s" * 32
+SECRET = "test-cloud-profile-owner-value42"
 _ENV = {
     PROFILE_SWITCH: "1",
     "KAZMA_PUBLIC_URL": "https://kazma.example.org",

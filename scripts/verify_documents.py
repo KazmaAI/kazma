@@ -134,6 +134,12 @@ def verify_pdf(tmp: Path) -> bool:
     return good
 
 
+def _theme_hex(token: str) -> str:
+    from kazma_core.documents.style_theme import THEME
+
+    return str(THEME[token]).lstrip("#").lower()
+
+
 def verify_html(tmp: Path) -> bool:
     from kazma_core.documents.renderer_worker import _generate_html
     print("\n=== HTML ===")
@@ -145,7 +151,9 @@ def verify_html(tmp: Path) -> bool:
     good &= _check("AR <html dir=rtl>", '<html lang="ar" dir="rtl">' in at)
     good &= _check("EN <html dir=ltr>", '<html lang="en" dir="ltr">' in et)
     good &= _check("AR localized chrome (المحتويات)", "المحتويات" in at)
-    good &= _check("shared theme token (1e3a5f)", "1e3a5f" in at and "1e3a5f" in et)
+    heading_fill = _theme_hex("heading_fill")
+    good &= _check(f"shared theme token ({heading_fill})",
+                   heading_fill in at.lower() and heading_fill in et.lower())
     return good
 
 
@@ -171,7 +179,7 @@ def verify_xlsx(tmp: Path) -> bool:
     good &= _check("AR sheet rightToLeft active", 'rightToLeft="1"' in ax)
     good &= _check("EN not rightToLeft", 'rightToLeft="1"' not in ex)
     good &= _check("branded merged title row", "mergeCell" in ax)
-    good &= _check("shared theme fills", "0f172a" in ax and "1e3a5f" in ax)
+    good &= _check("shared theme fill", _theme_hex("heading") in ax.lower())
     return good
 
 
@@ -191,7 +199,7 @@ def verify_pptx(tmp: Path) -> bool:
     good &= _check("AR speaker notes attached", "ملاحظات" in notes)
     # python-pptx serialises colours UPPERCASE; compare case-insensitively.
     s2low = slide2.lower()
-    good &= _check("shared theme color", "1e3a5f" in s2low or "0f172a" in s2low)
+    good &= _check("shared theme color", _theme_hex("heading_fill") in s2low)
     return good
 
 

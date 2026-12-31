@@ -38,75 +38,225 @@ from kazma_core.memory.limits import FOLLOW_UP_EARLIER_CHARS
 __all__ = ["asks_about_time", "asks_order_or_span", "order_parts", "asks_for_all", "asks_how_many", "asks_what_someone_said", "asks_what_was_said", "earlier_user_texts",
            "is_follow_up", "standalone_query", "turns_in_context"]
 
-#: A message that opens on one of these goes on from the one before it.
-_OPENERS_EN = re.compile(
-    r"^\W*(?:and|but|so|also|then|or|what about|how about|and what|what else|"
-    r"yes|yeah|yep|yup|no|nope|ok|okay|sure|fine|alright|right|great|perfect|"
-    r"go ahead|do it|please do)\b",
+#: Acknowledgements and "so" can introduce a new subject. Look past them
+#: for a continuation, including a question with its subject omitted.
+_LEAD_IN_EN = re.compile(
+    r"^\W*(?:so|yes|yeah|yep|yup|no|nope|ok|okay|sure|fine|alright|right|great|perfect)\b\W*",
     re.IGNORECASE,
 )
-#: Arabic openers, folded: a word that goes on from what was said, as the
-#: English ones do ("but" لكن, "also" كمان, "or" او, "sure" اكيد). "وش"
-#: (what) opens one as it is written.
+_ELLIPSIS_EN = re.compile(
+    r"(?:(?:what|who|when|where|why|how)(?: else| next| much| long| far| not)?|which one)\W*",
+    re.IGNORECASE,
+)
+_OPENERS_EN = re.compile(
+    r"^\W*(?:and|but|also|then|or|what about|how about|what else|go ahead|do it|please do)\b",
+    re.IGNORECASE,
+)
+#: Folded. "وش" alone is a question word, as "شنو" is.
+_LEAD_IN_AR = re.compile(
+    r"^\W*(?:طيب|زين|اوكي|اوك|ايوه|اي نعم|نعم|لا|يعني|عيل|اجل|تمام|ماشي|يلا|اكيد|ممتاز)\b\W*"
+)
 _OPENERS_AR = re.compile(
-    r"^\W*(?:وش|طيب|زين|اوكي|اوك|خلاص|ايوه|اي نعم|نعم|لا|يعني|بعدين|عيل|اجل|تمام|ماشي|يلا|لكن|كمان|"
-    r"ايضا|ثم|او|اكيد|ممتاز)(?=\s|$|[؟?.,،!])"
+    r"^\W*(?:خلاص|بعدين|لكن|كمان|ايضا|ثم|او|ماذا عن)(?=\s|$|[؟?.,،!])"
 )
 #: The words "and" or "so" opens a follow-up with, written onto them
 #: ("ووين", "فوين", "ومتى", "فكم", "وبعدين", "فطيب"), as "And where ...?"
 #: and "So when ...?" open one: read by the one prefix reader
 #: (``query_terms.closed_word``; 2026-12: "فوين" and "فمتى" were none).
 #: Folded.
-_GOES_ON_FROM_AR = frozenset(("وين", "شنو", "اي", "متي", "كم", "منو", "ليش", "شلون", "كيف", "هل", "بعدين", "بعد",
-                              "ايش", "شو", "طيب", "زين", "خلاص", "لا", "يعني", "عيل", "تمام", "اوكي", "نعم"))
+_ELLIPSIS_AR = frozenset("وين شنو اي متي كم منو ليش شلون كيف ايش شو اين ماذا لماذا".split())
+_GOES_ON_FROM_AR = _ELLIPSIS_AR | frozenset("هل بعدين بعد طيب زين خلاص لا يعني عيل تمام اوكي نعم".split())
 _FIRST_WORD = re.compile(r"^\W*(\w+)")
-#: A word that points back at something said before.
-_ANAPHORS_EN = re.compile(
-    r"\b(?:she|her|hers|he|him|his|it|its|they|them|their|that|those|this one|that one|"
-    r"the first one|the second one|the other one|there)\b",
+#: "والسعر؟", "وفي الصيف؟": "and" before "the" or a preposition. "والله" is an oath.
+_AND_THE_AR = re.compile(r"\W*(?:وب?ال(?!له\b)|(?:وفي|ومن|وعن|وعلي|ومع|وبدون)\b)")
+_VERB_ALONE_AR = re.compile(r"[يت]\w{2,}(?<!ا)")
+_AT_A_PLACE_OR_TIME = r"(?= (?:in|at|on|by|outside|today|tonight|tomorrow|now|this|next|during)\b)"
+#: A last word that leaves its thing out: "hard to live in", "what day is it on?".
+_STRANDED = r"(?:in|on|with|for|from|at|to)\W*$"
+#: What "it", "there" and "that" say without pointing at anything: the
+#: weather, the time, "it is hard to ...", "there is a ...", "I hope that
+#: we ...". Taken out before the words that point back are looked for. What
+#: a dish, a room or an event can be too points back unless the message goes
+#: on: "Is it hot in Doha?" and "Is it safe to eat raw eggs?" are complete,
+#: "Is it hot?", "Is it safe to eat?", "Is there a pool?" are not.
+_NOT_POINTING_EN = re.compile(
+    r"\b(?:what (?:time|day|date|month|year) (?:is it(?! " + _STRANDED + r")|was it(?= when\b))|how (?:is|was) it that|"
+    r"(?:it(?:['’]s| is| was| will(?: be)?)?|(?:is|was|will|does|did) it)(?: be| been| going to| get| still)* "
+    r"(?:rain(?:ing|s)?|snow(?:ing|s)?|windy|humid|sunny|cloudy|(?:hot|cold|warm|dark)" + _AT_A_PLACE_OR_TIME + ")|"
+    r"how (?:hot|cold|warm|humid) (?:is|was|does|did|will) it(?: get)?" + _AT_A_PLACE_OR_TIME + "|"
+    r"(?:it(?:['’]s| is| was)|(?:is|was|would) it)(?: be| ok| too| so| very| still| really)* "
+    r"(?!(?:close|near|next|similar|due|up|ready|going|able|open|sent|sold|given|meant|(?!allowed|permitted)\w+ed) )"
+    r"\w+ (?:to \w+(?= (?!" + _STRANDED + r")\w)|(?:if|that) \w+)|"
+    r"it(?:['’]s| is) (?:my|your|his|her|our) (?:birthday|anniversary|turn)|"
+    r"(?:is|are|was|were|will|has|have|had)(?:n['’]t| not)? there(?= (?!now\b|yet\b|today\b|too\b)\w)"
+    r"(?! (?:(?:a|an|any) )?(?!in |on |at )\w+(?: (?!left|today|tonight|tomorrow|now|yet)\w+)?\W*$)|"
+    r"there(?:['’]s| is| are| was| were| will| has| have| might| may| must| can)|"
+    r"(?:say|says|said|think|thinks|thought|hope|hopes|know|knows|knew|believe|believes|feel|feels|hear|heard|see|"
+    r"mean|means|sure|afraid|glad|happy|sad|so|told \w+|tell \w+|show|shows|remember|notice|noticed) that (?=\w+ \w)|"
+    r"that (?=(?:i|we|you|he|she|they) ))",
     re.IGNORECASE,
 )
+#: A word that points back at something said before.
+_ANAPHOR_WORDS_EN = re.compile(
+    r"\b(?:she|her|hers|he|him|his|it|its|they|them|their|theirs|that|those|this one|the first one|the second one|"
+    r"the other one|there)\b",
+    re.IGNORECASE,
+)
+#: After "yes" or "no": a piece of an answer ("with extra cheese"), not a message of its own.
+_PIECE_EN = re.compile(r"(?:with|without|for|in|on|at|by|from|to|after|before|not|the \w+ one)\b", re.IGNORECASE)
+_PIECE_AR = re.compile(r"(?:مع|بدون|من غير|في|علي|قبل|بعد|يوم)\b|(?:ال\w+(?: ال\w+)?\W*$)")
 #: Arabic's, folded: the pronouns, "this" and "that", "the first one", and
 #: "her", "him", "them" after a preposition ("لها", "عنه", "معهم"), as
 #: English "for her", "about him". Read behind "and" or "so" ("وهي",
 #: "فهو", "والثاني") by the one prefix reader.
 _ANAPHOR_WORDS_AR = frozenset(("هو", "هي", "هم", "هذا", "هذي", "هذه", "ذاك", "ذيك", "هناك", "الاول", "الثاني",
-                               "الثانيه", "لها", "له", "لهم", "عنها", "عنه", "عنهم", "معها", "معه", "معهم"))
-_ANAPHORS_AR = re.compile(
-    r"(?:^|\s)(?:" + "|".join(sorted(_ANAPHOR_WORDS_AR, key=len, reverse=True)) + r")(?=\s|$|[؟?.,،!])"
-)
+                               "الثانيه", "لها", "له", "لهم", "عنها", "عنه", "عنهم", "معها", "معه", "معهم",
+                               "منها", "منه", "منهم", "فيها", "فيهم", "عليها", "عليه", "عليهم", "عندها", "عنده",
+                               "عندهم", "معاها", "معاه", "معاهم", "بها", "اليها", "اليه", "وياها", "وياه"))
+#: Nouns whose owner identifies a person, event, place or thing. Closed
+#: vocabulary because content_terms also accepts unknown fragments. A
+#: feminine noun opens its taa before the ending (سياره -> سيارتها).
+_OWNED_AR = frozenset("""
+اسم لقب عمر ميلاد مولد تاريخ جنسيه اصل بلد مدينه عنوان بيت منزل سكن مكان موقع منطقه
+رقم هاتف تلفون جوال موبايل بريد ايميل حساب دوام عمل شغل وظيفه مهنه شركه مكتب راتب معاش
+مدرسه جامعه دراسه تخصص سياره لون نوع موديل سعر ثمن قيمه تكلفه حجم وزن طول عدد
+وقت موعد يوم مده زواج عرس حفله سفر رحله وصول عوده رجعه حجز فندق خطه مشروع
+راي هدف طلب سبب مشكله وضع حال اخبار تفاصيل معني صوره
+""".split())
+_OWNED_STEMS_AR = frozenset(w[:-1] + "ت" if w.endswith("ه") else w for w in _OWNED_AR)
+_THIRD_PERSON_AR = ("هما", "هم", "هن", "ها", "ه")
+#: "ثابته", "ساكته": the feminine of a root on "ت", with "ة" typed as "ه".
+#: A word with the article takes no ending ("الشوكولاته"; not "التقيته").
+_FEMININE_ON_TAA_AR = re.compile(r"[وفبكل]?(?:\wا\wته|ال(?!ت)\w+)")
+#: "the book that ...": what follows says it of the noun before.
+_WHICH_AR = frozenset(("اللي", "الذي", "التي"))
+#: Words that point outside the message, whoever it names.
+_POINTERS_AR = frozenset(("هو", "هي", "هذا", "هذي", "هذه", "ذاك", "ذيك", "هناك", "الاول", "الثاني", "الثانيه"))
+_ASKS_AR = _ELLIPSIS_AR | {"ما", "من", "شكثر", "وش"}
+
+
+def _is_a_piece(rest: str) -> bool:
+    """Whether what follows "yes" or "no" only answers: "for two people", not
+    "after lunch call my sister" or "in May which doctor did I see?"."""
+    from kazma_core.memory.query_terms import content_terms
+
+    return bool((_PIECE_EN.match(rest) or _PIECE_AR.match(rest)) and not ends_in_question(rest)
+                and len(content_terms(rest)) <= _PIECE_MAX_TERMS)
 
 
 def _opens_on_ar(folded: str) -> bool:
     """Whether the folded message opens on a word that goes on from the one
     before: :data:`_OPENERS_AR`, or a word of :data:`_GOES_ON_FROM_AR` with
     "and" or "so" written onto it."""
-    if _OPENERS_AR.search(folded):
-        return True
     from kazma_core.memory.query_terms import closed_word
 
-    first = _FIRST_WORD.match(folded)
-    return bool(first) and closed_word(first.group(1), _GOES_ON_FROM_AR)[0] in ("و", "ف")
+    lead = _LEAD_IN_AR.match(folded)
+    rest = folded[lead.end():] if lead else folded
+    if _OPENERS_AR.search(rest) or lead and _is_a_piece(rest):
+        return True
+    first = _FIRST_WORD.match(rest)
+    if not first:
+        return False
+    if _AND_THE_AR.match(rest) and not _names_someone(first[1]):
+        return True
+    prefix, word = closed_word(first.group(1), _GOES_ON_FROM_AR)
+    alone = rest[first.end():].strip(" ؟?.,،!") in ("", "لا")
+    if prefix in ("و", "ف"):
+        return alone or not _LEAD_IN_AR.fullmatch(word)
+    second = _FIRST_WORD.match(rest[first.end():])
+    # "متى يفتح؟", "أين تقع؟": the verb alone leaves its subject to the message before.
+    verb = bool(second and not rest[first.end() + second.end():].strip(" ؟?.,،!") and _VERB_ALONE_AR.fullmatch(second[1])
+                and not _names_someone(second[1]))
+    return word in _ELLIPSIS_AR and (alone or verb)
 
 
-def _points_back_ar(folded: str) -> bool:
-    """Whether the folded message holds an Arabic word that points back
-    (:data:`_ANAPHOR_WORDS_AR`), behind "and" or "so" too."""
-    from kazma_core.memory.query_terms import closed_words_apart
+def _has_its_owner(words: list[str], i: int, kind: str) -> bool:
+    """Whether the message itself says whose the ending of its word *i* is:
+    "وين الكتاب اللي اشتريته؟", "أي مطعم رحته؟", "البنك وين موقعه؟", "نورة كم
+    عمرها؟", "شنو قال علي عن رحلته؟". Not "مدير شركته" or "على سعرها": the
+    word right before a noun belongs with it. *words* are folded, without
+    the lead-in; *kind* is "noun", "verb" or "pronoun" (after a preposition)."""
+    for j, word in enumerate(words[:i]):
+        if word in _WHICH_AR and j and words[j - 1] not in _ASKS_AR:
+            return True
+        if word == "عمر" and j and words[j - 1] in _ASKS_AR:  # "كم عمر ...": the age, not Omar
+            continue
+        name = _names_someone(word) and (word.startswith("ال") or word.endswith("ي") or not _is_a_person_noun(word))
+        beside = j + 1 == i and words[i][0] not in "وبل"
+        if name and not (j if kind == "pronoun" else beside):
+            return True
+        topic = name or word.startswith("ال") or word.endswith("ي") and word[:-1] in _OWNED_STEMS_AR
+        if topic and not _a_time_or_place(word) and not _ASKS_AR.isdisjoint(words[j + 1:i]):
+            return True
+    return (kind != "noun" and i > 1 and words[0] == "اي" and words[1] not in ("واحد", "وحده", "شي")
+            and not words[i].endswith("هم"))
 
-    return bool(_ANAPHORS_AR.search(closed_words_apart(folded, _ANAPHOR_WORDS_AR)))
+
+def _points_back_ar(message: str) -> bool:
+    """Read pronouns and attached owners, preserving a written taa marbuta."""
+    from kazma_core.memory.clause_subject import _is_person_stem
+    from kazma_core.memory.query_terms import closed_word, content_terms, text_words, without_prefix
+    from kazma_core.memory.word_search import fold, unmarked
+
+    as_typed = text_words(unmarked(message))
+    folded = [fold(w) for w in as_typed]
+    asks_age = not {"كم", "جم", "چم", "شكثر", "شنو", "ما"}.isdisjoint(folded)
+    opens = 1 if len(folded) > 1 and _LEAD_IN_AR.fullmatch(folded[0]) else 0
+
+    def owned(at: int, kind: str) -> bool:
+        return _has_its_owner(folded[opens:], at - opens, kind)
+
+    for i, written in enumerate(as_typed):
+        token = folded[i]
+        before = folded[i - 1] if i else ""
+        prefix, pronoun = closed_word(token, _ANAPHOR_WORDS_AR)
+        if pronoun:
+            # "ما هي عاصمة ..." uses a copula, "هل هناك ..." asks existence.
+            copula = pronoun in ("هو", "هي") and before in ("ما", "من", "شنو", "وش")
+            if i + 1 < len(as_typed) and (pronoun == "هناك" or copula):
+                continue
+            # In a clause, keep independent words like فهم intact.
+            if len(as_typed) > 1 and pronoun == "هم" and prefix and content_terms(token):
+                continue
+            if pronoun not in _POINTERS_AR and owned(i, "pronoun"):
+                continue
+            return True
+        if written.endswith("ة") or not token.endswith(_THIRD_PERSON_AR):
+            continue
+        ending = next(s for s in _THIRD_PERSON_AR if token.endswith(s))
+        for form in (token, without_prefix(token, "وفبل")):
+            stem = form[:-len(ending)]
+            if ending == "ه":
+                # A bare feminine noun can have exactly the same spelling.
+                if form in _OWNED_AR or _is_person_stem(form):
+                    continue
+                if stem == "عمر" and not asks_age:
+                    continue
+            if stem in _OWNED_STEMS_AR or _is_person_stem(stem) or _is_person_stem(stem[:-1] + "و"):
+                if not owned(i, "noun"):
+                    return True
+        # A verb and its object ("اشتريته", "حطيتها"), or an owned feminine noun ("شنطتها").
+        # "شوكولاته" and "بسكوته" end so too: "اته" and "وته" only right after a question word ("متى وفاته؟").
+        if (token.endswith(("ته", "تها", "تهم")) and len(token) >= 5 and not _FEMININE_ON_TAA_AR.fullmatch(token)
+                and (before in _ASKS_AR or not token.endswith(("اته", "وته"))) and not owned(i, "verb")):
+            return True
+        # "شنو رأيك فيه؟". "هل فيه مسبح؟" is "is there".
+        if token == "فيه" and i and i + 1 == len(as_typed) and not owned(i, "pronoun"):
+            return True
+    return False
+
+
 #: A follow-up is short: past this many content words a message says what
 #: it is about.
 _OPENER_MAX_TERMS = 5
 _ANAPHOR_MAX_TERMS = 3
+_PIECE_MAX_TERMS = 2
 _FOLLOW_UP_MAX_CHARS = 160
 
 
 def is_follow_up(text: str | None) -> bool:
-    """Whether *text* goes on from the message before it: it opens on a
-    connective or an answer ("and", "yes", "و", "خلاص") with few content
-    words, or points back ("her", "it", "هي") with fewer. Small talk alone
-    ("ok", "thanks") is not: it is about nothing."""
+    """A short continuation or reference to an earlier subject. A polite
+    lead-in alone supplies no reference, even on a very short question."""
     from kazma_core.documents.arabic import fold_for_search
     from kazma_core.memory.episode_text import is_small_talk_words
     from kazma_core.memory.query_terms import content_terms
@@ -116,9 +266,16 @@ def is_follow_up(text: str | None) -> bool:
         return False
     folded = fold_for_search(said).lower()
     terms = len(content_terms(said))
-    if (_OPENERS_EN.search(said) or _opens_on_ar(folded)) and terms <= _OPENER_MAX_TERMS:
+    if terms > _OPENER_MAX_TERMS:
+        return False
+    lead = _LEAD_IN_EN.match(said)
+    rest = said[lead.end():] if lead else said
+    if (_OPENERS_EN.search(rest) or _ELLIPSIS_EN.fullmatch(rest) or lead and _is_a_piece(rest)
+            or _opens_on_ar(folded)):
         return True
-    return bool(_ANAPHORS_EN.search(said) or _points_back_ar(folded)) and terms <= _ANAPHOR_MAX_TERMS
+    if terms > _ANAPHOR_MAX_TERMS and not (lead or _LEAD_IN_AR.match(folded)):
+        return False
+    return bool(_ANAPHOR_WORDS_EN.search(_NOT_POINTING_EN.sub(" ", said))) or (not said.isascii() and _points_back_ar(said))
 
 
 #: The question marks a message can end on: English's and Arabic's.

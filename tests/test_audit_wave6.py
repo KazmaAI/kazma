@@ -350,6 +350,10 @@ def test_a_reloaded_breaker_reaches_half_open_after_its_cooldown(
 ) -> None:
     monkeypatch.setenv("KAZMA_SHARED_BREAKERS", "1")
     store, mock = _mock_store()
+    # 0.05 s of this clock. A slow settings write must not spend the cooldown.
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr("kazma_core.swarm.reliability.time.time", lambda: clock["now"])
+    monkeypatch.setattr("kazma_core.swarm.reliability.time.monotonic", lambda: clock["now"])
     with patch("kazma_core.config_store.get_config_store", return_value=mock):
         a = CircuitBreaker(failure_threshold=1, cooldown_seconds=0.05)
         a.record_failure()
@@ -357,7 +361,7 @@ def test_a_reloaded_breaker_reaches_half_open_after_its_cooldown(
 
         assert CircuitBreaker.load_shared("w-recover").state is CircuitState.OPEN
 
-        time.sleep(0.12)  # well past the cooldown, not a boundary case
+        clock["now"] = 1_000.12  # well past the cooldown, not a boundary case
         reloaded = CircuitBreaker.load_shared("w-recover")
         assert reloaded.state is CircuitState.HALF_OPEN, (
             "a breaker whose cooldown elapsed long ago must not reload as open"

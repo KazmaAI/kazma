@@ -142,8 +142,9 @@ one, by the secret Kazma saved for itself, stored in `.kazma-install.json` besid
 
 Activation checks that signature. The skill list the model sees, the
 `list_agent_skills` tool, `kazma agent-skills list` and the Skills page all
-show the result: verified, unsigned (loads with a warning) or refused. A
-refused skill is never offered to the model. If you trust it, sign it again
+show the result: verified, unsigned (loads with a warning), refused, or
+unchecked when the check itself did not finish. A refused or unchecked skill
+is never offered to the model. If you trust a refused one, sign it again
 with this install's key: see
 [CLI Reference → `kazma agent-skills`](cli-reference#kazma-agent-skills).
 

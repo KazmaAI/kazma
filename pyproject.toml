@@ -59,7 +59,7 @@ dependencies = [
     "reportlab>=5.2.0",
     "python-docx>=1.1.0",
     "openpyxl>=3.1.0",
-    "pypdf>=7.4.2,<8",  # 7: the 7.0 security fixes; 7.1 tested 2026-11-13 (`kazma update` does not read uv.lock)
+    "pypdf>=7.4.2,<8",  # 7: the 7.0 security fixes; 7.1 tested 2026-11-13 (`kazma update` installs uv.lock as constraints)
     "pdfplumber>=0.11.11",
     "python-pptx>=0.6.23",
     # Security floors (2026-10-02): packages Kazma runs on without importing
@@ -163,7 +163,7 @@ document = [
     "openpyxl>=3.1.0",
     "arabic-reshaper>=3.1.0",
     "python-bidi>=0.6.12",
-    "pypdf>=7.4.2,<8",  # 7: the 7.0 security fixes; 7.1 tested 2026-11-13 (`kazma update` does not read uv.lock)
+    "pypdf>=7.4.2,<8",  # 7: the 7.0 security fixes; 7.1 tested 2026-11-13 (`kazma update` installs uv.lock as constraints)
     "pdfplumber>=0.11.11",
     "python-pptx>=0.6.23",
 ]
@@ -193,8 +193,9 @@ convert = [
 document-platform = [
     "kazma[document,ocr,convert]",
     # 2 untested (2026-11-09): its find_tables runs an ONNX layout model that
-    # crashed the parser worker (SIGSEGV), and `kazma update` and CI's pip do
-    # not read uv.lock, so an unbounded floor installed it.
+    # crashed the parser worker (SIGSEGV). `kazma update` installs uv.lock's
+    # versions as constraints; without a usable lock it installs the newest
+    # pyproject.toml allows, so the next major stays excluded.
     "pymupdf>=1.24.0,<2",
     # Optional PDFium peer in the multi-engine PDF bake-off (safe if unused).
     "pypdfium2>=5.16.0",

@@ -282,14 +282,89 @@ class TestHardwareMonitor:
 
     @pytest.mark.asyncio
     async def test_gpu_nvidia_smi_timeout(self):
-        """When nvidia-smi hangs, return zeros after timeout."""
+        """A slow nvidia-smi returns zeros and is asked again next time.
+
+        ``subprocess.run`` raises ``TimeoutExpired``, not ``TimeoutError``.
+        The old stand-in never reached the hang path.
+        """
+        import subprocess
+
         monitor = HardwareMonitor()
         monitor._nvidia_available = None  # reset
 
-        with patch("subprocess.run", side_effect=TimeoutError()):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("nvidia-smi", 5)):
             gpu, vram_used, vram_total = await monitor._get_gpu_vram()
 
         assert gpu == 0.0
+        assert vram_used == 0.0
+        assert vram_total == 0.0
+        assert monitor._nvidia_available is not False
+
+    @pytest.mark.asyncio
+    async def test_slow_gpu_then_an_answer_reads_again(self):
+        """One slow nvidia-smi is zeros; the next look still asks and reads numbers."""
+        import subprocess
+
+        monitor = HardwareMonitor()
+        calls = {"n": 0}
+
+        def run(*_args, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise subprocess.TimeoutExpired("nvidia-smi", 5)
+
+            class _Ok:
+                returncode = 0
+                stdout = b"88, 14200, 24576\n"
+                stderr = b""
+
+            return _Ok()
+
+        with patch("subprocess.run", side_effect=run):
+            assert await monitor._get_gpu_vram() == (0.0, 0.0, 0.0)
+            gpu, used, total = await monitor._get_gpu_vram()
+
+        assert calls["n"] == 2
+        assert gpu == 88.0
+        assert abs(used - 14200 / 1024) < 0.1
+        assert abs(total - 24576 / 1024) < 0.1
+
+    @pytest.mark.asyncio
+    async def test_slow_gpu_warns_once_per_stretch(self, caplog):
+        """Three slow answers warn once, and again only after a real answer."""
+        import logging
+        import subprocess
+
+        monitor = HardwareMonitor()
+        calls = {"n": 0, "slow": True}
+
+        def run(*_args, **_kwargs):
+            calls["n"] += 1
+            if calls["slow"]:
+                raise subprocess.TimeoutExpired("nvidia-smi", 5)
+
+            class _Ok:
+                returncode = 0
+                stdout = b"12, 1024, 2048\n"
+                stderr = b""
+
+            return _Ok()
+
+        with (
+            caplog.at_level(logging.WARNING, logger="kazma_core.telemetry"),
+            patch("subprocess.run", side_effect=run),
+        ):
+            for _ in range(3):
+                assert (await monitor._get_gpu_vram())[0] == 0.0
+            assert calls["n"] == 3
+            assert sum("timed out" in record.getMessage() for record in caplog.records) == 1
+            assert monitor._nvidia_available is not False
+            calls["slow"] = False
+            assert await monitor._get_gpu_vram() == (12.0, 1.0, 2.0)
+            calls["slow"] = True
+            caplog.clear()
+            assert (await monitor._get_gpu_vram())[0] == 0.0
+            assert sum("timed out" in record.getMessage() for record in caplog.records) == 1
 
     @pytest.mark.asyncio
     async def test_gpu_nvidia_smi_nonzero_exit(self):

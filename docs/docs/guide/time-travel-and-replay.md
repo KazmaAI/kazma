@@ -83,6 +83,7 @@ store cannot be read; a list never answers "no steps" for that).
 A fork is also refused with 409 `effect_unknown` while nobody knows whether
 something the chat sent outside Kazma went out: check it where it was sent, then
 settle it on its card. The same code with 503 means that Kazma could not look.
+503 `fork_unsaved` means that the new chat could not be stored, so there is no fork.
 
 ## What a restore does
 
@@ -103,7 +104,7 @@ A restore follows the same steps on every surface:
 
 If Kazma cannot tell where the step sits among the chat's messages, the later
 ones stay visible. The page or the reply then says so, and Kazma still goes on
-from the step.
+from the step. It also says when later messages or steps could not be deleted.
 
 The next message continues from the restored step.
 

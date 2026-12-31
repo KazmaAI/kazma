@@ -146,7 +146,7 @@ NVIDIA **chat** (`integrate.api.nvidia.com`) is not ASR. The STT provider
 **To keep recordings local**, choose `faster-whisper` or a Speech NIM on this
 computer or your own network. Leave **Use the cloud when the local service
 isn't available** off in **Settings → Voice** (the default). If the service
-fails or its name is unknown, Kazma stops and tells you what to do.
+fails or its name is unknown, Kazma tells you and sends the recording nowhere else.
 If you set a LiveKit server, live voice also sends your microphone to it.
 
 With that switch on, or when you choose a cloud service, the web chat,
@@ -188,7 +188,9 @@ stays in text.
 | Web UI | `POST /api/voice/stt` | Explicit `POST /api/voice/tts` / live `/ws/voice` (not gated by platform `tts_reply`) |
 
 > If local transcription fails with cloud use off, every chat app tells you
-> and keeps the note out of the agent. For other failures Telegram tells you,
+> and keeps the note out of the agent. Kazma continues with any text or other
+> files you sent in the same message and replies in text. If you sent only the
+> recording, the message stops there. For other failures Telegram tells you,
 > while Discord, Slack and WhatsApp hand the note to the agent as a file and
 > do the same while **Voice Subsystem** is off. Telegram then skips a voice note
 > sent without a caption.
@@ -215,7 +217,8 @@ When you send an image or document, the attachment builder
 | Attachment type | Behavior |
 |---|---|
 | **Image** (PNG/JPEG/WEBP/GIF, ≤ 8 MB, vision-capable model) | Inlined as a base64 `image_url` vision block — the LLM sees it directly. Text-only models get a persist-and-stub path instead of `image_url` (avoids provider 400s). |
-| **Document** (PDF/DOCX/XLSX/PPTX/CSV/… when a document parser capability is available) | Saved under `kazma-data/attachments/` (with Spaces on, every space but the owner's has its own `attachments/` folder). The platform **auto-parses a bounded excerpt** via `DocumentService.text_layer_sync` (the first 2,000 characters, without OCR, in the same isolated document worker as an upload, under the same PDF policy; an excerpt is never sent to a remote parser), wraps it in an untrusted fence (`source="document_attachment"`), and adds a pointer for full content (prefer durable `document_read` / platform tools when the file is also ingested). |
+| **Text upload** (including Markdown, CSV, JSON, Python and logs) | The original file is saved. The model gets a fenced preview of up to 2,000 characters, the total character count and the full path. This works for UTF-8 and UTF-16 with a byte-order mark. |
+| **Document** (PDF/DOCX/XLSX/PPTX/HTML/… when a document parser capability is available) | Saved under `kazma-data/attachments/` (with Spaces on, every space but the owner's has its own `attachments/` folder). The platform **auto-parses a bounded excerpt** via `DocumentService.text_layer_sync` (the first 2,000 characters, without OCR, in the same isolated document worker as an upload, under the same PDF policy; an excerpt is never sent to a remote parser), wraps it in an untrusted fence (`source="document_attachment"`), and adds a pointer for full content (prefer durable `document_read` / platform tools when the file is also ingested). |
 | **Other / unparsable media, images over 8 MB** | Persisted and represented as a text stub (`file_read` or path hint) so prompt size stays bounded. |
 
 **Limits (chat gateway attachment path):** 20 MiB per file, 10 files, 50 MiB
@@ -238,13 +241,14 @@ The multimodal content follows the OpenAI vision format
 
 ### Sending media on the Web UI
 
-1. Click the attachment (📎) button in the chat box and pick a file.
-2. **Small text files** (≤ 1 MB, `.txt`/`.md`/`.py`/...) are inlined into the
-   message client-side — no upload round-trip. Only one goes with a
-   message: a second one replaces the first. Only its first 8,000 characters are
-   sent, and the chat does not say when a file was longer.
-3. **Images, PDFs, and binary files** are uploaded via
-   `POST /api/chat/upload` and attached to your next message.
+1. Pick files with the attachment (📎) button, drop them on the chat box or
+   paste them there. Each file gets its own chip. Remove a chip to leave
+   that file out. If an upload fails, remove it before sending.
+2. If the first file is text and fits in 8,000 characters and 1 MiB,
+   the browser sends its text with the message. A file of keys (`.env`) is
+   uploaded and its text stays out of the message. An empty file is refused. Chat history shows the filenames.
+3. Longer texts and all other files go through `POST /api/chat/upload`
+   in full (up to 10 uploads, 20 MiB each and 50 MiB total).
 
 The agent can also **produce** media to send back — e.g. `generate_image`
 (multi-backend) writes to `kazma-data/images/` (with Spaces on, every space but the owner's

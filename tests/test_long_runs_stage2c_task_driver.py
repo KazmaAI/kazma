@@ -20,6 +20,7 @@ _AUPDATE_STATE_ALLOWED = frozenset({
     "kazma-core/kazma_core/agent/turn_budget.py",
     "kazma-core/kazma_core/time_travel.py",
     "kazma-gateway/kazma_gateway/agent_handler/graph.py",
+    "kazma-ui/kazma_ui/thread_compact.py",
     "kazma-ui/kazma_ui/turn_abort.py",
     "kazma-ui/kazma_ui/thread_rewind.py",
 })

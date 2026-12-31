@@ -283,6 +283,16 @@ async def _learn_from_workers(
 
         if not self_improvement_enabled():
             return
+        from kazma_core.agent.tool_builtins.memory import _chat_kept_out, helper_memory
+        from kazma_core.swarm.single_operator import space_of_task
+
+        # A chat, or a turn, kept out of memory teaches its workers nothing.
+        meta = task.metadata or {}
+        chat = str(meta.get("source_thread_id") or "")
+        tenant = space or space_of_task(task)
+        with helper_memory(chat, str(meta.get("source_turn_uid") or "")):
+            if await asyncio.to_thread(_chat_kept_out, chat, tenant, writing=True):
+                return
         si = get_self_improvement()
         for res in worker_results:
             if not res.worker or res.status == "partial":

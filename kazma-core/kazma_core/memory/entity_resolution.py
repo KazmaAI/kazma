@@ -514,33 +514,27 @@ def preserve_merge_ledger(
     tenant_id: str,
     reason: str = "entity_delete",
 ) -> int:
-    """Copy *tenant_id*'s ``entity_merges`` rows for ``entity_id`` into the
-    archive table.
-
-    Entity DELETE has to drop live ledger rows (SQLite FK to the entity's
-    key). Archiving first keeps the quarantine audit trail (M-14). Returns the
-    number of rows copied. Caller still DELETEs from ``entity_merges``.
-    """
-    eid = (entity_id or "").strip()
-    if not eid:
-        return 0
-    now = time.time()
-    try:
-        cur = conn.execute(
-            """
-            INSERT OR IGNORE INTO entity_merges_archive
-              (id, tenant_id, source_entity_id, target_entity_id, status,
-               merge_tier, confidence, requested_at, resolved_at, metadata_json,
-               archived_at, archive_reason)
-            SELECT id, tenant_id, source_entity_id, target_entity_id, status,
-                   merge_tier, confidence, requested_at, resolved_at, metadata_json,
-                   ?, ?
-            FROM entity_merges
-            WHERE tenant_id=? AND (source_entity_id=? OR target_entity_id=?)
-            """,
-            (now, reason, tenant_id, eid, eid),
-        )
-        return int(cur.rowcount or 0)
-    except Exception:
-        logger.debug("[entity_resolve] merge-ledger archive failed", exc_info=True)
-        return 0
+    """Archive and verify every live join in the caller's deletion transaction."""
+    key = (tenant_id, entity_id, entity_id)
+    conn.execute(
+        """INSERT OR IGNORE INTO entity_merges_archive
+           (id, tenant_id, source_entity_id, target_entity_id, status, merge_tier, confidence,
+            requested_at, resolved_at, metadata_json, archived_at, archive_reason)
+           SELECT id, tenant_id, source_entity_id, target_entity_id, status, merge_tier, confidence,
+                  requested_at, resolved_at, metadata_json, ?, ?
+           FROM entity_merges WHERE tenant_id=? AND (source_entity_id=? OR target_entity_id=?)""",
+        (time.time(), reason, *key),
+    )
+    # A previous copy counts only if all live fields agree, including NULLs.
+    live, kept = conn.execute(
+        """SELECT COUNT(*), COUNT(a.id) FROM entity_merges m
+           LEFT JOIN entity_merges_archive a ON a.id=m.id AND a.tenant_id=m.tenant_id
+             AND a.source_entity_id=m.source_entity_id AND a.target_entity_id=m.target_entity_id
+             AND a.status=m.status AND a.merge_tier=m.merge_tier AND a.confidence=m.confidence
+             AND a.requested_at=m.requested_at AND a.resolved_at IS m.resolved_at
+             AND a.metadata_json IS m.metadata_json
+           WHERE m.tenant_id=? AND (m.source_entity_id=? OR m.target_entity_id=?)""", key,
+    ).fetchone()
+    if kept != live:
+        raise sqlite3.IntegrityError("Incomplete merge archive")
+    return kept

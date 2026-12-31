@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CATALOG_SOURCE",
     "SKILL_TOOLS",
-    "activation_integrity",
     "build_catalog_prompt",
     "catalog_names",
     "format_skill_activation",
@@ -101,6 +100,10 @@ def list_skill_summaries(
     return out
 
 
+#: The states whose skill activation does not load; every list leaves it out or says why.
+NOT_LOADED = ("refused", "unchecked")
+
+
 def skill_integrity(skill: AgentSkill) -> tuple[str, str]:
     """``("verified" | "unsigned" | "refused" | "unchecked", reason)``.
 
@@ -109,11 +112,11 @@ def skill_integrity(skill: AgentSkill) -> tuple[str, str]:
     so nine live skills activation refused (another key had signed them)
     were offered to the model as verified (2026-10-02). An error inside the
     check is ``unchecked``: the check did not finish, and the reason does not
-    carry the exception's text. Activation has its own handler and still
-    loads the body with the unsigned note.
+    carry the exception's text. Activation refuses the body and names the
+    error's kind, not its text.
     """
     try:
-        verdict = activation_integrity(skill, warn=False)
+        verdict = _activation_integrity(skill, warn=False)
     except Exception:
         logger.warning("[skills] the integrity check did not finish", exc_info=True)
         return "unchecked", "the integrity check did not finish"
@@ -141,7 +144,7 @@ def build_catalog_prompt(
         return ""
 
     states = {name: skill_integrity(skill) for name, skill in skills.items()}
-    refused = sorted(name for name, (state, _why) in states.items() if state == "refused")
+    refused = sorted(name for name, (state, _why) in states.items() if state in NOT_LOADED)
     usable = sorted((s for s in skills.values() if s.name not in refused), key=lambda s: s.name)
     items = usable[:max_skills]
     lines = [
@@ -178,7 +181,7 @@ def build_catalog_prompt(
     if refused:
         lines.append(
             f"\n(Installed but refused at activation, so not listed: {', '.join(refused)}. "
-            "Their signatures do not match this install's key. If the user trusts one, "
+            "`list_agent_skills` says why. If the user trusts one that is signed with another key, "
             "they can re-sign it on the server: `kazma agent-skills sign <its folder>`.)"
         )
 
@@ -189,22 +192,27 @@ def format_skill_activation(skill: AgentSkill, *, max_resources: int = 40) -> st
     """Format full skill body + resource listing for activation (tier 2).
 
     Integrity: verifies the SKILL.md against its stored install meta first.
-    A **tampered** skill (checksum/signature mismatch) fails closed — the body
-    is refused and an error is returned instead. An **unsigned** skill (no
-    checksum stored) loads with a warning. The skill body is always wrapped in
-    the untrusted-data prompt fence (it is arbitrary GitHub-sourced text).
+    A tampered skill, a damaged install record, or a check that does not
+    finish fails closed: the body is refused. For the last one the refusal names the
+    error's kind, never the error's text. An unsigned skill (no checksum stored) loads with
+    a warning. The body is wrapped in the untrusted-data prompt fence.
     """
-    # Integrity gate (fail-closed on tamper, warn on unsigned).
-    vr = None  # stays None if the integrity check itself errors below
     try:
-        vr = activation_integrity(skill)
-        if not vr.ok:
-            return (
-                f"[Kazma] Skill '{skill.name}' failed integrity verification — "
-                f"{vr.reason}. Refusing to load the skill body."
-            )
-    except Exception as exc:  # defensive: never crash activation
-        logger.warning("[agent_skills] integrity check error for %s: %s", skill.name, exc)
+        vr = _activation_integrity(skill)
+    except Exception as exc:
+        kind = type(exc).__name__
+        logger.warning(
+            "[agent_skills] integrity check did not finish for %s (%s)", skill.name, kind,
+        )
+        return (
+            f"[Kazma] Skill '{skill.name}' failed integrity verification — "
+            f"the integrity check did not finish ({kind}). Refusing to load the skill body."
+        )
+    if not vr.ok:
+        return (
+            f"[Kazma] Skill '{skill.name}' failed integrity verification — "
+            f"{vr.reason}. Refusing to load the skill body."
+        )
 
     # Fence the body as untrusted data (defense-in-depth — the body is
     # arbitrary text from a GitHub repo and must not enter the model as
@@ -213,10 +221,7 @@ def format_skill_activation(skill: AgentSkill, *, max_resources: int = 40) -> st
 
     body = skill.parsed.body or "(no body content)"
     fenced_body = format_untrusted_block(body, source=f"agent_skill:{skill.name}")
-    # vr is None only when the check itself errored — degrade to the
-    # unsigned note instead of crashing on an unbound name (deep-audit
-    # 2026-08-19, finding #2).
-    integrity_note = "" if (vr is not None and vr.signed) else " (unsigned — not integrity-verified)"
+    integrity_note = "" if vr.signed else " (unsigned — not integrity-verified)"
 
     resources = _list_resources(skill.base_dir, max_resources=max_resources)
 
@@ -242,7 +247,7 @@ def format_skill_activation(skill: AgentSkill, *, max_resources: int = 40) -> st
     return "\n".join(parts)
 
 
-def activation_integrity(skill: AgentSkill, *, warn: bool = True) -> VerifyResult:
+def _activation_integrity(skill: AgentSkill, *, warn: bool = True) -> VerifyResult:
     """Whether *skill* may be activated: the check activation makes.
 
     Bundled skills ship with the distribution: their integrity is a SHA-256

@@ -229,15 +229,17 @@ def _whatsapp_voice_note(monkeypatch) -> tuple[Any, list[str], list[str], list[A
             return rig.adapter.diagnostics()
 
     snap = asyncio.run(run())
+    snap["fetched"] = any("m-voice" in str(request.url) for request in meta.requests)
     return snap, [b["text"]["body"] for b in meta.sent if b.get("type") == "text"], heard, taken
 
 
 def test_whatsapp_does_not_transcribe_her_voice_note_and_says_why(dana, monkeypatch) -> None:
-    _snap, told, heard, taken = _whatsapp_voice_note(monkeypatch)
-    assert heard and [m.text for m in taken] == ["what is on my calendar today"], "on: her note is heard"
+    snap, told, heard, taken = _whatsapp_voice_note(monkeypatch)
+    assert snap["fetched"] and heard and [m.text for m in taken] == ["what is on my calendar today"], "on: her note is heard"
     assert told == []
     _voice(dana.person, False)
     snap, told, heard, taken = _whatsapp_voice_note(monkeypatch)
+    assert not snap["fetched"], "off: her voice note was fetched"
     assert heard == [], "off: her voice note was transcribed"
     assert taken == [], "off: her voice note reached the agent"
     assert snap["dropped"] == {VOICE_OFF: 1}

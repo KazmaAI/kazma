@@ -873,26 +873,25 @@ def pdf_flowables_from_body(
     code_style = styles.get("code", body_style)
     bullet_style = styles.get("bullet", body_style)
     number_style = styles.get("number", body_style)
-    heading_fill = styles.get("heading_fill")  # reportlab Color or None
+    heading_rule = styles.get("accent")  # reportlab Color or None
 
-    def _heading_bar(text_html: str, st: Any, level: int) -> None:
-        """Heading with optional solid background bar (parity with styled PDF)."""
+    def _heading_bar(text_html: str, st: Any) -> None:
+        """A heading inside a text, drawn as a section's own: dark type over a rule in the accent colour."""
         para = Paragraph(text_html, st)
-        if Table is None or colors is None or heading_fill is None:
+        if Table is None or heading_rule is None:
             flow.append(para)
             flow.append(Spacer(1, 6))
             return
-        fill = heading_fill if level <= 2 else colors.HexColor("#e2e8f0")
         tbl = Table([[para]], colWidths=["*"])
         tbl.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, -1), fill),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LINEBELOW", (0, 0), (-1, -1), 1.15, heading_rule),
                 ]
             )
         )
@@ -974,7 +973,7 @@ def pdf_flowables_from_body(
             text_html = inline_markdown_to_reportlab(
                 block["text"], shape_arabic=shape_arabic
             )
-            _heading_bar(text_html, st, level)
+            _heading_bar(text_html, st)
         elif btype == "paragraph":
             # Each hard-broken line on its own: shaped as one string, an
             # Arabic paragraph's lines came out in reverse order.

@@ -157,6 +157,57 @@ def write_boot_status(waiting_for: str | None, *, since: float | None = None,
         return False
 
 
+class BootDatabaseWait:
+    """One boot wait. Run the reporting and the settings snapshot check off the loop."""
+
+    def __init__(self, budget_s: float | None = None, clock: Callable[[], float] | None = None) -> None:
+        if budget_s is None:
+            budget_s = math.inf if _boot_status_path() is not None else BOOT_WAIT_S
+        self.clock = time.monotonic if clock is None else clock
+        self.started = self.clock()
+        self.since = time.time()
+        self.deadline = self.started + max(0.0, budget_s)
+        self.reported_at: float | None = None
+        self.told_guard = False
+
+    def retry(self, error: ConfigStoreUnavailableError | str, retry_s: float,
+              on_wait: Callable[[float], None] | None) -> bool:
+        """Report this attempt. False means the caller must raise its last error."""
+        now = self.clock()
+        elapsed = now - self.started
+        if now + retry_s > self.deadline:
+            logger.critical("[startup] gave up waiting for the settings database after %.0f s: %s",
+                            elapsed, error)
+            self._clear()
+            return False
+        self.told_guard = write_boot_status(
+            "database", since=self.since, reason=getattr(error, "reason", None) or str(error),
+        ) or self.told_guard
+        if on_wait is not None:
+            on_wait(elapsed)
+        if self.reported_at is None or now - self.reported_at >= _BOOT_REPORT_S:
+            remaining = ("as long as the guard lets it" if math.isinf(self.deadline)
+                         else f"up to {self.deadline - now:.0f} s more")
+            logger.log(
+                logging.WARNING if self.reported_at is None else logging.INFO,
+                "[startup] waiting for the settings database (%s): %.0f s waited, "
+                "trying again for %s", error, elapsed, remaining,
+            )
+            self.reported_at = now
+        return True
+
+    def _clear(self) -> None:
+        if self.told_guard:
+            write_boot_status(None)
+
+    def answered(self) -> None:
+        """End a wait when the database answers."""
+        self._clear()
+        if self.reported_at is not None:
+            logger.info("[startup] the settings database answers after %.0f s; the boot goes on",
+                        self.clock() - self.started)
+
+
 def wait_for_settings_store(
     open_store: Callable[[], _T],
     *,
@@ -186,51 +237,14 @@ def wait_for_settings_store(
     the wait by raising (``read_only_mode.read_only_after``: the read-only
     start from the settings' copy, resilience plan A4).
     """
-    if budget_s is None:
-        budget_s = math.inf if _boot_status_path() is not None else BOOT_WAIT_S
-    started = clock()
-    since_wall = time.time()
-    deadline = started + max(0.0, budget_s)
-    reported_at: float | None = None
-    told_guard = False
+    wait = BootDatabaseWait(budget_s, clock)
     while True:
         try:
             store = open_store()
         except ConfigStoreUnavailableError as exc:
-            now = clock()
-            if now + retry_s > deadline:
-                logger.critical(
-                    "[startup] gave up waiting for the settings database after %.0f s: %s",
-                    now - started, exc,
-                )
-                if told_guard:
-                    write_boot_status(None)
+            if not wait.retry(exc, retry_s, on_wait):
                 raise
-            told_guard = write_boot_status(
-                "database", since=since_wall,
-                reason=getattr(exc, "reason", None) or str(exc),
-            ) or told_guard
-            if on_wait is not None:
-                on_wait(now - started)
-            if reported_at is None or now - reported_at >= _BOOT_REPORT_S:
-                # The first time at WARNING; later reminders at INFO: the
-                # outage itself is said once by db.availability.
-                remaining = ("as long as the guard lets it" if math.isinf(deadline)
-                             else f"up to {deadline - now:.0f} s more")
-                logger.log(
-                    logging.WARNING if reported_at is None else logging.INFO,
-                    "[startup] waiting for the settings database (%s): %.0f s waited, "
-                    "trying again for %s",
-                    exc, now - started, remaining,
-                )
-                reported_at = now
             sleep(retry_s)
             continue
-        if told_guard:
-            write_boot_status(None)
-        if reported_at is not None:
-            logger.info(
-                "[startup] the settings database answers after %.0f s; the boot goes on",
-                clock() - started,
-            )
+        wait.answered()
         return store

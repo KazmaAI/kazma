@@ -1,8 +1,9 @@
 """A dependency's next major version is held back until it is tested (2026-11-09).
 
-`kazma update` installs the newest version its requirements allow and does not
-read uv.lock, and CI's pip installs do not either. So a floor with no ceiling
-installs a major version nobody tested the day it is published:
+`kazma update` installs the versions `uv.lock` names, as constraints. When the
+lock cannot be used it installs the newest version `pyproject.toml` allows, so
+a floor with no ceiling still admits a major version nobody tested the day it
+is published:
 
 * pypdf 7 reached the drill VM's update while the lock said 6.21.4
   (2026-11-07; held below 7 until 7.1 was tested on 2026-11-13: 1,227

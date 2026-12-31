@@ -62,3 +62,25 @@ def test_the_old_answer_named_nothing():
     """Negative control: the Test's answer before FA-115."""
     old = "Proxy testing is disabled by acquisition policy."
     assert not any(v in old for v in VARS)
+
+
+def test_a_direct_proxy_test_shows_the_servers_sentence():
+    """None (direct) succeeds with a sentence and no exit address. The page
+    used to print that address empty. The sentence is the catalog's, in both
+    languages, and it is the server's own words in English."""
+    from pathlib import Path
+
+    from kazma_core.proxy.base import NullProvider
+    from kazma_ui.i18n.catalog.settings import TRANSLATIONS
+
+    page = Path("kazma-ui/kazma_ui/templates/settings.html").read_text(encoding="utf-8")
+    notice = page.split('x-show="proxyTestResult"', 1)[1].split("</div>", 1)[0]
+    success = notice.split("proxyTestResult?.success ?", 1)[1].split(
+        " : (proxyTestResult?.error", 1,
+    )[0]
+    assert "settings.proxy_direct" in success, success
+    answer = asyncio.run(NullProvider().test())
+    assert answer == {"success": True, "message": "Direct mode (no proxy)."}
+    shown = TRANSLATIONS["settings.proxy_direct"]
+    assert shown["en"] == answer["message"]
+    assert shown["ar"] and shown["ar"] != shown["en"]

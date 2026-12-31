@@ -53,7 +53,7 @@
                 </div>
                 {# Why activation refuses it, and the command that fixes it:
                    the server's own words, so not translated. #}
-                {% if skill.integrity == 'refused' %}
+                {% if skill.integrity in ('refused', 'unchecked') %}
                 <p class="skill-desc text-muted" dir="auto" translate="no">{{ skill.integrity_reason }}</p>
                 {% endif %}
                 {% if (install_settings_here is not defined or install_settings_here()) %}

@@ -206,7 +206,8 @@ owner's credentials; Kazma never holds them.
     kept in the vault. If neither is available, it asks for the token.
     Kazma registers the install and writes `<install>/.kazma/observer.key`,
     readable by this account only. The guard sends its first heartbeat
-    within a minute. `kazma observer status` shows what the guard and the
+    within a minute while it is running and the outside watch is on.
+    `kazma observer status` shows what the guard and the
     observer see; Settings → Alerts → Kazma Watch shows the same, and can
     pair (and unpair) from the page too.
 

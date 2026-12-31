@@ -188,6 +188,24 @@ def test_a_month_and_a_project_are_planned_with_their_sources(mem):
     assert _plan(mem) == {"months": 0, "projects": 0, "held_by_forget": 0}  # nothing changed: nothing planned again
 
 
+@pytest.mark.parametrize("level", ["month", "project"])
+def test_rollup_counts_each_turn_once(mem, level):
+    _training(mem)
+    with mem.db:
+        mem.db.execute("INSERT INTO episodes (id, session_id, turn_number, created_at) "
+                       "VALUES ('copy', 'other-chat', 1, ?)", (_monday(0),))
+        mem.db.execute("INSERT INTO memory_summary_sources VALUES ('tr0', 'copy')")
+        mem.db.execute("UPDATE memory_summaries SET metadata_json=? WHERE id='tr0'",
+                       (json.dumps({"twins": [["tr0-t0", "copy"]]}),))
+    _plan(mem)
+    rollup, = _rollups(mem, level)
+    rid = rollup["id"]
+    assert _write(mem, rid, _Chat())
+    assert "copy" in _sources(mem, rid) and len(_sources(mem, rid)) == 9
+    row = _row(mem, rid)
+    assert (row["turn_count"], row["chat_count"]) == (8, 4)
+
+
 def test_not_before_the_month_has_ended_and_settled(mem):
     _training(mem)
     june_end = _dt.datetime(2026, 7, 1).timestamp()

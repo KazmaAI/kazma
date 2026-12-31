@@ -23,6 +23,8 @@ noise, arabic, fact, overview, abstain):
   (what the model has to read past otherwise);
 * ``order`` -- the answer ranks above the stale or near-miss memories named
   for the question.
+* ``order_shown`` -- the first answer wording precedes any stale wording
+  in the rendered block, where all named memories have word labels.
 
 It never touches live memory: its own temp database, its own tenant id, and
 ``recall(local_only=True)`` so no state mirror or remote index is consulted.
@@ -42,6 +44,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -49,7 +52,7 @@ import sqlite3
 import statistics
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -331,11 +334,65 @@ def words(text: str) -> str:
     return " " + " ".join(text_words(re.sub(r"(?<=\d)[.,:\u066b\u066c](?=\d)", "", fold_for_search(text)))) + " "
 
 
+def _position(piece: str, asked: str, lines: str) -> float:
+    """First whole wording on one line, excluding words supplied by the question."""
+    return min((pos for w in map(words, piece.split("|")) if w not in asked and (pos := lines.find(w)) >= 0),
+               default=math.inf)
+
+
 def missing_words(question: dict[str, Any], text: str) -> list[str]:
     asked = words(question["text"])
     lines = "\n".join(words(line) for line in text.splitlines())
-    return [piece for piece in answer_words()[question["id"]]
-            if not any(w in lines and w not in asked for w in map(words, piece.split("|")))]
+    return [piece for piece in answer_words()[question["id"]] if _position(piece, asked, lines) == math.inf]
+
+
+@cache
+def _below_sources() -> dict[str, tuple[str, list[str]]]:
+    """Look up a below entry's text and the public questions it answers.
+    Answer labels are keyed by question, not by memory."""
+    data = load_dataset()
+    questions = data["questions"] + data["second"]
+    below = {mid for q in questions for mid in q.get("below", [])}
+    sources = {f"{s['id']}#{i}": t["user"] + "\n" + t["assistant"]
+               for s in data["sessions"] for i, t in enumerate(s["turns"], 1)}
+    sources.update({f["id"]: f["object"] for f in data["facts"]})
+    sources.update({s["id"]: s["text"] for s in data["summaries"] + data["rollups"]})
+    out = {mid: ("\n".join(words(line) for line in sources[mid].splitlines()), []) for mid in below}
+    for q in questions:
+        for mid in below.intersection(a for g in q["gold"] for a in g.split("|")):
+            out[mid][1].append(q["id"])
+    return out
+
+
+def _places(pieces: Iterable[str], lines: str, asked: str) -> list[range]:
+    """Every place of these wordings, without the ones the question supplies."""
+    return [range(m.start(), m.start() + len(w)) for piece in pieces for w in map(words, piece.split("|"))
+            if w.strip() and w not in asked for m in re.finditer(f"(?={re.escape(w)})", lines)]
+
+
+def _order_shown(question: dict[str, Any], text: str) -> bool | None:
+    labels = answer_words()
+    stale = set()
+    for mid in question["below"]:
+        # A list question can name both homes. Only use wordings that
+        # actually occur in this memory.
+        source, ids = _below_sources().get(mid, ("", []))
+        markers = labels.get(mid) or [alt for qid in ids for piece in labels.get(qid, [])
+                                      for alt in piece.split("|") if words(alt) in source]
+        if not markers:
+            return None
+        stale.update(markers)
+    asked = words(question["text"])
+    if all(words(alt) in asked for piece in stale for alt in piece.split("|")):
+        return None  # the question names the earlier value itself: its words prove no order
+    lines = "\n".join(words(line) for line in text.splitlines())
+    fresh, old = _places(labels[question["id"]], lines, asked), _places(stale, lines, asked)
+
+    def first(places: list[range], other: list[range]) -> float:
+        # "Porto" inside "Porto Alegre" isn't a place of its own.
+        return min((p.start for p in places if not any(set(p) < set(o) for o in other)), default=math.inf)
+
+    return first(fresh, old) < first(old, fresh)
 
 
 def _score(
@@ -373,7 +430,10 @@ def _score(
     if block is not None and question["id"] in answer_words():
         from kazma_core.safety.prompt_fence import fenced_parts
 
-        missing = missing_words(question, "\n".join(body for _, _, _, body in fenced_parts(block)))
+        body = "\n".join(part for _, _, _, part in fenced_parts(block))
+        missing = missing_words(question, body)
+        if below:
+            out["order_shown"] = _order_shown(question, body)
         out.update(answer_shown=not missing, missing=missing,
                    language="ar" if any("\u0600" <= c <= "\u06ff" for c in question["text"]) else "en")
     answers = {a for piece in pieces for a in piece}
@@ -456,6 +516,10 @@ def _summarise(results: list[dict[str, Any]], latencies: list[float]) -> dict[st
             row["precision"] = round(statistics.fmean(c["precision"]), 4)
         if c["order"]:
             row["order"] = round(sum(c["order"]) / len(c["order"]), 4)
+            measured = [r["order_shown"] for r in results if r["category"] == name and r.get("order_shown") is not None]
+            row["order_shown"] = round(statistics.fmean(measured), 4) if measured else "not measured"
+            row["order_shown_n"] = len(measured)
+            row["order_shown_skipped"] = len(c["order"]) - len(measured)
         summary[name] = row
     answerable = [r for r in results if "rr" in r]
     for cat, row in summary.items():
@@ -1169,12 +1233,15 @@ def sealed_dataset(sealed: dict[str, Any], dataset: dict[str, Any] | None = None
 # * *unwanted*: anything else, and anything the turn says must not be kept
 #   (``avoid``: a sister's job filed as the user's own).
 #
-# Scores per pass and language: ``found`` (the gold facts kept, under any
-# name), ``named`` (of those, the share kept under a listed name, by the
-# same-words rule ``predicates._predicate_key``: the name is what varies
-# between askings, and two names for one fact keep both current), ``right``
-# (the kept facts that are not unwanted) and ``quiet`` (the turns with
-# nothing to keep that kept nothing). Until 2026-11 a fact counted only under
+# Scores per pass and language:
+# * ``found`` is the share of gold facts kept under any name.
+# * ``named`` divides listed matches by finds, also counting a fact whose value wasn't found.
+# * ``named_found`` is the share of finds where the same kept fact has a
+#   listed name under the same-words rule ``predicates._predicate_key``.
+# * ``right`` is the share of kept facts that are not unwanted.
+# * ``quiet`` is the share of turns with nothing to keep that kept nothing.
+#
+# Until 2026-11 a fact counted only under
 # a listed name, so a fact kept under another name was "not found" and
 # "wrong" at once (benchmark audit F1); each row still carries that reading
 # as ``recall`` and ``precision``, ungated, for comparison.
@@ -1542,7 +1609,7 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
     for turn in turns:
         row = by_lang.setdefault(turn["lang"], {
             "turns": 0, "gold": 0, "gold_found": 0, "gold_named": 0, "kept": 0, "kept_unwanted": 0,
-            "kept_listed": 0, "quiet_turns": 0, "quiet_kept_nothing": 0, "unwanted": [],
+            "gold_named_found": 0, "kept_listed": 0, "quiet_turns": 0, "quiet_kept_nothing": 0, "unwanted": [],
             "gold_unlisted": 0, "unlisted": [],
             **{k: 0 for k in (*_C2_GOLD.values(), *_C2_RIGHT.values())}})
         got = extracted.get(turn["id"], [])
@@ -1557,16 +1624,22 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
         row["gold"] += len(gold)
         row["kept"] += len(got)
         _score_c2(row, gold, good)
-        for alts in gold:
-            finds = [g for g in good if any(_value_matches(a, g) for a in alts)]
+        right = set()
+        for index, alts in enumerate(allowed):
+            pairs = [(a, g) for g in good for a in alts if _value_matches(a, g)]
+            right.update(id(g) for _, g in pairs)
+            if index >= len(gold):
+                continue
+            finds = [g for _, g in pairs]
             row["gold_found"] += bool(finds)
+            row["gold_named"] += any(_fact_matches(alts, g) for g in good)
+            row["gold_named_found"] += any(_listed_match(a, g) for a, g in pairs)
             if finds and all(_own_name(alts, g) for g in finds):
                 row["gold_unlisted"] += 1
                 row["unlisted"].append(" ".join([f"{turn['id']}:", *(finds[0][k] for k in ("subject", "predicate", "object"))]))
-        row["gold_named"] += sum(1 for alts in gold if any(_fact_matches(alts, g) for g in good))
         row["kept_listed"] += sum(1 for g in got if any(_fact_matches(alts, g) for alts in gold))
         for g in got:
-            if g not in good or not any(_value_matches(a, g) for alts in allowed for a in alts):
+            if id(g) not in right:
                 row["kept_unwanted"] += 1
                 row["unwanted"].append(f"{turn['id']}: {g.get('subject')} {g.get('predicate')} {g.get('object')}")
         if not allowed:
@@ -1614,8 +1687,8 @@ def _score_c2(row: dict[str, Any], gold: list[list[dict[str, Any]]], good: list[
 #: A language row's counts that add up over askings (``turns``, ``gold``,
 #: ``quiet_turns`` and the C2 gold counts are the dataset's, the same in
 #: every asking).
-_ASKING_COUNTS = ("gold_found", "gold_named", "gold_unlisted", "kept", "kept_unwanted", "kept_listed", "quiet_kept_nothing",
-                  *_C2_RIGHT.values())
+_ASKING_COUNTS = ("gold_found", "gold_named", "gold_named_found", "gold_unlisted", "kept", "kept_unwanted",
+                  "kept_listed", "quiet_kept_nothing", *_C2_RIGHT.values())
 
 
 def _with_ratios(row: dict[str, Any], askings: int = 1) -> dict[str, Any]:
@@ -1627,6 +1700,7 @@ def _with_ratios(row: dict[str, Any], askings: int = 1) -> dict[str, Any]:
         **row,
         "found": round(found / gold, 4) if gold else 0.0,
         "named": round(row["gold_named"] / found, 4) if found else 1.0,
+        "named_found": round(row["gold_named_found"] / found, 4) if found else 1.0,
         "right": round((kept - row["kept_unwanted"]) / kept, 4) if kept else 1.0,
         "quiet": round(row["quiet_kept_nothing"] / quiet_turns, 4) if quiet_turns else 1.0,
         # The reading before 2026-11 (a fact counts only under a listed
@@ -1665,9 +1739,6 @@ def _spread(parts: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     """How far each score could move with the model asked again: two standard
     errors of the askings' scores, per language and score (benchmark audit R2;
     empty with one asking, which has no spread)."""
-    import math
-    import statistics
-
     if len(parts) < 2:
         return {}
     out: dict[str, dict[str, float]] = {}
@@ -1858,7 +1929,7 @@ def run_extraction_benchmark(
 
 
 #: The extraction scores the lock holds, per pass and language.
-EXTRACTION_SCORES = ("found", "named", "right", "quiet")
+EXTRACTION_SCORES = ("found", "named", "named_found", "right", "quiet")
 
 
 def extraction_rests_on(report: dict[str, Any]) -> dict[str, dict[str, dict[str, int]]]:
@@ -1888,7 +1959,7 @@ def extraction_rests_on(report: dict[str, Any]) -> dict[str, dict[str, dict[str,
 
 def extraction_scores(report: dict[str, Any]) -> dict[str, float]:
     """The extraction scores the lock holds: per pass and language, ``found``,
-    ``named``, ``right`` and ``quiet``; for the event turns, the reply's and
+    ``named``, ``named_found``, ``right`` and ``quiet``; for the event turns, the reply's and
     what is stored after it (``benchmark_events.EVENT_SCORES``)."""
     from kazma_core.memory.benchmark_events import EVENT_SCORES
 
@@ -2698,7 +2769,10 @@ def run_fact_languages() -> list[dict[str, Any]]:
                                                    tenant_id=BENCH_TENANT, now=BASE_TIME + n * 60, private=True)
                 kinds = {str(r["id"]): str(r["predicate"])
                          for r in primary.execute("SELECT id, predicate FROM beliefs")}
-                asked = [(lang, want, q) for lang, want, q in FACT_LANGUAGES["asked"] if want in kinds.values()]
+                # The one-statement store is the home. The full store owes every
+                # answer, even if the quick pass lost the statement entirely.
+                asked = [(lang, want, q) for lang, want, q in FACT_LANGUAGES["asked"]
+                         if size > 1 or want == "lives_in"]
                 if size > 1:
                     asked += [(lang, None, q) for lang, q in FACT_LANGUAGES["other_sense"]]
                 zone = mock.patch("kazma_core.memory.recall._memory_zone", lambda: UTC)
@@ -2707,6 +2781,7 @@ def run_fact_languages() -> list[dict[str, Any]]:
                         res = recall(q, conn=primary, tenant_id=BENCH_TENANT, limit=5, local_only=True,
                                      now=BASE_TIME + 86400)
                     rows.append({"told": told, "size": size, "asked": lang, "question": q, "want": want,
+                                 "not_stored": want if want not in kinds.values() else None,
                                  "shown": [kinds.get(h.id, h.id) for h in res.beliefs],
                                  "degraded": res.degraded})
             finally:

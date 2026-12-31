@@ -238,6 +238,20 @@ def test_an_update_whose_model_retires_the_old_fact_and_its_turn_stores_the_new_
     assert _turn_kept(mem.db, thread)
 
 
+@pytest.mark.parametrize(("said", "home", "update"), [
+    ("I live in Paris.", "Paris", "I live in Oslo now, I mean Bergen."),
+    ("أنا ساكن في باريس.", "باريس", "أسكن في صلالة الحين، أقصد مسقط."),
+])
+def test_an_update_put_right_with_one_word_stays_for_the_slower_reading(mem, said, home, update):
+    """The quick reading files neither home; the turn that names the right one is kept."""
+    thread = f"bare-{home}"
+    _episode, fact = _held(said, home)
+    answer = _turn(update, ("memory_invalidate", {"belief_id": fact, "forget_source_turn": True}), thread)
+    assert answer["ok"] and answer["this_turn_kept_out"] is False
+    assert _homes(mem.db, thread) == []
+    assert _turn_kept(mem.db, thread)
+
+
 @pytest.mark.parametrize(("said", "home", "ask"), FORGETS)
 def test_a_turn_asking_to_forget_is_still_kept_out(mem, said, home, ask):
     thread = f"forget-{home}"
