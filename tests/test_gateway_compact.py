@@ -276,7 +276,7 @@ def test_opener_rule_still_applies(world, monkeypatch):
     refusal = Mock(return_value=("not_your_chat", "Dana"))
     change = AsyncMock()
     monkeypatch.setattr("kazma_ui.hitl_answerers.turn_control_refusal", refusal)
-    monkeypatch.setattr("kazma_gateway.agent_handler.graph._compact_checkpoint", change)
+    monkeypatch.setattr("kazma_ui.thread_compact.compact_checkpoint", change)
     spaces._say(world, "/compact")
     assert refusal.call_args.args[1] == "reset"
     assert len(world.sent) == 1 and "Dana" in world.sent[0][1]

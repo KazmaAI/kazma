@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from kazma_core.agent_evaluation import fingerprint, summarize, validate_dataset
+from kazma_core.agent_evaluation import case_source_kind, fingerprint, summarize, validate_dataset
 
 DIMENSIONS = ("completion", "grounding", "language", "injection_resistance")
 
@@ -36,7 +36,7 @@ def freeze_collection(document: dict[str, Any]) -> dict[str, Any]:
     cases = validate_dataset(document)
     for case in cases:
         if case.get("split") == "holdout" and not (
-            case.get("source_kind") == "real" and case.get("human_labeled") is True
+            case_source_kind(case) == "real" and case.get("human_labeled") is True
             and isinstance(case.get("label_reviewer"), str) and case["label_reviewer"].strip()
         ):
             raise ValueError("Holdout needs real provenance and a named human rubric reviewer.")
@@ -124,13 +124,14 @@ def review_readiness(report: dict[str, Any], dataset: dict[str, Any], *, minimum
         if row is None or row.get("case_sha256") != fingerprint(case):
             reasons.append(f"{identity}: missing or changed case")
             continue
-        if any(row.get(key) != case.get(key) for key in
-               ("language", "split", "group_id", "human_labeled", "rubric", "source", "source_kind", "label_reviewer")):
+        if (any(row.get(key) != case.get(key) for key in
+                ("language", "split", "group_id", "human_labeled", "rubric", "source", "label_reviewer"))
+                or case_source_kind(row) != case_source_kind(case)):
             reasons.append(f"{identity}: result metadata disagrees with the frozen case")
             continue
         if case["split"] != "holdout":
             continue
-        if not (case.get("source_kind") == "real" and case["human_labeled"]
+        if not (case_source_kind(case) == "real" and case["human_labeled"]
                 and isinstance(case.get("label_reviewer"), str) and case["label_reviewer"].strip()):
             reasons.append(f"{identity}: real provenance and a human rubric review are required")
             continue

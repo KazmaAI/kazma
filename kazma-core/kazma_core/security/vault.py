@@ -711,7 +711,9 @@ class SecretVault:
         if not raw_key:
             raise ValueError(
                 "KAZMA_VAULT_KEY is not set. The vault is disabled. "
-                "Set it in your .env or environment to enable the secret vault."
+                "Set a long random secret in your .env or environment. "
+                "The vault derives its own key from it. "
+                "Make one: python -c \"import secrets; print(secrets.token_hex(32))\""
             )
 
         # Load or create the per-installation salt.

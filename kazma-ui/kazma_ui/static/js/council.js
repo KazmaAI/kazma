@@ -193,7 +193,12 @@
     if (code === 'seat_refused') {
       return W('council.err.seat_refused', { seat: d.seat || '', model: d.model || '', why: window.tOr('council.why.' + d.why, W('council.why.other')) });
     }
-    if (code === 'cap_too_low') return W('council.err.cap_too_low', { need: '$' + (Math.ceil((Number(d.need_usd) || 0) * 100) / 100).toFixed(2) });
+    if (code === 'cap_too_low') {
+      var reasons = [];
+      if (d.need_usd) reasons.push(W('council.err.cap_too_low', { need: '$' + Number(d.need_usd).toFixed(2) }));
+      if (d.need_tokens) reasons.push(W('council.err.tokens_too_low', { need: tokenCount(d.need_tokens) }));
+      return reasons.join(' ');
+    }
     if (err && err.status === 429 && code === 'failed') code = 'busy';
     return window.tOr('council.err.' + code, W('council.err.failed'));
   }
@@ -528,12 +533,30 @@
     flush();
     return out.join('');
   }
+  function tokenCount(n) {
+    return window.kazmaCount('council.n_tokens', n, { n: num(n) });
+  }
+  function capAmount(v) {
+    var money = v.cap_usd ? '$' + v.cap_usd.toFixed(2) : '';
+    if (!v.cap_tokens) return money;
+    var tokens = tokenCount(v.cap_tokens);
+    return money ? W('council.cap.pair', { money: money, tokens: tokens }) : tokens;
+  }
+  function raiseKey(v) {
+    return v.cap_usd && v.cap_tokens ? v.cap_usd + '+' + v.cap_tokens : String(v.cap_tokens || v.cap_usd);
+  }
+  function raiseButton() {
+    return W(S.c.council.cap_limit === 'both' && S.raise !== 'unlimited' ? 'council.cap.raise_both' : 'council.cap.raise_go');
+  }
   function capOptions(amounts, selected, offerUnlimited) {
     var html = amounts.map(function (v) {
-      return '<option value="' + v + '" dir="ltr"' + (selected === v ? ' selected' : '') + '>$' + v + '.00</option>';
+      var cap = typeof v === 'number' ? { cap_usd: v } : v;
+      var key = raiseKey(cap);
+      return '<option value="' + esc(key) + '"' + (cap.cap_tokens ? '' : ' dir="ltr"') +
+        (String(selected) === key ? ' selected' : '') + '>' + esc(capAmount(cap)) + '</option>';
     }).join('');
     if (!offerUnlimited || !window.kazmaInstallSettings || !window.kazmaInstallSettings()) return html;
-    /* At $20 there is no numeric raise. Never preselect Unlimited. */
+    /* At the maximum there is no numeric raise. Never preselect Unlimited. */
     if (!amounts.length) html = '<option value="" disabled' + (!selected ? ' selected' : '') + '>' + esc(W('council.choose')) + '</option>';
     return html + '<option value="unlimited"' + (selected === 'unlimited' ? ' selected' : '') + '>' + esc(W('council.unlimited')) + '</option>';
   }
@@ -541,8 +564,10 @@
     if (c.unlimited) return '';
     var reason = S.c.council.pause_reason;
     var atCap = reason === 'cap' || reason === 'overrun';
-    var amounts = [2, 3, 4, 6, 10, 20].filter(function (v) { return v > c.cap && v > c.sum + c.held + c.keepLeft; });
-    if ((!atCap || S.raise !== 'unlimited') && amounts.indexOf(S.raise) < 0) S.raise = amounts[0] || 0;
+    var amounts = S.c.council.raises || [];
+    if ((!atCap || S.raise !== 'unlimited') && !amounts.some(function (v) { return raiseKey(v) === S.raise; })) {
+      S.raise = amounts.length ? raiseKey(amounts[0]) : 0;
+    }
     return capOptions(amounts, S.raise, atCap);
   }
   function capped() {
@@ -555,16 +580,17 @@
     var busy = S.c.messages.some(function (m) { return m.state === 'writing'; });
     /* What is still kept back no longer pays for every final view (a call
        sent twice used part of it): closing with them needs a raise too. */
-    var short = c.sum + c.held + c.keepLeft > c.cap + 1e-9;
+    var short = council.short_of_room;
     var head = reason === 'overrun' ? W('council.overrun.head') : isCap ? W('council.cap.head') : window.tOr('council.pause_head.' + reason, W('council.pause_head.other'));
     var lead = reason === 'overrun' ? esc(W('council.overrun.lead')) : isCap && short ? esc(W('council.cap.lead_short')) : isCap ? esc(W(busy ? 'council.cap.lead_busy' : 'council.cap.lead')).replace('{keep}', usd(c.keepLeft)) : esc(window.tOr('council.pause_lead.' + reason, W('council.pause_lead.other')));
     var unpriced = seats().filter(function (s) { return !s.cost_known; });
+    if (isCap) head += ' ' + W('council.cap.limit_' + council.cap_limit);
     return '<section class="capped" aria-labelledby="cn-cap-h"><h2 id="cn-cap-h">' + esc(head) + '</h2><p>' + lead +
       (isCap && unpriced.length ? ' ' + esc(W('council.cap.unpriced')).replace('{names}', unpriced.map(function (s) { return ltr(s.label); }).join(', ')) : '') + '</p>' +
       '<div class="cap-ways">' +
       (isCap && options.length ? '<div class="cap-way"><h3>' + esc(W('council.cap.raise_h')) + '</h3><p>' + esc(W('council.cap.raise_p')) + '</p><div class="cap-act"><label class="sr-only" for="cn-raise">' + esc(W('council.cap.new_cap')) + '</label><select id="cn-raise" class="form-select" data-on="raise">' +
-        options + '</select><button type="button" class="btn btn-primary" data-do="raise"' + (S.busy || !S.raise ? ' disabled' : '') + '>' + esc(W('council.cap.raise_go')) + '</button></div></div>' : '') +
-      (!isCap ? '<div class="cap-way"><h3>' + esc(W('council.continue')) + '</h3><p>' + esc(W('council.cap.continue_p')) + '</p><div class="cap-act"><button type="button" class="btn btn-primary" data-do="resume"' + (S.busy ? ' disabled' : '') + '>' + ic('play') + esc(W('council.continue')) + '</button></div></div>' : '') +
+        options + '</select><button type="button" class="btn btn-primary" data-do="raise"' + (S.busy || !S.raise ? ' disabled' : '') + '>' + esc(raiseButton()) + '</button></div></div>' : '') +
+      (!isCap || council.cap_limit === 'clear' ? '<div class="cap-way"><h3>' + esc(W('council.continue')) + '</h3><p>' + esc(W('council.cap.continue_p')) + '</p><div class="cap-act"><button type="button" class="btn btn-primary" data-do="resume"' + (S.busy ? ' disabled' : '') + '>' + ic('play') + esc(W('council.continue')) + '</button></div></div>' : '') +
       (reason === 'overrun' || (isCap && short) ? '' : '<div class="cap-way"><h3>' + esc(W('council.cap.close_h')) + '</h3><p>' + esc(W('council.cap.close_p')) + '</p><div class="cap-act"><button type="button" class="btn btn-secondary" data-do="close" data-val="1"' + (S.busy ? ' disabled' : '') + '>' + esc(W('council.cap.close_go')) + '</button></div></div>') +
       '<div class="cap-way"><h3>' + esc(W('council.cap.end_h')) + '</h3><p>' + esc(W('council.cap.end_p')) + '</p><div class="cap-act"><button type="button" class="btn btn-outline" data-do="close" data-val="0"' + (S.busy ? ' disabled' : '') + '>' + esc(W('council.cap.end_go')) + '</button></div></div>' +
       '</div></section>';
@@ -765,8 +791,8 @@
       (c.unlimited || c.ended || !(c.keepLeft > 0) ? '' : row('<span class="keep-sw" aria-hidden="true"></span>' + esc(W('council.kept_back')), c.keepLeft, true, 'keep', null)) +
       '</tbody></table></div>' +
       (unpriced.length || c.least ? '<div class="notice">' + ic('alert') + '<p>' + esc(W(c.unlimited ? 'council.cap.unpriced' : 'council.unpriced_note')).replace('{names}', unpriced.map(function (s) { return ltr(s.label); }).join(', ')).replace('{tokens}', ltr(num(c.tokens), 'num')).replace('{cap}', ltr(num(c.capTokens), 'num')) + '</p></div>' : '') +
-      (c.unlimited || c.ended ? '' : '<div class="raise"><span>' + esc(W('council.cap_line')).replace('{cap}', usd(c.cap)) + '</span>' +
-        (paused && options.length ? '<label for="cn-capv">' + esc(W('council.cap.new_cap')) + '</label><select id="cn-capv" class="form-select" data-on="raise">' + options + '</select><button type="button" class="btn btn-primary btn-sm" data-do="raise"' + (S.busy || !S.raise ? ' disabled' : '') + '>' + esc(W('council.cap.raise_go')) + '</button>' : '<span class="muted">' + esc(W('council.cap_running')) + '</span>') + '</div>') +
+      (c.unlimited || c.ended ? '' : '<div class="raise"><span>' + esc(W('council.cap_line')).replace('{cap}', usd(c.cap)).replace('{tokens}', esc(tokenCount(c.capTokens))) + '</span>' +
+        (paused && options.length ? '<label for="cn-capv">' + esc(W('council.cap.new_cap')) + '</label><select id="cn-capv" class="form-select" data-on="raise">' + options + '</select><button type="button" class="btn btn-primary btn-sm" data-do="raise"' + (S.busy || !S.raise ? ' disabled' : '') + '>' + esc(raiseButton()) + '</button>' : paused ? '' : '<span class="muted">' + esc(W('council.cap_running')) + '</span>') + '</div>') +
       '</div>';
   }
 
@@ -1056,7 +1082,7 @@
       if (!await confirmIt(W('council.unlimited_confirm'), W('council.unlimited_go'), true)) return;
       if (S.id !== id || S.form !== form || !root.isConnected) return;
       if (raising && S.c.council.status !== 'paused') return;
-    } else {
+    } else if (!raising) {
       value = Number(value);
     }
     if (raising) S.raise = value;
@@ -1127,8 +1153,10 @@
     raise: async function () {
       var v = S.raise;
       if (!v) return;
-      await act(`/api/council/${encodeURIComponent(S.id)}/continue`, 'POST', { cap_usd: v }, function () {
-        toast(v === 'unlimited' ? W('council.unlimited_raised') : W('council.raised', { cap: '$' + v + '.00' }), 'success');
+      var body = v === 'unlimited' ? { cap_usd: v } : (S.c.council.raises || []).find(function (item) { return raiseKey(item) === v; });
+      if (!body) return;
+      await act(`/api/council/${encodeURIComponent(S.id)}/continue`, 'POST', body, function () {
+        toast(v === 'unlimited' ? W('council.unlimited_raised') : W('council.raised', { cap: capAmount(body) }), 'success');
       });
     },
     close: async function (d) {

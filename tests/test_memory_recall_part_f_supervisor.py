@@ -113,6 +113,18 @@ def test_a_follow_up_reaches_recall_with_the_message_before_it(mem):
     assert "Maya" in query and query.endswith("And what does she teach?"), query
 
 
+@pytest.mark.parametrize(("subject", "question"), [
+    ("I found a pharmacy in Salmiya", "Is it still open?"),
+    ("قابلت مهندس جديد.", "شنو اسمه الكامل؟"),
+])
+def test_only_recall_sees_the_expanded_question(mem, subject, question):
+    asked, spy = _spy()
+    messages = [{"role": "user", "content": subject}, CHAT[1], {"role": "user", "content": question}]
+    llm = _turn(mem, spy, messages)
+    assert asked[0][0] == f"{subject} {question}"
+    assert [m["content"] for m in llm.seen[0] if m["role"] == "user"][-1] == question
+
+
 def test_without_the_rewrite_recall_gets_the_raw_follow_up(mem):
     """Negative control: the follow-up as typed, which names no one."""
     mem.mp.setattr("kazma_core.memory.question_shape.standalone_query", lambda q, _e: q)

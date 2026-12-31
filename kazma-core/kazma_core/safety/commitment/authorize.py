@@ -677,9 +677,13 @@ def _resolve_remind_act(
     _matched = None
 
     if _timing_arg and mode != "strict" and not res.conflicts:
+        _abs_dt = parse_absolute_timing(_timing_arg, zone=zone)
         _consistency, _matched = validate_timing_against_memory(
             _timing_arg, memory_beliefs,
-            user_text=user_text, request_at=request_at, zone=zone,
+            user_text=user_text, zone=zone,
+            # Keep autonomous guesses on the existing resolver path.
+            request_at=None if mode == "autonomous" and _abs_dt is not None else request_at,
+            either_half=res.decision != "allow",
         )
         # "user_asserted" joins the allow set: the operator named this moment
         # themselves this turn, so the model did not invent it. Without it the
@@ -1021,7 +1025,8 @@ def _resolve_edit_job_act(
         zone = _operator_zone()
         if parse_absolute_timing(timing, zone=zone) is not None:
             consistency, _ = validate_timing_against_memory(
-                timing, memory_beliefs, user_text=user_text, request_at=request_at, zone=zone)
+                timing, memory_beliefs, user_text=user_text, zone=zone,
+                request_at=None if mode == "autonomous" else request_at)
             if consistency == "conflict":
                 return EffectDecision(
                     "deny", f"edit_job: timing {timing!r} conflicts with memory: it is not within 2 days "

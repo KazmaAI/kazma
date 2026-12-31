@@ -32,6 +32,7 @@ __all__ = [
     "env_flag",
     "exposure",
     "is_loopback",
+    "exposed_switch",
     "secret_refusal",
     "open_switches_on",
     "check_exposure_posture",
@@ -43,7 +44,7 @@ __all__ = [
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
 
 #: Shorter than this, a ``KAZMA_SECRET`` set by hand is guessable at scale. A
-#: generated one is 32 hex characters (128 bits). ``kazma_ui.auth`` warns at
+#: generated one is 64 hex characters (256 bits). ``kazma_ui.auth`` warns at
 #: boot, and the security report fails its access check below it.
 WEAK_SECRET_CHARS = 20
 
@@ -63,12 +64,49 @@ _SECRET_EXAMPLES = (
 )
 
 
-def secret_refusal() -> str:
-    """Return the start-up guidance for a configured example, otherwise nothing."""
+_COMMON_PASSWORDS = frozenset({
+    "admin", "administrator", "abc", "changeme", "default", "dragon", "football",
+    "guest", "iloveyou", "kazma", "letmein", "login", "monkey", "pass", "passw0rd",
+    "password", "passwords", "princess", "qwerty", "qwertyuiop", "root", "secret",
+    "sunshine", "superman", "test", "trustno", "welcome", "whatever", "qwertyui", "zxcvbnm",
+    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كلمهالسر",
+})
+
+
+def _guessable(value: str) -> bool:
+    if len(value) < 8:
+        return True
+    # ١٢٣ are the same digits as 123, and a word is as easy with either ending.
+    folded = "".join(str(int(c)) if c.isdecimal() else c for c in value.casefold().replace("ة", "ه"))
+    if folded.rstrip("0123456789!") in _COMMON_PASSWORDS:
+        return True
+    for signs in ("0123456789", "abcdefghijklmnopqrstuvwxyz"):
+        run = signs * (len(folded) // len(signs) + 2)  # a run may start again: 1234567890123456
+        if folded in run or folded in run[::-1]:
+            return True
+    for size in range(1, min(8, len(folded) // 2) + 1):
+        if len(folded) % size == 0 and folded == folded[:size] * (len(folded) // size):
+            return True
+    return False
+
+
+def _restart_secret_refusal() -> str:
+    """Check the guard's serve.py bind before stopping the running server."""
+    return secret_refusal(os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1")
+
+
+def secret_refusal(host: str | None = None) -> str:
+    """Examples are refused everywhere. A reachable server also rejects easy guesses."""
     value = os.environ.get("KAZMA_SECRET", "").strip()
+    if not value:
+        return ""
     if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
         value = value[1:-1].strip()
-    if value.casefold() not in _SECRET_EXAMPLES and not (value.startswith("<") and value.endswith(">")):
+    if value.casefold() in _SECRET_EXAMPLES or (value.startswith("<") and value.endswith(">")):
+        reason = "matches a hardcoded default or example"
+    elif host is not None and exposure(host) and _guessable(value):
+        reason = "is too easy to guess for network access"
+    else:
         return ""
 
     from kazma_core.env_files import _install_env_file
@@ -78,10 +116,11 @@ def secret_refusal() -> str:
     except (OSError, RuntimeError):
         where = "the installation's .env"
     return (
-        "Kazma cannot start. KAZMA_SECRET matches a hardcoded default or example. "
-        f"In {where}, remove the line to let Kazma generate one "
-        "on local startup, or set at least 32 random characters. "
-        "Update the environment too if set there."
+        f"Kazma cannot start. KAZMA_SECRET {reason}. "
+        f"In {where}, set 32 random characters generated with "
+        'python -P -c "import secrets; print(secrets.token_hex(16))". '
+        "Update the environment too if set there. For local startup, you can remove the line "
+        "and unset the variable to let Kazma generate one."
     )
 
 
@@ -225,7 +264,8 @@ def check_exposure_posture(host: str) -> tuple[bool, str]:
     if not reached:
         return True, ""
 
-    if env_flag("KAZMA_AUTH_DISABLED"):
+    switch = exposed_switch()
+    if switch == "KAZMA_AUTH_DISABLED":
         return False, (
             f"\n  [SECURITY] KAZMA_AUTH_DISABLED with {reached} — "
             "refusing to start.\n"
@@ -238,7 +278,7 @@ def check_exposure_posture(host: str) -> tuple[bool, str]:
             "no real data)\n"
         )
 
-    if env_flag("KAZMA_DEV_WS_BYPASS"):
+    if switch == "KAZMA_DEV_WS_BYPASS":
         return False, (
             f"\n  [SECURITY] KAZMA_DEV_WS_BYPASS with {reached} — "
             "refusing to start.\n"
@@ -253,6 +293,9 @@ def check_exposure_posture(host: str) -> tuple[bool, str]:
             "    unset KAZMA_DEV_WS_BYPASS         (use the secret you set)\n"
             "    KAZMA_HOST=127.0.0.1, no proxy    (keep it local)\n"
         )
+
+    if refusal := secret_refusal(host):
+        return False, refusal
 
     if env_flag("KAZMA_DEMO_MODE"):
         return True, (
@@ -270,18 +313,18 @@ def check_exposure_posture(host: str) -> tuple[bool, str]:
 # ── Launchers that skip the check ───────────────────────────────────────
 #
 # ``serve.py``, ``kazma serve`` and ``kazma-web`` run the check above before
-# they start the server. A launcher that builds the app through the factory
-# itself (the Docker image: ``uvicorn kazma_ui.app:create_app --factory
-# --host 0.0.0.0``) ran none, so ``KAZMA_AUTH_DISABLED=1`` there served every
-# /api route to the network (security audit 2026-11-10). ``create_app()``
-# therefore asks :func:`factory_exposure_refusal`, which is a no-op unless a
-# switch the check refuses is on.
+# they start the server. The Docker image uses uvicorn's factory directly.
 
 #: The host a launcher in this process checked and found allowed.
 _launcher_checked: list[str | None] = [None]
 
 #: The switches the check above refuses on an exposed bind.
 _REFUSED_WHEN_EXPOSED = ("KAZMA_AUTH_DISABLED", "KAZMA_DEV_WS_BYPASS")
+
+
+def exposed_switch() -> str:
+    """The first active switch that requires a private bind."""
+    return next((name for name in _REFUSED_WHEN_EXPOSED if env_flag(name)), "")
 
 
 def note_launcher_checked(host: str) -> None:
@@ -307,7 +350,7 @@ def _uvicorn_cli_host(argv: list[str]) -> str | None:
         return None
     if "--fd" in argv or any(a.startswith("--fd=") for a in argv):
         return None
-    for i, arg in enumerate(argv):
+    for i, arg in reversed(list(enumerate(argv))):  # given twice, uvicorn takes the last
         if arg == "--host" and i + 1 < len(argv):
             return argv[i + 1]
         if arg.startswith("--host="):
@@ -318,23 +361,15 @@ def _uvicorn_cli_host(argv: list[str]) -> str | None:
 def factory_exposure_refusal(argv: list[str] | None = None) -> str:
     """Why the app factory must not build this app; ``""`` when it may.
 
-    ``""`` unless ``KAZMA_AUTH_DISABLED`` or ``KAZMA_DEV_WS_BYPASS`` is on and
-    no launcher in this process checked the bind. Then the bind is read from
-    uvicorn's command line, else ``KAZMA_HOST``; a bind that cannot be read
-    is refused (it cannot be known to be loopback), and a known one gets the
-    launchers' own check.
+    Use the launcher's actual bind even after loading the installation file.
+    With no launcher, prefer uvicorn's command line over KAZMA_HOST.
     """
     import sys
 
-    if not any(env_flag(name) for name in _REFUSED_WHEN_EXPOSED):
-        return ""
-    if _launcher_checked[0] is not None:
-        return ""
-    host = _uvicorn_cli_host(list(sys.argv if argv is None else argv))
+    host = _launcher_checked[0] or _uvicorn_cli_host(list(sys.argv if argv is None else argv))
     if host is None:
         host = (os.environ.get("KAZMA_HOST") or "").strip() or None
-    if host is None:
-        switch = next(n for n in _REFUSED_WHEN_EXPOSED if env_flag(n))
+    if host is None and (switch := exposed_switch()):
         return (
             f"\n  [SECURITY] {switch} is on and this launcher's bind address "
             "is unknown — refusing to build the app.\n"
@@ -346,5 +381,25 @@ def factory_exposure_refusal(argv: list[str] | None = None) -> str:
             "    KAZMA_HOST=127.0.0.1               (say the bind is loopback)\n"
             "    start Kazma with serve.py, `kazma serve` or `kazma-web`\n"
         )
-    ok, message = check_exposure_posture(host)
+    if host is None and (refusal := secret_refusal("0.0.0.0")):  # nosec B104 - judged, not bound
+        return refusal  # nothing says that the server listens on this machine only
+    ok, message = check_exposure_posture("127.0.0.1" if host is None else host)
     return "" if ok else message
+
+
+#: What running this module answers when Kazma would refuse to start (Python's own errors exit 1).
+START_REFUSED_EXIT = 3
+
+if __name__ == "__main__":
+    # Asked in the install folder before an update or a deploy stops Kazma.
+    import sys
+
+    from kazma_core.env_files import load_env_files
+
+    try:
+        load_env_files()
+        _refusal = _restart_secret_refusal()
+    except ValueError as _exc:  # a settings file that a start could not read either
+        _refusal = str(_exc)
+    print(_refusal, file=sys.stderr)
+    sys.exit(START_REFUSED_EXIT if _refusal else 0)

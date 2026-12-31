@@ -72,6 +72,12 @@ def resolve_config_paths(
     return shipped, local
 
 
+def _what_failed(exc: Exception) -> str:
+    """The kind of error and its line. The error's own words can hold a value of the file."""
+    mark = getattr(exc, "problem_mark", None)
+    return type(exc).__name__ + (f" at line {mark.line + 1}" if mark else "")
+
+
 def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load shipped defaults + optional local overrides (no ConfigStore).
 
@@ -86,7 +92,7 @@ def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
             if isinstance(loaded, dict):
                 base = loaded
         except Exception as exc:
-            logger.warning("Failed to read %s: %s", shipped_path, exc)
+            logger.warning("Failed to read %s: %s", shipped_path, _what_failed(exc))
     else:
         logger.debug("Shipped config not found: %s", shipped_path)
 
@@ -101,7 +107,7 @@ def load_merged_yaml(config_path: str | Path | None = None) -> dict[str, Any]:
                     local_path.resolve(),
                 )
         except Exception as exc:
-            logger.warning("Failed to read %s: %s", local_path, exc)
+            logger.warning("Failed to read %s: %s", local_path, _what_failed(exc))
 
     return base
 
@@ -170,7 +176,11 @@ def _block_in(key: str, *files: bytes) -> dict[str, Any]:
         found = loaded.get(key) if isinstance(loaded, dict) else loaded
         if not isinstance(found, dict | None):
             raise ValueError(f"a file, or its {key}, is no settings")
-        block |= found or {}
+        if key == "memory":
+            # An empty local block never cancels a memory switch.
+            block |= found or {}
+        elif isinstance(loaded, dict) and key in loaded:
+            block = deep_merge(block, found) if found is not None else {}
     return block
 
 
@@ -184,9 +194,9 @@ def _bytes_now(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def install_yaml_now(key: str) -> dict[str, Any]:
+def install_yaml_now(key: str, config_path: Path | None = None) -> dict[str, Any]:
     """A block of both files as they are now. Raises when one that is there, or their folder, can't be read as settings."""
-    paths, before = resolve_config_paths(_install_config_path()), None
+    paths, before = resolve_config_paths(config_path or _install_config_path()), None
     for _ in range(3):
         with suppress(FileNotFoundError):  # replaced just now, or away: look again
             if (files := tuple(map(_bytes_now, paths))) == before:

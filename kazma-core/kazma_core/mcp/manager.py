@@ -55,8 +55,9 @@ import httpx
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.mcp.command_key import CommandKeyRequired, checked_command
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values, stdio_command
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
 from kazma_core.mcp.spec_client import not_here, request_address, with_the_other_slash
 from kazma_core.security.url_credentials import mask_urls_in_text
 
@@ -799,6 +800,7 @@ class AsyncMCPManager:
         # startup.  Retain failures so strict callers (for example, a
         # connection test) can report the actual reason instead of "0 tools".
         self._connection_errors: dict[str, str] = {}
+        self.command_key_requests: dict[str, str] = {}
         # MCP OAuth: WWW-Authenticate Bearer challenges captured from 401
         # handshake failures, keyed by server name. The UI reads these to
         # offer an OAuth login button.
@@ -875,6 +877,7 @@ class AsyncMCPManager:
             if "__scoped_" not in name:
                 self._server_templates[name] = dict(cfg)
             transport = cfg.get("transport", "stdio")
+            self.command_key_requests.pop(name, None)
             try:
                 if _needs_workspace_pin(cfg):
                     if root is None:
@@ -911,6 +914,10 @@ class AsyncMCPManager:
                 if handle is not None and handle.connected and cfg.get("_resolved_workspace"):
                     handle.workspace_root = Path(cfg["_resolved_workspace"]).resolve()
                 self._connection_errors.pop(name, None)
+            except CommandKeyRequired as exc:
+                self.command_key_requests[name] = exc.fingerprint
+                failed[name] = exc.message
+                logger.info("[MCP] %s", exc.message)
             except Exception as exc:
                 # Shown on the MCP pages, logged and alerted: an HTTP failure
                 # quotes its URL, and a server may repeat the key it refused.
@@ -1008,6 +1015,7 @@ class AsyncMCPManager:
         and the reconnect sweeper must not start it again.
         """
         self._connection_errors.pop(name, None)
+        self.command_key_requests.pop(name, None)
         handle = self._servers.pop(name, None)
         from kazma_core.workspace.mcp_rebind import record_verified_mcp_binding
 
@@ -1389,6 +1397,8 @@ class AsyncMCPManager:
                 ),
                 "is_error": True,
             }
+        except CommandKeyRequired as exc:
+            return handle, {"content": exc.message, "is_error": True, "refused": True}
         except Exception:
             logger.warning(
                 "[MCP] scope guard check failed — denying call (fail-closed)",
@@ -1458,13 +1468,15 @@ class AsyncMCPManager:
         transport = cfg.get("transport", "stdio")
         try:
             if transport == "stdio":
-                await self._connect_stdio(alias, cfg)
+                await self._connect_stdio(alias, dict(cfg, name=server_name))
             elif transport == "sse":
                 await self._connect_sse(alias, cfg)
             elif transport in ("streamable_http", "streamable-http", "http"):
                 await self._connect_streamable_http(alias, cfg)
             else:
                 return None
+        except CommandKeyRequired:
+            raise
         except Exception as exc:
             reason = await asyncio.to_thread(self._without_secrets, ReplyMask(cfg), _why(exc))
             logger.warning("[MCP] scoped spawn failed server=%s root=%s: %s", server_name, root_key, reason)
@@ -1769,7 +1781,7 @@ class AsyncMCPManager:
         mask = ReplyMask(cfg, env=env)
         working_dir = cfg.get("working_dir")
 
-        command = stdio_command(cfg)
+        command = await asyncio.to_thread(checked_command, cfg.get("name") or name, cfg)
         logger.info(
             "[MCP] Starting stdio server '%s': %s", name, redacted_argv(command, secret_values(cfg)),
         )

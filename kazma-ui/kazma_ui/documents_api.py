@@ -1081,8 +1081,6 @@ def create_documents_router() -> APIRouter:
                     "dead_letter_days": cfg.retention_dead_letter_days,
                     "tombstone_days": cfg.retention_tombstone_days,
                     "quarantine_days": cfg.retention_quarantine_days,
-                    "original_days": cfg.retention_original_days,
-                    "artifact_days": cfg.retention_artifact_days,
                     "audit_days": cfg.retention_audit_days,
                     "gc_grace_seconds": cfg.gc_grace_seconds,
                     "gc_max_deletions_per_run": cfg.gc_max_deletions_per_run,

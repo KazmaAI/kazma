@@ -890,6 +890,7 @@ def test_negative_control_a_keep_out_in_the_ledger_forgets_the_turns_facts(mem):
 #: and why it may: a reader of the ledger takes a row for a forgotten turn or
 #: chat, so no keep-out may be one (the review's High 1).
 LEDGER_READERS = {
+    ("kazma-core/kazma_core/memory/forget_journal.py", "ensure_ledger"): "recover missing applied turn rows only",
     ("kazma-core/kazma_core/memory/forget.py", "refuses_write"): "a turn or chat kept out, by question hash",
     ("kazma-core/kazma_core/memory/forget.py", "forgotten_turns"): "the turns forgotten in a chat",
     ("kazma-core/kazma_core/memory/forget.py", "set_chat_remembered"): "keeps a chat out or lets it back",

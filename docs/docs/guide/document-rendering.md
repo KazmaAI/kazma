@@ -276,8 +276,7 @@ it has its own shape (like sheets/slides), keep that payload but consume the
 formats and checks each for the expected labels, theme or direction, including
 where the text stands on the **rendered PDF page** (Arabic on the right, English
 on the left), which XML-flag assertions cannot show; without LibreOffice or
-PyMuPDF the PDF part is skipped. Run it before any rendering change; its three
-colour checks (HTML, XLSX, PPTX) still look for the old palette and fail today:
+PyMuPDF the PDF part is skipped. Run it before any rendering change:
 
 ```bash
 python scripts/verify_documents.py

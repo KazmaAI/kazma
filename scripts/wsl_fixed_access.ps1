@@ -83,6 +83,70 @@ function Test-IsAdmin {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# The hosts file's text with $Name at $Address and nowhere else. Every other name,
+# comment and line stays as it is. The same text when it is right already.
+# Only blanks and tabs part the words: the text holds one character for each byte.
+function Get-KazmaHostsText {
+    param([AllowEmptyString()][string]$Text, [string]$Name, [string]$Address)
+    $own = "(?i)(?<=[^ \t\r\n])[ \t]+$([regex]::Escape($Name))(?=[ \t\r\n]|$)"
+    $kept = New-Object System.Text.StringBuilder
+    $found = 0
+    $right = $false
+    foreach ($m in [regex]::Matches($Text, '[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$')) {
+        $code = ($m.Value -split '#', 2)[0]
+        $left = [regex]::Replace($code, $own, '')
+        if ($left -cne $code) {
+            $found += 1
+            $words = @($left.Trim(" `t`r`n".ToCharArray()) -split '[ \t]+')
+            if ($words[0] -eq $Address) { $right = $true }
+            if ($words.Count -eq 1) { continue }
+        }
+        [void]$kept.Append($left).Append($m.Value.Substring($code.Length))
+    }
+    if ($right -and $found -eq 1) { return $Text }
+    $end = if ($Text.Contains("`n") -and -not $Text.Contains("`r`n")) { "`n" } else { "`r`n" }
+    if ($kept.Length -and "`r`n".IndexOf($kept[$kept.Length - 1]) -lt 0) { [void]$kept.Append($end) }
+    return "$kept$Address`t$Name`t# Kazma WSL (managed by wsl_fixed_access.ps1)$end"
+}
+
+# True when the file at $Path names $Name at $Address and nowhere else, read again after writing.
+function Update-KazmaHostsFile {
+    param([string]$Path, [string]$Name, [string]$Address)
+    $bytes = [System.Text.Encoding]::GetEncoding(28591)  # one character for each byte, whatever the file's encoding
+    $lastErr = $null
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        try {
+            $old = $bytes.GetString([System.IO.File]::ReadAllBytes($Path))
+            $new = Get-KazmaHostsText -Text $old -Name $Name -Address $Address
+            if ($new -ceq $old) {
+                Write-Host "  hosts:    $Name  ->  $Address (already there)" -ForegroundColor Green
+                return $true
+            }
+            if (-not (Test-Path -LiteralPath "$Path.kazma-backup")) {
+                [System.IO.File]::Copy($Path, "$Path.kazma-backup")
+            }
+            $tmp = "$Path.kazma-new"
+            [System.IO.File]::WriteAllBytes($tmp, $bytes.GetBytes($new))
+            # In one step where Windows allows it, so that a break leaves the old file or the new one.
+            try { [System.IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+            catch { [System.IO.File]::Copy($tmp, $Path, $true) }
+            if ($bytes.GetString([System.IO.File]::ReadAllBytes($Path)) -cne $new) { throw "the hosts file was not changed" }
+            Write-Host "  hosts:    $Name  ->  $Address" -ForegroundColor Green
+            return $true
+        } catch {
+            $lastErr = $_
+            Start-Sleep -Milliseconds (200 * $attempt)
+        } finally {
+            Remove-Item -LiteralPath "$Path.kazma-new" -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host "  hosts:    SKIPPED (file locked) - localhost still works via portproxy" -ForegroundColor Yellow
+    Write-Host "            Close VPN/antivirus hosts editors, or edit hosts manually:" -ForegroundColor Yellow
+    Write-Host "            $Address  $Name" -ForegroundColor Yellow
+    Write-Host "            ($($lastErr.Exception.Message))" -ForegroundColor DarkYellow
+    return $false
+}
+
 if (-not (Test-IsAdmin)) {
     Write-Host ""
     Write-Host "  [ERROR] Run this script in PowerShell AS ADMINISTRATOR." -ForegroundColor Red
@@ -139,49 +203,17 @@ Write-Host "  portproxy: ${ListenAddress}:${Port}  ->  ${wslIp}:${Port}" -Foregr
 
 # Optional hosts alias -> same WSL IP (browser uses kazma.wsl:Port).
 # Non-fatal: antivirus / another tool often locks hosts; localhost still works via portproxy.
+$hostsReady = $false
 if ($Hostname) {
     $hostsPath = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
-    $hostsOk = $false
-    $lastErr = $null
-    for ($attempt = 1; $attempt -le 5; $attempt++) {
-        try {
-            $lines = Get-Content $hostsPath -ErrorAction Stop
-            $filtered = @(
-                $lines | Where-Object {
-                    $_ -notmatch "\s$([regex]::Escape($Hostname))(\s|$)"
-                }
-            )
-            $entry = "$wslIp`t$Hostname`t# Kazma WSL (managed by wsl_fixed_access.ps1)"
-            $newContent = $filtered + $entry
-            # Write via temp + move reduces lock contention vs Set-Content in-place
-            $tmp = Join-Path $env:TEMP ("kazma-hosts-{0}.txt" -f [guid]::NewGuid().ToString("n"))
-            [System.IO.File]::WriteAllLines($tmp, $newContent)
-            [System.IO.File]::Copy($tmp, $hostsPath, $true)
-            Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-            $hostsOk = $true
-            break
-        } catch {
-            $lastErr = $_
-            Start-Sleep -Milliseconds (200 * $attempt)
-        }
-    }
-    if ($hostsOk) {
-        Write-Host "  hosts:    $Hostname  ->  $wslIp" -ForegroundColor Green
-    } else {
-        Write-Host "  hosts:    SKIPPED (file locked) - localhost still works via portproxy" -ForegroundColor Yellow
-        Write-Host "            Close VPN/antivirus hosts editors, or edit hosts manually:" -ForegroundColor Yellow
-        Write-Host "            $wslIp  $Hostname" -ForegroundColor Yellow
-        if ($lastErr) {
-            Write-Host "            ($($lastErr.Exception.Message))" -ForegroundColor DarkYellow
-        }
-    }
+    $hostsReady = Update-KazmaHostsFile -Path $hostsPath -Name $Hostname -Address $wslIp
 }
 
 Write-Host ""
 Write-Host "  Fixed URLs (Windows browser):" -ForegroundColor Cyan
 Write-Host "    http://${ListenAddress}:${Port}/"
 Write-Host "    http://localhost:${Port}/"
-if ($Hostname) {
+if ($hostsReady) {
     Write-Host "    http://${Hostname}:${Port}/"
 }
 Write-Host ""

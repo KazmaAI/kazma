@@ -13,9 +13,11 @@ the document never made.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from typing import Any
 
+from kazma_core.agent.intent.entities import named_files
 from kazma_core.agent.intent.heuristics import has_several_asks
 from kazma_core.agent.intent.types import (
     EXECUTE_MIN,
@@ -24,6 +26,8 @@ from kazma_core.agent.intent.types import (
     IntentAct,
     RouteKind,
 )
+from kazma_core.documents.arabic import fold_for_search
+from kazma_core.safety.prompt_fence import outside_fences
 
 __all__ = ["decide"]
 
@@ -49,7 +53,17 @@ _SOFT_KINDS = frozenset({
 })
 
 
-def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
+_PLURAL_FILES = re.compile(
+    r"\b(?:files|documents|attachments|(?<!to )(?<!as )(?<!in )(?<!into )(?<!for )both|(?:of|convert|turn|export|save|put|merge|combine|join) them"
+    r"|الملفات|هالملفات|الملفين|الملفان|ملفات|ملفين|المرفقات|المستندات|المستندين|(?<!ه )كلها|كلهم|كلاهما|كليهما"
+    # "الاثنين" is "the two" and Monday.
+    r"|(?:حول|صدر|احفظ|ادمج|اجمع) (?:لي )?الاثنين)\b"
+)
+_ONE_FILE = re.compile(
+    r"\b(?:(?:one|either|which|any|first|second|third|last) of|(?:واحد|واحده|اول|ثاني|اخر|اي) (?:ملف )?من|احد الملف(?:ين|ات))\b")
+
+
+def _plan_note_for(kind: str, slots: dict, entities: EntitySet, request: str = "") -> str:
     """Generate an INTENT ENGINE constrain plan note."""
     if kind == ActKind.RESEARCH_DEEP:
         return (
@@ -69,6 +83,19 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
                 f"INTENT ENGINE: Document generation ({fmt}) needs a source file. "
                 "Ask the user which file to reproduce, or use the content they "
                 "provided in their message."
+            )
+        if entities.ambiguous or len(entities.files) > 1:
+            words = fold_for_search(outside_fences(request))
+            all_named = len(named_files(entities.files, request, stems=False)) == len(entities.files)
+            if all_named or (_PLURAL_FILES.search(words) and not _ONE_FILE.search(words)):
+                return (
+                    "INTENT ENGINE: Use all the source files. Read each with `file_read`. "
+                    f"To convert them, generate a separate document for each via `generate_{fmt}`. "
+                    "To join, compare or summarize them, generate a single one."
+                )
+            return (
+                f"INTENT ENGINE: It is unclear which file to use for the {fmt.upper()}. "
+                "Ask the user which file they mean unless the chat makes it clear."
             )
         if entities.files:
             fn = entities.files[0].filename
@@ -121,9 +148,11 @@ def _plan_note_for(kind: str, slots: dict, entities: EntitySet) -> str:
     return f"INTENT ENGINE: {kind} act detected."
 
 
-def _multi_act_plan_note(acts: tuple[IntentAct, ...]) -> str:
+def _multi_act_plan_note(acts: tuple[IntentAct, ...], entities: EntitySet | None = None, request: str = "") -> str:
     """Plan note for multi-act turns."""
     parts = []
+    # A document asked for beside research is made from its report, not from an attached file.
+    researched = any(a.kind in (ActKind.RESEARCH, ActKind.RESEARCH_DEEP) for a in acts)
     for i, a in enumerate(sorted(acts, key=lambda x: -x.confidence), 1):
         if a.kind == ActKind.GENERAL:
             continue
@@ -131,6 +160,9 @@ def _multi_act_plan_note(acts: tuple[IntentAct, ...]) -> str:
             parts.append(f"{i}) Run research (`run_research_pipeline` if deep)")
         elif a.kind == ActKind.RESEARCH:
             parts.append(f"{i}) Use `web_search` + `read_url` for research")
+        elif a.kind == ActKind.DOCUMENT_GENERATE and entities and entities.files and not researched:
+            note = _plan_note_for(a.kind, a.slots, entities, request)
+            parts.append(f"{i}) {note.removeprefix('INTENT ENGINE: ')}")
         elif a.kind == ActKind.DOCUMENT_GENERATE:
             fmt = a.slots.get("format", "pdf")
             parts.append(f"{i}) Generate a {fmt.upper()} from the report via `generate_{fmt}(markdown_path=...)`")
@@ -161,10 +193,10 @@ def _asked_acts(
     return tuple(seen.values())
 
 
-def _several_asks_plan_note(acts: tuple[IntentAct, ...]) -> str:
+def _several_asks_plan_note(acts: tuple[IntentAct, ...], entities: EntitySet, request: str) -> str:
     """The plan for a message with several asks: every step, in this turn."""
     return (
-        _multi_act_plan_note(acts)
+        _multi_act_plan_note(acts, entities, request)
         + " The message asks for several things: do every one of them in this"
         " turn, in the order asked. `run_research_pipeline` waits for its report,"
         " so the steps after it use the report."
@@ -216,48 +248,49 @@ def decide(
     #    pass saw may be one the refinement rightly dropped; the message
     #    itself is in front of the model.
     if len(non_general) > 1:
-        return RouteKind.CONSTRAIN, None, "multi_act", _several_asks_plan_note(non_general)
+        return RouteKind.CONSTRAIN, None, "multi_act", _several_asks_plan_note(non_general, entities, request)
     #    (Not focus "multi_part": that is memory work's cue, "job" or "github"
     #    in the text, and "deep research the job market" is one ask.)
     if len(_asked_acts(non_general, first_pass_acts)) > 1 or has_several_asks(request):
-        return RouteKind.CONSTRAIN, None, "several_asks", _several_asks_plan_note(non_general)
+        return RouteKind.CONSTRAIN, None, "several_asks", _several_asks_plan_note(non_general, entities, request)
 
     # 5. Unresolved/ambiguous entities → constrain
     if entities.unresolved or entities.ambiguous:
         primary = max(non_general, key=lambda a: a.confidence)
-        note = _plan_note_for(primary.kind, primary.slots, entities)
+        note = _plan_note_for(primary.kind, primary.slots, entities, request)
         reason = "unresolved" if entities.unresolved else "ambiguous"
         return RouteKind.CONSTRAIN, None, reason, note
 
     # 6. Primary act
     primary = max(non_general, key=lambda a: a.confidence)
+    note = _plan_note_for(primary.kind, primary.slots, entities, request)
 
     # 7. Execute disabled → constrain
     if not intent_execute_enabled():
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "execute_disabled", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "execute_disabled", note
         return RouteKind.LOOP, None, "execute_disabled", ""
 
     # 8. Confidence below threshold
     if primary.confidence < EXECUTE_MIN:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "low_confidence", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "low_confidence", note
         return RouteKind.LOOP, None, "low_confidence", ""
 
     # 9. No handler
     handler = registry.get_for_act(primary.kind)
     if handler is None:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "no_handler", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "no_handler", note
         return RouteKind.LOOP, None, "no_handler", ""
 
     # 10. Required slots
     slot_sources = {**primary.slots}
-    if entities.files:
+    if len(entities.files) == 1:
         slot_sources["source_file"] = entities.files[0].path
     for req in handler.required_slots:
         if req not in slot_sources:
-            return RouteKind.CONSTRAIN, None, "missing_slot", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "missing_slot", note
 
     # 11. Unsafe handler
     if handler.mutating and not handler.uses_execute:
@@ -267,7 +300,7 @@ def decide(
     #     turn runs in the loop. A handler used to end the turn here.
     if primary.kind not in _PHASE_EXECUTE_ALLOWLIST:
         if primary.kind in _SOFT_KINDS:
-            return RouteKind.CONSTRAIN, None, "phase_allowlist", _plan_note_for(primary.kind, primary.slots, entities)
+            return RouteKind.CONSTRAIN, None, "phase_allowlist", note
         return RouteKind.LOOP, None, "phase_allowlist", ""
 
-    return RouteKind.CONSTRAIN, None, "no_shortcut", _plan_note_for(primary.kind, primary.slots, entities)
+    return RouteKind.CONSTRAIN, None, "no_shortcut", note

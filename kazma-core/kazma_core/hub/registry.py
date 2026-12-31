@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,8 @@ from kazma_core.hub.manifest_schema import SkillManifest
 from kazma_core.db.sql_patterns import like_literal
 
 __all__ = ["AgentInfo", "HubInstallNotImplemented", "KazmaHub"]
+
+logger = logging.getLogger(__name__)
 
 # ─── Agent Info (for delegation discovery) ────────────────────────────
 
@@ -126,15 +129,28 @@ class KazmaHub:
     """Async SQLite-backed skill registry."""
 
     def __init__(self, registry_path: str | None = None):
+        reading_legacy = False
         if registry_path is None:
-            try:
-                from kazma_core.paths import hub_registry_db
+            from kazma_core.paths import hub_registry_db, legacy_user_home
 
+            try:
                 registry_path = hub_registry_db()
-            except Exception:
-                registry_path = "~/.kazma/hub/registry.db"
+            except Exception as exc:
+                # An install from before keeps its registry here. Reading that
+                # file is the migration's own case. Making a new database in
+                # the old home is not.
+                legacy = legacy_user_home() / "hub" / "registry.db"
+                if not legacy.is_file():
+                    raise
+                logger.warning(
+                    "[hub] Could not resolve the hub registry (%s); reading the existing legacy registry",
+                    type(exc).__name__,
+                )
+                registry_path = str(legacy)
+                reading_legacy = True
         self.db_path = Path(registry_path).expanduser()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not reading_legacy:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: aiosqlite.Connection | None = None
         self._initialized = False
         self._agents: dict[str, AgentInfo] = {}

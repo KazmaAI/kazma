@@ -16,6 +16,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "غير موجود: ربما تغيّر أو حُذف في الأثناء",
         "en": "Not found: it may have been changed or removed meanwhile",
     },
+    "memory.err.entity_delete_failed": {
+        "ar": "تعذّر حفظ سجل الدمج لهذا الاسم، فلم يُحذف شيء.",
+        "en": "This name's merge history couldn't be kept, so nothing was removed.",
+    },
     "memory.err.protected": {
         "ar": "هذا الكيان محمي",
         "en": "This entity is protected",

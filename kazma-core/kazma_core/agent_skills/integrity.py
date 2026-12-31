@@ -12,7 +12,8 @@ integrity verification** of the ``SKILL.md`` content:
   recomputed and compared (constant-time). A **mismatch fails closed** (the
   skill body is refused — possible tampering). A skill with **no stored
   checksum** (unsigned) loads with a prominent warning (backward-compat), not a
-  hard failure.
+  hard failure. A file that is not a JSON object, or a record that holds a
+  signature or algorithm and no checksum, is damaged and refused.
 
 This mirrors the existing Hub-skill HMAC pattern (``hub/loader.py`` /
 ``hub/cli.py``) but applies it to the text format users actually install.
@@ -94,21 +95,31 @@ def compute_skill_signature(skill_md_text: str, *, secret: str | None = None) ->
     return out
 
 
-def read_install_meta(skill_dir: Path) -> dict[str, Any]:
-    """Read the ``.kazma-install.json`` next to a skill; empty dict if absent.
+_DAMAGED = (
+    "the install record is damaged. Look at the skill or install it again from its source; "
+    "if you trust it: kazma agent-skills sign <its folder>"
+)
 
-    Returns the full parsed dict (callers extract ``source``/``checksum``/
-    ``signature`` as needed) rather than only the source string.
-    """
-    meta = skill_dir / _INSTALL_META
-    if not meta.is_file():
-        return {}
+
+def _record(skill_dir: Path) -> tuple[dict[str, Any], str]:
+    """The install record and why it can't be used ("" when it can, or when there is none)."""
+    import json
+
     try:
-        import json
+        parsed = json.loads((skill_dir / _INSTALL_META).read_bytes())  # UTF-8, with a mark too, or UTF-16
+    except FileNotFoundError:
+        return {}, ""
+    except OSError as exc:
+        return {}, f"the install record can't be read now ({type(exc).__name__}). Try again"
+    except (ValueError, RecursionError):
+        return {}, _DAMAGED
+    return (parsed, "") if isinstance(parsed, dict) else ({}, _DAMAGED)
 
-        return json.loads(meta.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return {}
+
+def read_install_meta(skill_dir: Path) -> dict[str, Any]:
+    """The install record, ``{}`` when there is none that can be used
+    (:func:`verify_skill` says which of the two it is)."""
+    return _record(skill_dir)[0]
 
 
 def write_install_meta(skill_dir: Path, meta: dict[str, Any]) -> None:
@@ -126,9 +137,11 @@ def verify_skill(
     """Verify the integrity of a SKILL.md against its stored install meta.
 
     Behavior:
-      * **No stored checksum** (unsigned skill): ``ok=True``, ``signed=False``,
-        logs a prominent warning. The skill still loads (backward-compat) but
-        the caller can surface the "unsigned" status.
+      * **No install file, or a record that names only its source** (unsigned):
+        ``ok=True``, ``signed=False``, logs a warning. The skill still loads.
+      * **Damaged record** (the file is not a JSON object, or it holds a
+        signature or algorithm and no checksum), or one that can't be read
+        now: ``ok=False``, and the reason says what to do.
       * **Checksum present, matches**: ``ok=True``, ``signed=True``. If a
         signature is also present it is verified too (fail-closed on mismatch).
       * **Checksum present, mismatch (tamper)**: ``ok=False`` — fail closed.
@@ -150,11 +163,21 @@ def verify_skill(
     except Exception as exc:
         return VerifyResult(ok=False, reason=f"cannot read SKILL.md: {exc}")
 
+    folder = skill_md_path.parent
     if meta is None:
-        meta = read_install_meta(skill_md_path.parent)
+        meta, problem = _record(folder)
+        if problem:
+            say("[AgentSkill] '%s' refused: %s", folder.name, problem)
+            return VerifyResult(ok=False, reason=problem, signed=False)
 
     stored_checksum = str(meta.get("checksum") or "").strip()
     stored_signature = str(meta.get("signature") or "").strip()
+    stored_algo = str(meta.get("algo") or "").strip()
+
+    # A signature or algorithm with no checksum is not an unsigned skill.
+    if not stored_checksum and (stored_signature or stored_algo):
+        say("[AgentSkill] '%s' refused: %s", folder.name, _DAMAGED)
+        return VerifyResult(ok=False, reason=_DAMAGED, signed=False)
 
     # Unsigned skill: warn but allow (backward-compat).
     if not stored_checksum:

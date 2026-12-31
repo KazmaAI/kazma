@@ -1077,10 +1077,13 @@
         out.innerHTML = mirror + '<span class="mem-muted">' + _esc(_mt('memory.console.no_hits', 'No hits.')) + '</span>' + hints;
       } else {
         // After the degraded banner, as the federated search shows it.
+        const evalBtn = (typeof kazmaInstallSettings !== 'function' || kazmaInstallSettings())
+          ? '<button type="button" class="btn btn-sm btn-outline" id="v2-eval-golden-btn" style="margin-top:8px;margin-inline-start:6px;">' + _esc(_mt('memory.console.run_golden_eval', 'Quick recall check')) + '</button>'
+          : '';
         out.innerHTML = (data.degraded ? lines.shift() : '') + mirror + lines.join('') +
           '<div class="mem-muted" style="margin-top:6px;font-size:0.68rem;">' + _esc(_mt('memory.console.channels_hint', 'Channels: fts5 · dense · belief_ppr · session_boost (enable Explain recall in Settings → Memory)')) + '</div>' +
           '<button type="button" class="btn btn-sm btn-secondary" id="v2-probe-path-btn" style="margin-top:8px;">' + _esc(_mt('memory.console.show_path', 'Show path on graph →')) + '</button>' +
-          '<button type="button" class="btn btn-sm btn-outline" id="v2-eval-golden-btn" style="margin-top:8px;margin-inline-start:6px;">' + _esc(_mt('memory.console.run_golden_eval', 'Quick recall check')) + '</button>';
+          evalBtn;
         document.getElementById('v2-probe-path-btn')?.addEventListener('click', function() { _v2gApplyPathFromQuery(); });
         document.getElementById('v2-eval-golden-btn')?.addEventListener('click', runGoldenEval);
         _wireHitForgets(out);
@@ -1373,7 +1376,9 @@
           : ((h.sources && h.sources.join(',')) || h.source || '');
         return '<div class="mem-row" style="margin-bottom:6px;padding-bottom:6px;">' +
           '<span translate="no" class="mem-hit-kind" style="--mem-c:' + color + ';">' + store + '/' + _esc(kind) + '</span> ' +
-          '<span translate="no">' + _esc((h.content || '').slice(0, 220)) + '</span>' +
+          (h.store === 'knowledge'
+            ? '<span translate="no" dir="auto" style="white-space:pre-wrap">' + _esc(h.preview || '') + '</span>'
+            : '<span translate="no">' + _esc((h.content || '').slice(0, 220)) + '</span>') +
           (extra ? ' <span translate="no" class="mem-muted" style="font-size:0.68rem;">[' + _esc(String(extra).slice(0, 80)) + ']</span>' : '') +
           (h.store === 'knowledge' ? '' : _hitForget(h.kind === 'weekly_summary' ? 'summary' : h.kind, h.id)) +
           '</div>';
@@ -1401,10 +1406,10 @@
     }
   }
   async function runGoldenEval() {
+    if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
     const out = document.getElementById('v2-probe-results');
     if (out) out.textContent = _mt('memory.console.running_eval', 'Running the quick recall check…');
     try {
-      if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const resp = await fetch('/api/memory/v2/eval/golden', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

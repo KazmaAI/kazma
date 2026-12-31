@@ -22,6 +22,7 @@
                 <div class="mcp-detail">
                     <span class="label">{{ t('mcp.command_label') }}</span>
                     <code>{{ server.command|join(' ') }}</code>
+                    {% if server.command_key %}<p class="notice tone-warning">{{ t('settings.mcp_key_wait') }}</p>{% endif %}
                 </div>
                 {% else %}
                 <div class="mcp-detail">

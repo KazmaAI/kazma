@@ -583,9 +583,16 @@ class KazmaAgent:
         Returns:
             Total number of tools registered.
         """
-        # Secrets still stored as typed (before 2026-09-30) move to the vault
-        # first; a no-op once none is left. Store I/O, so off the loop.
-        await asyncio.to_thread(self._move_mcp_secrets_to_vault)
+        from kazma_core.config_store import get_config_store
+        from kazma_core.db.pg_helpers import store_errors
+        from kazma_core.mcp.command_key import initialize
+
+        try:
+            await asyncio.to_thread(lambda: initialize(get_config_store(), self.stored_mcp_servers))
+        except store_errors() as exc:
+            logger.warning("[MCP] Could not initialize command permissions (%s)", type(exc).__name__)
+        else:
+            await asyncio.to_thread(self._move_mcp_secrets_to_vault)
         from kazma_core.mcp_servers_store import server_enabled
 
         # A settings read plus a YAML file: off the loop (loop-stall dumps).
@@ -663,7 +670,13 @@ class KazmaAgent:
         except Exception:  # noqa: BLE001 -- the servers still connect; the next boot retries
             logger.warning("[MCP] Could not move MCP server secrets into the vault", exc_info=True)
 
-    def get_mcp_servers_config(self) -> list[dict[str, Any]]:
+    def stored_mcp_servers(self) -> list[dict[str, Any]]:
+        """Read past the cache and propagate outages for permission decisions."""
+        from kazma_core.config_store import get_config_store
+
+        return self.get_mcp_servers_config(rows=get_config_store().mcp_rows())
+
+    def get_mcp_servers_config(self, *, rows=None) -> list[dict[str, Any]]:
         """Return MCP server configs from the unified dual store.
 
         Merges ``kazma.yaml`` + agent ``config.raw`` + ConfigStore via
@@ -676,6 +689,7 @@ class KazmaAgent:
         return list_mcp_servers(
             yaml_servers=yaml_servers,
             yaml_path=self._mcp_yaml_path(),
+            rows=rows,
         )
 
     def get_mcp_servers(self) -> list[dict[str, Any]]:
@@ -685,6 +699,7 @@ class KazmaAgent:
         and calling ``agent.tools.is_server_connected()`` in UI code.
         Reads from the unified YAML + ConfigStore SoT.
         """
+        from kazma_core.mcp.command_key import pending
         from kazma_core.mcp.secrets import masked
         from kazma_core.mcp_servers_store import server_enabled
         from kazma_core.workspace.mcp_rebind import (
@@ -713,6 +728,7 @@ class KazmaAgent:
                     "transport": shown.get("transport", "stdio"),
                     "command": shown.get("command", []),
                     "template": stored.get("command", []),
+                    "command_key": pending(getattr(self.tools, "_mcp", None), s),
                     "auth": {k: v for k, v in (shown.get("auth") or {}).items() if k in ("type", "name", "value")}
                     if shown.get("transport", "stdio") == "stdio" else {},
                     "trust": s.get("trust", "approval_required"),
@@ -753,6 +769,9 @@ class KazmaAgent:
             manager = getattr(self.tools, "_mcp", None)
             errors = getattr(manager, "connection_errors", None) or {}
             detail = errors.get(name, "") if isinstance(errors, dict) else ""
+            pending = getattr(manager, "command_key_requests", None)
+            if isinstance(pending, dict) and name in pending:
+                return {"status": "error", "error": detail, "command_key": pending[name]}
             return {
                 "status": "error",
                 "error": f"Failed to start server: {detail or 'connection failed (0 tools, not connected)'}",
@@ -1094,9 +1113,15 @@ class KazmaAgent:
                     )
                     logger.info("KazmaAgent checkpointer: AsyncPostgresSaver")
             except Exception as exc:
+                from kazma_core.db import availability
                 from kazma_core.db.pg_helpers import no_other_store_on_refusal
+                from kazma_core.db.postgres_pool import PostgresUnreachable
 
                 no_other_store_on_refusal(exc, "KazmaAgent checkpointer")
+                if isinstance(exc, PostgresUnreachable):
+                    raise
+                if availability.is_outage(exc):
+                    raise PostgresUnreachable(0, availability.cached_reason(), away=True) from exc
                 logger.warning(
                     "Postgres checkpointer unavailable (%s) — SQLite fallback",
                     exc,
@@ -1200,7 +1225,13 @@ class KazmaAgent:
             reset_turn_id(_turn_token)
             return "⚠️ ميزانية الجلسة انتهت. أعد التشغيل أو اتصل بالمسؤول. (Budget exceeded)"
 
-        graph = await self._ensure_graph()
+        from kazma_core.db.postgres_pool import PostgresUnreachable
+
+        try:
+            graph = await self._ensure_graph()
+        except PostgresUnreachable:
+            reset_turn_id(_turn_token)
+            raise
 
         # Carry any prior conversation in `state` into the graph's messages, then
         # append the new user turn. The graph inserts the system prompt itself.

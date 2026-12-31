@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from kazma_core.agent_skills.integrity import read_install_meta
 from kazma_core.agent_skills.parser import ParsedSkill, parse_skill_md
 from kazma_core.paths import agent_skills_dir
 
@@ -22,6 +23,7 @@ __all__ = [
     "AgentSkill",
     "discover_skills",
     "get_skill",
+    "read_skill_switch",
     "skill_base_dirs",
     "skill_files",
     "skills_home",
@@ -215,36 +217,19 @@ def _iter_skill_md_files(base: Path) -> Iterable[Path]:
             ]
 
 
+def read_skill_switch(skill_name: str) -> bool:
+    """Look up the parsed name without applying discovery's fallback on errors."""
+    from kazma_core.config_store import get_config_store
+
+    val = get_config_store().get(f"agent_skills.enabled.{skill_name}")
+    return val is None or str(val).lower() in ("1", "true", "yes", "on")
+
+
 def _is_enabled(skill_name: str) -> bool:
     try:
-        from kazma_core.config_store import get_config_store
-
-        store = get_config_store()
-        val = store.get(f"agent_skills.enabled.{skill_name}")
-        if val is None:
-            return True
-        if isinstance(val, bool):
-            return val
-        return str(val).lower() in ("1", "true", "yes", "on")
+        return read_skill_switch(skill_name)
     except Exception:
         return True
-
-
-def _read_install_meta(skill_dir: Path) -> dict[str, Any]:
-    """Read the ``.kazma-install.json`` next to a skill as a dict.
-
-    Returns the full parsed meta (source/checksum/signature/...) so callers can
-    pull whatever they need; empty dict if absent/unreadable.
-    """
-    meta = skill_dir / ".kazma-install.json"
-    if not meta.is_file():
-        return {}
-    try:
-        import json
-
-        return json.loads(meta.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return {}
 
 
 def skill_files(
@@ -292,7 +277,7 @@ def discover_skills(
         if not enabled and not include_disabled:
             continue
 
-        _meta = _read_install_meta(skill_md.parent)
+        _meta = read_install_meta(skill_md.parent)
         skill = AgentSkill(
             name=parsed.name,
             description=parsed.description,

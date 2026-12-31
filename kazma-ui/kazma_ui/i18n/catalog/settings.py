@@ -914,6 +914,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
     },
+    "settings.restore_mcp_damaged": {
+        "en": "The MCP server list in this backup is damaged.",
+        "ar": "قائمة خوادم MCP في هذه النسخة الاحتياطية تالفة.",
+    },
+    "settings.restore_mcp_failed": {
+        "en": "Could not restore the MCP server list. No settings were changed.",
+        "ar": "تعذّرت استعادة قائمة خوادم MCP. لم تتغيّر أي إعدادات.",
+    },
     "settings.restore_offsite": {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
@@ -2372,11 +2380,25 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الإنجليزية",
         "en": "English",
     },
+    "settings.mcp_key_wait": {
+        "en": "This server needs permission to take its key on the command line.",
+        "ar": "يحتاج هذا الخادم إلى إذنك لتلقّي مفتاحه عبر سطر الأوامر.",
+    },
+    "settings.mcp_key_unavailable": {
+        "en": "Kazma could not check permission to pass this server's key on the command line.",
+        "ar": "تعذّر على كاظمه التحقّق من الإذن بتمرير مفتاح هذا الخادم عبر سطر الأوامر.",
+    },
     "settings.mcp_key_retype": {
         "en": "Kazma could not match a hidden key (****) to the saved one. Enter that key again.",
         "ar": "تعذّر على كاظمه مطابقة مفتاح مخفي (****) مع المفتاح المحفوظ. أدخل ذلك المفتاح مجددًا.",
     },
+    "settings.mcp_changed": {"en": "The server changed. Test it again.", "ar": "تغيّر الخادم. اختبره مجددًا."},
+    "settings.mcp_key_warning": {
+        "en": "This server gets its key on the command line, where other programs on this computer can read it. If the server accepts an environment variable, put the key in “Environment Variables (JSON)” and remove it from the command.",
+        "ar": "يتلقّى هذا الخادم مفتاحه عبر سطر الأوامر، حيث يمكن لبرامج أخرى على هذا الجهاز قراءته. إذا كان الخادم يقبل المفتاح في متغيّر بيئة، فضعه في «متغيرات البيئة (JSON)» واحذفه من الأمر.",
+    },
     "settings.mcp_change": {"en": "Change the server", "ar": "تعديل الخادم"},
+    "settings.mcp_anyway": {"en": "Start it anyway", "ar": "تشغيله على أي حال"},
     "settings.mcp_remove_arg": {"en": "Remove key argument", "ar": "إزالة وسيطة المفتاح"},
     "settings.env_vars_json": {
         "ar": "متغيرات البيئة (JSON)",
@@ -3145,6 +3167,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الدولة (اختياري)",
         "en": "Country (optional)",
     },
+    "settings.proxy_direct": {
+        "ar": "الوضع المباشر (بدون بروكسي).",
+        "en": "Direct mode (no proxy).",
+    },
     "settings.proxy_exit_ip": {
         "ar": "IP الخروج",
         "en": "Exit IP",
@@ -3320,6 +3346,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.provider_check.missing_key": {
         "en": "This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}.",
         "ar": "مزوّد هذا النموذج ليس له مفتاح API. أضفه في الإعدادات > المزودون والموصلات، أو اضبط المتغيّر {variable}.",
+    },
+    "settings.provider_check.missing_server_key": {
+        "en": "The model server {host} has no API key of its own. Add it in Settings > Providers & Connectors, or set {variable}.",
+        "ar": "خادم النموذج {host} ليس له مفتاح API خاص به. أضفه في الإعدادات > المزودون والموصلات، أو اضبط المتغيّر {variable}.",
+    },
+    "settings.provider_check.openai_key_scope": {
+        "en": "OPENAI_API_KEY is only for OpenAI's own address.",
+        "ar": "المتغيّر OPENAI_API_KEY مخصّص لعنوان OpenAI وحده.",
     },
     "settings.provider_check.rejected_key": {
         "en": "The model request was rejected{target} due to an invalid or missing API key. "
@@ -4895,8 +4929,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The machine is not reachable (power, network or sleep)",
     },
     "settings.outside_watch_cond_tunnel_down": {
-        "ar": "النفق متوقف؛ كاظمه نفسها تعمل",
-        "en": "The tunnel is down; Kazma itself is running",
+        "ar": "النفق متوقف؛ الجهاز ما زال يستجيب",
+        "en": "The tunnel is down; the PC still answers",
     },
     "settings.outside_watch_cond_kazma_restarting": {
         "ar": "كاظمه متوقفة؛ الحارس يعيد تشغيلها",

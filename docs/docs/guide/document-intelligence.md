@@ -482,7 +482,7 @@ Document limits are **not** primarily env-driven — use ConfigStore keys.
 | Rendering | `documents.render.*` | `documents.render.embed_html_fonts` |
 | Workers | `documents.workers.*` | timeout, memory, concurrency, leases |
 | Indexing | `documents.indexing.*` | |
-| Retention / GC | `documents.retention.*`, `documents.gc.*` | |
+| Retention / GC | `documents.retention.rejected_days` (7), `dead_letter_days` (14), `tombstone_days` (30), `quarantine_days` (3), `audit_days` (365); `documents.gc.*` | Originals and parse results stay until you delete the document |
 | Capacity | `documents.capacity.*` | |
 | Quotas | `documents.quotas.*` | |
 | Rollout | `documents.enabled`, `documents.shadow`, `documents.default_authoritative` | |
@@ -1188,7 +1188,7 @@ More ops detail: [Document processing](../ops/document-processing.md).
 | Generation payload | 1 MiB | fixed (`ingestion.py`) |
 | Remote-parse answer | 32 MiB | fixed (`extract_salvage.py`) |
 
-Full field list: `kazma_core.documents.config.DocumentConfig` (67 fields).
+Full field list: `kazma_core.documents.config.DocumentConfig` (65 fields).
 
 ## What is not qualified {#not-qualified}
 

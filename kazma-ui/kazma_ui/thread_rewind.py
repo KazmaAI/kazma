@@ -117,6 +117,18 @@ def _best_effort(what: str, fn: Callable[..., Any], *args: Any, default: Any = N
         return False, default
 
 
+def _restore_notices(removed: int | None, dropped: int) -> list[str]:
+    """Catalog keys for the parts of a successful restore that did not happen."""
+    notices = []
+    if removed is None:
+        notices.append("replay.transcript_kept")
+    elif removed < 0:
+        notices.append("replay.transcript_failed")
+    if dropped < 0:
+        notices.append("replay.steps_failed")
+    return notices
+
+
 async def _tell_tabs(
     thread_id: str, *, session_id: str, snapshot_id: str, turn_index: int, message_count: int,
 ) -> bool:
@@ -432,6 +444,7 @@ async def rewind_thread(
         # later turns, and every surface says so.
         "transcript_kept": removed is None or removed < 0,
         "later_steps_removed": dropped,
+        "restore_notices": _restore_notices(removed, dropped),
         "prior_checkpoint_id": prior,
     }
     _metric("restore", "ok")
@@ -601,9 +614,24 @@ def _save_fork_chat(session_id: str, title: str, messages: list[dict[str, Any]],
     """The fork's chat row, so it shows in the sidebar (blocking: a chat-store write)."""
     from kazma_ui.session_manager import ChatSession, get_session_manager
 
-    get_session_manager().put(ChatSession(
+    store = get_session_manager()
+    store.put(ChatSession(
         session_id=session_id, thread_id=session_id, title=title, messages=messages, tenant_id=tenant_id,
     ))
+    if store.get(session_id) is None:  # put silently ignores a deleted chat
+        raise OSError("The fork's chat was not stored")
+
+
+def _fork_available(new_id: str) -> bool:
+    """put caches before writing. Confirm absence in durable storage too before cleanup."""
+    from kazma_ui.session_manager import get_session_manager
+
+    store = get_session_manager()
+    if store.get(new_id) is not None:
+        return True
+    if store.held(new_id) is not None:
+        raise OSError("The stored fork cannot be opened")
+    return False
 
 
 def _fork_rows(thread_id: str, state: list[Any], at: float | None = None) -> list[dict[str, Any]]:
@@ -740,18 +768,34 @@ async def fork_thread(
                                 "What this chat keeps out of memory could not be copied to the fork.",
                                 status=503) from exc
         async with thread_mutation(new_id):
+            before = await graph.aget_state(_config(new_id))
             payload = await apply_snapshot_to_thread(graph, record.get_state(), new_id)
-    if lang is None:
-        from kazma_ui.i18n import current_language
+            if lang is None:
+                from kazma_ui.i18n import current_language
 
-        lang = current_language()
-    messages = await asyncio.to_thread(_fork_rows, thread_id, list(payload.get("messages") or []),
-                                        epoch_of(record.timestamp))
-    title = await asyncio.to_thread(_fork_title, thread_id, record.turn_index, lang)
-    chat_saved, _ = await asyncio.to_thread(
-        _best_effort, f"saving the chat of fork {new_id} (it will not show in the chat list)",
-        _save_fork_chat, new_id, title, messages,
-    )
+                lang = current_language()
+            messages = await asyncio.to_thread(_fork_rows, thread_id, list(payload.get("messages") or []),
+                                               epoch_of(record.timestamp))
+            title = await asyncio.to_thread(_fork_title, thread_id, record.turn_index, lang)
+            chat_saved, _ = await asyncio.to_thread(
+                _best_effort, f"saving the chat of fork {new_id}", _save_fork_chat, new_id, title, messages,
+            )
+            if not chat_saved:
+                checked, available = await asyncio.to_thread(
+                    _best_effort, f"checking the chat of fork {new_id}", _fork_available, new_id,
+                )
+                if not available:
+                    # Only this fork's unpublished checkpoint, still under its lock.
+                    if checked and new_id != thread_id and not getattr(before, "values", None):
+                        from kazma_ui.chat_delete import remove_chat_remains
+                        from kazma_ui.chat_runs_end import end_chat_runs
+
+                        await end_chat_runs(new_id, reason="chat_deleted", title=title)
+                        if not await remove_chat_remains(new_id, new_id, getattr(graph, "checkpointer", None)):
+                            logger.warning("[rewind] could not fully remove the unsaved fork %s", new_id[:12])
+                    _metric("fork", "error")
+                    await _audit("fork", "error", detail={"chat_saved": False}, **audit)
+                    return {"ok": False, "chat_saved": False, "error": "fork_unsaved"}
     _metric("fork", "ok")
     await _audit("fork", "ok", detail={"turn_index": record.turn_index, "chat_saved": chat_saved,
                                        "memory_ledger": inherited}, **audit)

@@ -550,6 +550,8 @@ def create_kb_router() -> APIRouter:
             chunks = _store().list_chunks(library_id, limit=limit, offset=offset)
             total = _store().count_chunks(library_id)
             # Strip the full content for the list view.
+            from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+
             slim = [
                 {
                     "id": c["id"],
@@ -559,7 +561,7 @@ def create_kb_router() -> APIRouter:
                     "chunk_index": c["chunk_index"],
                     "char_count": c["char_count"],
                     "has_code": c["has_code"],
-                    "preview": c["content"][:200],
+                    "preview": knowledge_excerpt(c["content"], "", 200),
                 }
                 for c in chunks
             ]

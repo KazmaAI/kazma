@@ -1656,7 +1656,6 @@ async def test_an_export_timeout_is_a_tool_error_and_the_turn_goes_on(tmp_path, 
 
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
-    monkeypatch.setattr(graph_tool_worker, "_resolve_tool_timeout", lambda *a: 1)
     state = initial_supervisor_state(thread_id="export")
     state["messages"] = [{"role": "user", "content": "make it"}]
     state["tool_calls_pending"] = [{"id": "1", "name": name, "arguments": {"prompt": "a cat"}}]
@@ -1664,8 +1663,10 @@ async def test_an_export_timeout_is_a_tool_error_and_the_turn_goes_on(tmp_path, 
     async def stalled(*args):
         await asyncio.Event().wait()
 
+    executor = Mock(execute=AsyncMock(side_effect=stalled))  # the one second counts once execute is in
+    one_second_from_the_start(monkeypatch, name, lambda: executor.execute.await_count)
     out = await graph_tool_worker.tool_worker_node(
-        state, tool_executor=Mock(execute=AsyncMock(side_effect=stalled)), tracer=Mock(), hitl_config=None)
+        state, tool_executor=executor, tracer=Mock(), hitl_config=None)
     assert not out.get("turn_failed") and out["next_node"] != NodeName.RESPOND
     result = out["tool_calls_done"][0]
     assert result["is_error"] and "timed out" in result["content"] and "unknown" not in result["content"]

@@ -2144,6 +2144,10 @@
                         <button class="btn btn-secondary btn-sm" x-show="s.transport === 'stdio'" x-cloak @click="changeMcpServer(s.name)">{{ t('settings.mcp_change') }}</button>
                         <button class="btn btn-danger btn-sm" @click="deleteMcpServer(s.name)">×</button>
                     </div>
+                    <div x-show="s.command_key" x-cloak>
+                        <p class="notice tone-warning">{{ t('settings.mcp_key_warning') }}</p>
+                        <button class="btn btn-danger btn-sm" :disabled="testingMcp === s.name" @click="allowMcpKey(s)">{{ t('settings.mcp_anyway') }}</button>
+                    </div>
                     <!-- Tool list (expandable) -->
                     <div x-show="s.tools && s.tools.length > 0" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle)" x-cloak>
                         <template x-for="tool in (s.tools || [])" :key="tool.name">
@@ -4002,7 +4006,7 @@
                     </span>
                 </label>
             </div>
-            <div x-show="proxyTestResult" class="notice" style="margin-bottom:12px;" :class="proxyTestResult?.success ? 'tone-success' : 'tone-danger'" x-cloak><span style="display:inline-flex;align-items:center;gap:6px"><span class="ki" :data-icon="proxyTestResult?.success ? 'check-circle' : 'x'" x-html="KazmaIcons.get(proxyTestResult?.success ? 'check-circle' : 'x')" aria-hidden="true"></span><span translate="no" x-text="proxyTestResult?.success ? ((window.t('settings.proxy_exit_ip') || 'Exit IP') + ': ' + proxyTestResult.exit_ip) : (proxyTestResult?.error === 'proxy_not_allowed' ? t('settings.proxy_policy_off') : (proxyTestResult?.message || proxyTestResult?.error || t('settings.sys.proxy_test_failed')))"></span></span></div>
+            <div x-show="proxyTestResult" class="notice" style="margin-bottom:12px;" :class="proxyTestResult?.success ? 'tone-success' : 'tone-danger'" x-cloak><span style="display:inline-flex;align-items:center;gap:6px"><span class="ki" :data-icon="proxyTestResult?.success ? 'check-circle' : 'x'" x-html="KazmaIcons.get(proxyTestResult?.success ? 'check-circle' : 'x')" aria-hidden="true"></span><span translate="no" x-text="proxyTestResult?.success ? (proxyTestResult.exit_ip ? ((window.t('settings.proxy_exit_ip') || 'Exit IP') + ': ' + proxyTestResult.exit_ip) : (window.t('settings.proxy_direct') || proxyTestResult.message)) : (proxyTestResult?.error === 'proxy_not_allowed' ? t('settings.proxy_policy_off') : (proxyTestResult?.message || proxyTestResult?.error || t('settings.sys.proxy_test_failed')))"></span></span></div>
             <div style="display:flex;gap:8px;">
                 <button class="btn btn-primary" @click="saveProxy()">{{ t('settings.proxy_save') }}</button>
                 <button class="btn btn-secondary" @click="testProxy()" :disabled="proxyTesting">{{ t('settings.proxy_test') }}</button>

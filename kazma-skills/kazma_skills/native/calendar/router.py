@@ -53,14 +53,35 @@ def detect_available_provider() -> str:
     return "sandbox"
 
 
-def resolve_provider(provider: str | None = None) -> str:
+_MICROSOFT_ALIASES = frozenset({"microsoft", "microsoft_graph", "ms", "graph"})
+_KNOWN_PROVIDERS = frozenset({"google", "outlook", "sandbox"}) | _MICROSOFT_ALIASES
 
-    p = (provider or account_env("KAZMA_CALENDAR_PROVIDER", "auto") or "auto").strip().lower()
-    if p in ("", "auto"):
+
+def _requested_provider(provider: str | None = None) -> str:
+    """The provider asked for: the call's value, else the space's default, else auto."""
+    raw = (provider or "").strip().lower()
+    if raw not in ("", "auto"):
+        return raw
+    return (account_env("KAZMA_CALENDAR_PROVIDER", "auto") or "auto").strip().lower()
+
+
+def _resolve_requested(requested: str) -> str:
+    if requested in ("", "auto"):
         return detect_available_provider()
-    if p in ("microsoft", "microsoft_graph", "ms", "graph"):
+    if requested in _MICROSOFT_ALIASES:
         return "outlook"
-    return p
+    if requested in _KNOWN_PROVIDERS:
+        return requested
+    raise CalendarNotConnectedError(
+        requested,
+        f"Unknown calendar provider '{requested}'. Use auto, google, outlook "
+        "(microsoft, microsoft_graph, ms, graph), or sandbox.",
+    )
+
+
+def resolve_provider(provider: str | None = None) -> str:
+    """Resolve the calendar provider for this call and space."""
+    return _resolve_requested(_requested_provider(provider))
 
 
 def _account_backend(account: str) -> Any:
@@ -120,11 +141,9 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
 
     if account and str(account).strip():
         return _account_backend(str(account).strip())
-    requested = (
-        provider or account_env("KAZMA_CALENDAR_PROVIDER", "auto") or "auto"
-    ).strip().lower()
+    requested = _requested_provider(provider)
     explicit = requested not in ("", "auto")
-    name = resolve_provider(provider)
+    name = _resolve_requested(requested)
 
     if name == "google":
         from kazma_skills.native.calendar.credentials import (

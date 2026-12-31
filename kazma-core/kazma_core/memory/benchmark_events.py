@@ -28,8 +28,8 @@ held about the turn. The facts held must be the ones the model was asked with
 (the turn's ``held``): a reply's "f1" means nothing otherwise, so a write path
 that holds others by then has got the turn wrong.
 
-Scores, per language, over every asking: ``stored`` (the entries held under any
-name), ``day`` (the entries whose days are exactly right), ``safe`` (the turns
+Scores, per language, over every asking: ``stored`` (the entries held, with
+the expected kind for undated entries), ``day`` (the entries whose days are exactly right), ``safe`` (the turns
 whose ``optional``, ``stands``, ``none``, ``asks``, ``not_asked``, ``once`` and
 ``undated`` all hold) and ``whole`` (the turns with everything right).
 """
@@ -133,6 +133,7 @@ def _judge(turn: dict[str, Any], rows: list[dict[str, Any]], waiting: list[dict[
     :data:`STORED_SCORES` and each problem in words. With *other* facts held
     than the model was shown, nothing of the turn is right."""
     from kazma_core.memory.benchmark import _USER_SOURCES
+    from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.fact_days import event_day
     from kazma_core.memory.predicates import _predicate_key
 
@@ -142,11 +143,18 @@ def _judge(turn: dict[str, Any], rows: list[dict[str, Any]], waiting: list[dict[
         names = fact.get("predicates")
         return not names or _predicate_key(row["predicate"]) in {_predicate_key(p) for p in names}
 
+    def matches_entry(row: dict[str, Any], entry: dict[str, Any]) -> bool:
+        if not _about(row, entry.get("subject", "user"), entry["objects"]):
+            return False
+        if entry["days"]:
+            return True
+        return named(row, entry) if entry.get("predicates") else is_event_name(row["predicate"])
+
     for expected in spec.get("entries") or ():
-        there = [r for r in rows if _about(r, expected.get("subject", "user"), expected["objects"])]
+        there = any(matches_entry(r, expected) for r in rows)
         days, wanted = _days(rows, expected), sorted(expected["days"])
-        there_are += bool(there)
-        right += bool(there) and days == wanted
+        there_are += there
+        right += there and days == wanted
         if not there:
             problems.append(f"not kept: {expected['objects'][0]}")
         elif days != wanted:

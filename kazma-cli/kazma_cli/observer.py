@@ -86,6 +86,31 @@ def _print_status(data: dict) -> None:
         print(f"  observer    : did not answer ({observer.get('error')})")
 
 
+def _after_pairing() -> str:
+    """A heartbeat within a minute needs the guard running and the watch on (the state file says which)."""
+    from kazma_core.atomic_files import read_shared_text
+    from kazma_core.observability.outside_watch import _guard_state_path
+    from kazma_core.observability.supervisor_watch import STALE_AFTER_S
+    check = "Check with: kazma observer status"
+    try:
+        raw = json.loads(read_shared_text(_guard_state_path()) or "{}")
+    except (OSError, ValueError):
+        raw = {}
+    data = raw if isinstance(raw, dict) else {}
+    beat, watch = data.get("heartbeat"), data.get("outside_watch")
+    running = isinstance(beat, (int, float)) and time.time() - float(beat) < STALE_AFTER_S
+    mode = watch.get("mode") if isinstance(watch, dict) and isinstance(watch.get("mode"), str) else ""
+    if running and mode == "off":
+        return "The outside watch is off, so the guard sends no heartbeat until it is on. " + check
+    if not running:
+        return ("No guard is running, so no heartbeat is sent until the guard runs "
+                "with the outside watch on. " + check)
+    if mode == "auto":
+        return ("The guard is running and the outside watch is on, so it sends "
+                "its first heartbeat within a minute. " + check)
+    return "While the guard runs and the outside watch is on, it sends its first heartbeat within a minute. " + check
+
+
 def run(args: list[str]) -> int:
     from kazma_core.observability import outside_watch
 
@@ -137,7 +162,7 @@ def run(args: list[str]) -> int:
             else:
                 print(f"Kazma Watch was not told your time zone ({told.get('error')}): "
                       "press Tell Kazma Watch in Settings -> Alerts.")
-            print("The guard sends its first heartbeat within a minute; check with: kazma observer status")
+            print(_after_pairing())
             return 0
         if options.action == "unpair":
             done = outside_watch.unpair_from_observer(_token(), forget=options.forget, url=url)

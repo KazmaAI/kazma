@@ -369,6 +369,10 @@ the code.
 
 > Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
 
+Kazma refuses example secrets on every start. On a network address, behind a proxy declared in `KAZMA_TRUSTED_PROXIES`, or when your own start program doesn't tell it the address (`KAZMA_HOST`), it also refuses a hand-set secret with fewer than eight characters, a repeated block of up to eight characters, a sequence of letters or digits, or a common password even with trailing digits or exclamation marks.
+
+Generate 32 random characters with `python -P -c "import secrets; print(secrets.token_hex(16))"`. Set `KAZMA_SECRET` in the file named at startup and in the environment if you set it there too. For local use without a proxy, Kazma warns about short secrets. Other secrets of 8 to 19 characters also get a warning on a network bind. The cloud profile requires at least 20 characters when you set the secret yourself.
+
 ---
 
 ## 8. Security config files
@@ -385,7 +389,7 @@ Each check measures the property it names, using the same answer the rest of Kaz
 |---|---|---|
 | `check_no_hardcoded_secrets` | The install's product files, as its git repository lists them. Tests, docs, generated folders and `.env` are left out. The values are judged by `security/secret_scan.py`: issuer formats (private key blocks, AWS, GitHub, Slack, Google, Stripe, OpenAI, Anthropic, Telegram, JWT), random-looking values assigned to credential names, and URL passwords. Placeholders, templates, vault pointers and environment-variable names are not counted. Findings name the file and line, never the value. | critical |
 | `check_mcp_sandboxing` | MCP servers that keep a secret as typed rather than as a vault pointer (`mcp_servers_store.servers_with_plaintext_secrets`), and the per-task workspace guard (`KAZMA_MCP_SCOPE_GUARD`). | high |
-| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` that matches an example or is shorter than 20 characters. | critical for exposed switches, high for examples, medium for short secrets |
+| `check_rbac_enforcement` | Who reaches the API, including the bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE` and the startup check for `KAZMA_SECRET`. | critical for exposed sign-in bypasses, high for refused secrets or demo mode, medium for other hand-set secrets under 20 characters |
 | `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical for open advisories, high for unmet minimums, medium for an OSV failure alone |
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
 | `check_encrypted_communications` | Whether traffic from other machines arrives over TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. | high for a non-loopback bind, medium behind a proxy only |
@@ -407,12 +411,18 @@ When a later daily check finds none of a package's notices any more, Kazma says 
 
 **Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`), so a minimum is what makes it upgrade an install that holds an affected version. The lock alone changes only fresh installs. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
 
-`GET /api/security/deps` runs `scan_skill_manifests()` over the skills installed from the hub. For each skill it reports:
+`GET /api/security/deps` includes native skills, the Hub folder and Agent Skills in the active workspace and other discovery folders. It includes skills that are switched off. The response gives the scope of the check in `scope`. Kazma checks skill manifests, requirements and their advisories. The text of a `SKILL.md` guides the model and isn't judged. Shell commands follow the tool's approval rules at run time.
+
+Each result gives the folder name, path and `kind`. A folder with `skill_manifest.yaml`, `manifest.yaml` or `manifest.yml` has kind `manifest`, one with only `SKILL.md` has kind `agent_skill`, and one with both has kind `both`. With neither, `kind` is `null`. Kazma reads the name in the front matter of `SKILL.md` to find the Agent Skill's switch. `enabled` is `true` by default, `false` when switched off and `null` when there is no switch or Kazma cannot read the name or switch.
+
+The scan reports the following findings from YAML manifests and `requirements.txt`:
 
 - a credential written into the manifest (by the same `secret_scan`);
 - a `command:` that runs through a shell with `-c`, `/c` or `-Command`;
 - `--privileged`, a host network, `sudo`, `chmod 777` or set-ID bits;
-- OSV advisories for the installed versions of the skill's `requirements.txt`. A requirement that is not installed is named.
+- OSV advisories for the installed versions of packages in the skill's `requirements.txt`.
+
+`not_checked_count` counts the checks that could not run. Each folder's `not_checked` list says if it has no recognized manifest or `SKILL.md`, names files it can't read or that are larger than 1 MB and lists requirements whose installed versions are unknown. Check this list alongside `issues` and `vulnerabilities`.
 
 An OSV failure answers `"status": "error"` with a message, never a clean result.
 

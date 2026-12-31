@@ -222,6 +222,14 @@ def _document_request(text: str) -> list[tuple[str, Any]]:
     return [(act.kind.value, act.slots.get("format")) for act in detect_acts(text)]
 
 
+def _named_file(text: str) -> list[str]:
+    from kazma_core.agent.intent.entities import named_files
+    from kazma_core.agent.intent.types import ResolvedFile
+
+    files = {"report.docx": "report", "تقرير.docx": "report", "file.docx": "file", "ملف.docx": "file"}
+    return [files[f.filename] for f in named_files([ResolvedFile(path=n, filename=n) for n in files], text)]
+
+
 def _several_asks(text: str) -> bool:
     from kazma_core.agent.intent.heuristics import has_several_asks
 
@@ -1193,6 +1201,12 @@ def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
     return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
 
 
+def _easy_secret(value: str) -> bool:
+    from kazma_core.security.boot_guard import _guessable
+
+    return _guessable(value)
+
+
 PAIRS: list[Pair] = [
     Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
          ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
@@ -1727,6 +1741,10 @@ PAIRS: list[Pair] = [
     Pair("document_pdf", (M + "agent/intent/heuristics.py",),
          "Make a PDF report about the history of Kuwait", "سو لي تقرير PDF عن تاريخ الكويت",
          _document_request, [("document_generate", "pdf")]),
+    Pair("file_named_with_its_article", (M + "agent/intent/entities.py",),
+         "Convert the report to PDF", "حول التقرير إلى PDF", _named_file, ["report"]),
+    Pair("a_file_is_no_name", (M + "agent/intent/entities.py",),
+         "Convert the file to PDF", "حول الملف إلى PDF", _named_file, []),
     Pair("document_write", (M + "agent/intent/heuristics.py",),
          "Write a PDF summary of the meeting", "اكتب ملخص PDF للاجتماع",
          _document_request, [("document_generate", "pdf")]),
@@ -2202,6 +2220,8 @@ PAIRS: list[Pair] = [
          "Topics", "المواضيع", _help_lists_the_topics, True),
     Pair("help_question_about_topics", ("kazma-gateway/kazma_gateway/guide_command.py",),
          "topics about memory", "مواضيع الذاكرة", _help_lists_the_topics, False),
+    Pair("easy_sign_in_secret", (M + "security/boot_guard.py",), "password123", "كلمةالسر١٢٣", _easy_secret, True),
+    Pair("ordinary_sign_in_secret", (M + "security/boot_guard.py",), "gulf-sea7", "بحر-الكويت٧", _easy_secret, False),
 ]
 
 
@@ -2753,6 +2773,8 @@ EN_WITHOUT_AR: dict[tuple[str, str], str] = {
         "an English total word counts only in an amount question; Arabic's total words (_COUNT_AR: المجموع، "
         "الإجمالي، الكلي) are totals wherever they stand",
     (M + "memory/question_shape.py", "_ASKS_AMOUNT_EN"): "as _AMOUNT_EN",
+    (M + "memory/question_shape.py", "_NOT_POINTING_EN"):
+        "English says 'it rains' and 'there is' with the words that point back; Arabic's are read in _points_back_ar",
     (M + "memory/question_shape.py", "_BARE_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_EN"): "as _AMOUNT_EN",
     (M + "memory/question_shape.py", "_TOTAL_FOLLOWS_EN"): "as _AMOUNT_EN",

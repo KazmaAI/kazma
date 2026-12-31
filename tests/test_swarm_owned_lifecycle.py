@@ -197,8 +197,10 @@ async def test_a_caller_that_stops_waiting_stops_the_work(store: TaskStore) -> N
     worker = _Blocking("w")
     engine.get_worker("w").dispatch = worker
     task = SwarmTask(prompt="p", id=_id("caller"), workers=["w"], timeout=0)
+    caller = asyncio.create_task(engine.dispatch(task))
+    await asyncio.wait_for(worker.started.wait(), 5)  # 0.2 s is giving up on work already running
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(engine.dispatch(task), 0.2)
+        await asyncio.wait_for(caller, 0.2)
     worker.release.set()  # dispatch() raised only after the run had ended
     assert worker.effects == []
     assert store.get_task(task.id).status == TaskStatus.CANCELLED

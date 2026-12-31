@@ -150,18 +150,20 @@ class SubAgentManager:
 
                 # Run with timeout. persist=False: child threads are not
                 # chat sessions; the parent records the summary.
+                from kazma_core.agent.tool_builtins.memory import helper_memory
                 from kazma_core.agent.turn import run_agent_turn
 
-                _turn = await asyncio.wait_for(
-                    run_agent_turn(
-                        graph=child_graph,
-                        thread_id=task_id,
-                        state=initial_state,
-                        config=config,
-                        persist=False,
-                    ),
-                    timeout=timeout,
-                )
+                with helper_memory():
+                    _turn = await asyncio.wait_for(
+                        run_agent_turn(
+                            graph=child_graph,
+                            thread_id=task_id,
+                            state=initial_state,
+                            config=config,
+                            persist=False,
+                        ),
+                        timeout=timeout,
+                    )
                 result = _turn.state or {}
                 summary = (_turn.text or "")[:2000]
                 messages = result.get("messages", [])

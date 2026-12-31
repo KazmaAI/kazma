@@ -570,12 +570,18 @@ def _held_value(vault: Any, vname: str) -> Any:
         return None
 
 
-def _parsed(text: str) -> Any:
-    """A settings row's stored text as its value (text that is not JSON: as it is)."""
+def _parsed(key: str, text: Any, *, legacy: bool = False) -> Any:
+    """Decode one row. Even legacy plaintext readers must never return fragments of MCP lists."""
+    base = base_key(key)
     try:
-        return json.loads(text)
-    except (TypeError, ValueError):
-        return text
+        value = json.loads(text) if isinstance(text, str) else text
+    except (TypeError, ValueError, RecursionError):
+        if base in mcp.LIST_KEYS:
+            return mcp.UNREADABLE
+        if legacy:
+            return text
+        raise
+    return mcp.UNREADABLE if mcp.unreadable_list(base, value) else value
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1186,7 +1192,7 @@ def _check_reviewed_rows(rows: Iterable[Any], reviewed: dict[str, Any]) -> None:
     actual = {}
     for row in rows:
         value = row["value"]
-        actual[row["key"]] = (json.loads(value) if isinstance(value, str) else value, row["category"])
+        actual[row["key"]] = (_parsed(row["key"], value), row["category"] or "general")
     if json.dumps(actual, sort_keys=True) != json.dumps(reviewed, sort_keys=True):
         raise ConfigRevisionConflict("Settings changed. Review the current plan.")
 
@@ -1935,7 +1941,7 @@ class ConfigStore(_ChangeNotices):
                 if part not in target or not isinstance(target[part], dict):
                     target[part] = _ChildRows()
                 target = target[part]
-            target[parts[-1]] = json.loads(row["value"])
+            target[parts[-1]] = _parsed(row["key"], row["value"])
         return result
 
     def _resolve_vault_value(
@@ -2057,7 +2063,7 @@ class ConfigStore(_ChangeNotices):
         from kazma_core.spaces.scope import spaces_enforced
 
         stored = self._stored_row(key)
-        if stored is not None and _parsed(stored[0]) != val:
+        if stored is not None and _parsed(key, stored[0], legacy=True) != val:
             return self._now_reads(key, stored)
         if stored is None and self._yaml_value(key) != val:
             # No row, and not kazma.yaml's value: a deleted row another read
@@ -2097,7 +2103,7 @@ class ConfigStore(_ChangeNotices):
         """What *key*'s row *stored* reads as now, moving nothing."""
         if stored is None:
             return None
-        return self._resolve_vault_value(key, _parsed(stored[0]), migrate=False)
+        return self._resolve_vault_value(key, _parsed(key, stored[0], legacy=True), migrate=False)
 
     def _stored_row(self, key: str) -> tuple[str, Any] | None:
         """*key*'s own settings row -- ``(its stored text, its updated_at)``
@@ -2228,7 +2234,7 @@ class ConfigStore(_ChangeNotices):
         if stored is None:
             return True
         text, saved_at = stored
-        current = _parsed(text)
+        current = _parsed(key, text, legacy=True)
         if not vaulted_paths(key, current):
             return True
         moved = self._encrypt_nested_sensitive(current, key, current, migration=PlaintextMove(saved_at))
@@ -2469,7 +2475,7 @@ class ConfigStore(_ChangeNotices):
             if row is None:
                 return None
             value = row["value"]
-            return json.loads(value) if isinstance(value, str) else value
+            return _parsed(key, value)
         try:
             with self._lock:
                 if key in self._cache and self._cache_fresh(key):
@@ -2483,7 +2489,7 @@ class ConfigStore(_ChangeNotices):
                 row = conn.execute(
                     "SELECT value FROM settings WHERE key = ?", (key,)
                 ).fetchone()
-                return json.loads(row["value"]) if row is not None else None
+                return _parsed(key, row["value"]) if row is not None else None
         except Exception:
             logger.debug("[ConfigStore] raw read failed for %s", key, exc_info=True)
             return None
@@ -2524,6 +2530,8 @@ class ConfigStore(_ChangeNotices):
         Every caller must test ``isinstance(result, _Veto)`` before writing
         (``test_the_write_veto_is_checked_by_every_caller``).
         """
+        if base_key(key) in mcp.LIST_KEYS and value == mcp.UNREADABLE:
+            return _Veto("unreadable MCP list placeholder")
         if is_masked_secret_placeholder(value):
             # UI re-saved a masked field — keep existing secret untouched.
             return _VETO_MASKED
@@ -2667,7 +2675,7 @@ class ConfigStore(_ChangeNotices):
             values = {}
             for row in rows:
                 value = row["value"]
-                raw = json.loads(value) if isinstance(value, str) else value
+                raw = _parsed(row["key"], value)
                 values[row["key"]] = self._resolve_vault_value(row["key"], raw, migrate=False)
             # A prefix kazma.yaml does not hold is absent from the snapshot's
             # YAML, never ``{}``: walking with ``{}`` as the default made
@@ -2703,7 +2711,7 @@ class ConfigStore(_ChangeNotices):
             conn = self._get_conn()
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             if row is not None:
-                raw = json.loads(row["value"])
+                raw = _parsed(key, row["value"])
                 self._cache_put(key, raw)
                 return raw
             # Re-merge flattened children (e.g. from import_yaml round-trip).
@@ -2738,7 +2746,7 @@ class ConfigStore(_ChangeNotices):
                     (key,),
                 )
                 if row is not None:
-                    raw = json.loads(row["value"]) if isinstance(row["value"], str) else row["value"]
+                    raw = _parsed(key, row["value"])
                 else:
                     merged = self._collect_prefixed_pg(pool, key)
                     raw = merged if merged else _MISSING
@@ -2918,12 +2926,7 @@ class ConfigStore(_ChangeNotices):
                                 # every Postgres install; the neighbouring SQLite
                                 # branch below indexes positionally and is correct
                                 # there, which is how the two drifted apart.
-                                existing_val = row["value"]
-                                if isinstance(existing_val, str):
-                                    try:
-                                        existing_val = json.loads(existing_val)
-                                    except Exception:
-                                        pass
+                                existing_val = _parsed(key, row["value"], legacy=True)
                                 is_expired = False
                                 if isinstance(existing_val, dict):
                                     exp = float(existing_val.get("expires_at") or 0.0)
@@ -2976,11 +2979,7 @@ class ConfigStore(_ChangeNotices):
                     )
                     row = cur.fetchone()
                     if row is not None:
-                        existing_val = None
-                        try:
-                            existing_val = json.loads(row[0])
-                        except Exception:
-                            existing_val = row[0]
+                        existing_val = _parsed(key, row[0], legacy=True)
                         is_expired = False
                         if isinstance(existing_val, dict):
                             exp = float(existing_val.get("expires_at") or 0.0)
@@ -3055,12 +3054,8 @@ class ConfigStore(_ChangeNotices):
                             # chokepoint every read-modify-write passes through, so
                             # `row[0]` meant KeyError: 0 on EVERY such update
                             # against Postgres.
-                            if row is not None and row["value"]:
-                                _raw = row["value"]
-                                try:
-                                    curr = json.loads(_raw) if isinstance(_raw, str) else _raw
-                                except Exception:
-                                    curr = _raw
+                            if row is not None and (row["value"] or base_key(key) in mcp.LIST_KEYS):
+                                curr = _parsed(key, row["value"], legacy=True)
                             new_val = updater(curr)
                             to_store = self._prepare_value_for_storage(key, new_val)
                             if self._refused_the_write(key, new_val, to_store):
@@ -3097,11 +3092,8 @@ class ConfigStore(_ChangeNotices):
                     )
                     row = cur.fetchone()
                     curr = None
-                    if row is not None and row[0]:
-                        try:
-                            curr = json.loads(row[0])
-                        except Exception:
-                            curr = row[0]
+                    if row is not None and (row[0] or base_key(key) in mcp.LIST_KEYS):
+                        curr = _parsed(key, row[0], legacy=True)
                     new_val = updater(curr)
                     to_store = self._prepare_value_for_storage(key, new_val)
                     if self._refused_the_write(key, new_val, to_store):
@@ -3169,7 +3161,14 @@ class ConfigStore(_ChangeNotices):
         if not prepared:
             return 0
         revisions = _expected_revisions(expected, prepared)
-        dropped = self._mcp_names({k: v for k, v, _ in prepared} | {k: [] for k in remove})
+        try:
+            dropped = self._mcp_names({k: v for k, v, _ in prepared} | {k: [] for k in remove})
+        except mcp.UnreadableList:
+            if reviewed is None:
+                raise
+            # A restore or undo goes on. No sign-in can be proved unused.
+            logger.warning("Could not read every MCP server list. No sign-ins were removed")
+            dropped = set()
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3295,14 +3294,10 @@ class ConfigStore(_ChangeNotices):
                         "SELECT key, value FROM kazma_settings WHERE category = %s",
                         (category,),
                     )
-                out: dict[str, Any] = {}
-                for row in rows:
-                    val = row["value"]
-                    out[row["key"]] = json.loads(val) if isinstance(val, str) else val
-                return out
-            conn = self._get_conn()
-            rows = conn.execute("SELECT key, value FROM settings WHERE category = ?", (category,)).fetchall()
-        return {row["key"]: json.loads(row["value"]) for row in rows}
+            else:
+                conn = self._get_conn()
+                rows = conn.execute("SELECT key, value FROM settings WHERE category = ?", (category,)).fetchall()
+        return {row["key"]: _parsed(row["key"], row["value"]) for row in rows}
 
     def get_all(self) -> dict[str, dict[str, Any]]:
         """Get all settings grouped by category."""
@@ -3315,23 +3310,13 @@ class ConfigStore(_ChangeNotices):
                     rows = pool.execute(
                         "SELECT key, value, category FROM kazma_settings ORDER BY category, key"
                     )
-                result_pg: dict[str, dict[str, Any]] = {}
-                for row in rows:
-                    cat = row["category"] or "general"
-                    if cat not in result_pg:
-                        result_pg[cat] = {}
-                    val = row["value"]
-                    result_pg[cat][row["key"]] = json.loads(val) if isinstance(val, str) else val
-                return result_pg
-            conn = self._get_conn()
-            rows = conn.execute("SELECT key, value, category FROM settings ORDER BY category, key").fetchall()
+            else:
+                conn = self._get_conn()
+                rows = conn.execute("SELECT key, value, category FROM settings ORDER BY category, key").fetchall()
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
-            cat = row["category"]
-            if cat not in result:
-                result[cat] = {}
-            decode = _parsed if base_key(row["key"]) in ("mcp.servers", "mcp.removed_servers") else json.loads
-            result[cat][row["key"]] = decode(row["value"])
+            cat = row["category"] or "general"
+            result.setdefault(cat, {})[row["key"]] = _parsed(row["key"], row["value"])
         return result
 
     def _collect_prefixed_pg(self, pool: Any, key: str) -> dict[str, Any] | None:
@@ -3354,8 +3339,7 @@ class ConfigStore(_ChangeNotices):
                 if not isinstance(cursor.get(p), dict):
                     cursor[p] = _ChildRows()
                 cursor = cursor[p]
-            val = row["value"]
-            cursor[parts[-1]] = json.loads(val) if isinstance(val, str) else val
+            cursor[parts[-1]] = _parsed(row["key"], row["value"])
         return merged or None
 
     def mcp_rows(self) -> dict[str, Any]:
@@ -3370,11 +3354,11 @@ class ConfigStore(_ChangeNotices):
                     rows = pool.execute("SELECT key, value FROM kazma_settings" + where)
             else:
                 rows = self._get_conn().execute("SELECT key, value FROM settings" + where).fetchall()
-        return {r["key"]: json.loads(r["value"]) if isinstance(r["value"], str) else r["value"]
-                for r in rows if r["key"] == "identity.registry" or base_key(r["key"]) in ("mcp.servers", "mcp.removed_servers")}
+        return {r["key"]: _parsed(r["key"], r["value"])
+                for r in rows if r["key"] == "identity.registry" or base_key(r["key"]) in mcp.LIST_KEYS}
 
     def _mcp_names(self, updates: dict[str, Any]) -> set[str]:
-        edits = {k: v for k, v in updates.items() if base_key(k) in ("mcp.servers", "mcp.removed_servers")}
+        edits = {k: v for k, v in updates.items() if base_key(k) in mcp.LIST_KEYS}
         if not edits or mcp._editing_servers.get():
             return set()
         before = mcp._used_names(self, None)
@@ -3538,7 +3522,7 @@ class ConfigStore(_ChangeNotices):
         new_items = [
             (key, value, cat)
             for key, value, cat in yaml_items
-            if key not in existing_keys
+            if key not in existing_keys and not base_key(key).startswith("mcp.command_key_yes")
         ]
 
         seeded = 0
@@ -3706,15 +3690,14 @@ class ConfigStore(_ChangeNotices):
                     )
                 if row is None:
                     return _MISSING
-                raw = row["value"]
-                return json.loads(raw) if isinstance(raw, str) else raw
+                return _parsed(key, row["value"])
             conn = self._get_conn()
             row = conn.execute(
                 "SELECT value FROM settings WHERE key = ?", (key,)
             ).fetchone()
             if row is None:
                 return _MISSING
-            return json.loads(row["value"])
+            return _parsed(key, row["value"])
 
     def scrub_nested_hitl_fossils(self) -> int:
         """Drop YAML-shaped HITL keys that Settings / ``get_hitl_config`` never read.

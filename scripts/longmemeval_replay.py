@@ -44,6 +44,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from anyio import TemporaryDirectory
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import longmemeval_facts_pilot as pilot  # noqa: E402
@@ -91,7 +93,9 @@ def renumber(entry: dict[str, Any], shown: list[dict[str, Any]], conn: Any, tena
     (``fact_names.same_statement``: "has_occupation" is "current_role",
     "visited Porto" is never "lives_in Porto"); a match under another name
     is counted (``refs_cross_name``, the step 5 review's L1)."""
+    from kazma_core.memory.fact_days import metadata_of
     from kazma_core.memory.fact_names import same_statement
+    from kazma_core.memory.held_facts import _held_day
 
     data = parse_reply(entry.get("content"))
     was = {str(h.get("ref")): h for h in entry.get("held") or []}
@@ -101,24 +105,33 @@ def renumber(entry: dict[str, Any], shown: list[dict[str, Any]], conn: Any, tena
         old = was.get(ref)
         if not old or ref in refs:
             continue
-        same = sorted((h for h in shown if h["subject"] == old["subject"] and h["object"] == old["object"]
-                       and same_statement(h["predicate"], old["predicate"])),
+        def matches(h: dict[str, Any]) -> bool:
+            return (h["subject"] == old["subject"] and h["object"] == old["object"]
+                    and same_statement(h["predicate"], old["predicate"]))
+
+        day = old.get("day")
+        rows = conn.execute(
+            "SELECT id, subject, predicate, predicate_type, object, extraction_method, metadata_json FROM beliefs WHERE "
+            "tenant_id = ? AND subject = ? AND object = ? AND valid_until IS NULL AND invalidated_at IS NULL "
+            "ORDER BY predicate != ?, valid_from DESC",
+            (tenant_id, old["subject"], old["object"], old["predicate"])).fetchall()
+        held = [(r, _held_day(metadata_of(r[6])) if (r[3] or "set") == "set" else "")
+                for r in rows if same_statement(r[2], old["predicate"])]
+        same = sorted((h for h in shown if matches(h) and (day is None or day == h.get("day", ""))),
                       key=lambda h: h["predicate"] != old["predicate"])
+        if day is None and (len(same) > 1 or sum(map(matches, was.values())) > 1
+                            or len({r[0] for r, _ in held} | {h.get("id") for h in same}) > 1):
+            raise ValueError("The replacement is unclear because the recording gives no day for repeated facts.")
         if same:
             refs[ref] = same[0]["ref"]
             counts["refs_cross_name"] = counts.get("refs_cross_name", 0) + (same[0]["predicate"] != old["predicate"])
             continue
-        rows = conn.execute(
-            "SELECT id, subject, predicate, predicate_type, object, extraction_method FROM beliefs WHERE "
-            "tenant_id = ? AND subject = ? AND object = ? AND valid_until IS NULL AND invalidated_at IS NULL "
-            "ORDER BY predicate != ?, valid_from DESC",
-            (tenant_id, old["subject"], old["object"], old["predicate"])).fetchall()
-        row = next((r for r in rows if same_statement(r[2], old["predicate"])), None)
+        row, held_day = next((pair for pair in held if day is None or day == pair[1]), (None, None))
         if row is None:
             continue
         new = f"f{len(shown) + 1}"
         shown.append({"ref": new, "id": row[0], "subject": row[1], "shown": row[1], "predicate": row[2],
-                      "predicate_type": row[3] or "set", "object": row[4], "method": row[5]})
+                      "predicate_type": row[3] or "set", "object": row[4], "method": row[5], "day": held_day})
         refs[ref] = new
         counts["refs_added"] += 1
         counts["refs_cross_name"] = counts.get("refs_cross_name", 0) + (row[2] != old["predicate"])
@@ -176,7 +189,11 @@ def _install(model: str, counts: dict[str, int], embedder: Any) -> None:
         shown = held(conn, **kw)
         rec = _ROUND.get()
         if rec is not None:
-            rec["refs"] = renumber(rec["entry"], shown, conn, kw["tenant_id"], counts)
+            try:
+                rec["refs"] = renumber(rec["entry"], shown, conn, kw["tenant_id"], counts)
+            except ValueError as exc:
+                rec["error"] = exc  # the worker converts exceptions to failed tasks
+                raise
         return shown
 
     where.held_facts = held_facts  # type: ignore[assignment]
@@ -185,7 +202,8 @@ def _install(model: str, counts: dict[str, int], embedder: Any) -> None:
 _STATE: dict[str, Any] = {}
 
 
-def _init(data: Path, source: Path, folder: Path, model: str) -> None:
+def _init(data: Path, source: Path, folder: Path, model: str, mark_lock: Any) -> None:
+    pilot._MARK_LOCK = mark_lock
     pilot.bench._private_data_folder()
     pilot.bench._limit_cpu_threads()
     import logging
@@ -205,14 +223,16 @@ async def replay_question(item: dict[str, Any], rounds: dict[str, dict[str, Any]
                           counts: dict[str, int]) -> dict[str, Any]:
     """*item*'s store written again from *rounds* (its map), as the pilot's
     ``extract`` writes it; its counts."""
+    async with TemporaryDirectory(dir=str(folder / "stores")) as tmp:
+        return await _replay_into(item, rounds, Path(tmp), counts)
+
+
+async def _replay_into(item: dict, rounds: dict, tmp: Path, counts: dict) -> dict:
     from kazma_core.memory import worker_bootstrap
     from kazma_core.memory.belief_extractor import is_filler_turn
 
     qid = str(item["question_id"])
-    db, ops = folder / "stores" / f"{qid}.db", folder / "stores" / f"{qid}.ops.db"
-    for path in (db, ops):
-        for suffix in ("", "-wal", "-shm"):
-            Path(str(path) + suffix).unlink(missing_ok=True)
+    db, ops = tmp / f"{qid}.db", tmp / f"{qid}.ops.db"
     pilot._STORE.set((str(db), str(ops)))
     rows = await asyncio.to_thread(pilot._seed, item, db, ops)
     counts.update(refs_added=0, refs_lost=0, refs_cross_name=0)
@@ -233,30 +253,40 @@ async def replay_question(item: dict[str, Any], rounds: dict[str, dict[str, Any]
         token = _ROUND.set({"entry": entry, "refs": {}})
         try:
             ok = await worker_bootstrap._handle_micro_consolidation({"episode_id": row["id"]})
+            if error := (_ROUND.get() or {}).get("error"):
+                raise error
         finally:
             _ROUND.reset(token)
         stats["deep" if ok else "deep_failed"] += 1
     stats.update(await asyncio.to_thread(pilot.store_counts, db))
     stats.update(counts, seconds=round(time.monotonic() - started))
+    for path in (db, ops):
+        for suffix in ("-wal", "-shm"):
+            await asyncio.to_thread((tmp.parent / (path.name + suffix)).unlink, missing_ok=True)
+        await asyncio.to_thread(path.replace, tmp.parent / path.name)
     return stats
 
 
 def _one(qid: str) -> tuple[str, dict[str, Any]]:
     folder, source = _STATE["folder"], _STATE["source"]
     done = folder / "done" / f"{qid}.json"
-    if done.is_file():
-        return qid, {"held": True}
     if "items" not in _STATE:
         _STATE["items"] = {str(x["question_id"]): x for x in pilot.bench.load(_STATE["data"])}
     try:
-        stats = asyncio.run(replay_question(_STATE["items"][qid], read_map(source, qid), folder,
-                                            _STATE["counts"]))
+        item, rounds = _STATE["items"][qid], read_map(source, qid)
+        previous, mark = pilot.check_store(done, pilot.bench.history_rows(item), writing=True)
+        provenance = {**_STATE["written_with"], "map_sha256": pilot._digest(rounds)}
+        if previous is not None:
+            if previous.get("written_with") != provenance:
+                raise pilot.StoreMismatch("The replay source or code changed. Use a new label.")
+            return qid, {"held": True}
+        stats = asyncio.run(replay_question(item, rounds, folder, _STATE["counts"]))
     except Exception as exc:  # noqa: BLE001 - said in the run's output, the question left unwritten
         return qid, {"error": f"{type(exc).__name__}: {exc}"}
     finally:
         _STATE["embedder"].save()
-    stats["written_with"] = _STATE["written_with"]
-    done.write_text(json.dumps({"split": pilot.bench.split_name([qid]), **stats}) + "\n", encoding="utf-8")
+    stats["written_with"] = provenance
+    pilot.finish_store(done, {"split": pilot.bench.split_name([qid]), **stats}, mark)
     return qid, stats
 
 
@@ -296,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(ids)} questions replayed from {args.map} into {folder.name}, {args.procs} at once, "
           f"{datetime.now(UTC).strftime('%H:%M')} UTC", flush=True)
     failed = 0
-    with mp.Pool(args.procs, initializer=_init, initargs=(args.data, source, folder, args.model)) as pool:
+    with mp.Pool(args.procs, initializer=_init, initargs=(args.data, source, folder, args.model, mp.Lock())) as pool:
         for n, (qid, stats) in enumerate(pool.imap_unordered(_one, ids), 1):
             failed += "error" in stats
             print(n, qid, {k: v for k, v in stats.items() if k != "written_with"}, flush=True)

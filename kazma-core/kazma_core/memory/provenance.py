@@ -116,7 +116,7 @@ def _holds(message: str, text: str) -> bool:
 
 
 def agent_write_source(text: str, latest_user_message: str | None, *, read_outside: bool = False,
-                       names: Iterable[str] = ()) -> str:
+                       names: Iterable[str] = (), predicate: str = "") -> str:
     """``user_explicit`` when the user's latest message asks to remember and
     holds the VALUE being stored; else ``agent_asserted``.
 
@@ -140,10 +140,10 @@ def agent_write_source(text: str, latest_user_message: str | None, *, read_outsi
     if is_remember_request(message):
         if not _holds(message, text):
             return OUTSIDE_TEXT if outside else AGENT_ASSERTED
-        if outside and not users_words_hold(text, latest_user_message, names=names):
+        if outside and not users_words_hold(text, latest_user_message, names=names, predicate=predicate):
             return OUTSIDE_TEXT
         return USER_EXPLICIT if is_plain(latest_user_message) else USER_STATED
-    if outside and not users_words_hold(text, latest_user_message, names=names):
+    if outside and not users_words_hold(text, latest_user_message, names=names, predicate=predicate):
         # The turn read outside text (*read_outside*: its state, by route;
         # or a fence in the message) and the user's own words do not hold
         # the value: it came from a page, a file, a mail or a forward.

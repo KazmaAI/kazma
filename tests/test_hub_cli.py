@@ -289,3 +289,20 @@ class TestCliUninstall:
         )
         assert result.exit_code == 0
         assert "not found" in result.output.lower()
+
+
+def test_the_command_and_the_wizard_make_no_folder_where_they_are_started(runner, tmp_path, monkeypatch):
+    from kazma_core import paths
+    from kazma_core.cli.wizard import WizardContext
+
+    def boom():
+        raise OSError("usual folder cannot be resolved")
+
+    monkeypatch.setattr(paths, "user_home", boom)
+    monkeypatch.setattr(paths, "legacy_user_home", lambda: tmp_path / "old")
+    monkeypatch.delenv("KAZMA_HUB_DB", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert isinstance(runner.invoke(hub, ["list"]).exception, OSError)
+    with pytest.raises(OSError, match="cannot be resolved"):
+        WizardContext()
+    assert not (tmp_path / ".kazma").exists() and not (tmp_path / "old").exists()

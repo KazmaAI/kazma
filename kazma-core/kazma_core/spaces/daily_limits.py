@@ -240,7 +240,9 @@ def verdict(asker: str | None = None) -> dict[str, Any] | None:
         limit, source = limit_of(identity.read_registry(), person)
     except identity.IdentityUnavailable:
         # Whose limit it is cannot be read: never taken as no limit.
-        logger.warning("[daily-limits] the identity store cannot be read: %s's turn is refused", person)
+        logger.warning("[daily-limits] the identity store cannot be read: %s's spend cannot be counted. "
+                       "A turn on their own key goes on; every other turn, and a call outside a turn, "
+                       "is refused", person)
         return {"asker": person, "limit": None, "source": "unknown", "tokens": 0, "cost": 0.0,
                 "unpriced": 0, "date": "", "measured": False, "over": True,
                 "reason": "identity_unavailable"}
@@ -253,8 +255,9 @@ def verdict(asker: str | None = None) -> dict[str, Any] | None:
     }
     if not _ledger_on():
         out["reason"] = "ledger_off"
-        logger.warning("[daily-limits] the per-call ledger is off: %s's spend cannot be counted, "
-                       "and their turns are refused until it is on", person)
+        logger.warning("[daily-limits] the per-call ledger is off: %s's spend cannot be counted. "
+                       "A turn on their own key goes on; every other turn, and a call outside a turn, "
+                       "is refused until it is on", person)
         return out
     from kazma_core.observability.llm_ledger import usage_of
 

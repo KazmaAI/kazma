@@ -29,6 +29,14 @@
             this.showMcpModal = true;
         },
 
+        async allowMcpKey(server) {
+            this.testingMcp = server.name;
+            try { await startWithMcpKey(server.name, server.command_key, null, true); }
+            catch { showToast(_k('mcp.ui.unable_to_start', 'Unable to start server'), 'error'); }
+            finally { this.testingMcp = null; }
+            await this.loadMcpServers();
+        },
+
         async loadMcpServers() {
             await this._loadList('mcpServers', this._fetch('/api/mcp/servers'),
                 loaded => { this.mcpServersLoaded = loaded; });
@@ -106,7 +114,9 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ enabled }),
                 });
-                if (body && body.error) {
+                if (body && body.command_key) {
+                    await startWithMcpKey(name, body.command_key, () => this.changeMcpServer(name));
+                } else if (body && body.error) {
                     showToast(enabled
                         ? _k('settings.int.mcp_on_not_running', '{name} is on, but it did not start: {error}', { name: name, error: body.error })
                         : _k('settings.int.mcp_off_still_running', '{name} is off, but it is still running: {error}', { name: name, error: body.error }),
@@ -133,7 +143,9 @@
             try {
                 const resp = await fetch(`/api/mcp/servers/${encodeURIComponent(name)}/test`, { method: 'POST' });
                 const result = await resp.json();
-                if (result.success) {
+                if (result.command_key) {
+                    await startWithMcpKey(name, result.command_key, () => this.changeMcpServer(name));
+                } else if (result.success) {
                     showToast(window.kazmaCount('settings.int.mcp_tools_found', result.tool_count || 0, { name: name }), 'success');
                 } else {
                     // The server's own last stderr line says why it failed.
@@ -2178,6 +2190,18 @@
             row.fixed_rules = rules;
         },
 
+        _xTrimFixedRules(rules) {
+            if (!rules || typeof rules !== 'object') return rules;
+            const copy = {...rules};
+            for (const key of ['words', 'allowed_sites']) {
+                if (!Array.isArray(copy[key])) continue;
+                const list = copy[key].slice();
+                while (list.length > 1 && typeof list[list.length - 1] === 'string' && !list[list.length - 1].trim()) list.pop();
+                copy[key] = list;
+            }
+            return copy;
+        },
+
         xFixedChanges(subjects, cardsOnly = false) {
             const saved = JSON.parse(this.xReplySavedSignature || '{}');
             const changed = (current, old) => JSON.stringify(current) !== JSON.stringify(old);
@@ -2185,11 +2209,14 @@
             const result = {subjects: subjects.map(card => {
                 const copy = {...card};
                 const original = prior.has(card.id) ? prior.get(card.id) : {};
-                if (!changed(copy.fixed_rules, original)) delete copy.fixed_rules;
+                const rules = this._xTrimFixedRules(copy.fixed_rules);
+                if (!changed(rules, original)) delete copy.fixed_rules;
+                else copy.fixed_rules = rules;
                 return copy;
             })};
-            if (!cardsOnly && changed(this.xReply.fixed_rules, saved.values?.fixed_rules)) {
-                result.fixed_rules = this.xReply.fixed_rules;
+            const top = this._xTrimFixedRules(this.xReply.fixed_rules);
+            if (!cardsOnly && changed(top, saved.values?.fixed_rules)) {
+                result.fixed_rules = top;
             }
             return result;
         },

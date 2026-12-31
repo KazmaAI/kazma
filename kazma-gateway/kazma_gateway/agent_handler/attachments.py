@@ -22,6 +22,7 @@ import base64
 import hashlib
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,7 @@ from kazma_core.documents.errors import DocumentParseError
 from kazma_core.documents.registry import get_parser_registry
 from kazma_core.documents.service import DocumentService
 from kazma_core.english_count import count_noun
+from kazma_core.safety.prompt_fence import format_untrusted_block
 
 if TYPE_CHECKING:
     from kazma_gateway.gateway import Attachment
@@ -51,6 +53,7 @@ _INLINE_IMAGE_MIMES = frozenset(
 # open them with file_read. Relative to CWD, matching tools/image_gen.py.
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.paths import data_dir as _data_dir
+from kazma_core.store_registry import is_secret_file_name
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
 ATTACHMENT_DIR = _data_dir() / "attachments"
@@ -217,11 +220,14 @@ def _fetch_attachment_url(url: str) -> bytes:
 def _persist_attachment(attachment: Attachment) -> str:
     """Persist attachment bytes to disk and return the absolute file path.
 
-    Assumes ``attachment.data`` is populated. The name keeps the sender's
+    Refuses an attachment that holds only its address: an empty file would be
+    kept as if it were the sender's. The name keeps the sender's
     file name (the model reads it) and adds the content's hash (2026-11,
     FA-146): the same file sent again is the file already kept, never
     another copy; two different files of one name stay two files.
     """
+    if attachment.data is None:
+        raise ValueError("the attachment has not been downloaded")
     from kazma_core.atomic_files import atomic_write_bytes
 
     from kazma_core.spaces.files import space_folder
@@ -229,7 +235,7 @@ def _persist_attachment(attachment: Attachment) -> str:
     # The bound space's own folder (Spaces S1-19); ATTACHMENT_DIR for the
     # owner's space and for an install that does not enforce Spaces.
     folder = space_folder("attachments", install=ATTACHMENT_DIR)
-    data = attachment.data or b""
+    data = attachment.data
     digest = hashlib.sha256(data).hexdigest()
     # The name as a stub shows it (no bracket, line break or control
     # character): the path is read back from the stub.
@@ -322,6 +328,38 @@ def _stub_name(att: Attachment, path: str) -> str:
     return file_label(att.filename) if att.filename else path
 
 
+# The web composer's _isTextFile types. Read these as source text, without
+# a document parser's reformatting, page limits or UTF-8-only sniff. A web
+# page is left out: its parser finds the words behind the page's head. So is
+# a file of keys (.env): the model gets its place, not its text.
+_TEXT_EXTENSIONS = frozenset(
+    "txt md markdown json csv py js ts yaml yml xml css sh sql log toml ini cfg bash".split()
+)
+_TEXT_MIMES = frozenset(
+    "text/plain text/markdown application/json text/csv text/x-python text/javascript "
+    "application/javascript text/css text/xml application/xml text/yaml application/x-yaml".split()
+)
+
+
+def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
+    data = att.data
+    if not data:
+        return None
+    name = (att.filename or "").lower()
+    if name.endswith(".env") or is_secret_file_name(name):
+        return None
+    if name.rsplit(".", 1)[-1] not in _TEXT_EXTENSIONS and att.mime not in _TEXT_MIMES:
+        return None
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        return None
+    if not text or re.search(r"[\x00-\x08\x0e-\x1a\x1c-\x1f]", text):  # no text file
+        return None
+    return text[:2000], len(text), encoding
+
+
 def build_user_content(
     text: str,
     attachments: list[Attachment] | None,
@@ -372,7 +410,11 @@ def build_user_content(
         data = att.data
         # Fetch on demand if only a URL was provided.
         if data is None and att.url:
+            from kazma_gateway.adapters.downloads import slack_owned_url
+
             try:
+                if slack_owned_url(att.url):  # the adapter's own download, with the token, failed
+                    raise ValueError("Slack gives a file only to the bot")  # others get its sign-in page
                 data = _fetch_attachment_url(att.url)
             except Exception as exc:  # noqa: BLE001 — network is best-effort
                 logger.warning(
@@ -426,11 +468,22 @@ def build_user_content(
             # stay out of the prompt payload themselves.
             if data is not None:
                 try:
-                    path = _persist_attachment(att)
+                    # Discord gives only an address: the bytes are the ones just downloaded.
+                    path = _persist_attachment(replace(att, data=data))
                     if received is not None and data:
                         received.append((path, att.filename or Path(path).name, hashlib.sha256(data).hexdigest()))
+                    preview = _text_preview(att)
+                    if preview is not None:
+                        excerpt, total, encoding = preview
+                        text_parts.append(
+                            f"[Attached: {_stub_name(att, path)} — showing {len(excerpt):,} of "
+                            f"{count_noun(total, 'character')}{' (UTF-16)' if encoding == 'utf-16' else ''}.]"
+                        )
+                        text_parts.append(format_untrusted_block(excerpt, source="document_attachment"))
+                        text_parts.append(f"[Full document at: {path} — use file_read for complete content]")
+                        continue
                     # ── Auto-parse document attachments ──────────────
-                    # For document types (PDF, DOCX, XLSX, PPTX, CSV), extract
+                    # For document types (PDF, DOCX, XLSX, PPTX), extract
                     # text immediately so the agent sees the content in the
                     # prompt — not just a "use file_read" stub that would
                     # fail on binary formats. The file is also persisted so
@@ -442,10 +495,6 @@ def build_user_content(
                     if capability is not None and capability.available:
                         excerpt = _try_parse_attachment(path, max_chars=2000)
                         if excerpt and not excerpt.startswith("Error"):
-                            from kazma_core.safety.prompt_fence import (
-                                format_untrusted_block,
-                            )
-
                             fenced_excerpt = format_untrusted_block(
                                 excerpt,
                                 source="document_attachment",

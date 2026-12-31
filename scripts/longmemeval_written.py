@@ -183,11 +183,14 @@ async def sweep(now: float, model: str, sweeps: int = SWEEPS) -> dict[str, Any] 
             refused: list[str] = []
             token = pilot.REFUSED.set(refused)
             try:
+                all_refused = True
                 for _ in range(TASK_TRIES):
+                    refused.clear()
                     if await handlers[task_type](payload):
                         break
+                    all_refused = all_refused and bool(refused)
                 else:
-                    if task_type != "topic_summaries" or not refused:
+                    if task_type != "topic_summaries" or not all_refused:
                         return (f"a {task_type} task's model call failed {TASK_TRIES} times; written again on "
                                 "the next run")
                     # The provider's content filter refuses this week every
@@ -241,8 +244,9 @@ def nightly_merge(db: Path, first: float, now: float, tenant: str | None = None)
                     conn, tenant_id=tenant or bench.TENANT, **NIGHTLY, auto_partition=False,
                     partition_index=int(stats["next_partition_index"]),
                     partition_count=int(stats.get("partition_count") or 1))
-                stats = {**more, "duplicate_beliefs_merged": int(stats["duplicate_beliefs_merged"])
-                         + int(more["duplicate_beliefs_merged"])}
+                for key in ("duplicate_beliefs_merged", "episodes_embedded", "beliefs_embedded", "errors"):
+                    more[key] = int(stats[key]) + int(more[key])
+                stats = more
             out["nights_run"] += 1
             out["merged"] += int(stats["duplicate_beliefs_merged"])
             out["embedded"] += int(stats["episodes_embedded"]) + int(stats["beliefs_embedded"])
@@ -325,6 +329,13 @@ def written_folder(data: Path, label: str) -> Path:
     return data / "cache" / "written" / label
 
 
+def checked_written(item: dict[str, Any], facts: Path, done: Path, *, writing: bool = False):
+    rows = bench.history_rows(item)
+    stats, source = pilot.check_store(facts / "done" / done.name, rows)
+    return pilot.check_store(done, [source], writing=writing, members=[facts.name, (stats or {}).get("written_with")],
+                             now=bench.parse_date(item["question_date"]))
+
+
 async def _write(items: list[dict[str, Any]], facts: Path, folder: Path, model: Any, workers: int,
                  sweeps: int = SWEEPS) -> dict[str, int]:
     """Every question of *items* written (a store already done is kept), on
@@ -338,22 +349,22 @@ async def _write(items: list[dict[str, Any]], facts: Path, folder: Path, model: 
     async def one(item: dict[str, Any]) -> None:
         qid = str(item["question_id"])
         done = folder / "done" / f"{qid}.json"
-        if done.is_file():
-            out["held"] += 1
-            return
-        facts_with = facts_written_with(facts, qid)
+        facts_with = await asyncio.to_thread(facts_written_with, facts, qid)
         if facts_with is None:
             out["unwritten"] += 1
             print(f"  {qid}: its facts were not written ({facts.name})", flush=True)
             return
         async with gate:
+            previous, mark = await asyncio.to_thread(checked_written, item, facts, done, writing=True)
+            if previous is not None:
+                out["held"] += 1
+                return
             stats = await write_question(item, facts, folder, model.config.model, facts_with, sweeps)
         if isinstance(stats, str):
             out["unwritten"] += 1
             print(f"  {qid}: {stats}", flush=True)
             return
-        await asyncio.to_thread(done.write_text, json.dumps({"split": item.get("split"), **stats},
-                                                            ensure_ascii=False) + "\n", encoding="utf-8")
+        await asyncio.to_thread(pilot.finish_store, done, {"split": item.get("split"), **stats}, mark)
         out["written"] += 1
         print(f"  {qid}: {({k: v for k, v in stats.items() if k != 'written_with'})}", flush=True)
 
@@ -546,4 +557,7 @@ def _embedder_parts(data: Path) -> tuple[Any, Path, str]:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except pilot.StoreMismatch as exc:
+        sys.exit(str(exc))

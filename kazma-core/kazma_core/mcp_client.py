@@ -40,7 +40,8 @@ import httpx
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp import manager
 from kazma_core.mcp.child_env import mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values, stdio_command
+from kazma_core.mcp.command_key import checked_command
+from kazma_core.mcp.secrets import MCPSecretUnavailable, ReplyMask, redacted_argv, redacted_url, resolve, secret_values
 from kazma_core.mcp.spec_client import request_address
 
 __all__ = ["MCPClient", "MCPConnectionError", "MCPError", "MCPServerConfig"]
@@ -162,6 +163,7 @@ class MCPServerConfig:
     # trust level: "trusted" (its ordinary reads pass the executor's gate), "approval_required",
     # "sandboxed" (future — restricted). Defaults to "approval_required".
     trust: str = "approval_required"
+    _resolved_workspace: str | None = None
 
 
 def _with_secrets(cfg: MCPServerConfig) -> MCPServerConfig:
@@ -367,7 +369,7 @@ class MCPClient:
         env = mcp_child_env(cfg.name, {"env": cfg.env, "auth": cfg.auth})
         self._mask = ReplyMask(vars(cfg), env=env)
 
-        command = stdio_command(vars(cfg))
+        command = await asyncio.to_thread(checked_command, cfg.name, vars(cfg))
         # Windows fix: subprocess.Popen does NOT resolve .cmd/.bat shim
         # extensions (e.g. npx → npx.cmd), raising FileNotFoundError even
         # though the tool is on PATH. Resolve via shutil.which first so the

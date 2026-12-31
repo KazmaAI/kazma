@@ -17,13 +17,15 @@ _HOLDER = """
 import sys, time, kazma_guard as guard
 from pathlib import Path
 name, *child = sys.argv[1:]
+def say(line):  # one write: print hands over each word by itself when Python does not buffer
+    sys.stdout.write(line + "\\n"); sys.stdout.flush()
 if (lock := guard._take_guard_lock()) is None:
-    print("waits", name, flush=True)
+    say("waits " + name)
 while lock is None and (lock := guard._take_guard_lock()) is None:
     print(name, file=open("tries", "a")); time.sleep(0.01)
 if child:
     guard.spawn([sys.executable, "-c", *child], Path.cwd(), lambda *a, **k: None)
-print("holds", name, flush=True)
+say("holds " + name)
 time.sleep(600)
 """
 _KAZMA = "import os, time\nwhile True: print(os.getpid(), file=open('kazma', 'a')); time.sleep(0.05)"
@@ -32,7 +34,8 @@ _KAZMA = "import os, time\nwhile True: print(os.getpid(), file=open('kazma', 'a'
 def _lines(path: Path, least: int) -> list[str]:
     """The lines of *path* once it has so many; the test fails when they never come."""
     for _ in range(3000):
-        if path.exists() and len(found := path.read_text().splitlines()) >= least:
+        # The last piece is empty, or a line that is still being written.
+        if path.exists() and len(found := path.read_text().split("\n")[:-1]) >= least:
             return found
         time.sleep(0.02)
     pytest.fail(f"{path.name} never had {least} lines")

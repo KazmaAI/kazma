@@ -93,7 +93,7 @@ See [Multi-Region & HA](./multi-region) for setup and qualification drills.
 |------|----------|
 | Production or multi-user | **No host-local** `python_exec`: Docker, or E2B when it has a key and the container-required policy is off. Only the lab switch below allows the host again |
 | `KAZMA_CODE_EXEC_DOCKER=force` | The same on any install, and the lab switch doesn't undo it |
-| Lab escape | `KAZMA_CODE_EXEC_ALLOW_LOCAL=1` (not recommended) |
+| Lab escape | `KAZMA_CODE_EXEC_ALLOW_LOCAL=1` (not recommended) never permits host execution when Kazma selects E2B. Docker can take over only if the code definitely did not start in E2B. |
 
 ## Discord / Slack vs Telegram
 

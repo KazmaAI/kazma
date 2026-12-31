@@ -17,6 +17,7 @@ from kazma_core.agent.turn_workspace import turn_workspace
 from kazma_core.exceptions import ConfigError, sanitize_error
 from kazma_core.ide.workspace_scope import workspace_path_scope
 from kazma_core.workspace.binding import resolve_active_root
+from kazma_ui.thread_compact import compact_checkpoint
 from kazma_ui.turn_runtime import astream_events, invoke_turn
 
 
@@ -107,10 +108,9 @@ async def test_compaction_cannot_retarget_a_paused_turn(tmp_path):
         graph = _graph(saver)
         async with workspace_path_scope(a):
             await invoke_turn(graph, {}, config, persist=False, register=False, session_id="owned")
-        # /compact re-enters with checkpoint state, not a new user turn.
+        # Compaction must leave the pause and its original workspace alone.
         async with workspace_path_scope(b):
-            compact = {"needs_compaction": True, "workspace_root": str(b)}
-            await invoke_turn(graph, compact, config, persist=False, register=False, session_id="owned")
+            assert await compact_checkpoint(graph, config, "compact") == "chat.compact_busy"
             assert (await graph.aget_state(config)).values["workspace_root"] == str(a.resolve())
             await invoke_turn(graph, Command(resume=True), config, persist=False, register=False, session_id="owned")
             assert resolve_active_root() == b.resolve()

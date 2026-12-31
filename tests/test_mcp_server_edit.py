@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from kazma_core import config_store
 from kazma_core.agent_runner import KazmaAgent
-from kazma_core.mcp import secrets
+from kazma_core.mcp import command_key, secrets
 from kazma_core.mcp.manager import AsyncMCPManager, MCPBridgeError
 from kazma_core.mcp_servers_store import list_mcp_servers, upsert_mcp_server
 from kazma_core.settings_validation import SettingRejected
@@ -41,8 +41,9 @@ def machine(tmp_path, monkeypatch):
     {"command": ["runner", f"https://user:{FAKE}@example.org"]},
 ], ids=["arg", "npx", "cmd", "url"])
 async def test_start_and_test_use_the_same_arguments(machine, cfg, caplog):
-    _, calls = machine
+    store, calls = machine
     server = dict(cfg, name="a")
+    store.set(command_key.KEY, {"a": command_key._stored_shape(server)})  # the person's yes
     with pytest.raises(MCPBridgeError, match="cannot start") as start:
         await AsyncMCPManager().connect_from_config([server], quiet=True, raise_on_error=True)
     test = await _probe_server(server, "a")
@@ -51,11 +52,13 @@ async def test_start_and_test_use_the_same_arguments(machine, cfg, caplog):
 
 
 async def test_saved_arguments_and_environment(machine, monkeypatch):
-    _, calls = machine
+    store, calls = machine
     monkeypatch.setattr("kazma_core.mcp.secrets._vault", lambda: object())
     monkeypatch.setattr("kazma_core.mcp.secrets._read_ref", lambda *_: FAKE)
     ref = dict(ARG, auth={}, command=["runner", "--api-key=vault://cfg:mcp.servers.a.command.1"])
     for server in (ref, dict(ref, command=["runner"]), dict(ARG, auth=dict(ARG["auth"], type="env", name="A_KEY"))):
+        shape = command_key._stored_shape(server)
+        store.set(command_key.KEY, {"a": shape} if shape else {})
         await AsyncMCPManager().connect_from_config([server], quiet=True)
         await _probe_server(server, "a")
     assert len(calls) == 6

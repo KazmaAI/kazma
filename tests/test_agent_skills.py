@@ -45,6 +45,23 @@ def _write_skill(root: Path, name: str = "improve", body: str | None = None) -> 
 
 
 class TestParseSkillMd:
+    def test_aliases_are_refused_promptly(self, caplog):
+        from time import thread_time
+
+        levels = "".join(f"a{i}: &a{i} [*a{i-1}, *a{i-1}]\n" for i in range(1, 15))
+        text = f"---\nname: demo\na0: &a0 x\n{levels}description: *a14\n---"
+        assert len(text.encode()) < 1024
+        start = thread_time()
+        assert parse_skill_md(text) is None
+        assert thread_time() - start < 1
+        assert "SKILL.md frontmatter empty/unparseable" in caplog.text
+
+    @pytest.mark.parametrize("extra", ["copy: *n", "data: [" + "0," * 1000 + "]", "#" * 16_384, "data: " + "[" * 900 + "]" * 900])
+    def test_frontmatter_limits_apply_on_retry(self, extra):
+        text = "---\nname: &n demo\ndescription: Try: this\n"
+        assert parse_skill_md(text + "tags: [" + "a," * 400 + "]\n---\n" + "x" * 17_000) is not None
+        assert parse_skill_md(text + extra + "\n---") is None
+
     def test_parses_frontmatter_and_body(self):
         parsed = parse_skill_md(SAMPLE_SKILL_MD, directory_name="improve")
         assert parsed is not None
