@@ -268,13 +268,9 @@ def list_mcp_servers(
     """
     if rows is None:
         removed, stored = _removed_names(), _cs_get()
-    else:
+    else:  # an entry without a name is left out, as at every start; the others stay
         removed = _checked_names(rows.get(_scoped(REMOVED_KEY), []), markers=True)
-        raw = rows.get(_config_key(), [])
-        if not _checked_names(raw):
-            raw = rows.get(CONFIG_KEY, [])
-            _checked_names(raw)
-        stored = _normalize_list(raw)
+        stored = _normalize_list(rows.get(_config_key())) or _normalize_list(rows.get(CONFIG_KEY))
     by_name: dict[str, dict[str, Any]] = {}
 
     if include_disk_yaml:
