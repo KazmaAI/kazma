@@ -316,3 +316,27 @@ def test_a_fault_whose_time_is_over_lets_the_next_call_through(chaos_on):
         assert await injector.stop_all() == 1
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+def test_the_list_names_only_injections_that_still_work():
+    """Listing used to name an injection whose time was already over. It does
+    not work (its own check says so) and neither list names it."""
+    from kazma_core.chaos import list_active_injections
+
+    async def scenario():
+        injector = get_injector()
+        over = _always(
+            InjectionTarget.LLM_PROVIDER,
+            expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+        running = _always(InjectionTarget.DATABASE)
+        running.injection_id = over.injection_id + "_running"
+        await injector.add_injection(over)
+        await injector.add_injection(running)
+        assert over.should_inject() is False
+        assert await injector.list_injections() == [running]
+        assert await injector.list_injections(InjectionTarget.LLM_PROVIDER) == []
+        active = await list_active_injections()
+        assert [row["injection_id"] for row in active] == [running.injection_id]
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))

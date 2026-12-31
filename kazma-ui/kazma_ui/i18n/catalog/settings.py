@@ -3145,6 +3145,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الدولة (اختياري)",
         "en": "Country (optional)",
     },
+    "settings.proxy_direct": {
+        "ar": "الوضع المباشر (بدون بروكسي).",
+        "en": "Direct mode (no proxy).",
+    },
     "settings.proxy_exit_ip": {
         "ar": "IP الخروج",
         "en": "Exit IP",

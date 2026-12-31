@@ -64,7 +64,7 @@ Each runs for its duration, then its injection expires.
 |---|---|
 | `GET /api/chaos/experiments` | The ready-made experiments |
 | `POST /api/chaos/experiments/{name}/run` | Start one |
-| `GET /api/chaos/injections` | Registered injections; an expired one can still be listed (see `expires_at`) |
+| `GET /api/chaos/injections` | The injections that work now; one whose time is over isn't listed |
 | `DELETE /api/chaos/injections/{injection_id}` | Stop one |
 | `DELETE /api/chaos/injections` | Stop all |
 | `POST /api/chaos/injections/custom` | Start your own |

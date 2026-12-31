@@ -120,14 +120,7 @@ def _http_request(
 def hub(ctx, registry_path: str | None, hub_url: str | None) -> None:
     """Kazma Hub — skill registry commands."""
     ctx.ensure_object(dict)
-    if not registry_path:
-        try:
-            from kazma_core.paths import hub_registry_db
-
-            registry_path = hub_registry_db()
-        except Exception:
-            registry_path = str(Path.cwd() / ".kazma" / "hub" / "registry.db")
-    ctx.obj["registry_path"] = registry_path
+    ctx.obj["registry_path"] = registry_path or None  # None: KazmaHub finds the usual one
     ctx.obj["hub_url"] = hub_url or "https://hub.kazma.ai"
 
 

@@ -137,7 +137,9 @@ class PdfEngine:
                 )
                 produced = tmp_dir / (output.stem + ".pdf")
                 if not produced.is_file():
-                    return False
+                    # A clean exit that wrote nothing is the same failure as a
+                    # crash: the handler below warns and the simpler path runs.
+                    raise RuntimeError("LibreOffice produced no PDF")
                 # Atomic move to the final output location.
                 import shutil
                 shutil.move(str(produced), str(output))
