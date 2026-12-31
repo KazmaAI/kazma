@@ -232,3 +232,9 @@ async def test_the_demo_mailbox_refuses_a_label_taken_away_and_given_back(tmp_pa
     box = sandbox.SandboxBackend(tmp_path / "mail.db")
     with pytest.raises(ProviderRefused, match="both lists"):
         await box.categorize(CategorizeRequest(message_id="m-1", remove_labels=["Archive"], move_to_folder="Archive"))
+
+
+async def test_a_moved_mail_is_named_by_its_new_id(web) -> None:  # noqa: F811
+    web.answers["POST "] = httpx.Response(201, json={"id": "m-2"})
+    said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft", move_to_folder="archive")
+    assert "moved to archive (its id is now `m-2`)" in said["content"] and not said["is_error"]

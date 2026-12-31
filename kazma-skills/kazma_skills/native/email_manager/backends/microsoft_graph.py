@@ -386,9 +386,8 @@ class MicrosoftGraphBackend:
                 json_body={"destinationId": "deleteditems"},
             )
 
-    async def _next_categories(
-        self, quoted_id: str, add_labels: list[str], remove_labels: list[str]
-    ) -> tuple[list[str], list[str]]:
+    async def _next_categories(self, quoted_id: str, add_labels: list[str],
+                               remove_labels: list[str]) -> tuple[list[str], list[str]]:
         """Read current categories and return ``(updated, existing)``; any read failure refuses."""
         try:
             current = await self._request(
@@ -436,7 +435,7 @@ class MicrosoftGraphBackend:
             await self._request("PATCH", f"/me/messages/{quoted_id}", json_body=patch)
         if req.move_to_folder:
             try:
-                await self._request(
+                moved = await self._request(
                     "POST",
                     f"/me/messages/{quoted_id}/move",
                     json_body={"destinationId": req.move_to_folder},
@@ -445,7 +444,8 @@ class MicrosoftGraphBackend:
                 if patch:
                     raise MoveRefused(done, str(exc)) from exc
                 raise
-            done.append(f"moved to {req.move_to_folder}")
+            new_id = moved.get("id") if isinstance(moved, dict) else None  # Outlook gives a moved mail a new one
+            done.append(f"moved to {req.move_to_folder}" + (f" (its id is now `{new_id}`)" if new_id else ""))
         return done
 
 
