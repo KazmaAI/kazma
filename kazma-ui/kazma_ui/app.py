@@ -2065,7 +2065,7 @@ class KazmaAppBuilder:
             from kazma_core.eventloop import log_running_loop
 
             log_running_loop(postgres_intended=_is_pg())
-        except (ImportError, RuntimeError, OSError, ValueError):
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
             logger.debug("[eventloop] loop identity probe skipped", exc_info=True)
 
         # Open before timers or transports. Only an outage holds up those services.
@@ -2602,7 +2602,9 @@ class KazmaAppBuilder:
         finally:
             if pending is not None:
                 close = getattr(pending, "aclose", None) or pending.close
-                await close()
+                problem, = await asyncio.gather(close(), return_exceptions=True)
+                if problem is not None:
+                    logger.warning("[Checkpoint] An unused store did not close", exc_info=problem)
 
         if self.gateway is not None:
             try:

@@ -234,8 +234,9 @@ async def test_stop_interrupts_start(stores, builder, waiting, monkeypatch, phas
     assert asyncio.all_tasks() == before
 
 
-async def test_unclaimed_store_closes(stores, builder, monkeypatch):
-    close = AsyncMock()
+@pytest.mark.parametrize("problem", [None, OSError("close failed")], ids=["closes", "fails"])
+async def test_unclaimed_store_closes(stores, builder, monkeypatch, problem):
+    close = AsyncMock(side_effect=problem)
     stores[0].return_value = SimpleNamespace(conn=SimpleNamespace(close=close))
     monkeypatch.setattr("kazma_core.container_engine.watch_engine_setting", Mock(side_effect=AttributeError))
     with pytest.raises(Enough):
