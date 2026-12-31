@@ -1049,7 +1049,11 @@ def test_unreadable_dependencies_wait_for_a_record(monkeypatch, failure):
     restarted = _running_broker(monkeypatch, h)
     h.g.broker.wanted = True
     h.docker.engine = False
+    h.clock.now += 65
+    h.deps.tick()  # seen down just before the record can't be read
+    assert h.deps.engine_up is False and not h.launches
     h.docker.calls.clear()
+    pinned.clear()
     read = guard._read_shared_text
 
     def unreadable(path, *args):
@@ -1065,8 +1069,7 @@ def test_unreadable_dependencies_wait_for_a_record(monkeypatch, failure):
         for _ in range(8):
             h.clock.now += 65
             h.deps.tick()
-    assert not restarted and not h.launches and not h.docker.calls and not h.pages
-    assert pinned == ["kazma-engine"]
+    assert not restarted and not h.launches and not h.docker.calls and not h.pages and not pinned
     assert h.deps.record()["state"] == "record_unreadable"
     assert h.deps.record()["engine_up"] is None
     assert h.events().count("deps.record_unreadable") == 1
