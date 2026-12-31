@@ -19,7 +19,7 @@ def _check_turn(text, *, limit):
     assert constraints == ([limit] if limit else [])
     assert f"**Hard constraints:** {limit or '(none)'}" in turn.format_working_memory_anchor(active_goal=text, hard_constraints=constraints)
     assert not turn.should_suppress_memory_recall(hard_constraints=constraints)
-    expected = {"no_send": (), "no_email": ("send_file",), "": SEND}[limit] + OTHER
+    expected = {"no_send": (), "no_mail_or_file": (), "no_email": ("send_file",), "": SEND}[limit] + OTHER
     assert tuple(d["function"]["name"] for d in turn.filter_tools_for_constraints(tools, constraints)) == expected
     for name in SEND + OTHER:
         assert turn.is_tool_allowed_under_constraints(name, constraints) == (name in expected)
@@ -235,6 +235,13 @@ TAKEN_BACK = [
     ("no_send", "Email the quote to the supplier. Please, scratch that.", "أرسليه لبدر. تراجعت"),
     ("no_send", "Send the voice note to Huda. OK, forget that.", "أرسلي العرض للمورد. بلاش"),
     ("no_send", "Send the booking to the hotel. Well, cancel it.", "دزي الحجز للفندق. ما يسوى"),
+    ("no_send", "Send the report to Ali. Never mind it.", "أرسليه لعلي. لا، خلاص."),
+    ("no_send", "Email Sara the invoice. Actually, forget about it.", "أرسلي الفاتورة لعمر. خلاص، بطلت."),
+    ("no_send", "Email the contract to Hassan. No, wait.", "دزي الملف لسارة. هونت."),
+    ("no_send", "Send Dana the photos. Hold on.", "طرشي الصور لأحمد. ما يحتاج."),
+    ("no_send", "Send the file to Bader. Wait — stop.", "أرسلي العقد إلى المحاسب. لا داعي."),
+    ("no_send", "Send it to Ali - never mind", "أرسل التقرير إلى خالد. ألغها."),
+    ("no_send", "Send it to Ali, never mind.", "ابعثي العرض لمديري. انسيها."),
     ("", "Send it to Ali. Never mind the typos.", "أرسليه لعلي ولا تنسي المرفق"),
     ("", "Send it, no need to ask me again.", "أرسلي لعلي: خلاص لا تتعب نفسك"),
     ("", "Send Ali 'never mind' as an answer.", "أرسلي لأحمد «لا خلاص»"),
@@ -257,6 +264,15 @@ TAKEN_BACK = [
     ("", "Send the note 'forget it' to Omar.", "يلا خلاص أرسليه لعلي الحين"),
     ("", "Send it to Ali. That's all.", "أرسليه لعلي. خلاص"),
     ("", "Send it to Ali. Done.", "أرسلي العرض للمورد. يكفي"),
+    # What follows the "no" is what to send instead, or the "no" answers something else.
+    ("", "Send it to Ali. No, \"use the new PDF\"", "أرسليها لعلي. لا، «النسخة الجديدة»."),
+    ("", "Send the file to Omar. No, `report_v2.pdf`.", "دزي التقرير لسارة. كنسلي «الاجتماع»."),
+    ("", "Send it to Ali. No,\n" + format_untrusted_block("the new one", source="document_attachment"),
+     "أرسليها لعلي. لا،\n" + format_untrusted_block("النسخة الجديدة", source="document_attachment")),
+    ("", "Send it to Ali. Not the draft, no?", "أرسليه لعلي. مو المسودة، لا؟"),
+    ("", "Send it to Ali. The office is closed today. No.", "أرسليه لعلي. المكتب مسكر اليوم. لا"),
+    ("", "Send it to Ali and if he is busy, never mind.", "أرسليه لعلي وإذا مشغول، لا خلاص"),
+    ("", "Send it to Ali. If there is a typo, ignore it.", "أرسليه لعلي. إذا فيه غلط، انسيه"),
 ]
 
 
@@ -274,16 +290,21 @@ def test_a_quoted_or_pasted_take_back_leaves_sending_open():
     _check_turn(format_untrusted_block("Send it to Ali.", source="document_attachment") + "\nNever mind.", limit="")
 
 
-@pytest.mark.parametrize(("text", "limit"), [
-    ("No Telegram", "no_send"), ("No Telegram, email it instead", ""), ("Don't send anything", "no_send"),
-    # Naming the app that is not wanted beside the one that is: the message goes out.
-    ("Message Ali on Telegram, not on Slack", ""), ("Ali is not on Telegram, tell him on WhatsApp", ""),
-    ("علي مو على التليجرام، كلمه على الواتساب", ""),
+@pytest.mark.parametrize(("sends", "text"), [
+    (False, "No Telegram"), (False, "Don't send anything"), (False, "لا ترسلي شي"),
+    (False, "Don't send it to Omar, just tell me"), (False, "لا ترسلينه لعمر، بس خبريني"),
+    (False, "Don't send anything\n" + format_untrusted_block("Just message Ali on Telegram", source="document_attachment")),
+    (False, "Don't send the message to Ali"), (False, "Send it to Ali. Never mind."), (False, "أرسليه لعلي. لا خلاص"),
+    # A stop for mail or a file beside a chat message that is wanted.
+    (True, "Don't email it, just message Ali"), (True, "Don't send the file, tell Sara it's late"),
+    (True, "لا ترسلي الملف، بس خبري سارة"), (True, "Don't send any replies. Tell me on Telegram if it is urgent."),
+    (True, "Message Ali on Telegram, not on Slack"), (True, "Ali is not on Telegram, tell him on WhatsApp"),
+    (True, "علي مو على التليجرام، كلمه على الواتساب"), (True, "No Telegram, email it instead"),
+    (True, "Don't email it. Let Ali know that it is ready."), (True, "لا ترسلي إيميل، قولي لعلي إنه جاهز"),
 ])
-def test_no_send_closes_send_message_too(text, limit):
-    _check_turn(text, limit=limit)
-    assert turn.is_tool_allowed_under_constraints("send_message", [limit] if limit else []) is (limit != "no_send")
-    assert turn.is_tool_allowed_under_constraints("send_message", ["no_email"]) is True
+def test_a_plain_stop_closes_chat_messages_too(sends, text):
+    limits = turn.build_turn_working_memory(text)["hard_constraints"]
+    assert turn.is_tool_allowed_under_constraints("send_message", limits) is sends
 
 
 @pytest.mark.parametrize(("limit", "names"), [("no_send", SEND), ("no_email", SEND[1:])])
