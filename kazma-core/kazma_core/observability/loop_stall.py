@@ -128,9 +128,7 @@ def _write_dump(lag_s: float, tag: str, loop_thread_id: int | None = None) -> Pa
         try:
             folder = stall_dump_dir()
         except _NoInstallHome:
-            stacks = ("".join(traceback.format_stack(frame)) for frame in sys._current_frames().values())
-            logger.warning("[loop-stall] event loop unresponsive for %.1fs\n%s%s", lag_s,
-                           _loop_thread_stack(loop_thread_id), "\n".join(stacks))
+            logger.warning("[loop-stall] event loop unresponsive for %.1fs\n%s", lag_s, _loop_thread_stack(loop_thread_id))
             return "this log"
         path = folder / f"stall-{tag}.txt"
         with path.open("w", encoding="utf-8") as fh:

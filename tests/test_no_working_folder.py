@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -13,9 +14,12 @@ def _said_again():
     from kazma_core.observability import loop_stall
     from kazma_core.system import installer
 
+    said = [module._say_home_unknown for module in (update, loop_stall, installer)]
+    for one in said:
+        one.cache_clear()
     yield
-    for module in (update, loop_stall, installer):
-        module._say_home_unknown.cache_clear()
+    for one in said:
+        one.cache_clear()
 
 
 def _no_home() -> None:
@@ -32,9 +36,10 @@ def test_a_stall_with_no_install_folder_is_logged(tmp_path, monkeypatch, caplog)
 
     monkeypatch.setattr("kazma_core.paths.user_home", _no_home)
     caplog.set_level(logging.INFO)
-    assert loop_stall._write_dump(12.5, "one", None) == "this log"
+    assert loop_stall._write_dump(12.5, "one", threading.get_ident()) == "this log"
     loop_stall._write_dump(13.0, "two", None)
     assert not (tmp_path / ".kazma").exists() and "unresponsive for 12.5s" in caplog.text
+    assert "in test_a_stall_with_no_install_folder" in caplog.text
     assert len(_warnings(caplog)) == 1 and issubclass(loop_stall._NoInstallHome, OSError)
 
 

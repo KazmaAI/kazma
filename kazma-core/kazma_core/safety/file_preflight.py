@@ -75,7 +75,7 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
 
         raw, text = str(args.get("path") or ""), str(args.get("content") or "")
         if why := encoding_refusal(args.get("encoding"), text):
-            return why
+            return why.removeprefix("Error: ")
         if raw and "\ufffd" in text:
             try:
                 access = check_path_access(raw, "write")

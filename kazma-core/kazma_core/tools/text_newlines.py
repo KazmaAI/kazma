@@ -79,7 +79,7 @@ _REWRITING_CODECS = {"idna", "punycode", "raw-unicode-escape", "undefined", "uni
 def text_codec(encoding: str | None) -> str:
     """Python's own name for *encoding* (none given: UTF-8), "" when it is no encoding for a text file."""
     try:
-        name = codecs.lookup(encoding or "utf-8").name
+        name = codecs.lookup("utf-8" if encoding in (None, "") else encoding).name
         "".encode(name)  # LookupError for a codec that isn't for text ("hex")
     except (LookupError, TypeError, ValueError):
         return ""

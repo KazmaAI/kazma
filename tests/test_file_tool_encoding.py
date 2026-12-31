@@ -43,7 +43,7 @@ async def test_a_refusal_leaves_the_existing_file_unchanged(tmp_path: Path) -> N
     for name in ("no-such-encoding", "hex", "a\0b", "idna", "UTF-7", "unicode_escape", "undefined"):
         assert "not an encoding" in await read(str(target), encoding=name)
         assert "not an encoding" in await answer(write(str(target), "hello\n", encoding=name))
-        assert "not an encoding" in file_refusal("file_write", {"path": str(target), "content": "x", "encoding": name})
+        assert file_refusal("file_write", {"path": str(target), "content": "x", "encoding": name}).startswith(name + " is not an")
     for name in ("", None, "UTF8"):
         assert "hello" in await read(str(target), encoding=name)
         assert file_refusal("file_write", {"path": str(target), "content": "é", "encoding": name}) is None
