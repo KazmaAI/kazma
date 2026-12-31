@@ -198,14 +198,14 @@
    "name": "reminder",
    "source": "watch",
    "severity": "error",
-   "title": "The tunnel is down; Kazma itself is running",
+   "title": "The tunnel is down; the PC still answers",
    "detail": "cloudflared down",
    "options": {
     "form": "reminder",
     "since": "2026-11-09 14:02 UTC",
     "duration": "1 h 3 min"
    },
-   "text": "🔴 ⏰ Still: [Watch] The tunnel is down; Kazma itself is running\ncloudflared down\nSince 2026-11-09 14:02 UTC (1 h 3 min)"
+   "text": "🔴 ⏰ Still: [Watch] The tunnel is down; the PC still answers\ncloudflared down\nSince 2026-11-09 14:02 UTC (1 h 3 min)"
   },
   {
    "name": "reminder of a guard info card is orange",

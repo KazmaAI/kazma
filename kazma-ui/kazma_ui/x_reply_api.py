@@ -61,10 +61,16 @@ def _fixed_error(exc: RequestValidationError) -> dict | None:
             items = value.get(field)
             if not isinstance(items, list):
                 continue
-            for line, item in enumerate(items[:257], 1):
-                if line > 256 or _invalid_rules({field: [item]}):
-                    return {"card": loc[-2] if len(loc) > 1 and isinstance(loc[-2], int) else None,
-                            "field": field, "line": line}
+            where = {"card": loc[-2] if len(loc) > 1 and isinstance(loc[-2], int) else None, "field": field}
+            if items and all(isinstance(v, str) and not v.strip() for v in items):
+                return {**where, "line": 1}
+            kept = 0
+            for line, item in enumerate(items, 1):
+                if isinstance(item, str) and not item.strip():
+                    continue
+                kept += 1
+                if kept > 256 or _invalid_rules({field: [item]}):
+                    return {**where, "line": line}
     return None
 
 

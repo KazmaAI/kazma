@@ -484,8 +484,8 @@ CATALOG: tuple[_Entry, ...] = (
     # -- Kazma Watch (deploy/observer/src/diagnose.js) ---------------------------------------------------
     _watch("watch.machine_unreachable", "error", "Kazma's machine is not reachable (power, network or sleep)",
            "جهاز كاظمه غير متاح (الكهرباء أو الشبكة أو السكون)", condition="machine_unreachable"),
-    _watch("watch.tunnel_down", "error", "The tunnel is down; Kazma itself is running",
-           "النفق متوقف؛ كاظمه نفسها تعمل", condition="tunnel_down"),
+    _watch("watch.tunnel_down", "error", "The tunnel is down; the PC still answers",
+           "النفق متوقف؛ الجهاز ما زال يستجيب", condition="tunnel_down"),
     _watch("watch.kazma_restarting", "warn", "Kazma is down; the guard is restarting it",
            "كاظمه متوقفة؛ والحارس يعيد تشغيلها", condition="kazma_restarting", owner=False),
     _watch("watch.kazma_down", "error", "Kazma is down", "كاظمه متوقفة"),

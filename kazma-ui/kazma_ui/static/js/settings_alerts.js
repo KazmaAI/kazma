@@ -513,7 +513,7 @@
             up: ['settings.outside_watch_cond_up', 'Up'],
             maintenance: ['settings.outside_watch_cond_maintenance', 'Planned maintenance'],
             machine_unreachable: ['settings.outside_watch_cond_machine_unreachable', 'The machine is not reachable (power, network or sleep)'],
-            tunnel_down: ['settings.outside_watch_cond_tunnel_down', 'The tunnel is down; Kazma itself is running'],
+            tunnel_down: ['settings.outside_watch_cond_tunnel_down', 'The tunnel is down; the PC still answers'],
             kazma_restarting: ['settings.outside_watch_cond_kazma_restarting', 'Kazma is down; the guard is restarting it'],
             kazma_down: ['settings.outside_watch_cond_kazma_down', 'Kazma is down'],
             dependency_down: ['settings.outside_watch_cond_dependency_down', 'Kazma is up; a dependency is away'],

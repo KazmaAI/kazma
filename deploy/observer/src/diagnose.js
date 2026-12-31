@@ -102,6 +102,7 @@ export function classifyLive(live) {
 }
 
 const DOWN_STATES = new Set(["down", "starting", "unreachable"]);
+const KAZMA_STATES = new Set(["ready", "not_ready", "starting", "down", "unreachable"]);
 
 /**
  * The condition of one install now.
@@ -163,7 +164,9 @@ export function diagnose({ live, ready, heartbeat, now, expectHeartbeat = true }
     if (!hb) {
       return { condition: "machine_unreachable", detail: live && live.status ? `HTTP ${live.status}` : "no answer" };
     }
-    return { condition: "tunnel_down", detail: `cloudflared ${hb.cloudflared || "unknown"}` };
+    const rawKazma = hb.kazma && hb.kazma.state;
+    const kazma = KAZMA_STATES.has(rawKazma) ? rawKazma : "unknown";
+    return { condition: "tunnel_down", detail: `cloudflared ${hb.cloudflared || "unknown"}, Kazma ${kazma}` };
   }
   // origin: the tunnel answers for the machine, Kazma behind it does not.
   if (!hb) return { condition: "guard_gone", detail: `HTTP ${live.status}, the guard is silent` };
