@@ -4915,8 +4915,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The machine is not reachable (power, network or sleep)",
     },
     "settings.outside_watch_cond_tunnel_down": {
-        "ar": "النفق متوقف؛ كاظمه نفسها تعمل",
-        "en": "The tunnel is down; Kazma itself is running",
+        "ar": "النفق متوقف؛ الجهاز ما زال يستجيب",
+        "en": "The tunnel is down; the PC still answers",
     },
     "settings.outside_watch_cond_kazma_restarting": {
         "ar": "كاظمه متوقفة؛ الحارس يعيد تشغيلها",
