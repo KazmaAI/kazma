@@ -233,9 +233,8 @@ def is_yolo_active(thread_id: str | None, person: str | None = None) -> bool:
     """True if this thread has a live YOLO grant (any danger tool) -- for
     *person* once Spaces is enforced (the person bound now when None).
 
-    Does not re-check ``yolo_allowed()``. A card-enabled session stays
-    YOLO until ``/yolo off`` or TTL — otherwise MCP/native tools keep
-    prompting after the first card.
+    A window lasts until ``/yolo off``, its end time, or the moment YOLO is
+    switched off for the install (:func:`yolo_allowed`), whichever is first.
     """
     if not thread_id:
         return False
@@ -280,8 +279,14 @@ def _window_ended(raw: Any, now: float) -> bool:
         return False  # yolo_status ignores an unreadable end time too
 
 
+def _say_ended_by_policy(thread_id: str) -> None:
+    """The line the daily digest reads as a window's end (``daily_digest``)."""
+    logger.warning("[SECURITY] YOLO DISABLED thread=%s actor=policy", thread_id)
+
+
 def purge_expired_yolo(now: float | None = None) -> int:
-    """Delete every YOLO window that has ended; returns how many.
+    """Delete every YOLO window that has ended, and every window where YOLO
+    is switched off (:func:`yolo_allowed`); returns how many.
 
     ``yolo_status`` removes an ended window only when its own chat asks
     again, so a chat nobody reopened kept its row for good: 90 on the live
@@ -290,22 +295,30 @@ def purge_expired_yolo(now: float | None = None) -> int:
     (``worker_bootstrap._MAINTENANCE_SWEEPS``).
     """
     from kazma_core.config_store import get_config_store
+    from kazma_core.safety.grant_holder import thread_of
 
     cs = get_config_store()
     moment = time.time() if now is None else now
+    switched_off = not yolo_allowed()
     removed = 0
     for category in _YOLO_CATEGORIES:
         for key, raw in cs.get_category(category).items():
-            if key.startswith("yolo.") and _window_ended(raw, moment) and cs.delete(key):
+            if not key.startswith("yolo."):
+                continue
+            ended = _window_ended(raw, moment)
+            if (ended or switched_off) and cs.delete(key):
                 removed += 1
+                if not ended:
+                    _say_ended_by_policy(thread_of(key.removeprefix("yolo.")))
     if removed:
         logger.info("[yolo] removed %d ended YOLO window(s)", removed)
     return removed
 
 
 def yolo_status(thread_id: str, person: str | None = None) -> dict[str, Any]:
-    """Return structured YOLO status; auto-disables on expiry. *person*'s
-    window once Spaces is enforced (the person bound now when None)."""
+    """Return structured YOLO status; ends the window on expiry and where
+    YOLO is switched off. *person*'s window once Spaces is enforced (the
+    person bound now when None)."""
     key = _yolo_key(thread_id, person)
     if not key:
         return {"active": False, "thread_id": thread_id}
@@ -315,6 +328,13 @@ def yolo_status(thread_id: str, person: str | None = None) -> dict[str, Any]:
     raw = cs.get(key)
     if not raw:
         return {"active": False, "thread_id": thread_id}
+
+    # Whoever sets KAZMA_ALLOW_YOLO=0 means now (owner, 2026-12-31): an open
+    # window ends too, one with no end time included.
+    if not yolo_allowed():
+        cs.delete(key)
+        _say_ended_by_policy(thread_id)
+        return {"active": False, "thread_id": thread_id, "expired": True}
 
     # Legacy: a bare True / "true" / 1 from before windows had an end time.
     # It was honoured as active when TTLs arrived (2026-07-21) so running
