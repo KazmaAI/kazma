@@ -628,11 +628,10 @@ def _chat_kept_out(thread: str, tenant_id: str, *, writing: bool = False) -> boo
 def _store_kept_out(thread: str, tenant_id: str) -> bool:
     """:func:`_chat_kept_out` for a store; refused when the user's words don't ask to remember."""
     asked = _asked_to_remember()
-    if (asked or _origin.get()) and _chat_kept_out(thread, tenant_id, writing=True):
-        return True
-    if not asked:
+    kept_out = bool(asked or _origin.get()) and _chat_kept_out(thread, tenant_id, writing=True)
+    if not (asked or kept_out):
         raise RefusedBeforeEffect(_NOT_ASKED_TO_REMEMBER)
-    return False
+    return kept_out
 
 
 #: What a memory read answers in a chat the user keeps out of memory: such a
