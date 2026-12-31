@@ -156,6 +156,70 @@ def test_backoff_is_per_server():
     assert rec._backoff_for(rec._state["a"]) < rec._backoff_for(rec._state["b"])
 
 
+async def test_short_runs_keep_the_retry_delays(monkeypatch, _no_alerts):
+    from types import SimpleNamespace
+
+    now = 0
+    monkeypatch.setattr("kazma_core.mcp.reconnect.time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    mgr = FakeManager(errors={"fs": "down"}, recover_after={"fs": 1})
+    rec = MCPReconnector(mgr, _cfg("fs"))
+    for attempt, delay in enumerate((30, 60, 120), 1):
+        await rec.sweep_once()
+        assert mgr.attempts["fs"] == attempt
+        mgr._connected.clear()
+        now += 1
+        await rec.sweep_once()
+        now += delay - 2
+        await rec.sweep_once()
+        assert mgr.attempts["fs"] == attempt
+        now += 1
+    assert [k for k, _ in _no_alerts].count("mcp.reconnect_failing") == 1
+    await rec.sweep_once()
+    assert mgr.attempts["fs"] == 4
+    now += 61
+    assert await rec.sweep_once() == 0
+    assert _no_alerts[-1][0] == "mcp.server_recovered"
+
+
+async def test_sweep_respects_shutdown(monkeypatch):
+    from kazma_core import shutdown
+
+    mgr = FakeManager(errors={"fs": "down"}, recover_after={"fs": 1})
+    stopping = asyncio.Event()
+    stopping.set()
+    monkeypatch.setattr(shutdown, "_shutdown_event", stopping)
+    assert await MCPReconnector(mgr, _cfg("fs")).sweep_once() == 0
+    assert not mgr.attempts
+
+
+async def test_broken_http_call_is_sent_once(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
+
+    mgr = AsyncMCPManager()
+    http = AsyncMock()
+    http.post.side_effect = httpx.ReadError("connection closed")
+    handle = MCPServerHandle("fs", "streamable_http", connected=True, http=http, tools=[{"name": "write"}])
+    mgr._servers["fs"] = handle
+    cfg = {"name": "fs", "transport": "http", "url": "https://example.invalid/"}
+    rec = MCPReconnector(mgr, lambda: [cfg])
+    start = AsyncMock(return_value=0)
+    monkeypatch.setattr(mgr, "_connect_streamable_http", start)
+    await rec.sweep_once()
+    http.post.assert_not_called()
+    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
+    await rec.sweep_once()
+    http.post.assert_awaited_once()
+    start.assert_awaited_once()
+    mgr._oauth_challenges["fs"] = "Bearer"
+    monkeypatch.setattr("kazma_core.mcp.oauth.oauth_status", lambda *a, **kw: "pending")
+    rec = MCPReconnector(mgr, lambda: [cfg])
+    await rec.sweep_once()
+    start.assert_awaited_once()
+
+
 # ── config changes ────────────────────────────────────────────────────
 
 

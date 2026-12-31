@@ -779,15 +779,14 @@ class KazmaAgent:
         return {"status": "ok", "tool_count": count}
 
     async def stop_mcp_server(self, name: str) -> dict[str, Any]:
-        """Disconnect *name* if it runs: its tools leave the agent now."""
-        if self.tools.is_server_connected(name):
-            try:
-                await self.tools.disconnect_server(name)
-            except Exception as exc:  # noqa: BLE001 -- reported to the page that asked
-                from kazma_core.errors import redact_secrets
+        """Withdraw *name* from service, including retries and folder changes."""
+        try:
+            await self.tools.disconnect_server(name)
+        except Exception as exc:  # noqa: BLE001 -- reported to the page that asked
+            from kazma_core.errors import redact_secrets
 
-                logger.exception("[MCP] Failed to stop MCP server %s", name)
-                return {"status": "error", "error": f"Failed to stop server: {redact_secrets(str(exc))}"}
+            logger.exception("[MCP] Failed to stop MCP server %s", name)
+            return {"status": "error", "error": f"Failed to stop server: {redact_secrets(str(exc))}"}
         return {"status": "ok"}
 
     def get_config_section(self, section: str) -> dict[str, Any]:

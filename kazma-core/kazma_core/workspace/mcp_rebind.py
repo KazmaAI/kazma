@@ -216,6 +216,9 @@ async def rebind_workspace_mcp_servers(
         rebound = 0
         for name, cfg in configs:
             try:
+                stored = getattr(ex, "_server_configs", None)
+                if isinstance(stored, dict) and stored.get(name) != cfg:
+                    continue
                 if hasattr(ex, "disconnect_server"):
                     await ex.disconnect_server(name)
                 # The config as it is stored, and the folder beside it: a config with
@@ -253,13 +256,14 @@ def _collect_bound_server_configs(ex: Any) -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
 
     # UnifiedToolExecutor may keep original configs
-    stored = getattr(ex, "_server_configs", None) or getattr(ex, "server_configs", None)
+    stored = getattr(ex, "_server_configs", None)
+    if stored is None:
+        stored = getattr(ex, "server_configs", None)
     if isinstance(stored, dict):
         for name, cfg in stored.items():
             if isinstance(cfg, dict) and is_workspace_bound_server(cfg):
                 out.append((name, dict(cfg)))
-        if out:
-            return out
+        return out
 
     mcp = getattr(ex, "_mcp", None) or getattr(ex, "mcp", None)
     servers = getattr(mcp, "_servers", None) if mcp is not None else None

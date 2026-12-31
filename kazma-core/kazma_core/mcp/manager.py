@@ -52,6 +52,7 @@ from typing import Any
 
 import httpx
 
+from kazma_core import shutdown
 from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
@@ -759,7 +760,7 @@ class _SyncProcessAdapter:
 
     async def wait(self) -> int:
         if self._tree is not None:
-            self._tree.close()
+            await asyncio.to_thread(self._tree.close)
         return await asyncio.to_thread(self._proc.wait, timeout=5)
 
 
@@ -812,6 +813,10 @@ class AsyncMCPManager:
         # list_servers(); execute_mcp_tool routes to them internally.
         self._scoped: OrderedDict[tuple[str, str], MCPServerHandle] = OrderedDict()
         self._scoped_lock = asyncio.Lock()
+        self.stopped: set[str] = set()
+        self.closed = False
+        # A Stop or Save invalidates starts queued with an earlier configuration.
+        self.revisions: dict[str, int] = {}
 
     def oauth_challenge(self, name: str) -> str | None:
         """Return the captured OAuth challenge header for *name*, if any."""
@@ -825,8 +830,7 @@ class AsyncMCPManager:
 
         Kept per server -- a server's entry goes when it connects or is
         stopped -- because callers connect one server at a time: boot, Start,
-        Settings' switch and the reconnect sweeper, which retries exactly the
-        servers named here.
+        Settings' switch and the reconnect sweeper.
         """
         return dict(self._connection_errors)
 
@@ -846,11 +850,7 @@ class AsyncMCPManager:
         filesystem server retried that way started on the literal
         ``${KAZMA_ACTIVE_WORKSPACE}`` (2026-10-02).
 
-        Each call used to clear every server's recorded failure. Boot makes
-        one call per server, so only the LAST server's failure survived, and
-        the reconnect sweeper never retried the others (it retries what
-        :attr:`connection_errors` names). Only this call's servers change
-        now; the summary, the alert and *raise_on_error* judge this call's.
+        The summary, alert and *raise_on_error* judge only this call's failures.
 
         Args:
             servers: List of dicts, each with at least ``name`` and ``transport``.
@@ -863,6 +863,13 @@ class AsyncMCPManager:
         Returns:
             Total number of tools discovered across all servers.
         """
+        revisions = self.revisions.copy()
+        async with self._scoped_lock:
+            if self.closed or shutdown.is_shutting_down():
+                return 0
+            return await self._connect_locked(servers, raise_on_error, quiet, root, revisions)
+
+    async def _connect_locked(self, servers, raise_on_error, quiet, root, revisions) -> int:
         total_tools = 0
         failed: dict[str, str] = {}
         for cfg in servers:
@@ -874,8 +881,11 @@ class AsyncMCPManager:
                 continue
 
             name = str(cfg.get("name") or "unnamed")
-            if "__scoped_" not in name:
-                self._server_templates[name] = dict(cfg)
+            if revisions.get(name) != self.revisions.get(name):
+                continue
+            self.stopped.discard(name)
+            self._oauth_challenges.pop(name, None)
+            template = dict(cfg)
             transport = cfg.get("transport", "stdio")
             self.command_key_requests.pop(name, None)
             try:
@@ -893,12 +903,15 @@ class AsyncMCPManager:
                 # serving the configured tools, so report it idempotently.
                 existing = self._servers.get(name)
                 if existing is not None:
-                    self.list_servers()
+                    await asyncio.to_thread(self.list_servers)
                     if existing.connected:
                         total_tools += len(existing.tools)
                         continue
-                    await self.disconnect_server(name)
+                    await self._disconnect_locked(name)
 
+                if self.closed or shutdown.is_shutting_down():
+                    break
+                self._server_templates[name] = template
                 if transport == "stdio":
                     count = await self._connect_stdio(name, cfg)
                 elif transport == "sse":
@@ -912,7 +925,7 @@ class AsyncMCPManager:
                 total_tools += count
                 handle = self._servers.get(name)
                 if handle is not None and handle.connected and cfg.get("_resolved_workspace"):
-                    handle.workspace_root = Path(cfg["_resolved_workspace"]).resolve()
+                    handle.workspace_root = await asyncio.to_thread(Path(cfg["_resolved_workspace"]).resolve)
                 self._connection_errors.pop(name, None)
             except CommandKeyRequired as exc:
                 self.command_key_requests[name] = exc.fingerprint
@@ -949,7 +962,8 @@ class AsyncMCPManager:
             try:
                 from kazma_core.observability.ops_alerts import alert
 
-                alert(
+                await asyncio.to_thread(
+                    alert,
                     "mcp.servers_unavailable",
                     f"{len(self._connection_errors)} MCP server(s) unavailable "
                     f"— their tools are gone until fixed.",
@@ -988,56 +1002,55 @@ class AsyncMCPManager:
         abandon the rest, and the per-handle paths already log their own
         failures.
         """
-        names = list(self._servers)
-        if names:
+        self.closed = True
+        async with self._scoped_lock:
+            names = set(self._servers) | {key[0] for key in self._scoped}
+            self._server_templates.clear()
             await asyncio.gather(
-                *(self.disconnect_server(n) for n in names),
+                *(self._disconnect_locked(n) for n in names),
                 return_exceptions=True,
             )
 
-        scoped = list(self._scoped.items())
-        if scoped:
-            results = await asyncio.gather(
-                *(self._close_handle(h) for _k, h in scoped),
-                return_exceptions=True,
-            )
-            for (key, _h), res in zip(scoped, results, strict=False):
-                if isinstance(res, BaseException):
-                    logger.debug(
-                        "[MCP] scoped shutdown %s failed: %s", key, _h.mask.text(str(res))
-                    )
-        self._scoped.clear()
-
-    async def disconnect_server(self, name: str) -> bool:
+    async def disconnect_server(self, name: str, *, edited: bool = False) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
 
         Its recorded failure goes too: a server someone stopped is not down,
         and the reconnect sweeper must not start it again.
         """
+        async with self._scoped_lock:
+            self.revisions[name] = self.revisions.get(name, 0) + 1
+            if not edited:
+                self.stopped.add(name)
+            return await self._disconnect_locked(name)
+
+    async def _disconnect_locked(self, name: str) -> bool:
+        self._server_templates.pop(name, None)
+        self._oauth_challenges.pop(name, None)
         self._connection_errors.pop(name, None)
         self.command_key_requests.pop(name, None)
         handle = self._servers.pop(name, None)
         from kazma_core.workspace.mcp_rebind import record_verified_mcp_binding
 
         record_verified_mcp_binding(self)
-        if handle is None:
-            return False
-        await self._close_handle(handle)
-        return True
+        handles = [self._scoped.pop(k) for k in list(self._scoped) if k[0] == name]
+        if handle is not None:
+            handles.append(handle)
+        await asyncio.gather(*(self._close_handle(h) for h in handles))
+        return bool(handles)
 
     async def _close_handle(self, handle: MCPServerHandle) -> None:
         """Release a subprocess/HTTP client exactly once, without masking cleanup."""
         process = handle.process
         if process is not None:
             try:
-                if process.returncode is None:
-                    process.terminate()
+                if await asyncio.to_thread(lambda: process.returncode) is None:
+                    await asyncio.to_thread(process.terminate)
                     try:
                         await asyncio.wait_for(
                             process.wait(), timeout=_TERMINATE_GRACE_SECONDS
                         )
                     except TimeoutError:
-                        process.kill()
+                        await asyncio.to_thread(process.kill)
                         await asyncio.wait_for(process.wait(), timeout=_TERMINATE_GRACE_SECONDS)
                 elif isinstance(process, _SyncProcessAdapter):
                     # An exited leader may have left live descendants.
@@ -1420,17 +1433,21 @@ class AsyncMCPManager:
     ) -> MCPServerHandle | None:
         """Serialize clone creation and eviction; concurrent callers share it."""
         async with self._scoped_lock:
+            if self.closed or shutdown.is_shutting_down() or server_name in self.stopped:
+                return None
             return await self._spawn_scoped_locked(server_name, scoped_root)
 
     async def _spawn_scoped_locked(self, server_name: str, scoped_root: Path) -> MCPServerHandle | None:
         """Spawn an LRU-capped clone while holding the scoped lifecycle lock."""
         try:
-            root_key = str(Path(scoped_root).resolve())
+            root_key = str(await asyncio.to_thread(Path(scoped_root).resolve))
         except Exception:
             root_key = str(scoped_root)
         cache_key = (server_name, root_key)
         existing = self._scoped.get(cache_key)
-        if existing is not None and existing.connected:
+        if existing is not None and existing.connected and (
+            existing.process is None or await asyncio.to_thread(getattr, existing.process, "returncode") is None
+        ):
             self._scoped.move_to_end(cache_key)
             return existing
         if existing is not None:
@@ -1484,7 +1501,7 @@ class AsyncMCPManager:
         spawned = self._servers.pop(alias, None)
         if spawned is None or not spawned.connected:
             return None
-        spawned.workspace_root = Path(scoped_root).resolve()
+        spawned.workspace_root = Path(cfg["_resolved_workspace"])
         self._scoped[cache_key] = spawned
         logger.info(
             "[MCP] scoped instance server=%s root=%s alias=%s",
@@ -1843,6 +1860,8 @@ class AsyncMCPManager:
             # H1), with its home in the tool home.
             command = await asyncio.to_thread(low_command, command, tool="mcp", cwd=working_dir, env=env,
                                               home=True, only_from_low_folders=True)
+            if self.closed or shutdown.is_shutting_down():
+                return 0
             # One contained launch on every loop policy. MCP servers are
             # long-lived: per-request deadlines remain on the bridge, while
             # memory and pipe limits hold for their complete lifetime.
@@ -2031,7 +2050,11 @@ class AsyncMCPManager:
             if handle.transport == "stdio":
                 result = await self._send_stdio(handle, raw, timeout=timeout)
             elif handle.transport == "streamable_http":
-                result = await self._send_streamable_http(handle, raw)
+                try:
+                    result = await self._send_streamable_http(handle, raw, initializing=method == "initialize")
+                except httpx.TransportError:
+                    handle.connected = False
+                    raise
             else:
                 result = await self._send_sse(handle, raw)
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
@@ -2377,7 +2400,7 @@ class AsyncMCPManager:
             await self._close_handle(handle)
             raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
-    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str) -> Any:
+    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str, *, initializing: bool = False) -> Any:
         """POST a JSON-RPC request to the streamable HTTP endpoint.
 
         Reads the response as either an SSE stream (collecting ``data:``
@@ -2394,7 +2417,7 @@ class AsyncMCPManager:
         async with handle.read_lock:
             resp = await handle.http.post(handle.url, content=raw, headers=headers)
             # While connecting only: a tool call is never sent a second time.
-            if not handle.connected and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
+            if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
                 again = await handle.http.post(other, content=raw, headers=headers)
                 if not not_here(again):
                     handle.url, resp = other, again
@@ -2487,7 +2510,7 @@ class UnifiedToolExecutor:
         self._mcp = mcp
         set_active_mcp_manager(mcp)
         # Original configs (pre-rebind templates) for workspace rebind
-        self._server_configs: dict[str, dict[str, Any]] = {}
+        self._server_configs: dict[str, dict[str, Any]] = getattr(mcp, "_server_templates", {})
 
         # Accepted for callers that still pass one; execute() asks it nothing
         # (see execute: the principal never came from a trusted source).
@@ -2519,8 +2542,8 @@ class UnifiedToolExecutor:
             return 0
 
         name = str(server_config.get("name") or "unnamed")
-        # Kept without a resolved absolute path, for the rebind.
-        self._server_configs[name] = dict(server_config)
+        revisions = getattr(self._mcp, "revisions", {})
+        revision = revisions.get(name)
         try:
             from kazma_core.workspace.mcp_rebind import install_mcp_workspace_rebind
 
@@ -2531,6 +2554,8 @@ class UnifiedToolExecutor:
             logger.debug("[Unified] workspace MCP rebind not installed: %s", exc)
 
         pinned = {"root": root} if root is not None else {}
+        if revision != revisions.get(name):
+            return 0
         return await self._mcp.connect_from_config([dict(server_config)], **pinned)
 
     def list_servers(self) -> list[dict[str, Any]]:

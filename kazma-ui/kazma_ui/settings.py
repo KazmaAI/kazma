@@ -2512,9 +2512,16 @@ class SettingsRouterBuilder:
         # list here was called by nothing (removed 2026-10-01).
 
         @router.post("/api/settings/mcp")
-        def api_add_mcp(req: MCPServerAddRequest) -> dict[str, Any]:
-            """Add an MCP server."""
-            return _get_sm().add_mcp_server(req.model_dump())
+        async def api_add_mcp(req: MCPServerAddRequest) -> dict[str, Any]:
+            """Save first, then retire the instances using the previous settings."""
+            from kazma_core.mcp.manager import AsyncMCPManager
+
+            saved = await asyncio.to_thread(lambda: _get_sm().add_mcp_server(req.model_dump()))
+            if not saved.get("error"):
+                manager = self.agent.tools.mcp
+                if isinstance(manager, AsyncMCPManager):
+                    await manager.disconnect_server(saved["name"], edited=True)
+            return saved
 
         @router.delete("/api/settings/mcp/{name}")
         async def api_delete_mcp(name: str) -> Any:
