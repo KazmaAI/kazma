@@ -223,8 +223,8 @@ def test_format_skill_activation_survives_integrity_check_error(tmp_path, monkey
 
     result = catalog.format_skill_activation(skill)  # must not raise
 
-    assert "unsigned — not integrity-verified" in result
-    assert "Do things." in result  # fenced body still loads (warn-only path)
+    assert "the integrity check did not finish (RuntimeError)" in result
+    assert "Do things." not in result  # a skill loads only when its check has finished
 
 
 # ── Patch 2 — finding #14: no CWD-relative default paths ────────────────
