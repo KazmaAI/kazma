@@ -137,7 +137,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
          "github_follow_back", "github_list_issues", "github_merge_pr", "github_read", "github_unfollow"),
         (r"github", r"pull\s+requests?", r"prs?", r"issues?", r"repos?", r"repositor\w*", r"follow\s+back",
          r"unfollow"),
-        ("جيت هب", "جيت هاب", "جيتهب", "قيت هب", "طلب دمج", "مستودع"),
+        ("جيت هب", "جيت هاب", "جيتهب", "قيت هب", "قيت هاب", "طلب دمج", "مستودع"),
     ),
     _family(
         "code", "git in the workspace (status, diff, commit, branches, push, pull) and lint, format, unit tests",
@@ -341,7 +341,12 @@ _AR_FORMS: dict[str, str] = {
     "تنسي": _one_of("و", "ف") + r"تنسي(?!ق)\w*",
     "سر": _one_of("وال", "بال", "هال", "ال", "و", "ب") + "سر",
     "اكس": _one_of("و") + _one_of("بال", "عال", "ال", "لل", "ب", "ل") + "اكس",
-    "جيت": _one_of("و") + "(?:بال|عال|ال|لل)جيت|(?:حاله )?جيت (?:بوش|بول|ديف|ميرج|ستاتس|ستاتوس|لوج|لوق|ستاش|كلون|ريسيت|برانش)|حاله جيت",
+    "ارسل": _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + r"[اتين]رسل\w*",
+    "ابعث": _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + r"[اتين]بعث\w*",
+    "داله": _one_of("و") + _one_of("ال", "هال", "لل", "ل") + r"دال(?:ه|ات|ت(?=\w))\w*",
+    "ريبو": _AR_LEAD + r"ريبو(?!رت)\w*",
+    "جيت": _one_of("و", "ف") + "(?:(?:بال|عال|ال|لل)جيت|(?:حاله|سجل|اوامر|تغييرات|تعديلات) جيت|جيت "
+           "(?:اد|بوش|بول|ديف|فيتش|ميرج|ستاتس|ستاتوس|لوج|لوق|ستاش|كلون|ريبيس|ريسيت|برانش|تشيك))",
 }
 
 
@@ -365,8 +370,8 @@ _WORDS_AR: dict[str, re.Pattern[str]] = {
 }
 #: Told from another word ("حول", "قسم", "شكل") only by the doubled letter's mark, which folding takes away.
 _MARKED_AR = {"office": ("حوّل", "قسّم"), "arabic_tools": ("شكّل",)}
-#: "I forget" and the name Anas, which folding makes one with "forget!" («انس»).
-_NOT_FORGET = re.compile("[أآ]نس")
+#: Words that folding makes one with another: "I forget" and the name Anas («انس»), poems («إشعار»).
+_OTHER_WORDS = re.compile("[أآ]نس|أشعار")
 
 #: How many of the latest user messages are read for a family's words.
 RECENT_USER_MESSAGES = 3
@@ -393,7 +398,7 @@ def families_named(text: str) -> set[str]:
     if not t.strip():
         return set()
     found = {key for key, pattern in _WORDS_EN.items() if pattern.search(t)}
-    folded = fold_for_search(_NOT_FORGET.sub(" ", t))
+    folded = fold_for_search(_OTHER_WORDS.sub(" ", t))
     found |= {key for key, pattern in _WORDS_AR.items() if pattern.search(folded)}
     found |= {key for key, words in _MARKED_AR.items() if any(w in t for w in words)}
     if names_my_documents(t):
