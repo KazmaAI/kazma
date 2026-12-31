@@ -824,7 +824,7 @@ same commands as Telegram's "/" menu.
 | `/sessions` · `/session <#>` · `/new` | List, take over or start a season (shared with the Web UI). |
 | `/reset` · `/compact` | Clear the conversation, or compact its context now. |
 | `/undo` · `/edit <text>` | Remove the last reply, or replace it with corrected text. |
-| `/replay list \| <iter> \| compare <a> <b> \| clear` · `/fork <iter>` | Time travel: snapshots, rewind in place, compare, clear, branch. |
+| `/replay list \| <step> \| compare <a> <b> \| clear` · `/fork <step>` | Time travel: snapshots, rewind in place, compare, clear, branch. A step is the id `/replay list` shows. |
 | `/steer <text>` · `/steer! <text>` · `/abort` (`/stop`) | Add to, interrupt or abandon the running task. |
 | `/long` · `/mission` · `/unrestricted` | The next task's budget: Long, Long (mission is the same), or Unrestricted. `/long off` returns to Standard. `/yolo` is the approval bypass for its own hour. The YOLO half of `/long yolo` and `/unrestricted` lasts the task's active time, and the reply says how long. |
 | `/plan` | Plan mode: inspect and propose, execute on approval. |

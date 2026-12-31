@@ -127,11 +127,13 @@ def _ensure_generated_secrets() -> None:
         # Production must not invent vault keys silently (audit M5 / 3.4)
         logger.error(
             "[Vault] KAZMA_PRODUCTION=1 requires KAZMA_VAULT_KEY — "
-            "set a Fernet key before starting (see .env.example)"
+            "set a long random secret before starting. "
+            "Make one: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
         raise RuntimeError(
             "KAZMA_PRODUCTION=1 requires KAZMA_VAULT_KEY to be set. "
-            "Generate one: python -c \"import secrets; print(secrets.token_hex(32))\""
+            "Any long secret works: the vault derives its own key from it. "
+            "Make one: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
     vault_key = secrets.token_hex(32)
     os.environ["KAZMA_VAULT_KEY"] = vault_key
