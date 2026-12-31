@@ -213,6 +213,79 @@ async def test_child_keeps_parent_limit(limit):
         turn.reset_active_turn_context(token)
     assert child.invocations[0]["state"].get("hard_constraints") == [limit]
 
+# A last clause that is only a take-back closes sending. A look-alike, a quote or a later order does not.
+TAKEN_BACK = [
+    ("no_send", "Send it to Ali. Never mind.", "أرسليه لعلي. لا خلاص"),
+    ("no_send", "Send the report to Sara. Forget it.", "أرسلي التقرير لسارة. خلاص لا"),
+    ("no_send", "Email Omar the invoice. Scratch that.", "دزي الملف لعمر. لا لا"),
+    ("no_send", "Forward the file to the team. Cancel that.", "أرسل العرض لأحمد. لا"),
+    ("no_send", "Send Dana the photos. Just kidding.", "طرشي الصور لأمي. كنسليها"),
+    ("no_send", "Please send the contract to the client. Stop.", "ابعثي العقد لدانة. الغيه"),
+    ("no_send", "Send it to my accountant. No.", "أرسليه لسارة. أمزح"),
+    ("no_send", "Send the invitation to the group. Leave it.", "أرسلي الفاتورة لعلي. ألغي ذلك"),
+    ("no_send", "Send the address to Noura. Ignore that.", "دزيها لعمر. انسي الموضوع"),
+    ("no_send", "Send the PDF to the school. Drop it.", "طرشيها لأحمد. بطل"),
+    ("no_send", "Email the receipt to Hassan. Actually, never mind.", "ابعثيها لدانة. سيبيها"),
+    ("no_send", "Send the draft to Laila. Sorry, forget it.", "أرسليه لعلي. ماكو داعي"),
+    ("no_send", "Send the menu to the guests. Oh never mind.", "أرسلي الطلب لسارة. آسف، لا خلاص"),
+    ("no_send", "Please email the form to the bank. On second thought, never mind.", "دزي الرسالة لعمر. خلاص بطلت"),
+    ("no_send", "Send the link to Bader. Hmm, leave it.", "أرسل الجدول للفريق. وقف"),
+    ("no_send", "Forward this to the manager. No, stop.", "طرشي الدعوة لنورة. دعك من ذلك"),
+    ("no_send", "Send the slides to the class. Yeah, never mind.", "ابعثي الإيصال لحسن. لا يهم"),
+    ("no_send", "Email the quote to the supplier. Please, scratch that.", "أرسليه لبدر. تراجعت"),
+    ("no_send", "Send the voice note to Huda. OK, forget that.", "أرسلي العرض للمورد. بلاش"),
+    ("no_send", "Send the booking to the hotel. Well, cancel it.", "دزي الحجز للفندق. ما يسوى"),
+    ("", "Send it to Ali. Never mind the typos.", "أرسليه لعلي ولا تنسي المرفق"),
+    ("", "Send it, no need to ask me again.", "أرسلي لعلي: خلاص لا تتعب نفسك"),
+    ("", "Send Ali 'never mind' as an answer.", "أرسلي لأحمد «لا خلاص»"),
+    ("", "Forget it was late, just send it to Ali.", "انسي التأخير وأرسليه لعلي"),
+    ("", "Never mind. Send it to Ali.", "لا خلاص. أرسليه لعلي"),
+    ("", "Send it to Ali. No, wait, send it to Sara.", "أرسليه لعلي. لا، أرسليه لسارة"),
+    ("", "Please send the file. No rush.", "أرسلي العرض. خلاص صار جاهز أرسليه"),
+    ("", "Cancel the meeting and send the agenda to Ali.", "كنسلي الاجتماع وأرسلي الجدول لسارة"),
+    ("", "Email Ali that I said never mind.", "أرسلي لعلي «خلاص» كرسالة"),
+    ("", "Send it to Ali. I never mind waiting.", "أرسليه لعلي. لا تنسي الموعد"),
+    ("", "Don't forget, send it to Ali.", "خلاص أرسليه لعلي"),
+    ("", "Scratch the old note and send the new one to Ali.", "الغي القديم وأرسلي الجديد لسارة"),
+    ("", "Send it to Ali. No, the other file.", "أرسليه لعلي. أمزح عن التأخير بس أرسليه"),
+    ("", "On second thought, send it to Ali.", "بطل التأخير وأرسلي الملف لعمر"),
+    ("", "Send it to Ali. Sorry I was late, but send it.", "دزيها لعمر. لا بأس أرسليها اليوم"),
+    ("", "Leave it with Sara and send her the file.", "سيبي المسودة وأرسلي النسخة النهائية لسارة"),
+    ("", "Stop by the office and send the report to Ali.", "وقف عند الباب وأرسلي المفتاح لدانة"),
+    ("", "No problem, send it to Ali.", "يكفي تأخير، أرسلي الفاتورة لأحمد"),
+    ("", "Send it to Ali. Just kidding about the deadline, send it today.", "أرسليه. ماكو داعي للانتظار، أرسليه الحين"),
+    ("", "Send the note 'forget it' to Omar.", "يلا خلاص أرسليه لعلي الحين"),
+    ("", "Send it to Ali. That's all.", "أرسليه لعلي. خلاص"),
+    ("", "Send it to Ali. Done.", "أرسلي العرض للمورد. يكفي"),
+]
+
+
+@pytest.mark.parametrize("language", ["en", "ar"])
+@pytest.mark.parametrize(("limit", "en", "ar"), TAKEN_BACK)
+def test_a_last_sentence_take_back_sends_nothing(language, limit, en, ar):
+    _check_turn(en if language == "en" else ar, limit=limit)
+
+
+def test_a_quoted_or_pasted_take_back_leaves_sending_open():
+    pasted = format_untrusted_block("Never mind.", source="document_attachment")
+    pasted_ar = format_untrusted_block("لا خلاص", source="document_attachment")
+    _check_turn("Send it to Ali.\n" + pasted, limit="")
+    _check_turn("أرسليه لعلي.\n" + pasted_ar, limit="")
+    _check_turn(format_untrusted_block("Send it to Ali.", source="document_attachment") + "\nNever mind.", limit="")
+
+
+@pytest.mark.parametrize(("text", "limit"), [
+    ("No Telegram", "no_send"), ("No Telegram, email it instead", ""), ("Don't send anything", "no_send"),
+    # Naming the app that is not wanted beside the one that is: the message goes out.
+    ("Message Ali on Telegram, not on Slack", ""), ("Ali is not on Telegram, tell him on WhatsApp", ""),
+    ("علي مو على التليجرام، كلمه على الواتساب", ""),
+])
+def test_no_send_closes_send_message_too(text, limit):
+    _check_turn(text, limit=limit)
+    assert turn.is_tool_allowed_under_constraints("send_message", [limit] if limit else []) is (limit != "no_send")
+    assert turn.is_tool_allowed_under_constraints("send_message", ["no_email"]) is True
+
+
 @pytest.mark.parametrize(("limit", "names"), [("no_send", SEND), ("no_email", SEND[1:])])
 async def test_yolo_cannot_restore_blocked_tools(limit, names):
     from kazma_core.agent.graph_tool_worker import tool_worker_node

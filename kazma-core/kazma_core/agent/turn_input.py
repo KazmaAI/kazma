@@ -779,6 +779,30 @@ def _bare(words: str) -> set[str]:
     return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
 
 
+# The last clause retracts a send only when it is nothing but a take-back.
+# "خلاص", "يكفي" and "خلصنا" alone also mean "that is all": they take nothing back.
+_CLAUSE_BREAK = re.compile(r"[.!?؟;؛،,\n…]+")
+_TAKE_BACK = re.compile(
+    r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|on second thought"
+    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا)[,،.]? ){0,3}"
+    r"(?:never ?mind(?: that)?|forget (?:it|that)|cancel (?:that|it)|scratch that|leave it|just kidding"
+    r"|do not|dont|stop|no|nvm|ignore (?:that|it)|drop it|skip it"
+    r"|لا خلاص|خلاص لا|خلاص بطلت|خلاص ما يسوى|لا لا|لا"
+    r"|كنسل(?:يها|يه|ها|ه|ي)?|ماكو داعي|[أا]مزح|بطل|سيبي?ها|سيبه"
+    r"|[أاإ]?لغي(?: ذلك| الموضوع|ها|ه)?|[أاإ]نس[يى](?: الموضوع)?"
+    r"|وقف|دعك من(?:ه|ها| ذلك)?|لا يهم|تراجعت|ما يسوى|بلاش)"
+)
+
+
+def _taken_back(text: str) -> bool:
+    """Whether the last clause only takes back an earlier send, quotes left out."""
+    kept = [" ".join(part.split()) for part in _CLAUSE_BREAK.split(re.sub(_SEND_QUOTE, " ", text))]
+    kept = [part for part in kept if part]
+    if len(kept) < 2 or _TAKE_BACK.fullmatch(kept[-1]) is None:
+        return False
+    return _SEND_ORDER.search(" ".join(kept[:-1])) is not None
+
+
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
 _SEND_BY_MAIL = re.compile(r"\be-?mail|[إا]يميل|بريد")
 
@@ -845,6 +869,8 @@ def _send_limit(text: str) -> str:
         if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
                 ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
             return "no_send"
+    if _taken_back(text):
+        return "no_send"
     if ordered is None or ordered:
         return ""
     return "no_email" if here else "no_send"
@@ -1389,7 +1415,7 @@ def is_tool_allowed_under_constraints(
         return False
     if n in ("send_email", "email_send") and cons.intersection(SEND_LIMITS):
         return False
-    if n == "send_file" and "no_send" in cons:
+    if n in ("send_file", "send_message") and "no_send" in cons:
         return False
     if _is_write_execute_tool(n) and cons.intersection(
         {"audit_only", "read_only", "no_code_change", "no_writes"}
