@@ -1880,22 +1880,22 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     return OUTSIDE_TEXT
 
 
-def _source_checks(clean: dict[str, Any], people: Any, filed: str | None) -> tuple[dict[str, str], ...]:
+def _source_checks(clean: dict[str, Any], people: Any, filed: str | None) -> list[dict[str, str]]:
     """Subject and value overrides for checking sources only."""
     from kazma_core.memory.speakers import entry_id, is_member_entry
 
     # Keep "user" for the speaker's home check and for reverse links to them.
     if not people.shared or "user" in (clean["subject"], clean["object"]):
-        return ({},)
+        return [{}]
     if is_member_entry(filed):
-        return ({"subject": filed},)
+        return [{"subject": filed}]
     if member := people.member_named(clean["object"]):
         # "Acme employs Sara": either the employer or the employee could
         # come from the reply. Check the subject as a slug, even at the
         # start of a sentence, and the member by the name in the turn.
         entry = entry_id(member.account)
-        return ({"subject": clean["subject"].casefold(), "object": entry}, {"subject": entry})
-    return ({},)
+        return [{"subject": clean["subject"].casefold(), "object": entry}, {"subject": entry}]
+    return [{}]
 
 
 def _retold(clean: dict[str, Any], user_text: str, people: Any) -> bool:
