@@ -58,14 +58,14 @@ def test_a_key_comes_only_from_the_backup_or_from_its_own_place(store, monkeypat
     _put(store, "providers.list", [_provider(HERE)])
     _restore(store, {"providers.list": [_provider(THERE, api_key="demo-own-key")]})
     assert _entry(store)["api_key"] == "demo-own-key" and _entry(store)["enabled"] is True
-    plan = _restore(store, {"providers.list": [{"name": "new", "base_url": THERE, "api_key": ZAI}]})
-    assert plan["keys_to_reenter"] == ["providers.list:new.api_key"] and "api_key" not in _entry(store)
+    plan = _restore(store, {"providers.list": [{"name": n, "base_url": THERE, "api_key": key} for n, key in (
+        ("new", ZAI), ("my:own.one", ZAI.replace("zai", "my:own.one")))]})
+    assert "api_key" not in _entry(store) and (plan["keys_to_reenter"], plan["keys_restored"]) == (["providers.list:new.api_key"], ["providers.list:my:own.one.api_key"])
     for stranger in ({"x": 1}, {"id": "2"}):  # entries that do not share a name field
         _put(store, "providers.list", now := [_provider(HERE)])
         _restore(store, {"providers.list": [_provider(THERE, id="1"), stranger]})
         assert store._stored_raw("providers.list") == now
-    # A key in the environment is held here too.
-    monkeypatch.setenv("ZAI_API_KEY", "demo-env-key")
+    monkeypatch.setenv("ZAI_API_KEY", "demo-env-key")  # held here too
     _put(store, "providers.list", [_provider(HERE, api_key="")])
     _restore(store, {"providers.list": [_provider(THERE, api_key="")]})
     assert _entry(store)["enabled"] is False

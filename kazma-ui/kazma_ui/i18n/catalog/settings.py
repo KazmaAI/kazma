@@ -927,8 +927,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",
     },
     "settings.restore_key_address": {
-        "en": "The key saved here is for another address. Both stay as they are now; to change them, use Settings.",
-        "ar": "المفتاح المحفوظ هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
+        "en": "The key set here may be for another address. Both stay as they are now; to change them, use Settings.",
+        "ar": "قد يكون المفتاح المضبوط هنا لعنوان آخر. يبقى الاثنان كما هما الآن، ولتغييرهما استخدم الإعدادات.",
     },
     "settings.migrate.state_failed": {
         "ar": "تعذّر حذف جلسات التثبيت السابق وموافقاته من الإعدادات المستوردة، فتوقف الاستيراد",
