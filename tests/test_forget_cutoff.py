@@ -53,7 +53,7 @@ def _queue(mem, key, word, at=None):
 def _outside(mem, key, word, at):
     _queue(mem, key, word, at)
     agent = mem.soul["agents"]["supervisor"]
-    agent["history"].append(dict(ts=datetime.fromtimestamp(at).isoformat(timespec="seconds"),
+    agent["history"].append(dict(ts=datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"),
                                  delta=word, source=dict(chat=CHAT, turn=1)))
     agent["soul"] = si._render("", [h["delta"] for h in agent["history"]])
     mem.steps.save(tt.SnapshotRecord(id=key, thread_id=CHAT, iteration=1, timestamp=_iso(at),
@@ -195,6 +195,18 @@ def test_started_task_and_repeated_lesson(mem, old, new):
         assert forget.forget_chat(CHAT, tenant_id="default", journal=False, turns=[], at=at)["ok"]
         assert not mem.tasks.active_for(CHAT)
         assert agent["history"] == [later] and si._lessons(agent["soul"])[1] == [new]
+
+
+def test_a_lessons_time_holds_when_the_clocks_zone_changes(mem):
+    """A new lesson has its zone. An older one is kept only when it is later in every zone."""
+    at = time.time() - 3 * 86400
+    assert si.apply_agent_mutation("supervisor", "Answer in short sentences.", source=dict(chat=CHAT, turn=1))
+    agent = mem.soul["agents"]["supervisor"]
+    assert datetime.fromisoformat(agent["history"][0]["ts"]).tzinfo
+    agent["history"] += [dict(ts=datetime.fromtimestamp(at + hours * 3600).isoformat(timespec="seconds"), delta=word,
+                              source=dict(chat=CHAT, turn=1)) for hours, word in [(20, "unsure"), (60, "later")]]
+    forget.forget_chat(CHAT, tenant_id="default", journal=False, turns=[], at=at)
+    assert [h["delta"] for h in agent["history"]] == ["Answer in short sentences.", "later"]
 
 
 @pytest.mark.parametrize("old,new", WORDS)

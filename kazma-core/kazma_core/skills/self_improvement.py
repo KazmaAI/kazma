@@ -1065,8 +1065,13 @@ def forget_lessons_from(chat_keys: Any, turn: int | None = None, tenant_id: str 
             from datetime import datetime
 
             try:
-                # History uses server-local wall time. Pending cards use epoch seconds.
-                when = datetime.fromisoformat(entry["ts"]).timestamp() if stamp is None else float(stamp)
+                # History has the server's wall time, pending cards epoch seconds.
+                if stamp is None:
+                    learned = datetime.fromisoformat(entry["ts"])
+                    # Without its zone it may be up to 26 hours off: the clock's zone can have changed since.
+                    when = learned.timestamp() - (0 if learned.tzinfo else 26 * 3600)
+                else:
+                    when = float(stamp)
                 if before < when < float("inf"):
                     return False
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
@@ -1400,7 +1405,7 @@ def apply_agent_mutation(
         entry["soul"] = new_soul
         hist.append(
             {
-                "ts": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "ts": _time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "delta": new,
                 **({"source": dict(source)} if source else {}),
                 **({"also_from": list(inherited.values())} if inherited else {}),
