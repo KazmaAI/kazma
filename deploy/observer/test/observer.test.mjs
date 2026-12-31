@@ -351,9 +351,31 @@ test("every page is the card, source Watch, with its title and severity from the
     "🟢 [Watch] Kazma is back: it lasted 1 h 3 min.\n"
     + "It was: Kazma's machine is not reachable (power, network or sleep).\n"
     + "On the way: Kazma's machine is not reachable (power, network or sleep); "
-    + "The tunnel is down; Kazma itself is running.");
+    + "The tunnel is down; the PC still answers.");
   // A full disk is critical: the catalog says so, not the incident code.
   assert.ok(pageText("open", { ...incident, cause: "disk_critical" }, T0 + 180).startsWith("🚨 [Watch] "));
+});
+
+test("tunnel_down reports Kazma's state from the heartbeat, or unknown", () => {
+  const cases = [
+    [fresh({ cloudflared: "down", kazma: { state: "down", why: [] } }), "cloudflared down, Kazma down"],
+    [fresh({ cloudflared: "down", kazma: { state: "ready", why: [] } }), "cloudflared down, Kazma ready"],
+    [fresh({ cloudflared: "down", kazma: { state: "not_ready", why: [] } }), "cloudflared down, Kazma not_ready"],
+    [fresh({ cloudflared: "down", kazma: { state: "starting", why: [] } }), "cloudflared down, Kazma starting"],
+    [fresh({ cloudflared: "down", kazma: { state: "unreachable", why: [] } }), "cloudflared down, Kazma unreachable"],
+    [{ received_at: NOW - 30, body: { cloudflared: "down" } }, "cloudflared down, Kazma unknown"],
+    [fresh({ cloudflared: "down", kazma: {} }), "cloudflared down, Kazma unknown"],
+    [fresh({ cloudflared: "down", kazma: { state: "weird" } }), "cloudflared down, Kazma unknown"],
+    [fresh({ cloudflared: "down", kazma: { state: "running" } }), "cloudflared down, Kazma unknown"],
+    [{ received_at: NOW - 30, body: sanitize({}) }, "cloudflared unknown, Kazma unknown"],
+  ];
+  for (const [heartbeat, detail] of cases) {
+    assert.deepEqual(diagnose({ live: { status: 530 }, ready: null, heartbeat, now: NOW }),
+      { condition: "tunnel_down", detail });
+  }
+  const entry = CATALOG.alerts.find((a) => a.key === "watch.tunnel_down");
+  assert.equal(entry.title, "The tunnel is down; the PC still answers");
+  assert.equal(entry.title_ar, "النفق متوقف؛ الجهاز ما زال يستجيب");
 });
 
 test("titles and severities are the catalog's, and an unknown condition still pages", () => {

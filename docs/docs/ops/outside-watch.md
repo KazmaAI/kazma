@@ -34,7 +34,7 @@ Together the two say what happened:
 | The site answers, the heartbeat arrives | Everything is up |
 | The site answers, the heartbeat says the disk is almost full | Kazma's disk is almost full |
 | The site does not answer, no heartbeat | The machine is not reachable: power, network or sleep |
-| The site does not answer, the heartbeat arrives | The tunnel is down; Kazma itself is running |
+| The site does not answer, the heartbeat arrives | The tunnel is down; the PC still answers |
 | Cloudflare Access turns the watch away | The watch cannot get past Cloudflare Access: look at its service token |
 | The tunnel answers but Kazma does not, the heartbeat says Kazma is down | Kazma is down; the guard is restarting it |
 | The site answers but is not ready | Kazma is up; a dependency (the database, Docker) is away |
