@@ -577,7 +577,7 @@ def _original_alert(report: dict[str, Any], root: Path, dsn: str = "") -> None:
 
     try:
         _tell_originals(report, root, dsn)
-    except (ImportError, *store_errors()):
+    except (ImportError, LookupError, *store_errors()):
         logger.warning("[documents.backup] the damaged-original alert was not raised", exc_info=True)
 
 

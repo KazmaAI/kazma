@@ -29,6 +29,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from kazma_core.documents import backup, backup_pg
@@ -127,8 +128,6 @@ def _ready(svc) -> tuple[Path, Path]:
 
 @pytest.mark.parametrize("missing", [False, True])
 def test_original_alert_until_verified(svc, tmp_path, monkeypatch, missing):
-    from unittest.mock import Mock
-
     alarm = Mock(return_value=True)
     monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", alarm)
     monkeypatch.setattr("kazma_core.observability.outage_pages._file", lambda: tmp_path / "pages.json")
@@ -175,15 +174,13 @@ def test_original_alert_until_verified(svc, tmp_path, monkeypatch, missing):
     alarm.return_value = True
     assert not run() and alarm.call_count == 6
     assert not run() and alarm.call_count == 6
-    alarm.side_effect = OSError("the alert broke")
+    alarm.side_effect = KeyError("the alert broke")
     first.write_bytes(b"Contract")
     assert run()  # an alert never fails a backup
 
 
 @pytest.mark.parametrize(("space", "shown"), [("", "Divorce papers"), ("dana-own", "doc-7")])
 def test_a_members_title_stays_out_of_the_admins_alert(tmp_path, monkeypatch, space, shown):
-    from unittest.mock import Mock
-
     from kazma_core.spaces import scope
 
     alarm, sha = Mock(return_value=True), "ab" * 32
