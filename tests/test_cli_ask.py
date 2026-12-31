@@ -435,6 +435,20 @@ async def test_unreadable_arguments_still_run():
         assert start["tool"] == "example" and start["args"] == {}
         assert start["tool_id"] == end["tool_id"] and end["text"] == "done"
 
+    await ask._EmittingExecutor(inner, events.append).execute("example", ["not named"])
+    assert events[-2]["args"] == {"arguments": ["not named"]} and inner.execute.await_args.args[1] == ["not named"]
+
+
+@pytest.mark.asyncio
+async def test_a_long_answer_is_masked_before_it_is_cut():
+    from kazma_core.cli import ask
+
+    events = []
+    password = "x7" * 5000
+    inner = Mock(execute=AsyncMock(return_value={"content": f"https://demo:{password}@example.test ok"}))
+    await ask._EmittingExecutor(inner, events.append).execute("example", {})
+    assert "x7x7" not in events[-1]["text"] and events[-1]["text"].endswith("example.test ok")
+
 
 class TestCliWrapper:
     def test_json_ndjson_tokens(self, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

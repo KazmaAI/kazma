@@ -652,7 +652,7 @@ async def _event_args(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """The arguments as the call's approval card shows them; ``{}`` when they
     can't be written out. The call itself runs all the same."""
     def shown() -> dict[str, Any]:
-        args = _approval_args(name, arguments or {})
+        args = _approval_args(name, _call_args({"args": arguments}))
         json.dumps(args)
         return args
 
@@ -694,7 +694,8 @@ class _EmittingExecutor:
             "tool_id": tid,
             "kind": tool_kind_for(tool_name),
             "ok": not bool(result.get("is_error")),
-            "text": redact_text(str(result.get("content") or "")[:8000])[:2000],
+            # Masked whole, then cut: a cut can take away what shows that a text is a password.
+            "text": (await asyncio.to_thread(redact_text, result.get("content")))[:2000],
         })
         return result
 
