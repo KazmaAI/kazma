@@ -107,7 +107,7 @@ def _http_request(
 @click.option(
     "--registry-path",
     default=None,
-    help="Path to the SQLite registry database (default: project <repo>/.kazma/hub/registry.db).",
+    help="Path to the SQLite registry database (default: hub/registry.db in KAZMA_USER_HOME, or in .kazma of the install folder).",
     envvar="KAZMA_HUB_DB",
 )
 @click.option(
