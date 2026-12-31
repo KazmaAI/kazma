@@ -1782,7 +1782,8 @@ def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]
     or once Kazma shortened it on purpose (:data:`COMPACTED`), those
     from the oldest question it kept. A turn without an id behind that one is a
     quick command: no checkpoint holds it. In a chat from before turn ids that
-    question goes by its words, at the place with enough questions behind it."""
+    question goes by its words, at the last place where the questions kept
+    follow each other."""
     from kazma_core.agent.steer import is_question
     from kazma_core.agent.turn_identity import COMPACTED, uid_of
 
@@ -1790,21 +1791,25 @@ def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]
     if not any(m.get(COMPACTED) for m in ckpt):
         return rows
     asked = [m for m in ckpt if is_question(m)]
-    named = uid_of(asked[0]) if asked else ""
+    if not asked:
+        return []
+    named = uid_of(asked[0])
+    key = uid_of if named else lambda m: m.get("content")
+    kept = [key(m) for m in asked]
 
     def is_turn(m: dict[str, Any]) -> bool:
-        return bool(uid_of(m)) or not named and not str(m.get("content") or "").startswith("/")
+        return bool(uid_of(m)) or not named and (
+            key(m) == kept[0] or not str(m.get("content") or "").startswith("/"))
 
-    places = [i for i, m in enumerate(rows) if is_question(m) and is_turn(m)]
-    starts = [i for i in places if asked and (
-        uid_of(rows[i]) == named if named else rows[i].get("content") == asked[0].get("content"))]
+    turns = [(i, key(m)) for i, m in enumerate(rows) if is_question(m) and is_turn(m)]
+    starts = [n for n, (_i, said) in enumerate(turns) if said == kept[0]]
     if not starts:
         return []
-    enough = 1 if named else len(asked)
-    start = next((i for i in reversed(starts) if sum(p >= i for p in places) >= enough), starts[0])
+    start = next((n for n in reversed(starts)
+                  if [said for _i, said in turns[n:n + len(kept)]] == kept), starts[-1])
     out: list[Any] = []
     counts = True
-    for m in rows[start:]:
+    for m in rows[turns[start][0]:]:
         if is_question(m):
             counts = is_turn(m)
         if counts:

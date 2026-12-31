@@ -130,18 +130,21 @@ async def test_mark_stays_private_and_real_gaps_still_win(monkeypatch, notes):
         assert ("question 12" in questions) == gap
 
 
-async def test_a_chat_from_before_turn_ids_goes_on_and_still_shows_a_gap():
+@pytest.mark.parametrize("again", ["continue", "/etc/hosts is broken"])
+async def test_a_chat_from_before_turn_ids_goes_on_and_still_shows_a_gap(again):
     rows = [{k: v for k, v in m.items() if k != KEY} for m in _said(20)]
-    for row in rows[::10]:  # the oldest question kept stands four times on the page
-        row["content"] = "continue"
+    for n in (0, 5, 10, 11, 15):  # the oldest question kept stands on the page again, twice in a row
+        rows[2 * n]["content"] = again
+    note = {"role": "system", "content": "note", COMPACTED: True}
+    commands = [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "ready"}] * 9
     graph = _graph()
-    await graph.ainvoke({"messages": [{"role": "system", "content": "note", COMPACTED: True}, *rows[20:]]}, CONFIG)
-    command = [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "ready"}]
-    for lost in ([], command * 9, _said(1, 20)):
+    for elsewhere, lost, whole in (([], [], False), ([], commands, False), ([], _said(1, 20), True),
+                                   (_said(2, 30), [], False)):  # two turns that only a chat app showed
+        await graph.ainvoke({"messages": [note, *rows[20:], *elsewhere]}, CONFIG)
         out = await build_turn_messages(graph, CONFIG, user_text="next", fallback_history=rows + lost)
         questions = [m["content"] for m in out if m["role"] == "user"]
-        gap = lost[:1] == _said(1, 20)[:1]
-        assert ("question 1" in questions) == gap == ("question 20" in questions), len(questions)
+        assert ("question 1" in questions) == whole, (len(lost), len(elsewhere), questions)
+        assert ("question 20" in questions) == whole and ("question 31" in questions) == bool(elsewhere)
 
 
 async def test_one_note_even_when_trim_evicts_the_old_anchor(monkeypatch):
