@@ -830,6 +830,25 @@ def test_a_loopback_request_from_a_low_process_is_refused():
 
 
 @WINDOWS
+def test_a_connection_that_cannot_be_placed_counts_as_below(monkeypatch):
+    """Only the process at the other end of this very connection vouches for it; no such process, or no list of
+    connections from Windows, is no yes."""
+    from kazma_core.security import peer_integrity
+
+    def unreadable(_family):
+        raise OSError("no table")
+
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()) as client:
+        (host, port), ours = client.getsockname(), server.getsockname()
+        assert not peer_integrity.peer_below_medium((host, port), ours)  # this process
+        for peer, end in ((("127.0.0.2", port), ours), ((host, 1), ours), ((host, port), ("127.0.0.2", ours[1])),
+                          ((host, port), (host, 1)), (("no address", port), ours)):
+            assert peer_integrity.peer_below_medium(peer, end), (peer, end)
+        monkeypatch.setattr(peer_integrity, "_rows", unreadable)
+        assert peer_integrity.peer_below_medium((host, port), ours)
+
+
+@WINDOWS
 def test_a_low_process_naming_a_forwarded_visitor_is_still_refused(monkeypatch):
     """Live, 127.0.0.1 is a declared proxy (the tunnel): a Low tool's request
     with ``X-Forwarded-For`` names a visitor, and the forwarded-headers layer
