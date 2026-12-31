@@ -185,6 +185,91 @@ def test_a_tool_write_never_replaces_a_users_fact_it_is_put_to_the_user(mem, sai
         assert json.loads(out)["asked_the_user"] is True
 
 
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("store", [False, True], ids=["link", "note"])
+@pytest.mark.parametrize("message,subject,predicate,value,clean,after_read", [
+    ("Remember I do not live in Doha.", "user", "lives_in", "Doha", None, None),
+    ("احفظ أني مو ساكن في الدوحة.", "user", "lives_in", "الدوحة", None, None),
+    ("Remember I live in Rome. No, I mean Bern.", "user", "home_city", "Rome", None, None),
+    ("احفظ أني ساكن في روما. لا، أقصد برن.", "user", "home_city", "روما", None, None),
+    ("Remember my brother lives in Doha.", "user", "lives_in", "Doha", None, None),
+    ("احفظ أن أخوي ساكن في الدوحة.", "user", "lives_in", "الدوحة", None, None),
+    ("Remember I visited Doha.", "user", "lives_in", "Doha", "agent_asserted", None),
+    ("احفظ أني زرت الدوحة.", "user", "lives_in", "الدوحة", "agent_asserted", None),
+    ("Remember I am not allergic to penicillin.", "user", "allergic_to", "penicillin", "agent_asserted", None),
+    ("احفظ أني ما عندي حساسية من البنسلين.", "user", "allergic_to", "البنسلين", "agent_asserted", None),
+    ("Remember I don't work at Aramco.", "user", "works_at", "Aramco", "agent_asserted", None),
+    ("احفظ أني ما أشتغل في أرامكو.", "user", "works_at", "أرامكو", "agent_asserted", None),
+    ("Remember my brother lives in Doha.", "brother", "lives_in", "Doha", "user_explicit", "user_explicit"),
+    ("احفظ أن أخوي ساكن في الدوحة.", "أخوي", "lives_in", "الدوحة", "user_explicit", "user_explicit"),
+    ("Remember my wife and I live in Doha.", "user", "lives_in", "Doha", "user_explicit", "user_explicit"),
+    ("احفظ: أنا وزوجتي ساكنين في الدوحة.", "user", "lives_in", "الدوحة", "user_explicit", "user_explicit"),
+    ("Remember I don't eat pork.", "user", "does_not_eat", "pork", "user_explicit", "user_explicit"),
+    ("احفظ أني ما آكل لحم خنزير.", "user", "avoids", "لحم خنزير", "user_explicit", "user_explicit"),
+    ("Remember I don't eat pork.", "user", "diet", "no pork", "user_explicit", "user_explicit"),
+    ("احفظ أني ما آكل لحم خنزير.", "user", "diet", "لا لحم خنزير", "user_explicit", "user_explicit"),
+    ("Remember I'm not on Facebook any more.", "user", "former_account", "Facebook", "user_explicit", "user_explicit"),
+    ("احفظ أني ما عدت أستخدم فيسبوك.", "user", "former_account", "فيسبوك", "user_explicit", "user_explicit"),
+    ("Don't forget that I live in Milan.", "user", "lives_in", "Milan", "user_explicit", "user_explicit"),
+    ("لا تنسى إني ساكن في ميلان.", "user", "lives_in", "ميلان", "user_explicit", "user_explicit"),
+    ("Remember I live in Doha, not far from the sea.", "user", "lives_in", "Doha", "user_explicit", "user_explicit"),
+    ("احفظ أني أشتغل في الكويت، مو بعيد عن البيت.", "user", "works_at", "الكويت", "user_explicit", "user_explicit"),
+    ("Remember: no meetings on Friday, my gym day is Friday.", "user", "gym_day", "Friday", "user_explicit", "user_explicit"),
+    ("احفظ: ما عندي سيارة. أشتغل في أرامكو.", "user", "works_at", "أرامكو", "user_explicit", "user_explicit"),
+    ("Remember this. My sister works at Shell.", "user", "works_at", "Shell", "agent_asserted", "agent_asserted"),
+    ("احفظ هذا. أختي تعمل في شل.", "user", "works_at", "شل", "agent_asserted", "agent_asserted"),
+])
+def test_fact_follows_the_speakers_statement(mem, read, store, message, subject, predicate, value, clean, after_read):
+    from kazma_core.agent.tool_builtins.memory import _HOME_NOT_STORED
+    from kazma_core.safety.outside_text_fetch import outside_text_scope
+
+    fact = dict(subject=subject, predicate=predicate, object=value)
+    with outside_text_scope(message, inherited={"read": read}):
+        if store:
+            answer = _call("memory_store", user_said=message, text=message, metadata=fact)
+            assert mem.db.execute("SELECT user_text FROM episodes").fetchone()[0] == message
+        else:
+            answer = _call("memory_link_entities", user_said=message, **fact)
+    expected = after_read if read else clean
+    rows = mem.db.execute("SELECT object, extraction_method FROM beliefs").fetchall()
+    assert list(map(tuple, rows)) == ([(value, expected)] if expected else []), answer
+    if not expected and predicate in {"lives_in", "home_city"}:
+        assert _HOME_NOT_STORED in answer
+
+
+@pytest.mark.parametrize("message,subject,predicate,value,expected", [
+    ("Remember my wife's name is Noor.", "user", "wife_name", "Noor", "user_explicit"),
+    ("Remember that my daughter Sara was born on 4 May 2015.", "daughter", "birthday", "4 May 2015", "user_explicit"),
+    ("Can you remember that I take my coffee without sugar?", "user", "coffee", "without sugar", "user_explicit"),
+    ("Remember that my boss, Karim, is on holiday until Friday.", "user", "boss", "Karim", "user_explicit"),
+    ("Remember that my boss, Karim, is on holiday until Friday.", "Karim", "on_holiday_until", "Friday", "user_explicit"),
+    ("Remember:\n- name: Omar\n- city: Kuwait City\n- shoe size: 43", "user", "city", "Kuwait City", "user_explicit"),
+    ("Remember my son goes to the British School of Kuwait", "user", "son_school", "British School of Kuwait", "user_stated"),
+    ("Remember that Maria, my dentist, moved to Clinic Alpha", "dentist", "works_at", "Clinic Alpha", "user_explicit"),
+    ("احفظ:\n- الاسم: عمر\n- المدينة: الكويت\n- مقاس الحذاء: 43", "user", "city", "الكويت", "user_stated"),
+    ("احفظ إن ولدي يدرس في مدرسة النور", "son", "school", "مدرسة النور", "user_explicit"),
+    ("كنت ساكن في القاهرة والحين ساكن في الدوحة، احفظ هالشي", "user", "lives_in", "الدوحة", "user_explicit"),
+    ("Remember that I'm allergic to nuts, but not to milk.", "user", "allergic_to", "milk", "agent_asserted"),
+    ("احفظ إن عندي حساسية من المكسرات، بس مو من الحليب", "user", "allergic_to", "الحليب", "agent_asserted"),
+    ("I moved. Remember that I live in Lisbon now, not in Porto.", "user", "lives_in", "Porto", None),
+])
+def test_fact_in_a_remember_request(mem, message, subject, predicate, value, expected):
+    answer = _call("memory_link_entities", user_said=message, subject=subject, predicate=predicate, object=value)
+    assert list(_current(mem.db).values()) == ([(value, expected)] if expected else []), answer
+
+
+@pytest.mark.parametrize("message,home", [
+    ("I live in Salmiya, do you know a good gym there?", "Salmiya"),
+    ("What is the weather in Lyon? I live there.", "Lyon"),
+    ("Do I live in Rome? Remember to check.", "Rome"),
+    ("بما أني ساكن في الدوحة، يصير أأجر شقتي؟", "الدوحة"),
+    ("ساكن في السالمية وين أقرب مستشفى؟", "السالمية"),
+])
+def test_a_home_in_a_question_stays_kazmas_reading(mem, message, home):
+    _call("memory_link_entities", user_said=message, subject="user", predicate="lives_in", object=home)
+    assert _current(mem.db) == {"lives_in": (home, "agent_asserted")}
+
+
 def test_a_tool_write_that_only_adds_stays_as_it_was(mem):
     out = _call("memory_link_entities", user_said="Remember that I work at Initech.", subject="user",
                 object="Initech", predicate="works_at", predicate_type="functional")
@@ -476,8 +561,8 @@ def test_control_without_the_name_map_a_tool_writes_a_second_home(mem, monkeypat
 
 
 def test_control_a_tool_write_that_may_replace_takes_the_users_home(mem, monkeypatch):
-    """Negative control: with the tool's write allowed to replace, the
-    review's first sentence replaces the user's home at their trust."""
+    """Allowing replacement lets a tool overwrite a stated home with
+    another stated home without asking."""
     from kazma_core.memory import belief_mutation
 
     real = belief_mutation.mutate_belief
@@ -488,9 +573,8 @@ def test_control_a_tool_write_that_may_replace_takes_the_users_home(mem, monkeyp
 
     monkeypatch.setattr(belief_mutation, "mutate_belief", may_replace)
     _user_says(mem, "I live in Lisbon.", turn=1, now=time.time() - 600)
-    said, (predicate, value), _ = TOOL_REPLACEMENTS[0]
-    _call("memory_link_entities", user_said=said, subject="user", object=value, predicate=predicate,
-          predicate_type="functional")
+    _call("memory_link_entities", user_said="Remember I live in Dubai.", subject="user", object="Dubai",
+          predicate="lives_in", predicate_type="functional")
     assert _current(mem.db)["lives_in"] == ("Dubai", "user_explicit")
 
 

@@ -353,6 +353,107 @@ def is_a_person_noun(word: str) -> bool:
                for suffix in _AR_SUFFIXES)
 
 
+def fact_statement(message: str | None, value: str, subject: str, predicate: str) -> str:
+    """What the person's own words say against a tool fact: "denied" (or taken
+    back), "other" (said of somebody else), "asked" (held only by a question,
+    which may state it: "I live in Doha, any good gyms?"), or "" for nothing."""
+    from kazma_core.agent.memory_work import memory_work
+    from kazma_core.memory.belief_extractor import is_users_home, supports_home
+    from kazma_core.memory.name_alphabets import in_arabic, is_a_name
+    from kazma_core.memory.outside_source import _DENIABLE, _DENIAL_NAMES, _affirmed
+    from kazma_core.memory.own_words import _sentences, own_words
+    from kazma_core.memory.provenance import _holds, _positive_value
+    from kazma_core.memory.query_terms import _ON
+    from kazma_core.memory.remember_request import asks_to_remember
+
+    mine = own_words(message)
+    core = _positive_value(value)
+    folded = _fold(core)
+
+    def holds(text: str) -> bool:
+        return _holds(text, core) or any(
+            abs(len(t) - len(folded)) <= 4 and _token_holds(t, folded)
+            for t in map(_fold, _TOKEN_RE.findall(text))
+        )
+
+    if not folded or not holds(mine):
+        return "asked" if folded and holds(own_words(message, questions=True)) else ""
+    name = _fold(predicate.replace("_", " "))
+
+    def against() -> str:
+        # Keep future and past statements, including polite requests in question form.
+        kept = []
+        for sentence in _sentences(mine):
+            raw = _TOKEN_RE.findall(sentence)
+            flags = asserted(raw, allow_denied=True)
+            if not all(flags) and not (asks_to_remember(sentence) or memory_work(sentence, bulk=False)[1]):
+                sentence = " ".join(t for t, ok in zip(raw, flags, strict=True) if ok) + "."
+            kept.append(sentence)
+        stated = "".join(kept)
+        if not holds(stated):
+            return "asked"
+        affirmed = _affirmed(stated)
+        if holds(affirmed):
+            return ""
+        # "I don't eat nuts" can state an avoidance. "Not allergic" denies
+        # the fact itself, and "but not to milk" excludes the object.
+        negative = _DENIAL_NAMES.search(name) or any(_negates(t, t) for t in _TOKEN_RE.findall(name + " " + value))
+        if not negative and (not _DENIABLE.search(name)
+                             or _DENIABLE.findall(_fold(stated)) != _DENIABLE.findall(_fold(affirmed))):
+            return "denied"
+        raw = _TOKEN_RE.findall(stated)
+        first = _fold(core.split()[0])
+        for i, t in enumerate(raw[:-1]):
+            if _negates(t, raw[i + 1], raw[i - 1] if i else ""):
+                at = i + 1 + (_fold(raw[i + 1]) in {"to", "in", "at", "from", "من", "في", "علي"})
+                target = _fold(raw[at]) if at < len(raw) else ""
+                if negative or abs(len(target) - len(first)) > 4 or not _token_holds(target, first):
+                    raw[i] = "_"
+        return "" if holds(_affirmed(" ".join(raw))) else "denied"
+
+    if objection := against():
+        return objection
+    raw = _TOKEN_RE.findall(mine)
+    words = [_fold(t).replace("’", "'") for t in raw]
+    present = set(words)
+    if subject == "user" and any(names_a_person(t) or t in present and (is_a_name(t) or in_arabic(t))
+                                 for t in name.split()):
+        return ""
+    # A separate bare name in a note leaves its attribution open.
+    if subject != "user" and (present.intersection(_fold(subject.replace("_", " ")).split())
+                              or any(map(names_a_person, raw)) or any(s.strip().isalpha() for s in _sentences(mine))):
+        return ""
+
+    # Remove only occurrences clearly belonging to the wrong speaker.
+    # A relative may introduce the value itself ("my son Hamad").
+    named = subjects(["" if i and words[i - 1] in {"i'm", "we're"} and _classify(t).bare_noun else t
+                      for i, t in enumerate(raw)])
+    kept, excluded = [], []
+    person = together = False
+    for i, token in enumerate(raw):
+        prev = words[i - 1] if i else ""
+        if token in _SENTENCE_END or _classify(token).person == SPEAKER:
+            person = together = False
+        if subject == "user":
+            before = words[i - 2] if i >= 2 and prev in {",", "،"} else prev
+            introduced = names_a_person(before) and not _third_person_pronoun(before)
+            wrong = (named[i] == OTHER or person) and not (together or introduced)
+            if names_a_person(token):
+                together = named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
+            if named[i] is None and not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token)):
+                person = True
+            person = person and token not in _PUNCTUATION
+        else:
+            wrong = named[i] == SPEAKER
+        (excluded if wrong else kept).append(token)
+    if not holds(" ".join(excluded)) or holds(" ".join(kept)):
+        return ""
+    # The home reader knows when a relative is a companion of the speaker.
+    if is_users_home(subject, predicate) and supports_home(subject, predicate, value, mine, outside=True):
+        return ""
+    return "other"
+
+
 def names_no_one_else(message: str | None, value: str | None) -> str | None:
     """The user's own spelling of *value* when it stands in the user's own
     words of *message* (``own_words``: never a quote, an attached document
