@@ -44,7 +44,7 @@ def test_compact_is_real_where_turns_run():
     """`/compact` must run the compaction cycle (it was once SSE-only while
     WS ran turns too; turns are SSE-only now)."""
     sse = module_source(_SSE)
-    assert '"/compact"' in sse and "needs_compaction" in sse
+    assert '"/compact"' in sse and "await compact_checkpoint(" in sse
     _ws_refuses_prompts()
 
 

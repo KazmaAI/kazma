@@ -402,7 +402,7 @@ def test_control_before_spaces_a_rewind_follows_its_chat_into_every_tenant(mem):
 
 #: Functions that write graph state without rewinding a chat, and why.
 NOT_A_REWIND = {
-    "kazma-gateway/kazma_gateway/agent_handler/graph.py:_compact_checkpoint":
+    "kazma-ui/kazma_ui/thread_compact.py:compact_checkpoint":
         "summarizes earlier context and keeps the latest exchange intact, without taking back a turn",
     "kazma-core/kazma_core/agent/supervisor_watchdog.py": "appends a reflection note to the running turn",
     "kazma-core/kazma_core/agent/turn_budget.py": "ends the running turn its time limit cut with the honest reply; "

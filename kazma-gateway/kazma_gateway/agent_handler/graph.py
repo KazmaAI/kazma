@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from kazma_core import language_lock
+from kazma_core.agent.steer import is_question as _is_question
 from kazma_core.agent.turn_identity import new_turn_uid, uid_of
 from kazma_core.observability.log_words import error_for_log
 from kazma_gateway.gateway import Attachment, IncomingMessage, OutboundMessage, SessionStore
@@ -318,13 +319,6 @@ _WEB_EXTRAS = (
     "tokens",
     "cost",
 )
-
-
-def _is_question(m: Any) -> bool:
-    """Whether a chat row opens a person's turn: no added words, no prompt of Kazma's own."""
-    from kazma_core.agent.plan_fence import is_graph_nudge
-    from kazma_core.agent.steer import opens_turn
-    return opens_turn(m) and (bool(uid_of(m)) or not is_graph_nudge(str(m.get("content") or "")))
 
 
 def _turns_of(rows: list) -> list[list[dict[str, Any]]]:
@@ -681,44 +675,6 @@ async def _persist_hitl_pause(
             thread_id[:12],
             exc_info=True,
         )
-
-
-async def _compact_checkpoint(graph: Any, config: dict[str, Any], thread_id: str) -> str:
-    """Shorten completed history without running the previous turn a second time."""
-    from kazma_core.agent.semantic_compact import inject_summary_of_dropped
-    from kazma_core.safety.prompt_fence import whole_fences
-    from kazma_core.summarizer import estimate_tokens
-    from kazma_ui.thread_locks import thread_busy, thread_mutation
-    from kazma_ui.thread_rewind import open_questions
-
-    if thread_busy(thread_id):
-        return "chat.compact_busy"
-    async with thread_mutation(thread_id):
-        if thread_busy(thread_id) or any(await open_questions(graph, thread_id)):
-            return "chat.compact_busy"
-        state = await graph.aget_state(config)
-        messages = list(state.values.get("messages") or []) if state else []
-        questions = [i for i, m in enumerate(messages) if _is_question(m)]
-        if len(questions) < 2:
-            return "chat.compact_small"
-        earlier = messages[:questions[-1]]
-        note = await inject_summary_of_dropped(earlier, [], llm=None, heads=40)
-        if not note or len(note) != 1 or note[0].get("role") != "system":
-            return "chat.compact_failed"
-        body = note[0].get("content") or ""
-        if whole_fences(body, source="compaction") != [(0, len(body))]:
-            return "chat.compact_failed"
-        anchors = [m for m in earlier if m.get("role") not in ("user", "assistant", "tool")]
-        shorter = anchors + note + messages[questions[-1]:]
-        if estimate_tokens(shorter) >= estimate_tokens(messages):
-            return "chat.compact_small"
-
-        saved = await graph.aupdate_state(config, {"messages": shorter}, as_node="respond")
-        checked = await graph.aget_state(config) if saved else None
-        if not checked or checked.values.get("messages") != shorter:
-            logger.warning("[agent-handler] /compact checkpoint write not confirmed")
-            return "chat.compact_failed"
-        return "chat.compact_done"
 
 
 async def _rebuild_turn_messages(
@@ -1714,7 +1670,9 @@ def create_graph_handler(
             from kazma_ui.i18n import current_language, t
 
             try:
-                result = await _compact_checkpoint(_resolve_graph(), config, thread_id)
+                from kazma_ui.thread_compact import compact_checkpoint
+
+                result = await compact_checkpoint(_resolve_graph(), config, thread_id)
             except Exception as exc:
                 logger.warning("[agent-handler] /compact failed (%s)", type(exc).__name__)
                 result = "chat.compact_failed"

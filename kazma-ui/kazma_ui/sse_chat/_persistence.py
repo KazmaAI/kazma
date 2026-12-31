@@ -194,8 +194,7 @@ def _persist_instant_turn(
 def _answers_the_last_question(messages: list[Any], state: dict[str, Any]) -> bool:
     """Whether the checkpoint's answer is to the chat's last question.
 
-    The state may end with the answer of an earlier turn -- ``/compact`` runs
-    the model once more and keeps what it answered, unseen -- while the next
+    The state may end with the answer of an earlier turn while the next
     question is stored and its turn has not begun: a reload there stored that
     answer as its reply. By the time the state's turn began, else (a chat
     app's rows name none) by its last

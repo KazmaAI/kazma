@@ -924,19 +924,11 @@ def test_a_graph_run_outside_the_budget_is_caught():
     ]
 
 
-#: Callers allowed to run the graph without the budget, and why.
-BUDGET_OFF = {
-    "kazma-ui/kazma_ui/sse_chat/__init__.py": "/compact: maintenance the operator ran, not a turn",
-}
-
-
 def budget_switched_off(sources: dict[str, str]) -> list[str]:
     """``path:line`` of every call passing ``budget=False`` or
-    ``enforce=False``, outside the declared callers."""
+    ``enforce=False``."""
     out = []
     for rel, text in sources.items():
-        if rel in BUDGET_OFF:
-            continue
         for node in ast.walk(ast.parse(text)):
             if not isinstance(node, ast.Call):
                 continue
@@ -946,11 +938,8 @@ def budget_switched_off(sources: dict[str, str]) -> list[str]:
     return sorted(out)
 
 
-def test_only_compaction_runs_without_the_budget():
-    sources = _product_sources()
-    assert budget_switched_off(sources) == []
-    for rel in BUDGET_OFF:  # the declarations still name a caller that does it
-        assert "budget=False" in sources[rel], rel
+def test_no_caller_runs_without_the_budget():
+    assert budget_switched_off(_product_sources()) == []
 
 
 def test_a_caller_switching_the_budget_off_is_caught():

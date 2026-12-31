@@ -41,6 +41,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "COMPACTED",
     "KEY",
     "TURN_SENT",
     "carry",
@@ -59,6 +60,9 @@ __all__ = [
 #: the forget ledger's column. Not ``turn_id``: that names the web chat's
 #: reply row (``kazma_ui.reply_sink``) and a log line's turn.
 KEY = "turn_uid"
+
+#: The flag of the note ``/compact`` leaves in the checkpoint: it is shorter on purpose.
+COMPACTED = "compacted"
 
 
 def new_turn_uid() -> str:
@@ -100,9 +104,9 @@ def running_uid(messages: Iterable[Any]) -> str:
 
 
 def without_uids(messages: Iterable[Any]) -> list[Any]:
-    """Remove internal turn IDs and task notice flags before model calls."""
+    """Remove internal turn IDs and flags before model calls."""
     return [
-        {k: v for k, v in m.items() if k not in (KEY, "task_notice")} if isinstance(m, dict) else m
+        {k: v for k, v in m.items() if k not in (KEY, COMPACTED, "task_notice")} if isinstance(m, dict) else m
         for m in messages
     ]
 
