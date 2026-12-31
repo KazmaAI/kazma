@@ -613,7 +613,7 @@ class KazmaAgent:
                     server_cfg.get("name", "unnamed"),
                 )
                 continue
-            if before.get(server_cfg.get("name")) != revisions.get(server_cfg.get("name")):
+            if before.get(str(server_cfg.get("name"))) != revisions.get(str(server_cfg.get("name"))):
                 continue  # stopped, saved or removed since: these settings are old
             count = await self.tools.connect_server(server_cfg)
             total += count

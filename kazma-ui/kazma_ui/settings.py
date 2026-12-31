@@ -2556,13 +2556,17 @@ class SettingsRouterBuilder:
             server runs, and why not when it was switched on and could not
             start (the setting is kept: it applies at the next start).
             """
+            agent = self.agent
+            revisions = agent.tools.mcp.revisions
+            before = revisions.get(name)
             found = await asyncio.to_thread(_get_sm().toggle_mcp_server, name, req.enabled)
             if not found:
                 return JSONResponse(
                     {"status": "error", "error": f"Server '{name}' not found"}, status_code=404,
                 )
-            agent = self.agent
-            if req.enabled:
+            if req.enabled and revisions.get(name) != before:
+                outcome = {"status": "ok"}  # stopped while the switch was saved: that holds
+            elif req.enabled:
                 outcome = await agent.start_mcp_server(name)
             else:
                 outcome = await agent.stop_mcp_server(name)

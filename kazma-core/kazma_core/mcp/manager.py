@@ -664,6 +664,7 @@ class MCPServerHandle:
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
     in_flight: int = 0
+    called_at: float = 0.0
     mask: ReplyMask = field(default_factory=ReplyMask, repr=False)
 
 
@@ -1008,6 +1009,14 @@ class AsyncMCPManager:
     def is_starting(self, name: str) -> bool:
         """Whether *name* is being started now."""
         return name in self._locks and self._locks[name].locked()
+
+    def lost_server(self, name: str) -> tuple[bool, bool]:
+        """Whether *name* ran until it ended or its connection broke, and whether a
+        call still runs on it, for at most the call's own limit."""
+        h = self._servers.get(name)
+        if h is None or h.connected:
+            return False, False
+        return True, h.in_flight > 0 and time.monotonic() - h.called_at < h.timeout
 
     async def disconnect_server(self, name: str, *, edited: bool = False, clones: bool = True) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
@@ -1916,12 +1925,8 @@ class AsyncMCPManager:
             # env; default 90s for stdio.
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            await self._send(
-                handle,
-                "initialize",
-                client_initialize_params("2024-11-05"),
-                timeout=handle.timeout,
-            )
+            async with asyncio.timeout(handle.timeout):  # the whole answer, not each line of it
+                await self._send(handle, "initialize", client_initialize_params("2024-11-05"), timeout=handle.timeout)
             await self._notify(handle, "notifications/initialized", {})
         except asyncio.CancelledError:
             await self._close_handle(handle)
@@ -1947,7 +1952,8 @@ class AsyncMCPManager:
         try:
             # Discovering tools is part of connection setup.  Do not leave a
             # successfully-handshaken child process behind if this fails.
-            result = await self._send(handle, "tools/list", {})
+            async with asyncio.timeout(handle.timeout):
+                result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2001,6 +2007,7 @@ class AsyncMCPManager:
             mask=ReplyMask(cfg, headers=headers),
             http=http,
             url=url,
+            timeout=timeout,
         )
         await self._track(lock, handle)
 
@@ -2058,6 +2065,7 @@ class AsyncMCPManager:
         request = _jsonrpc_request(method, params)
         raw = json.dumps(request) + "\n"
         handle.in_flight += 1
+        handle.called_at = time.monotonic()
         try:
             if handle.transport == "stdio":
                 result = await self._send_stdio(handle, raw, timeout=timeout)
@@ -2066,9 +2074,6 @@ class AsyncMCPManager:
             else:
                 result = await self._send_sse(handle, raw)
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
-        except _LOST_CONNECTION:
-            handle.connected = False
-            raise
         finally:
             handle.in_flight -= 1
 

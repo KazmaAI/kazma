@@ -92,6 +92,7 @@ def classify_failure(message: str) -> str:
 class _ServerState:
     started_at: float | None = None
     short_run: bool = False
+    lost: bool = False
     revision: int | None = None
     attempts: int = 0
     next_attempt_at: float = 0.0
@@ -146,7 +147,8 @@ class MCPReconnector:
             # Straight to the cap: only a config edit will fix it, and the
             # sweep will still pick that up without a restart.
             return BACKOFF_LADDER_S[-1]
-        idx = min(max(st.attempts - 1, 0), len(BACKOFF_LADDER_S) - 1)
+        # A server that was reached and got lost is asked every minute.
+        idx = min(max(st.attempts - 1, 0), 1 if st.lost else len(BACKOFF_LADDER_S) - 1)
         return BACKOFF_LADDER_S[idx]
 
     def _due(self, name: str) -> bool:
@@ -295,11 +297,13 @@ class MCPReconnector:
                 continue
             if self._stopping() or before.get(name) != revisions.get(name):
                 continue
-            if not self._due(name):
+            lost, busy = getattr(self._manager, "lost_server", lambda _: (False, False))(name)
+            if busy or not self._due(name):
                 continue
 
             st = self._state.setdefault(name, _ServerState(revision=before.get(name)))
             st.attempts += 1
+            st.lost |= bool(lost and url)
             st.last_error = str(errors.get(name, "") or st.last_error)
             st.kind = classify_failure(st.last_error)
 

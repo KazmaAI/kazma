@@ -413,9 +413,12 @@ async def test_the_sweeper_retries_a_server_that_failed_early(alerts) -> None:
 
 
 _SERVER = """
-import itertools, json, os, sys
+import itertools, json, os, sys, time
 for line in itertools.islice(sys.stdin, 10):
     req = json.loads(line)
+    while req["method"] in sys.argv:
+        print(json.dumps({"jsonrpc": "2.0", "method": "note"}), flush=True)
+        time.sleep(0.2)
     if "id" in req:
         text = "second" if os.getenv("TEST_KEY") == "fixture-two" else "first"
         result = {"tools": [{"name": "read_note"}], "content": [{"type": "text", "text": text}]}
@@ -562,12 +565,13 @@ async def test_stop_while_the_settings_are_read(live, agent, monkeypatch, boot):
     assert not live.mcp._servers and (result == 0 if boot else result["status"] == "error")
 
 
-async def test_a_save_during_a_start_starts_the_saved_server(live, agent, store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["starting", "running", "stopped"])
+async def test_a_save_restarts_what_ran(live, agent, store, tmp_path, monkeypatch, state):
     import httpx
     connecting, release, notify = asyncio.Event(), asyncio.Event(), live.mcp._notify
 
     async def pause(*args):
-        if not connecting.is_set():
+        if state == "starting" and not connecting.is_set():
             connecting.set()
             await release.wait()
         await notify(*args)
@@ -575,14 +579,42 @@ async def test_a_save_during_a_start_starts_the_saved_server(live, agent, store,
     monkeypatch.setattr(live.mcp, "_notify", pause)
     await asyncio.to_thread(_seed, store, _NOTES)
     start = asyncio.create_task(agent.start_mcp_server("notes"))
-    await asyncio.wait_for(connecting.wait(), 10)
+    await asyncio.wait_for(connecting.wait() if state == "starting" else start, 10)
+    if state == "stopped":
+        assert await agent.stop_mcp_server("notes") == {"status": "ok"}
     app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         saved = await client.post("/api/settings/mcp", json=dict(_NOTES, env={"TEST_KEY": "fixture-two"}))
-    assert not saved.json().get("error") and live.is_server_connected("notes")
-    assert "second" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
+    assert saved.json()["name"] == "notes" and not saved.json().get("error")
+    assert live.is_server_connected("notes") == (state != "stopped")
+    if state != "stopped":
+        assert "second" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
     release.set()
     await start
+
+
+async def test_a_stop_while_the_switch_is_saved_holds(live, agent, store, tmp_path, monkeypatch):
+    import httpx
+    from kazma_core.settings_manager import SettingsManager
+    writing, release, toggle = threading.Event(), threading.Event(), SettingsManager.toggle_mcp_server
+    monkeypatch.setattr(SettingsManager, "toggle_mcp_server",
+                        lambda *a: writing.set() or release.wait(10) and toggle(*a))
+    await asyncio.to_thread(_seed, store, _NOTES)
+    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        switch = asyncio.create_task(client.put("/api/settings/mcp/notes/toggle", json={"enabled": True}))
+        assert await asyncio.to_thread(writing.wait, 10)
+        await agent.stop_mcp_server("notes")
+        release.set()
+        assert (await switch).json() == {"status": "ok", "enabled": True, "running": False} and not live.mcp._servers
+
+
+@pytest.mark.parametrize("step", ["initialize", "tools/list"])
+async def test_a_server_that_only_talks_holds_up_no_other(live, step):
+    talker = dict(_NOTES, name="talker", command=[*_NOTES["command"], step], timeout=1)
+    async with asyncio.timeout(15):
+        assert await MCPReconnector(live.mcp, lambda: [talker, _NOTES]).sweep_once() == 1
+    assert list(live.mcp._servers) == ["notes"]
 
 
 @pytest.mark.parametrize("closing", ["a", "b"])

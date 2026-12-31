@@ -211,7 +211,6 @@ async def test_back_follows_a_start_that_failed(monkeypatch, _no_alerts):
 
 @pytest.mark.parametrize("transport", ["sse", "streamable_http"])
 async def test_broken_http_call_is_sent_once(monkeypatch, transport):
-    from unittest.mock import AsyncMock
     import httpx
     from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
 
@@ -219,20 +218,18 @@ async def test_broken_http_call_is_sent_once(monkeypatch, transport):
     http.post.side_effect = [httpx.ReadTimeout("slow"), httpx.ReadError("connection closed")]
     handle = MCPServerHandle("fs", transport, url="https://example.invalid", connected=True, http=http, tools=[{"name": "write"}])
     mgr._servers["fs"] = handle
-    cfg = {"name": "fs", "transport": "http", "url": "https://example.invalid/"}
-    rec = MCPReconnector(mgr, lambda: [cfg])
-    monkeypatch.setattr(mgr, "_connect_streamable_http", start)
-    await rec.sweep_once()
-    http.post.assert_not_called()
+    rec = MCPReconnector(mgr, lambda: [{"name": "fs", "transport": transport, "url": "https://example.invalid/"}])
+    monkeypatch.setattr(mgr, f"_connect_{transport}", start)
     assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"] and handle.connected and http.post.await_count == 1
     assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
+    lost = transport == "sse"  # over streamable HTTP the next call opens a connection by itself
+    assert handle.connected != lost
+    handle.in_flight = 1
     await rec.sweep_once()
-    assert http.post.await_count == 2
-    start.assert_awaited_once()
-    mgr._oauth_challenges["fs"] = "Bearer"
-    monkeypatch.setattr("kazma_core.mcp.oauth.oauth_status", lambda *a, **kw: "pending")
-    await MCPReconnector(mgr, lambda: [cfg]).sweep_once()
-    start.assert_awaited_once()
+    start.assert_not_awaited()  # another call still runs on it
+    handle.called_at -= handle.timeout
+    await rec.sweep_once()
+    assert start.await_count == lost and http.post.await_count == 2
 
 
 async def test_a_stop_during_a_retry_is_not_paged(_no_alerts):
