@@ -31,6 +31,7 @@ __all__ = [
     "turn_registry_client",
     "url_is_cloud",
     "url_is_local",
+    "url_needs_no_key",
 ]
 
 logger = logging.getLogger(__name__)
@@ -96,32 +97,25 @@ _NETWORK_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".loc
 
 
 def url_is_local(url: str) -> bool:
-    """True for a model server on this computer or its own network.
+    """True for a model server on this computer or its own network: what is
+    sent there stays with the owner.
 
-    Such a server may be called without a key, and its tokens cost nothing
-    (``kazma_core.model_prices``). It was decided by text in the address
-    (localhost, 127.0.0.1, :11434), so a keyless vLLM or llama.cpp on
-    192.168.1.20 was taken for a cloud provider with no key: swapped for
-    another provider, refused by Test, hidden by the chat picker (providers
-    stage 1, 2026-11-08). Now: loopback, private and link-local addresses,
-    a host name with no dot (``gpu-box``), and the network name endings
-    above -- and the old name checks, kept for addresses already saved.
-    Never link-local (169.254.169.254 is cloud metadata).
+    Decided by the host the request connects to
+    (:func:`kazma_core.url_utils.dialled`): this PC
+    (:func:`~kazma_core.url_utils.url_is_this_pc`), private addresses, a host
+    name with no dot (``gpu-box``), and the network name endings above. Never
+    link-local (169.254.169.254 is cloud metadata). Whether a server may be
+    called without a key is :func:`url_needs_no_key`.
     """
-    u = (url or "").strip().lower()
-    if not u:
-        return False
-    if any(tok in u for tok in ("localhost", "127.0.0.1", "0.0.0.0", "lmstudio", "lm-studio", ":11434")):
-        return True
     import ipaddress
-    from urllib.parse import urlsplit
 
-    try:
-        host = (urlsplit(u if "://" in u else f"http://{u}").hostname or "").strip(".")
-    except ValueError:
-        return False
+    from kazma_core.url_utils import dialled, url_is_this_pc
+
+    host, _port = dialled(url)
     if not host:
         return False
+    if url_is_this_pc(url):
+        return True
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -134,10 +128,21 @@ def url_is_local(url: str) -> bool:
     return own_network_ip(ip)
 
 
+def url_needs_no_key(url: str) -> bool:
+    """True where a model server may be called without a key, its tokens free
+    (``kazma_core.model_prices``): on this computer or its network, and the
+    owner's Ollama (port 11434) or LM Studio (by its host name) on a rented
+    machine. Where the text goes is :func:`url_is_local`'s to say."""
+    from kazma_core.url_utils import dialled
+
+    host, port = dialled(url)
+    return url_is_local(url) or bool(host) and (port == 11434 or "lmstudio" in host or "lm-studio" in host)
+
+
 def url_is_cloud(url: str) -> bool:
     if not url or not isinstance(url, str):
         return False
-    return (url.startswith("http://") or url.startswith("https://")) and not url_is_local(url)
+    return (url.startswith("http://") or url.startswith("https://")) and not url_needs_no_key(url)
 
 
 def _is_real_provider(obj: Any) -> bool:

@@ -73,9 +73,18 @@ services:
       KAZMA_SECRET: ${KAZMA_SECRET:?set KAZMA_SECRET}
       KAZMA_VAULT_KEY: ${KAZMA_VAULT_KEY:?set KAZMA_VAULT_KEY}
       KAZMA_PUBLIC_URL: ${KAZMA_PUBLIC_URL:-}
+      # The nginx below, by its one fixed address: Kazma takes a visitor's own
+      # address from it alone and signs nobody in through a proxy not named
+      # here. With a load balancer in front, name both in .env (10.231.77.2,
+      # then its address). Never a range: anyone in it would speak for visitors.
+      KAZMA_TRUSTED_PROXIES: ${KAZMA_TRUSTED_PROXIES:-10.231.77.2}
       KAZMA_OIDC_ISSUER: ${KAZMA_OIDC_ISSUER:-}
       KAZMA_OIDC_CLIENT_ID: ${KAZMA_OIDC_CLIENT_ID:-}
       KAZMA_OIDC_CLIENT_SECRET: ${KAZMA_OIDC_CLIENT_SECRET:-}
+    networks:
+      default:
+      edge:
+        ipv4_address: 10.231.77.3
     volumes:
       # All local state belongs to the one runtime owner.
       - kazma_vectors:/home/kazma/.kazma/vector_memory
@@ -98,11 +107,22 @@ services:
     container_name: kazma-nginx
     ports:
       - "${PUBLISH_HOST:-127.0.0.1}:${HOST_PORT:-9090}:80"
+    networks:
+      edge:
+        ipv4_address: 10.231.77.2
     volumes:
       - ./deploy/nginx-ha.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       - kazma
     restart: unless-stopped
+
+networks:
+  # nginx and Kazma alone. If you use 10.231.77.0/29 already, change it here
+  # and in the three addresses above.
+  edge:
+    ipam:
+      config:
+        - subnet: 10.231.77.0/29
 
 volumes:
   # Postgres 16's data, kept after the move to 18 (the way back).

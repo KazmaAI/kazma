@@ -179,6 +179,10 @@ address ("A server on another computer on your network"). Cloud metadata
 addresses (`169.254.169.254`, Alibaba Cloud's `100.100.100.200`) never count
 as yours.
 
+Only the host in the address counts. An Ollama (port 11434) or LM Studio
+(`lmstudio` in its host name) on a rented server needs no key either, but it
+isn't on your network: what Kazma keeps on your network isn't sent there.
+
 **An address is used as you give it** when it already names a version
 anywhere in its path (DeepInfra's `/v1/openai`, Z.AI's `/api/paas/v4`), when
 it is a shipped preset address or marked **as typed**, and for Ollama (port
