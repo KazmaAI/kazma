@@ -338,16 +338,30 @@ async def _end_timed_out_segment(
     from kazma_core.agent.turn_input import extract_latest_user_text
 
     def timed_reply(values: dict[str, Any]) -> str:
+        from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+        from kazma_core.agent.plan_fence import prose_for_user, running_turn
+
         source = input_state if isinstance(input_state, dict) and input_state.get("messages") else values
         asked = extract_latest_user_text(list(source.get("messages") or []), image_marker=False)
-        first = values.get("checked_answer") if _user_turns(source.get("messages", [])) <= _user_turns(values.get("messages", [])) else ""
+        messages = values.get("messages") or []
+        if _user_turns(source.get("messages", [])) > _user_turns(messages):
+            return _timed_out_text(budget, asked)
+        first = values.get("checked_answer")
+        turn = running_turn(messages)
+        # The supervisor only saves checked_answer once the check asks for a tool.
+        if not first and values.get("no_plan_bounce") and values.get("task_check_nudge"):
+            tail = next((m for m in reversed(turn) if m.get("role") != "system"), {})
+            line = tail.get("content")
+            if (tail.get("role") == "assistant" and not tail.get("tool_calls")
+                    and not values.get("tool_calls_pending") and isinstance(line, str)
+                    and not is_unusable_assistant_content(prose_for_user(line))):  # a plan is no answer
+                first = line
         if first:
-            from kazma_core.agent.plan_fence import running_turn
-            old = next((m for m in running_turn(values.get("messages")) if m.get("role") == "assistant" and m.get("content") == first), None)
+            old = next((m for m in reversed(turn) if m.get("role") == "assistant" and m.get("content") == first), None)
             if old is None:
                 return _timed_out_text(budget, asked)
-            values["messages"] = [m for m in values.get("messages", []) if m is not old]
-        return (first + "\n\n" if first else "") + _timed_out_text(budget, asked)
+            values["messages"] = [m for m in messages if m is not old]
+        return (first.strip() + "\n\n" if first else "") + _timed_out_text(budget, asked)
 
     logger.error(
         "[turn] timed out after %ds (limit from %s, thread=%s); the run was cancelled",

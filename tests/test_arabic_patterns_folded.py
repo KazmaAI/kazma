@@ -57,6 +57,7 @@ DECLARED = {
     ("memory/forget_request.py", frozenset({"اإ"})): "_FORGET_IMPERATIVE is asked of the word as written: "
                                                    "folded, the hamza that tells 'I forget' from 'forget!' is gone",
     ("memory/own_words.py", frozenset({"ةه", "إعادة", "اعادة"})): "_FORWARD_LINE_RE reads a pasted line as written",
+    ("memory/remember_request.py", frozenset({"أإا", "أن"})): "_AND_THAT_AR splits the statement as the person wrote it",
     ("memory/time_words.py", frozenset({"سأ"})): "_WILL_AR is asked of the text as written: folded, it begins many nouns",
     ("skills/lesson_signal.py", "_phrases"): "_phrases folds every phrase it joins (_fold)",
     ("memory/episode_text.py", frozenset({"أإؤئ"})): "_courtesy_phrase reads the light fold, which keeps the hamza",

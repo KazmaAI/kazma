@@ -13,13 +13,14 @@
   Research, write and code. Run your mail and calendar, and draft, schedule and
   post on X. In English, Arabic, or both at once. Use any model, even a local
   one; your chats and memory stay in your install, and when something fails,
-  Kazma says so instead of inventing an answer.
+  Kazma says so instead of inventing an answer. Share it with your family or a
+  small team, each person in a space of their own.
 
   <p>
     <a href="https://github.com/KazmaAI/kazma/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KazmaAI/kazma/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white" alt="CI status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License"></a>
     <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11%20%E2%80%93%203.14-3776AB.svg?style=flat-square&logo=python&logoColor=white" alt="Python 3.11 to 3.14"></a>
-    <a href="https://github.com/KazmaAI/kazma/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/Tests-51%2C981-10B981.svg?style=flat-square&logo=pytest&logoColor=white" alt="Tests"></a>
+    <a href="https://github.com/KazmaAI/kazma/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/Tests-60%2C966-10B981.svg?style=flat-square&logo=pytest&logoColor=white" alt="Tests"></a>
     <a href="https://kazma.ai/docs/security/prompt-injection/"><img src="https://img.shields.io/badge/Prompt_injection-measured-EF4444.svg?style=flat-square" alt="Prompt injection measured"></a>
     <a href="https://www.bestpractices.dev/projects/16743"><img src="https://img.shields.io/cii/level/16743?style=flat-square&label=OpenSSF%20Best%20Practices" alt="OpenSSF Best Practices"></a>
     <a href="https://scorecard.dev/viewer/?uri=github.com/KazmaAI/kazma"><img src="https://img.shields.io/ossf-scorecard/github.com/KazmaAI/kazma?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard"></a>
@@ -42,7 +43,7 @@
 <!-- Metrics auto-verified from METRICS.md -->
 | Codebase | Test suite | History | Talk to it from |
 |---|---|---|---|
-| **~1502K LOC** (1186K Python code + 67K JS) | **51,981 tests** (2,865 test files) | **9,129+ commits** across 6 packages | Web · TUI · CLI · WhatsApp · Telegram · Discord · Slack |
+| **~1555K LOC** (1231K Python code + 68K JS) | **60,966 tests** (2,980 test files) | **10,430+ commits** across 6 packages | Web · TUI · CLI · WhatsApp · Telegram · Discord · Slack |
 
 ---
 
@@ -75,10 +76,13 @@ cd kazma
 PowerShell scripts, and `setup.cmd` gets past that for this one run without
 changing any setting.
 
-**Windows, without git or a terminal:** from the release after 0.21.2 on,
-each [release](https://github.com/KazmaAI/kazma/releases) carries
-`kazma-<version>-windows-setup.exe`, which lays down that release and runs
-the same setup ([Windows installer](https://kazma.ai/docs/quickstart/#windows-installer)).
+**Windows, without git or a terminal:** download
+`kazma-<version>-windows-setup.exe` from the
+[newest release](https://github.com/KazmaAI/kazma/releases/latest). It lays
+down that release and runs the same setup.
+[Windows installer](https://kazma.ai/docs/quickstart/#windows-installer) also
+explains the notice Windows shows, because the installer isn't signed for
+Windows yet.
 
 Setup installs Kazma as a service and, once it answers, opens its setup
 guide at **http://127.0.0.1:9090/setup**. The guide connects the AI model,
@@ -252,6 +256,17 @@ forget a memory, a whole chat or everything that mentions something, keep a
 chat out of memory, export everything. Long threads get weekly topic
 summaries. → [Memory](https://kazma.ai/docs/memory-and-rag/)
 
+**Spaces: one Kazma for several people.** Share your install with your family
+or a small team. Each person has a space of their own for their chats, memory,
+documents, files and connected accounts, and nobody else can open it in Kazma,
+the admin included. In a shared space, several people talk with Kazma in the
+same chat, and what you say about yourself is kept as yours. The admin invites
+people with a link and chooses each person's features, tools, models and daily
+spending limit. Once the admin has set up the bots, everyone can link their own
+chat apps. Spaces is off until you switch it on. It keeps people apart from each other, not from whoever runs the
+computer, who can still read its disk, and it has not been reviewed
+independently yet. → [Spaces](https://kazma.ai/docs/spaces/)
+
 **One agent, every channel.** The web UI, the TUI, the `kazma` command,
 WhatsApp, Telegram, Discord and Slack all talk to the same agent. In a chat
 app it reads photos, documents and voice notes, and approve and deny buttons
@@ -284,7 +299,7 @@ use your configured model; local-only acquisition alone does not make them offli
 → [Knowledge Base](https://kazma.ai/docs/knowledge-base-and-rag/) · [Deep Research](https://kazma.ai/docs/web-research/)
 
 **X, through the official API.** Compose, schedule and manage posts in X
-Studio, with photos, GIFs and videos. Kazma also reaches every other operation
+Agent, with photos, GIFs and videos. Kazma also reaches every other operation
 of X's API: search, followers, likes, lists, bookmarks, direct messages,
 Spaces and X's live feeds. A post the agent writes waits for your approval,
 and so does every other action it takes on X, one card per action. Besides the
@@ -294,7 +309,10 @@ four X keys it can use the app's Bearer token and Sign in with X (OAuth 2.0).
 **Swarm orchestration.** Six dispatch patterns (dispatch, broadcast,
 pipeline with checkpoints, fan-out with voting, consult, conditional),
 workers spawned from templates on demand, the best model per task, and
-circuit breakers per worker. → [Swarm orchestration](https://kazma.ai/docs/swarm-orchestration/)
+circuit breakers per worker. For a hard question, open a **Council**: two to
+nine models discuss it in rounds, you join in as another seat, and the page
+shows where they agree and where they don't.
+→ [Swarm orchestration](https://kazma.ai/docs/swarm-orchestration/) · [Council](docs/docs/guide/council.md)
 
 **Documents.** Quarantined intake, policy checks and optional ClamAV,
 parsing and OCR in resource-limited subprocesses, conversion, redaction, and
@@ -304,10 +322,18 @@ render correctly, block by block and table by table, in one house style
 
 **Any model, even local.** 35 providers in one list (OpenAI, Anthropic,
 Gemini, Azure OpenAI, AWS Bedrock, DeepSeek, OpenRouter and more), any
-OpenAI-compatible endpoint, local models through Ollama and LM Studio, and
-tools from any MCP server. Pick a model per chat and see the cost of every
-answer; a cost breaker stops runaway spending, and you are told when another
-model has to step in. → [Configuration](https://kazma.ai/docs/configuration/)
+OpenAI-compatible endpoint, and local models through Ollama and LM Studio.
+Pick a model per chat and see the cost of every answer; a cost breaker stops
+runaway spending, and you are told when another model has to step in.
+→ [Configuration](https://kazma.ai/docs/configuration/)
+
+**Skills and tools, in both directions.** Kazma finds and installs skills from
+the open [agentskills.io](https://agentskills.io) ecosystem and uses the tools
+of any MCP server. The other way round, `kazma mcp` offers Kazma's tools to
+other agents behind the same approval gate, `kazma acp` brings Kazma into your
+editor, and other agents can ask it over A2A once you switch that on; it only
+reads for them.
+→ [Skills, MCP and tools](https://kazma.ai/docs/skills-mcp-and-tools/)
 
 **English and Arabic as equals.** A full Arabic interface laid out right to
 left, text that follows its own language in either interface, Gulf and
@@ -317,7 +343,11 @@ Kuwaiti dialect handling, Arabic OCR and Arabic voice.
 **Runs itself.** A guard that restarts on real failure and rides out a
 database blip, encrypted offsite backups with a daily restore drill, a deep
 health check, and a weekly report of which recovery mechanisms actually fired.
-→ [Disaster recovery](https://kazma.ai/docs/ops/disaster-recovery/)
+When a task stalls or fails, a card in its chat offers to retry or cancel it.
+On Windows, Kazma brings its own container engine, so Docker Desktop is
+optional. Kazma Watch, which you can add on your own Cloudflare account, tells
+you on Telegram when the computer itself stops answering.
+→ [Running work](https://kazma.ai/docs/running-work/) · [Disaster recovery](https://kazma.ai/docs/ops/disaster-recovery/) · [Outside watch](https://kazma.ai/docs/ops/outside-watch/)
 
 Everything, in one list checked against the code: [What Kazma does](docs/FEATURES.md).
 
@@ -392,7 +422,9 @@ The same pages are in this repository under [`docs/docs/guide/`](docs/docs/guide
 `SKIP LOCKED` claims); document metadata and the SQLite stores are
 single-replica. Kazma is built for **one operator per install**: whoever runs
 it has full control and can switch any safeguard off, and the safeguards
-protect you from the agent and the untrusted content it reads. See
+protect you from the agent and the untrusted content it reads.
+[Spaces](https://kazma.ai/docs/spaces/) lets that operator share the install
+with people they know; it doesn't make Kazma a hosted service for strangers. See
 [who Kazma is for](https://kazma.ai/docs/security/threat-model/).
 
 ---
@@ -422,6 +454,7 @@ the committed run logs without an API key.
 | [**Prompt injection: the numbers**](https://kazma.ai/docs/security/prompt-injection/) | The full measurement, the payloads that still land, and a free offline reproduction |
 | [**Threat model**](https://kazma.ai/docs/security/threat-model/) | What each boundary stops and what it does not. Approval is consent, not containment |
 | [**Known gaps**](https://kazma.ai/docs/security/known-gaps/) | Where things stand: open defects, owner decisions and accepted limits, dated, with the evidence |
+| [**Supply chain**](https://kazma.ai/docs/security/supply-chain/) | Every release from 0.21.2 on is signed with Sigstore, with its build provenance (SLSA) and a list of everything inside it (SBOM) |
 
 ---
 
@@ -438,6 +471,7 @@ English and [Arabic](https://kazma.ai/ar/docs/).
 | [Gateways and platforms](https://kazma.ai/docs/gateways-and-platforms/) | [Kazma update](https://kazma.ai/docs/ops/kazma-update/) | [Security and safety](https://kazma.ai/docs/security-and-safety/) |
 | [Slash commands](https://kazma.ai/docs/slash-commands/) | [Diagnosis map](https://kazma.ai/docs/diagnosis-map/) | [What's new](https://kazma.ai/docs/recent-features/) |
 | [What Kazma is](https://kazma.ai/docs/what-is-kazma/) | [Running work](https://kazma.ai/docs/running-work/) | [Engineering inside Kazma](https://kazma.ai/docs/engineering/) |
+| [Spaces](https://kazma.ai/docs/spaces/) | [Outside watch](https://kazma.ai/docs/ops/outside-watch/) | [Skills, MCP and tools](https://kazma.ai/docs/skills-mcp-and-tools/) |
 | [How a turn works](https://kazma.ai/docs/how-a-turn-works/) | [The guard](scripts/service/kazma_guard.py) | [How Kazma handles Arabic](https://kazma.ai/docs/arabic-engineering/) |
 
 ---
@@ -458,8 +492,9 @@ English and [Arabic](https://kazma.ai/ar/docs/).
 ## Development
 
 ```bash
-python scripts/fast_test.py        # the full suite, chunked and crash-tolerant (~10-20 min)
-pytest tests/test_static_gates.py  # the class gates on their own
+python scripts/wt_pytest.py tests/test_static_gates.py  # one test file, while you edit
+python scripts/prepush.py                               # the checks for your change, before you push
+python scripts/fast_test.py                             # the full suite, chunked and crash-tolerant
 ```
 
 Unit, integration, security and browser (Playwright) tests run in CI on every
