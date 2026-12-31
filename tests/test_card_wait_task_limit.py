@@ -13,6 +13,8 @@ from kazma_core.swarm.engine import _STOP_GRACE_S, WATCHDOG_MARGIN_S, SwarmEngin
 from kazma_core.swarm.reliability import TimeoutGuard
 from kazma_core.swarm.wait_clock import bind_deadline, waiting_for_card
 
+from tests._work_clock import WorkClock
+
 
 @pytest.mark.asyncio
 async def test_dispatch_outlasts_its_limit_on_a_card(monkeypatch):
@@ -159,11 +161,24 @@ async def test_broadcast_keeps_answer_when_card_goes_unanswered(monkeypatch):
     engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
     fast = engine.add_worker(WorkerConfig(name="fast", type="in_process"))
     slow = engine.add_worker(WorkerConfig(name="slow", type="in_process"))
-    fast.dispatch = AsyncMock(return_value={"worker": "fast", "status": "success", "output": "answer"})
+    # The 0.3 s counts once both bodies run, not during the breaker-store hop.
+    clock, arrived = WorkClock(monkeypatch), set()
+
+    def note(name: str) -> None:
+        arrived.add(name)
+        if arrived == {"fast", "slow"}:
+            clock.run()
+
+    async def fast_dispatch(*args, **kwargs):
+        note("fast")
+        return {"worker": "fast", "status": "success", "output": "answer"}
+
+    fast.dispatch = fast_dispatch
     task = SwarmTask(prompt="test", workers=["fast", "slow"], timeout=0.3)
     opened = asyncio.Event()
 
     async def wait(*args, **kwargs):
+        note("slow")
         with waiting_for_card():
             opened.set()
             await asyncio.Event().wait()
