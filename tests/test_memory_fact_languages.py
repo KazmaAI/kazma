@@ -47,7 +47,7 @@ def _run(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 
 def _missed(rows: list[dict]) -> list[str]:
-    return [f"told {r['told']} ({r['size']}) asked {r['asked']}: {r['question']} -> {r['shown']}"
+    return [f"told {r['told']} ({r['size']}) asked {r['asked']} for {r['want']}: {r['question']} -> {r['shown']}"
             for r in rows if r["want"] and r["want"] not in r["shown"]]
 
 
@@ -57,6 +57,28 @@ def test_a_fact_told_in_either_language_is_found_in_either(monkeypatch):
     pairs = {(r["told"], r["asked"]) for r in rows if r["want"]}
     assert pairs == {("en", "en"), ("en", "ar"), ("ar", "en"), ("ar", "ar")}
     assert _missed(rows) == []
+
+
+@pytest.mark.parametrize("told", ["en", "ar"])
+def test_lost_allergy_is_still_asked(monkeypatch, told):
+    from kazma_core.memory import belief_extractor
+
+    original = belief_extractor.extract_and_apply_beliefs_sync
+    lost = benchmark.FACT_LANGUAGES["told"][told][3]
+
+    def drop(primary, ops, text, *args, **kwargs):
+        if text != lost:
+            return original(primary, ops, text, *args, **kwargs)
+        return 0
+
+    monkeypatch.setattr(belief_extractor, "extract_and_apply_beliefs_sync", drop)
+    rows = _run(monkeypatch)
+    assert len(rows) == 90
+    assert [(r["told"], r["not_stored"]) for r in rows if r["not_stored"]] == [(told, "allergic_to")] * 2
+    missed = _missed([r for r in rows if r["want"] == "allergic_to"])
+    assert len(missed) == 2 and all("allergic_to" in m for m in missed)
+    assert {r["asked"] for r in rows if r["told"] == told and r["want"] == "allergic_to"
+            and r["want"] not in r["shown"]} == {"en", "ar"}
 
 
 def test_a_word_in_another_sense_shows_no_fact(monkeypatch):
