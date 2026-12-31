@@ -206,7 +206,9 @@ def test_the_sweep_does_not_page_a_fresh_segment_after_a_reset(tmp_path, monkeyp
     'could not translate host name "db.internal"', "No space left on device", "",
 ])
 def test_weekly_backup_keeps_diagnostics_in_the_log(tmp_path, monkeypatch, caplog, diagnostic, lang):
-    monkeypatch.setattr("kazma_ui.i18n.install_language", lambda: lang)
+    from kazma_ui.i18n import set_install_language
+
+    set_install_language(lang)  # the root conftest puts it back
     folder = tmp_path / "wal"
     _plant(folder, NOW - 60)
     _sweep(monkeypatch, {**_record(tmp_path, folder), "bin_dir": str(tmp_path)}, _emptied(), pages := [])
