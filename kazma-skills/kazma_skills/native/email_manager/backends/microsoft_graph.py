@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
+from kazma_skills.native.email_manager.backends._names import MoveRefused, valid_id
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -216,6 +217,8 @@ class MicrosoftGraphBackend:
             return f"/me/mailFolders/{known}/messages"
         if key in ("inbox", "mail", ""):
             return "/me/messages"
+        if not valid_id(folder):
+            raise ProviderRefused("folder is required.")
         # Custom folder name — Graph expects folder id; try displayName filter via well-known path
         return f"/me/mailFolders/{quote(folder, safe='')}/messages"
 
@@ -383,30 +386,61 @@ class MicrosoftGraphBackend:
                 json_body={"destinationId": "deleteditems"},
             )
 
+    async def _next_categories(
+        self, quoted_id: str, add_labels: list[str], remove_labels: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """Read current categories and return ``(updated, existing)``; any read failure refuses."""
+        try:
+            current = await self._request(
+                "GET", f"/me/messages/{quoted_id}", params={"$select": "categories"}
+            )
+            if not isinstance(current, dict) or not isinstance(current.get("categories"), list):
+                raise ProviderRefused("could not read the mail's labels")
+        except ProviderRefused:
+            raise
+        except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
+            raise ProviderRefused(f"could not read the mail's labels: {exc}") from exc
+        existing = [str(c) for c in current["categories"]]
+        drop = {lab.casefold() for lab in remove_labels}
+        updated = [c for c in existing if c.casefold() not in drop]
+        have = {c.casefold() for c in updated}
+        for lab in add_labels:
+            key = lab.casefold()
+            if key not in have:
+                updated.append(lab)
+                have.add(key)
+        return updated, existing
+
     async def categorize(self, req: CategorizeRequest) -> None:
+        if {lab.casefold() for lab in req.add_labels} & {lab.casefold() for lab in req.remove_labels}:
+            raise ProviderRefused("the same label is in both lists")
+        quoted_id = quote(req.message_id, safe="")
         patch: dict[str, Any] = {}
-        if req.mark_read is True:
-            patch["isRead"] = True
-        elif req.mark_read is False:
-            patch["isRead"] = False
-        if req.star is True:
-            patch["flag"] = {"flagStatus": "flagged"}
-        elif req.star is False:
-            patch["flag"] = {"flagStatus": "notFlagged"}
-        if req.add_labels:
-            patch["categories"] = list(req.add_labels)
+        done: list[str] = []
+        if req.mark_read is not None:
+            patch["isRead"] = req.mark_read
+            done.append("marked as read" if req.mark_read else "marked as unread")
+        if req.star is not None:
+            patch["flag"] = {"flagStatus": "flagged" if req.star else "notFlagged"}
+            done.append("starred" if req.star else "star removed")
+        if req.add_labels or req.remove_labels:
+            updated, existing = await self._next_categories(quoted_id, req.add_labels, req.remove_labels)
+            if updated != existing:
+                patch["categories"] = updated
+                done.append("labels")
         if patch:
-            await self._request(
-                "PATCH",
-                f"/me/messages/{quote(req.message_id, safe='')}",
-                json_body=patch,
-            )
+            await self._request("PATCH", f"/me/messages/{quoted_id}", json_body=patch)
         if req.move_to_folder:
-            await self._request(
-                "POST",
-                f"/me/messages/{quote(req.message_id, safe='')}/move",
-                json_body={"destinationId": req.move_to_folder},
-            )
+            try:
+                await self._request(
+                    "POST",
+                    f"/me/messages/{quoted_id}/move",
+                    json_body={"destinationId": req.move_to_folder},
+                )
+            except ProviderRefused as exc:
+                if patch:
+                    raise MoveRefused(done, str(exc)) from exc
+                raise
 
 
 def graph_token_from_env() -> str:

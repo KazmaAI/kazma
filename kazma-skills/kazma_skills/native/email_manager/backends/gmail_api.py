@@ -310,10 +310,18 @@ class GmailApiBackend:
             add.append("STARRED")
         elif req.star is False:
             remove.append("STARRED")
-        for lab in req.add_labels or []:
-            add.append(lab)
-        for lab in req.remove_labels or []:
-            remove.append(lab)
+        add.extend(req.add_labels or [])
+        remove.extend(req.remove_labels or [])
+        if req.move_to_folder:
+            if req.move_to_folder.upper() == "INBOX":  # Google knows its own labels in capitals only
+                add.append("INBOX")
+            else:
+                add.append(req.move_to_folder)
+                remove.append("INBOX")
+        add = list(dict.fromkeys(add))
+        remove = list(dict.fromkeys(remove))
+        if set(add) & set(remove):
+            raise ProviderRefused("the same label is in both lists")
         body: dict[str, Any] = {}
         if add:
             body["addLabelIds"] = add
@@ -324,11 +332,4 @@ class GmailApiBackend:
                 "POST",
                 f"/users/me/messages/{quote(req.message_id, safe='')}/modify",
                 json_body=body,
-            )
-        # move_to_folder as label name best-effort
-        if req.move_to_folder:
-            await self._request(
-                "POST",
-                f"/users/me/messages/{quote(req.message_id, safe='')}/modify",
-                json_body={"addLabelIds": [req.move_to_folder]},
             )
