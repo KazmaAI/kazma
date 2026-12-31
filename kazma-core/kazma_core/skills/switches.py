@@ -21,7 +21,7 @@ import asyncio
 import logging
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from time import monotonic
 from typing import Any
 
@@ -89,6 +89,16 @@ def _state(store, category: str) -> _Switches:
     return _tools_off if category == _TOOL_CATEGORY else _skills_off
 
 
+def _rows(node: dict[str, Any], prefix: str) -> Iterator[tuple[str, Any]]:
+    """A category's settings by their whole key: the store answers them so, the
+    read-only start's copy nested at every dot."""
+    for key, value in node.items():
+        if isinstance(value, dict):
+            yield from _rows(value, f"{prefix}{key}.")
+        else:
+            yield f"{prefix}{key}", value
+
+
 def _refresh(category: str) -> _Switches:
     from kazma_core.config_store import get_config_store
     from kazma_core.db.pg_helpers import store_errors
@@ -102,11 +112,9 @@ def _refresh(category: str) -> _Switches:
         recovering = state.retry_at is not None
     try:
         saved = store.get_category(category)
-        if not any(k.startswith(f"{category}.") for k in saved):  # the read-only start's copy is nested
-            saved = {f"{category}.{a}.{b}": v for a, rest in saved.items() if isinstance(rest, dict)
-                     for b, v in rest.items()}
+        saved = {k.removeprefix(f"{category}."): v for k, v in saved.items()}
         prefix, suffix = (_PREFIX, "") if category == _CATEGORY else ("tools.", ".enabled")
-        off = {k.removeprefix(prefix).removesuffix(suffix) for k, v in saved.items()
+        off = {k.removeprefix(prefix).removesuffix(suffix) for k, v in _rows(saved, f"{category}.")
                if k.startswith(prefix) and k.endswith(suffix) and v is False}
     except store_errors() as exc:
         with _lock:
@@ -182,8 +190,9 @@ def set_skill_enabled(skill_id: str, enabled: bool) -> None:
     store = get_config_store()
     with _writes:
         store.set(_skill_key(skill_id), bool(enabled), category=_CATEGORY)
-        with _lock:
-            _state(store, _CATEGORY).apply(skill_id, enabled)
+        if store is get_config_store():  # not one that was replaced meanwhile
+            with _lock:
+                _state(store, _CATEGORY).apply(skill_id, enabled)
 
 
 def tool_key(name: str) -> str:
