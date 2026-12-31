@@ -79,13 +79,13 @@ def test_activation_asks_the_same_integrity_question(monkeypatch: pytest.MonkeyP
         name="notes", description="d", location=tmp_path / "SKILL.md", scope="user",
         parsed=ParsedSkill(name="notes", description="d", body="Do things."),
     )
-    monkeypatch.setattr(catalog, "activation_integrity",
+    monkeypatch.setattr(catalog, "_activation_integrity",
                         lambda s, warn=True: VerifyResult(ok=False, reason="checksum mismatch"))
     assert "Refusing to load the skill body" in catalog.format_skill_activation(skill)
 
 
 def test_the_report_does_not_log_each_unsigned_skill(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from kazma_core.agent_skills.catalog import activation_integrity
+    from kazma_core.agent_skills.catalog import _activation_integrity
     from kazma_core.agent_skills.discovery import discover_skills
 
     folder = tmp_path / ".agents" / "skills" / "notes-helper"
@@ -94,10 +94,10 @@ def test_the_report_does_not_log_each_unsigned_skill(tmp_path: Path, caplog: pyt
     skill = discover_skills(project_root=tmp_path)["notes-helper"]
 
     with caplog.at_level(logging.WARNING, logger="kazma_core.agent_skills.integrity"):
-        assert activation_integrity(skill, warn=False).signed is False
+        assert _activation_integrity(skill, warn=False).signed is False
     assert not [r for r in caplog.records if "no integrity checksum" in r.getMessage()]
     with caplog.at_level(logging.WARNING, logger="kazma_core.agent_skills.integrity"):
-        activation_integrity(skill)  # activation still says so
+        _activation_integrity(skill)  # activation still says so
     assert [r for r in caplog.records if "no integrity checksum" in r.getMessage()]
 
 

@@ -1815,8 +1815,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Refused at activation",
     },
     "skills.integrity_unchecked": {
-        "ar": "لم يُفحص: يُحمَّل مع تحذير",
-        "en": "Not checked: loads with a warning",
+        "ar": "لم يكتمل فحصها: لا تُحمَّل",
+        "en": "Check not finished: not loaded",
     },
     "ide.new_file_title": {
         "ar": "إنشاء ملف جديد",

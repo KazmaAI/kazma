@@ -301,7 +301,8 @@ list shows the result of that check:
 |---|---|
 | `verified` | Signed by this install's key and unchanged since. Loads. |
 | `unsigned` | Never signed. Loads, with a warning in the log. |
-| `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Not loaded, and left out of the skill list the model sees. |
+| `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Or its install record (`.kazma-install.json`) is damaged: look at the skill or install it again from its source, then `kazma agent-skills sign <folder>` writes a new record. Not loaded, and left out of the skill list the model sees. |
+| `unchecked` | The check itself did not finish. Not loaded, and left out like a refused one. |
 
 | Subcommand | Description |
 |---|---|
