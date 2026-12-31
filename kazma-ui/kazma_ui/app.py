@@ -2056,24 +2056,6 @@ class KazmaAppBuilder:
             logger.debug("[App] lifecycle 'starting' notification failed: %s", e)
 
         try:
-            # The chats' saved steps first: with the database away nothing below starts.
-            from kazma_gateway.stores.checkpoint import create_checkpointer
-
-            try:
-                from kazma_core.db.backend import is_postgres as _is_pg
-                from kazma_core.eventloop import log_running_loop
-
-                log_running_loop(postgres_intended=_is_pg())
-            except Exception:
-                logger.debug("[eventloop] loop identity probe skipped", exc_info=True)
-
-            from kazma_core.paths import checkpoints_db as _cpdb
-
-            opening = asyncio.ensure_future(create_checkpointer(str(_cpdb())))
-            await asyncio.wait({opening})
-            if availability.is_outage(opening.exception()):
-                opening.result()  # raises: the read-only start
-
             # ── Arm deferred checkpoint timeouts ────────────────────────
             # _setup_swarm() (sync, constructor) restores paused HITL
             # pipeline tasks but can't asyncio.create_task their auto-reject
@@ -2155,7 +2137,19 @@ class KazmaAppBuilder:
             except Exception as exc:
                 logger.warning("[App] MCP reconnector failed to start: %s", exc)
 
-            self._checkpointer = opening.result()  # any other failure: what is above runs without it
+            from kazma_gateway.stores.checkpoint import create_checkpointer
+
+            try:
+                from kazma_core.db.backend import is_postgres as _is_pg
+                from kazma_core.eventloop import log_running_loop
+
+                log_running_loop(postgres_intended=_is_pg())
+            except Exception:
+                logger.debug("[eventloop] loop identity probe skipped", exc_info=True)
+
+            from kazma_core.paths import checkpoints_db as _cpdb
+
+            self._checkpointer = await create_checkpointer(str(_cpdb()))
             _saver = getattr(self._checkpointer, "_saver", self._checkpointer)
             logger.info(
                 "[Checkpoint] checkpointer initialized: %s",
@@ -2567,10 +2561,6 @@ class KazmaAppBuilder:
                 from kazma_core.db.pg_helpers import no_other_store_on_refusal
 
                 no_other_store_on_refusal(e, "[Checkpoint]")
-                if availability.is_outage(e):
-                    from kazma_ui.read_only_mode import ReadOnlyStart
-
-                    raise ReadOnlyStart(time.time()) from e
             logger.warning("[Checkpoint] Checkpointer not available: %s", e)
 
         if self.gateway is not None:
@@ -3303,16 +3293,9 @@ class KazmaAppBuilder:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI):
-            from kazma_ui.read_only_mode import ReadOnlyStart, create_read_only_app
-
-            start = None
+            await builder._on_startup()
             try:
-                await builder._on_startup()
-            except ReadOnlyStart as exc:
-                start = exc
-            try:
-                if start is None:
-                    yield
+                yield
             finally:
                 # Shield teardown from lifespan cancellation: on Ctrl+C uvicorn cancels
                 # this task, which would interrupt _on_shutdown mid-await (e.g. during the
@@ -3348,8 +3331,6 @@ class KazmaAppBuilder:
                         [_sd], timeout=_ceiling
                     )
                     if _sd_pending:
-                        if start is not None:
-                            raise TimeoutError("Shutdown exceeded the startup handover budget")
                         logger.error(
                             "[app] Shutdown exceeded %.0fs and is being "
                             "abandoned so the process can exit. Something in "
@@ -3363,15 +3344,11 @@ class KazmaAppBuilder:
                         if exc is not None:
                             raise exc
                 except asyncio.CancelledError:
-                    if start is not None:
-                        raise
                     # The shielded teardown may still be running: say so, not
                     # "completed" (SonarCloud review, 2026-11-16).
                     logger.info("[app] Lifespan cancelled during teardown; the shielded shutdown "
                                 "finishes on its own, bounded by the stop budget")
                 except BaseException as e:  # pragma: no cover - last-resort
-                    if start is not None:
-                        raise
                     logger.warning("[app] Error during lifespan shutdown: %s", e)
                 finally:
                     try:
@@ -3380,21 +3357,6 @@ class KazmaAppBuilder:
                         uninstall_shutdown_signal_hooks()
                     except Exception:  # noqa: BLE001
                         pass
-
-            if start is not None:
-                from kazma_core.db.postgres_pool import reset_postgres_pool
-                from kazma_core.process_exit import call_off_exit_deadline
-                from kazma_core.shutdown import reset_shutdown
-
-                await asyncio.to_thread(reset_postgres_pool)
-                reset_shutdown()
-                call_off_exit_deadline()  # this process goes on, read-only
-                # The factory has returned. Serve the read-only app for every
-                # request and run its own inbox and recovery watch.
-                read_only = create_read_only_app(start)
-                async with read_only.router.lifespan_context(read_only):
-                    app.middleware_stack = read_only
-                    yield
 
         # Attach lifespan after app construction (Starlette/FastAPI)
         self.app.router.lifespan_context = lifespan
