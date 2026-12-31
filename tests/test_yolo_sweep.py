@@ -96,6 +96,29 @@ def test_an_open_window_ends_where_yolo_is_switched_off(threads, monkeypatch, ca
     assert not is_yolo_active(asked) and not is_yolo_active(forgotten)
 
 
+def test_only_a_window_the_switch_ended_is_said(threads, monkeypatch, caplog):
+    """A window that was over before is removed without the line, and with
+    Spaces the line names the chat, not the person the window was for."""
+    cs = get_config_store()
+    over, disabled, chat = threads(), threads(), threads()
+    enable_yolo(over, actor="test", ttl_seconds=60)
+    cs.set(f"yolo.{over}", {**cs.get(f"yolo.{over}"), "expires_at": time.time() - 5}, category="safety")
+    cs.set(f"yolo.{disabled}", {"enabled": False}, category="safety")
+    enable_yolo(chat, actor="test", ttl_seconds=0)
+    member = f"{chat}~sara"
+    cs.set(f"yolo.{member}", cs.get(f"yolo.{chat}"), category="safety")
+    cs.delete(f"yolo.{chat}")
+    monkeypatch.setenv("KAZMA_ALLOW_YOLO", "0")
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="kazma_core.safety.yolo"):
+        assert not is_yolo_active(over) and not is_yolo_active(disabled)
+        purge_expired_yolo()
+    assert not any(_held(tid) for tid in (over, disabled, member))
+    said = [m for m in (r.getMessage() for r in caplog.records) if "YOLO DISABLED" in m]
+    assert not [m for m in said if over in m or disabled in m]
+    assert [m for m in said if chat in m] == [f"[SECURITY] YOLO DISABLED thread={chat} actor=policy"]
+
+
 def test_production_with_yolo_allowed_keeps_the_window(threads, monkeypatch):
     monkeypatch.setenv("KAZMA_PRODUCTION", "1")
     monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")

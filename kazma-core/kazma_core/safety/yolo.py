@@ -233,8 +233,8 @@ def is_yolo_active(thread_id: str | None, person: str | None = None) -> bool:
     """True if this thread has a live YOLO grant (any danger tool) -- for
     *person* once Spaces is enforced (the person bound now when None).
 
-    A window lasts until ``/yolo off``, its end time, or the moment YOLO is
-    switched off for the install (:func:`yolo_allowed`), whichever is first.
+    A window lasts until ``/yolo off``, its end time, or a start with YOLO
+    switched off (:func:`yolo_allowed`), whichever is first.
     """
     if not thread_id:
         return False
@@ -329,13 +329,6 @@ def yolo_status(thread_id: str, person: str | None = None) -> dict[str, Any]:
     if not raw:
         return {"active": False, "thread_id": thread_id}
 
-    # Whoever sets KAZMA_ALLOW_YOLO=0 means now (owner, 2026-12-31): an open
-    # window ends too, one with no end time included.
-    if not yolo_allowed():
-        cs.delete(key)
-        _say_ended_by_policy(thread_id)
-        return {"active": False, "thread_id": thread_id, "expired": True}
-
     # Legacy: a bare True / "true" / 1 from before windows had an end time.
     # It was honoured as active when TTLs arrived (2026-07-21) so running
     # windows kept working -- and so it never ended: on 2026-09-28 one chat
@@ -348,6 +341,13 @@ def yolo_status(thread_id: str, person: str | None = None) -> dict[str, Any]:
             thread_id,
         )
         return {"active": False, "thread_id": thread_id, "expired": True, "legacy": True}
+
+    # Whoever sets KAZMA_ALLOW_YOLO=0 means now (owner, 2026-12-31): an open
+    # window ends too, one with no end time included.
+    if not yolo_allowed():
+        if cs.delete(key) and not _window_ended(raw, time.time()):
+            _say_ended_by_policy(thread_id)
+        return {"active": False, "thread_id": thread_id, "expired": True}
 
     if not isinstance(raw, dict) or not raw.get("enabled"):
         return {"active": False, "thread_id": thread_id}
