@@ -168,6 +168,8 @@ async def test_the_chat_and_the_terminal_keep_the_same_rules(editor, monkeypatch
     editor.worker.ends = "error"
     failed = await _said_by(door)
     assert "did not answer" in failed and KEY not in failed and "layla" not in failed, failed
+    chats = [task.metadata.get("source_thread_id") for task in editor.engine.list_tasks()]
+    assert chats == [None if door == "terminal" else "t1"], "a worker follows the memory choice of its chat"
 
 
 @pytest.mark.parametrize("door", DOORS)

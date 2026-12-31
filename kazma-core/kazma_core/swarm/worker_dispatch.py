@@ -373,6 +373,7 @@ async def dispatch_worker(
 
             async def _do_dispatch():
                 """Run the worker dispatch, honoring per-task workspace + commitment scope."""
+                from kazma_core.agent.tool_builtins.memory import helper_memory
                 from kazma_core.agent.unrestricted import unrestricted_scope
                 from kazma_core.ide.workspace_scope import workspace_scope
                 from kazma_core.safety.commitment.scope import swarm_scope
@@ -397,7 +398,9 @@ async def dispatch_worker(
                 # the task's space and the account that asked for it (S1-15),
                 # so every tool call lands in that space; a task of no space
                 # of this install does not run (resolved before the breaker).
-                with make_scope(), unrestricted_scope(unrestricted):
+                with make_scope(), unrestricted_scope(unrestricted), helper_memory(
+                    _source_chat(context), _source_field(context, "source_turn_uid")
+                ):
                     # Both managers no-op when their token is None, so always wrap.
                     async with workspace_scope(_ws_id), swarm_scope(_scope_token):
                         # The task's text is the user's message for its
