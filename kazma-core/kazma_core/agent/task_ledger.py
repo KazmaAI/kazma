@@ -879,6 +879,7 @@ class TaskLedgerStore:
         reason: str = "forgotten",
         runtime_only: bool = False,
         space_id: str | None = None,
+        before: float | None = None,
     ) -> int:
         """Scrub all content columns of *thread_id*'s ledger row (Forget / abort / delete).
 
@@ -903,11 +904,16 @@ class TaskLedgerStore:
         if not tid or not keys_of_space([tid], space_id=space_id):
             return 0
         where = "WHERE thread_id = ? AND task_id <> ''" if runtime_only else "WHERE thread_id = ?"
+        # A later update cannot remove the forgotten words from an older task.
+        args: list[Any] = [tid]
+        if before is not None:
+            where += " AND (typeof(task_created_at) NOT IN ('real','integer') OR task_created_at <= ?)"
+            args.append(before)
         with self._lock:
             conn = self._connect()
             try:
                 with conn:
-                    held = conn.execute("SELECT child_runs FROM task_ledgers " + where, (tid,)).fetchone()
+                    held = conn.execute("SELECT child_runs FROM task_ledgers " + where, args).fetchone()
                     cur = conn.execute(
                         "UPDATE task_ledgers SET "
                         "status = 'forgotten', goal = '', next_action = '', "
@@ -917,7 +923,7 @@ class TaskLedgerStore:
                         "stop_reason = CASE WHEN task_id <> '' THEN ? ELSE stop_reason END, "
                         "stop_gen = stop_gen + 1, updated_at = ? "
                         + where,
-                        (reason, time.time(), tid),
+                        (reason, time.time(), *args),
                     )
                     scrubbed = int(cur.rowcount or 0)
             finally:
@@ -1349,6 +1355,7 @@ def scrub_ledger_for_forget(
     tenant_id: str | None = None,
     reason: str = "forgotten",
     runtime_only: bool = False,
+    before: float | None = None,
 ) -> int:
     """Single forget/abort/rewind scrub entrypoint for ``task_ledgers.db`` (Spec section 8).
 
@@ -1363,7 +1370,7 @@ def scrub_ledger_for_forget(
     space = tenant_id if tenant_id and tenant_id not in ("*", "all") else None
     count = 0
     for t in keys_of_space(thread_ids, space_id=space):
-        count += store.scrub_thread(t, reason=reason, runtime_only=runtime_only, space_id=space)
+        count += store.scrub_thread(t, reason=reason, runtime_only=runtime_only, space_id=space, before=before)
     if text_matcher is not None:
         count += store.scrub_matching(
             text_matcher,

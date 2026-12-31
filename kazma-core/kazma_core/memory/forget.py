@@ -713,7 +713,7 @@ def _forget_snapshots(keys: list[str], *, turn: int | None, uid: str = "", space
 
     try:
         if turn is None:
-            return forget_thread_snapshots(list(keys), space_id=space)
+            return forget_thread_snapshots(list(keys), space_id=space, before=_TAKEN_BEFORE.get())
         return forget_turn_snapshots(list(keys), int(turn), turn_uid=uid, space_id=space) if int(turn) > 0 else 0
     except (SnapshotStoreError, sqlite3.Error, OSError):
         logger.warning("[forget] the Time Travel steps of %s were NOT deleted", ",".join(keys), exc_info=True)
@@ -735,7 +735,7 @@ def _forget_receipts(keys: list[str], uid: str | None) -> int:
 
     try:
         if uid is None:
-            return sum(forget_thread_receipts(key) for key in dict.fromkeys(keys) if key)
+            return sum(forget_thread_receipts(key, before=_TAKEN_BEFORE.get()) for key in dict.fromkeys(keys) if key)
         return forget_turn_receipts(list(keys), uid)
     except (sqlite3.Error, OSError):
         logger.warning("[forget] the tool receipts of a forgotten %s were NOT removed",
@@ -846,6 +846,7 @@ def _forget_turn_steps(
     # different keys of the chat, and a legacy restore may hold another.
     alive = conn.execute("SELECT 1 FROM episodes WHERE id = ? AND tier != ?", (eid, FORGOTTEN_TIER)).fetchone()
     uid = _OF_TURN.get()
+    before = _TAKEN_BEFORE.get()
     # A turn with an id: every memory of that id, whatever number it was
     # written under (the live write counts the state, reconcile the stored
     # chat). One from before ids: its number and question, never a memory
@@ -870,9 +871,15 @@ def _forget_turn_steps(
             "INSERT OR IGNORE INTO memory_forgotten "
             "(tenant_id, session_key, turn_number, question_sha, episode_id, forgotten_at, turn_uid) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(owner, k, turn, sha, eid, now, uid) for k in keys],
+            [(owner, k, turn, sha, eid, now if before is None else before, uid) for k in keys],
         )
     texts = _memory_texts(conn, ids)
+    if before is not None and ids:
+        # The V1 copy checks read the time as a float, including on a
+        # tombstone. Use zero for an unreadable time only on rows taken.
+        conn.executemany(
+            "UPDATE episodes SET created_at = 0 WHERE tenant_id = ? AND id = ? "
+            "AND typeof(created_at) NOT IN ('real','integer')", [(owner, one) for one in ids])
     turns = v1_copies.turns_of(conn, ids)
     for one in ids:
         _tombstone(conn, one, now=now, by=by)
@@ -884,7 +891,7 @@ def _forget_turn_steps(
     # What the turn changed or put to the user (memory/changes.py).
     from kazma_core.memory import changes
 
-    changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_TAKEN_BEFORE.get(),
+    changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_taken_before(),
                         spared_shas=_SPARED.get(), uid=_OF_TURN.get())
     # Every memory of the turn now forgotten -- also copies an earlier forget
     # tombstoned, if it was cut short before their summaries were emptied.
@@ -910,7 +917,7 @@ def _forget_turn_steps(
     # run again by the next pass.
     from kazma_core.skills.self_improvement import forget_lessons_from
 
-    lessons = forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid)
+    lessons = forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid, before=_TAKEN_BEFORE.get())
     if keys:
         from kazma_core.agent.task_ledger import scrub_ledger_for_forget
         from kazma_core.agent.task_runtime_config import task_runtime_enabled
@@ -919,6 +926,7 @@ def _forget_turn_steps(
             thread_ids=keys,
             tenant_id=owner,
             reason="forgotten",
+            before=before,
             runtime_only=not task_runtime_enabled(),
         )
     # What the first memory system kept of the turn (memory/v1_copies.py). A
@@ -993,6 +1001,18 @@ def replay_turn(conn: sqlite3.Connection, entry: Any) -> None:
     """Apply a journaled forget of one turn to *conn* (a restored copy may
     hold the turn, its ledger rows, or neither). Raises when a step fails.
     Only that question's facts, notes and changes of the number go."""
+    # A legacy number can belong to another turn now. Bound the lookup
+    # before computing which other questions share it.
+    if _TAKEN_BEFORE.get() is not None:
+        return _replay_named_turn(conn, entry)
+    token = _TAKEN_BEFORE.set(float(entry.at))
+    try:
+        _replay_named_turn(conn, entry)
+    finally:
+        _TAKEN_BEFORE.reset(token)
+
+
+def _replay_named_turn(conn: sqlite3.Connection, entry: Any) -> None:
     from kazma_core.memory import forget_journal
 
     owner = space_of_record(entry.tenant_id)
@@ -1061,12 +1081,12 @@ def _replay_turn(conn: sqlite3.Connection, entry: Any) -> None:
     reopened = _reopen_replaced(conn, tenant_id=owner, keys=keys, turn=turn)
     from kazma_core.memory import changes
 
-    changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_TAKEN_BEFORE.get(),
+    changes.forget_turn(conn, tenant_id=owner, keys=keys, turn=turn, before=_taken_before(),
                         spared_shas=_SPARED.get(), uid=_OF_TURN.get())
     conn.commit()
     from kazma_core.skills.self_improvement import forget_lessons_from
 
-    forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid)
+    forget_lessons_from(keys, turn, tenant_id=owner, turn_uid=uid, before=_TAKEN_BEFORE.get())
     _after_facts(conn, owner=owner, changed=[*facts, *days, *reopened], keys=keys, turn=turn)
 
 
@@ -1208,8 +1228,8 @@ def _legacy_turn_rows(conn: sqlite3.Connection, *, owner: str, keys: list[str], 
     before = _TAKEN_BEFORE.get()
     return conn.execute(
         f"SELECT id, user_text FROM episodes WHERE tenant_id = ? AND turn_number = ? "
-        f"AND tier != ? AND session_id IN ({marks}) AND created_at <= ?{_NO_UID_SQL.format(_EPISODE_TURN_UID)}",
-        (owner, turn, FORGOTTEN_TIER, *keys, before if before is not None else float("inf")),
+        f"AND tier != ? AND session_id IN ({marks}){_THROUGH_CREATED}{_NO_UID_SQL.format(_EPISODE_TURN_UID)}",
+        (owner, turn, FORGOTTEN_TIER, *keys, before),
     ).fetchall()
 
 
@@ -1244,7 +1264,7 @@ def _legacy_copy_time(conn: sqlite3.Connection, eid: str, uid: str, *, tenant_id
     ).fetchone()
     if not _SPARED.get() and not (row and turn_copy_of(row[1])[0]):
         return None
-    return float(row[0]) if row and row[0] is not None else float("-inf")
+    return float(row[0]) if row and isinstance(row[0], (int, float)) else float("-inf")
 
 
 def _of_question_sql(expr: str) -> tuple[str, list[Any]]:
@@ -1302,12 +1322,31 @@ _ARCHIVED_TURN_UID = (
 _NO_UID_SQL = " AND {} = ''"
 
 
-#: While a journaled rewind is applied: only memories made before it (its
+#: While a journaled forget or rewind is applied: only memories made before it (its
 #: time). Applied late -- the memory database was locked when the rewind ran
 #: -- the chat may have gone on, and its new turns reuse the rewound turn
 #: numbers; a positional lookup without this bound would forget them (FA-102).
 _TAKEN_BEFORE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "kazma_forget_taken_before", default=None)
+
+# Only a readable, strictly later stamp survives. A NULL bound takes everything.
+_THROUGH = " AND (typeof({0}) NOT IN ('integer','real') OR ({0} > ?) IS NOT TRUE)"
+_THROUGH_CREATED = _THROUGH.format("created_at")
+_THROUGH_FACT = _THROUGH.format("ingested_at")
+_THROUGH_ARCHIVE = _THROUGH.format("json_extract(original_belief_json, '$.ingested_at')")
+
+
+def _taken_before() -> float | None:
+    """The time bound of what is read now. None for a turn with an id: the id
+    names what the turn left, also what a pass that had read it wrote later."""
+    return None if _OF_TURN.get() else _TAKEN_BEFORE.get()
+
+
+def _later(stamp: Any, before: float | None) -> bool:
+    try:
+        return before is not None and before < float(stamp) < float("inf")
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _forget_turn_facts(
@@ -1337,7 +1376,7 @@ def _forget_turn_facts(
         sql += " AND (ingested_at <= ? OR valid_from <= ?)"
         params += [before, before]
     elif before is not None:
-        sql += " AND ingested_at <= ?"
+        sql += _THROUGH_FACT
         params.append(before)
     clause, more = _of_question_sql(_FACT_TURN_SHA)
     rows = conn.execute(sql + clause, params + more).fetchall()
@@ -1395,7 +1434,7 @@ def _forget_chat_facts(
     if tenant_id is not None:
         sql += " AND tenant_id = ?"
         params.append(tenant_id)
-    return _forget_fact_rows(conn, conn.execute(sql, params).fetchall(), now=now)
+    return _forget_fact_rows(conn, conn.execute(sql + _THROUGH_FACT, [*params, _TAKEN_BEFORE.get()]).fetchall(), now=now)
 
 
 #: What a forgotten fact keeps of its metadata: where it came from, never
@@ -1487,10 +1526,8 @@ def _forget_archived_facts(
     if tenant_id is not None:
         sql += " AND tenant_id = ?"
         params.append(tenant_id)
-    before = _TAKEN_BEFORE.get() if not uid else None
-    if before is not None:
-        sql += " AND CAST(json_extract(original_belief_json, '$.ingested_at') AS REAL) <= ?"
-        params.append(before)
+    sql += _THROUGH_ARCHIVE
+    params.append(_taken_before())
     return _scrub_archived_rows(conn, conn.execute(sql, params).fetchall(), now=now)
 
 
@@ -1523,13 +1560,13 @@ def _scrub_archived_rows(conn: sqlite3.Connection, rows: list[Any], *, now: floa
 def _given_by(keys: list[str], turn: int | None, until: _LedgerUntil | None) -> Callable[[dict[str, Any]], bool]:
     """Whether a source (``session``, ``turn``, ``at``) is the forgotten turn
     -- with *turn* None, the chat -- as far as *until* reaches."""
-    held, before = set(keys), _TAKEN_BEFORE.get()
+    held, before = set(keys), _taken_before()
     if until:
         before = until.forgotten_at if until.reused else None
     uid = _OF_TURN.get()
 
     def given(source: dict[str, Any]) -> bool:
-        if str(source.get("session") or "") not in held:
+        if str(source.get("session") or "") not in held or _later(source.get("at"), before):
             return False
         if turn is not None and (uid or source.get(TURN_UID)):
             # A turn's id names it alone: a source with another id, or none,
@@ -1537,7 +1574,7 @@ def _given_by(keys: list[str], turn: int | None, until: _LedgerUntil | None) -> 
             return str(source.get(TURN_UID) or "") == uid
         if turn is not None and (int(source.get("turn") or 0) != turn or not _of_question(source)):
             return False
-        return before is None or float(source.get("at") or 0) <= before
+        return True
 
     return given
 
@@ -1871,6 +1908,8 @@ def _scrub_queue(ops: sqlite3.Connection, *, keys: list[str], turn: int | None, 
     n = 0
     for r in ops.execute(sql, params).fetchall():
         payload = json.loads(r[1])
+        if _later(payload.get("at"), _taken_before()):
+            continue
         if not (payload.get("user_text") or payload.get("assistant_text")):
             continue
         payload.update(user_text="", assistant_text="", forgotten=True)
@@ -1999,8 +2038,9 @@ def _source_fact_ids(
         arch_sql += " AND tenant_id = ?"
         live_params.append(tenant_id)
         arch_params.append(tenant_id)
-    ids = [str(r[0]) for r in conn.execute(live_sql, live_params).fetchall()]
-    ids += [str(r[0]) for r in conn.execute(arch_sql, arch_params).fetchall()]
+    before = _taken_before()
+    ids = [str(r[0]) for r in conn.execute(live_sql + _THROUGH_FACT, [*live_params, before])]
+    ids += [str(r[0]) for r in conn.execute(arch_sql + _THROUGH_ARCHIVE, [*arch_params, before])]
     return list(dict.fromkeys(ids))
 
 
@@ -3087,6 +3127,8 @@ def forget_chat(
     said: list[Any] = []  # the words of its turns; a replay has none, and needs none (v1_copies)
     if turns is None:
         said = _chat_turns(key, keys, tenant_id=caller)
+        if at is not None:
+            said = [row for row in said if not _later(row[2], at)]
         turns = [(turn, question_sha(question), uid) for turn, question, _when, uid in said]
         turns = list(dict.fromkeys(turns))
     seq = None
@@ -3097,6 +3139,7 @@ def forget_chat(
                                     detail=forget_journal.chat_detail(keys, turns))
     own = conn is None
     conn = conn or _open()
+    cutoff = _TAKEN_BEFORE.set(at)
     try:
         when = time.time() if at is None else float(at)
         conn.executemany(
@@ -3111,8 +3154,8 @@ def forget_chat(
         ids = [
             str(r[0])
             for r in conn.execute(
-                f"SELECT id FROM episodes WHERE session_id IN ({marks}) AND tier != ?{scope}",
-                (*keys, FORGOTTEN_TIER, *(() if every else (caller,))),
+                f"SELECT id FROM episodes WHERE session_id IN ({marks}) AND tier != ?{scope}{_THROUGH_CREATED}",
+                (*keys, FORGOTTEN_TIER, *(() if every else (caller,)), at),
             ).fetchall()
         ]
         facts = taken_back = 0
@@ -3155,7 +3198,7 @@ def forget_chat(
         # What the chat changed or put to the user (memory/changes.py).
         from kazma_core.memory import changes
 
-        changes.forget_chat(conn, tenant_id=owner, keys=keys)
+        changes.forget_chat(conn, tenant_id=owner, keys=keys, before=at)
         if notes:
             from kazma_core.memory.topic_summaries import on_turns_forgotten
 
@@ -3180,13 +3223,14 @@ def forget_chat(
             thread_ids=keys,
             tenant_id=caller,
             reason="forgotten",
+            before=at,
             runtime_only=not task_runtime_enabled(),
         )
         # Every lesson the chat taught, a turn with no memory of its own
         # included (roadmap theme 5); before the entry is marked applied.
         from kazma_core.skills.self_improvement import forget_lessons_from
 
-        lessons += forget_lessons_from(keys, None, tenant_id=owner)
+        lessons += forget_lessons_from(keys, None, tenant_id=owner, before=at)
         from kazma_core.memory import forget_journal
 
         forget_journal.mark_applied(conn, seq)
@@ -3200,6 +3244,7 @@ def forget_chat(
                 "facts_forgotten": facts + len(chat_facts), "days_taken_back": taken_back + len(days), "chat_keys": keys,
                 "lessons_removed": lessons, "snapshots_deleted": snapshots, "receipts_deleted": receipts}
     finally:
+        _TAKEN_BEFORE.reset(cutoff)
         if own:
             conn.close()
 
@@ -3670,8 +3715,6 @@ def _chat_notes(
     if tenant_id is not None:
         sql += " AND tenant_id = ?"
         params.append(tenant_id)
-    before = _TAKEN_BEFORE.get() if not uid else None
-    if before is not None:
-        sql += " AND created_at <= ?"
-        params.append(before)
+    sql += _THROUGH_CREATED
+    params.append(_taken_before())
     return [str(r[0]) for r in conn.execute(sql, params).fetchall()]
