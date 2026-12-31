@@ -43,6 +43,7 @@ user corrects their own facts. Agent writes are screened for injection first
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from kazma_core.memory.own_words import is_plain, own_words
@@ -133,6 +134,9 @@ def home_statement(message: str) -> str:
     return message
 
 
+_IT_IS_IN = re.compile(r"\s*(?:it(?:['’]s| is) (?:in|at)|و?ه[وي] في)\b", re.IGNORECASE)
+
+
 def home_context(message: str, value: str) -> bool:
     """On a clean turn, keep labels and residence wording even in fragments."""
     from kazma_core.memory.belief_extractor import _HOME_TERMS, supports_home
@@ -146,7 +150,7 @@ def home_context(message: str, value: str) -> bool:
         tokens = _TOKEN_RE.findall(clause)
         # "I live in a small flat. It's in Doha."
         living = (any(_plain_word(t, _HOME_TERMS) for t in tokens)
-                  or living and _fold(tokens[0] if tokens else "") in {"it", "it's", "هو", "هي", "وهو", "وهي"})
+                  or living and _IT_IS_IN.match(clause))
         if living:
             context.append(clause)
         label, _, tail = clause.rpartition(":")

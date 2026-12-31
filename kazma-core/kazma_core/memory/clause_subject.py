@@ -354,7 +354,7 @@ def is_a_person_noun(word: str) -> bool:
 
 
 #: Small words between a negation and what it denies: "not to the milk".
-_BEFORE_OBJECT = frozenset({"to", "in", "at", "from", "on", "of", "the", "a", "an", "any", "من", "في", "علي", "عن", "اي"})
+_BEFORE_OBJECT = frozenset({"to", "in", "at", "from", "on", "of", "the", "a", "an", "any", "من", "في", "علي", "الي", "عن", "اي"})
 
 
 def fact_statement(message: str | None, value: str, subject: str, predicate: str) -> str:
@@ -393,7 +393,7 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
             if not all(flags) and not (asks_to_remember(sentence) or memory_work(sentence, bulk=False)[1]):
                 sentence = " ".join(t for t, ok in zip(raw, flags, strict=True) if ok) + "."
             kept.append(sentence)
-        stated = re.sub(r"(?i)\bnot just\b", "", "".join(kept))  # "tea, not just coffee": both
+        stated = re.sub(r"(?i)(?<=, )not just\b", "", "".join(kept))  # "tea, not just coffee": both
         if not holds(stated):
             return "asked"
         affirmed = _affirmed(stated)
@@ -451,10 +451,12 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
                 together = (named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
                             or link == "with" and named[at] == SPEAKER
                             or link == "and" and words[at - 1] in {"i", "we"})
-            # "the meeting with Ahmed is at nine" isn't about Ahmed.
-            if (named[i] is None and prev not in {"with", "for", "to", "about", "مع", "عن", "الي"}
-                    and not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token))):
-                person = True
+            if not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token)):
+                # "the meeting with Ahmed is at nine" isn't about Ahmed.
+                person = person or named[i] is None and prev not in {"with", "مع"}
+                together = together and introduced  # "with my brother Omar", but not "and Sara works at ..."
+            if token in _PUNCTUATION or words[i] in {"who", "whose"}:
+                together = False
             person = person and token not in _PUNCTUATION
         else:
             wrong = named[i] == SPEAKER
