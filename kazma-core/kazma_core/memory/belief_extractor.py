@@ -1525,10 +1525,11 @@ def _about_a_person(clean: dict[str, Any]) -> tuple[bool, str]:
     return _person(subject) or _person(value), probe
 
 
-def _may_be_told(value: str, user_text: str, *before: str) -> bool:
+def _may_be_told(value: str, user_text: str, before: str) -> bool:
     """Whether what Kazma's reply holds may still be what the person told:
     their message tells something, which the reply can put in other words
-    ("I ran 42 km": "a marathon"), or this turn or the one *before* names it."""
+    ("I ran 42 km": "a marathon") or which confirms it ("Yes, yesterday"),
+    or this message or the one *before* names it."""
     from kazma_core.memory.clause_subject import _TOKEN_RE, asserted
     from kazma_core.memory.event_text import mentions_value, own_text
     from kazma_core.memory.held_facts import _in_another_alphabet
@@ -1536,7 +1537,7 @@ def _may_be_told(value: str, user_text: str, *before: str) -> bool:
     if any(asserted(_TOKEN_RE.findall(own_words(user_text)))):
         return True
     return any(text and (mentions_value(value, text) or _in_another_alphabet(value, own_text(text)))
-               for text in (user_text, *before))
+               for text in (user_text, before))
 
 
 def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats: dict[str, Any],
@@ -1556,9 +1557,9 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     this turn's (*answer_text*) or the turn before's (*previous*: its message
     and reply; ``outside_source.text_holds``). A value neither holds is the
     model's reading of the user's own words ("I'm diabetic": diabetes), filed
-    as before. An event, or a fact about another member, that this turn's
-    reply holds is asked :func:`_may_be_told` ("Where did I travel?" "You
-    visited Rome." tells none). Asked on a turn that read no outside text (a stamped turn is
+    as before. An event, or a fact about another member, is asked
+    :func:`_may_be_told` ("Where did I travel?" "You visited Rome." tells
+    none). Asked on a turn that read no outside text (a stamped turn is
     :func:`_outside_method`'s); the quick pass reads the user's words only,
     and is not asked."""
     from kazma_core.memory.event_text import is_event_name
@@ -1574,13 +1575,11 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     before, before_answer = previous or ("", "")
     if (clean.get("event") or (clean.get("predicate_type") == "set" and is_event_name(clean["predicate"]))
             or is_member_entry(clean["subject"]) or is_member_entry(clean["object"])):
-        if not text_holds(probe, answer_text, names=names) or _may_be_told(probe, user_text, before, before_answer):
-            return method
+        told = _may_be_told(probe, user_text, before)
     else:
-        if any(users_words_hold(probe, text, names=names, most=True) for text in (user_text, before)):
-            return method
-        if not any(text_holds(probe, text, names=names) for text in (answer_text, before_answer)):
-            return method
+        told = any(users_words_hold(probe, text, names=names, most=True) for text in (user_text, before))
+    if told or not any(text_holds(probe, text, names=names) for text in (answer_text, before_answer)):
+        return method
     stats["not_the_users_words"] = stats.get("not_the_users_words", 0) + 1
     return None
 
@@ -1937,8 +1936,10 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     checks = _source_checks(clean, people, filed)
     if not (_answers_where(clean, user_text, previous) and users_words_hold(clean["object"], user_text, names=names)):
         for fields in checks:
-            method = (_outside_method(clean | fields, method, user_text, stats, outside, names=names)
-                      or (OUTSIDE_TEXT if _retold(clean | fields, user_text, people) else None))
+            retold = _retold(clean | fields, user_text, people)
+            method = _outside_method(clean | fields, method, user_text, {} if retold else stats, outside, names=names)
+            if method is None and retold:
+                method = OUTSIDE_TEXT
             if method is None:
                 return None
     _read_days(clean, now or None, user_text)  # 0: told at no known time

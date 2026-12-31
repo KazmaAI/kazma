@@ -42,6 +42,10 @@ def test_events_need_more_than_the_reply(mem, predicate, value, message, reply):
     stats = _tell(mem, event(predicate, value, None), message, reply)
     assert mem.facts() == []
     assert stats["not_the_users_words"] == stats["rejected"] == 1
+    # The answer to one question is no source for the next one.
+    for again in (reply, "Anything else?"):
+        _tell(mem, event(predicate, value, None), message, again, previous=(message, reply))
+        assert mem.facts() == []
 
 
 @pytest.mark.parametrize(("claim", "message", "reply", "previous"), [
@@ -129,8 +133,9 @@ def test_members_keep_the_speakers_spelling_and_source(mem, team, page, method, 
     ("Acme", "employs", "Sara", "سارة تشتغل في أكمي", "تمام", True),
 ])
 def test_what_a_member_tells_is_kept(mem, team, subject, predicate, value, message, reply, page):
-    _tell(mem, event(predicate, value, None, subject=subject), message, reply, page=page)
+    stats = _tell(mem, event(predicate, value, None, subject=subject), message, reply, page=page)
     assert mem.facts("object", "extraction_method") == [(value, "outside_text" if page else "llm_inferred")]
+    assert "outside_text" not in stats  # counted only when dropped
 
 
 @pytest.mark.parametrize("page", [False, True])
