@@ -57,6 +57,54 @@ def _switch(client, enabled: bool) -> None:
     assert resp.status_code == 200
 
 
+async def test_failed_first_read_refuses_writes_until_recovery(monkeypatch, caplog):
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.config_store import get_config_store
+
+    now, reads, ran = 100, [], []
+    registry = LocalToolRegistry(include_builtins=False)
+
+    def read(category):
+        reads.append((category, asyncio._get_running_loop()))
+        if category == "skills":
+            return {}
+        if now < 105:
+            raise RuntimeError("settings unavailable")
+        return {"tools.memory_store.enabled": False, "tools.send_message.enabled": False}
+
+    async def write():
+        ran.append("write")
+        return "saved"
+
+    async def clock():
+        return "noon"
+
+    for name in ("memory_store", "send_message", "save_proposal"):
+        registry.register_function(name, write)
+    monkeypatch.setitem(switches._skill_of, "send_message", "native:chat_platform_dispatcher")
+    registry.register_function(TOOL, clock)
+    monkeypatch.setattr(await asyncio.to_thread(get_config_store), "get_category", read)
+    monkeypatch.setattr(switches, "monotonic", lambda: now, raising=False)
+    caplog.set_level("INFO", logger=switches.__name__)
+    result = await registry.execute("memory_store", {})
+    assert ran == []
+    assert result["is_error"] and result["refused"] and "try again" in result["content"].lower()
+    now += 4
+    assert "try again" in (await registry.execute("send_message", {}))["content"].lower()
+    assert (await registry.execute(TOOL, {}))["content"] == "noon"
+    built = await asyncio.to_thread(registry.get_tool_definitions)
+    assert _names(await asyncio.to_thread(switches.offered, built)) == set(registry._tools)
+    assert reads == [("tools", None), ("skills", None)]
+    now += 1
+    for name in ("memory_store", "send_message"):
+        result = await registry.execute(name, {})
+        assert result["refused"] and f"'{name}' is switched off" in result["content"]
+    assert ran == []
+    assert not (await registry.execute("save_proposal", {}))["is_error"]
+    assert ran == ["write"] and reads == [("tools", None), ("skills", None), ("tools", None)]
+    assert caplog.text.count("switches readable again") == 1
+
+
 def test_a_tool_switched_off_is_neither_offered_nor_run(client):
     registry = _registry()
     built = registry.get_tool_definitions()  # what a graph holds from its build

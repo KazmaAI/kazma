@@ -84,15 +84,84 @@ def test_the_old_key_was_written_and_never_read(registry, monkeypatch):
 @pytest.fixture
 def client(monkeypatch) -> TestClient:
     from fastapi.templating import Jinja2Templates
+    from jinja2 import ChoiceLoader, DictLoader
 
-    import kazma_ui.i18n  # noqa: F401 -- template globals
+    import kazma_ui.i18n
     from kazma_ui import skills_ui
 
     monkeypatch.setattr("kazma_ui.auth.admin_decision", lambda request: "ok")
     app = FastAPI()
     templates = Jinja2Templates(directory="kazma-ui/kazma_ui/templates")
+    templates.env.loader = ChoiceLoader([DictLoader({"base.html": "{% block content %}{% endblock %}"}),
+                                         templates.env.loader])
+    templates.env.globals["t"] = kazma_ui.i18n.t
     app.include_router(skills_ui.create_skills_router(agent=None, templates=templates))
     return TestClient(app)
+
+
+@pytest.mark.parametrize(("lang", "words"), [("en", "which skills"), ("ar", "تعذّر على كاظمه")])
+def test_unknown_skills_are_reported(client, registry, lang, words, monkeypatch):
+    from kazma_ui.i18n import set_install_language
+
+    def read(category):
+        if category == "skills":
+            raise RuntimeError("locked")
+        return {}
+
+    set_install_language(lang)
+    monkeypatch.setattr(get_config_store(), "get_category", read)
+    for path in ("/api/skills", "/skills"):
+        response = client.get(path)
+        assert response.status_code == 503 and words in response.text
+    assert "browser_extract_text" in _names(registry)
+    registry._tools["core_plain"].skill_id = "native:browser_automation"
+    result = asyncio.run(registry.execute("core_plain", {}))
+    assert result["refused"] and "حاول" in result["content"]
+    switches.set_skill_enabled("native:browser_automation", False)
+    assert "browser_extract_text" not in _names(registry)
+    assert switches.load_switches() is None
+
+
+def test_failed_refresh_keeps_last_read_until_store_changes(monkeypatch):
+    from unittest.mock import Mock
+
+    store = get_config_store()
+    read = Mock(side_effect=[{"skills.enabled.a": False}, RuntimeError("locked")])
+    monkeypatch.setattr(store, "get_category", read)
+    assert switches.load_switches() == {"a"}
+    switches._skills_off.retry_at = 0  # mark the same store due again
+    assert switches.load_switches() == {"a"}
+    assert not switches.is_skill_enabled("a") and read.call_count == 2
+    other = Mock()
+    other.get_category.return_value = {}
+    monkeypatch.setattr("kazma_core.config_store._config_store", other)
+    assert switches.load_switches() == frozenset()
+
+
+def test_slow_read_allows_calls_and_keeps_concurrent_toggle(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, finish = Event(), Event()
+    reads = []
+
+    def read(category):
+        reads.append(category)
+        started.set()
+        assert finish.wait(5)
+        return {"tools.other.enabled": False}
+
+    monkeypatch.setattr(get_config_store(), "get_category", read)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(switches.load_tool_switches)
+        try:
+            assert started.wait(5)
+            assert switches._is_tool_enabled("other") is None
+            switches.set_tool_enabled("current_datetime", False)
+            assert switches._is_tool_enabled("current_datetime") is False
+        finally:
+            finish.set()
+        assert first.result() == {"other", "current_datetime"} and reads == ["tools"]
 
 
 def test_the_page_toggle_is_applied_and_listed(client):
