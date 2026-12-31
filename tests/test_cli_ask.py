@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+from copy import deepcopy
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -323,6 +327,113 @@ class TestRunAsk:
         r = await run_ask("x", AskOptions(stream=False), on_event=lambda e: None)
         assert r.ok is True
         assert r.streamed is False
+
+
+@pytest.mark.parametrize("surface", ["json", "editor"])
+def test_running_calls_match_their_cards(monkeypatch, capsys, tmp_path, surface):
+    from kazma_cli.ask import run
+    from kazma_core import agent_runner
+    from kazma_core.agent import graph_builder, turn
+    from kazma_core.cli import ask
+    from kazma_core.safety import hitl
+
+    path = r"C:\work\قائمة.txt"
+    url = "https://demo:sample-pass@example.test"
+    bearer = "Bearer mock-credential-123456789"
+    patch = {"path": "ملاحظات.txt", "old_string": url, "new_string": "نص\u202e" + bearer}
+    calls = [
+        ("file_write", {"path": path, "content": "سطر\r\n" + url}),
+        ("file_apply_patch", patch),
+        ("file_apply_patch_set", {"patches": [patch, {"path": bearer, "patch": "+سطر\n"}]}),
+        ("shell_exec", {"command": f"echo '{bearer}'"}),
+        ("read_url", {"url": url, "headers": {"X-Api-Key": "sample-header"}}),
+        ("mcp__demo__read", {"client_secret": "sample-named", "id": url}),
+        ("file_write", {"path": path, "content": "حليب، خبز\n"}),
+        ("mcp__demo__list", {"limit": 3, "terms": ["سلام", "hello", 2, True, None]}),
+    ]
+    original = deepcopy(calls)
+    pending = iter(calls)
+    ran = []
+    result = {"content": "echo " + bearer}
+    agent = Mock()
+
+    async def execute(name, args):
+        ran.append((name, args))
+        return result
+
+    async def step(*, graph, thread_id, state, **kwargs):
+        if hasattr(state, "resume"):
+            assert state.resume["approved"]
+            assert await graph.execute(*calls[len(ran)]) is result
+        call = next(pending, None)
+        card = {"tool": call[0], "args": call[1]} if call else None
+        return turn.TurnResult(thread_id, interrupt_payload=card)
+
+    agent.tools.execute = execute
+    monkeypatch.setattr(ask, "_boot_env", lambda **kw: None)
+    monkeypatch.setattr(agent_runner, "load_config", dict)
+    monkeypatch.setattr(agent_runner, "KazmaAgent", lambda config: agent)
+    monkeypatch.setattr(hitl, "get_hitl_config", lambda raw: {"enabled": False})
+    monkeypatch.setattr(graph_builder, "build_supervisor_graph", lambda **kw: kw["tool_executor"])
+    monkeypatch.setattr(turn, "run_agent_turn", step)
+    monkeypatch.setattr("kazma_core.tools.code_exec.jail_note_for_tool", lambda name: "")
+    if surface == "json":
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdin.readline", lambda: "y\n")
+        assert run(["--json", "hello"]) == 0
+        wire = capsys.readouterr().out
+        events = list(map(json.loads, wire.splitlines()))
+        shown = [e["args"] for e in events if e["event"] == "tool_start"]
+        cards = [e["args"] for e in events if e["event"] == "hitl"]
+        answers = [e["text"] for e in events if e["event"] == "tool_end"]
+    else:
+        out = io.StringIO()
+        rpc = ask._JsonRpcStdio(io.StringIO(), out)
+        rpc.call = AsyncMock(return_value={"optionId": "allow-once"})
+        asyncio.run(ask._acp_run_prompt(rpc, AcpSessionState(), sid="s", prompt="hello",
+                                        msg_id=1, yolo=False, workspace=str(tmp_path)))
+        wire = out.getvalue()
+        updates = [m["params"]["update"] for m in map(json.loads, wire.splitlines()) if "params" in m]
+        running = [u for u in updates if u["status"] == "in_progress"]
+        approvals = [u for u in updates if u["status"] == "pending"]
+        shown = [u["rawInput"] for u in running]
+        cards = [u["rawInput"] for u in approvals]
+        answers = [u["content"][0]["content"]["text"] for u in updates if u["status"] == "completed"]
+        for live, card in zip(running, approvals, strict=True):
+            assert live["locations"] == card["locations"]
+            if live["kind"] == "edit":
+                assert live["content"] == card["content"]
+        assert running[-2]["content"] == acp_tool_call_content(*calls[-2], workspace=str(tmp_path))
+        assert running[-2]["locations"] == [{"path": running[-2]["content"][0]["path"]}]
+    assert ran == original
+    assert all(real is args for (_, real), (_, args) in zip(ran, calls, strict=True))
+    assert shown == [ask._approval_args(*call) for call in original] == cards
+    assert shown[-2:] == [args for _, args in original[-2:]]
+    assert "⟨U+202E⟩" in wire
+    assert len(answers) == len(calls) and all(text.startswith("echo ") for text in answers)
+    for secret in ("sample-pass", "sample-header", "mock-credential-123456789", "sample-named"):
+        assert secret not in wire
+    assert result["content"] == "echo " + bearer
+
+
+@pytest.mark.asyncio
+async def test_unreadable_arguments_still_run():
+    from kazma_core.cli import ask
+
+    events = []
+    inner = Mock(execute=AsyncMock(return_value={"content": "done"}))
+
+    class Unreadable(dict):
+        def items(self):
+            raise RuntimeError("private details")
+
+    for args in ({"id": object()}, {"nested": Unreadable(value="private")}):
+        events.clear()
+        await ask._EmittingExecutor(inner, events.append).execute("example", args)
+        assert inner.execute.await_args.args[1] is args
+        start, end = events
+        assert start["tool"] == "example" and start["args"] == {}
+        assert start["tool_id"] == end["tool_id"] and end["text"] == "done"
 
 
 class TestCliWrapper:

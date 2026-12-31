@@ -648,6 +648,21 @@ def _emit(on_event: Callable[[dict[str, Any]], Any] | None, event: dict[str, Any
         logger.debug("[ask] on_event failed", exc_info=True)
 
 
+async def _event_args(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The arguments as the call's approval card shows them; ``{}`` when they
+    can't be written out. The call itself runs all the same."""
+    def shown() -> dict[str, Any]:
+        args = _approval_args(name, arguments or {})
+        json.dumps(args)
+        return args
+
+    try:
+        return await asyncio.to_thread(shown)
+    except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+        logger.warning("[ask] Could not show the arguments of a tool call (%s)", type(exc).__name__)
+        return {}
+
+
 class _EmittingExecutor:
     """Delegate to the real executor; fire tool_start / tool_end events."""
 
@@ -659,13 +674,16 @@ class _EmittingExecutor:
         return getattr(self._inner, name)
 
     async def execute(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        tid = str((arguments or {}).get("id") or uuid.uuid4())
+        from kazma_core.security.approval_args import redact_text
+
+        shown = await _event_args(tool_name, arguments)
+        tid = str(shown.get("id") or uuid.uuid4())
         _emit(self._on_event, {
             "event": "tool_start",
             "tool": tool_name,
             "tool_id": tid,
             "kind": tool_kind_for(tool_name),
-            "args": dict(arguments or {}),
+            "args": shown,
         })
         result = await self._inner.execute(tool_name, arguments)
         if not isinstance(result, dict):
@@ -676,7 +694,7 @@ class _EmittingExecutor:
             "tool_id": tid,
             "kind": tool_kind_for(tool_name),
             "ok": not bool(result.get("is_error")),
-            "text": str(result.get("content") or "")[:2000],
+            "text": redact_text(str(result.get("content") or "")[:8000])[:2000],
         })
         return result
 
@@ -1002,7 +1020,7 @@ async def _invoke_supervisor(
                 "event": "hitl",
                 "tool": hitl_payload.get("tool"),
                 "message": hitl_payload.get("message") or "",
-                "args": hitl_payload.get("args") or {},
+                "args": await _event_args(hitl_payload.get("tool") or "", hitl_payload.get("args") or {}),
             })
             decision = await _decide_once(hitl_decide, hitl_payload, on_event)
             # A forget by text runs only if this surface showed every form it
