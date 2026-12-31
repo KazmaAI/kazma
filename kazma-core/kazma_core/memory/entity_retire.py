@@ -166,8 +166,8 @@ def retire_empty_entities(
         removed += retire_forgotten_merges(conn, tenant_id=tenant_id, targets=entity_ids)
     except sqlite3.Error:
         logger.warning("[entity_retire] could not check the automatic merges into %s",
-                       count_noun(len(entity_ids), "entity", "entities"))
-    failed = 0
+                       count_noun(len(entity_ids), "entity", "entities"), exc_info=True)
+    failed, cause = 0, None
     for eid in entity_ids:
         try:
             if self_ids is None:
@@ -179,10 +179,10 @@ def retire_empty_entities(
                     "DELETE FROM entities WHERE id = ? AND tenant_id = ?", (eid, tenant_id)
                 )
                 removed.append(eid)
-        except sqlite3.Error:
-            failed += 1
+        except sqlite3.Error as exc:
+            failed, cause = failed + 1, exc
     if failed:
-        logger.warning("[entity_retire] could not check %s", count_noun(failed, "entity", "entities"))
+        logger.warning("[entity_retire] could not check %s", count_noun(failed, "entity", "entities"), exc_info=cause)
     if removed:
         logger.info("[entity_retire] removed %d empty entit(ies)", len(removed))
     return removed

@@ -42,7 +42,7 @@ def _protection(conn: sqlite3.Connection, eid: str, tenant: str) -> str | None:
     try:
         return protection(conn, eid, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] protection check failed for 1 entity")
+        logger.warning("[memory_api] protection check failed for 1 entity", exc_info=True)
         return "unknown"
 
 
@@ -54,7 +54,7 @@ def _merge_refusal(conn: sqlite3.Connection, source_id: str, target_id: str, ten
     try:
         return merge_refusal(conn, source_id, target_id, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] protection check failed for 1 merge")
+        logger.warning("[memory_api] protection check failed for 1 merge", exc_info=True)
         return "unknown"
 
 
@@ -333,7 +333,7 @@ def _entity_owner(conn: sqlite3.Connection, eid: str) -> str | None:
     try:
         return entity_owner(conn, eid, _memory_tenant_id())
     except sqlite3.Error:
-        logger.warning("[memory_api] owner lookup failed for 1 entity")
+        logger.warning("[memory_api] owner lookup failed for 1 entity", exc_info=True)
         return None
 
 
@@ -648,7 +648,7 @@ async def undo_action(token: str) -> dict[str, Any]:
             "result": result,
         }
     except Exception as exc:
-        logger.error("[memory_api] undo %s failed (%s)", entry["kind"], type(exc).__name__)
+        logger.exception("[memory_api] undo %s failed", entry["kind"])
         return {"ok": False, "error": safe_error(exc)}
 
 
@@ -1679,13 +1679,16 @@ def _beside(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, sqlite3.Row
 
 def _told_again(conn: sqlite3.Connection, row: sqlite3.Row, known: set[str]) -> bool:
     """Whether an entry that came after *known* says all that *row* says: the
-    same words, its day and its speaker. Two visits to one place are two facts."""
+    same words, days and speaker. Two visits to one place are two facts, and
+    where they differ both stay."""
     from kazma_core.memory.belief_mutation import _same_value
     from kazma_core.memory.fact_days import metadata_of
 
-    held = {k: v for k, v in metadata_of(row["metadata_json"]).items() if k in ("started", "planned", "said_by") and v}
-    return any(bid not in known and _same_value(other["object"], row["object"])
-               and held.items() <= metadata_of(other["metadata_json"]).items()
+    def told(fact: sqlite3.Row) -> list[Any]:
+        meta = metadata_of(fact["metadata_json"])
+        return [meta.get(k) or None for k in ("started", "planned", "happened", "said_by")]
+
+    return any(bid not in known and _same_value(other["object"], row["object"]) and told(other) == told(row)
                for bid, other in _named_alike(conn, row).items())
 
 

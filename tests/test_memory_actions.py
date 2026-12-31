@@ -307,7 +307,9 @@ def test_undo_edit_when_the_original_is_current_again(mem, predicate):
     ("visited", [None, "2026-11-13", "2026-08-02"], ["b2", "b3"]),  # told since, another day
     ("visited", [None, "2026-11-13", "2026-11-13"], ["b3"]),  # told since, the same one
     ("likes", [None, "2019", ""], ["b2", "b3"]),  # told since, without the day it holds
-    ("likes", [None, "", "2019"], ["b3"]),
+    ("likes", [None, "", "2019"], ["b2", "b3"]),
+    ("likes", [None, "2019", "2019"], ["b3"]),
+    ("likes", [None, "", ""], ["b3"]),
 ])
 def test_undo_never_drops_another_occasion(mem, way, predicate, days, live):
     def tell(n, day):
@@ -338,7 +340,7 @@ def test_memory_logs_counts_without_names(mem, caplog, monkeypatch):
     name = "private_person"
 
     def failed(*args, **kwargs):
-        raise sqlite3.OperationalError(name)
+        raise sqlite3.OperationalError("database is locked")
 
     async def restore():
         return {"restored": name}
@@ -357,6 +359,8 @@ def test_memory_logs_counts_without_names(mem, caplog, monkeypatch):
     messages = [m for m in caplog.messages if "undo delete-entity" in m or "could not check" in m]
     assert messages == ["[memory_api] undo delete-entity restored 1", "[entity_retire] could not check 2 entities"]
     assert name not in caplog.text
+    causes = [str(r.exc_info[1]) for r in caplog.records if r.exc_info]
+    assert causes == ["database is locked"] * 4  # what went wrong can still be found
 
 
 @pytest.mark.parametrize("predicate", ["works_at", "active_project", "current_role", "lives_in"])
