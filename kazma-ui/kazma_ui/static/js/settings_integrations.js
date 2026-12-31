@@ -2179,6 +2179,19 @@
         },
 
         xFixedChanges(subjects, cardsOnly = false) {
+            // Keep Enter in the editor. Drop only trailing blanks on the wire,
+            // so an invalid middle line keeps its number.
+            const trimmed = rules => {
+                const copy = {...rules};
+                for (const field of ['words', 'allowed_sites']) {
+                    const lines = copy[field];
+                    if (!Array.isArray(lines)) continue;
+                    let end = lines.length;
+                    while (end && typeof lines[end - 1] === 'string' && !lines[end - 1].trim()) end--;
+                    if (end < lines.length) copy[field] = lines.slice(0, end);
+                }
+                return copy;
+            };
             const saved = JSON.parse(this.xReplySavedSignature || '{}');
             const changed = (current, old) => JSON.stringify(current) !== JSON.stringify(old);
             const prior = new Map((saved.subjects || []).map(s => [s.id, s.fixed_rules]));
@@ -2186,10 +2199,11 @@
                 const copy = {...card};
                 const original = prior.has(card.id) ? prior.get(card.id) : {};
                 if (!changed(copy.fixed_rules, original)) delete copy.fixed_rules;
+                else if (copy.fixed_rules) copy.fixed_rules = trimmed(copy.fixed_rules);
                 return copy;
             })};
             if (!cardsOnly && changed(this.xReply.fixed_rules, saved.values?.fixed_rules)) {
-                result.fixed_rules = this.xReply.fixed_rules;
+                result.fixed_rules = trimmed(this.xReply.fixed_rules);
             }
             return result;
         },

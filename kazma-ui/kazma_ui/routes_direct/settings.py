@@ -32,7 +32,7 @@ _CARD_SWITCHES = (*_MEMORY_SWITCHES, "smart_search")
 def _memory_kb_values():
     from kazma_core.config_store import get_config_store
     from kazma_core.memory.config import DEFAULT_MEMORY_CFG, _to_bool
-    from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
+    from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY, kb_smart_search_override
     from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING, displayed_page_limit
 
     # The runtime memory reader can fall back to defaults during an outage.
@@ -40,10 +40,12 @@ def _memory_kb_values():
     store = get_config_store()
     memory = store.snapshot("memory.v2")
     knowledge = store.snapshot("knowledge")
+    override = kb_smart_search_override()
     return {
         **{field: _to_bool(memory.get(f"memory.v2.{field}", DEFAULT_MEMORY_CFG["v2"][field]))
            for field in _MEMORY_SWITCHES},
-        "smart_search": switch_is_on(knowledge.get(KB_SMART_SEARCH_KEY)),
+        "smart_search": override if override is not None else switch_is_on(knowledge.get(KB_SMART_SEARCH_KEY)),
+        "smart_search_overridden": override is not None,
         "max_pages": displayed_page_limit(install=True),
         "page_ceiling": KB_PAGE_CEILING,
     }

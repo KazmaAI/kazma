@@ -68,7 +68,7 @@ MIN_SEATS = 2
 MAX_SEATS = 9
 LETTERS = "ABCDEFGHI"
 SUBJECT_MAX = 4000
-SAY_MAX = 4000
+SAY_MAX = prompts.SAY_MAX
 ROUND_CHOICES = (0, 3, 6, 10)
 #: How long the driver sleeps when nothing wakes it, before looking again.
 _IDLE_LOOK_S = 30.0

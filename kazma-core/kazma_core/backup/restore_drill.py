@@ -1188,7 +1188,7 @@ def run_deep_drill(pg_dump: str | Path | None = None) -> DrillResult:
     elif dump is not None:
         _check_pg_data_section(dump, res)
         # Reading every block is not restoring. The rehearsal restores into a
-        # scratch database -- opt-in, off by default, see restore_rehearsal.py.
+        # scratch database -- on by default on Postgres (restore_rehearsal.py).
         # Only worth doing on an archive that just read back cleanly.
         from kazma_core.backup.restore_rehearsal import rehearsal_enabled, rehearse_pg_restore
 
