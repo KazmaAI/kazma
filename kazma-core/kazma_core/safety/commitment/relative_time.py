@@ -213,7 +213,7 @@ _RE_BEFORE_EVENT_EN = re.compile(
 #: It is the delay's only where the delay clearly ends (folded): "to call Ali", "أكلم علي". Any other word leaves it alone.
 _RE_DELAY_ENDS = re.compile(r"(?<!\s)\s*+(?:$|[.!?؟;؛])")
 _RE_DELAY_ENDS_BEFORE = re.compile(
-    _RE_DELAY_ENDS.pattern + r"|(?<!\s)\s*+(?:to|about|(?:that|so) (?:i|we|he|she|they|it|the|my|our)|or so|please|pls|from now|later|remind|(?:can|could|would|will) you"
+    _RE_DELAY_ENDS.pattern + r"|(?<!\s)\s*+(?:to|about|(?:that|so)\s++(?:i|we|he|she|they|it|the|my|our)|or so|please|pls|from now|later|remind|(?:can|could|would|will) you"
     r"|i (?:need|have|want|must|should)|من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|تقريبا|بالضبط|(?:عل?|ل)شان|ت?(?:ذكر|نبه)ي?ني"
     r"|(?:(?:ان|لازم) )?(?:اخذ|ناخذ|[ان](?:كلم|تصل|طلع|روح|ذهب|دفع|شتري|رسل|حجز|راجع|زور|جدد|سوي|نام|قوم|صلي|شرب|فتح|سكر|قفل"
     r"|طفي|شغل|وقف|مشي|رجع|تاكد|شوف|شيك|نزل|حط|طلب|كتب|قرا|غسل|وصل|جيب|جهز|نظف|طبخ|حضر|تابع|سال|شحن|حول|طبع|لغي|لبس|ذاكر|درس)))\b")
@@ -937,11 +937,15 @@ def _durations(text: str):
     forms = {"ساعه": "ساعة", "دقيقه": "دقيقة", "دقايق": "دقائق", "يوما": "يوم", "شهور": "اشهر"}
     for pattern in (_RE_AR_UNIT, _RE_N_UNITS_EN):
         previous, end, seconds, last = None, 0, 0.0, 0.0
-        found, ends, after, ending = list(pattern.finditer(text)), {}, len(text), (False, False)
+        found, ends = list(pattern.finditer(text)), {}
+        after, below, closed, ended = len(text), 0.0, False, False
         for m in reversed(found):  # "1 day 2 hours 15 minutes to leave": what follows the last part decides for all.
-            on = text[m.end():after].strip() in _SIDE_BY_SIDE
-            ending = tuple(bool(close.match(text, m.end()) or on and e) for close, e in zip((_RE_DELAY_ENDS, _RE_DELAY_ENDS_BEFORE), ending))
-            ends[m], after = ending, m.start()
+            size = _AR_FORM_TO_SECS[forms.get(m[2], m[2])][0] if pattern is _RE_AR_UNIT else _UNIT_SECONDS_EN[m[2]]
+            joint = text[m.end():after].strip()
+            on = joint in _SIDE_BY_SIDE and below < size
+            closed = bool(_RE_DELAY_ENDS.match(text, m.end())) or (on and closed)
+            ended = bool(_RE_DELAY_ENDS_BEFORE.match(text, m.end())) or (on and ended and joint not in (",", "،"))
+            ends[m], after, below = (closed, ended), m.start(), size
         for m in found:
             num, unit = m.groups()
             if pattern is _RE_AR_UNIT:
