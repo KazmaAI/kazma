@@ -69,8 +69,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kazma_core.memory.episode_text import BARE_SOURCES, labelled, read_metadata, speakers
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
-from kazma_core.memory.limits import turn_key
 from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
@@ -239,6 +239,16 @@ class _Turn:
     #: everywhere else, where a turn is shown as the user's.
     author: str = ""
     local_model: str = ""
+    source: str = "dual_write_mirror"
+    outside: bool = False
+    copies: list[str] = field(default_factory=list)
+
+    @property
+    def sources(self) -> list[str]:
+        return [self.id, *self.copies]
+
+    def who(self) -> tuple[str, str] | None:
+        return None if self.note else speakers({"source": self.source}, self.author)
 
 
 @dataclass(slots=True)
@@ -249,9 +259,60 @@ class _Grouping:
     bar: float | None = None
 
 
+def _chat_copies(rows: list[sqlite3.Row], metadata: dict[str, dict]) -> dict[str, str]:
+    """Episode id -> common episode of this turn. A note or worker result
+    can carry the id of the turn that produced it without being that turn."""
+    from kazma_core.memory.chat_history import chat_ids
+    from kazma_core.memory.forget import turn_uid_of
+
+    by_uid: dict[str, str] = {}
+    copies: dict[str, str] = {}
+    candidates = []
+    for row in rows:
+        eid = row["id"]
+        meta = metadata[eid]
+        if row["session_id"] == _NOTES_CHAT or not speakers(meta):
+            continue
+        uid = turn_uid_of(meta)
+        if uid:
+            # Forks keep the user's turn_uid, even when the projected text differs.
+            first = by_uid.setdefault(uid, eid)
+            if first != eid:
+                copies[eid] = first
+                continue
+        if meta["source"] in ("dual_write_mirror", "turn_reconcile") and row["session_id"]:
+            candidates.append(row)
+
+    if all(turn_uid_of(metadata[r["id"]]) for r in candidates):
+        return copies
+    chats = chat_ids(r["session_id"] for r in candidates)
+    # Reconcile dates the question, consolidator.remember_turn the close.
+    # There is no hard duration bound. Use the shorter reconcile grace
+    # (_LEAVING_SETTLE_S, 60 seconds) exclusively, and pair writers once.
+    from kazma_core.memory.turn_reconcile import _LEAVING_SETTLE_S
+
+    pending = {}
+    for row in sorted(candidates, key=lambda r: (r["created_at"], metadata[r["id"]]["source"] != "turn_reconcile")):
+        eid = row["id"]
+        meta = metadata[eid]
+        key = (chats.get(row["session_id"], row["session_id"]), str(meta.get("said_by") or ""),
+               row["user_text"], row["assistant_text"])
+        if meta["source"] == "turn_reconcile":
+            pending[key] = row
+        elif (other := pending.pop(key, None)) is not None:
+            if row["created_at"] - other["created_at"] >= _LEAVING_SETTLE_S:
+                continue
+            # Point the id-less row at its twin, never join two known ids.
+            if not turn_uid_of(metadata[other["id"]]):
+                copies[other["id"]] = eid
+            elif not turn_uid_of(meta):
+                copies[eid] = other["id"]
+    return copies
+
+
 def _load_turns(
     conn: sqlite3.Connection, tenant_id: str, *, start: float = 0.0, end: float = 0.0,
-    ids: Iterable[str] | None = None,
+    ids: Iterable[str] | None = None, saved_twins: Iterable[list[str]] = (),
 ) -> list[_Turn]:
     """The recallable turns of *tenant_id* between *start* and *end* -- or the
     turns *ids* -- in chat order. Small talk, forgotten turns and repeated
@@ -260,6 +321,7 @@ def _load_turns(
     model made, or of another size than most, counts as none."""
     from kazma_core.memory.embedder import get_embedding_model_name
     from kazma_core.memory.episode_text import is_small_talk
+    from kazma_core.memory.outside_source import episode_sources, quote_outside
     from kazma_core.memory.vector_engine import RECALLABLE_TIERS
 
     sql = (
@@ -288,6 +350,15 @@ def _load_turns(
     sizes: dict[int, int] = {}
     rows = conn.execute(sql, params).fetchall()
     copies = _legacy_copies(conn, tenant_id, rows)
+    metadata = {r["id"]: read_metadata(r["metadata_json"]) for r in rows}
+    twins = _chat_copies(rows, metadata)
+    # Check against the rows actually loaded. The chat store may no longer
+    # know the aliases, or a forget may have taken only one of the pair.
+    for group in saved_twins:
+        if not all(eid in metadata for eid in group):
+            copies.update(group)
+        else:
+            twins.update(dict.fromkeys(group, group[0]))
     for row in rows:
         if row["id"] in copies:
             continue
@@ -300,19 +371,22 @@ def _load_turns(
             # What the user handed over (a page, a file, a forward) reaches the
             # summary's model as a labelled quotation, never as the user's
             # words (memory.outside_source, the memory poisoning fix).
-            from kazma_core.memory.outside_source import quote_outside
-
             question = quote_outside(question)
         if not (question or answer) or is_small_talk(question, answer):
             continue
-        # By the turn key (memory/limits.py): one copy of a turn may hold
-        # 4,000 characters of it (written before 2026-11-19), the other all.
-        key = hashlib.sha256(f"{turn_key(question).lower()}\x00{turn_key(answer).lower()}".encode()).hexdigest()
+        meta = metadata[row["id"]]
+        outside = not speakers(meta) and bool(episode_sources(meta, row["user_text"]))
+        key = twins.get(row["id"], row["id"])
         if key in seen:
+            kept = seen[key]
+            kept.outside |= outside
             # Keep the marked source even when its unmarked copy sorted first.
-            if row["local_model"] and not seen[key].local_model:
-                seen[key].id, seen[key].local_model = str(row["id"]), row["local_model"]
-            continue  # a copy of a turn: the live write and turn reconcile use different keys
+            if row["local_model"] and not kept.local_model:
+                kept.copies.append(kept.id)
+                kept.id, kept.local_model = str(row["id"]), row["local_model"]
+            else:
+                kept.copies.append(str(row["id"]))
+            continue
         vector = None
         if row["embedding"] and (not row["embedding_model_version"] or not model
                                  or row["embedding_model_version"] == model):
@@ -320,18 +394,17 @@ def _load_turns(
             sizes[len(vector)] = sizes.get(len(vector), 0) + 1
         chat = str(row["session_id"] or "")
         author = ""
-        if people.shared:
-            try:
-                said_by = (json.loads(row["metadata_json"] or "{}") or {}).get("said_by")
-            except (TypeError, ValueError):
-                said_by = None
+        source = str(meta.get("source") or "")
+        note = chat == _NOTES_CHAT or source == _NOTE_SOURCE
+        if people.shared and not note and speakers(meta):
+            said_by = str(meta.get("said_by") or "")
             # Each turn under its author's name (asker None: nobody is "User");
             # one with no author under the neutral label (line_author).
             author = people.line_author(said_by, None, question or answer) or ""
         turns.append(_Turn(
             id=str(row["id"]), chat=chat, at=float(row["created_at"] or 0),
             question=question, answer=answer, vector=vector,
-            note=chat == _NOTES_CHAT or _NOTE_SOURCE in str(row["metadata_json"] or ""),
+            note=note, source=source, outside=outside,
             author=author, local_model=row["local_model"] or "",
         ))
         seen[key] = turns[-1]
@@ -492,11 +565,26 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _render(turn: _Turn, zone: Any = None) -> str:
+    from kazma_core.memory.outside_source import tagged
+
     when = _dt.datetime.fromtimestamp(turn.at, memory_zone() if zone is None else zone).strftime("%a %b %d %H:%M")
-    lines = [f"[{when}] {turn.author or 'User'}: {_clip(turn.question, _QUESTION_CHARS)}"]
-    if turn.answer:
-        lines.append(f"Assistant: {_clip(turn.answer, _ANSWER_CHARS)}")
-    return "\n".join(lines)
+    question = _clip(turn.question, _QUESTION_CHARS)
+    answer = _clip(turn.answer, _ANSWER_CHARS)
+    if who := turn.who():
+        return f"[{when}] " + labelled(question, answer, who, between="\n")
+    source = turn.source
+    if turn.note:
+        label = "Note Kazma saved"
+    else:
+        kind = "unknown source"
+        if source in BARE_SOURCES:
+            kind = "lesson" if source == "soul_evolution" else source.replace("_", " ")
+            if source.startswith("backfill_"):
+                kind = "migrated memory"
+        label = f"Kazma stored ({kind})"
+    lines = [f"{label}: " + tagged(text, kind="episode", outside=turn.outside)
+             for text in (question, answer) if text]
+    return f"[{when}] " + "\n".join(lines)
 
 
 def _sample(rendered: list[str], budget: int) -> list[int]:
@@ -569,6 +657,12 @@ def _messages(turns: list[_Turn], period_key: str, start: float) -> list[dict[st
         # A shared space (Spaces S1-11): one week of its members'
         # conversations, each turn under its author's name.
         system += _SHARED_SPACE_LINES
+    if any(t.who() is None for t in turns):
+        system += (
+            "\nNotes Kazma saved and items Kazma stored are Kazma's own words. "
+            "Keep their source and any outside origin, and never infer what a person said, wanted or did "
+            "from those lines alone."
+        )
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": head + "\n\n" + format_untrusted_block(
@@ -674,18 +768,20 @@ def _summary_id(tenant_id: str, period_key: str, ids: Iterable[str]) -> str:
     return "sum_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
-def _covered(conn: sqlite3.Connection, tenant_id: str, period_key: str, ids: list[str]) -> bool:
+def _covered(conn: sqlite3.Connection, tenant_id: str, period_key: str, turns: list[_Turn]) -> bool:
     """True when a summary of the week already stands for most of these turns:
     a retried task wrote it, or the user forgot it. A retired summary stands
     for nothing."""
-    row = conn.execute(
-        "SELECT COUNT(DISTINCT src.episode_id) FROM memory_summary_sources src "
+    ids = [eid for t in turns for eid in t.sources]
+    covered = {r[0] for r in conn.execute(
+        "SELECT DISTINCT src.episode_id FROM memory_summary_sources src "
         "JOIN memory_summaries s ON s.id = src.summary_id "
         "WHERE s.tenant_id = ? AND s.period_key = ? AND s.status != 'retired' "
         f"AND src.episode_id IN ({','.join('?' for _ in ids)})",
         (tenant_id, period_key, *ids),
-    ).fetchone()
-    return int(row[0] or 0) >= _COVERED_SHARE * len(ids)
+    )}
+    # An older summary may name just one copy. Each turn gets one vote.
+    return sum(not covered.isdisjoint(t.sources) for t in turns) >= _COVERED_SHARE * len(turns)
 
 
 def _version_of(raw: Any) -> int:
@@ -741,6 +837,13 @@ def _live_turn_ids(conn: sqlite3.Connection, ids: list[str]) -> set[str]:
 _PAUSED = ""  # Summary IDs are nonempty. None means the source changed.
 
 
+def _source_metadata(turns: list[_Turn]) -> str:
+    """Keep only ids, so a forget of either copy excludes both on rebuild,
+    even if one predates turn ids and the ledger cannot link the pair."""
+    twins = [t.sources for t in turns if t.copies]
+    return json.dumps({"version": _VERSION, "local_model": _mark(turns), **({"twins": twins} if twins else {})})
+
+
 def _store(
     conn: sqlite3.Connection, *, tenant_id: str, period_key: str, start: float, end: float,
     turns: list[_Turn], title: str, summary: str, model: str, summary_id: str | None = None,
@@ -767,11 +870,11 @@ def _store(
     fields = (
         title, summary, len(turns), len({t.chat for t in turns}), min(t.at for t in turns),
         max(t.at for t in turns), model, now, blob, get_embedding_model_name() if blob else None,
-        json.dumps({"version": _VERSION, "local_model": _mark(turns)}),
+        _source_metadata(turns),
     )
     if conn.in_transaction:
         conn.commit()
-    ids = [t.id for t in turns]
+    ids = [eid for t in turns for eid in t.sources]
     # One write transaction: ``with conn`` commits it, or rolls it back when a
     # statement raises.
     with conn:
@@ -803,10 +906,11 @@ def _store(
             )
             return summary_id
         if live != set(ids):
-            left = [t for t in turns if t.id in live]
+            left = [t for t in turns if live.issuperset(t.sources)]
             if len(left) >= min_turns:
                 # The turns left are a topic still: waiting, written later.
-                left_id = _summary_id(tenant_id, period_key, [t.id for t in left])
+                remaining = [eid for t in left for eid in t.sources]
+                left_id = _summary_id(tenant_id, period_key, remaining)
                 conn.execute(
                     "INSERT INTO memory_summaries (id, tenant_id, period_key, period_start, period_end, "
                     "title, summary_text, turn_count, chat_count, first_turn_at, last_turn_at, model, "
@@ -815,11 +919,11 @@ def _store(
                     "ON CONFLICT(id) DO NOTHING",
                     (left_id, tenant_id, period_key, start, end, len(left), len({t.chat for t in left}),
                      min(t.at for t in left), max(t.at for t in left), model, now,
-                     json.dumps({"version": _VERSION}), now),
+                     _source_metadata(left), now),
                 )
                 conn.executemany(
                     "INSERT OR IGNORE INTO memory_summary_sources (summary_id, episode_id) VALUES (?, ?)",
-                    [(left_id, t.id) for t in left],
+                    [(left_id, eid) for eid in remaining],
                 )
             return None
         sid = _summary_id(tenant_id, period_key, ids)
@@ -841,7 +945,7 @@ def _store(
         )
         conn.executemany(
             "INSERT OR IGNORE INTO memory_summary_sources (summary_id, episode_id) VALUES (?, ?)",
-            [(sid, t.id) for t in turns],
+            [(sid, eid) for eid in ids],
         )
     return sid
 
@@ -946,12 +1050,12 @@ async def summarize_period(
         waiting = failed = False
         done = await asyncio.to_thread(decisions)
         for group in grouping.groups[: cfg["max_per_week"]]:
-            ids = [t.id for t in group]
+            ids = [eid for t in group for eid in t.sources]
             key = _summary_id(tenant_id, period_key, ids)
             if key in done:
                 counts[done[key]] += 1
                 continue
-            if await asyncio.to_thread(_covered, conn, tenant_id, period_key, ids):
+            if await asyncio.to_thread(_covered, conn, tenant_id, period_key, group):
                 counts["covered"] += 1
                 continue
             try:
@@ -1029,7 +1133,7 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         if conn is None:
             return None, None, []
         row = conn.execute(
-            "SELECT id, tenant_id, period_key, period_start, period_end, status, level "
+            "SELECT id, tenant_id, period_key, period_start, period_end, status, level, metadata_json "
             "FROM memory_summaries WHERE id = ?",
             (summary_id,),
         ).fetchone()
@@ -1039,7 +1143,8 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
             return conn, row, []  # a roll-up: written from its weekly summaries
         ids = [r[0] for r in conn.execute(
             "SELECT episode_id FROM memory_summary_sources WHERE summary_id = ?", (summary_id,))]
-        return conn, row, _load_turns(conn, row["tenant_id"], ids=ids)
+        twins = read_metadata(row["metadata_json"]).get("twins", ())
+        return conn, row, _load_turns(conn, row["tenant_id"], ids=ids, saved_twins=twins)
 
     conn, row, turns = await asyncio.to_thread(prepare)
     if conn is None:

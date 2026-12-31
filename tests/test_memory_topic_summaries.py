@@ -74,7 +74,8 @@ def _turn(mem, eid, *, chat, n, question, answer="Done.", topic=None, at=None, t
         "INSERT INTO episodes (id, tenant_id, session_id, turn_number, user_text, assistant_text, "
         "tier, created_at, embedding, metadata_json) VALUES (?, ?, ?, ?, ?, ?, 'episodic', ?, ?, ?)",
         (eid, tenant, chat, n, question, answer, at if at is not None else WEEK_START + 3600 * n,
-         _vec(topic, zlib.crc32(eid.encode())) if topic else None, json.dumps(meta or {})),
+         _vec(topic, zlib.crc32(eid.encode())) if topic else None,
+         json.dumps(meta if meta is not None else {"source": "dual_write_mirror"})),
     )
     mem.db.commit()
 
@@ -93,11 +94,13 @@ def _week(mem):
     _background(mem)
     for i in range(5):
         _turn(mem, f"ship{i}", chat="c1", n=i + 1, topic="shipx",
-              question=f"ShipX delivery routing phase {i} status", answer=f"ShipX phase {i} is built.")
+              question=f"ShipX delivery routing phase {i} status", answer=f"ShipX phase {i} is built.",
+              meta={"source": "dual_write_mirror", "turn_uid": f"ship-{i}"})
     _turn(mem, "ship_retry", chat="c1", n=6, topic="weather", question="try it again now",
           answer="Deploying the ShipX routing fix now. It is live.")
     _turn(mem, "ship0_copy", chat="th-c1", n=1, topic="shipx",
-          question="ShipX delivery routing phase 0 status", answer="ShipX phase 0 is built.")
+          question="ShipX delivery routing phase 0 status", answer="ShipX phase 0 is built.",
+          meta={"source": "turn_reconcile", "turn_uid": "ship-0"})
     for i in range(4):
         _turn(mem, f"fit{i}", chat="c2", n=i + 1, topic="fitness",
               question=f"fitness app name idea {i} availability check", answer=f"Name {i} is free.")
@@ -252,6 +255,130 @@ def test_small_talk_and_copies_are_left_out(mem):
     assert len(ids & {"ship0", "ship0_copy"}) == 1
 
 
+_EVENTS = [
+    ("I joined the library", "Registration confirmed", "The chalet contract was signed"),
+    ("اشتركت في سباق الخيران", "تم تأكيد التسجيل", "تم توقيع عقد شاليه الوفرة"),
+]
+
+
+def _shared_week(mem):
+    from kazma_core.memory.speakers import Member, Room, private_room
+
+    members = {key: Member(key, name) for key, name in [("a", "Ali"), ("s", "Salem")]}
+    with private_room(Room("default", True, members)):
+        return ts._load_turns(mem.db, "default", start=WEEK_START, end=WEEK_END)
+
+
+@pytest.mark.parametrize("question,answer,note", _EVENTS)
+def test_weekly_sources(mem, question, answer, note):
+    from kazma_core.memory.episode_text import BARE_SOURCES
+    from kazma_core.memory.outside_source import outside_tag
+
+    origin = {"said_by": "a", "turn_uid": "shared-id"}
+    _turn(mem, "person", chat="c", n=1, question=question, answer=answer,
+          meta={**origin, "source": "dual_write_mirror"})
+    for i, source in enumerate(sorted(BARE_SOURCES | {"undeclared", ""}), 2):
+        _turn(mem, f"stored{i}", chat="memory_store" if source == "memory_store_tool" else "c",
+              n=i, question=f"{note} {i}", answer="", meta={**origin, "source": source, "outside": ["file"]})
+    turns = _shared_week(mem)
+    system, user = ts._messages(turns, WEEK_KEY, WEEK_START)
+    lines = _fenced_turns(user["content"])
+    assert f"Ali: {question}\nAssistant: {answer}" in lines
+    assert lines.count("Ali:") == 1 and "User:" not in lines
+    assert "Note Kazma saved:" in lines and "Kazma stored (swarm result):" in lines
+    assert "Kazma stored (lesson):" in lines and "Kazma stored (unknown source):" in lines
+    assert lines.count(outside_tag(note)) == lines.count(note) == len(BARE_SOURCES) + 2
+    assert "said, wanted or did" in system["content"]
+
+
+@pytest.mark.parametrize("question,answer,note", _EVENTS)
+def test_weekly_occurrences(mem, question, answer, note):
+    for i, (person, delay) in enumerate([("a", 0), ("s", 86400), ("a", 86400), ("a", 86460)]):
+        _turn(mem, str(i), chat="c", n=i + 1, at=WEEK_START + delay, question=question, answer=answer,
+              meta={"source": "dual_write_mirror", "said_by": person})
+    turns = _shared_week(mem)
+    assert len(turns) == 4
+    group, = ts._topic_groups(turns, min_turns=4, bar=None).groups
+    lines = _fenced_turns(ts._messages(group, WEEK_KEY, WEEK_START)[1]["content"])
+    assert lines.count(f"Ali: {question}") == 3 and lines.count(f"Salem: {question}") == 1
+    assert lines.count(f"Assistant: {answer}") == 4
+    _turn(mem, "note", chat="memory_store", n=0, question=note, answer="", meta={})
+    personal = ts._load_turns(mem.db, "default", start=WEEK_START, end=WEEK_END)
+    body = ts._messages(personal, WEEK_KEY, WEEK_START)[1]["content"]
+    assert f"Note Kazma saved: {note}" in body and f"User: {note}" not in body
+
+
+@pytest.mark.parametrize("question,answer,_note", _EVENTS)
+def test_weekly_copies(mem, monkeypatch, question, answer, _note):
+    monkeypatch.setattr("kazma_core.memory.chat_history.chat_ids", lambda keys: {"thread": "c"})
+
+    def add(eid, chat="c", source="dual_write_mirror", uid="", delay=0, person="a", reply=answer):
+        _turn(mem, eid, chat=chat, n=1, question=question, answer=reply, at=WEEK_START + delay,
+              meta={"source": source, "said_by": person, "turn_uid": uid})
+
+    add("live", delay=8)
+    add("recovered", "thread", "turn_reconcile")
+    add("other-chat", "other", "turn_reconcile")
+    add("other-member", "thread", "turn_reconcile", person="s")
+    add("a-minute-later", delay=60)
+    add("first", uid="one", delay=100)
+    add("second", uid="two", delay=100)
+    add("fork", "fork-c", "turn_reconcile", uid="one", delay=100, reply=answer + "!")
+    add("old", "legacy-1", "backfill_memories", reply="")
+    mem.db.execute("UPDATE episodes SET user_text=? WHERE id='old'", (f"User: {question}\nAssistant: {answer}",))
+    mem.db.execute("UPDATE episodes SET local_model='home:alpha' WHERE id='recovered'")
+    mem.db.commit()
+    turns = _shared_week(mem)
+    assert _ids(turns) == {"recovered", "other-chat", "other-member", "a-minute-later", "first", "second"}
+    assert ts._mark(turns) == "home:alpha"
+
+
+def test_weekly_ten_thanks(mem):
+    for i in range(10):
+        _turn(mem, f"t{i}", chat="c", n=i + 1, question="ok, thanks")
+    assert len(_shared_week(mem)) == 10
+
+
+@pytest.mark.parametrize("during", [True, False])
+def test_weekly_forget_copy(mem, during):
+    from kazma_core.memory.forget import forget_episode
+
+    for i in range(5):
+        _turn(mem, f"live{i}", chat="c", n=i + 1, question=f"Library registration {i}",
+              meta={"source": "dual_write_mirror", "turn_uid": f"u{i}"})
+    _turn(mem, "twin", chat="c", n=1, question="Library registration 0", meta={"source": "turn_reconcile"})
+    turns = ts._load_turns(mem.db, "default", start=WEEK_START, end=WEEK_END)
+    assert len(turns) == 5 and "twin" not in _ids(turns)
+    if during:
+        assert forget_episode("twin", tenant_id="default")["ok"]
+    sid = ts._store(mem.db, tenant_id="default", period_key=WEEK_KEY, start=WEEK_START, end=WEEK_END,
+                    turns=turns, title="Library", summary="Old text", model="fake", min_turns=4)
+    if during:
+        assert sid is None
+    else:
+        assert forget_episode("twin", tenant_id="default")["summaries_emptied"] == 1
+    row, = _summaries(mem, "rebuild")
+    calls = []
+    assert _run(ts.rebuild_summary(row["id"], chat=_fake_chat(calls)))
+    assert "Library registration 0" not in calls[0][1]["content"]
+    assert _sources(mem, row["id"]) == {f"live{i}" for i in range(1, 5)}
+
+
+def test_weekly_plain_prompt(mem):
+    from kazma_core.safety.prompt_fence import format_untrusted_block
+
+    for i in range(4):
+        _turn(mem, str(i), chat="c", n=i, question=f"Library event {i}", at=WEEK_START + i * 3600)
+    turns = ts._load_turns(mem.db, "default", start=WEEK_START, end=WEEK_END)
+    system, user = ts._messages(turns, WEEK_KEY, WEEK_START)
+    start = ts._dt.datetime.fromtimestamp(WEEK_START, ts.memory_zone())
+    head = f"Week {WEEK_KEY} (from Monday {start:%Y-%m-%d}): 4 turns in 1 chat(s)."
+    lines = "\n\n".join(f"[{start:%a %b %d} 0{i}:00] User: Library event {i}\nAssistant: Done." for i in range(4))
+    expected = head + "\n\n" + format_untrusted_block(lines, source="memory_turns")
+    assert user["content"].encode() == expected.encode()
+    assert system["content"].encode() == (ts._SYSTEM_PROMPT % 120).encode()
+
+
 def test_a_migration_copy_of_a_turn_memory_holds_is_left_out(mem):
     """The V1 migration wrote old memories as "User: ... Assistant: ..."
     turns of legacy-* sessions, the answer cut at about 300 characters and
@@ -303,7 +430,7 @@ def test_a_week_becomes_one_summary_per_topic_with_its_turns(mem):
     rows = _summaries(mem)
     assert [r["title"] for r in rows] == ["Approval card tests", "ShipX", "Fitness app names"]
     ship = next(r for r in rows if r["title"] == "ShipX")
-    assert _sources(mem, ship["id"]) == {"ship0", "ship1", "ship2", "ship3", "ship4", "ship_retry"}
+    assert _sources(mem, ship["id"]) == {"ship0", "ship0_copy", "ship1", "ship2", "ship3", "ship4", "ship_retry"}
     assert (ship["turn_count"], ship["chat_count"], ship["period_key"]) == (6, 1, WEEK_KEY)
     prompt = next(c for c in calls if "ShipX" in c[-1]["content"])[-1]["content"]
     assert "User: ShipX delivery routing phase 0 status" in prompt and "Assistant: ShipX phase 0" in prompt
