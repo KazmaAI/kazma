@@ -211,10 +211,10 @@ _RE_BEFORE_EVENT_EN = re.compile(
 )
 #: A second length without its "and" can be the errand's: "in 2 hours 10 minutes walk", "بعد ساعة 10 دقايق رياضة".
 #: It is the delay's only where the delay clearly ends (folded): "to call Ali", "أكلم علي". Any other word leaves it alone.
-_RE_DELAY_ENDS = re.compile(r"\s*+(?:$|[.!?؟;؛])")
+_RE_DELAY_ENDS = re.compile(r"(?<!\s)\s*+(?:$|[.!?؟;؛])")
 _RE_DELAY_ENDS_BEFORE = re.compile(
-    _RE_DELAY_ENDS.pattern + r"|\s*+(?:to|about|that|so|or so|please|pls|from now|later|remind|(?:can|could|would|will) you"
-    r"|i (?:need|have|want|must|should)|من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|تقريبا|بالضبط|ع?ل?شان|ت?(?:ذكر|نبه)ي?ني"
+    _RE_DELAY_ENDS.pattern + r"|(?<!\s)\s*+(?:to|about|(?:that|so) (?:i|we|he|she|they|it|the|my|our)|or so|please|pls|from now|later|remind|(?:can|could|would|will) you"
+    r"|i (?:need|have|want|must|should)|من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|تقريبا|بالضبط|(?:عل?|ل)شان|ت?(?:ذكر|نبه)ي?ني"
     r"|(?:(?:ان|لازم) )?(?:اخذ|ناخذ|[ان](?:كلم|تصل|طلع|روح|ذهب|دفع|شتري|رسل|حجز|راجع|زور|جدد|سوي|نام|قوم|صلي|شرب|فتح|سكر|قفل"
     r"|طفي|شغل|وقف|مشي|رجع|تاكد|شوف|شيك|نزل|حط|طلب|كتب|قرا|غسل|وصل|جيب|جهز|نظف|طبخ|حضر|تابع|سال|شحن|حول|طبع|لغي|لبس|ذاكر|درس)))\b")
 _SIDE_BY_SIDE = frozenset(("", "and", ", and", "و", "، و", ",", "،"))
@@ -940,7 +940,7 @@ def _durations(text: str):
         found, ends, after, ending = list(pattern.finditer(text)), {}, len(text), (False, False)
         for m in reversed(found):  # "1 day 2 hours 15 minutes to leave": what follows the last part decides for all.
             on = text[m.end():after].strip() in _SIDE_BY_SIDE
-            ending = tuple(bool(p.match(text, m.end()) or on and e) for p, e in zip((_RE_DELAY_ENDS, _RE_DELAY_ENDS_BEFORE), ending))
+            ending = tuple(bool(close.match(text, m.end()) or on and e) for close, e in zip((_RE_DELAY_ENDS, _RE_DELAY_ENDS_BEFORE), ending))
             ends[m], after = ending, m.start()
         for m in found:
             num, unit = m.groups()
@@ -1227,8 +1227,7 @@ def _spoken_clock(text: str) -> str | None:
     norm = normalize_digits(text)
     request = _RE_ASKED.search(norm)
     asked = request.start() if request else 0
-    both = (_RE_CLOCK_PART_EN, _RE_CLOCK_MINUTES_AR)
-    match = next((m for at in (asked, 0) for p in both if (m := p.search(norm, at))), None)
+    match = next((m for at in (asked, 0) if (m := _RE_CLOCK_PART_EN.search(norm, at) or _RE_CLOCK_MINUTES_AR.search(norm, at))), None)
     if not match or (match.start() < asked and _has_clock(norm[asked:])):
         return text  # "call Ali at half past 8, remind me tomorrow at 9": the request has its own clock.
     if match.re is _RE_CLOCK_MINUTES_AR and (fold_for_search(match[3]) not in ("دقيقه", "دقايق") or match[2] in ("نص", "نصف", "ربع", "ثلث")):
