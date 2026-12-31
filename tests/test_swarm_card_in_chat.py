@@ -28,6 +28,52 @@ def web(monkeypatch, gate_db):
         app=app, session_store=None, _graph_holder={}, _hitl_state={"graph": object(), "checkpointer": object()}))
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
 
+@pytest.mark.parametrize("space_only", [False, True])
+@pytest.mark.parametrize("stop", ["task", "every run", "worker"])
+async def test_a_stopped_task_takes_its_card_along(web, monkeypatch, stop, space_only):
+    """Controls: another task's card stays, and so does the card of a worker
+    switched off, whose running task goes on."""
+    from kazma_core.safety import bus_bridge
+    from kazma_core.swarm import SwarmConfig, SwarmEngine, SwarmTask
+    from kazma_core.swarm.bus import NullBusAdapter
+    from kazma_core.swarm.config import WorkerConfig
+
+    monkeypatch.setenv("KAZMA_SHARED_BREAKERS", "0")
+    monkeypatch.setenv("KAZMA_TEMPORAL", "0")
+    monkeypatch.setattr(bus_bridge, "live_watcher", lambda: SimpleNamespace(kind="ui"))
+    monkeypatch.setattr("kazma_core.swarm.safety._kept_in_its_space", lambda: space_only)
+    middleware = _middleware(monkeypatch, NullBusAdapter())
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    engine.add_worker(WorkerConfig(name="w", type="in_process"))
+
+    async def ask(prompt, context=None):
+        await middleware.check("file_write", "{}", task_id=context.task_id, worker_name="w")
+        raise AssertionError("the stopped task went on")
+
+    async def listed(count):
+        while len(rows := (await web.get("/api/pending-approvals")).json()["pending"]) != count:
+            await asyncio.sleep(.02)
+        return {row["gate_id"] for row in rows}
+
+    engine.get_worker("w").dispatch = ask
+    task = SwarmTask(prompt="work", workers=["w"])
+    async with web, asyncio.timeout(30):
+        other = asyncio.create_task(middleware.check("file_write", "{}", task_id="other", worker_name="w"))
+        before = await listed(1)
+        run = asyncio.create_task(engine.dispatch(task))
+        both = await listed(2)
+        if stop == "worker":
+            assert await engine.stop_worker("w") and await listed(2) == both
+        assert await engine.stop_all_runs() if stop == "every run" else await engine.cancel_task(task.id)
+        assert await listed(1) == before
+        await run
+        gate, = both - before
+        with pytest.raises(hitl_gates.TransitionConflict):  # an answer that comes later runs nothing
+            await hitl_gates.claim_gate_async(gate, "approve", "late")
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+
+
 @pytest.mark.parametrize("action,outcome", [("approve", "approved"), ("deny", "denied")])
 async def test_running_worker(web, monkeypatch, action, outcome):
     card = _Card("telegram", monkeypatch)
