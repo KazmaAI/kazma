@@ -105,6 +105,15 @@ def test_history_limit(server, monkeypatch):
     db.renew_witness()
     assert json.loads(server[2].read_text())["lsn"] == 8
 
+def test_a_ninth_address_is_forgotten_by_count(server, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="kazma_core.db.availability")
+    for i in range(10):
+        monkeypatch.setattr(backend, "get_database_url", lambda i=i: f"postgresql://db{i}/kazma")
+        server[1].update(lsn=i)
+        assert db._sign_in()[0]
+    said = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert said == ["[database] the witness record dropped 1 address"] and "://" not in said[0]
+
 def test_wal_checks_its_own_connection(server, monkeypatch, tmp_path):
     assert db._sign_in()[0] and not db.is_away()
     server[1].update(lsn=1)

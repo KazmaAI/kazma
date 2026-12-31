@@ -25,6 +25,7 @@ from pathlib import Path
 # Shared workspace configuration (re-exported for convenience so callers
 # can import ``configure_workspace`` from either module).
 import kazma_core.tools.file_write as _fw
+from kazma_core.tools.text_newlines import encoding_refusal, text_codec
 from kazma_core.utf16 import looks_utf16
 
 __all__ = ["MAX_CHARS", "MAX_READ_BUDGET", "clear_read_cache", "enter_read_scope", "file_read", "leave_read_scope"]
@@ -54,17 +55,21 @@ def _fmt_budget(budget: int) -> str:
     return f"{s} MiB"
 
 
-def _decode(decoder: codecs.IncrementalDecoder, data: bytes, *, final: bool = False) -> str:
+def _decode(
+    decoder: codecs.IncrementalDecoder, data: bytes, *, final: bool = False, replace: bool = True,
+) -> str:
     """Switch to replacement only on a real decoding error, never a literal U+FFFD."""
     try:
         return decoder.decode(data, final=final)
     except UnicodeDecodeError:
+        if not replace:
+            raise
         decoder.errors = "replace"
         return decoder.decode(data, final=final)
 
 
 def _stream_window(
-    p: Path, offset: int, limit: int, budget: int
+    p: Path, offset: int, limit: int, budget: int, *, encoding: str = "utf-8",
 ) -> tuple[list[str], bool, int, bool]:
     """Stream up to ``limit`` lines starting at 1-indexed ``offset``.
 
@@ -84,7 +89,8 @@ def _stream_window(
     Returns ``(window_lines, reached_eof, total_lines_seen, lossy)`` where
     ``total_lines_seen`` is exact only when ``reached_eof`` is True.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")()
+    decoder = codecs.getincrementaldecoder(encoding)()
+    replace = encoding == "utf-8"
     start_line = max(offset, 1)
     want = max(limit, 1)
     out: list[str] = []
@@ -105,7 +111,7 @@ def _stream_window(
                 break
             sample.extend(chunk[:8192 - len(sample)])
             scanned += len(chunk)
-            text = _decode(decoder, chunk)
+            text = _decode(decoder, chunk, replace=replace)
             if not text:
                 continue
             parts = (pending + text).split("\n")
@@ -118,13 +124,14 @@ def _stream_window(
                 break
 
         if reached_eof:
-            tail = pending + _decode(decoder, b"", final=True)
+            tail = pending + _decode(decoder, b"", final=True, replace=replace)
             if tail:
                 cur_line += 1
                 if start_line <= cur_line and len(out) < want:
                     out.append(tail[:-1] if tail.endswith("\r") else tail)
 
-    return out, reached_eof, cur_line, looks_utf16(bytes(sample)) or decoder.errors == "replace"
+    lossy = looks_utf16(bytes(sample)) or decoder.errors == "replace"
+    return out, reached_eof, cur_line, lossy if replace else False
 
 
 def _friendly_error(exc: Exception, path: str) -> str:
@@ -237,7 +244,7 @@ def _content_digest(p: Path, size: int) -> bytes:
     return h.digest()
 
 
-async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
+async def file_read(path: str, offset: int = 0, limit: int = 500, *, encoding: str = "utf-8") -> str:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -263,9 +270,12 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
     p, refusal = await resolve_in_scope(path, "reads")
     if refusal:
         return refusal
+    if why := encoding_refusal(encoding):
+        return why
+    codec = text_codec(encoding)
 
     # ── Per-turn dedup: same path+offset+limit already read this turn ──
-    cache_key = (_reader(), str(p), int(offset or 0), int(limit or 500))
+    cache_key = (_reader(), str(p), int(offset or 0), int(limit or 500), codec)
     entry = _turn_read_cache.get(cache_key)
     cached: str | None = None
     if entry is not None:
@@ -348,9 +358,9 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 # the MAX_CHARS cap — an OOM vector on multi-GB files. Only
                 # files that fit under the byte budget take this path, and the
                 # decode is lenient (invalid UTF-8 → U+FFFD instead of raising).
-                decoder = codecs.getincrementaldecoder("utf-8")()
+                decoder = codecs.getincrementaldecoder(codec)()
                 raw = p.read_bytes()
-                text = _decode(decoder, raw, final=True)
+                text = _decode(decoder, raw, final=True, replace=codec == "utf-8")
                 all_lines = text.splitlines()
                 start = max(offset_n, 1) - 1  # convert to 0-indexed
                 selected = all_lines[start : start + limit_n]
@@ -362,10 +372,10 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 return (
                     [f"{i}|{line}" for i, line in enumerate(selected, start=start + 1)],
                     False,
-                    looks_utf16(raw) or decoder.errors == "replace",
+                    (looks_utf16(raw) or decoder.errors == "replace") if codec == "utf-8" else False,
                 )
             selected, reached_eof, seen_lines, lossy = _stream_window(
-                p, offset_n, limit_n, budget
+                p, offset_n, limit_n, budget, encoding=codec,
             )
             if not selected:
                 if reached_eof:
@@ -397,14 +407,16 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
         # the file's first line, whatever window was asked for.
         from kazma_core.tools.research_files import saved_from_web
 
-        from_web = await asyncio.to_thread(saved_from_web, p)
+        from_web = await asyncio.to_thread(saved_from_web, p, codec)
     except FileNotFoundError:
         return _friendly_error(FileNotFoundError(), path)
     except PermissionError:
         return _friendly_error(PermissionError(), path)
     except IsADirectoryError:
         return _friendly_error(IsADirectoryError(), path)
-    except UnicodeDecodeError as exc:
+    except UnicodeError as exc:
+        if codec != "utf-8":
+            return f"Error: this file cannot be read in {encoding}."
         return _friendly_error(exc, path)
     except OSError as exc:
         return _friendly_error(exc, path)
