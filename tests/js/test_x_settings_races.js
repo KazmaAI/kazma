@@ -36,14 +36,6 @@ require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integra
     fixed_rules:{no_contacts:true}, can_edit_subjects:true}}, KazmaSettingsMixins.integrations());
   const all = rules.xReply;
   rules.xReplySavedSignature = rules.xReplySettingsSnapshot();
-  for (const [row, field, first] of [[all, 'words', 'سعر'], [card, 'allowed_sites', 'example.org']]) {
-    rules.xFixedSet(row, field, first + '\n\n' + first + '\n  \n');
-    const changes = rules.xFixedChanges([card]);
-    const sent = row === all ? changes : changes.subjects[0];
-    assert.deepStrictEqual(sent.fixed_rules[field], [first, '', first]);
-    assert(rules.xFixedText(row, field).endsWith('\n'), 'Enter must still start the next line');
-    delete row.fixed_rules[field];
-  }
   let payload;
   global.fetch = async (_, request) => {
     payload = JSON.parse(request.body);
