@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import base64
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,7 +13,7 @@ import pytest
 
 SCRIPT = (Path(__file__).resolve().parents[1] / "scripts/wsl_fixed_access.ps1").read_text(encoding="utf-8-sig")
 MINE = "172.28.1.2\tkazma.wsl\t# Kazma WSL (managed by wsl_fixed_access.ps1)"
-pytestmark = pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="needs Windows PowerShell")
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="needs Windows PowerShell")
 
 
 def _run(source: str, **env: str) -> str:
