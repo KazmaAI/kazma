@@ -120,6 +120,16 @@ def test_a_check_that_reads_nothing_keeps_what_was_read(notices, monkeypatch):
     assert "A fixed version is released: 2" in send.call_args.args[2] and send.call_count == 2
 
 
+def test_a_fix_is_told_under_the_notices_other_id(notices, monkeypatch):
+    send = Mock(return_value=True)
+    monkeypatch.setattr(watch, "_send", send)
+    osv = FakeOSV({("part", "1"): ["A", "B"]}, {"A": _advisory("A", "part", None, aliases=("B",))})
+    assert _day(0, _audit(osv, [("part", "1")])) == "told"
+    osv.affected[("part", "1")], osv.records = ["B"], {"B": _advisory("B", "part", "2")}
+    assert _day(1, _audit(osv, [("part", "1")])) == "told"
+    assert "A fixed version is released: 2" in send.call_args.args[2]
+
+
 def test_unread_beside_an_unfixed_notice(notices, monkeypatch):
     send = Mock(return_value=True)
     monkeypatch.setattr(watch, "_send", send)
@@ -239,9 +249,6 @@ async def test_saver_cleanup(monkeypatch, tmp_path, stage, error):
 async def test_saver_reuse(tmp_path):
     path = str(tmp_path / "shared.db")
     saver = await shared.get_shared_sqlite_saver(path)
-    try:
-        assert await shared.get_shared_sqlite_saver(path) is saver
-        assert saver.conn._connection is not None
-    finally:
-        await shared.release_shared_checkpoints(path)
+    assert await shared.get_shared_sqlite_saver(path) is saver and saver.conn._connection is not None
+    await shared.release_shared_checkpoints(path)
     assert saver.conn._connection is None

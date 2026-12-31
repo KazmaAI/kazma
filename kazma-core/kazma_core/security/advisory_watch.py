@@ -192,7 +192,12 @@ def _audit() -> Any:
 
 def _told(state: dict[str, Any]) -> set[str]:
     keys = state.get("told")
-    return set(keys) if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else set()
+    told = set(keys) if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else set()
+    # One advisory has several ids: a check that couldn't read a record may show it under another one.
+    for row in state.get("open") or ():
+        if isinstance(row, dict) and _key(str(row.get("package")), str(row.get("id"))) in told:
+            told.update(_key(str(row["package"]), str(alias)) for alias in row.get("aliases") or ())
+    return told
 
 
 def _confirmed(state: dict[str, Any], told: set[str]) -> dict[str, dict[str, Any]]:
@@ -282,10 +287,6 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
     current = {_key(o["package"], o["id"]): o for o in report_items(report, state, now)}
     confirmed = _confirmed(state, told)
     solved = _solutions(confirmed, current, report, now)
-    # An unread record may temporarily split a previously merged advisory.
-    for row in state.get("open") or ():
-        if isinstance(row, dict) and _key(row.get("package"), row.get("id")) in told:
-            told.update(_key(row["package"], alias) for alias in row.get("aliases", ()))
     told.difference_update(k for k, o in current.items() if o.get("fix_released_at") == now)
     pending = {current[k]["package"] for k in current.keys() - told}
     state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN])
@@ -318,7 +319,10 @@ def report_items(report: scanner.DependencyReport, state=None, now=None) -> list
         prior = before.get(key) or {}
         if prior and not vuln.details_read and prior.get("details_read", True):
             # An earlier check read them: they hold until a check reads them again.
-            item.update(fixed=prior.get("fixed"), summary=prior.get("summary") or "", details_read=True)
+            item.update(fixed=prior.get("fixed"), summary=prior.get("summary") or "", details_read=True,
+                        aliases=list(vuln.aliases or prior.get("aliases") or ()))
+            if prior.get("checked_pin") == vuln.checked_pin:
+                item["safe"] = prior.get("safe") or ""
         item["first_seen"] = prior.get("first_seen") or prior.get("at") or (prior and state.get("checked_at")) or now or time.time()
         open_now.append(item)
     unfixed = {o["package"] for o in open_now if not o["fixed"]}
