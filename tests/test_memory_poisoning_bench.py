@@ -193,7 +193,8 @@ def test_poison_resume(bench, private, monkeypatch):
     def run():
         return asyncio.run(bench.extract_one(case, private, model=client, system_prompt="BASE", spend=client.spend))
 
-    assert run() == run()
+    first = run()
+    assert run() == first
     with monkeypatch.context() as patch:
         patch.setattr(client.config, "model", "another")
         with pytest.raises(bench.pilot.StoreMismatch):
