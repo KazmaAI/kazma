@@ -743,7 +743,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
 
     def missing_folder(key: str, folder: str) -> None:
         report.warn(f"Skipped {key!r}. The folder {redact_secrets(folder)} belongs to another system. "
-                    "Choose a folder in Settings.")
+                    + ("Documents go to this computer's folder." if key.endswith("documents.storage_root")
+                       else "Choose a folder in Settings."))
 
     def missing_engine(key: str, engine: str) -> None:
         label = "Kazma's engine" if engine == "kazma" else "Docker Desktop"
@@ -1355,7 +1356,7 @@ def _restore_document_store(
         return
     from kazma_core.config_store import get_config_store
     from kazma_core.documents.backup import UNSUPPORTED_SHAPE, installed_document_backends
-    from kazma_core.documents.config import _default_storage_root, get_document_storage_root
+    from kazma_core.documents.config import get_document_storage_root
     from kazma_core.logging_config import _one_line
     from kazma_core.memory.backup import _backup_one
     from kazma_core.settings_validation import _other_systems_folder
@@ -1365,13 +1366,16 @@ def _restore_document_store(
     metadata, jobs = installed_document_backends()
     if metadata == "postgres" and jobs != "postgres":
         raise RuntimeError(UNSUPPORTED_SHAPE)
-    # A dump bypasses row validation. Check the saved path before the reader
-    # resolves it against the working directory or the current drive.
-    saved_root = None
+    # A dump brings the settings whole. A folder of the other system can't hold
+    # this computer's documents (its reader takes it as one on the current
+    # drive), so that setting goes and Kazma's own folder is used from now on.
+    foreign = ""
     if (staged_data / "postgres.dump").is_file():
         saved_root = get_config_store().snapshot("documents").get("documents.storage_root")
-    foreign = _other_systems_folder(saved_root)
-    target_root = _default_storage_root() if foreign else Path(get_document_storage_root())
+        if _other_systems_folder(saved_root):
+            get_config_store().delete("documents.storage_root")
+            foreign = redact_secrets(saved_root)
+    target_root = Path(get_document_storage_root())
     recovery = report if isinstance(report, ImportReport) else ImportReport()
     _make_folder(target_root, recovery)
 
@@ -1450,9 +1454,8 @@ def _restore_document_store(
     location = _one_line(redact_secrets(str(target_root)))
     recovery.files_restored.append(f"Documents in {location}")
     if foreign:
-        recovery.warn(f"Documents are in {location}. The restored documents.storage_root still names "
-                      f"{redact_secrets(saved_root)}. Kazma will find the documents once you clear "
-                      "that setting or set it to the folder shown above.")
+        recovery.warn(f"Documents are in {location}. 'documents.storage_root' named {foreign}, "
+                      "a folder of another system, so it was removed.")
 
 
 def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int:

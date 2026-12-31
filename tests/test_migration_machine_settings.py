@@ -94,7 +94,7 @@ def test_legacy_folders_and_engine(tmp_path, monkeypatch, machine, system, old):
     assert report.ok, report.errors
     assert machine.get_all()["general"] == {"agent.language": "ar"}
     assert len(report.warnings) == 2
-    assert any("tenant.a." + ROOT in w and old in w and "Choose a folder in Settings" in w for w in report.warnings)
+    assert any("tenant.a." + ROOT in w and old in w and "this computer's folder" in w for w in report.warnings)
     assert any("Docker Desktop" in w for w in report.warnings)
 
 
@@ -132,7 +132,7 @@ def test_documents_round_trip(tmp_path, monkeypatch, machine, foreign):
         assert ROOT in report.warnings[0] and old in report.warnings[0]
 
 
-def test_whole_dump_keeps_settings_and_uses_default_folder(tmp_path, monkeypatch, machine):
+def test_whole_dump_keeps_settings_but_the_old_systems_folder(tmp_path, monkeypatch, machine):
     data = b"document"
     rel = legacy_blob_rel("originals", hashlib.sha256(data).hexdigest())
     archive = _bundle(tmp_path / "pg.zip", {
@@ -157,13 +157,13 @@ def test_whole_dump_keeps_settings_and_uses_default_folder(tmp_path, monkeypatch
     monkeypatch.setattr(importer, "_guard_restored_x", lambda *a, **kw: True)
     report = importer.import_bundle(archive, server_stopped=True)
     assert report.ok, report.errors
+    del settings[ROOT]
     assert machine.get_all()["general"] == settings
     folder = paths.data_dir() / "document-store"
     assert (folder / rel).read_bytes() == data
     assert len([line for line in report.files_restored if str(folder) in line]) == 1
     (warning,) = report.warnings
-    assert all(word in warning for word in (ROOT, FOREIGN, str(folder), "clear", "set it to"))
-    machine.delete(ROOT)
+    assert all(word in warning for word in (ROOT, FOREIGN, str(folder), "it was removed"))
     assert config.get_document_storage_root() == folder
 
 
