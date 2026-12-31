@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from importlib import metadata
-from typing import Any
+from typing import Any, Literal
 
 from packaging.utils import canonicalize_name
 
@@ -171,7 +171,10 @@ def notices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             case, risk = "no_fix" if case == "no_fix" else "wait", "unknown"
         elif not (required or owners or pins.keys() & names):
             case, risk = "unused", "low"
+        if any(not r.get("details_read", True) for r in rows):
+            case = "unread"
         result.append(dict(package=package, version=version or "?", case=case, risk=risk,
+                           details_read=case != "unread",
                            direct=direct, brought_by=list(parents), extra=owners[0] if owners and "base" not in owners else "",
                            fixed=max(fixed, key=scanner._version_key, default=""),
                            id=", ".join(str(r.get("id", "")) for r in rows),
@@ -279,6 +282,10 @@ def advisory_sweep(*, now: float | None = None, audit: Callable[[], Any] | None 
     current = {_key(o["package"], o["id"]): o for o in report_items(report, state, now)}
     confirmed = _confirmed(state, told)
     solved = _solutions(confirmed, current, report, now)
+    # An unread record may temporarily split a previously merged advisory.
+    for row in state.get("open") or ():
+        if isinstance(row, dict) and _key(row.get("package"), row.get("id")) in told:
+            told.update(_key(row["package"], alias) for alias in row.get("aliases", ()))
     told.difference_update(k for k, o in current.items() if o.get("fix_released_at") == now)
     pending = {current[k]["package"] for k in current.keys() - told}
     state.update(checked_at=now, open=list(current.values())[:_KEEP_OPEN])
@@ -295,30 +302,39 @@ def report_items(report: scanner.DependencyReport, state=None, now=None) -> list
             logger.warning("[advisories] previous check unavailable")
             state = {}
     told = _told(state)
-    before = {_key(str(o.get("package")), str(o.get("id"))): o
-              for o in state.get("open") or () if isinstance(o, dict)}
+    rows = [o for o in state.get("open") or () if isinstance(o, dict)]
+    before = {_key(str(o.get("package")), str(alias)): o for o in rows for alias in o.get("aliases") or ()}
+    before.update({_key(str(o.get("package")), str(o.get("id"))): o for o in rows})
+    previously_unfixed = {o.get("package") for o in rows if not o.get("fixed") and o.get("details_read", True)}
     open_now: list[dict[str, Any]] = []
-    unfixed = {v.package for v in report.open_vulnerabilities if not v.fixed_version}
     for vuln in report.open_vulnerabilities:
         key = _key(vuln.package, vuln.vuln_id)
         item = {
             "package": vuln.package, "version": vuln.version, "id": vuln.vuln_id,
             "fixed": vuln.fixed_version, "summary": (vuln.summary or "")[:_SUMMARY_CHARS],
             "checked_pin": vuln.checked_pin, "safe": vuln.safe,
+            "details_read": vuln.details_read, "aliases": list(vuln.aliases),
         }
         prior = before.get(key) or {}
+        if prior and not vuln.details_read and prior.get("details_read", True):
+            # An earlier check read them: they hold until a check reads them again.
+            item.update(fixed=prior.get("fixed"), summary=prior.get("summary") or "", details_read=True)
         item["first_seen"] = prior.get("first_seen") or prior.get("at") or (prior and state.get("checked_at")) or now or time.time()
-        released = vuln.fixed_version and key in told and now and vuln.package not in unfixed and any(
-            o.get("package") == vuln.package and not o.get("fixed") for o in before.values())
+        open_now.append(item)
+    unfixed = {o["package"] for o in open_now if not o["fixed"]}
+    for item in open_now:
+        key = _key(item["package"], item["id"])
+        prior = before.get(key) or {}
+        released = (key in told and now and item["package"] in previously_unfixed - unfixed
+                    and prior.get("details_read", True))  # unread before: its fix may be an old one
         if released or prior.get("fix_released_at"):
             item["fix_released_at"] = now if released else prior["fix_released_at"]
-        open_now.append(item)
     return open_now
 
 
-def _send(key: str, title: str, detail: str, severity: str) -> bool | None:
-    """True confirms delivery, False retries, None ends attempts without confirmation."""
-    from kazma_core.observability.ops_alerts import _has_any_sink, alert
+def _send(key: str, title: str, detail: str, severity: str) -> bool | None | Literal["deferred"]:
+    """True confirms, False failed, None is uncertain. Deferred notices stay pending."""
+    from kazma_core.observability.ops_alerts import _has_any_sink, _held_by, alert, ops_alerts_enabled
 
     receipts, ready = [], threading.Event()
 
@@ -327,6 +343,8 @@ def _send(key: str, title: str, detail: str, severity: str) -> bool | None:
         ready.set()
 
     queued = alert(key, title, detail, severity=severity, cooldown_s=0.0, max_detail=3500, on_delivery=received)
+    if not queued and (not ops_alerts_enabled() or _held_by(key)):
+        return "deferred"
     if queued:
         if not ready.wait(60) or receipts[0] is None:
             return None
@@ -342,6 +360,7 @@ def _notify(state, current, pending, told, confirmed, solved):
     from kazma_ui.i18n import install_language, t
 
     failed = False
+    sent = False
     lang = install_language() if pending or solved else ""
     if pending:
         parts = notices([o for o in current.values() if o["package"] in pending])
@@ -350,15 +369,18 @@ def _notify(state, current, pending, told, confirmed, solved):
         if result is True:
             for a in parts:
                 confirmed.setdefault(a["package"], dict(version=a["version"], first_seen=a["first_seen"]))
-        if result is not False:
-            told.update(current)
-        else:
+        if result is False:
             failed = True
+        elif result != "deferred":
+            sent = True
+            told.update(current)
     if solved:
         detail = "\n\n".join(first_five([solved_words(a, lang) for a in solved], lang, solved=True))
-        if _send("security.advisories_solved", t("packages.advisory.solved", lang), detail, "success") is False:
+        result = _send("security.advisories_solved", t("packages.advisory.solved", lang), detail, "success")
+        if result is False:
             failed = True
-        else:
+        elif result != "deferred":
+            sent = True
             for item in solved:
                 del confirmed[item["package"]]
     state["told"] = sorted(told.intersection(current))  # whole: one cut off is told again every day
@@ -367,4 +389,4 @@ def _notify(state, current, pending, told, confirmed, solved):
     if failed:
         logger.warning("[advisories] notification failed, retrying at next check")
         return "failed"
-    return "told" if pending or solved else "quiet"
+    return "told" if sent else "quiet"
