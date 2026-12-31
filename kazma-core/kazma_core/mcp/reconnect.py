@@ -92,6 +92,7 @@ def classify_failure(message: str) -> str:
 class _ServerState:
     started_at: float | None = None
     short_run: bool = False
+    revision: int | None = None
     attempts: int = 0
     next_attempt_at: float = 0.0
     last_error: str = ""
@@ -254,8 +255,8 @@ class MCPReconnector:
 
         # Forget state for servers that are no longer configured or have been
         # disabled -- otherwise a removed server retries forever. A removed
-        # server is owed no "back" note.
-        for gone in [n for n in self._state if n not in by_name]:
+        # server is owed no "back" note. New settings never wait for the old ones' delay.
+        for gone in [n for n, s in self._state.items() if n not in by_name or s.revision != before.get(n)]:
             self._state.pop(gone, None)
         for gone in [n for n in owed if n not in by_name]:
             await self._mark(gone, owed=False)
@@ -280,7 +281,7 @@ class MCPReconnector:
 
             if name in owed and name not in self._state:
                 # Paged by an earlier process: keep retrying, never page twice.
-                self._state[name] = _ServerState(alerted=True)
+                self._state[name] = _ServerState(alerted=True, revision=before.get(name))
 
             if st and st.started_at is not None:
                 st.short_run = True
@@ -297,7 +298,7 @@ class MCPReconnector:
             if not self._due(name):
                 continue
 
-            st = self._state.setdefault(name, _ServerState())
+            st = self._state.setdefault(name, _ServerState(revision=before.get(name)))
             st.attempts += 1
             st.last_error = str(errors.get(name, "") or st.last_error)
             st.kind = classify_failure(st.last_error)
@@ -317,7 +318,6 @@ class MCPReconnector:
                 ok = False
 
             if self._stopping() or before.get(name) != revisions.get(name):
-                self._state.pop(name, None)
                 continue
             if ok:
                 st.started_at = time.monotonic()

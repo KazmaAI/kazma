@@ -2537,6 +2537,7 @@ class SettingsRouterBuilder:
                     status_code=500,
                 )
             stopped = await self.agent.stop_mcp_server(name)
+            self.agent.tools.mcp.stopped.discard(name)  # added again, it is a new server
             if stopped.get("status") != "ok":
                 logger.warning("[settings] MCP server %s removed but still running: %s", name, stopped.get("error"))
             return result if isinstance(result, dict) else {"status": "ok"}

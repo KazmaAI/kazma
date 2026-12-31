@@ -28,6 +28,7 @@ Under them, in the manager:
 from __future__ import annotations
 
 import asyncio
+import pkgutil
 import re
 import sys
 import threading
@@ -270,9 +271,10 @@ def test_settings_delete_stops_a_running_server(store, tmp_path) -> None:
     _seed(store, {"name": "seq", "command": ["npx", "-y", "x"]})
     running = {"seq"}
     agent = _agent(running)
+    agent.tools.mcp.stopped = {"seq"}
     resp = _settings_client(tmp_path, agent).delete("/api/settings/mcp/seq")
     assert resp.status_code == 200 and resp.json() == {"status": "ok"}
-    assert agent.calls == [("stop", "seq")] and running == set()
+    assert agent.calls == [("stop", "seq")] and running == agent.tools.mcp.stopped == set()
 
 
 def test_settings_test_is_the_mcp_pages_test() -> None:
@@ -315,6 +317,9 @@ def test_the_mcp_pages_start_and_stop_are_the_agents(tmp_path) -> None:
     assert client.post("/api/mcp/servers/fs/start").json() == {"status": "ok", "tool_count": 1}
     assert client.post("/api/mcp/servers/fs/stop").json() == {"status": "ok"}
     assert agent.calls == [("start", "fs"), ("stop", "fs")]
+    agent.tools.mcp.stopped, agent.remove_mcp_server.return_value = {"fs"}, {"status": "ok"}
+    client.delete("/api/mcp/servers/fs")
+    assert agent.calls[2:] == [("stop", "fs")] and not agent.tools.mcp.stopped
 
 
 # ── the manager keeps each server's failure ─────────────────────────────
@@ -367,7 +372,9 @@ async def test_connecting_or_stopping_clears_only_that_server(alerts) -> None:
     await manager.connect_from_config([{"name": "a", "transport": "stdio", "command": ["x"]}])
     await manager.connect_from_config([{"name": "b", "transport": "stdio", "command": ["y"]}])
     await manager.disconnect_server("a")  # someone stopped it: not down
-    assert manager.connection_errors == {"b": "b is broken"}
+    manager.command_key_requests["b"] = "asked"
+    await manager.disconnect_server("b", edited=True)  # saved: still down, and why
+    assert manager.connection_errors == {"b": "b is broken"} and manager.command_key_requests
     failing.discard("b")
     await manager.connect_from_config([{"name": "b", "transport": "stdio", "command": ["y"]}])
     assert manager.connection_errors == {}
@@ -447,8 +454,7 @@ async def test_handshake_can_be_interrupted(live, tmp_path, monkeypatch, action)
                 assert await mgr._get_or_spawn_scoped("notes", tmp_path / "folder")
                 assert await mgr.disconnect_server("notes", edited=True)
                 assert await live.connect_server(_NOTES) and await mgr.disconnect_server("notes")
-            stop = mgr.shutdown() if action == "shutdown" else mgr.disconnect_server("slow", edited=action == "save")
-            await stop
+            await (mgr.shutdown() if action == "shutdown" else mgr.disconnect_server("slow", edited=action == "save"))
             assert child.returncode is not None
     finally:
         release.set()
@@ -463,13 +469,26 @@ async def test_close_with_no_thread_pool():
     proc.terminate.assert_called_once()
 
 
-async def test_one_sweep_restores_the_tool(live):
-    assert await live.connect_server(_NOTES) == 1
-    child = live.mcp._servers["notes"].process
-    child.terminate()
-    await child.wait()
-    assert await MCPReconnector(live.mcp, lambda: [_NOTES]).sweep_once() == 1
-    assert "first" in (await live.mcp.execute_mcp_tool("notes", "read_note", {}))["content"]
+@pytest.mark.parametrize("step", ["low_integrity.low_command", "process_budget._start_process"])
+async def test_an_older_start_leaves_nothing(live, tmp_path, monkeypatch, step):
+    step, cfg, made = f"kazma_core.security.{step}", dict(_NOTES, workspace_bound=True), []
+    real, held, release = pkgutil.resolve_name(step), threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        held.set()
+        release.wait(10)
+        made.append(real(*args, **kwargs))
+        return made[0]
+
+    monkeypatch.setattr(step, slow)
+    old = asyncio.create_task(live.connect_server(cfg, root=tmp_path / "old"))
+    assert await asyncio.to_thread(held.wait, 10)
+    monkeypatch.setattr(step, real)
+    await live.disconnect_server("notes")
+    assert await live.connect_server(cfg, root=tmp_path) == 1
+    release.set()
+    assert await old == 0 and live.mcp._servers["notes"].workspace_root == tmp_path
+    assert step.endswith("low_command") or made[0][0].poll() is not None
 
 
 async def test_stopped_and_disabled_servers_stay_down(live, tmp_path):
@@ -478,9 +497,6 @@ async def test_stopped_and_disabled_servers_stay_down(live, tmp_path):
     configs = [{"name": name, "command": FILESYSTEM} for name in sorted(failed)]
     await ex.mcp.connect_from_config(configs, root=tmp_path)
     rec = MCPReconnector(ex.mcp, lambda: configs)
-    await rec.sweep_once()
-    for st in rec._state.values():
-        st.next_attempt_at = 0
     failed.clear()
     for name in ("stopped", "off", "removed"):
         await KazmaAgent.stop_mcp_server(SimpleNamespace(tools=ex), name)
@@ -518,6 +534,10 @@ async def test_folder_processes_follow_stop_and_save(action, live, store, tmp_pa
     if action == "save":
         assert "second" in (await call("notes", "read_note", {}))["content"]
         assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path / "task", executor=live) == 1
+        child = live.mcp._servers["notes"].process
+        child.terminate()
+        await child.wait()
+        assert await MCPReconnector(live.mcp, agent.get_mcp_servers_config).sweep_once() == 1
         assert live.mcp._servers["notes"].trust == "trusted"
         assert "second" in (await call("notes", "read_note", {}))["content"]
     else:

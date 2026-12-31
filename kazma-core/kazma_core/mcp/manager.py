@@ -104,7 +104,6 @@ class _MCPClient(httpx.AsyncClient):
 #: seconds of politeness is enough. The ``kill()`` path is unchanged and still
 #: guarantees the process goes away.
 _TERMINATE_GRACE_SECONDS = 2.0
-_LOST_CONNECTION = (httpx.NetworkError, httpx.RemoteProtocolError)
 
 _active_mcp_manager: AsyncMCPManager | None = None
 
@@ -1010,8 +1009,10 @@ class AsyncMCPManager:
         and the reconnect sweeper must not start it again.
         """
         self.revisions[name] = self.revisions.get(name, 0) + 1
-        if not edited:
+        if not edited:  # after a save, why it is down stays said until the next start
             self.stopped.add(name)
+            self._connection_errors.pop(name, None)
+            self.command_key_requests.pop(name, None)
         lock = self._locks.pop(name, _StartLock())
         lock.retired = True
         return await self._disconnect_locked(name, lock.pending)
@@ -1019,8 +1020,6 @@ class AsyncMCPManager:
     async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None) -> bool:
         self._server_templates.pop(name, None)
         self._oauth_challenges.pop(name, None)
-        self._connection_errors.pop(name, None)
-        self.command_key_requests.pop(name, None)
         handle = self._servers.pop(name, None)
         from kazma_core.workspace.mcp_rebind import record_verified_mcp_binding
 
@@ -1859,7 +1858,7 @@ class AsyncMCPManager:
             command = await asyncio.to_thread(low_command, command, tool="mcp", cwd=working_dir, env=env,
                                               home=True, only_from_low_folders=True)
             if lock.retired or self.closed or shutdown.is_shutting_down():
-                return 0
+                raise MCPBridgeError("Start interrupted")
             # One contained launch on every loop policy. MCP servers are
             # long-lived: per-request deadlines remain on the bridge, while
             # memory and pipe limits hold for their complete lifetime.
@@ -2053,13 +2052,10 @@ class AsyncMCPManager:
             if handle.transport == "stdio":
                 result = await self._send_stdio(handle, raw, timeout=timeout)
             elif handle.transport == "streamable_http":
-                result = await self._send_streamable_http(handle, raw, initializing=method == "initialize")
+                result = await self._send_streamable_http(handle, raw)
             else:
                 result = await self._send_sse(handle, raw)
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
-        except _LOST_CONNECTION:
-            handle.connected = False
-            raise
         finally:
             handle.in_flight -= 1
 
@@ -2291,8 +2287,7 @@ class AsyncMCPManager:
             resp.raise_for_status()
             return _jsonrpc_parse(resp.text)
         except httpx.HTTPError as exc:
-            if isinstance(exc, _LOST_CONNECTION):
-                handle.connected = False
+            handle.connected = False
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
@@ -2406,7 +2401,7 @@ class AsyncMCPManager:
             await self._close_handle(handle)
             raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
-    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str, *, initializing: bool = False) -> Any:
+    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str) -> Any:
         """POST a JSON-RPC request to the streamable HTTP endpoint.
 
         Reads the response as either an SSE stream (collecting ``data:``
@@ -2423,7 +2418,7 @@ class AsyncMCPManager:
         async with handle.read_lock:
             resp = await handle.http.post(handle.url, content=raw, headers=headers)
             # While connecting only: a tool call is never sent a second time.
-            if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
+            if not handle.connected and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
                 again = await handle.http.post(other, content=raw, headers=headers)
                 if not not_here(again):
                     handle.url, resp = other, again
