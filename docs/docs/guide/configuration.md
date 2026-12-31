@@ -111,7 +111,7 @@ The settings of the default file (`kazma.yaml`), and more that only the settings
 | `agent.name` | string | `kazma` | Bot display name. |
 | `agent.version` | string | `0.23.0` | The release, the same as in `pyproject.toml`. Kazma shows the version it reads from `pyproject.toml`, not this one. |
 | `agent.language` | string | `en` | The install's language, `en` or `ar`, read at start. The web app uses it until a person picks a language there. |
-| `agent.rtl` | bool | `false` | Nothing uses it: the page's direction follows the language. |
+| `agent.rtl` | bool | `false` | It changes no page: a page's direction follows the language. `GET /api/agents` repeats the value. |
 
 #### `agent.topic_drift` — embedding topic-shift detection
 
@@ -177,7 +177,6 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
 | `mcp.servers[].trust` | string | `approval_required` | `trusted` or `approval_required`. While approvals are on, the chat asks before every MCP tool either way, except the ones named in `KAZMA_MCP_SAFE_ALLOWLIST`. With `KAZMA_PRODUCTION=1`, `trusted` counts as `approval_required` unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
-| `mcp.ide_server.*` | — | — | Nothing reads these keys. The separate file server for an IDE is started by hand, `python -m kazma_gateway.mcp_server --root <project folder>`; `KAZMA_MCP_IDE_ENABLED=false` turns its tools off. |
 
 Shipped default server:
 

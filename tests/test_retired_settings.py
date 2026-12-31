@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import ast
+import copy
 import inspect
+import logging
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
+from kazma_core.agent_runner import load_config
 from kazma_core.config_defaults import RETIRED_DEFAULTS
 from kazma_core.config_schema import SwarmConfig
 from kazma_core.config_store import ConfigStore
@@ -18,6 +24,14 @@ OLD = {
     "swarm.auto_route": True,
     "memory.consolidation.skip_llm_in_demo": True,
 }
+#: What the tests below put in an older kazma.yaml: no code reads these.
+REMOVED = {
+    **OLD,
+    "mcp.ide_server.enabled": True,
+    "mcp.ide_server.root": ".",
+    "mcp.ide_server.max_file_size": 1048576,
+}
+REPO = Path(__file__).resolve().parents[1]
 
 
 def test_unused_settings_are_gone():
@@ -66,6 +80,84 @@ def test_legacy_settings_round_trip(tmp_path):
         assert {key: store.get(key) for key in OLD} == expected
     finally:
         store.close()
+
+
+def _older(shipped: dict, keys: dict) -> dict:
+    """*shipped* as an older kazma.yaml: with *keys* (dotted) in their blocks."""
+    data = copy.deepcopy(shipped)
+    for key, value in keys.items():
+        *blocks, name = key.split(".")
+        block = data
+        for part in blocks:
+            block = block.setdefault(part, {})
+        block[name] = value
+    return data
+
+
+def _start(folder: Path, data: dict, monkeypatch) -> tuple:
+    """What a start takes from the settings file *data*, and the rows it stores."""
+    from kazma_core.mcp_servers_store import _read_yaml_servers
+    from kazma_core.memory.backends import pgvector_table
+    from kazma_core.swarm.config import SwarmConfig as Swarm
+
+    folder.mkdir()
+    path = folder / "kazma.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(config, "_read_yaml_memory", lambda: copy.deepcopy(data["memory"]))
+    memory = config.read_memory_cfg()
+    memory["consolidation"].pop("skip_llm_in_demo", None)  # carried along, never read
+    store = ConfigStore(db_path=str(folder / "settings.db"), yaml_path=str(path))
+    try:
+        for _boot in range(2):
+            store.reconcile_from_yaml()
+        rows = {key: value for group in store.get_all().values() for key, value in group.items()}
+    finally:
+        store.close()
+    vectors = pgvector_table({"vector": {"provider": "pgvector", "url": "postgresql://db.test/kazma"}})
+    read = (replace(load_config(path), raw={}), Swarm.from_yaml(path), _read_yaml_servers(path), memory, vectors)
+    return read, rows
+
+
+def test_an_older_settings_file_starts_the_same(tmp_path, monkeypatch, caplog):
+    shipped = yaml.safe_load((REPO / "kazma.yaml").read_text(encoding="utf-8"))
+    assert _older(shipped, {}) == shipped
+    read, rows = _start(tmp_path / "today", shipped, monkeypatch)
+    assert not REMOVED.keys() & rows.keys()
+    caplog.clear()
+    monkeypatch.setenv("KAZMA_VECTOR_COLLECTION", "older")
+    with caplog.at_level(logging.WARNING):
+        old_read, old_rows = _start(tmp_path / "older", _older(shipped, REMOVED), monkeypatch)
+    assert old_read == read
+    assert {key: value for key, value in old_rows.items() if key not in REMOVED} == rows
+    assert {key: old_rows[key] for key in REMOVED} == REMOVED, "the file's own values stay"
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_a_backup_with_removed_settings_restores_the_others(tmp_path):
+    store = ConfigStore(db_path=str(tmp_path / "test.db"), yaml_path=str(tmp_path / "none.yaml"))
+    try:
+        backup = yaml.safe_dump({BACKUP_MARKER: 1, "settings": {**REMOVED, "agent.name": "Majlis"}})
+        plan = restore(backup, store, dry_run=True)["plan"]
+        restore(backup, store, expect=plan["digest"])
+        assert store.get("agent.name") == "Majlis"
+    finally:
+        store.close()
+
+
+def _names_removed(text: str) -> list[str]:
+    names = [key for key in REMOVED if "ide_server" not in key]
+    return [name for name in (*names, "KAZMA_VECTOR_COLLECTION", "ide_server") if name in text]
+
+
+def test_no_page_or_example_offers_a_removed_setting():
+    assert _names_removed("| `mcp.ide_server.*` |") == ["ide_server"]  # the check can fail
+    pages = [*sorted((REPO / "docs" / "docs").rglob("*.md")), REPO / ".env.example",
+             REPO / "kazma.yaml", REPO / "kazma.local.yaml.example"]
+    texts = {str(page.relative_to(REPO)): page.read_text(encoding="utf-8") for page in pages}
+    for module in ("kazma-gateway/kazma_gateway/mcp_server.py", "kazma-core/kazma_core/mcp/server.py"):
+        texts[module] = ast.get_docstring(ast.parse((REPO / module).read_text(encoding="utf-8"))) or ""
+    assert len(texts) > 50
+    assert {name: found for name, text in texts.items() if (found := _names_removed(text))} == {}
 
 
 @pytest.mark.parametrize(("raw", "en", "ar"), [
