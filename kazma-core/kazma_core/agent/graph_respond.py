@@ -637,6 +637,9 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
         "next_node": "end",
         "memory_route": route,
         "_post_turn_memory": {
+            # The turn before, also one that was cut off and so has no record of its own.
+            **({"previous_local": True} if (state.get("_post_turn_memory") or {}).get("local_model")
+               or route.get("after_local") else {}),
             **({"local_model": route["local_model"]} if route.get("local_model") else {}),
             "session_id": state.get("thread_id"),
             "turn": user_turn_index(messages),

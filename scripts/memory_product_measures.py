@@ -16,7 +16,7 @@ Measured, on the retrieval benchmark's store (dataset v8, both sets) with its
 recorded vectors (no model is loaded unless ``--real-embedder``):
 
 * **Kazma's own benchmark, English and Arabic apart**: answerable questions
-  whose answer was shown, their MRR and precision, and unanswerable questions
+  whose memory was reached and whose answer was shown, MRR, precision and unanswerable questions
   with nothing shown. (The benchmark's lock holds the same run by category.)
 * **The tokens the recall block adds to a turn**: the block the supervisor
   adds (``format_recall_block``, rules and fence included), counted by Kazma's
@@ -281,6 +281,7 @@ def scores_by_language(conn: Any, refs: dict[str, str], covers: dict[str, set[st
         out[lang] = {
             "questions": len(rows),
             "answered": round(sum(1 for r in answerable if r["hit"]) / len(answerable), 4) if answerable else 0.0,
+            "answer_shown": benchmark.shown_rate(answerable),
             "mrr": round(statistics.fmean(r["rr"] for r in scored), 4) if scored else 0.0,
             "precision": round(statistics.fmean(r["precision"] for r in scored), 4) if scored else 0.0,
             "abstained": round(sum(1 for r in unanswerable if r["hit"]) / len(unanswerable), 4)

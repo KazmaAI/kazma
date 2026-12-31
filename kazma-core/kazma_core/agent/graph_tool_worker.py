@@ -251,6 +251,7 @@ def _commitment_resolve_gate(
     *,
     allow_interrupt: bool = True,
     asked: list[int] | None = None,
+    choice_words: list[str] | None = None,
 ) -> tuple[list[PendingToolCall], list[ToolResult]]:
     """Phase 2.5 (SRP): the semantic commitment gate, extracted from
     tool_worker_node for independent testing + cleaner separation of policy
@@ -415,15 +416,6 @@ def _commitment_resolve_gate(
                     _kept.append(_tc)
             pending = _kept
 
-    # Audit H-14: Filter out superseded/dropped tool calls before commitment clarify
-    if semantic_hold:
-        active_ids = {str(tc.get("id") or "") for tc in pending}
-        if active_ids:
-            semantic_hold = [
-                (tc, dec) for tc, dec in semantic_hold
-                if str(tc.get("id") or "") in active_ids or not tc.get("id")
-            ]
-
     # Proposal check: a publish tool runs only if the resolver above verified
     # it against a stored proposal in this pass. That is the designed route
     # (save_proposal -> x_post(proposal_id) -> stored text wins -> approval
@@ -528,6 +520,10 @@ def _commitment_resolve_gate(
                             else f"{len(_items)} actions need clarification"),
             }
             # Who answers it (Spaces S2-05): this function runs in a thread.
+            if _items[0]["question_kind"] == "remind_when":
+                from kazma_core.safety.card_notes import card_language
+
+                _sem_payload["card_lang"] = card_language(_user_text)
             _sem_payload.update(_whose_card(_tc["name"] for _tc, _ in semantic_hold))
             if asked is not None:
                 asked[0] += 1
@@ -577,6 +573,8 @@ def _commitment_resolve_gate(
                         _record_terminal("clarify_expired")
                     else:
                         _tc["arguments"] = {**(_tc.get("arguments") or {}), **_patch}
+                        if choice_words is not None and _opt.get("kind") == "remind_at":
+                            choice_words.append(f"The user chose {_patch['timing']} for the reminder.")
                         pending.append(_tc)
                 else:
                     semantic_blocked.append(ToolResult(
@@ -1205,6 +1203,10 @@ async def tool_worker_node(
     from kazma_core.runtime.turn_model import bind_answered_model, reset_answered_model
 
     _answered_token = bind_answered_model(state.get("last_model"))
+    # A fact that a tool stores carries the turn's local model: the turn's own row comes later, or never.
+    from kazma_core.memory.local_model import bind_route, reset_route
+
+    _route_token = bind_route(state)
     # The running turn, for save_proposal's stamp and the outbound resolver:
     # a draft is never published in the turn that wrote it (2026-10-16).
     from kazma_core.safety.commitment.proposals import bind_turn, reset_turn
@@ -1300,8 +1302,10 @@ async def tool_worker_node(
         # to_thread copies -- the way a sync node's interrupt runs in a
         # worker thread -- and its GraphInterrupt propagates through the await.
         _asked = [0]  # the interrupts this run made before the approval card
+        choice_words: list[str] = []
         pending, semantic_blocked = await asyncio.to_thread(
-            _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked
+            _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
+            choice_words=choice_words,
         )
         semantic_blocked = [*preflight_refused, *semantic_blocked]
 
@@ -2530,6 +2534,12 @@ async def tool_worker_node(
                 approval_tools, results, approved=bool(approved),
                 approved_ids=approved_ids, mode=approval_mode,
             ))
+        if choice_words:
+            if not approval_tools:
+                from kazma_core.turn_notes import TURN_NOTE_KINDS
+
+                tool_messages.append({"role": "system", "content": TURN_NOTE_KINDS["approval_scope"][0]})
+            tool_messages[-1]["content"] += "\n" + "\n".join(choice_words)
 
         # Soft research-depth gate + R4 pipeline prefer (nudge once each)
         try:
@@ -2662,6 +2672,7 @@ async def tool_worker_node(
         # the graph was interrupted by HITL.
         reset_current_session_messages(_messages_token)
         reset_answered_model(_answered_token)
+        reset_route(_route_token)
         reset_turn(_proposal_turn_token)
         if _state_tid_token is not None:
             reset_current_thread_id(_state_tid_token)

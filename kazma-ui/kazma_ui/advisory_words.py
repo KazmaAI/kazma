@@ -10,11 +10,26 @@ from kazma_ui.i18n import t
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["advisory_rows", "advisory_words"]
+__all__ = ["advisory_rows", "advisory_words", "solved_words"]
+
+
+def _date(stamp: float, lang: str) -> str:
+    from kazma_core.cron.scheduler import resolve_cron_zone
+
+    day = datetime.fromtimestamp(stamp, resolve_cron_zone()[0])
+    return f"{day.day} {t('digest.months', lang).split()[day.month - 1]}"
+
+
+def solved_words(adv: dict[str, Any], lang: str) -> str:
+    reason = t("packages.advisory." + adv["reason"], lang, version=adv["installed"])
+    return "\n".join([
+        t("packages.advisory.part", lang, part=f"{adv['package']} {adv['version']}"),
+        t("packages.advisory.happened", lang, reason=reason),
+        t("packages.advisory.was_open", lang, start=_date(adv["first_seen"], lang), end=_date(adv["ended"], lang)),
+    ])
 
 
 def advisory_words(adv: dict[str, Any], lang: str) -> dict[str, str]:
-    from kazma_core.cron.scheduler import resolve_cron_zone
     from kazma_core.install_requirements import _install_python
     from kazma_core.paths import installed_project_root
 
@@ -32,17 +47,17 @@ def advisory_words(adv: dict[str, Any], lang: str) -> dict[str, str]:
         part += " " + word("released" if adv["fix_released_at"] else "fixed", fixed=adv["fixed"])
     since = ""
     if adv["first_seen"]:
-        day = datetime.fromtimestamp(adv["first_seen"], resolve_cron_zone()[0])
-        since = word("since", date=f"{day.day} {t('digest.months', lang).split()[day.month - 1]}")
+        since = word("since", date=_date(adv["first_seen"], lang))
     return dict(state=part, meanwhile=danger + " " + step, resolved=since,
                 text="\n".join(filter(None, [part, danger, step, since])))
 
 
-def first_five(lines: list[str], lang: str) -> list[str]:
+def first_five(lines: list[str], lang: str, *, solved: bool = False) -> list[str]:
     shown = lines[:5]
     while len("\n\n".join(shown)) > 3400:
         shown.pop()
-    return shown + ([t("packages.advisory.more", lang, n=len(lines) - len(shown))] if len(lines) > len(shown) else [])
+    key = "packages.advisory.more_solved" if solved else "packages.advisory.more"
+    return shown + ([t(key, lang, n=len(lines) - len(shown))] if len(lines) > len(shown) else [])
 
 
 def advisory_rows(lang: str) -> list[dict[str, Any]]:

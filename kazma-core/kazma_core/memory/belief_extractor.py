@@ -39,6 +39,9 @@ __all__ = [
     "is_filler_turn",
     "extract_and_apply_beliefs",
     "get_auto_store_mode",
+    "is_users_home",
+    "home_evidence",
+    "supports_home",
 ]
 
 # ── Conservative auto-store mode (Commitment Layer §6.2) ───────────────────
@@ -595,7 +598,8 @@ def _who_is_meant(raw_beliefs: list[dict[str, Any]], held: list[dict[str, Any]] 
         said, theirs = str(fact.get("subject") or "").strip(), shown.get(_ref_of(fact))
         if not said or not theirs or said == theirs or "user" in (said.casefold(), theirs) or is_member_entry(theirs):
             continue
-        if people.member_named(said) is not None:
+        # Even an ambiguous member name must stay as written.
+        if people.matching_members(said):
             continue
         if slug(said) == theirs:
             out[slug(said)] = theirs
@@ -726,7 +730,7 @@ def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "
     old = str(entry["object"] or "")
     same = same_thing(old, str(clean["object"]))
     event = is_event_name(entry["predicate"]) or is_event_name(clean["predicate"])
-    if held == told:
+    if held == told and (held or not clean.get("unsupported_on")):
         return same or not event or puts_right(user_text, old) or not says_once_more(user_text)
     if not held or not told:
         if not event:
@@ -751,8 +755,7 @@ def _came_to_pass(entry: dict[str, Any], clean: dict[str, Any]) -> bool:
     ("I'm attending it on the 10th")."""
     from kazma_core.memory.event_text import is_event_name
 
-    return bool(entry["meta"].get("planned")) and is_event_name(clean["predicate"]) and not (
-        clean.get("day") or {}).get("planned")
+    return bool(entry["meta"].get("planned") and clean.get("completed_event") and is_event_name(clean["predicate"]))
 
 
 def _keep_the_day(entry: dict[str, Any], clean: dict[str, Any], method: str, user_text: str = "") -> None:
@@ -794,8 +797,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     """A list entry replaced by another value ("I switched from vim to
     emacs"): the new entry is appended like any, and the old one closed when
     the trust gate lets this source change it (a list entry the user stated
-    yields only to the user's own words). *by* is the entry that took its
-    place and the turn that told it, kept on the closed one
+    yields only to the user's own words). Words said before the old one was
+    told close nothing, as in :func:`_apply_ending`. *by* is the entry that
+    took its place and the turn that told it, kept on the closed one
     (``closed_by``): forgetting that turn opens it again (``forget``)."""
     from kazma_core.memory.provenance import may_overrule
 
@@ -804,6 +808,9 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
     if _same_value_text(entry["object"], clean["object"]) and not _came_to_pass(entry, clean):
         return
     if not by.get("belief_id") or by["belief_id"] == entry["id"]:
+        return
+    if now is not None and float(entry["told_at"] or 0.0) > now:
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     if not may_overrule(entry["method"], method):
         stats["replace_refused"] = stats.get("replace_refused", 0) + 1
@@ -862,13 +869,18 @@ def _apply_ending(clean: dict[str, Any], replaced: dict[str, Any] | None, method
     (``belief_mutation.end_belief``) -- never written as a new fact. The
     trust gate decides: a fact the user stated ends only by their own words,
     so a model's reading of its end is put to them
-    (``changes.record_pending_end``)."""
+    (``changes.record_pending_end``). Words said before the fact began (an old
+    chat read later) speak of an earlier time: they neither end it nor ask."""
     from kazma_core.memory import changes
     from kazma_core.memory.belief_mutation import end_belief
 
     target = replaced["id"] if replaced else _current_fact(conn, clean, tenant_id)
     if target is None:
         stats["ended_unknown"] = stats.get("ended_unknown", 0) + 1
+        return
+    if now is not None and conn.execute("SELECT 1 FROM beliefs WHERE id = ? AND tenant_id = ? AND valid_from > ?",
+                                        (target, tenant_id, now)).fetchone():
+        stats["said_before"] = stats.get("said_before", 0) + 1
         return
     result = end_belief(conn, target, tenant_id=tenant_id, extraction_method=method, now=now, ops_conn=ops_conn,
                         source_session=session_id, source_turn=turn, source_turn_uid=turn_uid)
@@ -989,31 +1001,39 @@ def _read_days(clean: dict[str, Any], said_at: float | None, user_text: str = ""
     told now: a day to come is never one that happened, and a name that says
     it happened ("bought") keeps a day to come only as a plan the user told
     ("I'm going to the concert tomorrow", read as attended:
-    ``time_words.says_to_come``); one they did not say is the model's working
+    ``time_words.event_date``); one they did not say is the model's working
     out (the wrong year of "Black Friday")."""
     from kazma_core.memory.event_text import is_event_name, own_text
     from kazma_core.memory.fact_names import names_one_value
-    from kazma_core.memory.time_words import says_to_come
+    from kazma_core.memory.time_words import event_date
 
     since, on = clean.pop("since", None), clean.pop("on", None)
     clean["day"] = {}
-    if clean.get("ended") or not (since or on):
+    happens = is_event_name(clean["predicate"])
+    if clean.get("ended") or not (on or since or happens):
         return
     zone = _turn_zone()
     at = time.time() if said_at is None else said_at
     since = _started_on(since, at, zone)
-    happens = is_event_name(clean["predicate"])
     if on and (names_one_value(clean["subject"], clean["predicate"])
                or (clean["predicate_type"] in ("functional", "state") and not happens)):
         since, on = since or _started_on(on, at, zone), None
     clean["day"] = {"started": since} if since else {}
-    if not on:
+    if not on and not (happens and clean["predicate_type"] == "set"):
+        return
+    kind, supported = event_date(own_text(user_text), on or "", said_on_iso(at, zone),
+                                 clean["predicate"], str(clean.get("object") or ""))
+    clean["denied_event"] = kind == "denied" and bool(on or not clean.get("replaces"))
+    clean["completed_event"] = kind == "happened"
+    if not on or clean["denied_event"]:
         return
     clean["event"], clean["predicate_type"] = True, "set"
-    if _started_on(on, at, zone):
-        clean["day"] = {"started": on, "happened": True}
-    elif not happens or says_to_come(own_text(user_text), on, said_on_iso(at, zone)):
-        clean["day"]["planned"] = on
+    if supported and clean["completed_event"]:
+        clean["day"] = {"started": supported, "happened": True}
+    elif kind == "planned":
+        clean["day"]["planned"] = supported
+    else:
+        clean["unsupported_on"] = on
 
 
 def _in_users_words(value: str, user_text: str, told_before: str = "", day: str = "",
@@ -1036,6 +1056,8 @@ def _the_users_day(clean: dict[str, Any], user_text: str) -> bool:
     from kazma_core.memory.time_words import says_today_or_yesterday
 
     day, said_on, dropped = clean["day"], clean.get("said_on"), False
+    if clean.get("unsupported_on"):
+        dropped = days_elsewhere(clean["unsupported_on"], user_text, said_on)
     for key in ("started", "planned"):
         if day.get(key) and days_elsewhere(day[key], user_text, said_on):
             clean["day"] = day = {k: v for k, v in day.items() if k not in (key, "happened")}
@@ -1520,7 +1542,7 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     return method
 
 
-def _is_users_home(subject: object, predicate: str) -> bool:
+def is_users_home(subject: object, predicate: str) -> bool:
     from kazma_core.memory.fact_names import users_names
 
     owner, kind = users_names(subject, predicate)
@@ -1741,22 +1763,22 @@ def _with_outside(user_text: str, outside: bool | None) -> bool:
     return outside or holds_outside(user_text)
 
 
-def _home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
+def home_evidence(predicate: str, user_text: str, *, outside: bool | None = None) -> str:
     """Use the same statement for filing and for asking about a replacement."""
-    if _is_users_home("user", predicate) and _with_outside(user_text, outside):
+    if is_users_home("user", predicate) and _with_outside(user_text, outside):
         return _home_words(user_text)
     return user_text
 
 
-def _supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
+def supports_home(subject: str, predicate: str, value: str, user_text: str, *, outside: bool | None = None) -> bool:
     """A home beside outside text needs the user's own statement of residence."""
-    if not _is_users_home(subject, predicate) or not _with_outside(user_text, outside):
+    if not is_users_home(subject, predicate) or not _with_outside(user_text, outside):
         return True
     words = _home_words(user_text)
     if not words.strip() or value.casefold() in {"slack", "سلاك"}:
         return False
     for fact in extract_beliefs_heuristic(words):
-        if _is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
+        if is_users_home(fact["subject"], fact["predicate"]) and _same_value_text(fact["object"], value):
             if not _ABBREVIATION.fullmatch(value):
                 return True
     return _beside_home(words, value)
@@ -1777,7 +1799,7 @@ def _answers_where(clean: dict[str, Any], user_text: str, previous: tuple[str, s
     words = re.findall(r"[\w'-]+|[^\w\s\u2600-\u27bf\U0001f000-\U0001faff\u200b-\u200f\ufe0f]", asked)
     comma = max((k for k, w in enumerate(words) if w in ",،"), default=0) if words[:1] and words[0] in _PURPOSE | {"by", "just", "before", "قبل", "لاجد"} else 0  # "By the way, where do you live"
     end = next((k for k, w in enumerate(words) if k > comma and w in _PURPOSE), len(words) - 2 * (words[-2:-1] in (["يا"], [","])))
-    if not _is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or set(words[comma:end]) - _ASKS_HOME or not _YOUR_HOME & set(words[comma:end]) or any(map(names_a_person, set(words) - _ASKS_HOME)):
+    if not is_users_home(clean.get("subject"), str(clean.get("predicate") or "")) or set(words[comma:end]) - _ASKS_HOME or not _YOUR_HOME & set(words[comma:end]) or any(map(names_a_person, set(words) - _ASKS_HOME)):
         return False
     said, place = ([_fold(t) or t for t in _TOKEN_RE.findall(text)] for text in (own_words(user_text), str(clean.get("object") or "")))
     at = next((k for k, t in enumerate(said) if t not in _HOME_FILL | {"i'm", "it's", "انا"}), 0)
@@ -1805,7 +1827,7 @@ def _outside_method(clean: dict[str, Any], method: str, user_text: str, stats: d
     if not sources and not holds_outside(user_text):
         return method
     about_user, probe = _about_a_person(clean)
-    if users_words_hold(probe, user_text, names=names) and _supports_home(
+    if users_words_hold(probe, user_text, names=names) and supports_home(
         str(clean.get("subject") or ""), str(clean.get("predicate") or ""), probe, user_text, outside=True
     ):
         return method
@@ -1847,6 +1869,8 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     if method is None:
         return None
     _read_days(clean, now or None, user_text)  # 0: told at no known time
+    if clean.get("denied_event"):
+        return None
     clean["told_at"] = now
     clean["said_on"] = said_on_iso(time.time() if now is None else now, _turn_zone())
     pasted_day = bool(user_text) and _the_users_day(clean, user_text)
@@ -2131,7 +2155,7 @@ def _apply_beliefs_to_v2(
         # on the Memory page as the first of its kind ("We moved to
         # Rotterdam"), never a question.
         if clean["subject"] == "user" and user_text and _method == "llm_inferred" and not clean.get("event"):
-            evidence = _home_evidence(clean["predicate"], user_text, outside=bool(outside))
+            evidence = home_evidence(clean["predicate"], user_text, outside=bool(outside))
             _put_to_the_user(primary_conn, action, clean, user_text=evidence, tenant_id=tenant_id,
                              session_id=session_id, turn=turn, now=now, stats=stats, turn_uid=turn_uid)
         if private:

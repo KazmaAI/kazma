@@ -111,18 +111,20 @@ def day_span(day: str | None, zone: Any) -> tuple[float, float] | None:
     parts = str(day or "").split("-")
     try:
         year = int(parts[0])
-        month = int(parts[1]) if len(parts) > 1 else 0
-        dom = int(parts[2]) if len(parts) > 2 else 0
-        first = datetime(year, month or 1, dom or 1, tzinfo=zone)
-        if dom:
+        month = int(parts[1]) if len(parts) > 1 else 1
+        dom = int(parts[2]) if len(parts) > 2 else 1
+        first = datetime(year, month, dom, tzinfo=zone)
+        if len(parts) == 3:
             last = first + timedelta(days=1)
-        elif month:
+        elif len(parts) == 2:
             last = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=zone)
-        else:
+        elif len(parts) == 1:
             last = datetime(year + 1, 1, 1, tzinfo=zone)
-    except (ValueError, IndexError, OverflowError):
+        else:
+            return None
+        return first.timestamp(), last.timestamp()
+    except (ValueError, IndexError, OverflowError, OSError):
         return None
-    return first.timestamp(), last.timestamp()
 
 
 def could_have_happened_by(day: str, told_at: Any) -> bool:

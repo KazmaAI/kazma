@@ -1046,7 +1046,7 @@ class KnowledgeStore:
         """Move an older install's Knowledge tables out of ``settings.db``, once.
 
         Copied by explicit column names into this file's own schema (never
-        a schema of the copy's), checked by count, and only then dropped
+        a schema of the copy's), checked row by row, and only then dropped
         from ``settings.db``. A copy that cannot finish leaves both files
         as they were and is tried at the next open.
         """
@@ -1065,7 +1065,8 @@ class KnowledgeStore:
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_libraries'"
             ).fetchone()
         except sqlite3.Error:
-            has = None
+            logger.warning("[KnowledgeStore] settings.db could not be read; its Knowledge tables stay")
+            return
         finally:
             probe.close()
         if not has:
@@ -1076,11 +1077,12 @@ class KnowledgeStore:
                     and _compact_settings_db(str(legacy))):
                 self._set_meta(conn, "legacy_settings_compacted", _now_iso())
             return
-        if self._meta(conn, "legacy_settings_moved") is None:
-            if not copy_legacy_knowledge(conn, str(legacy)):
-                return
-            self._rebuild_fts_locked(conn, reason="moved from settings.db")
-            self._set_meta(conn, "legacy_settings_moved", _now_iso())
+        # The record is written with the copied rows: a start that stops after
+        # it goes on here, and what was deleted since is not copied again.
+        if (not copy_legacy_knowledge(conn, str(legacy), record="legacy_settings_moved")
+                or self._rebuild_fts_locked(conn, reason="moved from settings.db") is None
+                or not _is_on_disk(conn)):
+            return
         if _drop_legacy_tables(str(legacy)) and _compact_settings_db(str(legacy)):
             self._set_meta(conn, "legacy_settings_compacted", _now_iso())
 
@@ -3678,15 +3680,25 @@ _CHUNK_COLUMNS = ("id", "library_id", "source_url", "document_title", "section_h
                   "tombstoned", "created_at")
 
 
-def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str) -> bool:
+#: What a chunk can't do without.
+_CHUNK_NEEDS = {"id", "library_id", "source_url", "chunk_index", "content_hash", "content", "created_at"}
+
+
+def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str, *, record: str = "") -> bool:
     """Copy the Knowledge tables of *source_path* into the store behind
     *conn* (its own schema, already created). One transaction; True when it
-    committed. The caller rebuilds the keyword index from the copied chunks
+    committed and every library and chunk of the source is in the store with
+    the same content. Anything else rolls it back: an unreadable layout, a
+    row that differs from the one held here, a library removed here. The
+    caller rebuilds the keyword index from the copied chunks
     (``rebuild_fts``): the source's index is never copied.
 
     Only columns both sides have are copied, by name; a seed that is not an
-    http(s) URL is dropped (KB-S09). The source is only read. Used for the
-    first open after the move out of ``settings.db`` and for a migration
+    http(s) URL is dropped (KB-S09). The source is only read. *record* names
+    the ``knowledge_meta`` key that is written in the same transaction; with
+    the key there, nothing is copied again and only the layout is checked (a
+    build before 2026-12-30 wrote it without looking at the chunks). Used for
+    the first open after the move out of ``settings.db`` and for a migration
     bundle in the older layout.
     """
     try:
@@ -3696,43 +3708,21 @@ def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str) -> bool:
                        source_path, exc_info=True)
         return False
     try:
-        tables = {r[0] for r in conn.execute(
-            "SELECT name FROM legacy_kb.sqlite_master WHERE type = 'table'")}
-        if "knowledge_libraries" not in tables:
-            return True
-
-        def columns(table: str, wanted: tuple[str, ...]) -> list[str]:
-            have = {r[1] for r in conn.execute(f"PRAGMA legacy_kb.table_info({table})")}
-            return [c for c in wanted if c in have]
-
-        libs = columns("knowledge_libraries", _LIBRARY_COLUMNS)
-        if not {"id", "name", "created_at", "updated_at"} <= set(libs):
-            logger.warning("[KnowledgeStore] %s holds a Knowledge layout this version cannot "
-                           "read; nothing was moved", source_path)
-            return False
-        chunk_cols = columns("knowledge_chunks", _CHUNK_COLUMNS) if "knowledge_chunks" in tables else []
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.execute(
-                f"INSERT OR IGNORE INTO knowledge_libraries ({', '.join(libs)}) "
-                f"SELECT {', '.join(libs)} FROM legacy_kb.knowledge_libraries"
-            )
-            if "seed_url" in libs:
-                bad = [r[0] for r in conn.execute(
-                    "SELECT id, seed_url FROM knowledge_libraries WHERE seed_url != ''").fetchall()
-                    if not _is_web_url(r[1])]
-                conn.executemany("UPDATE knowledge_libraries SET seed_url = '' WHERE id = ?",
-                                 [(b,) for b in bad])
-            if {"id", "library_id", "source_url", "chunk_index", "content_hash", "content",
-                    "created_at"} <= set(chunk_cols):
-                conn.execute(
-                    f"INSERT OR IGNORE INTO knowledge_chunks ({', '.join(chunk_cols)}) "
-                    f"SELECT {', '.join(chunk_cols)} FROM legacy_kb.knowledge_chunks"
-                )
-            moved_libs = conn.execute("SELECT COUNT(*) FROM legacy_kb.knowledge_libraries").fetchone()[0]
-            held_libs = conn.execute("SELECT COUNT(*) FROM knowledge_libraries").fetchone()[0]
-            if held_libs < moved_libs:
-                raise sqlite3.IntegrityError("not every library was copied")
+            # The record alone: a start stopped after the copy. With the old
+            # tables gone since, an older Kazma ran here again and wrote these.
+            copied = (bool(record) and KnowledgeStore._meta(conn, record) is not None
+                      and KnowledgeStore._meta(conn, "legacy_settings_compacted") is None)
+            left = _copy_legacy_rows(conn, copied=copied)
+            if left:
+                conn.execute("ROLLBACK")
+                logger.warning("[KnowledgeStore] %s: %s. Nothing was moved and both files stay as they are",
+                               Path(source_path).name, left)
+                return False
+            if record:
+                conn.execute("INSERT OR IGNORE INTO knowledge_meta (key, value) VALUES (?, ?)", (record, _now_iso()))
+                conn.execute("DELETE FROM knowledge_meta WHERE key = 'legacy_settings_compacted'")
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -3748,8 +3738,53 @@ def copy_legacy_knowledge(conn: sqlite3.Connection, source_path: str) -> bool:
             conn.execute("DETACH DATABASE legacy_kb")
         except sqlite3.Error:
             pass
-    logger.info("[KnowledgeStore] moved the Knowledge Library from %s", Path(source_path).name)
+    logger.info("[KnowledgeStore] the Knowledge Library of %s is in this store", Path(source_path).name)
     return True
+
+
+def _copy_legacy_rows(conn: sqlite3.Connection, *, copied: bool) -> str:
+    """Copy the attached ``legacy_kb`` rows and compare them with the store's.
+    What stands in the way of the move (a table and a number, never a name or
+    a text), "" when every row is here."""
+    def columns(table: str, wanted: tuple[str, ...]) -> list[str]:
+        have = {r[1] for r in conn.execute(f"PRAGMA legacy_kb.table_info({table})")}
+        return [c for c in wanted if c in have]
+
+    def count(sql: str, *args: Any) -> int:
+        return conn.execute(f"SELECT COUNT(*) FROM legacy_kb.{sql}", args).fetchone()[0]
+
+    libs, chunks = columns("knowledge_libraries", _LIBRARY_COLUMNS), columns("knowledge_chunks", _CHUNK_COLUMNS)
+    if not libs:
+        return ""  # a source without Knowledge
+    if not {"id", "name", "created_at", "updated_at"} <= set(libs):
+        return f"knowledge_libraries ({count('knowledge_libraries')} rows) has a layout this version cannot read"
+    # An import before 2026-10-14 left an empty table with columns of its own.
+    if chunks and not set(chunks) >= _CHUNK_NEEDS and (rows := count("knowledge_chunks")):
+        return f"knowledge_chunks ({rows} rows) has a layout this version cannot read"
+    if not chunks and "chunk_count" in libs and (claimed := count("knowledge_libraries WHERE chunk_count > 0")):
+        return f"knowledge_chunks is missing, and {claimed} libraries say they have chunks"
+    if copied:
+        return ""
+    # A library this store already holds or is removing has a life of its own
+    # here: a chunk it doesn't have may be a withdrawn one, so none is added.
+    held = json.dumps([r[0] for r in conn.execute(
+        "SELECT id FROM main.knowledge_libraries UNION SELECT library_id FROM knowledge_removals_due "
+        "UNION SELECT library_id FROM knowledge_library_closures")])
+    for table, cols, owner in (("knowledge_libraries", libs, "id"), ("knowledge_chunks", chunks, "library_id")):
+        if not cols:
+            continue
+        names = ", ".join(cols)
+        conn.execute(f"INSERT OR IGNORE INTO main.{table} ({names}) SELECT {names} FROM legacy_kb.{table} "
+                     f"WHERE {owner} NOT IN (SELECT value FROM json_each(?))", (held,))
+        same = " AND ".join(["d.id = s.id", *(f"d.{c} IS s.{c}" for c in cols if c not in ("id", "seed_url"))])
+        if left := count(f"{table} s WHERE NOT EXISTS (SELECT 1 FROM main.{table} d WHERE {same})"):
+            return f"{table}: {left} rows are not in the store or differ from the ones it holds"
+    if "seed_url" in libs:
+        bad = [r[0] for r in conn.execute(
+            "SELECT id, seed_url FROM main.knowledge_libraries WHERE seed_url != ''").fetchall()
+            if not _is_web_url(r[1])]
+        conn.executemany("UPDATE knowledge_libraries SET seed_url = '' WHERE id = ?", [(b,) for b in bad])
+    return ""
 
 
 def _is_web_url(value: str) -> bool:
@@ -3757,6 +3792,18 @@ def _is_web_url(value: str) -> bool:
         validate_web_url(value)
         return True
     except KnowledgeUrlRefused:
+        return False
+
+
+def _is_on_disk(conn: sqlite3.Connection) -> bool:
+    """Write every commit of *conn* into its database file. With WAL and
+    ``synchronous=NORMAL`` a power cut can take a commit back until then,
+    and the old tables would be gone too. True when done."""
+    try:
+        return not conn.execute("PRAGMA wal_checkpoint(FULL)").fetchone()[0]
+    except sqlite3.Error:
+        logger.warning("[KnowledgeStore] the moved Knowledge could not be written to disk; settings.db "
+                       "keeps its tables until the next open", exc_info=True)
         return False
 
 

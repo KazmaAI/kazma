@@ -139,6 +139,22 @@ def own_network_addresses(url: str) -> tuple[str, ...]:
     return tuple(str(ip) for ip in sorted(dict.fromkeys(ips), key=lambda ip: ip.version))
 
 
+def checked_server_addresses(url: str, *, block_unresolved: bool = True) -> tuple[str, ...]:
+    """Where Kazma may connect for a server the owner set up, IPv4 first, from
+    one lookup: the own network (:func:`own_network_ip`) or public addresses,
+    never link-local or cloud metadata. Blocking (DNS): use ``asyncio.to_thread``."""
+    host = (urlparse(url).hostname or "").strip("[]")
+    try:  # a server written as "listens on every address" is on this computer
+        ips = [ipaddress.ip_address({"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host.split("%", 1)[0]))]
+    except ValueError:
+        ips = [ipaddress.ip_address(raw.split("%", 1)[0]) for raw in (_resolve_host_ips(host) if host else ())]
+    usable = [ip for ip in dict.fromkeys(ips) if own_network_ip(ip) or not _is_blocked_ip(ip)]
+    if not usable and block_unresolved:
+        raise SSRFError("The server's address isn't one Kazma may connect to.") if ips else UnresolvedHostError(
+            "The server's name could not be looked up.")
+    return tuple(str(ip) for ip in sorted(usable, key=lambda ip: ip.version))
+
+
 def check_model_server_url(url: str, *, block_unresolved: bool = True) -> None:
     """Raise :class:`SSRFError` unless *url* may be asked as a model server.
 

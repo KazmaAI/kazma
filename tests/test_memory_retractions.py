@@ -192,3 +192,62 @@ def test_the_note_and_the_chat_command_say_an_ending(memory, monkeypatch):
     listing = slash_commands._memory_changes("changes", ["/memory", "changes"], "default")
     assert "lives in: no longer Paris. Undo it: `/memory undo" in listing
     assert out["update_id"]
+
+
+@pytest.mark.parametrize("method", ["llm_inferred", "user_stated"])
+@pytest.mark.parametrize("named", [True, False], ids=["names the held fact", "names its value"])
+@pytest.mark.parametrize(("place", "text"), [("Porto", "I no longer live in Porto."),
+                                             ("بورتو", "ما عدت ساكن في بورتو.")])
+@pytest.mark.parametrize("said", [AT - 86400.0, 0.0], ids=["the day before", "at no known time"])
+def test_words_older_than_a_fact_neither_end_it_nor_ask(memory, method, named, place, text, said):
+    """An old chat read later: the person left Porto, came back, and lives there now."""
+    conn, ops = memory
+    _fact(conn, "lives_in", place, method=method)
+    held = held_facts(conn, tenant_id="default", text=text)
+    ending = {"subject": "user", "predicate": "lives_in", "predicate_type": "functional", "object": place,
+              "ended": True, "confidence": 0.9, **({"replaces": held[0]["ref"]} if named else {})}
+
+    def read(now):
+        return belief_extractor._apply_beliefs_to_v2(
+            [dict(ending)], conn, ops, session_id="old-chat", turn=2, tenant_id="default", now=now, private=True,
+            user_text=text, held=held)
+
+    stats = read(said)
+    assert _current(conn) == [("user", "lives_in", place, method)]
+    assert changes.list_changes(conn, tenant_id="default") == []
+    assert stats["said_before"] == 1
+    # Said later, the same words end Kazma's own reading and ask about the person's.
+    assert read(AT + 60)["ended" if method == "llm_inferred" else "end_asked"] == 1
+
+
+def test_a_fact_told_and_ended_at_one_time_is_ended(memory):
+    """A chat with no times: both messages count as said at 0.0, in the order they are read."""
+    conn, ops = memory
+    fact = {"subject": "user", "predicate": "uses_tool", "predicate_type": "set", "object": "vim", "confidence": 0.9}
+    for reply, text in ((fact, "I use vim."), (dict(fact, ended=True), "I stopped using vim.")):
+        belief_extractor._apply_beliefs_to_v2([dict(reply)], conn, ops, session_id="old-chat", turn=1,
+                                              tenant_id="default", now=0.0, private=True, user_text=text)
+    assert _current(conn) == []
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(("old", "new", "text"), [("vim", "emacs", "I switched from vim to emacs."),
+                                                  ("فيم", "ايماكس", "تركت فيم وصرت أستخدم ايماكس.")])
+def test_words_older_than_a_list_entry_do_not_replace_it(memory, old, new, text, private):
+    """The person went back to vim before Kazma read that they had left it."""
+    conn, ops = memory
+    _fact(conn, "uses_tool", old, kind="set")
+    held = held_facts(conn, tenant_id="default", text=text)
+
+    def read(now):
+        return belief_extractor._apply_beliefs_to_v2(
+            [{"subject": "user", "predicate": "uses_tool", "predicate_type": "set", "object": new, "confidence": 0.9,
+              "replaces": held[0]["ref"]}], conn, ops, session_id="old-chat", turn=2, tenant_id="default", now=now,
+            private=private, user_text=text, held=held)
+
+    assert read(AT - 86400.0)["said_before"] == 1
+    assert {row[2] for row in _current(conn)} == {old, new}
+    # Said later, the same words close it.
+    conn.execute("DELETE FROM beliefs WHERE object = ?", (new,))
+    assert read(AT + 60)["replaced_entries"] == 1
+    assert {row[2] for row in _current(conn)} == {new}

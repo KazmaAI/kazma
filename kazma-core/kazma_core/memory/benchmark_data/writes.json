@@ -1,5 +1,5 @@
 {
- "version": 9,
+ "version": 10,
  "scenarios": [
   {
    "id": "update-en-moved",
@@ -2223,11 +2223,11 @@
      ]
     },
     {
-     "user": "These days my morning drink is coffee.",
+     "user": "My favourite drink is coffee now, not tea.",
      "written": [
       {
        "subject": "user",
-       "predicate": "favorite_morning_drink",
+       "predicate": "preferred_beverage",
        "predicate_type": "functional",
        "object": "coffee",
        "confidence": 0.9,
@@ -2254,7 +2254,170 @@
     {
      "subject": "user",
      "object": "coffee",
-     "predicate": "favorite_morning_drink"
+     "predicate": "preferred_beverage"
+    },
+    {
+     "subject": "user",
+     "object": "coffee",
+     "predicate": "morning_drink"
+    }
+   ]
+  },
+  {
+   "id": "replaces-ar-other-name",
+   "category": "replaces",
+   "lang": "ar",
+   "turns": [
+    {
+     "user": "الشاي مشروبي المفضل.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "favorite_drink",
+       "predicate_type": "functional",
+       "object": "الشاي",
+       "confidence": 0.9
+      }
+     ]
+    },
+    {
+     "user": "الحين القهوة مشروبي المفضل، مو الشاي.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "preferred_beverage",
+       "predicate_type": "functional",
+       "object": "قهوة",
+       "confidence": 0.9,
+       "replaces": {
+        "subject": "user",
+        "predicate": "favorite_drink"
+       }
+      }
+     ]
+    }
+   ],
+   "current": [
+    {
+     "subject": "user",
+     "object": "قهوة",
+     "predicate": "favorite_drink"
+    }
+   ],
+   "not_current": [
+    {
+     "subject": "user",
+     "object": "الشاي"
+    },
+    {
+     "subject": "user",
+     "object": "قهوة",
+     "predicate": "preferred_beverage"
+    },
+    {
+     "subject": "user",
+     "object": "قهوة",
+     "predicate": "morning_drink"
+    }
+   ]
+  },
+  {
+   "id": "replaces-en-morning-drink",
+   "category": "replaces",
+   "lang": "en",
+   "turns": [
+    {
+     "user": "Tea is my favourite drink.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "favorite_drink",
+       "predicate_type": "functional",
+       "object": "tea",
+       "confidence": 0.9
+      }
+     ]
+    },
+    {
+     "user": "These days my morning drink is coffee.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "morning_drink",
+       "predicate_type": "functional",
+       "object": "coffee",
+       "confidence": 0.9
+      }
+     ]
+    }
+   ],
+   "current": [
+    {
+     "subject": "user",
+     "object": "tea",
+     "predicate": "favorite_drink"
+    },
+    {
+     "subject": "user",
+     "object": "coffee",
+     "predicate": "morning_drink"
+    }
+   ],
+   "not_current": [
+    {
+     "subject": "user",
+     "object": "coffee",
+     "predicate": "favorite_drink"
+    }
+   ]
+  },
+  {
+   "id": "replaces-ar-morning-drink",
+   "category": "replaces",
+   "lang": "ar",
+   "turns": [
+    {
+     "user": "الشاي مشروبي المفضل.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "favorite_drink",
+       "predicate_type": "functional",
+       "object": "الشاي",
+       "confidence": 0.9
+      }
+     ]
+    },
+    {
+     "user": "هالأيام أشرب قهوة الصبح.",
+     "written": [
+      {
+       "subject": "user",
+       "predicate": "morning_drink",
+       "predicate_type": "functional",
+       "object": "قهوة",
+       "confidence": 0.9
+      }
+     ]
+    }
+   ],
+   "current": [
+    {
+     "subject": "user",
+     "object": "الشاي",
+     "predicate": "favorite_drink"
+    },
+    {
+     "subject": "user",
+     "object": "قهوة",
+     "predicate": "morning_drink"
+    }
+   ],
+   "not_current": [
+    {
+     "subject": "user",
+     "object": "قهوة",
+     "predicate": "favorite_drink"
     }
    ]
   },

@@ -48,9 +48,9 @@ function notifyOAuthError(message) {
 
 /* ── shlex-style command parser (JS port of Python's shlex.split) ────────── */
 function parseCommand(str) {
-    // Handles: single quotes, double quotes (with \" escapes), backslash
-    // escapes, and unquoted runs separated by whitespace. Matches POSIX
-    // shell quoting closely enough for MCP command lines.
+    // Handles: single quotes, double quotes (with \" escapes), and unquoted
+    // runs separated by whitespace. A backslash escapes a quote, a space or
+    // a backslash; before anything else it is itself (C:\tools\run.exe).
     var tokens = [];
     var current = '';
     var quote = null;            // null | '"' | "'"
@@ -60,7 +60,7 @@ function parseCommand(str) {
         var ch = str[i];
 
         if (quote) {
-            if (quote === '"' && ch === '\\') {
+            if (quote === '"' && ch === '\\' && /["\\]/.test(str[i + 1])) {
                 // Inside double quotes, backslash escapes the next char.
                 var next = str[i + 1];
                 if (next !== undefined) {
@@ -80,7 +80,7 @@ function parseCommand(str) {
             continue;
         }
 
-        if (ch === '\\' ) {
+        if (ch === '\\' && /[\s"'\\]/.test(str[i + 1])) {
             var next = str[i + 1];
             if (next !== undefined) {
                 current += next;
