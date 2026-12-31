@@ -147,7 +147,9 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
             if known["state"] == "open" and _changed(known, run):
                 await asyncio.to_thread(store.refresh, known["id"], run, now=stamp)
             continue
-        if run.run_id in waiting or (run.run_id, condition, run.version) in decided:
+        if run.run_id in waiting:
+            continue
+        if (run.run_id, condition, run.version) in decided:
             continue  # the owner already decided about this failure
         quiet = _quiet_reason(run, condition, _watch_started)
         opened = await asyncio.to_thread(
@@ -188,7 +190,7 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
             await notify.send_recovery(row, finished=run is not None and run.state == RunState.DONE)
 
     for row in await asyncio.to_thread(store.pending_notifications):
-        if row["run_id"] in waiting:
+        if row["condition"] == "dead" and row["run_id"] in waiting:
             continue
         outcome = await notify.deliver(row)
         if outcome in ("delivered", "sending"):

@@ -336,12 +336,15 @@ def _settle_for_success(state, success_row):
             old['settled_by'] = success_row['key']
 
 
-def _sample(previous, now, gap):
-    """This process's first and latest look at a run. A longer ``gap`` (the PC
-    slept) starts anew, but never twice in a row: late looks still count."""
-    if previous is None or now < previous[1] or (now - previous[1] > gap and previous[0] != previous[1]):
-        return now, now
-    return previous[0], now
+def _watched_since(samples, key, since, now, gap):
+    """When this process began to wait for the run's next step. A longer ``gap``
+    between two looks (the PC slept) starts the wait anew, once for each step:
+    looks that keep coming late can't put the warning off for ever."""
+    start, last, forgiven = _job_samples.get(key) or (now, now, None)
+    if now - last > gap and forgiven != since:
+        start, forgiven = now, since
+    samples[key] = (start, now, forgiven)
+    return start
 
 
 def _observe_jobs(state, jobs, cfg, now, event, samples):
@@ -388,12 +391,12 @@ def _observe_jobs(state, jobs, cfg, now, event, samples):
                         if old['key'] == key and old['condition'] == 'stalled':
                             old['resolved'] = True
                     _settle_for_success(state, dict(key=key, subject=job.get('subject'), timestamp=now))
-        if not terminal:
-            samples[key] = _sample(_job_samples.get(key), now, max(cfg['stall_seconds'], 3 * _POLL_SECONDS))
         # After a start or a sleep the run gets its whole time again: it may
         # still be picking up where it stopped.
+        watched = now if terminal else _watched_since(
+            samples, key, previous['since'], now, max(cfg['stall_seconds'], 3 * _POLL_SECONDS))
         if (not terminal and not previous['stalled']
-                and now - max(previous['since'], samples[key][0]) >= cfg['stall_seconds']):
+                and now - max(previous['since'], watched) >= cfg['stall_seconds']):
             previous['stalled'] = True
             event(key, 'stalled', job['link'], sources=job['sources'], result_available=job['result_available'],
                   space=job.get('space', INSTALL))

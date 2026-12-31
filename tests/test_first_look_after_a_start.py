@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -51,7 +52,7 @@ def test_guard(monkeypatch, case, sent, caplog):
         assert caplog.text.count("the guard is back") == 1
 
 
-@pytest.mark.parametrize(("case", "step"), [("restart", 15), ("sleep", 15), ("stuck", 15), ("stuck", 90), ("stuck", 400)])
+@pytest.mark.parametrize(("case", "step"), [("restart", 15), ("sleep", 15), ("stuck", 15), ("stuck", 90)])
 def test_crawl(monkeypatch, case, step, sent):
     ledger = {}
     monkeypatch.setattr(monitor, "_job_samples", {})
@@ -63,7 +64,6 @@ def test_crawl(monkeypatch, case, step, sent):
     monkeypatch.setattr(monitor, "mutate", lambda name, change, **kw: change(ledger))
     monkeypatch.setattr(monitor, "_LAUNCHED_AT", START - GAP)
     monitor.tick(now=START - GAP)
-    monitor.tick(now=START - GAP + 15)
     if case != "sleep":  # a new process has looked at nothing yet
         monkeypatch.setattr(monitor, "_job_samples", {})
     looks = range(0, max(180, step), step)
@@ -81,6 +81,20 @@ def test_crawl(monkeypatch, case, step, sent):
         monitor.tick(now=START + GAP)
         assert sent == ["acquisition.stalled", "acquisition.resumed"]
         assert ledger["events"][0]["resolved"]
+
+
+@pytest.mark.parametrize("steps", [(400,), (15, 181), (181, 15), (60, 700)])
+def test_late_looks_never_lose_a_stalled_crawl(monkeypatch, steps):
+    monkeypatch.setattr(monitor, "_job_samples", {})
+    now, waits = START, itertools.cycle(steps)
+    for _ in range(20):
+        samples = {}
+        watched = monitor._watched_since(samples, "job", START, now, 180)
+        monkeypatch.setattr(monitor, "_job_samples", samples)
+        if now - watched >= 180:
+            return
+        now += next(waits)
+    pytest.fail("never told")
 
 
 @pytest.mark.parametrize("case", ["restart", "stuck", "late looks", "open before"])
