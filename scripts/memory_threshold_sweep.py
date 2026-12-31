@@ -63,7 +63,6 @@ import contextlib
 import hashlib
 import json
 import random
-import re
 import sys
 import time
 from collections.abc import Iterator
@@ -71,6 +70,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest import mock
+
+from kazma_core.memory.benchmark import has_arabic_letter as _arabic
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / "tests" / "fixtures" / "memory_bench" / "vectors.npz"
@@ -156,10 +157,6 @@ SPLIT_SALT = "kazma-threshold-sweep-v8"
 ONE_QUESTION = 1
 QUALITY_TIE = 0.01
 STORES = ("main", "scale", "small", "speakers")
-
-
-def _arabic(text: str) -> bool:
-    return bool(re.search("[؀-ۿ]", text))
 
 
 def _questions(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -395,6 +392,12 @@ def _short(m: dict[str, Any]) -> str:
                        for s, x in m["stores"].items()})
 
 
+def _conditions(data: dict, speakers: dict, by: str, passages: bool, rerank: bool, reference: bool) -> dict[str, Any]:
+    return {"dataset_version": data["version"], "speakers_version": speakers.get("version"),
+            "split_by": by, "split": split(data, speakers, by), "passages": passages or rerank,
+            "rerank": "reference" if rerank and reference else rerank}
+
+
 def _cmd_sweep(out: Path, by: str = "halves", with_passages: bool = False, with_rerank: bool = False,
                reference: bool = False, arabic: bool = False) -> int:
     """The sweep. *with_passages* (W5) asks every configuration with passages
@@ -403,17 +406,12 @@ def _cmd_sweep(out: Path, by: str = "halves", with_passages: bool = False, with_
     same with the reranker on, moving only its own values
     (:data:`RERANK_STAGES`)."""
     data, speakers = _load()
-    halves = split(data, speakers, by)
+    record = _conditions(data, speakers, by, with_passages, with_rerank, reference)
     base = today()
-    record: dict[str, Any] = {"dataset_version": data["version"], "speakers_version": speakers.get("version"),
-                              "split_by": by, "split": halves, "today": base, "stages": []}
-    if with_passages:
-        record["passages"] = True
-    if with_rerank:
-        record["rerank"] = "reference" if reference else True
+    record.update(today=base, stages=[])
     with contextlib.ExitStack() as stack:
         started = time.perf_counter()
-        stores = Stores(data, speakers, halves, stack, with_passages=with_passages, with_rerank=with_rerank,
+        stores = Stores(data, speakers, record["split"], stack, with_passages=with_passages, with_rerank=with_rerank,
                         reference=reference)
         print(f"stores seeded in {time.perf_counter() - started:.0f} s", flush=True)
         first = stores.ask(base, "tune", passages_on=False, rerank_on=False)
@@ -483,16 +481,21 @@ def _cmd_judge(chosen_path: Path, out: Path, by: str = "halves", reason: str | N
     *with_passages* (W5) or *with_rerank* (W3), today's as the product is
     (both off) against the chosen ones with them on."""
     data, speakers = _load()
-    halves = split(data, speakers, by)
-    chosen = json.loads(chosen_path.read_text(encoding="utf-8"))["chosen"]
+    record = _conditions(data, speakers, by, with_passages, with_rerank, reference)
+    saved = json.loads(chosen_path.read_text(encoding="utf-8"))
+    for field, expected in record.items():
+        found = saved.get(field, "missing")
+        if found != expected or type(found) is not type(expected):
+            what = ("other questions on a side" if field == "split"
+                    else f"{field} as {found}, but the judge was asked for {expected}")
+            raise SystemExit(f"The sweep recorded {what}. Run sweep again with the judge's options.")
+    chosen = saved.get("chosen")
+    if not isinstance(chosen, dict) or not chosen:
+        raise SystemExit("No thresholds were chosen. Run sweep again.")
     base = today()
-    record: dict[str, Any] = {"dataset_version": data["version"], "split_by": by, "today": base, "chosen": chosen}
-    if with_passages:
-        record["passages"] = True
-    if with_rerank:
-        record["rerank"] = "reference" if reference else True
+    record.update(today=base, chosen=chosen)
     with contextlib.ExitStack() as stack:
-        stores = Stores(data, speakers, halves, stack, with_passages=with_passages, with_rerank=with_rerank,
+        stores = Stores(data, speakers, record["split"], stack, with_passages=with_passages, with_rerank=with_rerank,
                         reference=reference)
         for half in ("tune", "held"):
             was = stores.ask(base, half, passages_on=False, rerank_on=False)
@@ -522,7 +525,7 @@ def log_choice(record: dict[str, Any], reason: str, evidence: Path) -> dict[str,
     entry = {"date": time.strftime("%Y-%m-%d"), "commit": commit, "reason": reason,
              "dataset_version": record["dataset_version"], "split_by": record.get("split_by", "halves"),
              **({"passages": True} if record.get("passages") else {}),
-             **({"rerank": True} if record.get("rerank") else {}),
+             **({"rerank": record["rerank"]} if record.get("rerank") else {}),
              "moved": moved, "evidence": evidence.name,
              "lost": {half: record[half]["lost"] for half in ("tune", "held") if half in record},
              "gained": {half: record[half]["gained"] for half in ("tune", "held") if half in record}}

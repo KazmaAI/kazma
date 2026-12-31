@@ -300,6 +300,28 @@ class _Judge:
         return self.replies.pop(0), {"prompt_tokens": 1, "completion_tokens": 1}
 
 
+@pytest.mark.parametrize("bad", ["true", "false", '"yes"', "null", "[]", "NaN"])
+def test_numeric_points_only(beam, bad):
+    assert beam.parse_point('{"score": ' + bad + '}') is None
+    assert beam.parse_point('{"score": "0.5"}') == 0.5
+
+
+@pytest.mark.parametrize("answer", ["Lisbon", "لشبونة"])
+def test_point_usage(beam, answer):
+    entry = {"hypothesis": answer}
+    judge = _Judge(["?", "؟", '{"score": 0.5}'])
+    beam.judge_answer(entry, {"rubric": ["city"]}, judges=[judge])
+    assert beam.score_of(entry, judge.model) == 0.5
+    assert entry["judged"][judge.model]["usage"] == {"calls": 3, "prompt_tokens": 3, "completion_tokens": 3}
+
+
+def test_cached_boolean_is_retried(beam):
+    entry = {"hypothesis": "Lisbon", "judged": {"judge": {"score": True}}}
+    assert beam.score_of(entry, "judge") is None
+    beam.judge_answer(entry, {"rubric": ["city"]}, judges=[_Judge(['{"score": 0}'])])
+    assert beam.score_of(entry, "judge") == 0
+
+
 def test_a_point_that_does_not_parse_leaves_the_question_unscored(beam):
     """The mean of 1.0 and 0.5 is 0.75. Control: a later point that never
     parses does not leave the first point's 1.0 as the question's score,
