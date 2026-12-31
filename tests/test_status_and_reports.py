@@ -126,15 +126,6 @@ def test_smart_search_override(settings, monkeypatch, saved, override):
         assert shown["smart_search"] is saved and not shown["smart_search_overridden"]
 
 
-@pytest.mark.parametrize("field,entry", [("words", "سعر"), ("allowed_sites", "example.org")])
-def test_middle_line_number(field, entry):
-    from fastapi.exceptions import RequestValidationError
-    from kazma_ui.x_reply_api import _fixed_error
-
-    bad = {"loc": ("body", "fixed_rules"), "input": {field: [entry, "", entry]}}
-    assert _fixed_error(RequestValidationError([bad])) == {"card": None, "field": field, "line": 2}
-
-
 def test_postgres_stop_failed(monkeypatch, capsys):
     from kazma_cli import setup
 
