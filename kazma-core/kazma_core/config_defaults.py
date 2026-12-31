@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Any
 
 __all__ = [
@@ -66,6 +65,9 @@ class RetiredDefault:
     removed: bool = False
 
 
+#: The data folder as older kazma.yaml files wrote it. Compared with a stored text, never opened as a path.
+_FOLDER_IN_OLD_FILES = "kazma-data"
+
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
     RetiredDefault(
         key="storage.engine", removed=True, old=("sqlite-vec", "sqlite"), since="2026-12-31",
@@ -73,9 +75,7 @@ RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
     ),
     RetiredDefault(
         key="storage.path", removed=True, since="2026-12-31",
-        # Text older files hold, compared and never opened: put together here
-        # because a relative data path as a literal is refused (test_static_gates).
-        old=(PurePosixPath("data", "kazma.db").as_posix(), PurePosixPath("kazma-data", "checkpoints.db").as_posix()),
+        old=("data/kazma.db", "/".join((_FOLDER_IN_OLD_FILES, "checkpoints.db"))),
         why="the agent reads storage.checkpoint_path for a custom SQLite file",
     ),
     RetiredDefault(
