@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 _BODY = "---\nname: test-skill\ndescription: A test skill\n---\nThis is the skill body.\n"
-_REPAIR = "kazma agent-skills sign <its folder>"
+_REPAIR = "from its source; if you trust it: kazma agent-skills sign <its folder>"
 
 
 def _folder(parent: Path, record: str | None = None) -> Path:
@@ -95,6 +95,55 @@ def test_a_skill_without_a_record_and_one_with_only_a_source_still_load(tmp_path
     assert "unsigned" in loaded and "This is the skill body" in loaded and "Refusing" not in loaded
 
 
+def test_a_signed_record_counts_in_every_encoding_json_has(tmp_path: Path, secret, monkeypatch) -> None:
+    from kazma_core.agent_skills.integrity import compute_skill_signature
+
+    folder = _folder(tmp_path)
+    record = json.dumps(compute_skill_signature(_BODY))
+    for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+        (folder / ".kazma-install.json").write_bytes(record.encode(encoding))
+        assert _verdict(folder).signed and _verdict(folder).ok, encoding
+
+    def held(_path):
+        raise PermissionError("held by another program")
+
+    monkeypatch.setattr(Path, "read_bytes", held)
+    verdict = _verdict(folder)
+    assert not verdict.ok and "Try again" in verdict.reason and "sign" not in verdict.reason
+
+
+def test_one_skill_that_cannot_be_checked_leaves_the_others_and_is_not_offered(
+    tmp_path: Path, secret, monkeypatch, capsys,
+) -> None:
+    from kazma_cli.main import _agent_skills_list
+    from kazma_core.agent_skills import catalog, discovery
+    from kazma_core.agent_skills.tools import list_agent_skills
+    from kazma_core.security.hardening import SecurityHardeningRunner
+
+    _folder(tmp_path, "[" * 200_000)
+    other = tmp_path / "other-skill"
+    other.mkdir()
+    (other / "SKILL.md").write_text(_BODY.replace("test-skill", "other-skill"), encoding="utf-8")
+    monkeypatch.setattr(discovery, "skill_base_dirs", lambda **_: [("user", tmp_path)])
+    assert set(discovery.discover_skills()) == {"other-skill", "test-skill"}
+    check = catalog.activation_integrity
+
+    def broken(skill, **kw):
+        if skill.name == "test-skill":
+            raise RuntimeError("boom")
+        return check(skill, **kw)
+
+    for stand_in in (check, broken):  # refused, then a check that did not finish
+        monkeypatch.setattr(catalog, "activation_integrity", stand_in)
+        prompt = catalog.build_catalog_prompt()
+        assert catalog.catalog_names(prompt) in ([], ["other-skill"]) and "<name>test-skill" not in prompt
+        assert "<name>other-skill" in prompt and "not listed: test-skill" in prompt
+        assert "Refused at activation: the " in asyncio.run(list_agent_skills())
+        assert "agent skill test-skill: refused" in SecurityHardeningRunner(tmp_path)._skills().recommendation
+        _agent_skills_list()
+        assert "test-skill: refused at activation: the " in capsys.readouterr().out
+
+
 def test_activation_refuses_when_the_check_does_not_finish(tmp_path: Path, monkeypatch) -> None:
     from kazma_core.agent_skills.catalog import format_skill_activation
 
@@ -111,8 +160,10 @@ def test_activation_refuses_when_the_check_does_not_finish(tmp_path: Path, monke
 def _github(monkeypatch, content: bytes) -> str:
     from kazma_core.agent_skills.tools import search_agent_skills
 
-    def reply(_request):
-        return httpx.Response(200, content=gzip.compress(content), headers={"Content-Encoding": "gzip"})
+    def reply(request):
+        assert request.headers["Accept-Encoding"] == "gzip, deflate"  # what the bounded reader unpacks
+        body = httpx.ByteStream(gzip.compress(content))
+        return httpx.Response(200, stream=body, headers={"Content-Encoding": "gzip"})
 
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(reply), **kw))

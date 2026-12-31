@@ -35,7 +35,7 @@ def _workspace_root() -> Any:
 
 async def list_agent_skills() -> str:
     """List installed Agent Skills (agentskills.io / SKILL.md format)."""
-    from kazma_core.agent_skills.catalog import list_skill_summaries
+    from kazma_core.agent_skills.catalog import NOT_LOADED, list_skill_summaries
 
     # Resolves the workspace, reads every SKILL.md and verifies its
     # signature: off the loop.
@@ -56,7 +56,7 @@ async def list_agent_skills() -> str:
         lines.append(f"- **{s['name']}**{ver}{auth} [{s['scope']}, {state}]")
         lines.append(f"  {s['description'][:200]}")
         lines.append(f"  `{s['location']}`")
-        if state == "refused":
+        if state in NOT_LOADED:
             lines.append(f"  Refused at activation: {s.get('integrity_reason', '')}")
     lines.append("\nActivate with `activate_skill(name=\"…\")`.")
     return "\n".join(lines)
@@ -144,7 +144,8 @@ async def uninstall_agent_skill(name: str) -> str:
 
 async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
     """Fetch the same repository index for the Skills page and tool."""
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma",
+               "Accept-Encoding": "gzip, deflate"}  # what read_response_capped unpacks
     # The environment's token is the owner's sign-in: the owner's space's only
     # (Spaces S1-17 part c); elsewhere the search goes out unauthenticated.
     from kazma_core.spaces.connected_accounts import owners_environment

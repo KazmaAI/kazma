@@ -101,6 +101,10 @@ def list_skill_summaries(
     return out
 
 
+#: The states whose skill activation does not load; every list leaves it out or says why.
+NOT_LOADED = ("refused", "unchecked")
+
+
 def skill_integrity(skill: AgentSkill) -> tuple[str, str]:
     """``("verified" | "unsigned" | "refused" | "unchecked", reason)``.
 
@@ -141,7 +145,7 @@ def build_catalog_prompt(
         return ""
 
     states = {name: skill_integrity(skill) for name, skill in skills.items()}
-    refused = sorted(name for name, (state, _why) in states.items() if state == "refused")
+    refused = sorted(name for name, (state, _why) in states.items() if state in NOT_LOADED)
     usable = sorted((s for s in skills.values() if s.name not in refused), key=lambda s: s.name)
     items = usable[:max_skills]
     lines = [
@@ -178,7 +182,7 @@ def build_catalog_prompt(
     if refused:
         lines.append(
             f"\n(Installed but refused at activation, so not listed: {', '.join(refused)}. "
-            "Their signatures do not match this install's key. If the user trusts one, "
+            "`list_agent_skills` says why. If the user trusts one that is signed with another key, "
             "they can re-sign it on the server: `kazma agent-skills sign <its folder>`.)"
         )
 

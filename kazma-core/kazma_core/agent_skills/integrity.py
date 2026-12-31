@@ -95,41 +95,31 @@ def compute_skill_signature(skill_md_text: str, *, secret: str | None = None) ->
     return out
 
 
-def read_install_meta(skill_dir: Path) -> dict[str, Any]:
-    """The install record. ``{}`` when the file is missing or not a JSON object.
-
-    Callers can rewrite that dict. :func:`verify_skill` refuses a file that
-    is not an object; it does not treat it as unsigned.
-    """
-    meta = skill_dir / _INSTALL_META
-    if not meta.is_file():
-        return {}
-    try:
-        import json
-
-        parsed = json.loads(meta.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _damaged_install(skill_dir: Path) -> bool:
-    """True when the install file exists and is not a JSON object."""
-    path = skill_dir / _INSTALL_META
-    if not path.is_file():
-        return False
-    try:
-        import json
-
-        return not isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
-    except (OSError, ValueError):
-        return True
-
-
 _DAMAGED = (
-    "the install record is damaged. Repair it with: "
-    "kazma agent-skills sign <its folder>"
+    "the install record is damaged. Look at the skill or install it again from its source; "
+    "if you trust it: kazma agent-skills sign <its folder>"
 )
+
+
+def _record(skill_dir: Path) -> tuple[dict[str, Any], str]:
+    """The install record and why it can't be used ("" when it can, or when there is none)."""
+    import json
+
+    try:
+        parsed = json.loads((skill_dir / _INSTALL_META).read_bytes())  # UTF-8, with a mark too, or UTF-16
+    except FileNotFoundError:
+        return {}, ""
+    except OSError as exc:
+        return {}, f"the install record can't be read now ({type(exc).__name__}). Try again"
+    except (ValueError, RecursionError):
+        return {}, _DAMAGED
+    return (parsed, "") if isinstance(parsed, dict) else ({}, _DAMAGED)
+
+
+def read_install_meta(skill_dir: Path) -> dict[str, Any]:
+    """The install record, ``{}`` when there is none that can be used
+    (:func:`verify_skill` says which of the two it is)."""
+    return _record(skill_dir)[0]
 
 
 def write_install_meta(skill_dir: Path, meta: dict[str, Any]) -> None:
@@ -150,8 +140,8 @@ def verify_skill(
       * **No install file, or a record that names only its source** (unsigned):
         ``ok=True``, ``signed=False``, logs a warning. The skill still loads.
       * **Damaged record** (the file is not a JSON object, or it holds a
-        signature or algorithm and no checksum): ``ok=False``. Repair it
-        with ``kazma agent-skills sign <its folder>``.
+        signature or algorithm and no checksum), or one that can't be read
+        now: ``ok=False``, and the reason says what to do.
       * **Checksum present, matches**: ``ok=True``, ``signed=True``. If a
         signature is also present it is verified too (fail-closed on mismatch).
       * **Checksum present, mismatch (tamper)**: ``ok=False`` — fail closed.
@@ -175,10 +165,10 @@ def verify_skill(
 
     folder = skill_md_path.parent
     if meta is None:
-        if _damaged_install(folder):
-            say("[AgentSkill] '%s' install record is damaged — refusing.", folder.name)
-            return VerifyResult(ok=False, reason=_DAMAGED, signed=False)
-        meta = read_install_meta(folder)
+        meta, problem = _record(folder)
+        if problem:
+            say("[AgentSkill] '%s' refused: %s", folder.name, problem)
+            return VerifyResult(ok=False, reason=problem, signed=False)
 
     stored_checksum = str(meta.get("checksum") or "").strip()
     stored_signature = str(meta.get("signature") or "").strip()
@@ -186,7 +176,7 @@ def verify_skill(
 
     # A signature or algorithm with no checksum is not an unsigned skill.
     if not stored_checksum and (stored_signature or stored_algo):
-        say("[AgentSkill] '%s' install record is damaged — refusing.", folder.name)
+        say("[AgentSkill] '%s' refused: %s", folder.name, _DAMAGED)
         return VerifyResult(ok=False, reason=_DAMAGED, signed=False)
 
     # Unsigned skill: warn but allow (backward-compat).

@@ -629,7 +629,7 @@ class SecurityHardeningRunner:
     def _skills(self) -> HardeningCheck:
         from kazma_skills.native_loader import NativeSkillLoader
 
-        from kazma_core.agent_skills.catalog import activation_integrity
+        from kazma_core.agent_skills.catalog import NOT_LOADED, skill_integrity
         from kazma_core.agent_skills.discovery import discover_skills, skill_files
         from kazma_core.agent_skills.parser import parse_skill_md
 
@@ -649,10 +649,10 @@ class SecurityHardeningRunner:
         skills = discover_skills(project_root=self.project_root, include_disabled=True)
         unsigned = 0
         for skill in skills.values():
-            verdict = activation_integrity(skill, warn=False)
-            if not verdict.ok:
-                problems.append(f"agent skill {skill.name}: refused at activation ({verdict.reason})")
-            elif not verdict.signed:
+            state, reason = skill_integrity(skill)
+            if state in NOT_LOADED:
+                problems.append(f"agent skill {skill.name}: refused at activation ({reason})")
+            elif state == "unsigned":
                 unsigned += 1
 
         if problems:
