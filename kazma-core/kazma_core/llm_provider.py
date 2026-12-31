@@ -958,12 +958,12 @@ def _usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native
     )
 
 
-def require_chat_key(provider: Any, url: str, key: str) -> None:
+def require_chat_key(provider: Any, url: str, key: str, headers: dict[str, str] | None = None) -> None:
     """The web chat's check before a turn opens: the cloud client's own
-    settings, else the address and key of the active profile."""
+    settings, else the address, key and headers of the active profile."""
     config = getattr(provider, "config", None)
     if not isinstance(config, LLMConfig):
-        config = LLMConfig(base_url=url, api_key=key)
+        config = LLMConfig(base_url=url, api_key=key, extra_headers=headers or {})
     _usable_key(provider, config, cloud=True)
 
 

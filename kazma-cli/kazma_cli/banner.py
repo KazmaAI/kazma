@@ -307,7 +307,7 @@ def check_config(project_root: Path | None = None) -> list[str]:
     # 3. API key
     from types import SimpleNamespace
 
-    from kazma_core.llm_provider import LLMConfig, LLMError, missing_key_words, require_chat_key
+    from kazma_core.llm_provider import LLMError, missing_key_words, require_chat_key
     from kazma_core.model_registry import ModelRegistry, get_model_registry
     from kazma_core.provider_check import credentials_problem
     from kazma_core.providers import get_base_url
@@ -327,12 +327,10 @@ def check_config(project_root: Path | None = None) -> list[str]:
     if credentials_problem(registry, row, key) == "api_key_required":
         url = url or get_base_url("openai")
         try:  # the chat's own check: it knows the row's headers and the variable to set
-            config = LLMConfig(base_url=url, api_key=key, extra_headers=row.get("secret_headers") or {})
-            url = config.base_url
-            require_chat_key(SimpleNamespace(provider_name=name, config=config), url, key)
+            require_chat_key(SimpleNamespace(provider_name=name), url, key, row.get("secret_headers"))
         except (LLMError, ValueError) as exc:  # ValueError: an address that cannot be read
             variable = getattr(exc, "missing_key_env", "CUSTOM_API_KEY")
-            host, note = missing_key_words(url, variable)
+            host, note = getattr(exc, "missing_key_host", ""), missing_key_words(url, variable)[1]
             warnings.append(f"⚠️  No API key set for {host or 'your model server'}. Set {variable}. {note}".rstrip())
 
     return warnings
