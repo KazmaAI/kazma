@@ -357,6 +357,46 @@ def is_a_person_noun(word: str) -> bool:
 _BEFORE_OBJECT = frozenset({"to", "in", "at", "from", "on", "of", "the", "a", "an", "any", "من", "في", "علي", "الي", "عن", "اي"})
 
 
+def _parted_by_speaker(raw: list[str], words: list[str], subject: str) -> tuple[list[str], list[str]]:
+    """*raw* in two parts: what may be said of *subject*, and what is clearly said of somebody else."""
+    from kazma_core.memory.name_alphabets import in_arabic, is_a_name
+    from kazma_core.memory.query_terms import _ON
+
+    # Remove only occurrences clearly belonging to the wrong speaker.
+    # A relative may introduce the value itself ("my son Hamad").
+    named = subjects(["" if i and words[i - 1] in {"i'm", "we're"} and _classify(t).bare_noun else t
+                      for i, t in enumerate(raw)])
+    kept: list[str] = []
+    excluded: list[str] = []
+    person = together = False
+    for i, token in enumerate(raw):
+        prev = words[i - 1] if i else ""
+        if token in _SENTENCE_END or _classify(token).person == SPEAKER:
+            person = together = False
+        if subject == "user":
+            before = words[i - 2] if i >= 2 and prev in {",", "،"} else prev
+            introduced = names_a_person(before) and not _third_person_pronoun(before)
+            wrong = (named[i] == OTHER or person) and not (together or introduced)
+            if names_a_person(token):
+                # "I work with my brother", "I and my brother": the speaker is there too.
+                at = i - 1 - (prev in {"my", "our"})
+                link = words[at] if at > 0 else ""
+                together = (named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
+                            or link == "with" and named[at] == SPEAKER
+                            or link == "and" and words[at - 1] in {"i", "we"})
+            if not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token)):
+                # "the meeting with Ahmed is at nine" isn't about Ahmed.
+                person = person or named[i] is None and prev not in {"with", "مع"}
+                together = together and introduced  # "with my brother Omar", but not "and Sara works at ..."
+            if token in _PUNCTUATION or words[i] in {"who", "whose"}:
+                together = False
+            person = person and token not in _PUNCTUATION
+        else:
+            wrong = named[i] == SPEAKER
+        (excluded if wrong else kept).append(token)
+    return kept, excluded
+
+
 def fact_statement(message: str | None, value: str, subject: str, predicate: str) -> str:
     """What the person's own words say against a tool fact: "denied" (or taken
     back), "other" (said of somebody else), "asked" (held only by a question,
@@ -367,7 +407,6 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
     from kazma_core.memory.outside_source import _DENIABLE, _DENIAL_NAMES, _affirmed
     from kazma_core.memory.own_words import _sentences, own_words
     from kazma_core.memory.provenance import _holds, _positive_value
-    from kazma_core.memory.query_terms import _ON
     from kazma_core.memory.remember_request import asks_to_remember
 
     mine = own_words(message)
@@ -430,37 +469,7 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
                               or any(map(names_a_person, raw)) or any(s.strip().isalpha() for s in _sentences(mine))):
         return ""
 
-    # Remove only occurrences clearly belonging to the wrong speaker.
-    # A relative may introduce the value itself ("my son Hamad").
-    named = subjects(["" if i and words[i - 1] in {"i'm", "we're"} and _classify(t).bare_noun else t
-                      for i, t in enumerate(raw)])
-    kept, excluded = [], []
-    person = together = False
-    for i, token in enumerate(raw):
-        prev = words[i - 1] if i else ""
-        if token in _SENTENCE_END or _classify(token).person == SPEAKER:
-            person = together = False
-        if subject == "user":
-            before = words[i - 2] if i >= 2 and prev in {",", "،"} else prev
-            introduced = names_a_person(before) and not _third_person_pronoun(before)
-            wrong = (named[i] == OTHER or person) and not (together or introduced)
-            if names_a_person(token):
-                # "I work with my brother", "I and my brother": the speaker is there too.
-                at = i - 1 - (prev in {"my", "our"})
-                link = words[at] if at > 0 else ""
-                together = (named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
-                            or link == "with" and named[at] == SPEAKER
-                            or link == "and" and words[at - 1] in {"i", "we"})
-            if not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token)):
-                # "the meeting with Ahmed is at nine" isn't about Ahmed.
-                person = person or named[i] is None and prev not in {"with", "مع"}
-                together = together and introduced  # "with my brother Omar", but not "and Sara works at ..."
-            if token in _PUNCTUATION or words[i] in {"who", "whose"}:
-                together = False
-            person = person and token not in _PUNCTUATION
-        else:
-            wrong = named[i] == SPEAKER
-        (excluded if wrong else kept).append(token)
+    kept, excluded = _parted_by_speaker(raw, words, subject)
     if not holds(" ".join(excluded)) or holds(" ".join(kept)):
         return ""
     # The home reader knows when a relative is a companion of the speaker.
