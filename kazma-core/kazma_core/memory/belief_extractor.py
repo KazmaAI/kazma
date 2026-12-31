@@ -1632,9 +1632,9 @@ def _home_sentence(sentence: str) -> str:
 
 
 def _home_words(text: str) -> str:
-    from kazma_core.memory.clause_subject import OTHER, _TOKEN_RE, _fold, subjects
+    from kazma_core.memory.clause_subject import OTHER, _TOKEN_RE, subjects
     from kazma_core.memory.own_words import _sentences
-    from kazma_core.memory.remember_request import asks_to_remember
+    from kazma_core.memory.remember_request import statement_text
 
     words = own_words(text).replace("’", "'")
     words = re.sub(r"\bعنوان (?:بيتي|بيتنا|شقتي|منزلي)\b", "عنواني", words)
@@ -1646,11 +1646,7 @@ def _home_words(text: str) -> str:
     tokens = list(_TOKEN_RE.finditer(words))
     named = subjects([t[0] for t in tokens])
     stop = next((t.start() for t, person in zip(tokens, named, strict=True) if t[0] == ":" and person == OTHER), len(words))
-    words = words[:stop]
-    # In "لا تنسى إني ساكن ..." the negation belongs to the request.
-    me = next((t for t in tokens if t.start() < stop and _fold(t[0]) in {"اني", "انني"}), None)
-    if me and asks_to_remember(words[:me.start()].rstrip() + ":", heading=True):
-        words = "أنا" + words[me.end():]
+    words = statement_text(words[:stop])
     return "".join(_home_sentence(s) for s in _sentences(words))
 
 

@@ -260,7 +260,7 @@ def _present_lead(words: list[_Word], i: int) -> bool:
         return True
     if words[i - 1].folded in {"اني", "انني", "اننا"}:
         opening = [w.folded for w in words[max(0, i - 3):i - 1]]
-        return opening[-1:] in (["تذكر"], ["اخبرك"]) or opening == ["قلت", "لك"]
+        return opening[-1:] == ["اخبرك"] or opening == ["قلت", "لك"]
     return False
 
 
@@ -462,7 +462,9 @@ def _parts(text: str) -> list[tuple[str, str]]:
     vowel marks or whitespace make the offsets different.
     """
     from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.memory.remember_request import statement_text
 
+    text = statement_text(text)
     parts: list[tuple[str, str]] = []
     start, mode = 0, ""
     stated = None
