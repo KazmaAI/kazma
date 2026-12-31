@@ -22,6 +22,9 @@ password inside a URL are written as ``****``.
   back when the backup's reference opens in this install's vault -- so a key
   this vault still has is never entered again -- and is listed to enter again
   in Settings when it does not;
+- keeps a key at the address it was saved for: an entry whose address the
+  backup changes comes back without it, a provider switched off;
+- adds nobody to a list of who may use Kazma, and reports the backup's names;
 - merges list settings whose entries have names (providers, MCP servers,
   mail accounts) by name, and mappings by field: an entry or field added
   since the backup stays, and every entry keeps the keys it holds now;
@@ -49,10 +52,13 @@ on a settings key product code writes that :data:`KEY_RULES` does not name.
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import json
 import logging
+import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -65,12 +71,13 @@ from kazma_core import mcp_servers_store as mcp
 from kazma_core.config_defaults import RETIRED_DEFAULTS, same_value
 from kazma_core.config_store import (
     ConfigRevisionConflict,
+    _pointer_made_here,
     _said,
     is_masked_secret_placeholder,
     is_sensitive_config_key,
     is_vault_ref,
 )
-from kazma_core.security.url_credentials import mask_url_credentials, url_has_credentials
+from kazma_core.security.url_credentials import mask_url_credentials, same_address, url_has_credentials
 from kazma_core.settings_validation import OFFSITE_NEW_SERVER, SettingRejected, base_key, check_offsite_server, validate_setting
 
 __all__ = [
@@ -642,6 +649,10 @@ class RestorePlan:
     keys_restored: list[str] = field(default_factory=list)
     keys_to_reenter: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
+    #: Entries at a restored address whose key stayed behind, for later restores too.
+    keyless: set[str] = field(default_factory=set)
+    #: ``list -> names`` the backup lets in and this install does not.
+    left_out: dict[str, list[str]] = field(default_factory=dict)
     not_selected: int = 0
     kept_other_spaces: list[str] = field(default_factory=list)
 
@@ -673,9 +684,47 @@ class RestorePlan:
             "keys_restored": sorted(self.keys_restored),
             "keys_to_reenter": sorted(self.keys_to_reenter),
             "refused": dict(sorted(self.refused.items())),
+            "left_out": dict(sorted(self.left_out.items())),
             "not_selected": self.not_selected,
             "digest": self.digest,
         }
+
+
+#: Fields that say where an entry's keys are sent (beside the command line, for a server started here).
+_PLACE_FIELD = re.compile(r"(^|_)(url|uri|dsn|host|port|endpoint)$|^(type|transport|cwd|env)$")
+#: A key beside its address, outside a list: ``parent -> (the settings that stay together, the variables that
+#: can hold the key)``. Off-site backups (``check_offsite_server``) and speech (``voice.stt_keys``) bind theirs.
+_KEY_BESIDE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "embedding": (("base_url", "api_key_env", "provider", "model", "dim", "revision"), ("KAZMA_EMBED_API_KEY",)),
+    "llm": (("base_url",), ("CUSTOM_API_KEY", "KAZMA_API_KEY")),
+    "llm.gateway": (("url",), ("LITELLM_MASTER_KEY", "LITELLM_API_KEY", "KAZMA_LITELLM_KEY")),
+    "memory.backends.embedder": (("base_url", "provider", "model", "dim"), ()),
+    "memory.backends.graph": (("url", "provider", "user"), ("KAZMA_NEO4J_PASSWORD", "NEO4J_PASSWORD")),
+    "memory.backends.vector": (("url", "provider"), ()),
+    "proxy": (("host", "port", "provider", "username"), ()),
+    "voice.livekit": (("url",), ("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")),
+}
+#: Who may use Kazma from a chat app, or whose chat is the owner's (``chat_links.OWNER_ID_KEYS``).
+_WHO_MAY = re.compile(r"connectors\.[^.]+\.allowed_[^.]+|connectors\.discord\.guild_id"
+                      r"|connectors\.telegram\.swarm_chat_id|guard\.telegram\.chat_id")
+
+
+def _same_place(a: Any, b: Any) -> bool:
+    """:func:`same_address`, also for a host or a port written alone."""
+    one, two = (str("" if v is _MISSING or v is None else v).strip() for v in (a, b))
+    return one == two or same_address(*(v if "://" in v or not v else f"//{v}" for v in (one, two)))
+
+
+def _launch(entry: dict[str, Any]) -> list[str]:
+    """The command line an MCP server is started with, in either spelling."""
+    parts = (entry.get("command") or [], entry.get("args") or [])
+    return [str(word) for part in parts for word in (part if isinstance(part, list) else [part])]
+
+
+def _stands_for_a_key(value: Any) -> bool:
+    """A reference or stars, not a key the backup itself carries."""
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return "vault://" in text or is_masked_secret_placeholder(text)
 
 
 def _named_entries(value: Any) -> tuple[list[Any], str, bool] | None:
@@ -712,6 +761,7 @@ class _Planner:
         self.vault_has = functools.cache(vault_has)
         self.sections = sections
         self.plan = RestorePlan()
+        self.staying: set[str] = set()
 
     def _opens(self, ref: str) -> bool:
         return self.vault_has(ref[len("vault://"):])
@@ -752,7 +802,9 @@ class _Planner:
             return current
         if not _present(backup):
             return current
-        if is_masked_secret_placeholder(backup) or (is_vault_ref(backup) and not self._opens(backup)):
+        # A reference reads the key of its own place only, never another entry's.
+        if is_masked_secret_placeholder(backup) or (is_vault_ref(backup) and not (
+                _pointer_made_here(backup[len("vault://"):], label.replace(":", ".")) and self._opens(backup))):
             plan.keys_to_reenter.append(label)
             return current
         plan.keys_restored.append(label)
@@ -765,6 +817,52 @@ class _Planner:
             return True
         alias = str(item.get("alias") or "").strip()
         return any(self.vault_has(f"email.account.{alias}.{f}") for f in ("refresh_token", "password"))
+
+    def _key_places(self, path: str, entry: dict[str, Any]) -> list[tuple[str, ...]]:
+        """Where *entry* keeps a key. One in a command line is the person's to allow (``mcp.command_key``)."""
+        from kazma_core.mcp.secrets import _secret_paths
+        from kazma_core.provider_check import STORED_SECRET_FIELDS
+        found = [(name,) for name, value in entry.items() if _present(value) and not _PLACE_FIELD.search(name)
+                 and (name in STORED_SECRET_FIELDS or self._secretish(f"{path}.{name}", value))]
+        return found + [at for at in _secret_paths(entry)
+                        if at[0] in ("env", "auth", "headers") and _present(entry[at[0]][at[1]])]
+
+    def _moved(self, path: str, now: dict[str, Any], backup: dict[str, Any]) -> bool:
+        """Whether *backup* would send the entry's keys elsewhere than *now*."""
+        for name, value in backup.items():
+            held, label = now.get(name), f"{path}.{name}"
+            if not _PLACE_FIELD.search(name) or (
+                    self._holds_key(held) and (self._secretish(label, value) or self._secretish(label, held))):
+                continue  # not an address, or one with its password inside: the one held now stays
+            if isinstance(value, dict):  # what a started server reads can name another server
+                held = held if isinstance(held, dict) else {}
+                if any(not _same_place(v, held.get(k)) for k, v in value.items()
+                       if not is_sensitive_config_key(f"{label}.{k}") and not _stands_for_a_key(v)):
+                    return True
+            elif not _same_place(value, held):
+                return True
+        line = {k: v for k, v in backup.items() if k in ("command", "args") and not _hides_a_key([v])}
+        return _launch({**now, **line}) != _launch(now)
+
+    def _without_held_keys(self, path: str, now: dict[str, Any], backup: dict[str, Any]) -> tuple[dict, dict, bool]:
+        """Both entries without the keys this install holds, and whether there
+        were any. A key the backup itself carries comes with its address."""
+        now, backup = copy.deepcopy(now), copy.deepcopy(backup)
+        carried, held = set(), set()
+        for entry in (backup, now):
+            for at in self._key_places(path, entry):
+                holder = entry if len(at) == 1 else entry[at[0]]
+                if entry is backup and not _stands_for_a_key(holder[at[-1]]):
+                    carried.add(at)
+                else:
+                    del holder[at[-1]]
+                    held.add(at)
+        if path.startswith("providers.list:") and not carried | held:
+            from kazma_core.providers import env_key_for
+            if any(os.environ.get(n) for n in (env_key_for(path.partition(":")[2]), "KAZMA_API_KEY")):
+                held.add(("api_key",))
+        self.plan.keys_to_reenter.extend(".".join((path, *at)) for at in sorted(held - carried))
+        return now, backup, bool(held - carried)
 
     def _merge_list(self, path: str, backup: list[Any], current: list[Any], ident: str) -> list[Any]:
         held: dict[str, Any] = {}
@@ -790,6 +888,10 @@ class _Planner:
                 out.append(self._merge(label, item, _MISSING))
                 added.append(name)
                 continue
+            if base_key(path) == "email.accounts" and self._signed_in(path, item) and self._moved(label, now, item):
+                self.plan.keys_to_reenter.append(label)  # its password is in the vault under its name: both stay
+                out.append(now)
+                continue
             merged = self._merge(label, item, now)
             if not _same(merged, now):
                 updated.append(name)
@@ -814,7 +916,7 @@ class _Planner:
                 merged = self._merge_list(path, items, [], ident)
             else:
                 # the install holds something else here: the backup's replaces it
-                return self._key_leaf(path, _MASK, current) if _hides_a_key(items) else backup
+                return self._key_leaf(path, _MASK, current) if _stands_for_a_key(items) else backup
             return json.dumps(merged, ensure_ascii=False) if as_text else merged
         inner, as_text = _decode(backup)
         # An empty list has no item from which to infer the identity field.
@@ -824,6 +926,9 @@ class _Planner:
         if isinstance(inner, dict):
             now, _ = _decode(current) if current is not _MISSING else ({}, False)
             now = now if isinstance(now, dict) else {}
+            moved, left = bool(now) and self._moved(path, now, inner), False
+            if moved or (path in self.plan.keyless and not self._key_places(path, now)):
+                now, inner, left = self._without_held_keys(path, now, inner)
             out: dict[str, Any] = {}
             for name, value in inner.items():
                 merged = self._merge(f"{path}.{name}", value, now.get(name, _MISSING))
@@ -831,10 +936,30 @@ class _Planner:
                     out[name] = merged
             for name, value in now.items():
                 out.setdefault(name, value)  # fields added since the backup stay
+            if left:
+                self.plan.keyless.add(path)
+                if base_key(path).startswith("providers.list:"):
+                    out["enabled"] = False if moved else now.get("enabled", False)
             return json.dumps(out, ensure_ascii=False) if as_text else out
-        if isinstance(inner, list) and _hides_a_key(inner):
-            return self._key_leaf(path, _MASK, current)  # a key in the middle of a server's command
+        if isinstance(inner, list) and (_hides_a_key(inner) or not path.endswith(".command") and _stands_for_a_key(inner)):
+            return self._key_leaf(path, _MASK, current)  # a key in the middle of a command, or of entries with no name
         return backup
+
+    def keep_addresses(self, source: dict[str, Any]) -> None:
+        """Find the addresses *source* changes while their key is held here:
+        the store never drops such a key, so both stay as they are now."""
+        for key, value in source.items():
+            parent, _, name = key.rpartition(".")
+            together, variables = _KEY_BESIDE.get(base_key(parent), ((), ()))
+            names_key = name == "api_key_env"  # which variable holds the key counts as where it goes
+            held = self.effective.get(key) or (variables[0] if names_key else "")
+            if name not in together or not (names_key or _PLACE_FIELD.search(name)) or _same_place(value, held):
+                continue
+            named = [str(kept.get(f"{parent}.api_key_env") or "") for kept in (self.effective, source)]
+            if any(os.environ.get(n) for n in (*variables, *named)) or any(
+                    self._holds_key(v) for k, v in self.effective.items()
+                    if k.rpartition(".")[0] == parent and is_sensitive_config_key(k)):
+                self.staying.update(f"{parent}.{one}" for one in together)
 
     def decide(self, key: str, value: Any) -> None:
         plan = self.plan
@@ -874,6 +999,16 @@ class _Planner:
         ):
             plan.kept_retired.append(key)
             return
+        if _WHO_MAY.fullmatch(base):
+            from kazma_core.spaces.chat_links import platform_user_id, split_ids
+            app = base.split(".")[1]
+            now = {platform_user_id(app, name) for name in split_ids(_decode(current)[0] if _present(current) else "")}
+            if now:
+                others = [n for n in split_ids(_decode(value)[0]) if platform_user_id(app, n) not in now]
+                if others:
+                    plan.left_out[key] = list(dict.fromkeys(others))
+                plan.unchanged += not others
+                return
         kept_before = len(plan.kept_keys)
         if base == mcp.CONFIG_KEY:
             # Apply the key rule to each server's fields, even in a text list.
@@ -895,6 +1030,10 @@ class _Planner:
         if current is not _MISSING and _same_setting(key, merged, current):
             if len(plan.kept_keys) == kept_before:
                 plan.unchanged += 1
+            return
+        if key in self.staying:
+            plan.refused[key] = _said("settings.restore_key_address", "The key saved here is for another address. "
+                                      "Both stay as they are now; to change them, use Settings.")
             return
         if not category:
             category = self.categories.get(key) or (base.split(".", 1)[0] if "." in base else "general")
@@ -933,8 +1072,10 @@ def _plan_restore(
     wanted = frozenset(s.strip() for s in sections if s and s.strip()) if sections else None
     planner = _Planner(effective, categories, vault_has or _vault_has, wanted)
     planner.plan.meta = dict(doc.meta)
-    source = doc.rows.items() if doc.rows is not None else _flatten(doc.nested or {}, set(rows))
-    for key, value in _fold_retired_prices(dict(source), planner.plan):
+    planner.plan.keyless = set((_undo_record(rows.get(UNDO_KEY)) or {}).get("keyless") or ())
+    source = dict(doc.rows if doc.rows is not None else _flatten(doc.nested or {}, set(rows)))
+    planner.keep_addresses(source)
+    for key, value in _fold_retired_prices(source, planner.plan):
         if isinstance(value, dict) and not value:
             continue
         planner.decide(key, value)
@@ -1084,6 +1225,7 @@ def _apply_restore(plan: RestorePlan, store: Any) -> int:
     record = {
         "at": _now(),
         "backup": dict(plan.meta),
+        "keyless": sorted(plan.keyless),
         "keys": {
             key: {"existed": key in plan.reviewed, "before": plan.reviewed.get(key, (None,))[0], "after": value}
             for key, value, _category in plan.writes if key not in replacing
@@ -1164,13 +1306,15 @@ def _plan_undo(store: Any) -> UndoPlan | None:
     if record is None or record.get("undone_at"):
         return None
     plan = UndoPlan(at=str(record.get("at") or ""), record=record)
+    planner = _Planner(rows, categories, lambda _name: True, None)  # a key saved since stays with its address
+    planner.keep_addresses({k: e.get("before") for k, e in record["keys"].items() if isinstance(e, dict)})
     for key, entry in sorted(record["keys"].items()):
         if not isinstance(entry, dict):
             continue
         now = rows.get(key, _MISSING)
         existed = bool(entry.get("existed"))
         before = entry.get("before")
-        if existed and mcp.unreadable_list(base_key(key), before):
+        if key in planner.staying or (existed and mcp.unreadable_list(base_key(key), before)):
             plan.kept_keys.append(key)
             continue
         if (existed and now is not _MISSING and same_value(now, before)) or (not existed and now is _MISSING):

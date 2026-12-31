@@ -3907,6 +3907,21 @@ def peek_config_store() -> ConfigStore | None:
     return _config_store
 
 
+def keep_rows_of_a_dump(dsn: str, carried: Callable[[str], bool]) -> int:
+    """Remove the settings rows a dump just restored at *dsn* brought and *carried* leaves out, in one
+    transaction before Kazma starts there. Whole rows only: no stored secret is read or written."""
+    import psycopg
+    with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
+        cur.execute("SELECT key FROM kazma_settings")
+        keys = [str(row[0]) for row in cur.fetchall()]
+        left = [key for key in keys if not carried(key)]
+        cur.execute("DELETE FROM kazma_settings WHERE key = ANY(%s)", (left,))
+        if any(base_key(key) == mcp.CONFIG_KEY for key in keys):
+            # Without a record the first start would allow every key on a command line (mcp.command_key).
+            cur.execute("INSERT INTO kazma_settings (key, value, category) VALUES ('mcp.command_key_yes', '{}', 'mcp')")
+    return len(left)
+
+
 def reset_config_store(*, close: bool = False) -> None:
     """Drop the singleton reference (used by test teardown).
 
