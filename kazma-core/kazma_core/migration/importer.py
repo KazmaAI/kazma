@@ -670,7 +670,7 @@ _SETTINGS_ROWS = "settings_rows.json"
 
 #: Never carried to another install, whatever their class: a browser's
 #: sign-in belongs to the browser and the machine it signed in to.
-_NEVER_CARRIED = ("web_session.",)
+_NEVER_CARRIED = ("web_session.", "mcp.command_key_yes")
 
 
 def _carried_in_migration(key: str) -> bool:
@@ -685,8 +685,9 @@ def _carried_in_migration(key: str) -> bool:
     journals, boot stamps -- and browser sessions never do.
     """
     from kazma_core.settings_restore import RUNTIME, classify
+    from kazma_core.settings_validation import base_key
 
-    if key.startswith(_NEVER_CARRIED):
+    if base_key(key).startswith(_NEVER_CARRIED):
         return False
     return classify(key) != RUNTIME
 
@@ -736,7 +737,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         log("Settings came with the Postgres dump, whole; config.yaml is not imported over them.")
         return
     from kazma_core.config_store import get_config_store
-    from kazma_core.settings_validation import import_leaves, validate_import_rows
+    from kazma_core.mcp.command_key import initialize
+    from kazma_core.settings_validation import base_key, import_leaves, validate_import_rows
 
     def refused(key: str) -> None:
         report.error(f"Settings import refused {key!r}. The previous value was kept.")
@@ -747,6 +749,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
 
     paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
+    config_path = staging / "config.yaml"
     try:
         if rows_path.exists():
             import json
@@ -754,13 +757,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             rows = json.loads(rows_path.read_text(encoding="utf-8"))
             items = [(str(r["key"]), r["value"], str(r.get("category") or "general"))
                      for r in rows if isinstance(r, dict) and _carried_in_migration(str(r.get("key", "")))]
-            n = get_config_store().batch_set(validate_import_rows(
-                items, refused, with_passwords=paired, missing_folder=missing_folder))
             left = len(rows) - len(items)
-            log(f"  restored {n} settings row(s); {left} row(s) of runtime state and sessions stayed behind")
-            return
-        config_path = staging / "config.yaml"
-        if config_path.exists():
+        elif config_path.exists():
             import yaml
 
             log("Importing config.yaml (an older bundle) into ConfigStore…")
@@ -769,9 +767,18 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             except yaml.YAMLError as exc:
                 raise ValueError(f"config.yaml is not readable YAML: {exc}") from exc
             items = [row for row in import_leaves(data) if _carried_in_migration(row[0])]
-            n = get_config_store().batch_set(validate_import_rows(
-                items, refused, with_passwords=paired, missing_folder=missing_folder))
+            left = None
+        else:
+            return
+        store = get_config_store()
+        if any(base_key(key) == "mcp.servers" for key, _, _ in items):
+            initialize(store)
+        n = store.batch_set(validate_import_rows(
+            items, refused, with_passwords=paired, missing_folder=missing_folder))
+        if left is None:
             log(f"  imported {n} config keys")
+        else:
+            log(f"  restored {n} settings row(s); {left} row(s) of runtime state and sessions stayed behind")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         # An error, not a warning: the target would run without the source's
         # settings, and the report said the import worked.

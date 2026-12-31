@@ -127,6 +127,7 @@ HANDLER_ADMIN_ONLY: tuple[str, ...] = (
 
 #: Routes whose handler asks about the admin for some callers only.
 HANDLER_SOMETIMES_ADMIN: dict[str, str] = {
+    "/api/mcp/servers/{name}/start": "only an administrator in their own session can approve a command-line key",
     "/api/x/reply/preview": "only an administrator can test outgoing text with safety_only",
     "/api/kb/libraries": "members list their libraries, only admins may lift the crawl limit",
     "/api/settings/memory/merge-kb": "only a PUT changing the installation page limit requires admin here",

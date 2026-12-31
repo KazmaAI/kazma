@@ -26,6 +26,30 @@ function _mcpT(key, en, vars) {
     return s;
 }
 
+async function confirmMcpKey(name) {
+    return window.kazmaConfirm({
+        title: name, danger: true,
+        message: _mcpT('settings.mcp_key_warning', 'Other programs can read this key on the command line.'),
+        confirmText: _mcpT('settings.mcp_anyway', 'Start it anyway'),
+        cancelText: _mcpT('settings.mcp_change', 'Change the server')
+    });
+}
+
+async function startWithMcpKey(name, fingerprint, change, confirmed) {
+    if (!confirmed && !await confirmMcpKey(name)) {
+        if (change) change();
+        else location.assign('/settings?tab=mcp&edit=' + encodeURIComponent(name));
+        return;
+    }
+    const resp = await fetch('/api/mcp/servers/' + encodeURIComponent(name) + '/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command_key: fingerprint })
+    });
+    const result = await resp.json();
+    if (result.status === 'ok') location.reload();
+    else notify(result.error || _mcpT('mcp.ui.unable_to_start', 'Unable to start server'), 'error');
+}
+
 function notify(message, type) {
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
         window.showToast(message, type);
@@ -364,7 +388,9 @@ function mcpApp() {
                         body: JSON.stringify(server)
                     });
                     var testResult = await testResp.json();
-                    if (!testResult.success) {
+                    if (testResult.command_key) {
+                        if (!await confirmMcpKey(server.name)) return;
+                    } else if (!testResult.success) {
                         this.addError = _mcpT('mcp.ui.test_failed_detail', 'Connection test failed: {error}', { error: testResult.error || _mcpT('mcp.ui.no_error_detail', 'no error detail') });
                         if (testResult.stderr) {
                             this.addError += '\nServer stderr:\n' + testResult.stderr.slice(0, 500);
@@ -384,7 +410,7 @@ function mcpApp() {
                     return;
                 }
 
-                // Test passed — persist.
+                // A command-key approval applies only after the server is stored.
                 try {
                     var resp = await fetch('/api/mcp/servers', {
                         method: 'POST',
@@ -393,6 +419,10 @@ function mcpApp() {
                     });
                     var result = await resp.json();
                     if (result.status === 'ok') {
+                        if (testResult.command_key) {
+                            this.showAddModal = false;
+                            return await startWithMcpKey(server.name, testResult.command_key, null, true);
+                        }
                         notify(_mcpT('mcp.ui.added_tools', 'Server added. Tools: {n}', { n: testResult ? testResult.tool_count : '?' }), 'success');
                         this.showAddModal = false;
                         this.resetNewServer();
@@ -442,6 +472,7 @@ function mcpApp() {
                     method: 'POST'
                 });
                 var result = await resp.json();
+                if (result.command_key) return await startWithMcpKey(name, result.command_key);
                 if (result.status === 'ok') {
                     notify(_mcpT('mcp.ui.started_tools', 'Server started. Tools: {n}', { n: result.tool_count }), 'success');
                     location.reload();
@@ -485,6 +516,7 @@ function mcpApp() {
                     method: 'POST'
                 });
                 var result = await resp.json();
+                if (result.command_key) return await startWithMcpKey(name, result.command_key);
                 if (result.success) {
                     notify(_mcpT('mcp.ui.connected_tools', 'Connected. Tools: {n}', { n: result.tool_count }), 'success');
                 } else {

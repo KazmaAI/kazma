@@ -57,7 +57,6 @@ __all__ = [
     "redacted_url",
     "resolve",
     "secret_values",
-    "stdio_command",
     "unmatched_key",
 ]
 
@@ -419,15 +418,6 @@ def resolve(server: dict[str, Any]) -> dict[str, Any]:
             arg.inline = len(path) == 3
             out["command"][path[1]] = arg
     return out
-
-
-def stdio_command(cfg: dict[str, Any]) -> list[str]:
-    """The resolved command and its argument authentication for both Start and Test."""
-    command = list(cfg["command"])
-    auth = cfg.get("auth") or {}
-    if auth.get("type") == "arg" and auth.get("name") and auth.get("value"):
-        command[1:1] = [auth["name"], auth["value"]]
-    return command
 
 
 def secret_values(server: dict[str, Any]) -> tuple[str, ...]:

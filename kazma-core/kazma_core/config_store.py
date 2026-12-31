@@ -3522,7 +3522,7 @@ class ConfigStore(_ChangeNotices):
         new_items = [
             (key, value, cat)
             for key, value, cat in yaml_items
-            if key not in existing_keys
+            if key not in existing_keys and not base_key(key).startswith("mcp.command_key_yes")
         ]
 
         seeded = 0
