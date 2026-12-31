@@ -1519,10 +1519,10 @@
             <div class="form-group" style="margin-top:16px" x-show="(soulPending || []).length" x-cloak>
                 <div class="form-label" style="margin-bottom:0">{{ t('settings.soul_pending') }}</div>
                 <template x-for="row in soulPending" :key="row.commitment_id">
-                    <div class="card-nested" style="padding:12px 16px;margin:8px 0;display:flex;gap:8px;align-items:flex-start;justify-content:space-between">
-                        <div style="min-width:0">
+                    <div class="card-nested" style="padding:12px 16px;margin:8px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;justify-content:space-between">
+                        <div style="min-width:0;flex:1 1 16rem">
                             <div translate="no" style="font-size:0.8rem;color:var(--text-muted)" x-text="row.agent_id || row.worker_name || row.commitment_id"></div>
-                            <div style="font-size:0.85rem;white-space:pre-wrap" x-text="row.delta_preview || row.goal_text || ''"></div>
+                            <div translate="no" style="font-size:0.85rem;white-space:pre-wrap;overflow-wrap:anywhere" x-text="row.delta_preview || row.goal_text || ''"></div>
                         </div>
                         <div style="display:flex;gap:6px;flex-shrink:0">
                             <button type="button" class="btn btn-sm btn-primary" @click="confirmSoul(row.commitment_id)">{{ t('settings.soul_confirm') }}</button>

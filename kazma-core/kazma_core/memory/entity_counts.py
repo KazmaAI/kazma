@@ -231,5 +231,5 @@ def repair_entity_counts(conn: Any, *, limit: int = 500) -> list[str]:
     for tenant, tenant_ids in by_tenant.items():
         recompute_entity_counts(conn, tenant_ids, tenant_id=tenant)
     if ids:
-        logger.info("[entity_counts] repaired the counts of %d entit(ies): %s", len(ids), ids[:10])
+        logger.info("[entity_counts] repaired the counts of %d entit(ies)", len(ids))
     return ids

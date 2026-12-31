@@ -691,14 +691,14 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 # ── Answering ───────────────────────────────────────────────────────────────
 
 
-def kazma_block(q: dict[str, Any], store: Path, now: float) -> tuple[str, dict[str, int]]:
+def kazma_block(q: dict[str, Any], store: Path, now: float) -> tuple[str, dict[str, Any]]:
     """The recall block a chat turn's model is shown for *q*, asked by the asker."""
     block, shown, _ids = kazma_recall(q, store, now)
     return block, shown
 
 
-def kazma_recall(q: dict[str, Any], store: Path, now: float) -> tuple[str, dict[str, int], list[str]]:
-    """:func:`kazma_block`, and the ids of the messages recall showed: each
+def kazma_recall(q: dict[str, Any], store: Path, now: float) -> tuple[str, dict[str, Any], list[str]]:
+    """:func:`kazma_block`, and the ids of the messages recall returned: each
     line's own and those joined to it (``bench.shown_ids``)."""
     from unittest import mock
 
@@ -717,7 +717,8 @@ def kazma_recall(q: dict[str, Any], store: Path, now: float) -> tuple[str, dict[
             result = recall(q["question"], conn=conn, tenant_id=TENANT, limit=bench.LIMIT, local_only=True,
                             now=now, asker=ASKER)
             block = format_recall_block(result) if not result.empty else ""
-        shown = {"turns": len(result.episodes), "facts": len(result.beliefs)}
+        shown = {"turns": len(result.episodes), "facts": len(result.beliefs),
+                 "reader": bench.reader_trace(result, block, conn, TENANT)}
         ids = bench.shown_ids(result)
     finally:
         conn.close()
@@ -735,7 +736,8 @@ def contexts(q: dict[str, Any], rows: list[dict[str, Any]], store: Path, embedde
     ones (:func:`fill_equal_size`), and the messages each showed."""
     block, shown, ids = kazma_recall(q, store, now)
     by_id = {e["row"]["id"]: e for e in rows}
-    out: dict[str, Any] = {"kazma": block, "shown": shown, "block_tokens": bench.shown_tokens(block),
+    out: dict[str, Any] = {"kazma": block, "reader": shown.pop("reader"), "shown": shown,
+                           "block_tokens": bench.shown_tokens(block),
                            "entries": {"kazma": [by_id[i] for i in ids if i in by_id]}, "ranked": {}}
     query = search_query(q)
     for how in ("bge", "bm25"):
@@ -760,7 +762,8 @@ def row_proxies(q: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     messages Kazma's recall showed, read whole."""
     words = bench.phrase_words(q.get("answer"), max_words=PHRASE_WORDS)
     shown_text = " ".join(e["row"]["user_text"] for e in ctx["entries"]["kazma"])
-    return {"proxies": {c: [None, None, bench.holds_answer(ctx[c], words) if words else None]
+    return {**bench.reader_stages(ctx, words),
+            "proxies": {c: [None, None, bench.holds_answer(ctx[c], words) if words else None]
                         for c in RETRIEVED if c in ctx["entries"]},
             "kazma_answer_in_shown": bench.holds_answer(shown_text, words) if words else None}
 
@@ -1088,7 +1091,7 @@ def compact(row: dict[str, Any], conditions: tuple[str, ...]) -> dict[str, Any]:
     """A result row as the file keeps it: ``[verdict, verdict by judge2]`` a
     condition, and no question, answer or passage text."""
     out = {key: row[key] for key in ("id", "category", "kazma_shown", "block_tokens")}
-    for key in ("proxies", "kazma_answer_in_shown"):
+    for key in ("proxies", "kazma_answer_in_shown", "reader", "stages"):
         if key in row:
             out[key] = row[key]
     for condition in conditions:

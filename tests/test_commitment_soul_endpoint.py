@@ -39,6 +39,16 @@ def test_pending_lists_minted_soul(client):
     assert body["pending"][0]["agent_id"] == "a1"
 
 
+@pytest.mark.parametrize(("rule", "exception"), [
+    ("Keep every report short. ", "Except in the yearly report."),
+    ("اختصر كل تقرير. ", "إلا في التقرير السنوي."),
+])
+def test_the_whole_lesson_is_shown_before_the_yes(client, rule, exception):
+    lesson = rule * 30 + exception
+    assert mint_soul_commitment(lesson, agent_id="a1")
+    assert client.get("/api/commitment/soul/pending").json()["pending"][0]["delta_preview"] == lesson
+
+
 def test_confirm_flips_and_reapplies(client):
     cid = mint_soul_commitment("learn tool X", agent_id="a1")
     # unconfirmed → held

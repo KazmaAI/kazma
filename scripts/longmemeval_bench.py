@@ -53,7 +53,7 @@ script does not default to that path.
         # reads the reader's ok/wrong labels back into the result as counts
     python scripts/longmemeval_bench.py kept --data DIR --written LABEL --answers FIXTURE --cache CACHE
         # no model call: what each dev block keeps of what recall returned
-        # (the lines, by the ids in its text), and the line (strong or weak,
+        # (the lines the renderer selected), and the line (strong or weak,
         # cut short or left out) of each answer it cut; kept.json
     python scripts/longmemeval_bench.py turn-tools --answers FIXTURE --cache CACHE
         # no model call: which memory tools each of a turn run's turns
@@ -518,10 +518,14 @@ def holds_answer(text: str, words: str) -> bool:
 
 # ── The lines the block keeps (a model consult's step 0, 2026-12) ──────────
 
-#: A kept episode line's own id, as ``recall.format_recall_block`` writes it:
-#: ``(memory ID[, joined ids])`` after a whole line, ``memory_read("ID")`` in
-#: the note after a cut one (English or Arabic).
-_LINE_ID = re.compile(r'\(memory ([^),\s]+)|memory_read\("([^"]+)"\)')
+NOT_MEASURED = "not measured"
+
+
+def _owners(result: Any, block: str) -> dict[str, list[str]]:
+    text, owners = result.rendered
+    if text != block and not (not text and block == NO_MEMORIES):
+        raise ValueError("The recall result was rendered with a different block")
+    return owners
 
 
 def kept_ids(result: Any, block: str) -> list[str]:
@@ -531,15 +535,65 @@ def kept_ids(result: Any, block: str) -> list[str]:
     returned overstates what the reader is shown on a full block. Every
     episode line carries its own id; a turn joined to another line is shown
     inside that line, not as a line of its own."""
-    written = {a or b for a, b in _LINE_ID.findall(block or "")}
+    written = set(_owners(result, block).get("episodes", []))
     return [h.id for h in result.episodes if h.id and h.id in written]
 
 
+def reader_trace(result: Any, block: str, conn: sqlite3.Connection | None = None,
+                 tenant: str = TENANT) -> dict[str, Any]:
+    """Line owners and half-open character spans in the supplied block, without storing text."""
+    from kazma_core.safety.prompt_fence import fence_spans
+
+    owners = _owners(result, block)
+    spans = {}
+    # The renderer emitted a heading and one physical line per selected hit.
+    # Count after fencing so a redaction cannot shift the next line's offsets.
+    pos = fence_spans(block)[-1][2] if owners else 0
+    for ids in owners.values():
+        pos = block.index("\n", pos) + 1
+        for eid in ids:
+            end = block.index("\n", pos)
+            if eid:
+                spans[eid] = [pos, end]
+            pos = end + 1
+        pos += 1  # blank line between sections
+    lines = [i for i in owners.get("episodes", []) if i]
+    joins = {h.id: h.metadata["joined"] for h in result.episodes if h.id in lines and h.metadata.get("joined")}
+    joined = [i for ids in joins.values() for i in ids]
+    facts, cited = {}, set()
+    for h in result.beliefs:
+        if h.id not in owners.get("beliefs", []):
+            continue
+        meta = h.metadata
+        sources = {}
+        if meta.get("before") and not (meta.get("until") or meta.get("said_on")):
+            sources = {k: meta[k] for k in ("stated_in", "before_in", "before_id") if meta.get(k)}
+            cited.update(v for k, v in sources.items() if k != "before_id")
+        facts[h.id] = sources
+    if facts and conn is not None:
+        # Unchanged facts can have a source without printing a citation.
+        from kazma_core.memory.recall import _fact_dates, _stated_in
+
+        turns = {bid: row[6] for bid, row in _fact_dates(conn, list(facts), tenant).items()}
+        accessible = _stated_in(conn, set(turns.values()), tenant)
+        for bid, turn in turns.items():
+            if turn in accessible and "stated_in" not in facts[bid]:
+                facts[bid]["source_id"] = accessible[turn]
+    summaries = {i: NOT_MEASURED if conn is None else sorted(r[0] for r in conn.execute(
+        "SELECT episode_id FROM memory_summary_sources WHERE summary_id = ?", (i,)))
+        for i in owners.get("summaries", []) if i}
+    return {"returned_ids": shown_ids(result), "line_ids": lines, "joined_ids": joined, "joins": joins, "spans": spans,
+            "only_cited": sorted(cited.difference(lines, joined)), "fact_sources": facts,
+            "summary_sources": summaries}
+
+
+def trace_counts(trace: dict[str, Any]) -> dict[str, int]:
+    """:func:`reader_trace` as LongMemEval's rows keep it: their file stays under 200,000 characters."""
+    return {"lines": len(trace["line_ids"]), "joined": len(trace["joined_ids"]), "only_cited": len(trace["only_cited"])}
+
+
 def shown_ids(result: Any) -> list[str]:
-    """The ids of the messages *result* shows, in recall's order: each
-    line's own and the turns joined to it (``metadata["joined"]``: a
-    follow-up, the turn it goes on from), which the line shows beside its
-    own and names in its ids."""
+    """All returned message ids, including joins, before applying the block budget."""
     return list(dict.fromkeys(
         i for h in result.episodes if h.id for i in (h.id, *((h.metadata or {}).get("joined") or []))))
 
@@ -610,9 +664,8 @@ def kept_summary(rows: list[dict[str, Any]], *, verdict: str | None = None) -> d
 
 def ask(item: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     """*item*'s question through ``recall()`` on a private database holding
-    its history: what was shown, whether it holds the evidence, and the free
-    proxies (the memory plan's W0): every answer session shown, and the
-    answer's text in the shown rounds and in the block the model is shown."""
+    its history. Legacy "shown" and evidence fields describe returned rounds.
+    The reader trace and kept counts describe what fit in the block."""
     from unittest import mock
 
     from kazma_core.memory.recall import format_recall_block, recall
@@ -649,8 +702,8 @@ def ask(item: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
         "type": str(item["question_type"]),
         "abstention": is_abstention(item),
         "shown": len(shown),
-        # The lines the block keeps of them, by the ids in its text (a full
-        # block leaves a line out: "shown" counts what recall returned).
+        # Legacy "shown" counts returned rounds. Only the renderer knows which fit.
+        "reader": trace_counts(reader_trace(result, block)),
         "kept": len(kept),
         "every_answer_session_kept": bool(answer_sessions) and answer_sessions <= {e["session"] for e in kept},
         "facts_shown": len(result.beliefs),
@@ -808,7 +861,7 @@ def answer_run_text(obj: dict[str, Any]) -> str:
 
 def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Shares per question type and overall. An answerable question counts
-    as found when a shown memory holds its evidence (``evidence_turn``) or
+    as found when a returned memory holds its evidence (``evidence_turn``) or
     comes from an answer session (``answer_session``); an abstention
     question counts as quiet when nothing at all was shown."""
     def part(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1118,18 +1171,19 @@ def kazma_history(item: dict[str, Any], rows: list[dict[str, Any]],
     *store*, else its episodes alone); and the same recalled rounds read
     whole, dated, oldest first (the block bounds each memory, and points the
     model at ``memory_read`` for the rest)."""
-    result, block, back = recall_on(item, rows, store)
+    result, block, back, trace = recall_on(item, rows, store)
     whole = read_whole([back[h.id] for h in result.episodes if h.id in back])
     return (block or NO_MEMORIES, whole or NO_MEMORIES,
-            {"shown": len(result.episodes), "facts": len(result.beliefs), "summaries": len(result.summaries)})
+            {"shown": len(result.episodes), "facts": len(result.beliefs), "summaries": len(result.summaries),
+             "reader": trace_counts(trace)})
 
 
 def recall_on(item: dict[str, Any], rows: list[dict[str, Any]],
-              store: Path | None = None) -> tuple[Any, str, dict[str, dict[str, Any]]]:
+              store: Path | None = None) -> tuple[Any, str, dict[str, dict[str, Any]], dict[str, Any]]:
     """*item*'s question through ``recall()`` on a private database holding
     its history (its written *store*, else its episodes alone): the result,
     the block a chat turn's model is given ("" when recall found nothing),
-    and episode id -> where it came from."""
+    episode id -> where it came from, and the renderer's evidence."""
     from unittest import mock
 
     from kazma_core.memory.recall import format_recall_block, recall
@@ -1147,6 +1201,7 @@ def recall_on(item: dict[str, Any], rows: list[dict[str, Any]],
                             local_only=True, now=parse_date(item["question_date"]))
             # The block a chat turn's model is given (the one function).
             block = format_recall_block(result) if not result.empty else ""
+            trace = reader_trace(result, block, conn)
     finally:
         conn.close()
         for suffix in ("", "-wal", "-shm"):
@@ -1154,17 +1209,17 @@ def recall_on(item: dict[str, Any], rows: list[dict[str, Any]],
                 os.remove(path + suffix)
             except OSError:
                 pass
-    return result, block, back
+    return result, block, back, trace
 
 
 def block_lines(item: dict[str, Any], rows: list[dict[str, Any]], store: Path | None = None) -> dict[str, Any]:
     """What *item*'s block keeps of what recall returned (a model consult's
-    step 0, 2026-12, parts (a) and (b)): the lines it keeps, by the ids in
-    its text; every answer session among what recall returned and among the
+    step 0, 2026-12, parts (a) and (b)): the lines the renderer selected,
+    every answer session among what recall returned and among the
     kept lines; the answer's text in the memories returned and in the block;
     and, for an answer the block cut, the line its memory had
     (:func:`cut_line`). Ids and counts only."""
-    result, block, back = recall_on(item, rows, store)
+    result, block, back, trace = recall_on(item, rows, store)
     kept = kept_ids(result, block)
     answer_sessions = {str(s) for s in item.get("answer_session_ids") or []}
 
@@ -1181,6 +1236,7 @@ def block_lines(item: dict[str, Any], rows: list[dict[str, Any]], store: Path | 
     row: dict[str, Any] = {
         "id": str(item["question_id"]), "type": str(item["question_type"]), "abstention": is_abstention(item),
         "listing": bool(result.listing), "returned": len(result.episodes), "kept": len(kept),
+        "reader": trace_counts(trace),
         "facts": len(result.beliefs), "summaries": len(result.summaries),
         "every_answer_session": (answer_sessions <= sessions([h.id for h in result.episodes])
                                  if answer_sessions and not is_abstention(item) else None),
@@ -2209,9 +2265,8 @@ def summarise_turns(results: list[dict[str, Any]]) -> dict[str, Any]:
 #: block's budget holds (ten rounds read whole pass every budget measured).
 RANK_DEPTH = 60
 #: The free proxies a condition is measured on, in a compact row's order:
-#: a memory holding the answer's evidence is shown; every conversation (a
-#: session, a channel) holding evidence is shown; the answer's text is in
-#: what the reader reads.
+#: Legacy proxies use returned entries for evidence and session coverage,
+#: and the supplied text for answer matches. See reader_stages for retained lines.
 PROXY_FIELDS = ("evidence", "every_session", "answer_text")
 #: Kazma's own turn's fixed sample: this many questions a set, drawn by
 #: category before any run (:func:`draw_by_category`).
@@ -2273,6 +2328,53 @@ def phrase_words(answer: Any, *, max_words: int | None = None) -> str:
     return words
 
 
+def reader_stages(ctx: dict[str, Any], words: str = "", *, old: str | None = None,
+                  source: Callable[[dict[str, Any]], bool] | None = None,
+                  sessions: set[Any] | None = None, match: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """Observations alongside the original proxies. A retained source line
+    says nothing about which words survived in that round or joined turn."""
+    trace = ctx.get("reader")
+
+    def contains(text: str) -> bool | str:
+        if match:
+            return match(text)
+        return holds_answer(text, words) if words else NOT_MEASURED
+
+    def found(entries: list[dict[str, Any]] | None) -> tuple[bool | str, bool | str]:
+        if source is None or entries is None:
+            return NOT_MEASURED, NOT_MEASURED
+        exact = any(source(e) for e in entries)
+        same = not exact and any(e["session"] in sessions for e in entries) if sessions else NOT_MEASURED
+        return exact, same
+
+    stages = {}
+    for condition, entries in ctx["entries"].items():
+        text = ctx[condition]
+        retained = entries  # plain baselines supply the whole selected rounds
+        if condition == "kazma":
+            entries = ctx.get("returned", entries)
+            visible = set(trace["line_ids"] + trace["joined_ids"]) if trace else set()
+            retained = [e for e in entries if e["row"]["id"] in visible] if trace else None
+        exact, same = found(entries)
+        kept, nearby = found(retained)
+        supplied = contains(text)
+        whole = [f"{e['row']['user_text']} {e['row'].get('assistant_text') or ''}" for e in entries]
+        stages[condition] = {
+            "source_returned": exact, "session_only_returned": same,
+            "source_line_retained": kept, "session_only_retained": nearby,
+            "answer_in_returned": any(contains(t) for t in whole) if words or match else NOT_MEASURED,
+            "answer_in_text": supplied,
+            "source_returned_without_answer": (exact and not supplied if isinstance(exact, bool)
+                                               and isinstance(supplied, bool) else NOT_MEASURED),
+            "write_loss": NOT_MEASURED, "rank_loss": NOT_MEASURED, "clipping_loss": NOT_MEASURED,
+        }
+        if old is not None:
+            stages[condition]["old_value_in_text"] = holds_answer(text, old) if old else NOT_MEASURED
+            stages[condition]["old_value_in_returned"] = (any(holds_answer(t, old) for t in whole)
+                                                          if old else NOT_MEASURED)
+    return {"reader": trace if trace is not None else NOT_MEASURED, "stages": stages}
+
+
 def proxy_rates(rows: list[dict[str, Any]], conditions: list[str]) -> dict[str, Any]:
     """Each condition's proxies over *rows* (``row["proxies"][condition]``,
     a :data:`PROXY_FIELDS` list), each rate with the questions it is out of
@@ -2285,6 +2387,13 @@ def proxy_rates(rows: list[dict[str, Any]], conditions: list[str]) -> dict[str, 
                       and r["proxies"][c][i] is not None]
             held[f"{field}_n"] = len(values)
             held[field] = round(sum(1 for v in values if v) / len(values), 4) if values else None
+        observations = [r["stages"][c] for r in rows if c in r.get("stages", {})]
+        if observations:
+            held["stages"] = {}
+            for key in sorted({k for obs in observations for k in obs}):
+                measured = [obs[key] for obs in observations if isinstance(obs.get(key), bool)]
+                held["stages"][key] = {"n": len(measured), "rate": (
+                    round(sum(measured) / len(measured), 4) if measured else NOT_MEASURED)}
         out[c] = held
     shown = [r["kazma_answer_in_shown"] for r in rows if r.get("kazma_answer_in_shown") is not None]
     if shown:
@@ -2519,6 +2628,8 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
         qid = str(item["question_id"])
         row: dict[str, Any] = {"id": qid, "type": str(item["question_type"]), "abstention": is_abstention(item),
                                "kazma_shown": histories[qid]["shown"], "full_sessions_dropped": histories[qid]["dropped"]}
+        if "reader" in histories[qid]:
+            row["reader"] = histories[qid]["reader"]
         unsummarized = ((steps.get(qid) or {}).get("summaries") or {}).get("weeks_refused") or []
         if unsummarized:
             row["weeks_unsummarized"] = len(unsummarized)
@@ -3343,6 +3454,7 @@ def score_parallel(ids: list[str], oracle: dict[str, dict[str, Any]], held: dict
             except Exception:
                 logger.warning("parallel recall failed for %s (%s)", q, lang, exc_info=True)
                 got = None
+            row[f"{lang}_reader"] = (got or {}).get("reader", NOT_MEASURED)
             if got is None or got.get("evidence_turn") is None:
                 for key in _SCORE_KEYS:
                     row[f"{lang}_{key}"] = None
@@ -3435,8 +3547,9 @@ def parallel_document(ids: list[str], sessions: int, model: str, held: dict[str,
         "what": "The answerable, non-preference questions of dev, up to 200; the first 40 are the set published "
                 "on 21 Nov. One store of all their answer sessions, in English and in Arabic (user messages in "
                 "Gulf Arabic, replies in MSA). Each question is asked in English, in Gulf Arabic and in Modern "
-                "Standard Arabic. A question counts as answered (answer shown) when a round of its OWN answer "
-                "sessions that holds the answer is shown: the store holds every question's sessions, and another "
+                "Standard Arabic. Legacy shown counts returned rounds. Each language's reader field records "
+                "retained lines. Evidence requires a returned round from the question's own answer sessions "
+                "that holds its answer. The store holds every question's sessions, and another "
                 "question's evidence round answers nothing here (since 2 Dec; before, any evidence round counted, "
                 "and the rates of 30 Nov read 91.7 / 89.5 / 85.6 % where this measure reads 84.0 / 79.0 / 75.7 %). "
                 "Scores and ids only; the translation stays in the data folder. A question whose "
@@ -4207,7 +4320,8 @@ def _cmd_retrieve(data: Path, limit: int | None, split: str = "sample", look: st
         **({"rerank": True} if rerank else {}),
         "made_on": datetime.now(UTC).date().isoformat(),
         "what": "Each question's own history in a private store, one memory per round, dated; recall() as a "
-                "chat turn calls it. No facts extracted, no summaries. Scores only.",
+                "chat turn calls it. Legacy shown counts returned rounds. Reader line_ids and kept count "
+                "history lines in the block. Spans are character offsets with an exclusive end.",
         "plain_fields": list(PLAIN_FIELDS), **summary, "results": [compact_row(r) for r in results],
     }), encoding="utf-8", newline="\n")
     print(json.dumps(summary["overall"], indent=1))
@@ -4279,7 +4393,7 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
         "answers": answers.name if answers is not None else None,
         "made_on": datetime.now(UTC).date().isoformat(),
         "what": "What the recall block keeps of what recall returned (a model consult's step 0, 2026-12): the "
-                "lines kept, by the ids in the block's text; every answer session among them; and each answer "
+                "lines the renderer kept, separate from citations; every answer session among them; and each answer "
                 "whose text recall returned and the block cut, by the line its memory had (strong or weak, cut "
                 "short or left out). No model call. Ids and counts only.",
         "cut_kinds": list(CUT_KINDS), **summary, "results": rows,

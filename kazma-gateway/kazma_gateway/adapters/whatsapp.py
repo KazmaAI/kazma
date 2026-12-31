@@ -447,6 +447,9 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         if self._queue is None:
             self._note_drop("processing_failed", m)
             return
+        from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept
+
+        words = msg.context_metadata.pop(VOICE_KEPT, "")
         try:
             self._queue.put_nowait(msg)
         except asyncio.QueueFull:
@@ -454,6 +457,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             return
         self._receive.note_passed_on(m.message_id)
         logger.info("[whatsapp] Enqueued from %s: %s", m.name or m.from_id, logged_text(msg.text))
+        tell_voice_kept(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
 
     async def _button(self, m: WaInbound) -> None:
         """A press on one of Kazma's buttons: the callback scheme every chat app shares."""

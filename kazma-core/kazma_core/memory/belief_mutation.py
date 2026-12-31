@@ -1435,7 +1435,8 @@ def _mutate_functional_locked(
 
         kept_from = float(_col(existing, "valid_from", 3) or now)
         logger.warning("[belief_mutate] %d current values of %s %s: keeping %s, closing %s",
-                       len(current), sub, pred, _col(existing, "id", 0), [str(_col(r, "id", 0)) for r in extra])
+                       len(current), words_for_log(sub), words_for_log(pred),
+                       _col(existing, "id", 0), [str(_col(r, "id", 0)) for r in extra])
         for row in extra:
             # An older value held until the kept one began; a newer one never
             # held in its place (it closes where it began).
@@ -1613,7 +1614,8 @@ def _note_in_change_log(
             raise
         # A store opened without the current schema: the write stands,
         # unrecorded (ensure_primary_schema creates the table).
-        logger.warning("[belief_mutate] no change log in this store; %s %s written unrecorded", sub, pred)
+        logger.warning("[belief_mutate] no change log in this store; %s %s written unrecorded",
+                       words_for_log(sub), words_for_log(pred))
 
 
 def _col(row: Any, name: str, index: int) -> Any:

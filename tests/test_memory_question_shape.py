@@ -10,6 +10,7 @@ import pytest
 from kazma_core.memory.limits import FOLLOW_UP_EARLIER_CHARS, turn_key
 from kazma_core.memory.question_shape import (
     asks_for_all,
+    asks_what_was_said,
     earlier_user_texts,
     is_follow_up,
     standalone_query,
@@ -85,6 +86,50 @@ def test_a_request_for_every_memory_of_a_kind(question):
 ])
 def test_a_question_for_one_answer_is_not_a_listing(question):
     assert not asks_for_all(question), question
+
+
+@pytest.mark.parametrize(("question", "listing"), [
+    # Every word of it is also an everyday word.
+    ("هذه ليست خطتي", False), ("ليست المشكلة في البطارية", False), ("هل القهوة ليست ساخنة؟", False),
+    ("ليست المشتريات", True), ("عطني ليست الأغراض", True), ("شنو في ليست المشتريات؟", True),
+    ("الشركة قائمة من عشر سنين", False), ("هل المشكلة لا زالت قائمة؟", False), ("علاقة قائمة على الثقة", False),
+    ("شنو في قائمة التسوق؟", True), ("أضف الحليب للقائمة", True), ("عندي قائمة طويلة", True),
+    ("أبي طاولة لستة", False), ("لستة أشخاص", False), ("أبي لستة بكل اشتراكاتي", True), ("وين لستة المشتريات؟", True),
+    ("Which pills do I take every two days?", False), ("Who do I call all the time?", False),
+    ("Which days do I train every week?", False), ("What's on my shopping list?", True),
+])
+def test_a_word_that_only_looks_like_a_list_widens_nothing(question, listing):
+    assert asks_for_all(question) is listing
+
+
+@pytest.mark.parametrize(("english", "arabic", "listing"), [
+    # "The list" is never "for six", whatever stands before it.
+    ("Is the milk on the list?", "الحليب باللستة؟", True), ("Is the list complete?", "اللستة كاملة؟", True),
+    # "علي" is a name as often as "on".
+    ("What's on Ali's list?", "شنو في قائمة علي؟", True), ("And Ali's list?", "وقائمة علي؟", True),
+    ("The partnership stands on trust", "الشراكة قائمة على الثقة", False),
+    # A list after a definite word that is not what stands.
+    ("There's a long list on the phone", "في التلفون قائمة طويلة", True),
+    ("I gave the school a list of names", "عطيت المدرسة قائمة أسماء", True),
+    ("Reception must see today's list", "يجب أن يرى الاستقبال قائمة اليوم", True),
+    ("Is the dispute between us still on?", "الخلافات قائمة بيننا؟", False),
+    # Asked for, or asked about.
+    ("Do you have the guest list?", "عندك ليست المعازيم؟", True), ("I want a list of films", "أبي ليست أفلام", True),
+    ("The shopping list, what's on it?", "ليست المشتريات شنو فيها؟", True),
+    ("The things are not at home, where are they?", "ليست الأغراض في البيت، أين هي؟", False),
+    ("They told me it is not a problem", "قالوا لي ليست مشكلة", False), ("Gone for six days", "طلع لستة أيام", False),
+])
+def test_a_list_in_everyday_words_is_one_in_both_languages(english, arabic, listing):
+    assert (asks_for_all(english), asks_for_all(arabic)) == (listing, listing)
+
+
+@pytest.mark.parametrize(("question", "talk"), [
+    ("Summarise our conversation", True), ("لخص لي حديثنا", True), ("Give me a recap of our chat", True),
+    ("عطني ملخص محادثتنا", True), ("Summarise our conversation about the kitchen", False),
+    ("لخص لي حديثنا عن المطبخ", False), ("Summarise this article", False), ("لخص هذا المقال", False),
+])
+def test_a_question_about_the_talk_itself(question, talk):
+    assert asks_what_was_said(question) is talk
 
 
 def _chat() -> list[dict]:

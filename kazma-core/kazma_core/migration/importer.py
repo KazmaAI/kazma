@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from kazma_core.errors import described_error
+from kazma_core.errors import described_error, redact_secrets
 from kazma_core.language_lock import operator_message
 from kazma_core.migration.bundle import (
     IN_USE_MARKER,
@@ -744,6 +744,10 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
     def refused(key: str) -> None:
         report.error(f"Settings import refused {key!r}. The previous value was kept.")
 
+    def missing_folder(key: str, folder: str) -> None:
+        report.warn(f"Skipped {key!r}. The folder {redact_secrets(folder)} belongs to another system. "
+                    "Choose a folder in Settings.")
+
     paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
     config_path = staging / "config.yaml"
@@ -770,7 +774,8 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         store = get_config_store()
         if any(base_key(key) == "mcp.servers" for key, _, _ in items):
             initialize(store)
-        n = store.batch_set(validate_import_rows(items, refused, with_passwords=paired))
+        n = store.batch_set(validate_import_rows(
+            items, refused, with_passwords=paired, missing_folder=missing_folder))
         if left is None:
             log(f"  imported {n} config keys")
         else:
