@@ -298,6 +298,12 @@ def status_summary() -> dict[str, Any]:
     google_ok = _vault_get(VAULT_GOOGLE_OK)
     google_on = google_connected()
     outlook_on = microsoft_connected()
+    from kazma_skills.native.calendar.router import CalendarNotConnectedError, resolve_provider
+
+    try:
+        active = resolve_provider()  # what the calendar tools take
+    except CalendarNotConnectedError:
+        active = "none"
     return {
         "google_connected": google_on,
         "google_address": (
@@ -314,5 +320,5 @@ def status_summary() -> dict[str, Any]:
             else ""
         ),
         "outlook_oauth_client_set": ms_client,
-        "active_provider": "google" if google_on else "outlook" if outlook_on else "sandbox",
+        "active_provider": active,
     }
