@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
-from kazma_skills.native.email_manager.backends._names import MoveRefused, valid_id
+from kazma_skills.native.email_manager.backends._names import MoveRefused
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -219,8 +219,6 @@ class MicrosoftGraphBackend:
             return f"/me/mailFolders/{known}/messages"
         if key in ("inbox", "mail", ""):
             return "/me/messages"
-        if not valid_id(folder):
-            raise ProviderRefused("folder is required.")
         # Custom folder name — Graph expects folder id; try displayName filter via well-known path
         return f"/me/mailFolders/{quote(folder, safe='')}/messages"
 

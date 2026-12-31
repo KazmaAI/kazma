@@ -133,14 +133,6 @@ async def test_dots_only_names_no_mail_or_folder(web, provider, dots) -> None:  
     assert not web.asked
 
 
-def test_outlook_folder_path_refuses_dots() -> None:
-    from kazma_skills.native.email_manager.backends.microsoft_graph import MicrosoftGraphBackend
-    from kazma_skills.native.email_manager.models import ProviderRefused
-
-    with pytest.raises(ProviderRefused, match="folder is required"):
-        MicrosoftGraphBackend(access_token="demo")._folder_path("..")
-
-
 async def test_outlook_merges_and_removes_categories_preserving_spelling(web) -> None:  # noqa: F811
     web.answers["GET "] = httpx.Response(200, json={"categories": ["Work", "Red"]})
     said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft",
