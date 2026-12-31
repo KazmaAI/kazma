@@ -1,6 +1,7 @@
 """An install's permission to pass a key in the arguments of an MCP command."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -86,7 +87,11 @@ def _record(store):
 def initialize(store, servers=None):
     """Boot takes the original list once. A settings import starts empty."""
     if _record(store) is None:
-        initial = {s["name"]: fp for s in (servers() if servers else []) if (fp := _stored_shape(s))}
+        initial = {}
+        for server in servers() if servers else []:
+            with contextlib.suppress(AttributeError, TypeError):  # Kazma can't start this one, only this one
+                if fp := _stored_shape(server):
+                    initial[str(server["name"])] = fp
         store.atomic_update(KEY, lambda old: initial if old is None else old, "mcp")
 
 
@@ -126,7 +131,7 @@ def checked_command(name, cfg):
     except store_errors() as exc:
         logger.warning("[MCP] Cannot read command permissions (%s)", type(exc).__name__)
         raise RefusedBeforeEffect(unavailable()) from None
-    if record.get(name) != fp:
+    if record.get(str(name)) != fp:
         raise CommandKeyRequired(fp)
     auth = cfg.get("auth") or {}
     if auth.get("type") == "arg" and auth.get("name") and auth.get("value"):
