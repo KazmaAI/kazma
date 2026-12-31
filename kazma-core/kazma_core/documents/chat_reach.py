@@ -74,9 +74,9 @@ _MY_DOCUMENTS_AR: tuple[str, ...] = (
     "نزلته", "حملته", "حمّلته", "أرفقته", "ارفقته",
 )
 _DOCUMENTARY_PREFIX_AR: tuple[str, ...] = ("وال", "فال", "بال", "كال", "ولل", "ال", "لل", "و", "ف", "ب", "ل", "ك")
-_DOCUMENTARY_MEDIA_AR: tuple[str, ...] = ("فيلم", "برنامج", "مسلسل", "سلسله", "قناه", "افلام", "برامج")
+_DOCUMENTARY_MEDIA_AR: tuple[str, ...] = ("فيلم", "فلم", "فيديو", "مقطع", "حلقه", "برنامج", "مسلسل", "سلسله", "قناه", "افلام", "برامج")
 _DOCUMENTARY_MEDIA_RE = re.compile(
-    r"(?<!\w)(?:" + "|".join(_DOCUMENTARY_PREFIX_AR) + r")?(?:" + "|".join(_DOCUMENTARY_MEDIA_AR) + r")$"
+    r"(?<!\w)(?:" + "|".join(_DOCUMENTARY_PREFIX_AR) + r")?(?:" + "|".join(_DOCUMENTARY_MEDIA_AR) + r")(?: \w+)?$"
 )
 _MY_DOCS_LEAD_AR: tuple[str, ...] = ("و", "ف", "ب", "ل", "ك")
 _MY_DOCS_WORD_RE = re.compile(r"(?<!\w)(?:" + "|".join(_MY_DOCS_LEAD_AR) + r")?وثايقي(?!\w)")

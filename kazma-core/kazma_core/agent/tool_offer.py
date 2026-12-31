@@ -147,7 +147,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         (r"git", r"commits?", r"branch\w*", r"diff", r"checkout", r"push", r"pull", r"lint\w*", r"format\w*",
          r"unit\s+tests?", r"pytest", r"run\s+(?:the\s+)?tests", r"refactor\w*", r"bugs?", r"code",
          r"function", r"repo"),
-        ("الجيت", "جيت بوش", "جيت بول", "جيت ستاتس", "كومت", "فرع", "كود", "اختبار", "برمج", "مبرمج", "برمجية",
+        ("جيت", "كومت", "فرع", "كود", "اختبار", "برمج", "مبرمج", "برمجية",
          "دالة", "سكربت", "سكريبت", "ريبو", "بايثون"),
     ),
     _family(
@@ -326,35 +326,36 @@ def _one_of(*forms: str) -> str:
     return "(?:" + "|".join(forms) + ")?"
 
 
-#: What Arabic writes onto a noun ("بالكود", "هالكود", "صورتي") and onto a verb ("تترجم", "أرسليها لي").
-_AR_LEAD = _one_of("وهال", "هال", "وال", "فال", "بال", "كال", "ولل", "ال", "لل", "و", "ف", "ب", "ل", "ك")
-_AR_OWNER = _one_of("ها", "هم", "هن", "كم", "نا", "ي", "ه", "ك", "ج")
-_AR_VERB_LEAD = _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح") + _one_of("ت", "ي", "ن", "ا")
-_AR_VERB_END = _one_of("تي", "ين", "وا", "ون", "نا", "ي", "و", "ن", "ت") + _one_of(
-    "ني", "لي", "له", "لها", "لهم", "لنا", "هما", "ها", "هم", "هن", "نا", "ه", "ك", "ج")
+#: What Arabic writes before a noun ("وبالكود", "هالكود", "عالواتس") and before a verb ("سأنشر", "تترجم").
+_AR_LEAD = _one_of("و", "ف") + _one_of("بال", "كال", "فال", "هال", "عال", "ال", "لل", "ب", "ل", "ك")
+_AR_VERB_LEAD = _one_of("و", "ف") + _one_of("س", "ب", "ل", "ح", "ه") + _one_of("ت", "ي", "ن", "ا")
 _AR_VERBS = frozenset(map(fold_for_search, (
-    "ادمج دمج غرد انشر نشر برمج ذكرني ذكريني جدول بحث ابحث قارن اضغط تتذكر تنسى احذف ارسل ابعث نبهني نبهيني "
+    "ادمج دمج غرد انشر نشر برمج ذكرني ذكريني جدول بحث ابحث قارن اضغط تتذكر احذف ارسل ابعث نبهني نبهيني "
     "ارسم ثبت ترجم").split() + ["سجل دخول"]))
-#: Short words other words are built on: "فرعون", "رسمي", "الغدا", "إنسان", "كسر" and "فاكس" are none of them.
+#: Short words other words begin or end with: "فرعون", "رسمي", "الغدا", "إنسان", "كسر" and "فاكس" are none of them.
 _AR_FORMS: dict[str, str] = {
-    "فرع": _AR_LEAD + "فرع" + _one_of("ين", "ان", "ا") + _AR_OWNER,
-    "رسم": _AR_LEAD + _one_of("ت", "ي", "ن") + "رسم" + _one_of("ين", "وا", "ات", "ت", "ا") + _one_of("لي", "له", "لها", "ها", "ه"),
+    "فرع": _AR_LEAD + r"فرع(?!ون)\w*",
+    "رسم": _AR_LEAD + r"رسم(?!ي)\w*|" + _AR_VERB_LEAD + r"[تين]رسم\w*",
     "غدا": _one_of("و") + "غدا",
     "انس": _one_of("و", "ف") + "انس" + _one_of("ي", "وا", "و", "ا(?=ه)") + _one_of("ني", "ه", "ها", "هم"),
+    "تنسي": _one_of("و", "ف") + r"تنسي(?!ق)\w*",
     "سر": _one_of("وال", "بال", "هال", "ال", "و", "ب") + "سر",
-    "اكس": _one_of("وال", "بال", "ال", "لل", "و", "ب", "ل") + "اكس",
+    "اكس": _one_of("و") + _one_of("بال", "عال", "ال", "لل", "ب", "ل") + "اكس",
+    "جيت": _one_of("و") + "(?:بال|عال|ال|لل)جيت|(?:حاله )?جيت (?:بوش|بول|ديف|ميرج|ستاتس|ستاتوس|لوج|لوق|ستاش|كلون|ريسيت|برانش)|حاله جيت",
 }
 
 
 def _ar_forms(entry: str) -> str:
-    """The pattern of the forms of the Arabic word or phrase *entry*, for folded text."""
+    """The pattern of the forms of the Arabic word or phrase *entry*, for folded text: strict where it
+    begins, open where it ends ("أرسلهالي"), except for an adjective made of a noun ("اجتماعية")."""
     word = fold_for_search(entry)
     if word in _AR_FORMS:
         return _AR_FORMS[word]
+    if word in _AR_VERBS:
+        return f"(?:{_AR_LEAD}|{_AR_VERB_LEAD}){word}\\w*"
     if entry.endswith("ة"):  # "صورة": "صورتي", "صورتين"
-        return _AR_LEAD + re.escape(word[:-1]) + r"(?:ه|ات|تين|تان|ت(?=\w))" + _AR_OWNER
-    noun = _AR_LEAD + re.escape(word) + _one_of("ات", "ين", "ان", "ون", "ا") + _AR_OWNER
-    return noun + "|" + _AR_VERB_LEAD + word + _AR_VERB_END if word in _AR_VERBS else noun
+        return _AR_LEAD + re.escape(word[:-1]) + r"(?:ه|ات|ت(?=\w))\w*"
+    return _AR_LEAD + re.escape(word) + r"(?!ي(?:ه|ا|ات)(?!\w))\w*"
 
 
 #: The Arabic twin of :data:`_WORDS_EN`, read on the folded text.

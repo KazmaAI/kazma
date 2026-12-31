@@ -207,10 +207,19 @@ ARABIC_WORDS = (
     ("أنس وصل", ""),  # a name
     ("لا أنسى الموعد", "calendar"),  # 'I forget'
     ("إنسي الموضوع", "memory_admin"),
+    ("لا تنسين الموعد", "calendar memory_admin"),
+    ("تنسيق النص", ""),
     ("جهاز التبريد خربان", ""),  # بريد inside it
     ("شيك على بريدي", "mail"),
     ("أرسليه لعلي", "messaging"),
     ("سأرسلها لك", "messaging"),
+    ("أرسلهالي الحين", "messaging"),
+    ("أرسلتلك التفاصيل", "messaging"),
+    ("دزها عالواتس", "messaging"),
+    ("شيك عالإيميل", "mail"),
+    ("وش حالة جيت الحين؟", "code"),
+    ("عدل رسمتي", "media"),
+    ("شنو حالتي الاجتماعية؟", ""),
     ("ممكن تترجم النص؟", "arabic_tools"),
     ("شكّل النص", "arabic_tools"),
     ("بشكل عام شكله متعب", ""),
@@ -228,7 +237,7 @@ ARABIC_WORDS = (
 
 @pytest.mark.parametrize(("text", "family"), ARABIC_WORDS)
 def test_an_arabic_word_counts_only_as_a_word(text, family):
-    assert families_named(text) == ({family} if family else set())
+    assert families_named(text) == set(family.split())
 
 
 # ── what a call is offered ────────────────────────────────────────────────
