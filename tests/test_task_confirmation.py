@@ -260,6 +260,20 @@ async def test_checked_tool_resumes(runtime, prompt, monkeypatch, case, tmp_path
     assert (len(said), said[-1], str(said).count(model.first)) == (1 + model.twice, expected, 1)
     assert (history := str(result["messages"])).count(model.first) == 1 and "[KAZMA_TASK_CHECK]" not in history
 
+async def test_arabic_progress_beside_checked_tool(runtime, monkeypatch):
+    from kazma_core.agent.turn import run_agent_turn
+
+    monkeypatch.setenv("KAZMA_LLM_STREAM", "0")
+    search = SimpleNamespace(id="1", name="web_search", arguments={"query": "عطارد"})
+    model = SimpleNamespace(chat=AsyncMock(side_effect=[
+        _FakeResp("عطارد."), _FakeResp("دعني أتحقق.", [search]), _FakeResp("٥٨ مليون كم."),
+    ]))
+    turn = await run_agent_turn(graph=_build_real_graph(model), thread_id="check",
+                                state=question(AR), config=config(12), persist=False)
+    assert model.chat.await_count == 3 and "ok:web_search" in str(model.chat.await_args)
+    assert turn.text == "عطارد.\n\n٥٨ مليون كم."
+
+
 @pytest.mark.parametrize("prompt", [EN, AR])
 async def test_missing_part_may_use_a_tool(runtime, monkeypatch, prompt):
     said = []
