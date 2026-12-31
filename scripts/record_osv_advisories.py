@@ -71,7 +71,7 @@ def main() -> int:
     if FIXTURE.is_file():
         for row in json.loads(FIXTURE.read_text(encoding="utf-8")).get("advisories", []):
             current = found.setdefault((row["package"], row["vuln_id"], row["version"]), row)
-            if not current.get("details_read") and row["fixed_version"]:
+            if not current.get("details_read") and row.get("fixed_version"):
                 current["fixed_version"] = row["fixed_version"]
     rows = sorted(found.values(), key=lambda r: (r["package"], r["vuln_id"], r["version"]))
     record = {"recorded": date.today().isoformat(),
