@@ -51,6 +51,8 @@ _UNAVAILABLE_AFTER_S = 300.0
 
 _task: asyncio.Task[None] | None = None
 _watch_started: float | None = None
+#: The memory tasks the last pass found dead.
+_dead_before: frozenset[str] = frozenset()
 _failing_since: float | None = None
 _paged_unavailable = False
 _PAGE_KEY = "runs.supervisor_unavailable"
@@ -111,7 +113,7 @@ def _quiet_reason(run: Run, condition: str, watch_started: float) -> str:
 
 async def tick(*, now: float | None = None) -> dict[str, int]:
     """One pass. Returns counts (opened, resolved, sent, automatic)."""
-    global _watch_started
+    global _watch_started, _dead_before
     from kazma_core.runs import notify, runbooks
     from kazma_core.runs.incidents import get_incident_store
     from kazma_core.runs.registry import list_runs
@@ -127,6 +129,10 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
     counts = {"opened": 0, "resolved": 0, "sent": 0, "automatic": 0}
     bad: set[tuple[str, str]] = set()
     runs_by_id = {r.run_id: r for r in listing.runs}
+    # A memory task's old lease after a start or a sleep: its worker may only
+    # now take it up, so a second pass has to find it dead too.
+    dead = frozenset(r.run_id for r in listing.runs if r.kind == "memory_task" and _condition_of(r) == "dead")
+    waiting, _dead_before = dead - _dead_before, dead
 
     for run in listing.runs:
         condition = _condition_of(run)
@@ -140,6 +146,8 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
         if known is not None:
             if known["state"] == "open" and _changed(known, run):
                 await asyncio.to_thread(store.refresh, known["id"], run, now=stamp)
+            continue
+        if run.run_id in waiting:
             continue
         if (run.run_id, condition, run.version) in decided:
             continue  # the owner already decided about this failure
@@ -182,6 +190,8 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
             await notify.send_recovery(row, finished=run is not None and run.state == RunState.DONE)
 
     for row in await asyncio.to_thread(store.pending_notifications):
+        if row["condition"] == "dead" and row["run_id"] in waiting:
+            continue
         outcome = await notify.deliver(row)
         if outcome in ("delivered", "sending"):
             counts["sent"] += 1
