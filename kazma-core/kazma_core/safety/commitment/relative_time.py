@@ -209,6 +209,15 @@ _RE_AR_DIR = re.compile(r"(?<!\w)[وف]?قبل(?![ء-ي])")
 _RE_BEFORE_EVENT_EN = re.compile(
     r"\b(before|prior\s+to|ahead\s+of)\b", re.IGNORECASE
 )
+#: What follows a second length that is no part of the delay: "10 minutes before the call", "15 minutes of stretching".
+_RE_SECOND_OFFSET = re.compile(r"\s*+(?:before|prior to|ahead of|after|until|of|قبل|بعد|عقب)\b")
+_RE_DELAY_ENDS = re.compile(r"\s*+(?:$|[.!?؟;؛])")
+#: Arabic says "ساعة و10 دقايق". Without its "and" a length can be the errand's: "بعد ساعة 10 دقايق رياضة".
+#: Before my own verb it is the delay's: "بعد ساعتين 30 دقيقة أكلم علي" (folded; never "اجتماع", "استراحه").
+_RE_DELAY_ENDS_AR = re.compile(
+    _RE_DELAY_ENDS.pattern + r"|\s*+(?:[,،]|(?:من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|ت?(?:ذكر|نبه)ي?ني)\b"
+    r"|(?:ان )?(?:ا(?!ل|\w{2,}ا\w\b)\w*[^\Wه]|ن(?:اخذ|ذهب|روح|دفع|شتري|تصل|حجز|زور|طلع|جدد|سوي|راجع|رسل|كلم))\b)")
+_RE_DAY_NUMBER = re.compile(r"\s*+\d++(?!\s*+(?:ساعه|ساعات|دقيقه|دقايق)\b)")
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -624,10 +633,17 @@ def _fits_day(m: re.Match[str], today: date, day: date, gone: bool) -> bool:
         if not ahead and (m["next"] or m["coming"]):
             ahead = 7
         return (day - today).days == ahead
+    return day == _next_day_number(m, today, first)
+
+
+def _next_day_number(m: re.Match[str], today: date, first: date) -> date | None:
     number = int(m["md"] or m["dm"] or m["dom"] or m["ordinal"])
     month = _MONTH_NUMBERS.get(m["month"] or m["month_last"])
     if m["year"]:
-        return (day.year, day.month, day.day) == (int(m["year"]), month, number)
+        try:
+            return date(int(m["year"]), month, number) if month else None
+        except ValueError:
+            return None
     # First such day on or after today, including year rollover and leap day.
     for offset in (1,) if m["next_month"] else range(12 * 8):
         year, index = divmod(today.year * 12 + today.month - 1 + offset, 12)
@@ -638,8 +654,8 @@ def _fits_day(m: re.Match[str], today: date, day: date, gone: bool) -> bool:
         except ValueError:
             continue
         if candidate >= first:
-            return day == candidate
-    return False
+            return candidate
+    return None
 
 
 def _names_moment(text: str, request_at: datetime, when: datetime, zone: tzinfo, either_half: bool) -> bool:
@@ -923,6 +939,8 @@ def _durations(text: str):
         for m in pattern.finditer(text):
             num, unit = m.groups()
             if pattern is _RE_AR_UNIT:
+                if unit == "يوم" and not num and _RE_DAY_NUMBER.match(text, m.end()):
+                    continue  # A day of the month, never a one-day lead.
                 size, count = _AR_FORM_TO_SECS[forms.get(unit, unit)]
                 count = _arabic_count(num) if num else count
                 if count is None:
@@ -939,7 +957,13 @@ def _durations(text: str):
             part = count * size
             joint = text[end:m.start()].strip() if previous and size < last else None
             last = size
-            if joint in ("and", "و", "الا"):
+            adjacent = joint in ("", ",", "،", ", and", "، و") and (num or count == 2) and not _RE_SECOND_OFFSET.match(text, m.end())
+            if adjacent and joint in (",", "،"):
+                adjacent = _RE_DELAY_ENDS.match(text, m.end())
+            elif adjacent and not joint:  # "a 10 minute walk" is one thing, not a part of the delay.
+                adjacent = (_RE_DELAY_ENDS_AR.match(text, m.end()) if pattern is _RE_AR_UNIT
+                            else count == 1 or unit not in ("minute", "hour", "day", "week", "month"))
+            if adjacent or joint in ("and", "و", "الا"):
                 seconds += -part if joint == "الا" else part
             else:
                 if previous:
@@ -1189,15 +1213,82 @@ def _has_before_cue(text: str) -> bool:
 _RELEVANCE_WINDOW = timedelta(days=7)
 
 
-def _reminder_words(text: str, request_at: datetime, zone: tzinfo | None) -> str:
+_RE_CLOCK_PART_EN = re.compile(
+    rf"\b(?:at\s++|(?<=tomorrow )|^)(half\s++past|(?:a\s++)?quarter\s++(?:to|past))\s++"
+    rf"(\d{{1,2}}|{_alternatives(w for w, n in EN.items() if 1 <= n <= 12)})"
+    r"(?=\b|[ap]\.?m\b)(?:\s*+([ap])\.?m\b\.?)?", re.I)
+_RE_CLOCK_MINUTES_AR = re.compile(
+    r"ال(?:ساعة|ساعه)\s*+(\d{1,2})\s*+و\s*+(\d++|[\u0621-\u0652]++)\s*+([\u0621-\u0652]++)")
+_RE_MORE_CLOCK = re.compile(r"[:.]\d|(?:or|او|الا|past|fifteen|thirty|forty)\b|(?:to |and |و ?)\d")
+
+
+def _spoken_clock(text: str) -> str | None:
+    """Give the resolver's ordinary clock reader the equivalent digits, including its AM/PM rules."""
+    norm = normalize_digits(text)
+    match = _RE_CLOCK_PART_EN.search(norm) or _RE_CLOCK_MINUTES_AR.search(norm)
+    if not match:
+        return text
+    if match.re is _RE_CLOCK_MINUTES_AR and fold_for_search(match[3]) not in ("دقيقه", "دقايق"):
+        return text
+    left, right = norm[:match.start()], norm[match.end():]
+    if _RE_CLOCK_EN.search(left) or _RE_CLOCK_AR.search(left):
+        if re.search(r"\b(?:or|او)$", fold_for_search(left)):
+            return None
+        return text  # An earlier clock owns the reminder, e.g. "at 9 to book a table at half past 8".
+    if any(e.kind == "relative_from_now" and e.lead and e.lead.seconds for e in parse_time_expressions(left)):
+        return text  # "in two hours to book a table at half past 8 or 9"
+    if re.search(r"\b(?:not|مو|ليس)\s*+$", left, re.I):
+        return None
+    if match.re is _RE_CLOCK_MINUTES_AR:
+        raw = fold_for_search(match[2])
+        minute = int(raw) if raw.isdecimal() and len(raw) <= 2 else _COUNTS_AR.get(raw)
+        if not isinstance(minute, int) or minute >= 60:
+            return None
+        clock = f"الساعه {match[1]}:{minute:02}{right}"
+        said = _RE_CLOCK_AR.match(clock)
+        if not said or _RE_MORE_CLOCK.match(fold_for_search(clock[said.end():])):
+            return None
+        return left + clock
+    if _RE_MORE_CLOCK.match(fold_for_search(right)):
+        return None
+    phrase, raw, period = (s.lower() if s else "" for s in match.groups())
+    hour = int(EN.get(raw, raw))
+    minute = 30 if phrase.startswith("half") else 15
+    if not 1 <= hour <= (12 if period else 23):
+        return None
+    if phrase.endswith("to"):
+        if hour == 12 and period:
+            period = "a" if period == "p" else "p"
+        hour, minute = hour - 1 or 12, 45
+    return f"{left}at {hour}:{minute}{period + 'm' if period else ''}{right}"
+
+
+_RE_GOT = re.compile(r"\b(?:(?:we|they|you|i)['’]ve|(?:he|she)['’]s) got\b")
+_HAVE = frozenset("عندي عندنا عنده عندها عندهم عندج عندك عندكم".split())
+
+
+def _has_clock(clause: str) -> bool:
+    return bool(_RE_CLOCK_EN.search(clause) or _RE_CLOCK_AR.search(clause) or _RE_CLOCK_PART_EN.search(clause))
+
+
+def _reminder_words(text: str, request_at: datetime, zone: tzinfo | None, *, resolving: bool = False) -> str:
     """*text* without an event told before the request or after "that": it has its own day and clock."""
     request = _RE_ASKED.search(text)
     if not request:
         return text
     told, asked = _RE_AND_THEN.split(text[:request.start()])[-1], text[request.start():]
-    if _RE_EVENT.search(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
+
+    def event(clause: str) -> bool:
+        if _RE_EVENT.search(clause):
+            return True
+        if not resolving or not clause or not _has_clock(clause) or not _has_clock(asked):
+            return False
+        folded = fold_for_search(clause)
+        return bool(_RE_GOT.search(folded) or any(closed_word(w, _HAVE)[1] for w in re.findall("[ء-ي]++", folded)))
+
+    if event(told):  # "I have a headache, in 20 minutes remind me": its last clause can hold the time.
         told = re.split(r"[,،;؛!?؟\n]|(?<!\.m)\.\s", told)[-1]
-    words = ("" if _RE_EVENT.search(told) else told) + _RE_THAT.sub(r"\1", asked)
+    words = ("" if event(told) else told) + _RE_THAT.sub(r"\1", asked)
     # "Tomorrow is Ali's birthday, remind me at 9am", said after 9am: the next 9am is tomorrow's. A bare "at 10" or another day asks.
     said = next((m for p in (_RE_CLOCK_EN, _RE_CLOCK_AR) if (m := p.search(normalize_digits(words))) and m[3]), None)
     if not (said and zone) or _RE_OTHER_DAY.search(fold_for_search(said.string.replace(said[0], " "))) or parse_time_expressions(words):
@@ -1206,6 +1297,26 @@ def _reminder_words(text: str, request_at: datetime, zone: tzinfo | None) -> str
     passed = clock and time(*clock) <= request_at.astimezone(zone).time()
     days = [e.lead for e in parse_time_expressions(text[:request.start()]) if e.kind == "calendar"]
     return "tomorrow " + words if passed and days == [timedelta(days=1)] else words
+
+
+def _numbered_day(text: str, request_at: datetime, zone: tzinfo) -> TimeExpression | None:
+    """Only a date beside the request with its own clock, never a day in the errand."""
+    words = fold_for_search(text)
+    request = _RE_ASKED.search(words)
+    side = words[request.end():].lstrip() if request else words
+    named = _RE_WHEN.match(side)
+    if not named or not side.startswith("يوم ") or not (named["dm"] or named["dom"]):
+        return None
+    rest = side[named.end():].lstrip()
+    said = _RE_CLOCK_AR.match(rest)
+    if not said or _RE_MORE_CLOCK.match(rest[said.end():].lstrip()) or not (clock := _clock_in_text(said[0])):
+        return None
+    local = request_at.astimezone(zone)
+    first = local.date() + timedelta(days=time(*clock) <= local.time())
+    day = _next_day_number(named, local.date(), first)
+    if day and day >= first:
+        return TimeExpression(named[0], "calendar", day - local.date(), direction="after")
+    return None
 
 
 def resolve_remind(
@@ -1240,8 +1351,15 @@ def resolve_remind(
     """
     memory_beliefs = memory_beliefs or []
     res = RemindResolution(anchor="none", overwrite_belief=False)
-    timing_text = _reminder_words(text or "", request_at, zone)
+    timing_text = _reminder_words(text or "", request_at, zone, resolving=True)
+    spoken = _spoken_clock(timing_text)
+    if spoken is None:
+        res.reason = "a time of day was named but not understood - ask"
+        return res
+    timing_text = spoken
     res.time_expressions = parse_time_expressions(timing_text, request_at=request_at, zone=zone)
+    if zone and "يوم" in timing_text and (named := _numbered_day(timing_text, request_at, zone)):
+        res.time_expressions.insert(0, named)
     matched = _match_events(text, memory_beliefs)
     res.matched_events = [p for p, _, _ in matched]
     before_cue = _has_before_cue(text)
