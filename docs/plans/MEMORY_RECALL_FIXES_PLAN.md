@@ -1446,10 +1446,10 @@ Their files are the transfer sets' `proxies_d1.json` /
   the deployed build: 2.8 points to Gulf and 6.1 to MSA. On the old instrument
   (any answer session shown), English holds at 92.3 %, Gulf goes from
   88.9 % to 90.6 %, and MSA from 86.2 % to 87.9 %.
-* **The page's parallel section is not changed.** It still reads
-  `parallel.json`, on the old instrument and translations version 1. C3's
-  decision publishes the parallel set's new numbers with C5's run. D1's run
-  is kept beside it, unpublished.
+* **The page's parallel section reads D1's run since 30 December.** Until
+  then it read `parallel.json`, on the old instrument and translations
+  version 1, because C3's decision waited for C5's paid run. D1's file holds
+  no paid answers, so nothing speaks against showing it.
 
 The report split's file holds 300 questions under eight conditions. That
 passed the result files' size rule (under 200,000 characters), so

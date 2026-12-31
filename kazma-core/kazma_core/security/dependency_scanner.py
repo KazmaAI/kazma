@@ -168,6 +168,8 @@ class DependencyReport:
 
     total: int
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
+    #: The version OSV was asked about, per package. One missing here is not known to be clean.
+    asked: dict[str, str] = field(default_factory=dict)
 
     @property
     def open_vulnerabilities(self) -> list[Vulnerability]:
@@ -364,7 +366,7 @@ async def _audit_packages(
                 fixed_version=max(fixes, key=_version_key) if fixes else None,
                 aliases=tuple(sorted(set(group) - {vuln_id})),
             ))
-    return DependencyReport(total=len(packages), vulnerabilities=vulns)
+    return DependencyReport(total=len(packages), vulnerabilities=vulns, asked=dict(packages))
 
 
 def _same_advisories(ids: list[str], records: dict[str, dict[str, Any]]) -> list[list[str]]:

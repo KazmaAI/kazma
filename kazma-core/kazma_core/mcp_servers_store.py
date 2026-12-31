@@ -412,12 +412,15 @@ def _write_everywhere(
     (a later server refused, the store away) puts every secret it wrote back
     as it was (``secret_with_row``, 2026-12).
     """
-    from kazma_core.mcp.secrets import externalize
+    from kazma_core.config_store import is_masked_secret_placeholder
+    from kazma_core.mcp.secrets import externalize, unmatched_key
     from kazma_core.security.secret_with_row import secrets_follow_the_row
 
     stored = {str(s.get("name")): s for s in before if isinstance(s, dict)}
     with secrets_follow_the_row() as row:
         servers = [_canonical_server(externalize(s, stored.get(str(s.get("name"))))) for s in servers]
+        if not rewrite_yaml and is_masked_secret_placeholder(json.dumps(servers, ensure_ascii=False)):
+            raise unmatched_key()  # the settings store keeps its old list for such a value
         with editing_servers():
             _cs_set(servers, removed)
         row.kept()
@@ -550,6 +553,8 @@ def upsert_mcp_server(
     if existing_idx is not None:
         # Merge: keep previous keys not present in payload
         merged = dict(servers[existing_idx])
+        if "enabled" not in data:
+            server["enabled"] = server_enabled(merged)
         merged.update(server)
         servers[existing_idx] = merged
         server = merged

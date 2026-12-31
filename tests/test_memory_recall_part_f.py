@@ -214,6 +214,17 @@ def test_not_told_what_the_chat_holds_recall_shows_it_again(memory):
 LIST_Q = "List all my long runs."
 
 
+@pytest.mark.parametrize("question", ["Summarize our chat from last week.", "لخص لي حديثنا الأسبوع الماضي"])
+def test_a_recap_of_the_talk_reads_the_period_it_names(memory, monkeypatch, question):
+    conn, refs = memory
+    monkeypatch.setattr(recall_mod, "_summaries_enabled", lambda: True)
+    topics = [{"id": f"topic{i}", "day": 140, "title": f"Topic {i}", "text": "Notes", "sources": ["p2#1"]}
+              for i in range(3)]
+    benchmark._seed_summaries(conn, {"summaries": topics}, refs)
+    result = _recall(conn, question)
+    assert [h.source for h in result.summaries] == ["period"] * 3
+
+
 def test_a_list_question_gets_every_matching_memory_and_a_note(memory):
     conn, refs = memory
     result = _recall(conn, LIST_Q)

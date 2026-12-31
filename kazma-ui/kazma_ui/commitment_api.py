@@ -74,7 +74,7 @@ def create_commitment_router() -> APIRouter:
                     "commitment_id": r.commitment_id,
                     "agent_id": (r.slots or {}).get("agent_id"),
                     "worker_name": (r.slots or {}).get("worker_name"),
-                    "delta_preview": (r.slots or {}).get("delta", "")[:200],
+                    "delta_preview": (r.slots or {}).get("delta", ""),
                     "goal_text": r.goal_text,
                     "created_at": r.created_at,
                     "expires_at": r.expires_at,

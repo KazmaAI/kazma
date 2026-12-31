@@ -17,12 +17,30 @@
     root.KazmaSettingsMixins = root.KazmaSettingsMixins || {};
     root.KazmaSettingsMixins.integrations = function () {
         return {
+        editingMcp: false,
+        mcpLinkOpened: false,
+        changeMcpServer(name) {
+            const s = this.mcpServers.find(row => row.name === name);
+            if (!s || s.transport !== 'stdio') return;
+            this.newMcpServer = { name, transport: s.transport, working_dir: s.working_dir, auth: s.auth,
+                trust: s.trust, env: JSON.stringify(s.env || {}),
+                command: (s.template || s.command).map(arg => '"' + String(arg).replace(/["\\]/g, '\\$&') + '"').join(' ') };
+            this.editingMcp = true;
+            this.showMcpModal = true;
+        },
+
         async loadMcpServers() {
             await this._loadList('mcpServers', this._fetch('/api/mcp/servers'),
                 loaded => { this.mcpServersLoaded = loaded; });
+            if (!this.mcpLinkOpened && this.mcpServersLoaded && this.$root?.dataset?.xQuery) {
+                this.mcpLinkOpened = true;
+                const edit = new URLSearchParams(this.$root.dataset.xQuery).get('edit');
+                if (edit) this.changeMcpServer(edit);
+            }
         },
 
         openAddMcpServer() {
+            this.editingMcp = false;
             this.newMcpServer = { name: '', transport: 'stdio', command: '', url: '', env: '' };
             this.showMcpModal = true;
         },
@@ -32,10 +50,13 @@
             this.saving = true;
             try {
                 const data = { ...this.newMcpServer };
-                if (data.command && typeof data.command === 'string') data.command = data.command.split(/\s+/);
+                if (this.editingMcp) data.command = parseCommand(data.command);
+                else if (data.command && typeof data.command === 'string') data.command = data.command.split(/\s+/);
                 if (data.env && typeof data.env === 'string') {
-                    try { data.env = JSON.parse(data.env); } catch { data.env = {}; }
+                    try { data.env = JSON.parse(data.env); }
+                    catch { throw new Error(_k('settings.invalid_json_args', 'Invalid JSON arguments')); }
                 }
+                if (!data.env) data.env = {};
                 const saved = await window.kazmaSave('/api/settings/mcp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -44,7 +65,7 @@
                 if (saved && saved.error) throw new Error(saved.error);
                 this.showMcpModal = false;
                 await this.loadMcpServers();
-                showToast(_k('settings.int.mcp_server_added', 'MCP server added'), 'success');
+                showToast(this.editingMcp ? _k('settings.saved', 'Saved') : _k('settings.int.mcp_server_added', 'MCP server added'), 'success');
             } catch (e) {
                 showToast(_k('settings.int.failed_to_add_server', 'Failed to add server: ') + e.message, 'error');
             }
