@@ -22,6 +22,7 @@ __all__ = [
     "AgentSkill",
     "discover_skills",
     "get_skill",
+    "read_skill_switch",
     "skill_base_dirs",
     "skill_files",
     "skills_home",
@@ -215,17 +216,17 @@ def _iter_skill_md_files(base: Path) -> Iterable[Path]:
             ]
 
 
+def read_skill_switch(skill_name: str) -> bool:
+    """Look up the parsed name without applying discovery's fallback on errors."""
+    from kazma_core.config_store import get_config_store
+
+    val = get_config_store().get(f"agent_skills.enabled.{skill_name}")
+    return val is None or str(val).lower() in ("1", "true", "yes", "on")
+
+
 def _is_enabled(skill_name: str) -> bool:
     try:
-        from kazma_core.config_store import get_config_store
-
-        store = get_config_store()
-        val = store.get(f"agent_skills.enabled.{skill_name}")
-        if val is None:
-            return True
-        if isinstance(val, bool):
-            return val
-        return str(val).lower() in ("1", "true", "yes", "on")
+        return read_skill_switch(skill_name)
     except Exception:
         return True
 

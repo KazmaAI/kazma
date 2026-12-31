@@ -1,5 +1,5 @@
 ## The installed skill scan lists what it could check (2026-12-31)
 
-**Security** · The scan covers native skills, Agent Skills and skills in the Hub folder, including those switched off.
+**Security** · The scan lists native skills, Agent Skills and Hub skills, including those switched off, and explains each check it could not run.
 
-The report counts checks it could not run and names each affected folder or requirement with the reason.
+Kazma checks skill manifests, requirements and their advisories. The text of a `SKILL.md` guides the model and isn't judged. Shell commands follow the tool's approval rules at run time.

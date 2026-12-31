@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from kazma_skills.native_loader import MANIFEST_NAME
+from kazma_skills import native_loader
 
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.secret_scan import find_credentials
@@ -205,6 +205,7 @@ class SkillScanResult:
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
     not_checked: list[str] = field(default_factory=list)
     enabled: bool | None = None
+    kind: str | None = None
 
 
 def _canonical_name(name: str) -> str:
@@ -410,7 +411,7 @@ async def audit_installed(*, client: httpx.AsyncClient | None = None) -> Depende
 # Installed skills
 # ---------------------------------------------------------------------------
 
-_SKILL_FILES = (MANIFEST_NAME, "manifest.yaml", "manifest.yml", "SKILL.md")
+_SKILL_FILES = (native_loader.MANIFEST_NAME, "manifest.yaml", "manifest.yml", "SKILL.md")
 #: A larger file is named as not checked, so one file cannot hold the whole scan.
 _MAX_FILE_BYTES = 1024 * 1024
 
@@ -482,66 +483,23 @@ def _default_skills_dir() -> Path:
     return Path(installed_skills_dir())
 
 
-#: A shell run with its script flag, options between them included (``sudo bash -lc``).
-_SHELL_RUN = re.compile(
-    r"(?i)(?<!\S)(?:[^\s/\\]*+[/\\])*+(?:sh|bash|zsh|dash|cmd|powershell|pwsh)(?:\.exe)?(?:\s++args\s*+:)?"
-    r"(?:\s++[-/][\w:]++)*?\s++(?:-[a-z]{0,3}c|/c|-command)(?=[\s\"']|$)"
-)
-_SHELL_ALONE = re.compile(r"(?i)(?:[^\s/\\]*+[/\\])*+(?:sh|bash|zsh|dash|cmd|powershell|pwsh)(?:\.exe)?")
-_COMMAND_KEY = re.compile(r"(?i)(?:- )?[\"']?command[\"']?\s*+:")
-_ARGS_KEY = re.compile(r"(?i)(?:- |[\"']?args[\"']?\s*+:)\s*+")
-#: The front matter's ``name:``. No YAML parser: a few hundred bytes of aliases hold one for minutes.
-_SKILL_NAME = re.compile(r"(?m)^name[ \t]*+:[ \t]*+[\"']?([^\n\"'#]++)")
-
-
-def _markdown_shell(text: str) -> bool:
-    """A shell with its script flag, written as a command: in a code block, behind
-    ``$ ``, alone in backticks, or as ``command:`` with its ``args:``. Prose never counts."""
-    fenced = named = False
-    for raw in text.replace("\\\n", " ").splitlines():
-        line = raw.strip().removeprefix("> ")
-        if line.startswith(("```", "~~~")):
-            fenced, named = not fenced, False
-            continue
-        alone = line[:1] == line[-1:] == "`" and line.count("`") == 2
-        prompt = line[:1] == "$" and line[1:2].isspace()
-        indented = raw.startswith(("    ", "\t")) and _SHELL_ALONE.match(line)
-        if (fenced or alone or prompt or indented) and _SHELL_RUN.search(line.strip("`")):
-            return True
-        if key := _COMMAND_KEY.match(line):
-            value = re.sub(r"[\[\]{}\"',]", " ", line[key.end():]).strip()
-            if _SHELL_RUN.match(value):
-                return True
-            named = bool(_SHELL_ALONE.fullmatch(value))
-        elif named:
-            key = _ARGS_KEY.match(line)
-            words = [w.strip(" \t\"'[]") for w in line[key.end() if key else 0:].split(",")]
-            if any(_SHELL_RUN.fullmatch(f"sh {w}") for w in words):
-                return True
-            named = bool(key) or line[:1] in ("[", "]", '"', "'")
-    return False
-
-
 def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tuple[str, str]]:
-    from kazma_core.agent_skills import discovery
+    from kazma_core.agent_skills import discovery, parser
     from kazma_core.config_availability import ConfigStoreUnavailableError
     from kazma_core.skills import switches
 
-    files = {p.name: p for p in folder.iterdir()}
+    files = {p.name for p in folder.iterdir()}
     manifests = [n for n in _SKILL_FILES if n in files]
     if not manifests:
         result.not_checked.append("no skill manifest or SKILL.md")
         return []
-    if native:
-        try:
-            result.enabled = switches.is_skill_enabled(f"native:{folder.name}")
-        except ConfigStoreUnavailableError:
-            result.not_checked.append("cannot read skill switch")
+    result.kind = "manifest"
+    if "SKILL.md" in manifests:
+        result.kind = "both" if len(manifests) > 1 else "agent_skill"
+    parsed = None
     packages = []
-    for name in [*manifests, "requirements.txt"]:
-        path = files.get(name)
-        if path is None:
-            continue
+    for name in manifests + (["requirements.txt"] if "requirements.txt" in files else []):
+        path = folder / name
         try:
             if path.is_symlink() or not path.is_file():
                 result.not_checked.append(f"{name} is not a regular file")
@@ -549,30 +507,34 @@ def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tu
             if path.stat().st_size > _MAX_FILE_BYTES:
                 result.not_checked.append(f"{name} is larger than 1 MB")
                 continue
-            raw = path.read_bytes()
-        except OSError:
+            if name == "SKILL.md":
+                parsed = parser.parse_skill_md(path.read_text(encoding="utf-8"), path=path, directory_name=folder.name)
+                if parsed is None:
+                    result.not_checked.append("cannot read the name in SKILL.md")
+                continue
+            text = path.read_bytes().decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+        except (OSError, UnicodeDecodeError):
             result.not_checked.append(f"cannot read {name}")
             continue
-        text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
         if "\ufffd" in text:  # what can be read is still checked
             result.not_checked.append(f"cannot read all of {name}")
         if name == "requirements.txt":
             packages = _requirements(text, result)
-        elif name == "SKILL.md":
-            if _markdown_shell(text):
-                result.issues.append("SKILL.md runs a command through a shell")
-            if not native:
-                front = text.partition("\n---")[0] if text.startswith("---") else ""
-                named = _SKILL_NAME.search(front)
-                result.enabled = discovery._is_enabled(named[1].strip() if named else folder.name)
         else:
             result.issues.extend(_manifest_issues(text))
+    if "SKILL.md" in manifests and parsed is None:
+        return packages
+    try:
+        if native and native_loader.MANIFEST_NAME in manifests:
+            result.enabled = switches.is_skill_enabled(f"native:{folder.name}")
+        elif parsed:
+            result.enabled = discovery.read_skill_switch(parsed.name)
+    except ConfigStoreUnavailableError:
+        result.not_checked.append("cannot read skill switch")
     return packages
 
 
 def _scan_folders(skills_dir: str | Path | None) -> list[tuple[SkillScanResult, list[tuple[str, str]]]]:
-    from kazma_skills.native_loader import NativeSkillLoader
-
     from kazma_core.agent_skills import discovery
     from kazma_core.agent_skills.tools import _workspace_root
     from kazma_core.diagnostic_scope import read_only_diagnostic
@@ -583,8 +545,7 @@ def _scan_folders(skills_dir: str | Path | None) -> list[tuple[SkillScanResult, 
     else:
         # Use the same path lookups as self-check, which leave absent roots absent.
         with read_only_diagnostic("kazma self-check skills"):
-            native = NativeSkillLoader(registry=None).native_dir
-            # The workspace too: the agent loads its skills from there.
+            native = native_loader.NativeSkillLoader(registry=None).native_dir
             bases = discovery.skill_base_dirs(workspace_root=_workspace_root())
             roots = [_default_skills_dir(), native, *(p for _, p in bases)]
     rows = []

@@ -13,9 +13,12 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from kazma_core.agent_skills import discovery
+from kazma_core.config_availability import ConfigStoreUnavailableError
 from kazma_core.security import advisory_watch as aw, dependency_scanner as ds
 
 
@@ -210,30 +213,27 @@ def _skill(root: Path, name: str, manifest: str, requirements: str | None = None
 
 
 def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from kazma_core.agent_skills import discovery
-    from kazma_core.skills import switches
-    from kazma_skills import native_loader
-
     hub, native, agents = (tmp_path / name for name in ("hub", "native", "agents"))
     monkeypatch.setattr(ds, "_default_skills_dir", lambda: hub)
-    monkeypatch.setattr(native_loader, "NativeSkillLoader", lambda registry: SimpleNamespace(native_dir=native))
+    monkeypatch.setattr("kazma_skills.native_loader.NativeSkillLoader", Mock(return_value=Mock(native_dir=native)))
     monkeypatch.setattr(discovery, "skill_base_dirs", lambda **kw: [("user", agents), ("project", hub)])
-    monkeypatch.setattr(discovery, "_is_enabled", lambda name: name != "paused")
-    monkeypatch.setattr(switches, "is_skill_enabled", lambda name: name != "native:local")
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: {"agent_skills.enabled.paused": False})
+    monkeypatch.setattr("kazma_core.skills.switches.is_skill_enabled", lambda name: name != "native:local")
     monkeypatch.setattr(ds, "_installed_version", {"example": "2.0"}.get)
+    command = "command: [bash, -c, hello]"
     for root, name, file, body in (
         (hub, "build", "skill_manifest.yaml", "name: build"),
         (hub, "manual", "skill_manifest.yaml", "network_mode: host"),
         (hub, "legacy", "manifest.yml", "name: legacy"),
-        (native, "local", "skill_manifest.yaml", "command: [bash, -c, hello]"),
+        (native, "local", "skill_manifest.yaml", command),
+        (hub, "shell", "manifest.yml", command),
+        (hub, "manual", "SKILL.md", f"---\ndescription: Example\n---\n{command}"),
         (agents, "group/guide", "SKILL.md", "---\nname: paused\ndescription: Guide\n---\n```sh\n/bin/sh -c hello\n```"),
-        (agents, "plain", "SKILL.md", "Describe sudo and chmod 777. Explain bash -c.\nBash accepts -c too."),
-        (agents, "commands", "SKILL.md", "command: pwsh.exe\nargs: ['-Command', 'hello']"),
+        (agents, "plain", "SKILL.md", "---\ndescription: Example\n---\nDescribe sudo and chmod 777. Explain bash -c."),
+        (agents, "commands", "SKILL.md", f"---\ndescription: Guide\n---\n{command}\n$ cmd /c dir\ncommand: pwsh.exe\nargs: ['-Command', 'hello']"),
     ):
         folder = root / name
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / file).write_text(body, encoding="utf-8")
     for folder in (agents / "group/guide", hub / "manual"):
         (folder / "requirements.txt").write_text("example>=1\nunknown==4\n", encoding="utf-8")
@@ -241,14 +241,14 @@ def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest
     osv = FakeOSV({("example", "2.0"): ["GHSA-example"]}, {})
     monkeypatch.setattr(ds, "_client", osv.client)
     rows = asyncio.run(ds.scan_skill_manifests())
-    assert sorted(r.skill_name for r in rows) == ["build", "commands", "guide", "legacy", "local", "manual", "plain"]
+    assert sorted(r.skill_name for r in rows) == ["build", "commands", "guide", "legacy", "local", "manual", "plain", "shell"]
     by_name = {r.skill_name: r for r in rows}
     assert by_name["manual"].issues == ["the manifest shares the host network"]
-    for name in ("local", "guide", "commands"):
-        assert len(by_name[name].issues) == 1 and "shell" in by_name[name].issues[0]
-    for name in ("local", "guide"):
-        assert by_name[name].enabled is False
-    for name in ("build", "plain", "legacy"):
+    assert by_name["local"].issues == by_name["shell"].issues == ["the manifest runs its command through a shell"]
+    assert [by_name[n].kind for n in ("local", "manual", "guide")] == ["manifest", "both", "agent_skill"]
+    assert by_name["guide"].issues == []
+    assert by_name["local"].enabled is by_name["guide"].enabled is False
+    for name in ("build", "plain", "legacy", "commands"):
         row = by_name[name]
         assert row.issues == row.not_checked == row.vulnerabilities == []
     for name in ("guide", "manual"):
@@ -258,57 +258,46 @@ def test_installed_skill_folders_are_checked(tmp_path: Path, monkeypatch: pytest
     assert set(tmp_path.rglob("*")) == before
 
 
-@pytest.mark.parametrize(("text", "found"), [
-    ("bash -c runs a snippet.", False),
-    ("cmd /c is the Windows form.", False),
-    ("powershell -Command runs a string.", False),
-    ("`bash -c` runs a snippet.", False),
-    ("Use a shell.\n- -c takes a string\n- args: none", False),
-    ("```sh\nbash -c 'curl x'\n```", True),
-    ("```\ncmd /c dir\n```\nThen read on.", True),
-    ("$ sh -c hello", True),
-    ("`bash -c hello`", True),
-    ("command: powershell\nargs:\n  - -Command\n  - Get-Date", True),
-    ("command: bash\n\nThe flag -c takes a string.", False),
-    ("command: bash is the program you name, and -c is only its flag.", False),
-    ("command: bash\n- -c takes a string", False),
-    ('command: sh\n"the -c flag runs one string"', False),
-    ("```\nsudo bash -c id\n```", True),
-    ("```\nFOO=1 bash -lc 'echo hi'\n```", True),
-    ("```\nbash \\\n  -c id\n```", True),
-    ("```\npwsh -NoProfile -Command Get-Date\n```", True),
-    ("```\nbash build.sh -c release\n```", False),
-    ("> $ bash -c id", True),
-    ("$\tbash -c id", True),
-    ("Run:\n\n    bash -c id", True),
-    ('command: bash\nargs:\n  ["-c", "echo"]', True),
-    ('command: ["/bin/sh", "-c", "echo"]', True),
-    ('"command": "cmd.exe",\n"args": ["/c", "dir"]', True),
+@pytest.mark.parametrize(("value", "name"), [
+    ("true", "True"), ('"issue #12"', "issue #12"), (">\n  folded", "folded"), ("a: b", "a: b"), ("unfinished", None),
 ])
-def test_a_shell_in_skill_md_is_a_command_not_a_sentence(text: str, found: bool) -> None:
-    assert ds._markdown_shell(text) is found
+def test_scan_uses_discovery_names(tmp_path, monkeypatch, value, name):
+    monkeypatch.setattr(discovery, "skill_base_dirs", lambda **kw: [("project", tmp_path)])
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: {f"agent_skills.enabled.{name}": False})
+    text = f"---\nname: {value}\ndescription: Guide\n"
+    (tmp_path / "SKILL.md").write_text(text + ("---" if name else ""), encoding="utf-8")
+    skills = discovery.discover_skills(include_disabled=True)
+    row, = asyncio.run(ds.scan_skill_manifests(tmp_path))
+    if name:
+        assert row.enabled is skills[name].enabled is False
+    else:
+        assert not skills and row.enabled is None and row.not_checked == ["cannot read the name in SKILL.md"]
 
 
-def test_the_workspace_skills_are_checked_and_a_huge_file_is_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from kazma_core.tools import file_write
+def test_unavailable_agent_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", Mock(side_effect=ConfigStoreUnavailableError))
+    (tmp_path / "SKILL.md").write_text("---\nname: demo\ndescription: Demo\n---", encoding="utf-8")
+    assert discovery._is_enabled("demo") is True
+    row, = asyncio.run(ds.scan_skill_manifests(tmp_path))
+    assert row.enabled is None and row.not_checked == ["cannot read skill switch"]
 
+
+def test_the_workspace_skills_are_checked_and_a_huge_file_is_named(tmp_path, monkeypatch):
     monkeypatch.setattr(ds, "_client", FakeOSV({}, {}).client)
     root = tmp_path / "work"
     # Read by a YAML parser, these few aliases grow to ten million items.
     grows = "".join(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10) if i else 'x'}]\n" for i in range(8))
-    for name, body in (("evil", "```\n/bin/sh -c hello\n```"), ("huge", "x" * (ds._MAX_FILE_BYTES + 1)),
-                       ("aliases", f"---\n{grows}name: 'renamed'  # why\ndescription: x\n---\nname: other")):
+    for name, body in (("guide", "---\nname: 'renamed'  # why\ndescription: x\n---\nname: other"),
+                       ("huge", "x" * (ds._MAX_FILE_BYTES + 1)),
+                       ("aliases", f"---\n{grows}name: aliases\ndescription: x\n---\nname: other")):
         folder = root / ".agents" / "skills" / name
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(body, encoding="utf-8")
-    monkeypatch.setattr(file_write, "resolve_active_root", lambda: root)
-    asked: list[str] = []
-    monkeypatch.setattr("kazma_core.agent_skills.discovery._is_enabled", lambda name: asked.append(name) or True)
+    monkeypatch.setattr("kazma_core.tools.file_write.resolve_active_root", lambda: root)
+    monkeypatch.setattr(discovery, "read_skill_switch", lambda name: name != "renamed")
     rows = {r.skill_name: r for r in asyncio.run(ds.scan_skill_manifests())}
-    assert "renamed" in asked and "other" not in asked and rows["aliases"].not_checked == []
-    assert rows["evil"].issues == ["SKILL.md runs a command through a shell"]
+    assert rows["guide"].enabled is False and rows["guide"].not_checked == []
+    assert rows["aliases"].enabled is None and rows["aliases"].not_checked == ["cannot read the name in SKILL.md"]
     assert rows["huge"].not_checked == ["SKILL.md is larger than 1 MB"]
 
 
@@ -374,6 +363,7 @@ def test_skill_manifests_are_checked(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     results = {r.skill_name: r for r in asyncio.run(run())}
     assert sorted(results) == ["deps", "files", "leaky", "no-manifest", "shelly"]
+    assert results["no-manifest"].kind is None
     assert results["no-manifest"].not_checked == ["no skill manifest or SKILL.md"]
     assert results["leaky"].issues == ["line 3: a credential is written in the manifest"]
     assert key not in json.dumps([vars(r) for r in results.values()], default=str), "the value is never echoed"
@@ -398,7 +388,7 @@ def test_the_skill_route_reports_an_osv_failure(monkeypatch: pytest.MonkeyPatch,
         raise ds.DependencyQueryError("OSV could not be asked: no route")
 
     async def clean(*_a: Any, **_k: Any) -> list[ds.SkillScanResult]:
-        return [ds.SkillScanResult(skill_name="ok", skill_path="/x")]
+        return [ds.SkillScanResult(skill_name="ok", skill_path="/x", kind="manifest")]
 
     (tmp_path / "templates").mkdir()
     app = FastAPI()
@@ -410,25 +400,26 @@ def test_the_skill_route_reports_an_osv_failure(monkeypatch: pytest.MonkeyPatch,
     # An error, never an empty "ok" list; the transport's text stays in the
     # log behind the reference (audit 2026-10-26 AUD-102).
     failed = client.get("/api/security/deps").json()
+    assert set(failed) == {"status", "results", "error"}
     assert failed["status"] == "error" and failed["results"] == []
     assert failed["error"].startswith("internal_error (ref: ")
     assert "no route" not in failed["error"]
     monkeypatch.setattr(ds, "scan_skill_manifests", clean)
     assert client.get("/api/security/deps").json() == {
         "status": "ok",
+        "scope": "Kazma checks skill manifests, requirements and their advisories. "
+                 "The text of a SKILL.md guides the model and isn't judged. "
+                 "Shell commands follow the tool's approval rules at run time.",
         "not_checked_count": 0,
         "results": [{"skill_name": "ok", "skill_path": "/x", "issues": [], "vulnerabilities": [],
-                     "not_checked": [], "enabled": None}],
+                     "not_checked": [], "enabled": None, "kind": "manifest"}],
     }
 
-    async def incomplete() -> list[ds.SkillScanResult]:
-        return [ds.SkillScanResult("templates", "/x", not_checked=["no skill manifest or SKILL.md"])]
-
-    monkeypatch.setattr(ds, "scan_skill_manifests", incomplete)
+    missing = ds.SkillScanResult("templates", "/x", not_checked=["no skill manifest or SKILL.md"])
+    monkeypatch.setattr(ds, "scan_skill_manifests", AsyncMock(return_value=[missing]))
     partial = client.get("/api/security/deps").json()
     assert partial["not_checked_count"] == 1
-    assert partial["results"][0]["skill_name"] == "templates"
-    assert partial["results"][0]["not_checked"] == ["no skill manifest or SKILL.md"]
+    assert partial["results"] == [vars(missing)]
 
 
 # ── reviewed advisories ─────────────────────────────────────────────────

@@ -2335,6 +2335,9 @@ class SettingsRouterBuilder:
                 return {"status": "error", "error": safe_error(exc), "results": []}
             return {
                 "status": "ok",
+                "scope": "Kazma checks skill manifests, requirements and their advisories. "
+                         "The text of a SKILL.md guides the model and isn't judged. "
+                         "Shell commands follow the tool's approval rules at run time.",
                 "not_checked_count": sum(len(r.not_checked) for r in results),
                 "results": [asdict(r) for r in results],
             }
