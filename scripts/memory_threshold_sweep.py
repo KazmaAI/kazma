@@ -72,6 +72,7 @@ from typing import Any
 from unittest import mock
 
 from kazma_core.memory.benchmark import has_arabic_letter as _arabic
+from kazma_core.workspace.real_paths import checked_child
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / "tests" / "fixtures" / "memory_bench" / "vectors.npz"
@@ -482,7 +483,7 @@ def _cmd_judge(chosen_path: Path, out: Path, by: str = "halves", reason: str | N
     (both off) against the chosen ones with them on."""
     data, speakers = _load()
     record = _conditions(data, speakers, by, with_passages, with_rerank, reference)
-    saved = json.loads(chosen_path.read_text(encoding="utf-8"))
+    saved = json.loads(checked_child(chosen_path.parent, chosen_path.name).read_text(encoding="utf-8"))
     for field, expected in record.items():
         found = saved.get(field, "missing")
         if found != expected or type(found) is not type(expected):
