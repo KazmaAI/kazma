@@ -34,6 +34,35 @@ async function replay(lang) {
 }
 
 for (const lang of ["en", "ar"]) {
+  test(`${lang}: a successful restore announces each part that failed`, async () => {
+    const cut = "replay.transcript_failed", steps = "replay.steps_failed", unknown = "replay.transcript_kept";
+    for (const keys of [[unknown], [cut], [steps], [cut, steps], [unknown, steps]]) {
+      const page = await replay(lang);
+      await page.view("s1", "tea");
+      await page.app.restoreCurrent();
+      await page.last().reply(200, { ok: true, message_count: 2, restore_notices: keys });
+      assert.deepEqual(page.toasts, [["success", "replay.restored 2"],
+        ...keys.map((key) => ["warning", page.say(key)])]);
+      assert.equal(page.last().url, "/api/replay/snapshots/chat-1");
+    }
+  });
+
+  test(`${lang}: a fork that is not there is no offer, one that is only temporary says so`, async () => {
+    const lost = await replay(lang);
+    await lost.view("s1", "tea");
+    lost.app.forkCurrent();
+    await lost.last().reply(200, { ok: false, chat_saved: false, error: "fork_unsaved" });
+    assert.deepEqual([lost.asked, lost.toasts], [[], [["error", lost.say("replay.fork_unsaved")]]]);
+    for (const saved of [true, false]) {
+      const page = await replay(lang);
+      await page.view("s1", "tea");
+      page.app.forkCurrent();
+      await page.last().reply(200, { ok: true, chat_saved: saved, title: "T", new_thread_id: "new" });
+      assert.equal(page.asked.length, 1);
+      assert.equal(JSON.stringify(page.asked[0]).includes(page.say("replay.fork_temporary")), !saved);
+    }
+  });
+
   test(`${lang}: restore asks, names the step, and a refusal is said as one`, async () => {
     const page = await replay(lang);
     await page.view("s2", "مرحبا <img src=x>");
