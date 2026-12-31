@@ -241,6 +241,9 @@ STILL_OPEN = [
     ("Send Ali \"Hi Ali,\nNever mind", "أرسلي لعلي «هلا\nلا خلاص"),
     ("Send Ali this reply\nNever mind", "أرسلي لعلي هذا الرد\nلا خلاص"),
     ("Send Ali the invoice. Translate \"hello\", never mind.", "أرسلي الفاتورة لعلي. ترجم «هلا»، لا خلاص."),
+    # A second order that nothing leads.
+    ("Send the photos to mom while you send a copy to dad. Never mind.", "أرسلي الصور لأمي دزي نسخة لأبوي. لا خلاص"),
+    ("Send Ali the invoice send Sara the receipt. Never mind.", "دزي الفاتورة لعلي أرسلي الوصل لسارة. لا خلاص"),
     # A question or a condition.
     ("Send it to Ali. Not the draft, no?", "أرسليه لعلي. مو المسودة، لا؟"),
     ("Send Ali's invoice. Can't we update Sara's sheet too? Never mind.", "أرسل الملف إلى خالد. هل أضيف الجدول؟ لا خلاص."),

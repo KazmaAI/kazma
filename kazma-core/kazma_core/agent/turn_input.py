@@ -748,6 +748,11 @@ _SEND_ORDER = re.compile(
     r"|" + _SEND_LEAD + r"(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?) ت(?:رسل|دز|طرش|بعث|بعت))"
     r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
 )
+#: Every word that can order a send, with or without what leads it: two of them are more than one order.
+_SEND_VERB = re.compile(
+    r"\b(?:send|forward|e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
+    r"|\b[وف]?(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت|ت(?:رسل|دز|طرش|بعث|بعت))(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
+)
 #: Where what a stop is about ends.
 _SEND_STOP = re.compile(
     r"[.,،!?؟:;؛…()\n]|\s[-–—]|\b(?:until|unless|before|because|since|and|but|قبل|لين|حتى|لأن|لان|بس|إلا إذا|الا اذا)\b"
@@ -802,7 +807,7 @@ def _taken_back(text: str) -> bool:
     if len(said) == 1:
         said = [*said[0].rpartition(",")[::2]]
     return (len(said) == 2 and "," not in said[0] and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
-            and len(_SEND_ORDER.findall(" ".join(said[0].split()))) == 1)
+            and _SEND_ORDER.search(" ".join(said[0].split())) is not None and len(_SEND_VERB.findall(said[0])) == 1)
 
 
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
