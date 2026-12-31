@@ -27,8 +27,9 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Iterable
+from typing import Any
 
-from kazma_core.docker_cli import ENGINE_KEY, apply_engine_choice, normalize_engine
+from kazma_core.docker_cli import ENGINE_KEY, applied_engine_choice, apply_engine_choice, normalize_engine
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ __all__ = [
     "RECORD_KEY",
     "apply_engine_setting",
     "engine_setting",
+    "engine_choices",
     "watch_engine_setting",
 ]
 
@@ -58,21 +60,27 @@ def _recorded_engine() -> str:
 
 def engine_setting() -> str:
     """``kazma``, ``desktop`` or ``""`` (no choice: the CLI's current context)."""
+    return engine_choices()[1]
+
+
+def engine_choices(store: Any = None) -> tuple[str | None, str]:
+    """Stored and effective choices from one read. None means the read failed."""
     from kazma_core.config_store import get_config_store
     from kazma_core.safety.deployment_policy import policy_read_failures
 
     try:
-        stored = normalize_engine(get_config_store().get(ENGINE_KEY))
+        stored = normalize_engine((get_config_store() if store is None else store).get(ENGINE_KEY))
     except policy_read_failures():
-        logger.warning("[docker] the container engine setting could not be read; "
-                       "the engine setup installed is used", exc_info=True)
-        stored = ""
-    return stored or _recorded_engine()
+        logger.warning("[docker] cannot read the container engine setting, will retry", exc_info=True)
+        current = applied_engine_choice()
+        return None, current if current is not None else _recorded_engine()
+    return stored, stored or _recorded_engine()
 
 
 def apply_engine_setting() -> str | None:
     """Pin the chosen engine for this process. Returns the context in force."""
-    return apply_engine_choice(engine_setting())
+    stored, effective = engine_choices()
+    return apply_engine_choice(effective, provisional=stored is None)
 
 
 #: The last thread that applied a changed choice (kept, so it can be joined).

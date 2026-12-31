@@ -46,8 +46,8 @@ _FILE = "outage_pages.json"
 #: run again. The oldest page goes first.
 _MAX_MARKS = 100
 _lock = threading.Lock()
-#: Marks the disk refused (it is full), by file: this process still knows what it told.
-_unsaved: dict[Path, dict[str, dict[str, Any]]] = {}
+# Pending changes by file. None settles a mark even if we cannot see it yet.
+_unsaved: dict[Path, dict[str, dict[str, Any] | None]] = {}
 
 
 def _file() -> Path:
@@ -56,17 +56,14 @@ def _file() -> Path:
     return Path(data_dir()) / _FILE
 
 
-def _read() -> dict[str, dict[str, Any]]:
-    path = _file()
-    if path in _unsaved:
-        return dict(_unsaved[path])
+def _read_disk(path: Path) -> dict[str, dict[str, Any]] | None:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     except OSError as exc:
         logger.warning("[outage] the owed recovery notes in %s cannot be read: %s", path, exc)
-        return {}
+        return None
     try:
         data = json.loads(text)
     except ValueError:
@@ -77,8 +74,18 @@ def _read() -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
-def _write(marks: dict[str, dict[str, Any]]) -> None:
-    path = _file()
+def _read(path: Path) -> dict[str, dict[str, Any]]:
+    marks = _read_disk(path)
+    pending = _unsaved.get(path, {})
+    if marks is None:
+        return {k: v for k, v in pending.items() if v is not None}
+    if not pending:
+        return marks
+    merged = {k: v for k, v in (marks | pending).items() if v is not None}
+    if merged == marks:
+        _unsaved.pop(path)
+        return marks
+    marks = merged
     if len(marks) > _MAX_MARKS:
         keep = sorted(marks, key=lambda k: float(marks[k].get("paged_at") or 0), reverse=True)[:_MAX_MARKS]
         marks = {k: marks[k] for k in keep}
@@ -86,33 +93,34 @@ def _write(marks: dict[str, dict[str, Any]]) -> None:
         atomic_write_text(path, json.dumps(marks, sort_keys=True, ensure_ascii=False))
         _unsaved.pop(path, None)
     except OSError as exc:
-        _unsaved[path] = marks
         logger.warning("[outage] the owed recovery notes in %s cannot be written: %s", path, exc)
+    return marks
 
 
 def note_outage_page(key: str, *, since: float, cause: str = "") -> None:
     """A page for *key* went out: its recovery note is owed until settled."""
     with _lock:
-        marks = _read()
-        marks[key] = {"since": float(since), "cause": str(cause or "")[:300], "paged_at": time.time()}
-        _write(marks)
+        path = _file()
+        _unsaved.setdefault(path, {})[key] = {
+            "since": float(since), "cause": str(cause or "")[:300], "paged_at": time.time()}
+        _read(path)
 
 
 def outage_page_owed(key: str) -> dict[str, Any] | None:
     """The mark of a page whose recovery note is still owed, or None."""
     with _lock:
-        return _read().get(key)
+        return _read(_file()).get(key)
 
 
 def owed_outage_pages(prefix: str) -> dict[str, dict[str, Any]]:
     """Every owed mark whose key starts with *prefix*."""
     with _lock:
-        return {k: v for k, v in _read().items() if k.startswith(prefix)}
+        return {k: v for k, v in _read(_file()).items() if k.startswith(prefix)}
 
 
 def settle_outage_page(key: str) -> None:
     """The recovery note for *key* went out, or nothing is owed any more."""
     with _lock:
-        marks = _read()
-        if marks.pop(key, None) is not None:
-            _write(marks)
+        path = _file()
+        _unsaved.setdefault(path, {})[key] = None
+        _read(path)

@@ -610,15 +610,24 @@ _applied_said = "the docker CLI's current context"
 _apply_lock = threading.Lock()
 #: Whether this process has applied the stored choice (see find_docker_cli).
 _choice_applied = False
+_retry_choice = False
 
 
-def apply_engine_choice(engine: object) -> str | None:
+def applied_engine_choice() -> str | None:
+    """None before the first choice. An applied empty string is a choice too."""
+    return _engine_choice if _choice_applied else None
+
+
+def apply_engine_choice(engine: object, *, provisional: bool = False) -> str | None:
     """Pin *engine*'s context in ``DOCKER_CONTEXT`` for this process and every
     docker call it starts (children inherit it, the document broker's
     included). Returns the context in force (None: the CLI's current one).
     The operator's own ``DOCKER_CONTEXT`` or ``DOCKER_HOST`` is left alone."""
-    global _applied, _applied_said, _choice_applied, _engine_choice
+    global _applied, _applied_said, _choice_applied, _engine_choice, _retry_choice
     with _apply_lock:
+        _retry_choice = provisional
+        if provisional and _choice_applied:
+            return os.environ.get("DOCKER_CONTEXT") or None
         _choice_applied = True
         _engine_choice = normalize_engine(engine)
         current = os.environ.get("DOCKER_CONTEXT")
@@ -657,7 +666,7 @@ def _apply_stored_choice_once() -> None:
     before the first docker call, so a CLI command, a script or the server
     uses the same engine. The server applies it at boot and follows changes
     (:mod:`kazma_core.container_engine`)."""
-    if _choice_applied or __name__ != "kazma_core.docker_cli":
+    if (_choice_applied and not _retry_choice) or __name__ != "kazma_core.docker_cli":
         return
     try:
         from kazma_core.container_engine import apply_engine_setting
