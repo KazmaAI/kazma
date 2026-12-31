@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -329,3 +330,108 @@ def test_a_redirect_is_listed_as_merged_not_empty(db):
     empty_only = {e["id"] for e in _list_entities_sync("", 100, 0, True, False)["entities"]}
     assert "acme_app" not in empty_only and "Layla" not in empty_only
     assert {"mubder", "plain_one"} <= empty_only
+
+
+@pytest.fixture()
+def ledger(db, monkeypatch):
+    from kazma_core.memory import schema_v2
+    from kazma_ui import memory_api
+
+    monkeypatch.setattr(memory_api, "_undo_store", {})
+    with closing(sqlite3.connect(db)) as conn:
+        _insert_fact(conn, "b2", "plain_one", "knows", "someone")
+        conn.executescript("""
+            INSERT INTO entity_merges VALUES
+            ('a','default','plain_one','acme','pending','tier2_vector',0.7,1,NULL,NULL),
+            ('b','default','someone','plain_one','rejected','tier3_llm',0.5,1,2,'{}');
+        """)
+        schema_v2.ensure_primary_schema(conn)
+        # The schema is ready. Exercise the copy itself without a second
+        # schema setup recreating a dropped table or waiting on the writer.
+        def ready(c):
+            c.execute("PRAGMA foreign_keys=ON")
+            c.execute("PRAGMA busy_timeout=0")
+
+        monkeypatch.setattr(schema_v2, "ensure_primary_schema", ready)
+        yield conn
+
+
+def _clean_name(via):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_ui import memory_api
+
+    if via == "tool":
+        return answer_now(_memory_tools()["memory_delete_entity"], "plain_one")
+    app = FastAPI()
+    memory_api.mount_memory_api(app)
+    with TestClient(app) as client:
+        return client.delete("/api/memory/v2/entities/plain_one").json()
+
+
+def _rows(conn, table):
+    return conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()  # nosec B608 - fixed test tables
+
+
+@pytest.mark.parametrize("via", ["page", "tool"])
+@pytest.mark.parametrize("case", ["missing", "locked", "different", "ignored", "delete", "fresh", "same"])
+def test_a_removed_name_keeps_its_join_history(ledger, via, case, caplog):
+    from kazma_ui import i18n, memory_api
+
+    i18n.set_install_language("ar" if case == "different" else "en")
+    if case == "missing":
+        ledger.execute("DROP TABLE entity_merges_archive")
+    if case in ("different", "same"):
+        ledger.execute("INSERT INTO entity_merges_archive SELECT *, 3, 'prior' FROM entity_merges WHERE id='b'")
+        if case == "different":
+            ledger.execute("UPDATE entity_merges_archive SET metadata_json=NULL")
+    if case == "ignored":
+        ledger.execute("CREATE TRIGGER skip_one BEFORE INSERT ON entity_merges_archive "
+                       "WHEN NEW.id='b' BEGIN SELECT RAISE(IGNORE); END")
+    if case == "delete":
+        ledger.execute("CREATE TRIGGER keep_name BEFORE DELETE ON entities WHEN OLD.id='plain_one' "
+                       "BEGIN SELECT RAISE(ABORT, 'plain_one'); END")
+    if case == "fresh":
+        ledger.execute("CREATE TRIGGER stale BEFORE UPDATE OF belief_count ON entities "
+                       "BEGIN SELECT RAISE(ABORT, 'degree'); END")
+    ledger.commit()
+    if case == "locked":
+        ledger.execute("BEGIN IMMEDIATE")
+    tables = ["entities", "entity_merges", "beliefs"]
+    if case != "missing":
+        tables.append("entity_merges_archive")
+    before = {table: _rows(ledger, table) for table in tables}
+    out = _clean_name(via)
+    ledger.rollback()
+    assert _rows(ledger, "beliefs") == before["beliefs"]
+    if case in ("fresh", "same"):
+        assert (json.loads(out) if isinstance(out, str) else out)["ok"]
+        assert not ledger.execute("SELECT 1 FROM entities WHERE id='plain_one'").fetchone()
+        assert not _rows(ledger, "entity_merges")
+        assert [r[:-2] for r in _rows(ledger, "entity_merges_archive")] == before["entity_merges"]
+        if via == "page":
+            assert asyncio.run(memory_api.undo_action(out["undo_token"]))["ok"]
+            assert ledger.execute("SELECT name FROM entities WHERE id='plain_one'").fetchone() == ("plain one",)
+        return
+    assert {table: _rows(ledger, table) for table in tables} == before
+    assert not memory_api._undo_store
+    if isinstance(out, str):
+        assert out.startswith("Error: memory_") and "plain_one" not in out
+    else:
+        assert out["ok"] is False
+        assert ("لم يُحذف شيء" if case == "different" else "nothing was removed") in out["error"]
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    kind = "OperationalError" if case in ("missing", "locked") else "IntegrityError"
+    assert any(kind in msg for msg in warnings)
+    assert all("plain_one" not in msg and "plain one" not in msg for msg in warnings)
+
+
+def test_forget_removes_live_and_archived_joins(ledger):
+    from kazma_core.memory.forget import forget_mentions
+
+    ledger.execute("INSERT INTO entity_merges_archive SELECT *, 3, 'prior' FROM entity_merges WHERE id='a'")
+    ledger.commit()
+    assert forget_mentions("plain one", tenant_id="default")["ok"]
+    assert not ledger.execute("SELECT 1 FROM entities WHERE id='plain_one'").fetchone()
+    assert not _rows(ledger, "entity_merges")
+    assert not _rows(ledger, "entity_merges_archive")
