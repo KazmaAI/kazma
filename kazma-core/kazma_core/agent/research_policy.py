@@ -82,8 +82,8 @@ _DEPTH_BEHIND = re.compile(
     r"^(?:\d+[.)]\s*)?(?:(?:hi|hello|hey|kazma|هلا|مرحبا|كاظم\w|السلام\s+عليكم)\b[\s,،!.]*){0,3}"
     r"(?:(?:i\s+(?:want|need)\s+you\s+to|i['’]d\s+like\s+you\s+to|[اأ]بيك|[اأ]بغاك|[اأ]ريدك)\s+)?"
     r"(?:" + _EN_POLITE + r"research|" + _AR_POLITE + r"(?:[اإأ]بحث(?:ي|وا)?|تبحث(?:ي|ين|ون)?))"
-    r"(?:\s+(?!(?:how|why|whether|ways?|that|which|who|explain\w*|read|check"
-    r"|كيف\w*|ليش|لماذا|طرق|اللي|الذي|التي|[يت]شرح\w*|شرح|و?[اأ]?قر[اأ]\w*|فيديو|مقطع|كتاب|مقال\w*|دورة|وصفة)\b)"
+    r"(?:\s+(?!(?:how|why|whether|ways?|that|which|who|not?|without|explain\w*|read|check"
+    r"|ليس|غير|مو|مب|مش|بدون|بلا|كيف\w*|ليش|لماذا|طرق|اللي|الذي|التي|[يت]شرح\w*|شرح|و?[اأ]?قر[اأ]\w*|فيديو|مقطع|كتاب|مقال\w*|دورة|وصفة)\b)"
     r"[^\s.!?؟]+){0,14}?"
     r"(?P<depth>\s+(?:thoroughly|in[- ]depth|بعمق|بالتفصيل))"
     r"(?=\s*(?:$|[.,!?؟،])|\s+(?:and|then|please|for|before|so|ثم)\s|\s+و(?:[اأ]?كتب|[اأ]?عط|لخص|سو|[اأ]رسل))", re.I,
@@ -93,11 +93,11 @@ _DETAIL_FIRST = re.compile(r"^" + _AR_POLITE + r"(?:[اإأ]بحث(?:ي|وا)?|�
 # about research, "breathe deeply", "I researched it deeply yesterday".
 _NOT_AN_ASK = re.compile(
     r"\b(?:don['’]?t|do\s+not|no\s+need\s+(?:to|for))\s+(?:(?:do|start|run|any|an?|the)\s+){0,2}"
-    r"(?:thoroughly\s+|deep\s*)?research\b(?:\s+(?:thorough\w*|in[- ]depth))?"
-    r"|^how\s+(?:do(?:es)?|did|is|are)\s+(?:(?:the|this|you|your|kazma(?:['’]s)?)\s+){0,2}(?:deep\s*)?research\b"
-    r"(?:\s+(?:thorough\w*|in[- ]depth))?"
-    r"|^what(?:['’]s|\s+(?:is|are))\s+(?:an?\s+|the\s+)?(?:deep\s*research|research\s+papers?)\b"
-    r"|^كيف\s+[تي]بحث\w*(?:\s+[^\s.!?؟،]+){0,4}?\s+بعمق"
+    r"(?:thoroughly\s+|in[- ]depth\s+|deep\s*)?research\b(?:(?:\s+[^\s.!?؟،,]+){0,8}?\s+(?:thorough\w*|in[- ]depth))?"
+    r"|^how\s+(?:do(?:es)?|did|is|are)\s+(?:(?:an?|do|the|this|you|your|kazma(?:['’]s)?)\s+){0,2}"
+    r"(?:in[- ]depth\s+|deep\s*)?research\b(?:\s+(?:thorough\w*|in[- ]depth))?"
+    r"|^what(?:['’]s|\s+(?:is|are))\s+(?:an?\s+|the\s+)?(?:deep\s*research|in[- ]depth\s+research|research\s+papers?)\b"
+    r"|^كيف\s+[اأتين]بحث\w*(?:\s+[^\s.!?؟،]+){0,4}?\s+بعمق"
     r"|(?<!\S)لا\s+تبحث\w*(?:\s+[^\s.!?؟،]+){0,6}?\s+بعمق"
     r"|(?<!\S)(?:تنفس\w*|فكر\w*|ت[اأ]ثر\w*|نمت|بحث(?:ت|نا)\w*)\s+بعمق", re.I,
 )
@@ -209,8 +209,12 @@ def soft_min_sources() -> int:
 
 
 def _stripped_topic(text: str) -> str:
+    """*text* without the words that ask for research (its first line's depth
+    word too), on one line; *text* itself when it doesn't open with them."""
+    text, _, more = text.strip().partition("\n")
     behind = _DEPTH_BEHIND.match(text)
     kept = text[:behind.start("depth")] + text[behind.end("depth"):] if behind else text
+    text, kept = (re.sub(r"\s+", " ", f"{part} {more}").strip() for part in (text, kept))
     topic, stripped = _TOPIC_STRIP.subn("", kept)
     return (topic if stripped else text).strip(" .,:;-!?؟")
 
@@ -222,7 +226,7 @@ def extract_topic_hint(text: str) -> str:
         return ""
     # Drop trailing polite fluff
     t = re.sub(r"\s+", " ", t)
-    cleaned = _stripped_topic(t)
+    cleaned = _stripped_topic(text)
     return cleaned[:300] if cleaned else t[:300]
 
 
@@ -239,7 +243,7 @@ def has_extractable_topic(text: str) -> bool:
     t = re.sub(r"\s+", " ", (text or "").strip())
     if not t:
         return False
-    stripped = _stripped_topic(t)
+    stripped = _stripped_topic(text)
     return bool(stripped) and stripped != t.strip(" .,:;-!?؟")
 
 
