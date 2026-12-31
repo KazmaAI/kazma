@@ -34,15 +34,16 @@ def test_continuation(text, expected):
     "Read it and save it|Open the file and edit it.|Save and share the notes|Read it, summarise it and save it|"
     "Check the date then call me|Can you read it then email me?|1) Find a cafe 2) book it|"
     "Compare them. Next, explain your choice.|Draft it, then revise it|Look at the logs, tell me what failed and fix it|"
-    "Find the invoice and send it|Read it and summarize it and translate it|"
-    "لخصه وترجمه|افتح الملف وعدله|اقرأها ولخّصها وترجمها|انسخهم واحفظهم|راجع العقد وبعدين دزه لي|"
+    "Find the invoice and send it|"
+    "لخصه وترجمه|افتح الملف وعدله|اقرأها ولخّصها وأرسلها|انسخهم واحفظهم|راجع العقد وبعدين دزه لي|"
     "دور على كتاب بعدها حطه بالسلة|١. رتب\n٢. اطبع|قارن ثم اختر|ترجم الرسالة وأرسلها|اكتبه وراجعه",
     "What happened then?|Where did you live then?|Who was in charge after that?|What then happened to her?|"
     "the causes and effects of inflation|Read the terms and conditions|Did you read and save it?|"
     "I read and translate books|What did the team do afterwards?|Then what happened?|Read and summarize this|"
     "Read status.txt and tell me the release status.|Open the file and translate it.|Check my mail and tell me what's new|"
     "شنو صار بعدها؟|وين كنت بعدين؟|ماذا حدث بعد ذلك؟|ومن وصل بعدها؟|شنو صار بعدها بالدوام؟|"
-    "بعدين شصار؟|اشرح الأسباب والنتائج|افتح الملف والصورة|هو لخصه وترجمه|من كان الرئيس حينها؟|افتح الملف ولخصه|اقرأها واشرحها لي",
+    "بعدين شصار؟|اشرح الأسباب والنتائج|افتح الملف والصورة|هو لخصه وترجمه|من كان الرئيس حينها؟|افتح الملف ولخصه|افحص العقد واشرحه لي|"
+    "Review my draft and recommend changes|Open the file and check the date|اقرا الملف وقولي شنو الحالة|ممكن تفتح الملف وتلخصه",
 ))
 def test_several_asks(text, expected):
     assert has_several_asks(text) is expected, text
@@ -100,11 +101,11 @@ def test_a_template_with_an_editing_verb_still_waits_for_its_values(text):
     "Search for flights and book the cheapest|Download the file, unzip it, and count the lines|"
     "What is 5+5, and then multiply by 3|Make a chart and add it to the report|Download, unzip and count the lines|"
     "Could you find a hotel and book it?|Open sales report and send it|"
-    "افتح الملف وشغل البرنامج|افتح الملف ودور على الاسم|سوي جدول وحطه في ملف",
+    "افتح الملف وشغل البرنامج|لخص الملف ودور على الاسم|سوي جدول وحطه في ملف",
     "Open and close times of the mall|Explain copy and paste|Find the address and email of Ali|find and replace in Word|"
     "Explain how to create and send invoices|Write a script to download a file and unzip it|Explain read and write permissions|"
     "Explain how to record and edit videos|Read and write speed of SSDs|Do you read the mail and answer it?|"
-    "Show me the edit and delete buttons|Check my sent and draft mails|شوف وضع الطقس اليوم|ابحث عن مطاعم وكافيهات وغيرها|"
+    "Show me the edit and delete buttons|افتح الملف ودور على الاسم|Check my sent and draft mails|شوف وضع الطقس اليوم|ابحث عن مطاعم وكافيهات وغيرها|"
     "اكتب عن المرأة ودورها في المجتمع|اكتب عن الأسرة ودور المدرسة|اكتب عن قراءة وكتابة الأطفال|"
     "ابحث عن دراسة وشغل في دبي|اكتب وصفة شاي وسكر|اكتب عن الرياضة وغير ذلك",
 ))

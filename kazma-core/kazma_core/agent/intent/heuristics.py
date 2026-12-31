@@ -96,18 +96,19 @@ _ALSO_A_THING = frozenset("email list test report update answer review print boo
 #: Its Arabic twin: «وضع السوق», «تاريخ ودور الكويت», «شاي وسكر», «مطاعم وغيرها».
 _AR_ALSO_A_THING = frozenset("ضع دور شغل نظم عدل سكر حمل حدث جدول غير".split())
 _TAKES = re.compile(r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b")
-#: To look and then to tell is one ask: "read it and tell me the status", «افتح الملف ولخصه». The answer is the telling.
-_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|افتح|شوف|شيك|دور|ابحث|راجع|طالع)")
-_TELLS = re.compile(r"(?:tell|report|describe|explain|summari[sz]e|translate|list|outline|answer)\b|و?(?:لخص|ترجم|اشرح|اختصر|جاوب)")
+#: To look and then to say something about it is one ask: "read it and tell me the status", «افتح الملف ولخصه».
+#: After such a look only an order that changes, makes or sends something is a second one.
+_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|تقرا|[ات]?فتح|شوف|شيك|دور|[ات]?بحث|راجع|طالع|[ات]?فحص|دقق)")
+_DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|update|delete|remove|rename|move|copy|print|upload|download|publish|post"
+                   r"|create|make|add|book|buy|order|call|run|close|sort|clean|unzip|convert|turn|draft|forward|reply|share|set|install)\b"
+                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضيف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|حدث|قفل|سكر|شغل|ا?نشر|حط|غير)")
 _JOINED_FORMS = {
     verb + ending + obj for ending in ("", "ي", "وا", "و") for obj in ("", "ه", "ها", "هم", "هما", "هن")
     for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
 }
 _START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
-_TIME_QUESTION = re.compile(
-    r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
-    r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b"
-)
+_TIME_QUESTION = re.compile(r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
+                            r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b")
 _NARRATION = re.compile(r"^(?:(?:i|we|he|she|they|it) (?:(?!need)\w+ed|was|were|had|went|saw|left|did)|كنت|كنا|كان|كانت)\b")
 _AFTER_MARK = re.compile(r"[ ,،]*(\w+)")
 
@@ -158,10 +159,8 @@ def _joined_orders(sentence: str) -> bool:
             continue
         if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING) and not _TAKES.match(after):
             continue
-        if looked and _TELLS.match(word):
-            looked = None
-            continue
-        return True
+        if not looked or _DOES.match(word):
+            return True
     return False
 
 
