@@ -914,6 +914,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "The off-site backup address in this bundle is another server than the one the password here belongs to. Nothing was imported. Save that address with its password here first, then import again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه الحزمة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. لم يُستورد شيء. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستيراد.",
     },
+    "settings.restore_mcp_damaged": {
+        "en": "The MCP server list in this backup is damaged.",
+        "ar": "قائمة خوادم MCP في هذه النسخة الاحتياطية تالفة.",
+    },
+    "settings.restore_mcp_failed": {
+        "en": "Could not restore the MCP server list. No settings were changed.",
+        "ar": "تعذّرت استعادة قائمة خوادم MCP. لم تتغيّر أي إعدادات.",
+    },
     "settings.restore_offsite": {
         "en": "The off-site backup address in this backup is another server than the one the password here belongs to. Save that address with its password here first, then restore again.",
         "ar": "عنوان النسخ الاحتياطي الخارجي في هذه النسخة لخادم آخر غير الذي تخصّه كلمة المرور المحفوظة هنا. احفظ العنوان مع كلمة مروره هنا أولًا، ثم أعد الاستعادة.",

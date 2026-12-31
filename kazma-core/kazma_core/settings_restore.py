@@ -54,14 +54,18 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import yaml
 
+from kazma_core import mcp_servers_store as mcp
 from kazma_core.config_defaults import RETIRED_DEFAULTS, same_value
 from kazma_core.config_store import (
+    ConfigRevisionConflict,
+    _said,
     is_masked_secret_placeholder,
     is_sensitive_config_key,
     is_vault_ref,
@@ -388,7 +392,7 @@ def _stored_rows(store: Any) -> tuple[dict[str, Any], dict[str, str]]:
 def _decode(value: Any) -> tuple[Any, bool]:
     """A container stored as JSON text (``mcp.servers``) as the container, and
     whether it was text; anything else as it is."""
-    if isinstance(value, str) and value[:1] in ("[", "{"):
+    if isinstance(value, str) and value.lstrip()[:1] in ("[", "{"):
         try:
             return json.loads(value), True
         except ValueError:
@@ -523,8 +527,12 @@ def _backup_document(store: Any) -> dict[str, Any]:
     """What a backup holds (see the module docstring)."""
     rows, _categories = _stored_rows(store)
     settings: dict[str, Any] = {}
+    omitted = []
     for key in sorted(rows):
         if classify(key) in (RUNTIME, CREDENTIAL) or _held_by_another_space(key):
+            continue
+        if mcp.unreadable_list(base_key(key), rows[key]):
+            omitted.append(key)
             continue
         settings[key] = _redact_backup_secrets(base_key(key), rows[key])
     return {
@@ -532,6 +540,7 @@ def _backup_document(store: Any) -> dict[str, Any]:
         "created_at": _now(),
         "kazma_version": _kazma_version(),
         "settings": settings,
+        **({"omitted_unreadable": omitted} if omitted else {}),
     }
 
 
@@ -835,6 +844,11 @@ class _Planner:
             plan.kept_credentials.append(key)
             return
         current = self.effective.get(key, _MISSING)
+        if base in mcp.LIST_KEYS and not mcp.restorable_list(base, value):
+            plan.refused[key] = _said("settings.restore_mcp_damaged", "The MCP server list in this backup is damaged.")
+            return
+        if base in mcp.LIST_KEYS and current == mcp.UNREADABLE:
+            current = _MISSING
         if current is _MISSING and not _known_to_this_build(key):
             # A key no rule names, kazma.yaml does not ship and this install
             # does not hold: no reader here knows it (2026-11, FA-251: a
@@ -852,7 +866,14 @@ class _Planner:
             plan.kept_retired.append(key)
             return
         kept_before = len(plan.kept_keys)
-        merged = self._merge(key, value, _price_whole(base, value, current))
+        if base == mcp.CONFIG_KEY:
+            # Apply the key rule to each server's fields, even in a text list.
+            servers, as_text = _decode(value)
+            merged = self._merge(key, servers, _decode(current)[0])
+            if as_text:
+                merged = json.dumps(merged, ensure_ascii=False)
+        else:
+            merged = self._merge(key, value, _price_whole(base, value, current))
         if merged is _MISSING:
             return
         try:
@@ -993,8 +1014,6 @@ def restore(
     plan = _plan_restore(text, store, sections=sections, vault_has=vault_has)
     if expect is not None and expect != plan.digest:
         raise PlanChanged(plan.summary())
-    from kazma_core.config_store import ConfigRevisionConflict
-
     try:
         written = _apply_restore(plan, store)
     except ConfigRevisionConflict:
@@ -1019,8 +1038,6 @@ def undo(store: Any, *, dry_run: bool = False, expect: str | None = None) -> dic
         return {"dry_run": False, "available": False, "reverted": 0}
     if expect is not None and expect != plan.digest:
         raise PlanChanged(plan.summary())
-    from kazma_core.config_store import ConfigRevisionConflict
-
     try:
         done = _apply_undo(plan, store)
     except ConfigRevisionConflict:
@@ -1033,7 +1050,16 @@ def _write_reviewed(store: Any, items: list[tuple[str, Any, str]], record: dict[
                     reviewed: dict[str, Any], remove: tuple[str, ...] = ()) -> int:
     """The undo record travels with the changes. It is never in the reported count."""
     entry = (UNDO_KEY, json.dumps(record, ensure_ascii=False, default=str), "internal")
-    return store.batch_set([*items, entry], reviewed=reviewed, remove=remove) - 1
+    try:
+        return store.batch_set([*items, entry], reviewed=reviewed, remove=remove) - 1
+    except ConfigRevisionConflict:
+        raise
+    except mcp.cleanup_errors() as exc:
+        keys = {k for k, _, _ in items}.union(remove)
+        if not any(base_key(k) in mcp.LIST_KEYS for k in keys):
+            raise
+        logger.warning("MCP server list restore failed (%s)", type(exc).__name__)
+        raise SettingRejected(_said("settings.restore_mcp_failed", "Could not restore the MCP server list.")) from None
 
 
 def _apply_restore(plan: RestorePlan, store: Any) -> int:
@@ -1043,15 +1069,18 @@ def _apply_restore(plan: RestorePlan, store: Any) -> int:
         return 0
     from kazma_core.config_store import carrying_stored_pointers
 
+    # An unreadable list has no names to compare for sign-in cleanup and no
+    # value to put back. Keep it in the transaction's review check only.
+    replacing = {k for k, (v, _) in plan.reviewed.items() if base_key(k) in mcp.LIST_KEYS and v == mcp.UNREADABLE}
     record = {
         "at": _now(),
         "backup": dict(plan.meta),
         "keys": {
             key: {"existed": key in plan.reviewed, "before": plan.reviewed.get(key, (None,))[0], "after": value}
-            for key, value, _category in plan.writes
+            for key, value, _category in plan.writes if key not in replacing
         },
     }
-    with carrying_stored_pointers():
+    with carrying_stored_pointers(), mcp.editing_servers() if replacing else nullcontext():
         written = _write_reviewed(store, plan.writes, record, plan.reviewed)
     logger.info(
         "[restore] %d setting(s) restored from a backup; kept as they are: %d runtime, "
@@ -1132,6 +1161,9 @@ def _plan_undo(store: Any) -> UndoPlan | None:
         now = rows.get(key, _MISSING)
         existed = bool(entry.get("existed"))
         before = entry.get("before")
+        if existed and mcp.unreadable_list(base_key(key), before):
+            plan.kept_keys.append(key)
+            continue
         if (existed and now is not _MISSING and same_value(now, before)) or (not existed and now is _MISSING):
             plan.already += 1
             continue

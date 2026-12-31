@@ -2166,6 +2166,8 @@ class SettingsRouterBuilder:
                 )
             except NotABackup as exc:
                 raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+            except SettingRejected as exc:
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:
                 return JSONResponse(
                     status_code=409,
@@ -2188,6 +2190,8 @@ class SettingsRouterBuilder:
                 raise HTTPException(status_code=503, detail=_VOLATILE_SETTINGS)
             try:
                 result = await asyncio.to_thread(_get_sm().undo_restore, expect=expect)
+            except SettingRejected as exc:
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:
                 return JSONResponse(
                     status_code=409,
