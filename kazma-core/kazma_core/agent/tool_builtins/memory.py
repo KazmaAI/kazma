@@ -558,33 +558,113 @@ def _fence_result(text: str, *, own: bool) -> str:
 
 
 def _shown(hit: Any) -> str:
-    """What a recalled memory shows: its display text (question AND answer),
-    never only the match text (``recall.shown_text``'s rule)."""
-    return str((hit.metadata or {}).get("display") or hit.content or "")
+    """Keep recall's display, including a fact's history and pending change."""
+    from kazma_core.memory.recall import _dated_line, _one_line, shown_text
+
+    text = shown_text(hit)
+    return _dated_line(hit, _one_line(text)) if hit.kind == "belief" else text
 
 
-def _episode_shown(hit: Any, tenant_id: str, asker: str | None) -> str:
+def _episode_shown(hit: Any, tenant_id: str, asker: str | None, result: Any, room: int) -> tuple[str, bool]:
     """What memory_search shows of a recalled memory: up to
     ``limits.MEMORY_SHOW_MAX`` characters of it, read again by its id in the
     caller's tenant -- under who said it, for *asker* (finding 23) --, then
     how much more there is and how to read it. A memory only the shared
-    Postgres store holds shows recall's display."""
+    Postgres store holds shows recall's display. Also say whether the
+    preview could use more room."""
     from kazma_core.memory.episode_read import preview_episode
     from kazma_core.memory.episode_text import more_note
 
+    meta = hit.metadata or {}
+    joined = meta.get("joined")
+    preview = None
     try:
-        preview = preview_episode(str(hit.id), tenant_id=tenant_id, asker=asker)
-    except (sqlite3.Error, OSError):
+        preview = preview_episode(str(hit.id), tenant_id=tenant_id, asker=asker, room=room,
+                                  terms=result.focus_terms, forms=result.focus_forms)
+    except (sqlite3.Error, OSError, ValueError, TypeError, LookupError, RuntimeError):
         # The memory database could not be read for this one memory: recall's
         # own display stands in (it is the same text, bounded tighter).
         logger.debug("[memory_search] preview of %s failed", hit.id, exc_info=True)
-        preview = None
     if preview is None:
-        text, more = _shown(hit), int((hit.metadata or {}).get("more") or 0)
+        text, more = _shown(hit), int(meta.get("more") or 0)
     else:
         text, more = preview
+        # The follow-ups recall joined, each under its own speaker's name.
+        lead_in, then = meta.get("beside") or ("", "")
+        text = f"{lead_in}{text}{then}"
     note = more_note(more, str(hit.id), text)
-    return f"{text} {note}" if note else text
+    if joined:
+        text = f"{text} (memory {', '.join(joined)})"
+    return (f"{text} {note}" if note else text), bool(preview and more)
+
+
+def _search_list(result: Any, tenant: str, asker: str | None) -> tuple[str, int]:
+    """Fit whole entries in recall order, reserving the first of each kind."""
+    from kazma_core.memory.limits import MEMORY_SEARCH_CHARS, MEMORY_SHOW_MAX, RECALL_OTHER_LEAST
+    from kazma_core.memory.outside_source import tagged
+    from kazma_core.safety.prompt_fence import _sanitize_fence_body
+
+    groups = (("belief", result.beliefs), ("weekly_summary", result.summaries), ("episode", result.episodes))
+    ranked = [(kind, hit) for kind, hits in groups for hit in hits]
+    if not ranked:
+        return "", 0
+
+    def entry(index: int, room: int) -> tuple[str, bool]:
+        kind, hit = ranked[index]
+        meta = hit.metadata or {}
+        if kind == "episode":
+            text, clipped = _episode_shown(hit, tenant, asker, result, room)
+        else:
+            text, clipped = _shown(hit), False
+        text = tagged(text, kind=hit.kind, method=meta.get("extraction_method"), outside=bool(meta.get("outside")))
+        # Neutralize markers before measuring so the fence cannot expand the
+        # result or consume JSON punctuation after an unfinished tag.
+        row = {"id": hit.id, "kind": kind, "score": hit.score, "content": _sanitize_fence_body(text)}
+        if meta.get("strength") == "weak":
+            row["weak"] = True
+        if kind == "episode" and meta.get("said_on"):
+            row["said_on"] = meta["said_on"]
+        if kind == "weekly_summary" and meta.get("level"):
+            row["level"] = meta["level"]
+        return json.dumps(row, ensure_ascii=False, separators=(",", ":")), clipped
+
+    # Charge a comma per entry and one extra character for the brackets.
+    # Try full previews on ordinary searches. For larger sets, admit at
+    # recall's readable minimum first, then share spare space evenly.
+    leaders = [i for i, (kind, _) in enumerate(ranked) if not i or kind != ranked[i - 1][0]]
+    order = leaders + [i for i in range(len(ranked)) if i not in leaders]
+    rooms = [RECALL_OTHER_LEAST]
+    if len(result.episodes) * MEMORY_SHOW_MAX <= MEMORY_SEARCH_CHARS:
+        rooms.insert(0, MEMORY_SHOW_MAX)
+    for room in rooms:
+        left = MEMORY_SEARCH_CHARS - 1
+        kept: dict[int, str] = {}
+        grow = []
+        for i in order:
+            line, clipped = entry(i, room)
+            if len(line) + 1 > left:
+                break
+            kept[i] = line
+            left -= len(line) + 1
+            if clipped:
+                grow.append(i)
+        if len(kept) == len(ranked):
+            break
+
+    if grow and room < MEMORY_SHOW_MAX:
+        # Widen together. Escapes may cost several characters, so retry
+        # at a smaller common width, bounded even for changing rows.
+        extra = min(MEMORY_SHOW_MAX - room, left // len(grow))
+        for _ in range(3):
+            if not extra:
+                break
+            wider = {i: entry(i, room + extra)[0] for i in grow}
+            cost = sum(len(line) - len(kept[i]) for i, line in wider.items())
+            if cost <= left:
+                kept.update(wider)
+                break
+            extra = extra * left // cost
+    return "[" + ",".join(kept[i] for i in sorted(kept)) + "]", len(ranked) - len(kept)
 
 
 #: memory_read's own line: where the page is in the memory, and the next
@@ -1461,25 +1541,10 @@ def register_memory_tools(registry: Any) -> None:
                 # (AUD-026): no search ran, so neither "nothing found" nor
                 # "keyword matches only" is true.
                 return f"{_RECALL_DEGRADED} ({result.degraded})", True
-            from kazma_core.memory.outside_source import tagged
+            from kazma_core.english_count import count_noun
+            from kazma_core.language_lock import in_their_language
 
-            out: list[dict[str, Any]] = []
-            tenant = get_current_tenant_id()
-            # A week's topic summary (plan C2) shows its week, title and text;
-            # a memory, its question and its answer -- up to
-            # limits.MEMORY_SHOW_MAX characters, and how to read the rest.
-            for kind, hits in (("belief", result.beliefs), ("weekly_summary", result.summaries),
-                               ("episode", result.episodes)):
-                for h in hits:
-                    content = _episode_shown(h, tenant, asker) if kind == "episode" else _shown(h)
-                    # Where it came from (memory.outside_source's one tag
-                    # decision): recall marked the stamped turns and summaries.
-                    content = tagged(content, kind=h.kind, method=(h.metadata or {}).get("extraction_method"),
-                                     outside=bool((h.metadata or {}).get("outside")))
-                    out.append({
-                        "id": h.id, "content": content, "score": h.score,
-                        "kind": kind, "source": h.source, "metadata": h.metadata,
-                    })
+            body, omitted = _search_list(result, get_current_tenant_id(), asker)
             # What the search could not read or was not asked, each its own
             # sentence in the question's language. The mirror unread for the
             # top-up says this install's memories were searched in full
@@ -1489,16 +1554,20 @@ def register_memory_tools(registry: Any) -> None:
                 _limit_note(query, asked, RECALL_LIMIT_MAX) if asked > RECALL_LIMIT_MAX else "",
                 _beside_note(query) if result.beside_unread else "",
                 _mirror_note(query, whole=not result.degraded) if result.mirror_unread else "",
+                in_their_language(
+                    query,
+                    f"Not shown: {count_noun(omitted, 'more result')}. memory_list lists all facts and conversations.",
+                    f"لم يُعرض {omitted} من النتائج، ويعرض memory_list كل الحقائق والمحادثات.",
+                ) if omitted else "",
             ) if note)
             if result.degraded:
                 # Not "nothing remembered": a search that could not look by
                 # meaning says so (Memory audit M16).
                 note = f"Memory search was incomplete ({result.degraded}); keyword matches only. {mirror}".rstrip()
-                if out:
-                    return note + "\n" + json.dumps(out, ensure_ascii=False, indent=2), False
+                if body:
+                    return note + "\n" + body, False
                 return note + " " + _RECALL_DEGRADED, True
-            if out:
-                body = json.dumps(out, ensure_ascii=False, indent=2)
+            if body:
                 return (f"{mirror}\n{body}" if mirror else body), False
             if mirror:
                 # The search ran in full here and found nothing: no failure
