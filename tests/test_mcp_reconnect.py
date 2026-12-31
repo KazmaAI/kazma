@@ -158,65 +158,54 @@ def test_backoff_is_per_server():
 
 async def test_short_runs_keep_the_retry_delays(monkeypatch, _no_alerts):
     from types import SimpleNamespace
-
     now = 0
     monkeypatch.setattr("kazma_core.mcp.reconnect.time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
-    mgr = FakeManager(errors={"fs": "down"}, recover_after={"fs": 1})
-    rec = MCPReconnector(mgr, _cfg("fs"))
-    for attempt, delay in enumerate((30, 60, 120), 1):
-        await rec.sweep_once()
-        assert mgr.attempts["fs"] == attempt
-        mgr._connected.clear()
-        now += 1
-        await rec.sweep_once()
-        now += delay - 2
-        await rec.sweep_once()
-        assert mgr.attempts["fs"] == attempt
-        now += 1
-    assert [k for k, _ in _no_alerts].count("mcp.reconnect_failing") == 1
-    await rec.sweep_once()
-    assert mgr.attempts["fs"] == 4
+    mgr = FakeManager(recover_after={"fs": 1})
+    rec = MCPReconnector(mgr, _cfg("fs", "manual"))
+    for attempt, start, due in ((1, 0, 30), (2, 30, 90), (3, 90, 210)):
+        now = start
+        assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == attempt
+        mgr._connected = {"manual"}
+        for now in (start + 1, due - 1):
+            assert await rec.sweep_once() == 0 and mgr.attempts["fs"] == attempt
+    assert [key for key, _ in _no_alerts] == ["mcp.reconnect_failing"]
+    now = 210
+    assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == 4
     now += 61
     assert await rec.sweep_once() == 0
-    assert _no_alerts[-1][0] == "mcp.server_recovered"
+    assert [key for key, _ in _no_alerts] == ["mcp.reconnect_failing", "mcp.server_recovered"]
 
 
 async def test_sweep_respects_shutdown(monkeypatch):
-    from kazma_core import shutdown
-
-    mgr = FakeManager(errors={"fs": "down"}, recover_after={"fs": 1})
-    stopping = asyncio.Event()
+    mgr, stopping = FakeManager(recover_after={"fs": 1}), asyncio.Event()
     stopping.set()
-    monkeypatch.setattr(shutdown, "_shutdown_event", stopping)
-    assert await MCPReconnector(mgr, _cfg("fs")).sweep_once() == 0
-    assert not mgr.attempts
+    monkeypatch.setattr("kazma_core.shutdown._shutdown_event", stopping)
+    assert await MCPReconnector(mgr, _cfg("fs")).sweep_once() == 0 and not mgr.attempts
 
 
-async def test_broken_http_call_is_sent_once(monkeypatch):
+@pytest.mark.parametrize("transport", ["sse", "streamable_http"])
+async def test_broken_http_call_is_sent_once(monkeypatch, transport):
     from unittest.mock import AsyncMock
-
     import httpx
     from kazma_core.mcp.manager import AsyncMCPManager, MCPServerHandle
 
-    mgr = AsyncMCPManager()
-    http = AsyncMock()
-    http.post.side_effect = httpx.ReadError("connection closed")
-    handle = MCPServerHandle("fs", "streamable_http", connected=True, http=http, tools=[{"name": "write"}])
+    mgr, http, start = AsyncMCPManager(), AsyncMock(), AsyncMock(return_value=0)
+    http.post.side_effect = [httpx.ReadTimeout("slow"), httpx.ReadError("connection closed")]
+    handle = MCPServerHandle("fs", transport, url="https://example.invalid", connected=True, http=http, tools=[{"name": "write"}])
     mgr._servers["fs"] = handle
     cfg = {"name": "fs", "transport": "http", "url": "https://example.invalid/"}
     rec = MCPReconnector(mgr, lambda: [cfg])
-    start = AsyncMock(return_value=0)
     monkeypatch.setattr(mgr, "_connect_streamable_http", start)
     await rec.sweep_once()
     http.post.assert_not_called()
+    assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"] and handle.connected and http.post.await_count == 1
     assert (await mgr.execute_mcp_tool("fs", "write", {}))["is_error"]
     await rec.sweep_once()
-    http.post.assert_awaited_once()
+    assert http.post.await_count == 2
     start.assert_awaited_once()
     mgr._oauth_challenges["fs"] = "Bearer"
     monkeypatch.setattr("kazma_core.mcp.oauth.oauth_status", lambda *a, **kw: "pending")
-    rec = MCPReconnector(mgr, lambda: [cfg])
-    await rec.sweep_once()
+    await MCPReconnector(mgr, lambda: [cfg]).sweep_once()
     start.assert_awaited_once()
 
 
@@ -247,11 +236,17 @@ def test_removed_servers_are_forgotten():
 # ── robustness ────────────────────────────────────────────────────────
 
 
-def test_alert_after_repeated_failures_but_only_once(_no_alerts):
+@pytest.mark.parametrize("changed", [False, True])
+def test_alert_after_repeated_failures_but_only_once(_no_alerts, changed, monkeypatch):
     mgr = FakeManager(errors={"fs": "refused"})
     rec = MCPReconnector(mgr, _cfg("fs"))
+    if changed:
+        monkeypatch.setattr("kazma_core.mcp.oauth.oauth_status", lambda *a, **kw: "service_changed")
+        rec._config = lambda: [{"name": "fs", "url": "https://example.invalid"}]
     for _ in range(6):
         asyncio.run(rec.sweep_once())
+        if changed:
+            assert rec._backoff_for(rec._state["fs"]) == BACKOFF_LADDER_S[-1]
         rec._state["fs"].next_attempt_at = 0
     failing = [k for k, _ in _no_alerts if k == "mcp.reconnect_failing"]
     assert len(failing) == 1, "one alert per outage, not one per retry"

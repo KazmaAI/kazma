@@ -2513,14 +2513,17 @@ class SettingsRouterBuilder:
 
         @router.post("/api/settings/mcp")
         async def api_add_mcp(req: MCPServerAddRequest) -> dict[str, Any]:
-            """Save first, then retire the instances using the previous settings."""
             from kazma_core.mcp.manager import AsyncMCPManager
 
+            manager, name = self.agent.tools.mcp, req.name.strip()
+            running = self.agent.tools.is_server_connected(name)
             saved = await asyncio.to_thread(lambda: _get_sm().add_mcp_server(req.model_dump()))
-            if not saved.get("error"):
-                manager = self.agent.tools.mcp
-                if isinstance(manager, AsyncMCPManager):
-                    await manager.disconnect_server(saved["name"], edited=True)
+            if not saved.get("error") and isinstance(manager, AsyncMCPManager):
+                await manager.disconnect_server(name, edited=True)
+                if running and name not in manager.stopped:
+                    result = await self.agent.start_mcp_server(name)
+                    if result.get("status") != "ok":
+                        saved.update(error=result["error"], command_key=result.get("command_key"))
             return saved
 
         @router.delete("/api/settings/mcp/{name}")

@@ -1,5 +1,5 @@
-## Kazma brings MCP servers back after a disconnect (2026-12-31)
+## An MCP server that ended starts again by itself (2026-12-31)
 
-**Developer** · Kazma retries enabled MCP servers with a growing delay and leaves stopped servers alone.
+**Developer** · When an MCP server's process ends or its connection breaks, Kazma starts it again, with a longer wait after each failure.
 
-Stop closes the server in every folder. Changing folders keeps each server’s settings, and chat connection tests close their temporary servers.
+A server you stopped stays stopped, in every project folder. A new server that is switched on starts within half a minute. A tool call that was cut off is never repeated.
