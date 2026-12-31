@@ -658,7 +658,8 @@ def test_a_web_turn_past_its_limit_is_cut_and_closed(no_env, monkeypatch, alerts
 
 
 @pytest.mark.parametrize("asked,answer", [("Planet?", "Mercury. 58 million km."),
-                                          ("أي كوكب؟", "عطارد. ٥٨ مليون كم.")])
+                                          ("أي كوكب؟", "عطارد. ٥٨ مليون كم."),
+                                          ("Plan?", "```plan\n1. Look it up\n```\n\nMercury. 58 million km.")])
 def test_timeout_during_answer_check(monkeypatch, alerts, web_session, asked, answer):
     from kazma_core.agent.turn import run_agent_turn
     from kazma_core.agent.turn_budget import TurnBudget, _timed_out_text
@@ -671,7 +672,7 @@ def test_timeout_during_answer_check(monkeypatch, alerts, web_session, asked, an
     expected = answer + "\n\n" + notice
     app = run(run_agent_turn(graph=graph, thread_id="app", state=_turn_input("app", asked)))
     frames = run(_web_segment(graph, "web", web_session, _turn_input("web", asked)))
-    assert app.text == expected and str(app.state["messages"]).count(answer) == 1
+    assert app.text == expected and sum(str(m["content"]).count(answer) for m in app.state["messages"]) == 1
     assert [d["notice"] for e, d in frames if e == "done"] == [notice]
     assert _reply_row(web_session)["content"] == expected
     assert [p["text"].strip() for p in _reply_row(web_session)["parts"] if p["type"] == "text"] == [answer, notice]
