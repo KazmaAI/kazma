@@ -5,6 +5,7 @@
 
 <div class="toast-container"
      x-data
+     aria-live="polite"
      @keydown.escape.window="$store.toast.clear()">
     <template x-for="toast in $store.toast.items" :key="toast.id">
         <div class="toast"

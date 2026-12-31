@@ -311,3 +311,120 @@ async def test_gmail_finish_persists_calendar_when_scope_granted(
     assert r.get("calendar_ok") is True
     assert stored.get("calendar.google.access_token") == "at"
     assert stored.get("calendar.google.refresh_token") == "rt"
+
+
+def _connect_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import credentials as creds
+
+    for fn, val in (
+        ("google_access_token", "g-tok"), ("google_refresh_token", ""), ("google_connected", True),
+        ("microsoft_access_token", "m-tok"), ("microsoft_refresh_token", ""), ("microsoft_connected", True),
+    ):
+        monkeypatch.setattr(creds, fn, lambda v=val: v)
+
+
+@pytest.mark.asyncio
+async def test_all_calendar_tools_use_env_default_for_auto(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import tools
+    from kazma_skills.native.calendar.backends import google_calendar, outlook_calendar
+
+    seen: list[str] = []
+
+    def _stub(label: str):
+        class _B:
+            name = label
+            def __init__(self, *a, **k) -> None: seen.append(label)
+            async def list_events(self, *a, **k): return []
+            async def create_event(self, *a, **k): return {"id": "ev1", "provider": label}
+            async def update_event(self, *a, **k): return {"id": "ev1", "provider": label}
+            async def delete_event(self, *a, **k): return True
+            async def find_free_slots(self, *a, **k): return []
+        return _B
+
+    _connect_both(monkeypatch)
+    monkeypatch.setattr(google_calendar, "GoogleCalendarBackend", _stub("google"))
+    monkeypatch.setattr(outlook_calendar, "OutlookCalendarBackend", _stub("outlook"))
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "outlook")
+    for call in (
+        tools.list_events(), tools.update_event("ev1", {"summary": "Moved"}),
+        tools.create_event("Sync", "2027-01-05T15:00:00Z", "2027-01-05T15:30:00Z"),
+        tools.delete_event("ev1"), tools.find_free_slots("2027-01-05"),
+    ):
+        out = await answer(call)
+        assert "(outlook)" in out or "Calendar: outlook" in out, out
+    assert seen == ["outlook"] * 5
+
+
+def test_named_provider_and_account_win_over_env_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import credentials as creds, router as cal_router
+    from kazma_skills.native.email_manager import accounts
+
+    _connect_both(monkeypatch)
+    monkeypatch.setattr(cal_router, "_sandbox_instances", {})
+    monkeypatch.setattr(accounts, "resolve_account", lambda n: "gmail" if n == "gmail" else "account:work")
+    monkeypatch.setattr(accounts, "account_calendar", lambda a: {"kind": "gmail", "access": "w", "refresh": ""})
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "outlook")
+    assert [cal_router.resolve_provider(v) for v in ("auto", "", None)] == ["outlook"] * 3
+    assert creds.status_summary()["active_provider"] == "outlook"
+    assert [cal_router.get_backend(p).name for p in ("auto", "google", "sandbox")] == ["outlook", "google", "sandbox"]
+    assert [cal_router.get_backend("auto", account=a).name for a in ("work", "gmail")] == ["google:work", "google"]
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "auto")
+    assert cal_router.resolve_provider("auto") == creds.status_summary()["active_provider"] == "google"
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "gogle")
+    assert creds.status_summary()["active_provider"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_disconnected_env_default_is_refused_for_auto(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import credentials as creds, router as cal_router
+    from kazma_skills.native.calendar.tools import list_events
+
+    _connect_both(monkeypatch)
+    monkeypatch.setattr(creds, "microsoft_access_token", lambda: "")
+    monkeypatch.setattr(creds, "microsoft_connected", lambda: False)
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "outlook")
+    for arg in (None, "", "auto"):
+        with pytest.raises(cal_router.CalendarNotConnectedError) as exc:
+            cal_router.get_backend(arg)
+        assert exc.value.provider == "outlook" and exc.value.hint == cal_router.OUTLOOK_NOT_CONNECTED
+    assert await answer(list_events()) == f"Error: {cal_router.OUTLOOK_NOT_CONNECTED}"
+
+
+@pytest.mark.asyncio
+async def test_unknown_calendar_provider_is_refused_in_call_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_skills.native.calendar import router as cal_router
+    from kazma_skills.native.calendar.tools import create_event
+
+    monkeypatch.setattr(cal_router, "_sandbox_instances", {})
+    cases = ((None, ("gogle", "gmail")), ("gogle", (None, "", "auto")))
+    for env_val, args in cases:
+        monkeypatch.delenv("KAZMA_CALENDAR_PROVIDER", raising=False)
+        if env_val:
+            monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", env_val)
+        for arg in args:
+            bad = env_val or arg
+            for fn in (cal_router.resolve_provider, cal_router.get_backend):
+                with pytest.raises(cal_router.CalendarNotConnectedError) as exc:
+                    fn(arg)
+                assert exc.value.provider == bad and f"Unknown calendar provider '{bad}'" in exc.value.hint
+        call = create_event("S", "2027-01-05T15:00:00Z", "2027-01-05T15:30:00Z", provider=args[0] or "auto")
+        assert (await answer(call)).startswith("Error: Unknown calendar provider 'gogle'")
+        assert not cal_router._sandbox_instances
+
+
+def test_other_space_does_not_inherit_owners_calendar_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kazma_core.spaces import scope
+    from kazma_skills.native.calendar import router as cal_router
+    from kazma_skills.native.email_manager import credentials as mail_creds
+
+    _connect_both(monkeypatch)
+    monkeypatch.setattr(scope, "_enforced", True)
+    monkeypatch.setenv("KAZMA_CALENDAR_PROVIDER", "outlook")
+    space_vault: dict[str, str] = {}
+    monkeypatch.setattr(mail_creds, "_raw_retrieve", lambda name: space_vault.get(name, ""))
+    with scope.bind_scope(scope.OWNER_SPACE_ID, scope.OWNER_ACCOUNT_ID):
+        assert cal_router.resolve_provider("auto") == "outlook"
+    with scope.bind_scope("s111111111111", "member-1"):
+        assert cal_router.resolve_provider("auto") == "google"
+        space_vault["space:s111111111111:env.KAZMA_CALENDAR_PROVIDER"] = "sandbox"
+        assert cal_router.resolve_provider("auto") == "sandbox"

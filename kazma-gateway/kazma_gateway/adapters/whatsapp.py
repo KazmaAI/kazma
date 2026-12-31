@@ -396,6 +396,15 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
 
         # A typed Help request goes on with its words alone (guide_command.help_as_typed).
         if m.media_id and not help_as_typed(m.text, forwarded=m.forwarded):
+            if m.kind == "audio":
+                # The sender's "Images and voice" first, as on Telegram: with it off nothing is fetched.
+                from kazma_gateway.adapters.voice_helpers import VOICE_OFF, tell_voice_off, voice_refused
+
+                words = await voice_refused("whatsapp", m.from_id, m.text)
+                if words:
+                    self._note_drop(VOICE_OFF, m)
+                    await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
+                    return
             try:
                 data, mime = await self._client.download_media(m.media_id)
             except _META_FAILURES as exc:

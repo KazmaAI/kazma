@@ -324,3 +324,44 @@ def test_the_editor_marks_only_unreadable_rules():
     assert data["invalid_rules"] == [None, "port"]
     assert data["fixed_rules"] == {"no_prices": "yes"}
     assert data["subjects"][1]["fixed_rules"] == {"words": ["سعر"]}
+
+
+def test_empty_lines_and_line_numbers():
+    from fastapi.exceptions import RequestValidationError
+    from kazma_core.x_api.fixed_rules import broken_rule, normalize_fixed_rules
+    from kazma_ui.x_reply_api import _fixed_error
+
+    assert normalize_fixed_rules({"words": ["good", "   ", ""]}) == {"words": ["good"]}
+    assert normalize_fixed_rules({"allowed_sites": ["example.com", "", "sub.example.com", ""]}) == {
+        "allowed_sites": ["example.com", "sub.example.com"],
+    }
+    assert len(normalize_fixed_rules({"words": ["a"] * 256 + [""]})["words"]) == 256
+    with pytest.raises(ValueError):
+        normalize_fixed_rules({"words": ["a"] * 257})
+    with pytest.raises(ValueError):
+        normalize_fixed_rules({"words": ["good", 123]})
+
+    # Switched on with nothing in it: refused. An empty list would lift the general rule.
+    for field in ("words", "allowed_sites"):
+        assert normalize_fixed_rules({field: []}) == {field: []}
+        for blank in ([""], ["", "  "]):
+            with pytest.raises(ValueError):
+                normalize_fixed_rules({field: blank})
+            error = RequestValidationError([{"loc": ("body", "fixed_rules"), "input": {field: blank}}])
+            assert _fixed_error(error) == {"card": None, "field": field, "line": 1}
+    assert broken_rule("anything", {"words": [" "]}, recipient="ali") == ("invalid_rules", "")
+
+    word_err = RequestValidationError([
+        {"loc": ("body", "subjects", 0, "fixed_rules"), "input": {"words": ["good", "", "two words"]}},
+    ])
+    assert _fixed_error(word_err) == {"card": 0, "field": "words", "line": 3}
+
+    site_err = RequestValidationError([
+        {"loc": ("body", "fixed_rules"), "input": {"allowed_sites": ["ok.com", "", "https://bad.com"]}},
+    ])
+    assert _fixed_error(site_err) == {"card": None, "field": "allowed_sites", "line": 3}
+
+    cap_err = RequestValidationError([
+        {"loc": ("body", "fixed_rules"), "input": {"words": ["a"] * 255 + [""] + ["b", "c"]}},
+    ])
+    assert _fixed_error(cap_err) == {"card": None, "field": "words", "line": 258}

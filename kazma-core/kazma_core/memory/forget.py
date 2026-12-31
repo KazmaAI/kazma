@@ -36,10 +36,12 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from typing import Any, NamedTuple
 
 from kazma_core.agent.turn_identity import KEY as TURN_UID_KEY
 from kazma_core.db.fts5_purge import purge_deleted_rows
+from kazma_core.memory.forget_journal import ensure_ledger
 from kazma_core.memory.memory_stores import MEMORY_TABLES
 
 from kazma_core.memory.tenant_view import ledger_reach, narrowed_to, sees_every_tenant
@@ -221,20 +223,31 @@ def _open() -> sqlite3.Connection:
     path = str(primary_memory_db())
     conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
-    with _schema_lock:
-        if path not in _schema_ready:
-            from kazma_core.memory.schema_v2 import ensure_primary_schema
+    with ExitStack() as cleanup:
+        cleanup.callback(conn.close)
+        if path in _schema_ready:
+            apply_sqlite_pragmas(conn)
+            try:
+                ensure_ledger(conn)
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc):
+                    raise
+                _schema_ready.discard(path)
+        with _schema_lock:
+            if path not in _schema_ready:
+                from kazma_core.memory.schema_v2 import ensure_primary_schema
 
-            ensure_primary_schema(conn)
-            _schema_ready.add(path)
-            return conn
-    apply_sqlite_pragmas(conn)
-    return conn
+                ensure_primary_schema(conn)
+                _schema_ready.add(path)
+        cleanup.pop_all()
+        return conn
 
 
 def _ledger_rows(conn: sqlite3.Connection, sql: str, params: Iterable[Any], *, required: bool = False) -> list[Any]:
     """Read the ledger; a database from before it existed has no entries."""
     try:
+        if "memory_forgotten" in sql:
+            ensure_ledger(conn, reading=True)
         return conn.execute(sql, tuple(params)).fetchall()
     except sqlite3.OperationalError as exc:
         if not required and "no such table" in str(exc) and not conn.execute(
@@ -356,6 +369,7 @@ def forgotten_in_copy(conn: sqlite3.Connection, rows: list[tuple[str, dict[str, 
     """Check a batch from one space. A failed ledger read fails the search."""
     from kazma_core.memory import forget_journal
 
+    ensure_ledger(conn, reading=True)
     reach = ledger_reach(tenant_id)
     gone: set[str] = set()
     sources = []
@@ -511,7 +525,7 @@ def set_chat_remembered(
             said = turns if turns is not None else _said_while_kept_out(
                 key, keys, conn=conn, tenant_id=tid, until=when)
             if journal:
-                seq = forget_journal.append("remember", tenant_id=tid, session_key=key,
+                seq = forget_journal.append("remember", tenant_id=tid, session_key=key, at=when,
                                             detail=forget_journal.chat_detail(keys, said))
             conn.executemany(
                 "INSERT OR IGNORE INTO memory_forgotten "
@@ -664,14 +678,15 @@ def forget_episode(
         uid = turn_uid_of(row["metadata_json"])
         keys = _turn_keys(conn, owner, keys, uid)
         seq = None
+        when = _TAKEN_BEFORE.get() if by == "rewind" else time.time()
         if journal:
             from kazma_core.memory import forget_journal
 
-            seq = forget_journal.append("turn", tenant_id=owner, session_key=session, turn_number=turn,
+            seq = forget_journal.append("turn", tenant_id=owner, session_key=session, turn_number=turn, at=when,
                                         question_sha=sha, episode_id=eid, turn_uid=uid,
                                         detail=forget_journal.keys_detail(keys or [session]))
         out = _forget_turn(conn, eid=eid, owner=owner, keys=keys, turn=turn, sha=sha, by=by,
-                           purge_index=purge_index, seq=seq, uid=uid)
+                           purge_index=purge_index, seq=seq, uid=uid, when=when)
         # The turn's other copies from before ids (TURN_COPY, 2026-12): each
         # forgotten as its own memory, journaled as this one was, so a
         # restored copy that predates their key still loses them.
@@ -791,7 +806,7 @@ def _linked_copies(conn: sqlite3.Connection, eid: str, *, owner: str, keys: list
 
 def _forget_turn(
     conn: sqlite3.Connection, *, eid: str, owner: str, keys: list[str], turn: int, sha: str, by: str,
-    purge_index: bool, seq: int | None, uid: str = "",
+    purge_index: bool, seq: int | None, uid: str = "", when: float | None = None,
 ) -> dict[str, Any]:
     """Every step of forgetting one turn; each re-runnable.
 
@@ -810,11 +825,11 @@ def _forget_turn(
         if until is None or not until.reused or _TAKEN_BEFORE.get() is not None or not _in_ledger(
                 conn, owner=owner, keys=keys, turn=turn, sha=sha):
             return _forget_turn_steps(conn, eid=eid, owner=owner, keys=keys, turn=turn, sha=sha, by=by,
-                                      purge_index=purge_index, seq=seq)
+                                      purge_index=purge_index, seq=seq, when=when)
         token = _TAKEN_BEFORE.set(until.forgotten_at)
         try:
             return _forget_turn_steps(conn, eid=eid, owner=owner, keys=keys, turn=turn, sha=sha, by=by,
-                                      purge_index=purge_index, seq=seq)
+                                      purge_index=purge_index, seq=seq, when=when)
         finally:
             _TAKEN_BEFORE.reset(token)
     finally:
@@ -834,7 +849,7 @@ def _in_ledger(conn: sqlite3.Connection, *, owner: str, keys: list[str], turn: i
 
 def _forget_turn_steps(
     conn: sqlite3.Connection, *, eid: str, owner: str, keys: list[str], turn: int, sha: str, by: str,
-    purge_index: bool, seq: int | None,
+    purge_index: bool, seq: int | None, when: float | None,
 ) -> dict[str, Any]:
     """:func:`_forget_turn`'s steps."""
     from kazma_core.memory import forget_journal, v1_copies
@@ -866,12 +881,14 @@ def _forget_turn_steps(
     notes = _chat_notes(conn, tenant_id=owner, keys=keys, turn=turn)
     ids = list(dict.fromkeys(([eid] if alive else []) + copies + notes))
 
+    # The time the forget was asked for: a replay's own, the journal's, or now.
+    stamp = next((at for at in (before, when) if at is not None), now)
     if keys and turn > 0 and (sha or uid):
         conn.executemany(
             "INSERT OR IGNORE INTO memory_forgotten "
             "(tenant_id, session_key, turn_number, question_sha, episode_id, forgotten_at, turn_uid) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(owner, k, turn, sha, eid, now if before is None else before, uid) for k in keys],
+            [(owner, k, turn, sha, eid, stamp, uid) for k in keys],
         )
     texts = _memory_texts(conn, ids)
     if before is not None and ids:
@@ -2378,7 +2395,7 @@ def inherit_ledger(source_key: str, new_key: str) -> dict[str, Any]:
             else:
                 seq = forget_journal.append("turn", tenant_id=tid, session_key=new_key,
                                             turn_number=turn, question_sha=sha, turn_uid=uid,
-                                            detail=forget_journal.keys_detail(targets))
+                                            detail=json.dumps({"keys": targets, "since": since}))
                 turns += 1
             conn.executemany(
                 "INSERT OR IGNORE INTO memory_forgotten "
@@ -2444,7 +2461,8 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
 
     owner = space_named_or_bound(tenant_id)
     keys = chat_keys(session_key, tenant_id=owner) or [session_key]
-    seq = forget_journal.append("turn", tenant_id=owner, session_key=session_key, turn_number=int(turn),
+    when = time.time()
+    seq = forget_journal.append("turn", tenant_id=owner, session_key=session_key, turn_number=int(turn), at=when,
                                 question_sha=sha, turn_uid=turn_uid, detail=forget_journal.keys_detail(keys))
     own = conn is None
     if conn is None:
@@ -2455,7 +2473,7 @@ def keep_turn_out(session_key: str, turn: int, question: str, *, tenant_id: str,
                 "INSERT OR IGNORE INTO memory_forgotten "
                 "(tenant_id, session_key, turn_number, question_sha, episode_id, forgotten_at, turn_uid) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [(owner, k, int(turn), sha, "", time.time(), str(turn_uid or "")) for k in keys],
+                [(owner, k, int(turn), sha, "", when, str(turn_uid or "")) for k in keys],
             )
         from kazma_core.skills.self_improvement import forget_lessons_from
 
@@ -3131,17 +3149,17 @@ def forget_chat(
             said = [row for row in said if not _later(row[2], at)]
         turns = [(turn, question_sha(question), uid) for turn, question, _when, uid in said]
         turns = list(dict.fromkeys(turns))
+    when = time.time() if at is None else float(at)
     seq = None
     if journal:
         from kazma_core.memory import forget_journal
 
-        seq = forget_journal.append("chat", tenant_id=caller, session_key=key,
+        seq = forget_journal.append("chat", tenant_id=caller, session_key=key, at=when,
                                     detail=forget_journal.chat_detail(keys, turns))
     own = conn is None
     conn = conn or _open()
     cutoff = _TAKEN_BEFORE.set(at)
     try:
-        when = time.time() if at is None else float(at)
         conn.executemany(
             "INSERT OR IGNORE INTO memory_forgotten "
             "(tenant_id, session_key, turn_number, question_sha, episode_id, forgotten_at, turn_uid) "
@@ -3326,13 +3344,12 @@ def _forget_rewound_turns(
     # An abort names exactly one open turn, including its in-turn writes.
     # Preserve that distinction on replay: older turns can have higher numbers.
     sha, turn_uid = questions[from_turn] if aborted else ("", "")
-    detail = json.dumps(questions)
-    seq = forget_journal.append(
-        "rewind", tenant_id=tenant_id, session_key=thread_id, turn_number=from_turn,
-        question_sha=sha, turn_uid=turn_uid, detail=detail,
-    )
-    entry = forget_journal.Entry(seq, time.time(), "rewind", tenant_id, thread_id, from_turn,
-                                 sha, "", "", detail, turn_uid=turn_uid)
+    detail = json.dumps({"keys": keys, **questions})
+    when = time.time()
+    seq = forget_journal.append("rewind", tenant_id=tenant_id, session_key=thread_id, turn_number=from_turn,
+                                question_sha=sha, turn_uid=turn_uid, detail=detail, at=when)
+    entry = forget_journal.Entry(seq, when, "rewind", tenant_id, thread_id, from_turn, sha, "", "", detail,
+                                 turn_uid=turn_uid)
     try:
         conn = _open()
     except (sqlite3.Error, OSError):
@@ -3373,8 +3390,7 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
         return 0
     try:
         # {turn: sha} before 2026-12; {turn: [sha, turn id]} since.
-        questions = {int(k): (v if isinstance(v, list) else [str(v), ""])
-                     for k, v in (json.loads(entry.detail or "{}") or {}).items()}
+        questions = forget_journal.rewind_questions(json.loads(entry.detail or "{}") or {})
     except (TypeError, ValueError):
         questions = {}
     before = float(entry.at)

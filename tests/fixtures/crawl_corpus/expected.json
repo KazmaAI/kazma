@@ -69,7 +69,7 @@
     "status": "completed"
   },
   "httpwg-specs": {
-    "chunks": 1016,
+    "chunks": 1015,
     "notes": [
       "link_walk_bounded",
       "page_cap"
@@ -255,7 +255,7 @@
     "status": "completed"
   },
   "rfc9110": {
-    "chunks": 633,
+    "chunks": 632,
     "notes": [],
     "pages": {
       "https://www.rfc-editor.org/rfc/rfc9110.html": [
@@ -380,7 +380,7 @@
     "status": "completed"
   },
   "wikipedia-ar-kuwait": {
-    "chunks": 111,
+    "chunks": 110,
     "notes": [],
     "pages": {
       "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%83%D9%88%D9%8A%D8%AA": [
@@ -391,7 +391,7 @@
     "status": "completed"
   },
   "wikipedia-ar-python": {
-    "chunks": 96,
+    "chunks": 95,
     "notes": [],
     "pages": {
       "https://ar.wikipedia.org/wiki/%D8%A8%D8%A7%D9%8A%D8%AB%D9%88%D9%86_(%D9%84%D8%BA%D8%A9_%D8%A8%D8%B1%D9%85%D8%AC%D8%A9)": [

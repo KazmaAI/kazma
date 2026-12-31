@@ -162,13 +162,25 @@ def _google_thinking(reasoning: str) -> dict[str, Any]:
     return {}
 
 
+def http_scheme_lowercase(url: str) -> str:
+    """Keep an uppercase HTTP scheme from being treated as a bare hostname."""
+    scheme, sep, rest = url.strip().partition("://")
+    return scheme.lower() + sep + rest if sep and scheme.lower() in ("http", "https") else url
+
+
 def _is_openai_api(base_url: str) -> bool:
     """OpenAI's global and regional HTTPS origins from the endpoint catalog."""
     from urllib.parse import urlsplit
 
     from kazma_core.provider_endpoints import ENDPOINTS
 
-    address = urlsplit(str(base_url or ""))
+    text = str(base_url or "").strip()
+    if any(c <= " " or c == "\x7f" for c in text):
+        return False  # urlsplit drops a tab or line break: the request may go to another host
+    try:
+        address = urlsplit(text)
+    except ValueError:
+        return False
     host = address.netloc.lower().removesuffix(":443")
     return address.scheme == "https" and any(host == urlsplit(url).hostname for _, url in ENDPOINTS["openai"])
 
@@ -575,7 +587,7 @@ class LLMConfig:
     def __post_init__(self) -> None:
         """Normalize base_url on construction — catches ALL code paths."""
         if self.base_url:
-            self.base_url = normalize_provider_url(self.base_url)
+            self.base_url = normalize_provider_url(http_scheme_lowercase(self.base_url))
         # httpx treats a timeout of 0 as "no timeout" — a config ``timeout: 0``
         # would silently disable every deadline on the client. Clamp
         # non-positive values back to the default.
@@ -592,7 +604,7 @@ class LLMConfig:
         Automatically normalizes base_url and model for local providers.
         """
         raw_url = d.get("base_url", cls.base_url)
-        normalized_url = normalize_provider_url(raw_url)
+        normalized_url = normalize_provider_url(http_scheme_lowercase(raw_url or ""))
 
         raw_model = d.get("model", cls.model)
         normalized_model = normalize_model_name(raw_model, normalized_url)
@@ -875,6 +887,21 @@ def own_key_delta(delta: Any) -> Any:
     return delta
 
 
+def missing_key_words(url: str, variable: str, key: str = "") -> tuple[str, str]:
+    """For a server without a key: its host in words that hold no key, and a
+    note when a set ``OPENAI_API_KEY`` isn't used for it ("" when none)."""
+    from urllib.parse import urlsplit
+
+    from kazma_core.runtime.live_llm import coerce_api_key
+
+    openai = coerce_api_key(os.getenv("OPENAI_API_KEY"))
+    try:
+        host = provider_text(urlsplit(url).hostname or "", openai, key)
+    except ValueError:
+        host = ""
+    return host, "OPENAI_API_KEY is only for OpenAI's own address." if openai and variable == "CUSTOM_API_KEY" else ""
+
+
 def _usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native_env: str = "") -> str:
     """Check the credentials that reach the wire. Chat supplies its own cloud classification."""
     from urllib.parse import urlsplit
@@ -919,24 +946,24 @@ def _usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native
     variable = provider_key_env(name, url) if isinstance(name, str) and name else ""
     if vertex:
         variable = "VERTEX_API_KEY"
+    elif variable == "CUSTOM_API_KEY" and _is_openai_api(url):
+        variable = "OPENAI_API_KEY"
     elif not variable:
-        variable = native_env or ("OPENAI_API_KEY" if _is_openai_api(url) else "KAZMA_API_KEY")
-    try:
-        where = f" for {provider_text(urlsplit(url).hostname or 'the provider', key)}"
-    except ValueError:
-        where = ""
+        other = "CUSTOM_API_KEY" if provider is None else "KAZMA_API_KEY"
+        variable = native_env or ("OPENAI_API_KEY" if _is_openai_api(url) else other)
+    host, note = missing_key_words(url, variable, key)
     raise LLMError(
-        f"LLM call failed (HTTP 401): no usable API key{where} ({variable})",
-        kind="auth", missing_key_env=variable,
+        f"LLM call failed (HTTP 401): no usable API key for {host or 'the provider'} ({variable}). {note}".rstrip(". "),
+        kind="auth", missing_key_env=variable, missing_key_host=host, openai_key_unused=bool(note),
     )
 
 
-def require_chat_key(provider: Any, url: str, key: str) -> None:
+def require_chat_key(provider: Any, url: str, key: str, headers: dict[str, str] | None = None) -> None:
     """The web chat's check before a turn opens: the cloud client's own
-    settings, else the address and key of the active profile."""
+    settings, else the address, key and headers of the active profile."""
     config = getattr(provider, "config", None)
     if not isinstance(config, LLMConfig):
-        config = LLMConfig(base_url=url, api_key=key)
+        config = LLMConfig(base_url=url, api_key=key, extra_headers=headers or {})
     _usable_key(provider, config, cloud=True)
 
 
@@ -1392,11 +1419,34 @@ class LLMProvider:
             return
         from kazma_core.spaces.person_models import call_refusal
 
-        why = await asyncio.to_thread(
-            call_refusal, str(getattr(self, "provider_name", "") or ""), str(model or self.config.model or ""),
-        )
+        def refusal() -> str | None:
+            # Only the inherited chat and stream route the id through
+            # _chat_payload (including Gemini). Anthropic and Bedrock send
+            # it verbatim. Azure passes its deployment, which routes the URL.
+            inherited = type(self).chat is LLMProvider.chat
+            provider, asked = str(getattr(self, "provider_name", "") or ""), str(model or self.config.model or "")
+            name = LLMProvider._wired_model(self, model) if inherited else asked
+            why = call_refusal(provider, name)
+            # The admin's list holds a name as the provider's row has it
+            # ("openai/gpt-oss-20b" on LM Studio, a hand-typed
+            # "z-ai/glm-5.3"): choosing that one sends this name.
+            return why if why and (asked == name or call_refusal(provider, asked)) else None
+
+        why = await asyncio.to_thread(refusal)  # Prefix reconciliation can read the provider catalog.
         if why:
             raise LLMError(f"Not sent: {why}", kind="model_not_allowed", transient=False)
+
+    async def _usable_fallback(self) -> str:
+        """The configured fallback model as it is sent, or "" where there is
+        none or the person this work is for may not use it (S2-03)."""
+        if not self.config.fallback_model:
+            return ""
+        try:
+            await self._refuse_a_model_not_allowed(self.config.fallback_model)
+        except LLMError as exc:
+            logger.info("The fallback model is left out: %s", self._log_text(exc))
+            return ""
+        return await asyncio.to_thread(LLMProvider._wired_model, self, self.config.fallback_model)
 
     async def _person_call(self, model: str | None) -> LLMProvider | None:
         """What every ``chat`` and ``chat_stream`` of every provider class
@@ -1420,8 +1470,11 @@ class LLMProvider:
             return None
         from kazma_core.spaces.own_keys import OwnKeyUnreadable, key_for_call
 
+        # The llm.* profile is called custom or openai: a row of that name is
+        # another server, and a person's key for it stays with it.
+        name = "" if getattr(self, "_without_row", False) else str(getattr(self, "provider_name", "") or "")
         try:
-            found = await asyncio.to_thread(key_for_call, str(getattr(self, "provider_name", "") or ""))
+            found = await asyncio.to_thread(key_for_call, name)
         except OwnKeyUnreadable as exc:
             raise LLMError(f"Not sent: {self._log_text(exc)}", kind="own_key_unreadable", transient=True) from exc
         if found is None:
@@ -1885,9 +1938,9 @@ class LLMProvider:
                 return self._parse_response(data, (time.monotonic() - start) * 1000)
 
             # Try fallback model if configured
-            if self.config.fallback_model:
-                logger.info("Retrying with fallback model: %s", self._log_text(self.config.fallback_model))
-                payload["model"] = self.config.fallback_model
+            if fallback := await self._usable_fallback():
+                logger.info("Retrying with fallback model: %s", self._log_text(fallback))
+                payload["model"] = fallback
                 try:
                     resp = await client.post("/chat/completions", json=payload)
                     resp.raise_for_status()
@@ -2098,6 +2151,14 @@ class LLMProvider:
 
         return combine(base or {}, into or {}, details=True)
 
+    def _wired_model(self, model: str | None) -> str:
+        """The model id the request carries for *model* (or the configured one). Blocking."""
+        from kazma_core.providers import GOOGLE_API_KEY_HEADER, google_model_id
+
+        wired = LLMProvider._strip_routing_prefix(model or self.config.model, self.config.base_url)
+        google = str(getattr(self.config, "auth_header", "") or "") == GOOGLE_API_KEY_HEADER
+        return google_model_id(wired) if google else wired
+
     def _chat_payload(
         self,
         messages: list[dict[str, Any]],
@@ -2116,13 +2177,7 @@ class LLMProvider:
         from kazma_core.call_bounds import call_reasoning
 
         reasoning = call_reasoning(reasoning)
-        wired = LLMProvider._strip_routing_prefix(
-            model or self.config.model, self.config.base_url
-        )
-        from kazma_core.providers import GOOGLE_API_KEY_HEADER, google_model_id
-
-        if str(getattr(self.config, "auth_header", "") or "") == GOOGLE_API_KEY_HEADER:
-            wired = google_model_id(wired)
+        wired = LLMProvider._wired_model(self, model)
         from kazma_core.agent.message_authors import without_authors
         from kazma_core.agent.turn_identity import without_uids
 
@@ -2889,7 +2944,7 @@ class LLMProvider:
         """
         changed = False
         if base_url is not None:
-            normalized = normalize_provider_url(base_url)
+            normalized = normalize_provider_url(http_scheme_lowercase(base_url))
             logger.info("reconfigure: raw=%s normalized=%s", self._log_text(base_url, key=api_key), self._log_text(normalized, key=api_key))
             self.config.base_url = normalized
             if not _egress_only:
@@ -3047,9 +3102,12 @@ class LLMError(Exception):
     def __init__(
         self, *args: Any, transient: bool = False, kind: str = "",
         attempts: int = 0, waited_s: float = 0.0, answer: str = "", missing_key_env: str = "",
+        missing_key_host: str = "", openai_key_unused: bool = False,
     ) -> None:
         super().__init__(*args)
         self.missing_key_env = missing_key_env
+        self.missing_key_host = missing_key_host
+        self.openai_key_unused = openai_key_unused
         self.transient = bool(transient)
         self.kind = str(kind or "")
         #: For ``content_refused``: a backup of another vendor was asked too.

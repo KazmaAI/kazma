@@ -2166,6 +2166,8 @@ class SettingsRouterBuilder:
                 )
             except NotABackup as exc:
                 raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+            except SettingRejected as exc:
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:
                 return JSONResponse(
                     status_code=409,
@@ -2188,6 +2190,8 @@ class SettingsRouterBuilder:
                 raise HTTPException(status_code=503, detail=_VOLATILE_SETTINGS)
             try:
                 result = await asyncio.to_thread(_get_sm().undo_restore, expect=expect)
+            except SettingRejected as exc:
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             except PlanChanged as exc:
                 return JSONResponse(
                     status_code=409,
@@ -2320,14 +2324,7 @@ class SettingsRouterBuilder:
 
         @router.get("/api/security/deps")
         def api_security_deps() -> dict[str, Any]:
-            """Check the skills installed from the hub.
-
-            For each: a credential written into its manifest, MCP settings
-            that hand a server the host, and OSV advisories for the installed
-            versions of its requirements. A plain ``def``: the manifests are
-            read from disk, and it ran on the server's loop. When OSV cannot
-            be asked the answer is an error, never an empty list.
-            """
+            """Report installed skills, their findings and each check that could not run."""
             from dataclasses import asdict
 
             from kazma_core.security.dependency_scanner import (
@@ -2340,7 +2337,14 @@ class SettingsRouterBuilder:
             except DependencyQueryError as exc:
                 # AUD-102: OSV's transport error is logged, not returned.
                 return {"status": "error", "error": safe_error(exc), "results": []}
-            return {"status": "ok", "results": [asdict(r) for r in results]}
+            return {
+                "status": "ok",
+                "scope": "Kazma checks skill manifests, requirements and their advisories. "
+                         "The text of a SKILL.md guides the model and isn't judged. "
+                         "Shell commands follow the tool's approval rules at run time.",
+                "not_checked_count": sum(len(r.not_checked) for r in results),
+                "results": [asdict(r) for r in results],
+            }
 
         @router.get("/api/settings/system/updates")
         async def api_check_updates() -> dict[str, Any]:

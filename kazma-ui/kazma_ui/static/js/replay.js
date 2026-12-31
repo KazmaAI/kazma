@@ -35,9 +35,9 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
-  function toast(msg, type) {
-    if (window.KazmaStream && KazmaStream.toast) KazmaStream.toast(msg, type || 'info', 3000);
-    else if (window.showToast) window.showToast(msg, type || 'info', 3000);
+  function toast(msg, type, duration) {
+    if (window.KazmaStream && KazmaStream.toast) KazmaStream.toast(msg, type || 'info', duration || 3000);
+    else if (window.showToast) window.showToast(msg, type || 'info', duration || 3000);
   }
   function timeAgo(iso) {
     if (!iso) return '—';
@@ -356,9 +356,9 @@
             return;
           }
           toast(window.kazmaCount('replay.restored', res.body.message_count || 0, { turn: target.turn, step: target.step }), 'success');
-          if (res.body.transcript_kept) {
-            toast(tx('replay.transcript_kept', 'The chat still shows the later messages: where this step sits among them is not known, so none was removed. Kazma continues from the step.'), 'warning');
-          }
+          (res.body.restore_notices || []).forEach(function (key) {
+            toast(tx(key, ''), 'warning', 12000);
+          });
           if (thread === currentThread) KazmaReplay.loadTimeline(thread);
         })
         .catch(function () { acting[thread] = false; toast(tx('replay.restore_request_failed', 'Restore request failed'), 'error'); });
@@ -381,6 +381,10 @@
         })
         .then(async function (res) {
           acting[thread] = false;
+          if (res.body && res.body.error === 'fork_unsaved') {
+            toast(tx('replay.fork_unsaved', 'Fork failed. The original chat is unchanged.'), 'error', 12000);
+            return;
+          }
           if (!res.ok || !res.body || !res.body.ok) {
             toast(refusalText(res.body, res.status, 'fork'), 'error');
             // Its settle card (modules/settle_card.js; review 7, R7-2):
@@ -396,7 +400,8 @@
           // to show the raw thread id and nothing to click.
           var open = await window.kazmaConfirm({
             title: tx('replay.fork', 'Fork'),
-            message: tx('replay.forked', 'Forked into a new chat: {title}', { title: data.title || data.new_thread_id }),
+            message: tx('replay.forked', 'Forked into a new chat: {title}', { title: data.title || data.new_thread_id }) +
+              (data.chat_saved === false ? '\n' + tx('replay.fork_temporary', 'It is only available temporarily.') : ''),
             confirmText: tx('replay.fork_open', 'Open the new chat'),
             danger: false,
           });

@@ -844,7 +844,7 @@ class IdeService:
             return None
         return _git_answer(parts, read.code, read.out, read.err)
 
-    async def send_skill_to_swarm(self, skill_name: str, path: str) -> dict[str, Any]:
+    async def send_skill_to_swarm(self, skill_name: str, path: str, chat: str = "") -> dict[str, Any]:
         """Have the swarm run a coding skill on *path*; the answer is
         :meth:`send_to_swarm`'s. Every door comes through here, so a name that
         no worker may open, or that would add lines to its instruction, is
@@ -862,7 +862,7 @@ class IdeService:
             instruction = await asyncio.to_thread(_instruction)
         except ValueError as exc:
             return {"ok": False, "error": validation_error(exc), "task_id": None}
-        return await self.send_to_swarm(instruction)
+        return await self.send_to_swarm(instruction, chat=chat)
 
     async def send_to_swarm(
         self,
@@ -871,8 +871,10 @@ class IdeService:
         pattern: str = "auto",
         context: str = "",
         workspace_id: str | None = None,
+        chat: str = "",
     ) -> dict[str, Any]:
         """Dispatch a coding task to the swarm, reusing the existing engine.
+        *chat* is the conversation that asked for it, whose memory choice it follows.
 
         The swarm's workers already call the same file/exec tools over the
         workspace, so a dispatched agent can read/edit/run files seamlessly.
@@ -942,7 +944,7 @@ class IdeService:
         if context:
             full_context = f"{full_context}\n\n--- Task context ---\n{context}"
 
-        meta: dict[str, Any] = {"source": "ide"}
+        meta: dict[str, Any] = {"source": "ide", **({"source_thread_id": chat} if chat else {})}
         if workspace_id:
             meta["workspace_id"] = workspace_id
 

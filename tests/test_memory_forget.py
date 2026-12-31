@@ -197,6 +197,7 @@ def test_turn_reconcile_would_have_without_the_ledger(mem):
     _chat(mem)
     forget.forget_episode(_live_turn(key="s1"), tenant_id="default")
     mem.db.execute("DELETE FROM memory_forgotten")
+    mem.db.execute("DELETE FROM memory_forget_applied")  # no ledger or evidence it needs recovery
     mem.db.commit()
     _reconcile(mem)
     assert _texts(mem, WORK_Q) == ["episodic"]
@@ -271,6 +272,7 @@ def test_the_legacy_restore_would_have_without_the_ledger(mem):
     _chat(mem)
     forget.forget_episode(_live_turn(), tenant_id="default")
     mem.db.execute("DELETE FROM memory_forgotten")
+    mem.db.execute("DELETE FROM memory_forget_applied")  # no ledger or evidence it needs recovery
     mem.db.commit()
     _legacy_copy(mem, WORK_Q)
     assert restore_legacy_episode_archive(mem.db)["restored"] == 1

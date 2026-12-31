@@ -476,7 +476,10 @@ review NOT RUN.
    the operations audit.
 4. **Set `documents.capacity.storage_free_floor_bytes` conservatively** (default
    is 512 MiB; many operators prefer ≥ 1 GiB).
-5. **Review `documents.retention.*` / `documents.gc.*`** for compliance.
+5. **Review the retention windows and `documents.gc.*`** for compliance.
+   Originals and parse results stay until you delete the document. The windows
+   are a rejected version (7 days), a dead letter (14), a deleted document's
+   tombstone (30), a promoted quarantine copy (3) and audit rows (365).
 6. **Run the bounded certification smoke**, then qualify the intended deployment
    with a real sustained mixed-load recovery soak. `scripts/certify_documents.py
    --soak` remains an extended smoke, not multi-day evidence.

@@ -211,4 +211,5 @@ def test_every_surface_says_the_rows_were_kept():
     assert "none was removed" in said["en"] and "فلم يُحذف منها شيء" in said["ar"]
     for path in ("kazma-ui/kazma_ui/static/js/replay.js", "kazma-tui/kazma_tui/chat.py",
                  "kazma-gateway/kazma_gateway/agent_handler/graph.py"):
-        assert "transcript_kept" in (root / path).read_text(encoding="utf-8"), path
+        source = (root / path).read_text(encoding="utf-8")
+        assert "restore_notices" in source and "transcript_kept" not in source, path

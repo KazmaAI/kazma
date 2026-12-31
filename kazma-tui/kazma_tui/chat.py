@@ -855,8 +855,8 @@ class ChatPanel(Vertical):
             loaded = await self._load_season_messages(self._session_id, thread_id=thread)
             self._replay_season_log()
             notice = word("session.restored", step=step[:8], turn=data.get("turn_index"), count=loaded)
-            if data.get("transcript_kept"):
-                notice += " " + word("replay.transcript_kept")
+            for key in data.get("restore_notices", []):
+                notice += " " + word(key)
             self.write("system", notice)
         except Exception as exc:
             logger.warning("Replay unavailable (%s)", type(exc).__name__)
@@ -902,7 +902,8 @@ class ChatPanel(Vertical):
             self.write("system", word("session.fork", step=snapshot_id[:8], id=new_tid))
         except Exception as exc:
             logger.warning("Fork unavailable (%s)", type(exc).__name__)
-            self.write("error", handoff("session.web"))
+            unsaved = getattr(exc, "code", "") == "fork_unsaved"
+            self.write("error", word("replay.fork_unsaved") if unsaved else handoff("session.web"))
 
     async def _cmd_export(self) -> None:
         sid = self._session_id

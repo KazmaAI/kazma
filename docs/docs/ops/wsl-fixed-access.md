@@ -76,8 +76,8 @@ What it does:
 
 1. Reads current IPv4 of the WSL distro  
 2. Sets `portproxy`: `127.0.0.1:9090` → `<wsl-ip>:9090`  
-3. Sets hosts: `kazma.wsl` → `<wsl-ip>` (skipped if hosts file is locked)  
-4. Prints fixed URLs  
+3. Sets hosts: `kazma.wsl` → `<wsl-ip>`. Only this name changes; the first change keeps a copy as `hosts.kazma-backup` (skipped if hosts file is locked)  
+4. Prints fixed URLs (`http://kazma.wsl:9090/` only when the hosts file holds the name)  
 
 **Re-run after every reboot or `wsl --shutdown`**. If you automated it (see above), that covers a reboot, but not `wsl --shutdown`.
 

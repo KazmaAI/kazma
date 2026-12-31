@@ -88,6 +88,7 @@ for t in ("shell_exec", "file_write", "git_push", "file_read", "web_search"):
     print(f"  {t:12s} {'PUBLISHED' if t in names else 'withheld'}")
 print("=" * 62)
 if len(destructive) > 0 and "shell_exec" in names:
-    print("RESULT: bridge ACTIVE -- danger tools are published and will queue")
+    print("RESULT: danger tools are published -- this probe calls none of them, "
+          "so it does not show that a call waits for an approval")
 else:
     print("RESULT: bridge NOT active -- danger tools withheld (see banner)")

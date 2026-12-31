@@ -292,6 +292,7 @@ def create_replay_router(
 
         Body: ``{"thread_id": "...", "snapshot_id": "..."}``
         Returns: ``{"new_thread_id", "session_id", "title", "message_count", "chat_saved"}``
+        503 with ``fork_unsaved`` when the new chat could not be stored.
         """
         rec = _recorder()
         if rec is None:
@@ -311,7 +312,7 @@ def create_replay_router(
                 live_graph, thread_id, snapshot_id,
                 actor=await _actor(request), surface="web", recorder=rec,
             )
-            return JSONResponse(out)
+            return JSONResponse(out, status_code=200 if out["ok"] else 503)
         except RewindRefused as refused:
             return JSONResponse(refused.body(), status_code=refused.status)
         except Exception as exc:

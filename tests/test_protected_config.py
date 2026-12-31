@@ -95,6 +95,25 @@ def test_config_save_blocks_a_hook_and_an_mcp_server(monkeypatch) -> None:
     assert ok.startswith("Setting saved"), ok
 
 
+def test_config_save_description_names_only_allowed_settings() -> None:
+    import re
+    from kazma_core.agent.tool_builtins.system import register_system_tools
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.config_store import is_sensitive_config_key
+    from kazma_core.settings_validation import validate_setting
+
+    reg = LocalToolRegistry()
+    register_system_tools(reg)
+    desc = reg._tools["config_save"].description
+    samples = {"agent.personality": "concise", "agent.language": "en", "agent.max_iterations": "15"}
+    named = re.findall(r"\b[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+\b", desc)
+    assert named
+    for key in named:
+        assert not is_protected_config_key(key) and not is_sensitive_config_key(key), key
+        validate_setting(key, samples[key])
+    assert "allowed users" not in desc.lower() and "tokens" in desc.lower()
+
+
 def _string_prefix_tuples(path: str) -> list[tuple[str, ...]]:
     """Every tuple-of-string-constants literal in *path* (a hand-rolled
     protected/blocked list would be one)."""

@@ -140,8 +140,12 @@ def friendly_llm_error(
             return "⚠️ The provider rejected the API key."
 
         if variable:
-            en = t("settings.provider_check.missing_key", "en", variable=variable)
-            ar = t("settings.provider_check.missing_key", "ar", variable=variable)
+            host = getattr(exc, "missing_key_host", "") if variable == "CUSTOM_API_KEY" else ""
+            words = f"settings.provider_check.missing_{'server_' if host else ''}key"
+            en, ar = (t(words, lang, variable=variable, host=host) for lang in ("en", "ar"))
+            if getattr(exc, "openai_key_unused", False):
+                en, ar = (f"{said} {t('settings.provider_check.openai_key_scope', lang)}"
+                          for said, lang in ((en, "en"), (ar, "ar")))
         else:
             try:
                 host = urlsplit(base_url.strip()).hostname

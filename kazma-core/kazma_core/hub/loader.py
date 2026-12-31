@@ -47,12 +47,21 @@ class SkillLoader:
 
     def __init__(self, skills_dir: str | None = None) -> None:
         if skills_dir is None:
-            try:
-                from kazma_core.paths import installed_skills_dir
+            from kazma_core.paths import installed_skills_dir, legacy_user_home
 
+            try:
                 skills_dir = str(installed_skills_dir())
-            except Exception:
-                skills_dir = "~/.kazma/skills"
+            except Exception as exc:
+                # An install from before keeps its skills here. Reading that
+                # folder is fine. Making a new one in the old home is not.
+                legacy = legacy_user_home() / "skills"
+                if not legacy.is_dir():
+                    raise
+                logger.warning(
+                    "[hub] Could not resolve the installed-skills folder (%s); reading the existing legacy folder",
+                    type(exc).__name__,
+                )
+                skills_dir = str(legacy)
         self.skills_dir = Path(skills_dir).expanduser()
 
     # ------------------------------------------------------------------

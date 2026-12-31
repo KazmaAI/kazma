@@ -98,3 +98,28 @@ def test_candidate_metadata_cannot_promote_a_case(evidence):
     reviewed = apply_reviews(report, packet)
     reviewed["results"][0]["language"] = "ar"
     assert not review_readiness(reviewed, dataset, minimum_per_language=1)["ready_for_human_comparison"]
+
+
+def test_missing_source_kind_matches_unspecified_and_holdout_requires_real(evidence):
+    dataset, _, _ = evidence
+    dev = {**deepcopy(dataset["cases"][0]), "id": "dev-1", "prompt": "dev prompt",
+           "split": "development", "group_id": "dev-g", "human_labeled": False}
+    dev.pop("source_kind")
+    frozen = freeze_collection({"schema_version": 1, "cases": [*dataset["cases"], dev]})
+    rows = [{**deepcopy(c), "answer": "ok", "case_sha256": fingerprint(c),
+             "answer_sha256": fingerprint("ok"), "checks": {"turn_succeeded": True}, "review": None}
+            for c in frozen["cases"]]
+    rows[-1]["source_kind"] = "unspecified"
+    legacy = [{k: v for k, v in r.items() if k != "source_kind"} if r["id"] == "dev-1" else r for r in rows]
+    for variant in (rows, legacy):
+        report = {"schema_version": 1, "planned_cases": 3, "dataset_sha256": fingerprint(frozen), "results": variant}
+        packet = make_review_packet(report)
+        for review in packet["reviews"]:
+            review.update(reviewer="human", **dict.fromkeys(DIMENSIONS, True))
+        assert review_readiness(apply_reviews(report, packet), frozen, minimum_per_language=1)[
+            "ready_for_human_comparison"]
+    bad = {"schema_version": 1, "planned_cases": 3, "dataset_sha256": fingerprint(frozen),
+           "results": [*rows[:-1], {**rows[-1], "source_kind": "real"}]}
+    assert any("disagrees" in r for r in review_readiness(bad, frozen, minimum_per_language=1)["pending_reasons"])
+    with pytest.raises(ValueError, match="real provenance"):
+        freeze_collection({"schema_version": 1, "cases": [{**dev, "split": "holdout", "human_labeled": True}]})

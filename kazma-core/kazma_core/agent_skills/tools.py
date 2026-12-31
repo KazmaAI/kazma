@@ -20,6 +20,9 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+#: GitHub's search answer. More than this is an error, not a partial list.
+_MAX_MARKET_BYTES = 2 * 1024 * 1024
+
 
 def _workspace_root() -> Any:
     try:
@@ -32,7 +35,7 @@ def _workspace_root() -> Any:
 
 async def list_agent_skills() -> str:
     """List installed Agent Skills (agentskills.io / SKILL.md format)."""
-    from kazma_core.agent_skills.catalog import list_skill_summaries
+    from kazma_core.agent_skills.catalog import NOT_LOADED, list_skill_summaries
 
     # Resolves the workspace, reads every SKILL.md and verifies its
     # signature: off the loop.
@@ -53,7 +56,7 @@ async def list_agent_skills() -> str:
         lines.append(f"- **{s['name']}**{ver}{auth} [{s['scope']}, {state}]")
         lines.append(f"  {s['description'][:200]}")
         lines.append(f"  `{s['location']}`")
-        if state == "refused":
+        if state in NOT_LOADED:
             lines.append(f"  Refused at activation: {s.get('integrity_reason', '')}")
     lines.append("\nActivate with `activate_skill(name=\"…\")`.")
     return "\n".join(lines)
@@ -141,11 +144,13 @@ async def uninstall_agent_skill(name: str) -> str:
 
 async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
     """Fetch the same repository index for the Skills page and tool."""
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma",
+               "Accept-Encoding": "gzip, deflate"}  # what read_response_capped unpacks
     # The environment's token is the owner's sign-in: the owner's space's only
     # (Spaces S1-17 part c); elsewhere the search goes out unauthenticated.
     from kazma_core.spaces.connected_accounts import owners_environment
     from kazma_core.spaces.scope import NoSpaceBound
+    from kazma_core.web_acquire.http import read_response_capped
 
     try:
         token = owners_environment("GITHUB_TOKEN").strip()
@@ -155,7 +160,8 @@ async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
         headers["Authorization"] = f"Bearer {token}"
     try:
         async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
-            resp = await client.get(
+            async with client.stream(
+                "GET",
                 "https://api.github.com/search/repositories",
                 params={
                     "q": f"topic:agent-skills {q}",
@@ -164,9 +170,12 @@ async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
                     "per_page": lim,
                 },
                 headers=headers,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            ) as resp:
+                answer, _text, truncated = await read_response_capped(resp, _MAX_MARKET_BYTES)
+        answer.raise_for_status()
+        if truncated:
+            raise ValueError("The marketplace answered with more than 2 MB")
+        data = answer.json()
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 401:
             logger.warning("GitHub rejected GITHUB_TOKEN (401)")
@@ -204,17 +213,22 @@ async def search_agent_skills(query: str, limit: int = 8) -> str:
             f"No matching skill repos found for {q!r}. "
             "Try broader terms (e.g. 'design', 'testing', 'react')."
         )
-    lines = [f"**{len(items)} matching skill repo(s) for {q!r}:**\n"]
+    from kazma_core.ide.env_context import _sanitize_env_field
+    from kazma_core.safety.prompt_fence import format_untrusted_block
+
+    rows: list[str] = []
     for it in items[:lim]:
-        name = it.get("full_name", "?")
-        stars = it.get("stargazers_count", 0)
-        desc = (it.get("description") or "").strip()
-        lines.append(f"- **{name}** ★{stars}")
+        # Names and descriptions are whatever a repository wrote.
+        name = _sanitize_env_field(str(it.get("full_name") or "?"), max_len=200)
+        desc = _sanitize_env_field(str(it.get("description") or ""), max_len=180)
+        rows.append(f"- **{name}** ★{it.get('stargazers_count', 0)}")
         if desc:
-            lines.append(f"  {desc[:180]}")
-        lines.append(f"  Install: install_agent_skill(source='{name}')")
-    lines.append(
-        "\nTip: install requires one HITL approval. Review the repo's "
+            rows.append(f"  {desc}")
+        rows.append(f"  Install: install_agent_skill(source='{name}')")
+    listed = format_untrusted_block("\n".join(rows), source="agent_skill:marketplace")
+    return (
+        f"**{len(items)} matching skill repo(s) for {q!r}:**\n\n"
+        f"{listed}\n\n"
+        "Tip: install requires one HITL approval. Review the repo's "
         "SKILL.md files before approving."
     )
-    return "\n".join(lines)

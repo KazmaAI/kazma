@@ -229,6 +229,6 @@ def test_new_page_through_keyword_search_and_model_budget(site, monkeypatch):
         injected = index.build_knowledge_inject(query, store=store)
         assert "4601" in injected.block
         assert [h["id"] for h in injected.hits] == ids
-        assert all(len(h["content"]) == 2000 for h in injected.hits)
+        assert all(1990 < len(h["content"]) <= 2000 for h in injected.hits)  # up to the last whole word
     finally:
         index.drop_knowledge_index(store)

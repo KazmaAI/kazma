@@ -143,10 +143,14 @@ When a part could not be cleared: "I couldn't clear the chat completely. I may s
 
 ### `/compact`
 
-In a chat app, Kazma can shorten the context it uses for your next message.
-It keeps the latest exchange and makes a local note from up to 40 messages
-before it, your newest messages and Kazma's answers first. The note contains
-excerpts, so details can be lost. The command makes no model or tool calls.
+In the web chat and chat apps, `/compact` shortens the context Kazma uses
+for your next message. Your latest question and its answer stay word for
+word, along with any tool results from that exchange. Kazma makes a local
+note from up to 40 earlier messages, giving priority to recent questions
+and answers. The note uses excerpts, so it can leave out details.
+
+Your chat history stays intact. The command makes no model or tool calls
+and never answers the last question again.
 
 **Usage:**
 ```
@@ -158,10 +162,11 @@ excerpts, so details can be lost. The command makes no model or tool calls.
 I shortened the earlier context and kept the latest exchange.
 ```
 
-After `/stop`, you can shorten the chat once work and approvals have ended.
-Kazma also leaves the context as it is if
-there is no earlier exchange or the summary would take as much room or more.
-If Kazma cannot confirm the change, it says so.
+If work or an approval is pending, Kazma asks you to try again when it
+finishes. This also applies after `/stop`. If there is no earlier exchange
+or the note would take as much room or more, Kazma leaves the context
+alone and tells you there is nothing to shorten. If Kazma cannot confirm
+the save, it says so.
 
 **Required permissions:** With Spaces off, none. With Spaces on, see [Permissions](#permissions).
 
@@ -650,7 +655,7 @@ Lists all available commands grouped by category, then points to the Kazma Guide
 • `/steer <text>` — Add context to the running task (applies next step)
 • `/steer! <text>` — Pause the task, inject a requirement, then resume
 • `/abort` or `/stop` — Stop and abandon the running task (won't continue unless re-asked)
-• `/hitl approve` · `/hitl deny` — Answer a pending approval (`/hitl approve_task` — every approval of this task)
+• `/hitl approve <id>` · `/hitl deny <id>` — Answer a card by the id it shows (`/hitl approve_task <id>` — also this task's later local steps, files and the like, until your next message, at most 10 minutes)
 • `/runs` — Running work: what is stalled, failed or waiting for you (`/runs all`, `/runs show <id>`, `/runs act <incident> <action>`)
 
 ⚡ *Capacity & YOLO*

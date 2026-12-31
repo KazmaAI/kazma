@@ -29,11 +29,15 @@ def normalize_fixed_rules(value: Any) -> dict:
         if key not in value:
             continue
         items = value[key]
-        if not isinstance(items, list) or len(items) > 256 or any(
-            not isinstance(v, str) or not 1 <= len(v.strip()) <= 253 for v in items
+        if not isinstance(items, list) or any(
+            not isinstance(v, str) or len(v.strip()) > 253 for v in items
         ):
             raise ValueError(f"X {key} must be a list of up to 256 nonempty strings.")
-        result[key] = [v.strip() for v in items]
+        kept = [v.strip() for v in items if v.strip()]
+        # Only empty lines is a rule nobody filled in. Read as "no words", it would lift the general list.
+        if len(kept) > 256 or (items and not kept):
+            raise ValueError(f"X {key} must be a list of up to 256 nonempty strings.")
+        result[key] = kept
     for word in result.get("words", []):
         if not re.fullmatch(r"\w+", normalize_match(_clean(word))):
             raise ValueError("Each forbidden X word must be a single word without punctuation or signs.")

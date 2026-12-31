@@ -180,6 +180,8 @@ _NOT_A_NOUN = frozenset({"is", "was", "as", "has", "does", "its", "this", "us"})
 _NOT_A_COUNT = frozenset({
     "amount", "author", "boost", "bot", "d", "end", "error", "feature", "id", "library", "location", "mb",
     "member", "model",
+    # A server's address ("{host} ليس", settings.provider_check.missing_server_key): never a count.
+    "host",
     # A Docker container's name ("{container} تشغّل", settings.restore.other_container): never a count.
     "container",
     # A package's name ("{package} مباشرة", packages.advisory.*): never a count.

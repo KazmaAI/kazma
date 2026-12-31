@@ -153,12 +153,14 @@ class FailureInjector:
         return self._injections.get(injection_id)
     
     async def list_injections(self, target: InjectionTarget | None = None) -> list[FailureInjection]:
-        """List all active injections, optionally filtered by target."""
+        """List injections that still work, optionally filtered by target."""
         async with self._lock:
             if target:
                 ids = self._target_injections.get(target, [])
-                return [self._injections[i] for i in ids if i in self._injections]
-            return list(self._injections.values())
+                found = [self._injections[i] for i in ids if i in self._injections]
+            else:
+                found = list(self._injections.values())
+            return [inj for inj in found if not inj.is_expired()]
     
     async def clear_all(self) -> int:
         """Remove all injections. Returns count removed."""
@@ -663,7 +665,7 @@ async def list_predefined_experiments() -> list[dict]:
 
 
 async def list_active_injections() -> list[dict]:
-    """List all currently active fault injections."""
+    """List fault injections that still work. One whose time is over is left out."""
     injector = get_injector()
     injections = await injector.list_injections()
     return [

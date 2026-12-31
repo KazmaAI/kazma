@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -33,6 +34,7 @@ import pytest
 from kazma_core.memory.belief_extractor import extract_beliefs_heuristic
 from kazma_core.memory.own_words import own_words
 from kazma_core.safety.prompt_fence import outside_fences
+from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +124,94 @@ def test_the_route_fences_an_attached_text_file(monkeypatch, _sessions, words, f
     row = [r for r in rows if r.get("role") == "user"][-1]
     assert name_in_file not in row["content"] and "notes.md" in row["content"], row
     assert row["content"] == (f"{words}\n\n[Attached file: notes.md]" if words else "[Attached file: notes.md]")
+
+
+@pytest.fixture
+def upload(tmp_path, monkeypatch):
+    from kazma_gateway.agent_handler import attachments
+    from kazma_ui import chat_attachments, routes_chat_upload
+
+    monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path)
+    monkeypatch.setattr(chat_attachments, "ATTACHMENT_DIR", tmp_path)
+    monkeypatch.setattr(attachments, "_resolve_active_model_vision_capable", lambda: False)
+    monkeypatch.setattr(attachments, "get_parser_registry", lambda: MagicMock(
+        capability_for_extension=lambda suffix: None))
+
+    def send(name, data):
+        return asyncio.run(routes_chat_upload.upload_attachment(UploadFile(io.BytesIO(data), filename=name)))
+
+    return send
+
+
+def test_both_texts_fenced_and_only_names_saved(monkeypatch, _sessions, upload):
+    from kazma_ui.sse_chat import create_sse_chat_router
+
+    state, rows = _send(monkeypatch, "both-files", {
+        "message": "compare", "text_attachment": {"name": "notes.md", "text": FILE_EN},
+        "attachments": [upload("ملاحظات.py", FILE_AR.encode())],
+    })
+    model = _model_user_text(state)
+    for value in ("Pierre", "سارة"):
+        assert value in model and value not in outside_fences(model)
+    assert model.count('source="document_attachment"') == 2
+    assert own_words(model) == "compare"
+    row = [r for r in rows if r.get("role") == "user"][-1]
+    assert row["content"] == "compare\n\n[Attached file: notes.md]\n\n[Attached file: ملاحظات.py]"
+    graph = MagicMock(aget_state=AsyncMock(return_value=None))
+    router = create_sse_chat_router(graph=graph, system_prompt="Test identity.")
+    history = next(r.endpoint for r in router.routes if r.path.endswith("/{session_id}/messages"))
+    assert asyncio.run(history("both-files"))[0]["content"] == row["content"]
+
+
+def test_old_page_marks_more_only_in_model_message(monkeypatch, _sessions):
+    state, rows = _send(monkeypatch, "old-text", {
+        "message": "", "text_attachment": {"name": "old.txt", "text": "س" * 8000 + "tail", "more": True},
+    })
+    model = _model_user_text(state)
+    assert "first 8,000 characters of a longer file" in model
+    assert "س" * 8000 in model and "tail" not in model and "س" not in outside_fences(model)
+    assert rows[-1]["content"] == "[Attached file: old.txt]"
+
+
+@pytest.mark.parametrize("ext", ["txt", "md", "csv", "json", "py", "log"])
+def test_upload_keeps_whole_text_and_counts_fenced_preview(upload, ext):
+    from kazma_gateway.agent_handler.attachments import build_user_content
+    from kazma_ui.chat_attachments import attachments_from_client_payload
+
+    for size in (9000, 200000):
+        for letter, encoding in (("x", "utf-8"), ("س", "utf-8"), ("س", "utf-16")):
+            data = (letter * (size - 1) + "Z").encode(encoding)
+            atts = attachments_from_client_payload([upload("notes." + ext, data)])
+            received = []
+            model = build_user_content("", atts, False, received=received)
+            path = received[0][0]
+            assert Path(path).read_bytes() == data and path in model
+            assert letter * 2000 in model and letter * 2001 not in model
+            assert letter * 10 not in outside_fences(model)
+            assert f"2,000 of {size:,}" in model
+
+
+def test_a_web_page_keeps_its_parser():
+    """The first characters of its source are its head, not its words."""
+    from kazma_gateway.agent_handler.attachments import _text_preview
+    from kazma_gateway.gateway import Attachment
+
+    page = b"<html><head><style>a{}</style></head><body>Hello</body></html>"
+    assert _text_preview(Attachment(kind="file", mime="text/html", filename="page.html", data=page)) is None
+    assert _text_preview(Attachment(kind="file", mime="text/plain", filename="page.txt", data=page)) is not None
+
+
+@pytest.mark.parametrize("name,data", [
+    ("prod.env", b"API_KEY=example"), (".env", b"API_KEY=example"), (".env.local", b"API_KEY=example"),
+    ("notes.txt", "\ufeff\x01\x02".encode("utf-16-le")), ("notes.txt", b"\xe3\xd1\xcd"),
+])
+def test_keys_and_files_that_hold_no_text_give_only_their_place(name, data):
+    from kazma_gateway.agent_handler.attachments import build_user_content
+    from kazma_gateway.gateway import Attachment
+
+    for mime in ("application/octet-stream", "text/plain"):
+        words = build_user_content("read", [Attachment(kind="file", mime=mime, filename=name, data=data)], False)
+        assert name in words and "API_KEY" not in words and "showing" not in words
 
 
 def test_a_stored_row_of_the_old_shape_gives_nothing():

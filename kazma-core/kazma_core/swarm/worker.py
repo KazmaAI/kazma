@@ -57,7 +57,8 @@ def _history_failed(name: str, result: dict[str, Any]) -> bool:
         if text == "\n[exit code: 1]":  # grep found no matches
             return False
         return re.search(r"\n\[exit code: -?[1-9][0-9]*\]\Z", text, re.I) is not None
-    return re.match(r"(?:\[sandbox: [^\n]*\]\n)?\[exit code: -?[1-9]", text, re.I) is not None
+    # Docker's own sandbox line follows the line that says why it took over.
+    return re.match(r"(?:\[sandbox: [^\n]*\]\n){0,2}\[exit code: -?[1-9]", text, re.I) is not None
 
 
 @dataclass
@@ -433,6 +434,23 @@ class InProcessWorker(SwarmWorker):
         """Return the UI-facing worker type label."""
         return "in-process"
 
+    def _pinned_client(self, registry: Any) -> tuple[Any, str | None]:
+        """The client of the provider this worker names, and its model by the
+        name that row has for it (without the client's local routing tag, as
+        for a bare name). No client: the registry looks for one. Blocking."""
+        model, row = self.model or None, self.provider
+        named = registry.split_model_ref(model)[0] if model and ":" in model else ""
+        if named:
+            entry = registry.get_provider(row) if row else None
+            if entry is None:  # none given, or deleted since
+                row, entry = named, registry.get_provider(named) or {}
+            elif not entry.get("enabled", True):
+                # Searching again by reference could override a disabled worker pin.
+                raise RuntimeError("No provider available")
+            if entry.get("enabled", True):
+                model = registry.name_in_row(entry, model, reference=True)
+        return (registry.get_client_by_provider(row, model=model) if row else None), model
+
     def _own_ref(self, registry: Any, client: Any) -> str:
         """The worker's own model as a reference, from the client it runs
         on: its provider row (the client's, else the one the registry built
@@ -455,16 +473,14 @@ class InProcessWorker(SwarmWorker):
                                "pinning its own provider name", self.name, type(exc).__name__)
         return format_ref(provider or self.provider or "", model)
 
-    def _answering_ref(self, response: Any, client: Any) -> str:
+    def _answering_ref(self, response: Any, fallback: str | None) -> str:
         """The model that answered *response* as a reference: the name the
         provider answered with, else the client's model, else the worker's
         own; with the worker's provider when it has one (the resolver finds
         the provider row of a bare name)."""
         from kazma_core.model_refs import format_ref
 
-        model = (str(getattr(response, "model", "") or "").strip()
-                 or str(getattr(client, "model", "") or "").strip()
-                 or str(self.model or "").strip())
+        model = str(getattr(response, "model", "") or "").strip() or str(fallback or "").strip()
         return format_ref(self.provider or "", model)
 
     async def _handoff(
@@ -593,26 +609,22 @@ class InProcessWorker(SwarmWorker):
 
         try:
             from kazma_core.model_registry import get_model_registry
-            registry = get_model_registry()
+            registry = await asyncio.to_thread(get_model_registry)
 
             # Resolve the correct provider for this worker's model.
             # Priority: (1) worker's self.provider, (2) explicit model search
             # across all providers, (3) best-model-for-task when auto-spawned
             # with no model configured, (4) active/default provider fallback.
-            provider = None
-            if self.provider:
-                provider = registry.get_client_by_provider(
-                    self.provider, model=self.model or None
-                )
+            provider, model = await asyncio.to_thread(self._pinned_client, registry)
             if provider is None and self.model:
                 try:
-                    provider = registry.get_model(self.model)
+                    provider = await asyncio.to_thread(registry.get_model, self.model)
                 except Exception:
                     logger.debug(
                         "[InProcessWorker:%s] get_model(%s) failed, falling back to get_client",
                         self.name, self.model, exc_info=True,
                     )
-                    provider = registry.get_client(model=self.model)
+                    provider = await asyncio.to_thread(registry.get_client, model=self.model)
             # (3) Auto-spawned worker with no model configured: classify the task
             # and pick the best AVAILABLE model for that task kind (user-defined
             # task default → heuristic best-match). Falls through to the active
@@ -824,7 +836,7 @@ class InProcessWorker(SwarmWorker):
                     before_call=spending.ask,
                     messages=messages,
                     tools=tool_defs if tool_defs else None,
-                    model=self.model or None,
+                    model=model,
                     max_attempts=3,
                     backoff_base=2.0,
                     thread_id=task_id,
@@ -833,7 +845,8 @@ class InProcessWorker(SwarmWorker):
                 )
                 _note_progress(context, "worker_model_reply")
                 reset_answered_model(answered_token)
-                answered_token = bind_answered_model(self._answering_ref(response, provider))
+                fallback_model = getattr(provider, "model", "") or model
+                answered_token = bind_answered_model(self._answering_ref(response, fallback_model))
 
                 # Accumulate token/cost across all iterations.
                 # Sum ONLY prompt_tokens + completion_tokens — NOT
@@ -1088,7 +1101,7 @@ class InProcessWorker(SwarmWorker):
                         before_call=spending.ask,
                         messages=_final_msgs,
                         tools=None,
-                        model=self.model or None,
+                        model=model,
                         max_attempts=1 if early else 3,
                         frozen_failover=FrozenFailover((), 0) if early else None,
                         backoff_base=2.0,

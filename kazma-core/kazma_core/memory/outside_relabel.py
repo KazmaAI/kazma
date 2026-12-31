@@ -96,7 +96,7 @@ def _from_outside(fact: Any, user_text: str | None, names: list[str]) -> bool | 
     subject, value = str(fact["subject"] or ""), str(fact["object"] or "")
     person = subject == "user" or is_member_entry(subject)
     probe = subject.replace("_", " ") if (value == "user" or is_member_entry(value)) and not person else value
-    if users_words_hold(probe, user_text, names=names):
+    if users_words_hold(probe, user_text, names=names, most=True):  # an old fact cannot be told again
         return None
     return person or value == "user" or is_member_entry(value)
 

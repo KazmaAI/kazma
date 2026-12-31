@@ -586,7 +586,7 @@ def create_sse_chat_router(
                 if g:
                     return g
             except Exception as exc:
-                logger.debug("[SSE] graph_getter failed: %s", exc)
+                logger.debug("[SSE] graph_getter failed (%s)", type(exc).__name__)
         if graph_holder and graph_holder.get("graph"):
             return graph_holder.get("graph")
         return graph
@@ -1009,41 +1009,17 @@ def create_sse_chat_router(
 
         # ── Intercept COMPACT command ──────────────────────────────
         if raw_msg.lower() == "/compact":
-            live_graph = _get_graph()
-            if live_graph:
-                try:
-                    config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
-                    state_obj = await live_graph.aget_state(config)
-                    if state_obj and state_obj.values:
-                        current_values = dict(state_obj.values)
-                        current_values["needs_compaction"] = True
-                        
-                        from kazma_ui.turn_runtime import invoke_turn as _invoke_compact
+            from kazma_ui.thread_compact import compact_checkpoint
 
-                        # Of the state only: the chat's row keeps what was
-                        # said. It used to be replaced by the model's own
-                        # messages -- the base prompt, "About me", recalled
-                        # memory -- without its authors, times and parts.
-                        await _invoke_compact(
-                            live_graph,
-                            current_values,
-                            config,
-                            session_id=getattr(session, "session_id", "") or "",
-                            thread_id=thread_id,
-                            persist=False,
-                            budget=False,
-                        )
-                        confirmation = "🗜️ Context compaction completed successfully! Your conversation history has been summarized and compressed."
-                    else:
-                        confirmation = "🗜️ No conversation history found to compact yet."
-                except Exception as exc:
-                    logger.error("[SSE] failed to compact context: %s", exc)
-                    confirmation = "⚠️ Failed to compact context. (Compaction error)"
-            else:
-                confirmation = "⚠️ Live graph not loaded."
+            config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+            try:
+                result = await compact_checkpoint(_get_graph(), config, thread_id)
+            except Exception as exc:
+                logger.warning("[SSE] /compact failed (%s)", type(exc).__name__)
+                result = "chat.compact_failed"
+            confirmation = _in_page_language(result)
 
-            # Stored, not only streamed: the page reloads into a chat that
-            # says it was compacted.
+            # Keep the transcript as said, including its authors, times and parts.
             await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, confirmation)
 
             async def _compact_generator() -> AsyncGenerator[str, None]:
@@ -1314,9 +1290,12 @@ def create_sse_chat_router(
         # its reply row all carry it, and so does every memory it leaves.
         from kazma_core.agent.turn_identity import new_turn_uid, stamp as _stamp_turn
 
+        from kazma_ui.chat_attachments import attachments_from_client_payload
+
+        atts = await asyncio.to_thread(attachments_from_client_payload, raw_attachments) if raw_attachments else []
         _turn_uid = new_turn_uid()
         _user_row = _reply_sink.authored(_stamp_turn({
-            "role": "user", "content": display_text(user_message, _text_att) if _text_att else user_message,
+            "role": "user", "content": display_text(user_message, _text_att, tuple(a.filename for a in atts)),
             "ts": _ts,
         }, _turn_uid))
         # CRITICAL: persist immediately so restarts keep the sidebar transcript.
@@ -1450,13 +1429,10 @@ def create_sse_chat_router(
         # This mirrors the gateway path (agent_handler/attachments.py) so both
         # transports produce identical OpenAI-compatible content.
         received_files: list = []
-        if raw_attachments and messages:
+        if atts and messages:
             try:
                 from kazma_gateway.agent_handler.attachments import build_user_content
 
-                from kazma_ui.chat_attachments import attachments_from_client_payload
-
-                atts = attachments_from_client_payload(raw_attachments)
                 # to_thread: build_user_content persists + parses documents
                 # synchronously — keep that disk work off the event loop.
                 multimodal_content = await asyncio.to_thread(
@@ -1508,6 +1484,8 @@ def create_sse_chat_router(
             )
         )
         input_state["messages"] = messages
+        input_state["turn_uid"] = _turn_uid
+        input_state["turn_sent_at"] = datetime.fromisoformat(_ts).timestamp()
         # Web has no inbound telegram chat_id. Stamp operator Telegram on
         # `_gateway` so schedule_task captures a deliverable target (the
         # gateway path already writes this block; SSE used not to).
@@ -1526,7 +1504,7 @@ def create_sse_chat_router(
             from kazma_core.agent.turn_input import build_turn_working_memory
 
             _wm = build_turn_working_memory(
-                _user_row["content"],  # names an attached text file
+                display_text(user_message, _text_att),  # uploads are already named below
                 messages=messages,
                 client_attachments=list(raw_attachments or []),
             )

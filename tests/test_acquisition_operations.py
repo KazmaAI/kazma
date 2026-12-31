@@ -58,6 +58,20 @@ def test_readiness_does_not_disclose_configured_search_url_credentials(settings)
     assert 'SearXNG URL configured' in report
 
 
+def test_readiness_reports_actual_crawl_job_limits(settings, monkeypatch):
+    from kazma_core.web_acquire import crawl_jobs
+
+    def msg():
+        return next(c['message'] for c in research_readiness.research_readiness()['checks'] if c['id'] == 'durable_crawls')
+
+    assert (f'{crawl_jobs._MAX_ACTIVE} active jobs, {crawl_jobs._MAX_JOBS} retained, '
+            f'{crawl_jobs._MAX_BYTES // 1024**2}MiB registry cap.') in msg()
+    monkeypatch.setattr(crawl_jobs, '_MAX_ACTIVE', 6)
+    monkeypatch.setattr(crawl_jobs, '_MAX_JOBS', 30)
+    monkeypatch.setattr(crawl_jobs, '_MAX_BYTES', 24 * 1024**2)
+    assert '6 active jobs, 30 retained, 24MiB registry cap.' in msg()
+
+
 @pytest.fixture
 def observed(settings, monkeypatch):
     from kazma_core.web_acquire import accounting, crawl_jobs
