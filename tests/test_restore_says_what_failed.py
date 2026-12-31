@@ -173,6 +173,15 @@ def test_ordinary_abort_replies(chat, monkeypatch, answer):
     assert rewind.call_count == (2 if answer else 0)
 
 
+@pytest.mark.parametrize("step,written", [("kazma_ui.turn_abort._write_abandoned", False),
+                                          ("kazma_core.agent.task_ledger.scrub_ledger_for_forget", True)])
+def test_an_abort_blames_the_history_only_when_it_was_not_written(chat, monkeypatch, step, written):
+    monkeypatch.setattr(step, Mock(side_effect=OSError("away")))
+    answer = _web_abort(chat)
+    assert answer["ok"] is written
+    assert answer.get("warning") == (None if written else t("chat.abort_marker_failed", "en"))
+
+
 def test_stop_keeps_memory(chat, monkeypatch):
     rewind = Mock()
     monkeypatch.setattr("kazma_core.memory.forget._forget_rewound_turns", rewind)

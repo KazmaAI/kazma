@@ -163,6 +163,7 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
     # Cancel the running pump (no-op if no turn is running).
     cancelled = cancel_turn(thread_id) is not None
     answer: dict[str, Any] = {"ok": True, "cancelled": cancelled}
+    written = False
 
     try:
         # Stop the long task before the rewind. The rewind scrubs the ledger
@@ -176,6 +177,7 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
         # The marker and the memory rewind, under the thread's lock.
         if notice := await _write_abandoned(graph_inst, thread_id, asked=asked):
             answer["memory_notice"] = notice
+        written = True
         from kazma_ui.turn_runtime import close_aborted_turn
 
         await close_aborted_turn(thread_id, turn_id)  # never raises
@@ -202,6 +204,7 @@ async def abort_turn(thread_id: str, graph_inst: Any, *, session_id: str = "") -
     except Exception as exc:  # noqa: BLE001 — never fail the HTTP call
         from kazma_ui.i18n import current_language, t
 
-        logger.warning("[SSE] Abort marker write failed thread=%s: %s", thread_id[:12], exc)
-        answer.update(ok=cancelled, warning=t("chat.abort_marker_failed", current_language()))
+        logger.warning("[SSE] Abort of thread=%s failed (marker written: %s): %s", thread_id[:12], written, exc)
+        if not written:
+            answer.update(ok=cancelled, warning=t("chat.abort_marker_failed", current_language()))
     return answer
