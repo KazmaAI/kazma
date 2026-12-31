@@ -625,6 +625,16 @@ def _chat_kept_out(thread: str, tenant_id: str, *, writing: bool = False) -> boo
         return True
 
 
+def _store_kept_out(thread: str, tenant_id: str) -> bool:
+    """:func:`_chat_kept_out` for a store; refused when the user's words don't ask to remember."""
+    asked = _asked_to_remember()
+    if (asked or _origin.get()) and _chat_kept_out(thread, tenant_id, writing=True):
+        return True
+    if not asked:
+        raise RefusedBeforeEffect(_NOT_ASKED_TO_REMEMBER)
+    return False
+
+
 #: What a memory read answers in a chat the user keeps out of memory: such a
 #: chat neither remembers nor recalls (2026-12; live, a chat kept out still
 #: recalled, and a recalled page made its every action ask).
@@ -1233,12 +1243,9 @@ def register_memory_tools(registry: Any) -> None:
     def _memory_store_sync(text: str, metadata: str = "{}") -> str:
         from kazma_core.safety.hitl import get_current_tenant_id
 
-        asked = _asked_to_remember()
         thread, turn = _chat_of_call()
-        if (asked or _origin.get()) and _chat_kept_out(thread, get_current_tenant_id(), writing=True):
+        if _store_kept_out(thread, get_current_tenant_id()):
             return _KEPT_OUT
-        if not asked:
-            raise RefusedBeforeEffect(_NOT_ASKED_TO_REMEMBER)
         try:
             meta = json.loads(metadata) if isinstance(metadata, str) else metadata
         except json.JSONDecodeError:
