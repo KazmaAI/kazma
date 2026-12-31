@@ -70,8 +70,8 @@ def _stored_shape(server):
 
 def pending(manager, server):
     """A previous refusal only applies until the command changes."""
-    requests = getattr(manager, "command_key_requests", None)
-    if isinstance(requests, dict) and (fp := requests.get(server.get("name"))):
+    asked = getattr(manager, "command_key_requests", None)
+    if isinstance(asked, dict) and (fp := asked.get(server.get("name"))):
         if _stored_shape(server) == fp:
             return fp
     return None
