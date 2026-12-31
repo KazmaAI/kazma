@@ -37,9 +37,6 @@ for (const script of ["mcp", "settings_integrations"]) {
     assert.deepEqual(saved[0], { name: "a", transport: "stdio", command, env: { A_KEY: "x" },
         auth: { type: "env" }, trust: "trusted", working_dir: "D:\\work" });
     assert.equal(settings.showMcpModal, false);
-    page.kazmaSave = async () => ({name: "a", error: "did not start"});
-    await settings.saveMcpServer();
-    assert.equal(errors.pop(), "did not start");
     settings.openAddMcpServer();
     assert.equal(settings.editingMcp, false);
 

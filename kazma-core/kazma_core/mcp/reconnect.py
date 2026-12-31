@@ -244,7 +244,7 @@ class MCPReconnector:
             str(c.get("name") or "unnamed"): c
             for c in configured
             if isinstance(c, dict) and server_enabled(c)
-            and c.get("name") not in getattr(self._manager, "stopped", ())
+            and str(c.get("name")) not in getattr(self._manager, "stopped", ())
         }
         errors = dict(getattr(self._manager, "connection_errors", {}) or {})
         connected_names = await asyncio.to_thread(self._connected_names)
@@ -332,6 +332,7 @@ class MCPReconnector:
                     f"Recovered after {st.attempts} retry attempt(s).",
                     "info",
                 )
+                st.alerted = False  # down again is said again
                 if name in owed:
                     await self._mark(name, owed=False)
                 continue

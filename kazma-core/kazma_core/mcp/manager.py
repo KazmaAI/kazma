@@ -907,7 +907,7 @@ class AsyncMCPManager:
                     if existing.connected:
                         total_tools += len(existing.tools)
                         continue
-                    await self._disconnect_locked(name)
+                    await self._disconnect_locked(name, clones=False)
 
                 if lock.retired or self.closed or shutdown.is_shutting_down():
                     continue
@@ -1002,31 +1002,32 @@ class AsyncMCPManager:
                 return_exceptions=True,
             )
 
-    async def disconnect_server(self, name: str, *, edited: bool = False) -> bool:
+    async def disconnect_server(self, name: str, *, edited: bool = False, clones: bool = True) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
 
         Its recorded failure goes too: a server someone stopped is not down,
         and the reconnect sweeper must not start it again.
         """
         self.revisions[name] = self.revisions.get(name, 0) + 1
-        if not edited:  # after a save, why it is down stays said until the next start
+        if not edited:  # otherwise why it is down stays said until the next start
             self.stopped.add(name)
             self._connection_errors.pop(name, None)
             self.command_key_requests.pop(name, None)
         lock = self._locks.pop(name, _StartLock())
         lock.retired = True
-        return await self._disconnect_locked(name, lock.pending)
+        return await self._disconnect_locked(name, lock.pending, clones)
 
-    async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None) -> bool:
+    async def _disconnect_locked(self, name: str, pending: MCPServerHandle | None = None, clones: bool = True) -> bool:
+        """Without *clones*, its processes in other folders and their calls go on."""
         self._server_templates.pop(name, None)
         self._oauth_challenges.pop(name, None)
         handle = self._servers.pop(name, None)
         from kazma_core.workspace.mcp_rebind import record_verified_mcp_binding
 
         record_verified_mcp_binding(self)
-        handles = [self._scoped.pop(k) for k in list(self._scoped) if k[0] == name]
+        handles = [self._scoped.pop(k) for k in list(self._scoped) if clones and k[0] == name]
         handles.extend(h for h in (handle, pending) if h is not None)
-        await asyncio.gather(*(self._close_handle(h) for h in handles))
+        await asyncio.shield(asyncio.gather(*(self._close_handle(h) for h in handles)))  # a cancelled Stop ends them too
         return bool(handles)
 
     async def _close_handle(self, handle: MCPServerHandle) -> None:
@@ -1785,7 +1786,7 @@ class AsyncMCPManager:
 
     async def _connect_stdio(self, name: str, cfg: dict[str, Any]) -> int:
         """Spawn an MCP server as a subprocess and perform the handshake."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[cfg.get("name") or name])
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
         lock = cfg.pop("_start_lock")
         command = cfg.get("command", [])
         if not command:
@@ -1962,7 +1963,7 @@ class AsyncMCPManager:
 
     async def _connect_sse(self, name: str, cfg: dict[str, Any]) -> int:
         """Connect to an MCP server over HTTP SSE."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[cfg.get("name") or name])
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
         lock = cfg.pop("_start_lock")
         url = cfg.get("url", "")
         if not url:
@@ -2309,7 +2310,7 @@ class AsyncMCPManager:
 
     async def _connect_streamable_http(self, name: str, cfg: dict[str, Any]) -> int:
         """Connect to an MCP server over the Streamable HTTP transport."""
-        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[cfg.get("name") or name])
+        cfg = await asyncio.to_thread(self._with_secrets, name, cfg, self._locks[str(cfg.get("name") or name)])
         lock = cfg.pop("_start_lock")
         url = cfg.get("url", "")
         if not url:
@@ -2931,7 +2932,7 @@ class UnifiedToolExecutor:
         """
         if self._mcp is None:
             return False
-        disconnected = await self._mcp.disconnect_server(name)
+        disconnected = await self._mcp.disconnect_server(name, edited=not forget_config, clones=forget_config)
         if forget_config and self._server_configs is not getattr(self._mcp, "_server_templates", None):
             # A manually stopped/deleted workspace-bound server must not be
             # resurrected by the next workspace-switch rebind event.

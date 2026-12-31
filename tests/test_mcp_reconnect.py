@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from kazma_core.mcp.reconnect import (
     BACKOFF_LADDER_S,
     MCPReconnector,
+    _ServerState,
     classify_failure,
 )
 
@@ -190,6 +192,25 @@ async def test_a_change_ends_the_wait_and_an_old_reading_starts_nothing(monkeypa
         ending.setattr("kazma_core.shutdown._shutdown_event", SimpleNamespace(is_set=lambda: True))
         assert await rec.sweep_once() == 0
     assert await rec.sweep_once() == 1 and mgr.attempts["fs"] == 2
+
+
+async def test_a_stop_during_a_retry_is_not_paged(_no_alerts):
+    mgr = FakeManager(errors={"fs": "refused"})
+    mgr.revisions, rec = {}, MCPReconnector(mgr, _cfg("fs"))
+    mgr.connect_from_config = AsyncMock(side_effect=lambda _: mgr.revisions.update(fs=1))
+    rec._state["fs"] = _ServerState(attempts=2)
+    assert await rec.sweep_once() == 0 and mgr.connect_from_config.await_count == 1 and not _no_alerts
+
+
+def test_down_again_is_said_again(_no_alerts):
+    mgr = FakeManager(errors={"fs": "refused"}, recover_after={"fs": 4})
+    rec = MCPReconnector(mgr, _cfg("fs"))
+    for _ in range(4):
+        asyncio.run(rec.sweep_once())
+        rec._state["fs"].next_attempt_at = 0
+    mgr._connected.clear()
+    asyncio.run(rec.sweep_once())
+    assert [key.split(".")[1] for key, _ in _no_alerts] == ["reconnect_failing", "server_recovered", "reconnect_failing"]
 
 
 # ── config changes ────────────────────────────────────────────────────

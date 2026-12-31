@@ -436,16 +436,16 @@ async def live(alerts, monkeypatch):
 
 @pytest.mark.parametrize("action", ["stop", "save", "shutdown", "other"])
 async def test_handshake_can_be_interrupted(live, tmp_path, monkeypatch, action):
-    mgr, release = live.mcp, asyncio.Event()
+    mgr, release, cfg = live.mcp, asyncio.Event(), dict(_NOTES, name=7)
     entered = asyncio.get_running_loop().create_future()
 
     async def pause(handle, *_):
-        if handle.name == "slow":
+        if handle.name == "7" and not entered.done():
             entered.set_result(handle.process)
             await release.wait()
 
     monkeypatch.setattr(mgr, "_notify", pause)
-    start = asyncio.create_task(live.connect_server(dict(_NOTES, name="slow")))
+    start = asyncio.gather(live.connect_server(cfg), live.connect_server(cfg))  # the second one waits
     try:
         child = await asyncio.wait_for(entered, 5)
         async with asyncio.timeout(4):
@@ -454,12 +454,13 @@ async def test_handshake_can_be_interrupted(live, tmp_path, monkeypatch, action)
                 assert await mgr._get_or_spawn_scoped("notes", tmp_path / "folder")
                 assert await mgr.disconnect_server("notes", edited=True)
                 assert await live.connect_server(_NOTES) and await mgr.disconnect_server("notes")
-            await (mgr.shutdown() if action == "shutdown" else mgr.disconnect_server("slow", edited=action == "save"))
+            await (mgr.shutdown() if action == "shutdown" else mgr.disconnect_server("7", edited=action == "save"))
             assert child.returncode is not None
     finally:
         release.set()
-        count = await start
-    assert count == 0 and not mgr._servers and not mgr.connection_errors
+        counts = await start
+    assert counts == [0, 0] and not mgr._servers and not mgr.connection_errors
+    assert await MCPReconnector(mgr, lambda: [cfg]).sweep_once() == (action == "save")
 
 
 async def test_close_with_no_thread_pool():
@@ -508,41 +509,34 @@ async def test_stopped_and_disabled_servers_stay_down(live, tmp_path):
 
 
 @pytest.mark.parametrize("action", ["stop", "save"])
-async def test_folder_processes_follow_stop_and_save(action, live, store, tmp_path, monkeypatch):
-    import httpx
-    cfg = dict(_NOTES, command=[*_NOTES["command"], "${KAZMA_ACTIVE_WORKSPACE}"],
-               env={"TEST_KEY": "fixture-one"}, trust="trusted")
+async def test_folder_processes_end_only_with_stop_and_save(action, live, tmp_path, monkeypatch):
+    cfg = dict(_NOTES, command=[*_NOTES["command"], "${KAZMA_ACTIVE_WORKSPACE}"], trust="trusted")
     monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: tmp_path)
     monkeypatch.setattr("kazma_core.ide.workspace_scope.resolve_workspace_root", lambda: tmp_path / "task")
-    agent = object.__new__(KazmaAgent)
-    agent.tools = live
-    agent.get_mcp_servers_config = lambda: [_stored(store, "notes")]
-    await asyncio.to_thread(_seed, store, cfg)
-    assert (await agent.start_mcp_server("notes"))["status"] == "ok"
-    call = live.mcp.execute_mcp_tool
+    call, sweep = live.mcp.execute_mcp_tool, MCPReconnector(live.mcp, lambda: [cfg]).sweep_once
+    assert await live.connect_server(cfg) == 1
     assert "first" in (await call("notes", "read_note", {}))["content"]
-    children = [h.process for h in (*live.mcp._servers.values(), *live.mcp._scoped.values())]
-    assert len(children) == 2
-    if action == "stop":
-        assert await agent.stop_mcp_server("notes") == {"status": "ok"}
-        assert all(child.returncode is not None for child in children)
-    app = (await asyncio.to_thread(_settings_client, tmp_path, agent)).app
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        saved = await client.post("/api/settings/mcp", json=dict(cfg, env={"TEST_KEY": "fixture-two"}))
-        assert saved.json()["name"] == "notes"
-    assert all(child.returncode is not None for child in children)
-    if action == "save":
-        assert "second" in (await call("notes", "read_note", {}))["content"]
-        assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path / "task", executor=live) == 1
-        child = live.mcp._servers["notes"].process
-        child.terminate()
-        await child.wait()
-        assert await MCPReconnector(live.mcp, agent.get_mcp_servers_config).sweep_once() == 1
-        assert live.mcp._servers["notes"].trust == "trusted"
-        assert "second" in (await call("notes", "read_note", {}))["content"]
-    else:
-        assert await live.mcp._get_or_spawn_scoped("notes", tmp_path / "task") is None
-        assert await MCPReconnector(live.mcp, agent.get_mcp_servers_config).sweep_once() == 0 and not live.mcp._servers
+    (clone,) = (h.process for h in live.mcp._scoped.values())
+    assert await mcp_rebind.rebind_workspace_mcp_servers(tmp_path / "new", executor=live) == 1
+    child = live.mcp._servers["notes"].process
+    child.terminate()
+    await child.wait()
+    assert await sweep() == 1 and live.mcp._servers["notes"].trust == "trusted"
+    assert "first" in (await call("notes", "read_note", {}))["content"] and clone.returncode is None
+    child = live.mcp._servers["notes"].process
+    await live.mcp.disconnect_server("notes", edited=action == "save")
+    assert child.returncode is not None and clone.returncode is not None
+    assert await live.mcp._get_or_spawn_scoped("notes", tmp_path / "task") is None
+    assert await sweep() == (action == "save")
+
+
+async def test_a_cancelled_stop_ends_the_process(live):
+    await live.connect_server(_NOTES)
+    child = live.mcp._servers["notes"].process
+    stop = asyncio.create_task(live.mcp.disconnect_server("notes"))
+    await asyncio.sleep(0)
+    stop.cancel()
+    await asyncio.to_thread(child._proc.wait, 5)
 
 
 # ── a workspace-bound server starts on the active workspace ─────────────
