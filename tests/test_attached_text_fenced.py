@@ -202,13 +202,16 @@ def test_a_web_page_keeps_its_parser():
 
 
 @pytest.mark.parametrize("name,data", [
-    ("prod.env", b"API_KEY=example"), ("notes.txt", "\ufeff\x01\x02".encode("utf-16-le")), ("notes.txt", b"\xe3\xd1\xcd"),
+    ("prod.env", b"API_KEY=example"), (".env", b"API_KEY=example"), (".env.local", b"API_KEY=example"),
+    ("notes.txt", "\ufeff\x01\x02".encode("utf-16-le")), ("notes.txt", b"\xe3\xd1\xcd"),
 ])
 def test_keys_and_files_that_hold_no_text_give_only_their_place(name, data):
-    from kazma_gateway.agent_handler.attachments import _text_preview
+    from kazma_gateway.agent_handler.attachments import build_user_content
     from kazma_gateway.gateway import Attachment
 
-    assert _text_preview(Attachment(kind="file", mime="application/octet-stream", filename=name, data=data)) is None
+    for mime in ("application/octet-stream", "text/plain"):
+        words = build_user_content("read", [Attachment(kind="file", mime=mime, filename=name, data=data)], False)
+        assert name in words and "API_KEY" not in words and "showing" not in words
 
 
 def test_a_stored_row_of_the_old_shape_gives_nothing():

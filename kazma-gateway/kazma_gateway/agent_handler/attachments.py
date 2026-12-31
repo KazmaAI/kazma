@@ -52,6 +52,7 @@ _INLINE_IMAGE_MIMES = frozenset(
 # open them with file_read. Relative to CWD, matching tools/image_gen.py.
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.paths import data_dir as _data_dir
+from kazma_core.store_registry import is_secret_file_name
 
 #: Resolved via paths so KAZMA_DATA_DIR is honoured.
 ATTACHMENT_DIR = _data_dir() / "attachments"
@@ -340,7 +341,10 @@ def _text_preview(att: Attachment) -> tuple[str, int, str] | None:
     data = att.data
     if not data:
         return None
-    if (att.filename or "").rsplit(".", 1)[-1].lower() not in _TEXT_EXTENSIONS and att.mime not in _TEXT_MIMES:
+    name = (att.filename or "").lower()
+    if name.endswith(".env") or is_secret_file_name(name):
+        return None
+    if name.rsplit(".", 1)[-1] not in _TEXT_EXTENSIONS and att.mime not in _TEXT_MIMES:
         return None
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     try:

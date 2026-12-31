@@ -56,6 +56,13 @@ test("two small texts both reach the send even when the first read finishes last
   assert.equal(p.bubbles[0], "one.md, اثنان.py");
 });
 
+test("a file of keys is uploaded, its text never goes with the message", () => {
+  const p = page(), names = [".env", "prod.env", ".env.local"];
+  p.onFileSelected({ target: { files: names.map(n => ({ ...file(n, "API_KEY=example"), type: "text/plain" })) } });
+  assert.equal(p.reads.length, 0);
+  assert.deepEqual(p.uploads.map(u => u.file.name), names);
+});
+
 test("a 9000 character drop uploads the whole original file", async () => {
   const p = page(), long = file("long.log", "ش".repeat(8999) + "Z");
   p.zone.drop({ preventDefault: noop, dataTransfer: { files: [long] } });

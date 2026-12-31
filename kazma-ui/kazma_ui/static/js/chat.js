@@ -2642,6 +2642,8 @@
   var _attachChipSeq = 0; // local ids for in-flight upload chips
 
   function _isTextFile(file) {
+    // A file of keys is uploaded: the model gets its place, never its text.
+    if (/(?:^\.env\.)|(?:\.env$)/i.test(file.name)) return false;
     var allowedTypes = [
       'text/plain', 'text/markdown', 'text/html', 'application/json',
       'text/csv', 'text/x-python', 'text/javascript', 'application/javascript',
@@ -2650,7 +2652,7 @@
     var allowedExts = [
       '.txt', '.md', '.markdown', '.json', '.csv', '.py', '.js', '.ts',
       '.yaml', '.yml', '.xml', '.html', '.css', '.sh', '.sql', '.log',
-      '.toml', '.ini', '.cfg', '.env', '.bash'
+      '.toml', '.ini', '.cfg', '.bash'
     ];
     var ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
     return allowedTypes.indexOf(file.type) !== -1 || allowedExts.indexOf(ext) !== -1;
@@ -2702,8 +2704,7 @@
 
   function attachFile(file) {
     if (!file) return;
-    // Reserve the first position before starting any reads. Only that
-    // position can travel before the uploads in the server's message.
+    // Taken before any read ends: only the first file travels as text.
     var inline = !pendingUploads.length && _isTextFile(file) && file.size <= 1048576;
     var chip = {
       _localId: 'local-' + (++_attachChipSeq), filename: file.name,
@@ -2711,7 +2712,6 @@
     };
     pendingUploads.push(chip);
     renderPendingAttachments();
-
     function finish(error) {
       if (!pendingUploads.includes(chip)) return;
       chip._uploading = false;
@@ -2726,8 +2726,7 @@
       reader.onload = function(evt) {
         if (!pendingUploads.includes(chip)) return;
         var value = evt.target.result;
-        // Count Unicode code points like the server. Whitespace alone is
-        // ignored by the old inline field, so keep it as a file instead.
+        // Code points, as the server counts. Whitespace alone goes as a file.
         if (value.trim() && value.length <= 16000 && Array.from(value).length <= 8000) {
           chip._localId = 'text';
           chip.text = value;
@@ -2739,7 +2738,6 @@
       };
       reader.readAsText(file);
     } else upload();
-
     async function upload() {
       var desc;
       try {
@@ -2784,8 +2782,7 @@
       var clip = e.clipboardData;
       var files = clip && clip.files;
       if (!files || !files.length) return;
-      // Text copied from Excel, Word or a page brings a picture of itself:
-      // the words are what the person pastes.
+      // Words copied from Excel or Word bring a picture of themselves.
       if (Array.from(clip.types || []).includes('text/html') && clip.getData('text/plain')) return;
       e.preventDefault();
       attachFiles(files);
