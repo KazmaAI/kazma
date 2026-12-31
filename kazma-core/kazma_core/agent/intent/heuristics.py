@@ -86,6 +86,102 @@ def _asking_part(text: str) -> str:
     return text
 
 
+_MORE_ORDERS = frozenset(
+    "read open summarise summarize translate explain review check edit correct rewrite print email list "
+    "close sort filter extract download upload verify report describe outline publish test fix update "
+    "inspect tell recommend identify improve revise shorten answer clean search count unzip call book multiply".split()
+)
+#: As often a thing: "the address and email of Ali", "read and write speed".
+_ALSO_A_THING = frozenset("email list test report update answer review print book call count search close run copy draft set use move export".split())
+#: Its Arabic twin: «وضع السوق», «تاريخ ودور الكويت», «شاي وسكر», «مطاعم وغيرها».
+_AR_ALSO_A_THING = frozenset("ضع دور شغل نظم عدل سكر حمل حدث جدول غير".split())
+_TAKES = re.compile(r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b")
+#: To look and then to say something about it is one ask: "read it and tell me the status", «افتح الملف ولخصه».
+#: After such a look only an order that changes, makes or sends something is a second one.
+_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|تقرا|[ات]?فتح|شوف|شيك|دور|[ات]?بحث|راجع|طالع|[ات]?فحص|دقق)")
+_DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|delete|remove|rename|move|copy|upload|download|publish|post"
+                   r"|create|make|add|book|buy|order|call|close|clean|unzip|convert|turn|draft|forward|reply|set|install)\b"
+                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضيف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|قفل|سكر|شغل|ا?نشر|حط|غير)")
+_JOINED_FORMS = {
+    verb + ending + obj for ending in ("", "ي", "وا", "و") for obj in ("", "ه", "ها", "هم", "هما", "هن")
+    for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
+}
+_START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
+_TIME_QUESTION = re.compile(r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
+                            r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b")
+_NARRATION = re.compile(r"^(?:(?:i|we|he|she|they|it) (?:(?!need)\w+ed|was|were|had|went|saw|left|did)|كنت|كنا|كان|كانت)\b")
+_AFTER_MARK = re.compile(r"[ ,،]*(\w+)")
+
+
+def _order(word: str) -> tuple[str, bool]:
+    """Conjunction (if joined) and whether the word can open an order."""
+    if word.isascii():
+        return "", word in _MORE_ORDERS or word in _EN_VERBS
+    joined, form = closed_word(word, _JOINED_FORMS)
+    if form and joined in ("", "و") and joined + form == word:
+        return joined, True
+    joined, verb, _, needs = _verb(word, "")
+    return joined, bool(verb) and not needs
+
+
+def _names_a_thing(word: str, before: str, after: str) -> bool:
+    """Whether an Arabic word that can be "and" with an order is a noun here."""
+    stem = word[1:]
+    if stem not in _AR_ALSO_A_THING:
+        return stem.startswith(("غيره", "دوره"))
+    # An order comes after a finished object: «افتح الملف وشغل البرنامج».
+    told = after in ("ذلك", "كذا") or (stem == "دور" and after not in ("علي", "عن", "لي"))
+    return told or not before.startswith(("ال", "هال"))
+
+
+def _joined_orders(sentence: str) -> bool:
+    if _TIME_QUESTION.match(sentence):
+        return False
+    words = re.findall(r"\w+|[,،]", _START_ORDER.sub("", sentence))
+    if not words or not _order(words[0])[1]:
+        return False
+    aim, looked = False, _LOOKS.match(words[0])  # "how to open and close a file", "a script to fetch a page and save it": one ask
+    for i, word in enumerate(words[1:], 1):
+        before = words[i - 1]
+        aim = aim or (before == "to" and (words[i - 2] == "how" or _order(word)[1]))
+        if before not in ("and", "و") and not word.startswith("و"):
+            continue
+        joined, order = _order(word)
+        if not order or (joined != "و" and before not in ("and", "و")):
+            continue
+        # "Open and close times", "copy and paste shortcut" name one thing.
+        after = words[i + 1] if i + 1 < len(words) else ""
+        if (joined and _names_a_thing(word, before, after)) or (before == "and" and aim):
+            continue
+        # So do "read and write permissions" and "the edit and delete buttons", not "Make a chart and add it".
+        if (before == "and" and i > 2 and words[i - 3] not in (",", "and") and words[i - 2] not in _ALSO_A_THING
+                and _order(words[i - 2])[1] and not (_TAKES.match(words[i - 3]) and _TAKES.match(after))):
+            continue
+        if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING) and not _TAKES.match(after):
+            continue
+        if not looked or _DOES.match(word):
+            return True
+    return False
+
+
+def _sequenced(text: str) -> bool:
+    # A time in a question can stand first, last or inside the event.
+    # Keep ambiguous sequences, especially a second command after a question.
+    about_time = _TIME_QUESTION.match(text) or _NARRATION.match(text)
+    for mark in _THEN_RE.finditer(text):
+        following = _AFTER_MARK.match(text, mark.end())
+        if not following:
+            if not about_time and mark.end() < len(text):
+                return True
+            continue
+        if mark.start() == 0 and _TIME_QUESTION.match(following[1]):
+            continue
+        if about_time and not _order(following[1])[1]:
+            continue
+        return True
+    return False
+
+
 def has_several_asks(text: str) -> bool:
     """True when the message asks for more than one piece of work.
 
@@ -101,7 +197,14 @@ def has_several_asks(text: str) -> bool:
         return False
     # The larger count, never the sum: "1) x" at a line's start is both.
     items = max(len(_LIST_ITEM_RE.findall(t)), len(_INLINE_ITEM_RE.findall(t)))
-    return items >= 2 or bool(_THEN_RE.search(t))
+    if items >= 2:
+        return True
+    body = fold_for_search(t.replace("\n", " ; "))
+    for sentence in _SENTENCE.split(body):
+        s = sentence.strip()
+        if s and (_sequenced(s) or _joined_orders(s)):
+            return True
+    return False
 
 # ─── Format tokens (whole words / extensions only — never docx?) ────────
 
