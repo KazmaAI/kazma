@@ -122,6 +122,16 @@ def test_unknown_skills_are_reported(client, registry, lang, words, monkeypatch)
     assert switches.load_switches() is None
 
 
+def test_the_read_only_copy_keeps_what_is_switched_off(monkeypatch):
+    from kazma_core.settings_snapshot import SnapshotSettings
+
+    copy = SnapshotSettings({"tools.shell_exec.enabled": False, "tools.file_read.enabled": True,
+                             "tools.timeout": 5, "skills.enabled.native:browser_automation": False}, written_at=0)
+    monkeypatch.setattr("kazma_core.config_store._config_store", copy)
+    assert switches.load_switches() == {"native:browser_automation"}
+    assert switches.load_tool_switches() == {"shell_exec"}
+
+
 def test_failed_refresh_keeps_last_read_until_store_changes(monkeypatch):
     from unittest.mock import Mock
 

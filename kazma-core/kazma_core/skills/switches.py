@@ -17,6 +17,7 @@ Agent Skills (``agent-skill:<name>``) keep their own switch in
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import weakref
@@ -101,6 +102,9 @@ def _refresh(category: str) -> _Switches:
         recovering = state.retry_at is not None
     try:
         saved = store.get_category(category)
+        if not any(k.startswith(f"{category}.") for k in saved):  # the read-only start's copy is nested
+            saved = {f"{category}.{a}.{b}": v for a, rest in saved.items() if isinstance(rest, dict)
+                     for b, v in rest.items()}
         prefix, suffix = (_PREFIX, "") if category == _CATEGORY else ("tools.", ".enabled")
         off = {k.removeprefix(prefix).removesuffix(suffix) for k, v in saved.items()
                if k.startswith(prefix) and k.endswith(suffix) and v is False}
@@ -123,7 +127,9 @@ def _refresh(category: str) -> _Switches:
     return state
 
 
-def _cached(category: str) -> _Switches | None:
+def _cached(category: str, *, retry: bool = True) -> _Switches | None:
+    """What this process knows; None when a read is due (*retry* False: only
+    when it never tried one)."""
     from kazma_core.config_store import peek_config_store
 
     store = peek_config_store()
@@ -131,13 +137,20 @@ def _cached(category: str) -> _Switches | None:
         if store is None or _tools_source is None or _tools_source() is not store:
             return None
         state = _tools_off if category == _TOOL_CATEGORY else _skills_off
-        return state if state and not state.due() else None
+        if state and state.due() and (retry or state.retry_at is None):
+            return None
+        return state
 
 
 def _read(category: str) -> _Switches:
     from kazma_core.eventloop import run_where_no_loop
 
-    return _cached(category) or run_where_no_loop(_refresh, category)
+    try:
+        asyncio.get_running_loop()
+        retry = False  # a database that is away must not hold the loop every few seconds
+    except RuntimeError:
+        retry = True
+    return _cached(category, retry=retry) or run_where_no_loop(_refresh, category)
 
 
 def switches_due(name: str, skill_id: str | None) -> bool:
@@ -222,8 +235,9 @@ def switched_off_reason(name: str, skill_id: str | None = None, *, calling: bool
     if calling and (skill_on is None or tool_on is None):
         from kazma_core.language_lock import operator_message
         from kazma_core.safety.hitl import TOOL_TIERS
+        from kazma_core.safety.side_effects import READ_ONLY_ARGUMENTS
 
-        if TOOL_TIERS.get(name) != "read":
+        if TOOL_TIERS.get(name) != "read" or name in READ_ONLY_ARGUMENTS:  # crawl_site can save pages
             return operator_message("skills.switches_refusal")
     return None
 

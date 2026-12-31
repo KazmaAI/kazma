@@ -79,7 +79,7 @@ async def test_failed_first_read_refuses_writes_until_recovery(monkeypatch, capl
     async def clock():
         return "noon"
 
-    for name in ("memory_store", "send_message", "save_proposal"):
+    for name in ("memory_store", "send_message", "save_proposal", "crawl_site"):
         registry.register_function(name, write)
     monkeypatch.setitem(switches._skill_of, "send_message", "native:chat_platform_dispatcher")
     registry.register_function(TOOL, clock)
@@ -90,12 +90,15 @@ async def test_failed_first_read_refuses_writes_until_recovery(monkeypatch, capl
     assert ran == []
     assert result["is_error"] and result["refused"] and "try again" in result["content"].lower()
     now += 4
-    assert "try again" in (await registry.execute("send_message", {}))["content"].lower()
+    for name in ("send_message", "crawl_site"):  # crawl_site reads, and can save what it read
+        assert "try again" in (await registry.execute(name, {}))["content"].lower()
     assert (await registry.execute(TOOL, {}))["content"] == "noon"
     built = await asyncio.to_thread(registry.get_tool_definitions)
     assert _names(await asyncio.to_thread(switches.offered, built)) == set(registry._tools)
     assert reads == [("tools", None), ("skills", None)]
     now += 1
+    assert _names(registry.get_tool_definitions()) == set(registry._tools)
+    assert len(reads) == 2, "a retry held the event loop"
     for name in ("memory_store", "send_message"):
         result = await registry.execute(name, {})
         assert result["refused"] and f"'{name}' is switched off" in result["content"]
