@@ -116,7 +116,7 @@ def _friendly_error(exc: Exception, path: str) -> str:
     return f"Error: Write failed for {path} — {exc}"
 
 
-async def file_write(path: str, content: str) -> str:
+async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str:
     """Write content to a file.
 
     Args:
@@ -138,7 +138,13 @@ async def file_write(path: str, content: str) -> str:
         # The refusal names the grants: settings reads (audit 2026-10-26 AUD-111).
         raise RefusedBeforeEffect(await asyncio.to_thread(denied_message, path, "write", result=access))
 
-    encoded_bytes = content.encode("utf-8")
+    encoding = encoding or "utf-8"
+    try:
+        encoded_bytes = content.encode(encoding)
+    except UnicodeError:
+        raise RefusedBeforeEffect(f"Error: this text cannot be written in {encoding}.") from None
+    except (LookupError, ValueError):  # ValueError: a name with a null character
+        raise RefusedBeforeEffect(f"Error: Python does not know the encoding {encoding}.") from None
     byte_count = len(encoded_bytes)
     if byte_count > _MAX_BYTES:
         raise RefusedBeforeEffect(f"Error: Content exceeds maximum write limit of 8 MB (received {byte_count} bytes).")
@@ -173,14 +179,14 @@ async def file_write(path: str, content: str) -> str:
         # LF file into CRLF on Windows); a new file takes the platform's.
         nl = existing_newline(p)
         if nl is None:
-            write_new_text(p, content)
+            write_new_text(p, content, encoding)
         else:
             rendered = in_newline_style(content, nl)
-            p.write_text(rendered, encoding="utf-8", newline="")
+            p.write_text(rendered, encoding=encoding, newline="")
         if (receipt := editor_receipt.get()) is not None:
             if nl is None:  # write_new_text translates bare LF only for text without CRLF
                 rendered = content if "\r\n" in content else content.replace("\n", os.linesep)
-            receipt["mark"] = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+            receipt["mark"] = hashlib.sha256(rendered.encode(encoding)).hexdigest()
 
     try:
         await asyncio.to_thread(_write_sync)

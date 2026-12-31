@@ -90,10 +90,10 @@ def in_newline_style(text: str, newline: str) -> str:
     return lf.replace("\n", "\r\n") if newline == "\r\n" else lf
 
 
-def write_new_text(path: Path, text: str) -> None:
+def write_new_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     """A new file takes the platform's line endings. Text with CRLF ends is
     written as it is: text mode made them \\r\\r\\n."""
-    path.write_text(text, encoding="utf-8", newline="" if "\r\n" in text else None)
+    path.write_text(text, encoding=encoding, newline="" if "\r\n" in text else None)
 
 
 def read_exact(path: Path, encoding: str = "utf-8") -> str:

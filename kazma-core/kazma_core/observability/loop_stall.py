@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import asyncio
 import faulthandler
+import functools
 import logging
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -54,6 +56,15 @@ DEFAULT_INTERVAL_S = 3.0
 _REDUMP_EVERY_S = 30.0
 
 
+class _NoInstallHome(OSError):
+    """Raised when the install folder cannot be found out."""
+
+
+@functools.cache  # said once
+def _say_home_unknown() -> None:
+    logger.warning("[loop-stall] the install folder cannot be found out: stall reports go to this log")
+
+
 def stall_dump_dir() -> Path:
     """Where stall dumps are written. Always inside the Kazma install."""
     try:
@@ -61,7 +72,8 @@ def stall_dump_dir() -> Path:
 
         d = Path(user_home())
     except Exception:  # noqa: BLE001
-        d = Path.cwd() / ".kazma"
+        _say_home_unknown()
+        raise _NoInstallHome("the install folder cannot be found out") from None
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -111,31 +123,46 @@ def _prune_dumps(folder: Path) -> int:
     return removed
 
 
-def _write_dump(lag_s: float, tag: str, loop_thread_id: int | None = None) -> Path | None:
+def _fill_report(fh: Any, lag_s: float, loop_thread_id: int | None) -> None:
+    fh.write(
+        f"event loop unresponsive for {lag_s:.1f}s\n"
+        f"written {time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
+        f"threads alive: {threading.active_count()}\n"
+        f"{'=' * 70}\n"
+    )
+    try:
+        fh.write(_loop_thread_stack(loop_thread_id))
+    except (RuntimeError, ValueError, AttributeError, OSError):
+        # The all-threads dump below still follows.
+        logger.debug("[loop-stall] loop thread stack unavailable", exc_info=True)
+    fh.flush()
+    # all_threads: the blocked one is the point, and it is not this one.
+    faulthandler.dump_traceback(file=fh, all_threads=True)
+
+
+def _write_dump(lag_s: float, tag: str, loop_thread_id: int | None = None) -> Path | str | None:
     """Dump every thread's stack, the loop's first. Never raises -- this runs during an incident."""
     try:
-        folder = stall_dump_dir()
+        try:
+            folder = stall_dump_dir()
+        except _NoInstallHome:
+            logger.warning("[loop-stall] stall report:\n%s", _report_text(lag_s, loop_thread_id))
+            return "this log"
         path = folder / f"stall-{tag}.txt"
         with path.open("w", encoding="utf-8") as fh:
-            fh.write(
-                f"event loop unresponsive for {lag_s:.1f}s\n"
-                f"written {time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
-                f"threads alive: {threading.active_count()}\n"
-                f"{'=' * 70}\n"
-            )
-            try:
-                fh.write(_loop_thread_stack(loop_thread_id))
-            except (RuntimeError, ValueError, AttributeError, OSError):
-                # The all-threads dump below still follows.
-                logger.debug("[loop-stall] loop thread stack unavailable", exc_info=True)
-            fh.flush()
-            # all_threads: the blocked one is the point, and it is not this one.
-            faulthandler.dump_traceback(file=fh, all_threads=True)
+            _fill_report(fh, lag_s, loop_thread_id)
         _prune_dumps(folder)
         return path
     except Exception:  # noqa: BLE001
         logger.debug("[loop-stall] could not write the dump", exc_info=True)
         return None
+
+
+def _report_text(lag_s: float, loop_thread_id: int | None) -> str:
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as fh:
+        _fill_report(fh, lag_s, loop_thread_id)
+        fh.seek(0)
+        return fh.read()
 
 
 #: The stall-watchdog thread, kept so it is inspectable and not an anonymous

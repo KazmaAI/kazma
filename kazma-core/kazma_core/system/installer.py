@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import subprocess
 import sys
@@ -18,6 +19,10 @@ from kazma_core.security.child_env import tool_child_env
 __all__ = ["ALLOWED_EXTRAS", "ALLOWED_PACKAGES", "asynchronous_install_extra", "asynchronous_install_package"]
 
 logger = logging.getLogger(__name__)
+
+@functools.cache  # said once
+def _say_home_unknown() -> None:
+    logger.warning("[installer] the install folder cannot be found out: the installed parts are kept in the settings only")
 
 # Track active installer tasks to prevent concurrent duplicate installations
 _active_installations: set[str] = set()
@@ -273,7 +278,6 @@ async def _run_install_task(
 def _record_installed_extra(extra: str | None, package_name: str | None) -> None:
     """Append installed extras to ConfigStore + project-home installed_extras.json."""
     import json
-    from pathlib import Path
 
     to_add: list[str] = []
     if extra:
@@ -310,7 +314,8 @@ def _record_installed_extra(extra: str | None, package_name: str | None) -> None
 
         path = installed_extras_path()
     except Exception:
-        path = Path.cwd() / ".kazma" / "installed_extras.json"
+        _say_home_unknown()
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(

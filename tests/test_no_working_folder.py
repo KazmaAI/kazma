@@ -1,0 +1,55 @@
+"""A missing install folder is not replaced by the folder Kazma was started in."""
+from __future__ import annotations
+
+import logging
+
+
+def _no_home() -> None:
+    raise RuntimeError("no install")
+
+
+def _warnings(caplog):
+    return [r for r in caplog.records if r.levelname == "WARNING" and "cannot be found out" in r.getMessage()]
+
+
+def test_a_stall_with_no_install_folder_is_logged(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.chdir(tmp_path)
+    from kazma_core.observability import loop_stall
+
+    loop_stall._say_home_unknown.cache_clear()
+    monkeypatch.setattr("kazma_core.paths.user_home", _no_home)
+    caplog.set_level(logging.INFO)
+    assert loop_stall._write_dump(12.5, "one", None) == "this log"
+    loop_stall._write_dump(13.0, "two", None)
+    assert not (tmp_path / ".kazma").exists() and "unresponsive for 12.5s" in caplog.text
+    assert len(_warnings(caplog)) == 1 and issubclass(loop_stall._NoInstallHome, OSError)
+
+
+def test_installed_parts_stay_in_settings_when_the_folder_is_unknown(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.chdir(tmp_path)
+    from kazma_core.system import installer
+
+    installer._say_home_unknown.cache_clear()
+    monkeypatch.setattr("kazma_core.paths.installed_extras_path", _no_home)
+    installer._record_installed_extra("rag", None)
+    installer._record_installed_extra("web", None)
+    assert "rag" in installer.get_config_store().get("system.installed_extras")
+    assert not (tmp_path / ".kazma").exists() and len(_warnings(caplog)) == 1
+
+
+def test_update_leaves_the_working_folder_alone(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.chdir(tmp_path)
+    planted = tmp_path / ".kazma" / "installed_extras.json"
+    planted.parent.mkdir()
+    planted.write_text('{"extras": ["neo4j"]}\n', encoding="utf-8")
+    from kazma_cli import update as upd
+
+    upd._say_home_unknown.cache_clear()
+    monkeypatch.setattr("kazma_core.paths.installed_extras_path", _no_home)
+    saved: dict = {}
+    monkeypatch.setattr(upd, "_settings", lambda *_a, **k: saved.update(extras=k.get("extras")) or {})
+    assert upd._recorded_extras_file() == []
+    upd.persist_extras(["rag"])
+    upd.persist_extras(["web"])
+    assert planted.read_text(encoding="utf-8") == '{"extras": ["neo4j"]}\n' and saved["extras"] == ["web"]
+    assert len(_warnings(caplog)) == 1
