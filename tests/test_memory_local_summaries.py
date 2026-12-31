@@ -25,6 +25,10 @@ def _topic(mem, marks, chat="orchid", tenant="default"):
             "INSERT INTO episodes(id,tenant_id,session_id,turn_number,created_at,user_text,local_model) "
             "VALUES (?,?,?,?,?,?,?)", (tenant + chat + str(n), tenant, chat, n, WEEK[1] + 45000 + n,
                                        f"{chat} garden design stage {n}", HOME if mark == "L" else None))
+    if chat == "z":
+        # A projected copy keeps the original turn's id across chats.
+        mem.db.execute("UPDATE episodes SET metadata_json=? WHERE turn_number=1 AND tenant_id=?",
+                       (json.dumps({"source": "dual_write_mirror", "turn_uid": "orchid-1"}), tenant))
     mem.db.commit()
 
 
