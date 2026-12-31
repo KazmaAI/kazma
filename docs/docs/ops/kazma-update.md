@@ -76,10 +76,11 @@ names (since 2026-11-14).
   and the update says so. A file inside a wheel that is not exact pins stops
   the update.
 
-On git and source installs, an update also removes the packages that only the
-older version used, and names them. The first update only records what is
-installed. A package stays when `uv.lock` lists it, another installed package
-needs it, you changed its version, or you installed it by name after that record.
+On git and source installs with uv, an update also removes the packages that
+only the older version used, and names them. The first update only records what
+is installed. A package stays when `uv.lock` lists it, another installed package
+needs it, or you added it or changed its version yourself. If you need one that
+an update removed, install it again: later updates leave it alone.
 
 When a security advisory is fixed, the fixed release becomes Kazma's minimum
 in `pyproject.toml` and the lock moves with it, so the next update installs

@@ -45,16 +45,16 @@ class _Machine:
         if cmd[0] == "uv" and not self.uv:
             raise FileNotFoundError("uv")
         if "uninstall" in cmd:
-            for name in cmd[cmd.index("-y" if "-y" in cmd else sys.executable) + 1:]:
+            for name in cmd[cmd.index(sys.executable) + 1:]:
                 del self.installed[name]
             failed = self.failure == "uninstall"
         elif update._WHOLE_PROBE in cmd:
-            failed = self.failure == "before" or self.failure == "import" and "wcmatch" not in self.installed
+            failed = self.failure == "before" or self.failure in ("import", "gone") and "wcmatch" not in self.installed
         elif "--no-deps" in cmd:
-            for pin in cmd[cmd.index("--no-deps") + 1:]:
+            failed = self.failure == "gone"
+            for pin in [] if failed else cmd[cmd.index("--no-deps") + 1:]:
                 name, version = pin.split("==")
                 self.installed[name] = metadata.PathDistribution(self.prefix / f"{name}-{version}.dist-info")
-            failed = False
         else:
             failed = self.failure == "install"
         return subprocess.CompletedProcess(cmd, int(failed), "", "fake error" if failed else "")
@@ -136,15 +136,22 @@ def test_a_mark_the_update_itself_made_keeps_nothing(machine, installer, goes):
     assert ("zope-interface" not in machine.installed) is goes
 
 
-def test_protected_parts_and_pip_reinstall(machine, capsys):
-    machine.uv = False
+def test_an_update_whose_clean_up_broke_kazma_says_so(machine, capsys):
+    machine.update(*machine.installed)
+    machine.write_lock("e2b")
+    machine.failure = "gone"
+    assert not update._reinstall_local(str(machine.root))
+    assert "so did restoring bracex==2.0, wcmatch==10.1" in capsys.readouterr().out
+
+
+def test_protected_parts_and_one_package(machine, capsys):
     for name in ("kazma", "kazma-core", "pip", "wheel", "setuptools", "uv"):
         machine.add(name)
     machine.update(*machine.installed)
     machine.write_lock("e2b", "bracex")
     update.run(["--reinstall", "-y"])
     assert [cmd for cmd in machine.calls if "uninstall" in cmd] == [
-        [sys.executable, "-P", "-m", "pip", "uninstall", "-y", "wcmatch"]]
+        ["uv", "pip", "uninstall", "--python", sys.executable, "wcmatch"]]
     assert "Removed 1 package that only" in capsys.readouterr().out
 
 
@@ -158,7 +165,7 @@ def test_first_record_is_only_installed_lock_entries(machine, damage):
 
 
 @pytest.mark.parametrize("why", ["missing", "invalid", "empty", "stale", "server", "install", "before", "check",
-                                 "metadata", "write"])
+                                 "metadata", "write", "no uv"])
 def test_no_cleanup_or_record_change(machine, why, monkeypatch):
     machine.update(*machine.installed)
     old = machine.record.read_bytes()
@@ -176,6 +183,7 @@ def test_no_cleanup_or_record_change(machine, why, monkeypatch):
         machine.add("unknown", requires="???")
     if why == "write":
         monkeypatch.setattr(atomic_files, "replace_shared", mock.Mock(side_effect=PermissionError("read only")))
+    machine.uv = why != "no uv"
     if why == "check":
         update.run(["--check", "--reinstall", "-y"])
         assert not machine.calls

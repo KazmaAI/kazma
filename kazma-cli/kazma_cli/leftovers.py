@@ -89,7 +89,7 @@ def plan(root: Path) -> _Plan:
             packages[name] = dist.version
             if _requested(dist, name, set()):
                 marks.append(name)
-        elif (name in old and old[name] == dist.version and name not in kept
+        elif (name in old and old[name] == dist.version and kept.get(name) != dist.version
               and name not in {"kazma", "pip", "setuptools", "wheel", "uv"}
               and not name.startswith("kazma-") and not _requested(dist, name, marked)):
             candidates[name] = old[name]
