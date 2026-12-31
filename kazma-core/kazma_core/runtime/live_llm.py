@@ -131,12 +131,12 @@ def url_is_local(url: str) -> bool:
 def url_needs_no_key(url: str) -> bool:
     """True where a model server may be called without a key, its tokens free
     (``kazma_core.model_prices``): on this computer or its network, and the
-    owner's Ollama (port 11434) or LM Studio (by its host name) on a rented
-    machine. Where the text goes is :func:`url_is_local`'s to say."""
+    owner's Ollama (port 11434) or LM Studio (by its name in the address) on a
+    rented machine. Where the text goes is :func:`url_is_local`'s to say."""
     from kazma_core.url_utils import dialled
 
     host, port = dialled(url)
-    return url_is_local(url) or bool(host) and (port == 11434 or "lmstudio" in host or "lm-studio" in host)
+    return url_is_local(url) or bool(host) and (port == 11434 or "lmstudio" in url.lower() or "lm-studio" in url.lower())
 
 
 def url_is_cloud(url: str) -> bool:

@@ -180,7 +180,7 @@ addresses (`169.254.169.254`, Alibaba Cloud's `100.100.100.200`) never count
 as yours.
 
 Only the host in the address counts. An Ollama (port 11434) or LM Studio
-(`lmstudio` in its host name) on a rented server needs no key either, but it
+(`lmstudio` in its address) on a rented server needs no key either, but it
 isn't on your network: what Kazma keeps on your network isn't sent there.
 
 **An address is used as you give it** when it already names a version

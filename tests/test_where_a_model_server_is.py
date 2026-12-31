@@ -32,7 +32,7 @@ ELSEWHERE = [
     "https://my-localhost.example.com", "https://api\u3002example\u3002com/v1", "https://api.deepseek.com/v1", "https://8.8.8.8", "",
     "https://[invalid", "https://api%2eexample/v1", "https://api.example.com\\.local/v1",
 ]
-RENTED = ["http://8.8.8.8:11434/v1", "https://ollama.example.com:11434", "https://lmstudio.example.com/v1"]
+RENTED = ["http://8.8.8.8:11434/v1", "https://ollama.example.com:11434", "https://lmstudio.example.com/v1", "https://models.example.org/LMStudio/v1"]
 
 
 @pytest.fixture
