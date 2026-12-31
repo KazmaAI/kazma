@@ -1,13 +1,11 @@
 """Automatic shortening must survive the next web turn and its full transcript."""
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kazma_core.agent.semantic_compact import semantic_compact_messages
-from kazma_core.agent.turn_identity import COMPACTED, KEY
+from kazma_core.agent.turn_identity import COMPACTED
 from kazma_core.agent.turn_input import build_turn_messages
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.safety.prompt_fence import whole_fences
@@ -20,7 +18,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from tests._no_models import finish_turn_memory
 from tests.test_long_runs_stage2d_safety_and_acceptance import _build_real_graph, _FakeResp, _TC
-from tests.test_memory_rewind import _graph, mem as mem
+from tests.test_memory_rewind import _graph
 from tests.test_task_confirmation import runtime as runtime
 from tests.test_web_compact import CONFIG, THREAD, _said
 
@@ -128,7 +126,7 @@ async def test_mark_stays_private_and_real_gaps_still_win(monkeypatch, notes):
         assert ("question 12" in questions) == gap
 
 
-async def test_one_note_even_when_trim_evicts_the_old_anchor():
+async def test_one_note_even_when_trim_evicts_the_old_anchor(monkeypatch):
     first = await semantic_compact_messages(_said(4), max_tokens=300)
     assert "question 1" in str(first)
     padding = [{"role": "system", "content": str(i)} for i in range(5)]
@@ -138,6 +136,11 @@ async def test_one_note_even_when_trim_evicts_the_old_anchor():
                  and whole_fences(m["content"], source="compaction")]
         assert len(notes) == 1
         assert notes[0].count("question 1") == 1 and "question 6" in notes[0]
+    monkeypatch.setenv("KAZMA_SEMANTIC_COMPACT", "0")
+    base = {"role": "system", "content": "You are Kazma."}
+    again = await semantic_compact_messages([base, *first, *padding, *_said(6, 4)], max_tokens=600)
+    assert not whole_fences(again[0]["content"], source="compaction") and base in again
+    assert sum("question 1" in m["content"] for m in again) == 1
 
 
 async def test_repeated_words_still_count_as_dropped_turns():
@@ -147,33 +150,3 @@ async def test_repeated_words_still_count_as_dropped_turns():
     assert len(saved) < len(rows)
     assert sum(bool(m.get(COMPACTED)) for m in saved) == 1
     assert not model.calls
-
-
-@pytest.mark.parametrize("whole", [False, True])
-def test_forget_removes_words_from_automatic_note(mem, whole):
-    from kazma_core.memory import forget
-    from kazma_core.memory.dual_write import mirror_episode
-
-    rows = _said(4)
-    question = rows[2]["content"] = "quokkahaven office"
-    eid = mirror_episode(session_id=THREAD, turn_number=2, user_text=question,
-                         assistant_text="Lisbon", metadata={KEY: rows[2][KEY]})
-    assert eid
-    graph = _graph()
-    saved = asyncio.run(semantic_compact_messages(rows, max_tokens=300))
-    assert any(question in m["content"] and m["role"] == "system" for m in saved)
-    asyncio.run(graph.ainvoke({"messages": saved}, CONFIG))
-
-    def follow(transcript):
-        return asyncio.run(build_turn_messages(graph, CONFIG, user_text="next", fallback_history=transcript))
-
-    assert question in str(follow(rows))
-    if whole:
-        assert forget.forget_chat(THREAD, tenant_id="default")["ok"]
-    else:
-        assert forget.forget_episode(eid, tenant_id="default")["ok"]
-    assert question not in str(follow(rows))
-    recovered = follow(rows + _said(1, 4))
-    assert question not in str(recovered) and "question 4" in str(recovered)
-    asyncio.run(graph.ainvoke({"messages": recovered}, CONFIG))
-    assert question not in str(follow(rows + _said(2, 4)))

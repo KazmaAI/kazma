@@ -11,15 +11,13 @@ Kill-switch: ``KAZMA_SEMANTIC_COMPACT=0``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import re
-import sqlite3
 from collections import Counter
 from typing import Any
 
-from kazma_core.agent.turn_identity import COMPACTED, uid_of
+from kazma_core.agent.turn_identity import COMPACTED
 from kazma_core.safety.prompt_fence import fenced_parts, format_untrusted_block
 
 __all__ = [
@@ -29,7 +27,6 @@ __all__ = [
     "finish_trim",
     "heuristic_dropped_summary",
     "inject_summary_of_dropped",
-    "kept_after_forget",
     "semantic_compact_enabled",
     "semantic_compact_messages",
 ]
@@ -205,58 +202,20 @@ def _mark_question(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return messages
 
 
-async def kept_after_forget(
-    config: dict[str, Any], messages: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """A summary cannot separate one source turn from the rest. Discard it
-    after a forget, retaining the boundary so the page cannot undo the trim."""
-    thread = (config.get("configurable") or {}).get("thread_id")
-    if not thread:
-        return messages
-    from kazma_core.agent.steer import is_question
-    from kazma_core.memory import forget
-    from kazma_core.memory.consolidator import message_text
-    from kazma_core.spaces.scope import NoSpaceBound, require_space_id
-
-    def read():
-        tenant = require_space_id()
-        keys = forget.chat_keys(thread, tenant_id=tenant)
-        whole, turns = forget.forgotten_in_chat(tenant, keys)
-        ids = forget.forgotten_uids_in_chat(tenant, keys)[0] if turns else set()
-        return whole, turns, ids
-
-    try:
-        whole, turns, ids = await asyncio.to_thread(read)
-    except (sqlite3.Error, OSError, NoSpaceBound):
-        logger.warning("Cannot check shortened history against the forget ledger", exc_info=True)
-        return _mark_question(messages[-1:])
-    if not whole and not turns:
-        return messages
-
-    # The selected history can also be the transcript after a genuine gap.
-    # Never filter the incoming question, even if its words repeat an old one.
-    kept = []
-    hidden = False
-    for m in messages[:-1]:
-        if is_question(m):
-            uid = uid_of(m)
-            hidden = uid in ids if uid else forget.held_question(turns, message_text(m.get("content")))
-        if not hidden and not _note_text(m):
-            kept.append(m)
-    return _mark_question([*kept, messages[-1]])
-
-
 async def finish_trim(
     before: list[dict[str, Any]], after: list[dict[str, Any]], *, llm: Any,
 ) -> list[dict[str, Any]]:
-    """Both automatic paths keep the boundary even with summaries turned off."""
-    if semantic_compact_enabled():
-        return await inject_summary_of_dropped(before, after, llm=llm)
+    """What a trim kept, with the mark the next turn goes on from
+    (``turn_input._comparable``): on the note, or with summaries off on the
+    oldest question kept. Nothing dropped, no mark."""
     if not _dropped_conversation(before, after):
         return after
-    # The system anchor limit can evict even a previously saved summary.
+    if semantic_compact_enabled():
+        return await inject_summary_of_dropped(before, after, llm=llm)
+    # The cap on system messages can take an earlier note away: it stays.
     notes = [m for m in before if _note_text(m) and m not in after]
-    kept = [*notes, *after]
+    at = int(bool(after) and after[0].get("role") == "system")
+    kept = [*after[:at], *notes, *after[at:]]
     return kept if any(m.get(COMPACTED) for m in kept) else _mark_question(kept)
 
 

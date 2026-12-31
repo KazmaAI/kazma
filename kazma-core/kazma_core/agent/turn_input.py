@@ -1895,7 +1895,7 @@ async def build_turn_messages(
                 out = [*to_prepend, *out]
 
     from kazma_core.agent.message_authors import stamp_author
-    from kazma_core.agent.turn_identity import COMPACTED, stamp
+    from kazma_core.agent.turn_identity import stamp
 
     incoming = stamp_author(stamp({"role": "user", "content": user_text}, turn_uid))
     if out and same_user_turn(out[-1], incoming):
@@ -1903,8 +1903,4 @@ async def build_turn_messages(
         out[-1] = dict(out[-1])
     else:
         out.append(incoming)
-    if any(m.get(COMPACTED) for m in ckpt):
-        from kazma_core.agent.semantic_compact import kept_after_forget
-
-        return await kept_after_forget(config, out)
     return out
