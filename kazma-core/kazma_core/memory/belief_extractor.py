@@ -1525,8 +1525,8 @@ def _about_a_person(clean: dict[str, Any]) -> tuple[bool, str]:
     return _person(subject) or _person(value), probe
 
 
-def _event_is_theirs(value: str, user_text: str, *before: str) -> bool:
-    """Whether an event that Kazma's reply holds may still be the person's:
+def _may_be_told(value: str, user_text: str, *before: str) -> bool:
+    """Whether what Kazma's reply holds may still be what the person told:
     their message tells something, which the reply can put in other words
     ("I ran 42 km": "a marathon"), or this turn or the one *before* names it."""
     from kazma_core.memory.clause_subject import _TOKEN_RE, asserted
@@ -1556,14 +1556,15 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     this turn's (*answer_text*) or the turn before's (*previous*: its message
     and reply; ``outside_source.text_holds``). A value neither holds is the
     model's reading of the user's own words ("I'm diabetic": diabetes), filed
-    as before. An event that this turn's reply holds is asked
-    :func:`_event_is_theirs` ("Where did I travel?" "You visited Rome." tells
-    none). Asked on a turn that read no outside text (a stamped turn is
+    as before. An event, or a fact about another member, that this turn's
+    reply holds is asked :func:`_may_be_told` ("Where did I travel?" "You
+    visited Rome." tells none). Asked on a turn that read no outside text (a stamped turn is
     :func:`_outside_method`'s); the quick pass reads the user's words only,
     and is not asked."""
     from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.outside_source import text_holds, users_words_hold
     from kazma_core.memory.provenance import LLM_INFERRED
+    from kazma_core.memory.speakers import is_member_entry
 
     if method != LLM_INFERRED or clean.get("ended"):
         return method
@@ -1571,8 +1572,9 @@ def _said_by_the_user(clean: dict[str, Any], method: str, user_text: str, stats:
     if not about:
         return method
     before, before_answer = previous or ("", "")
-    if clean.get("event") or (clean.get("predicate_type") == "set" and is_event_name(clean["predicate"])):
-        if not text_holds(probe, answer_text, names=names) or _event_is_theirs(probe, user_text, before, before_answer):
+    if (clean.get("event") or (clean.get("predicate_type") == "set" and is_event_name(clean["predicate"]))
+            or is_member_entry(clean["subject"]) or is_member_entry(clean["object"])):
+        if not text_holds(probe, answer_text, names=names) or _may_be_told(probe, user_text, before, before_answer):
             return method
     else:
         if any(users_words_hold(probe, text, names=names, most=True) for text in (user_text, before)):
@@ -1897,6 +1899,17 @@ def _source_checks(clean: dict[str, Any], people: Any, filed: str | None) -> tup
     return ({},)
 
 
+def _retold(clean: dict[str, Any], user_text: str, people: Any) -> bool:
+    """Whether the message names the member *clean* is about and may tell the
+    fact in the other alphabet: "سارة ساكنة في الدوحة", read as "Doha"."""
+    from kazma_core.memory.held_facts import _in_another_alphabet
+    from kazma_core.memory.speakers import entry_id
+
+    own = own_words(user_text)
+    return (any(entry_id(a) in (clean["subject"], clean["object"]) for a in people.named_in(own))
+            and _in_another_alphabet(_about_a_person(clean)[1], own))
+
+
 def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_by: str | None, user_text: str,
            now: float | None, held: list[dict[str, Any]] | None, stats: dict[str, Any],
            outside: list[str] | None = None, answer_text: str | None = None,
@@ -1916,7 +1929,7 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     from kazma_core.memory import fact_days
     from kazma_core.memory.event_text import is_event_name
     from kazma_core.memory.fact_names import users_predicate
-    from kazma_core.memory.outside_source import holds_outside, users_words_hold
+    from kazma_core.memory.outside_source import OUTSIDE_TEXT, holds_outside, users_words_hold
     from kazma_core.memory.speakers import is_member_entry
 
     names = people.all_names()
@@ -1924,18 +1937,19 @@ def _filed(clean: dict[str, Any], named: str, method: str, *, people: Any, said_
     checks = _source_checks(clean, people, filed)
     if not (_answers_where(clean, user_text, previous) and users_words_hold(clean["object"], user_text, names=names)):
         for fields in checks:
-            method = _outside_method(clean | fields, method, user_text, stats, outside, names=names)
+            method = (_outside_method(clean | fields, method, user_text, stats, outside, names=names)
+                      or (OUTSIDE_TEXT if _retold(clean | fields, user_text, people) else None))
             if method is None:
                 return None
     _read_days(clean, now or None, user_text)  # 0: told at no known time
+    if clean.get("denied_event"):
+        return None
     if not outside and not holds_outside(user_text):
         for fields in checks:
             method = _said_by_the_user(clean | fields, method, user_text, stats, names, answer_text=answer_text,
                                        previous=previous)
             if method is None:
                 return None
-    if clean.get("denied_event"):
-        return None
     clean["told_at"] = now
     clean["said_on"] = said_on_iso(time.time() if now is None else now, _turn_zone())
     pasted_day = bool(user_text) and _the_users_day(clean, user_text)

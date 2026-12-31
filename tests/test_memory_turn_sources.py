@@ -120,6 +120,19 @@ def test_members_keep_the_speakers_spelling_and_source(mem, team, page, method, 
     assert mem.facts("subject", "predicate", "object", "extraction_method") == [("member_s", "lives_in", written, label)]
 
 
+@pytest.mark.parametrize(("subject", "predicate", "value", "message", "reply", "page"), [
+    ("Sara", "has_condition", "diabetes", "Sara is diabetic", "Noted: Sara has diabetes.", False),
+    ("سارة", "has_condition", "السكري", "سارة مريضة سكر", "سأتذكر أن سارة عندها السكري.", False),
+    ("Acme", "employs", "Sara", "My wife works at Acme", "Sara works at Acme, noted.", False),
+    ("Acme", "employs", "Omar", "Acme hired me", "Congratulations, Omar!", False),
+    ("Sara", "lives_in", "Doha", "سارة ساكنة في الدوحة", "تمام", True),
+    ("Acme", "employs", "Sara", "سارة تشتغل في أكمي", "تمام", True),
+])
+def test_what_a_member_tells_is_kept(mem, team, subject, predicate, value, message, reply, page):
+    _tell(mem, event(predicate, value, None, subject=subject), message, reply, page=page)
+    assert mem.facts("object", "extraction_method") == [(value, "outside_text" if page else "llm_inferred")]
+
+
 @pytest.mark.parametrize("page", [False, True])
 @pytest.mark.parametrize(("company", "name", "message"), [
     ("Acme", "Sara", "Acme employs Sara"), ("أكمي", "سارة", "أكمي توظف سارة"),
