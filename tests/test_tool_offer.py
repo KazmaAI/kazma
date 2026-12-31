@@ -181,6 +181,56 @@ def test_a_plain_message_needs_no_family(text):
     assert families_named(text) == set()
 
 
+#: What a message names. A short word counts as a word of its own, with what Arabic writes onto it.
+ARABIC_WORDS = (
+    ("جيت من الدوام", ""),  # 'I came'
+    ("كم جيت متأخر؟", ""),  # 'I came'
+    ("سو جيت بوش للفرع", "code"),
+    ("جيت هاب", "github"),
+    ("اشتريت تاكسي", ""),  # اكس inside it
+    ("وصلني فاكس الصبح", ""),  # اكس inside it
+    ("تغريدة على إكس", "x"),
+    ("سوي لي ملف اكسل", "office"),  # Excel, not X
+    ("هل مررت بالجسر اليوم؟", ""),  # سر inside it
+    ("كسر يدي", ""),
+    ("السر في الطبخ", "vault"),
+    ("الرقم السري", ""),
+    ("وصلت المنصورة أمس", ""),  # صور inside it
+    ("طلب رسمي", ""),  # official, not a drawing
+    ("ارسميها لي", "media"),
+    ("عدل صورتي", "media"),
+    ("الغدا جاهز", ""),  # lunch
+    ("ذكرني غدًا", "scheduled"),
+    ("هل تذكرني بكرة؟", "scheduled"),
+    ("أعمال البيت كثيرة", ""),  # عمال inside it
+    ("الإنسان يتعلم", ""),  # انس inside it
+    ("أنس وصل", ""),  # a name
+    ("لا أنسى الموعد", "calendar"),  # 'I forget'
+    ("إنسي الموضوع", "memory_admin"),
+    ("جهاز التبريد خربان", ""),  # بريد inside it
+    ("شيك على بريدي", "mail"),
+    ("أرسليه لعلي", "messaging"),
+    ("سأرسلها لك", "messaging"),
+    ("ممكن تترجم النص؟", "arabic_tools"),
+    ("شكّل النص", "arabic_tools"),
+    ("بشكل عام شكله متعب", ""),
+    ("حوّل الملف", "office"),
+    ("سؤال حول قسم المبيعات", ""),
+    ("قريت فرعون", ""),  # فرع inside it
+    ("افحص هالكود", "code"),
+    ("شغل سكربت بايثون", "code"),
+    ("راجع الريبو", "code"),
+    ("قاعدة البيانات طاحت", "database"),
+    ("أحتاج مقارنة", "research"),
+    ("اكتب تقريرا مفصلا", "office"),
+)
+
+
+@pytest.mark.parametrize(("text", "family"), ARABIC_WORDS)
+def test_an_arabic_word_counts_only_as_a_word(text, family):
+    assert families_named(text) == ({family} if family else set())
+
+
 # ── what a call is offered ────────────────────────────────────────────────
 
 

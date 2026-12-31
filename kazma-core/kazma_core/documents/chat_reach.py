@@ -33,6 +33,8 @@ import logging
 import re
 from typing import Any
 
+from kazma_core.documents.arabic import fold_for_search
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -64,12 +66,30 @@ _MY_DOCUMENTS_EN = re.compile(
 )
 
 #: Arabic: plain substrings (a word takes prefixes such as ال، و، ب، ف).
+#: ``وثائقي`` is matched separately so a documentary film/show never triggers the library.
 _MY_DOCUMENTS_AR: tuple[str, ...] = (
-    "مستندي", "مستنداتي", "وثيقتي", "وثائقي", "ملفي", "ملفاتي",
+    "مستندي", "مستنداتي", "وثيقتي", "ملفي", "ملفاتي",
     "رفعته", "رفعتها", "رفعتهم", "رفعتلك", "رفعت لك", "اللي رفعت", "الي رفعت", "الذي رفعت", "التي رفعت",
     "المرفوع", "المرفوعة", "المرفوعه", "صفحة المستندات", "مكتبة المستندات",
     "نزلته", "حملته", "حمّلته", "أرفقته", "ارفقته",
 )
+_DOCUMENTARY_PREFIX_AR: tuple[str, ...] = ("وال", "فال", "بال", "كال", "ولل", "ال", "لل", "و", "ف", "ب", "ل", "ك")
+_DOCUMENTARY_MEDIA_AR: tuple[str, ...] = ("فيلم", "برنامج", "مسلسل", "سلسله", "قناه", "افلام", "برامج")
+_DOCUMENTARY_MEDIA_RE = re.compile(
+    r"(?<!\w)(?:" + "|".join(_DOCUMENTARY_PREFIX_AR) + r")?(?:" + "|".join(_DOCUMENTARY_MEDIA_AR) + r")$"
+)
+_MY_DOCS_LEAD_AR: tuple[str, ...] = ("و", "ف", "ب", "ل", "ك")
+_MY_DOCS_WORD_RE = re.compile(r"(?<!\w)(?:" + "|".join(_MY_DOCS_LEAD_AR) + r")?وثايقي(?!\w)")
+
+
+def _names_my_docs_word_ar(text: str) -> bool:
+    """True when folded *text* uses ``وثائقي`` as "my documents", not a documentary."""
+    folded = fold_for_search(text)
+    for match in _MY_DOCS_WORD_RE.finditer(folded):
+        before = folded[max(0, match.start() - 32):match.start()].rstrip()
+        if not _DOCUMENTARY_MEDIA_RE.search(before):
+            return True
+    return False
 
 @functools.cache
 def _file_name_pattern() -> re.Pattern[str]:
@@ -87,7 +107,11 @@ def names_my_documents(text: str) -> bool:
     t = str(text or "")
     if not t.strip():
         return False
-    return bool(_MY_DOCUMENTS_EN.search(t)) or any(w in t for w in _MY_DOCUMENTS_AR)
+    return (
+        bool(_MY_DOCUMENTS_EN.search(t))
+        or any(item in t for item in _MY_DOCUMENTS_AR)
+        or _names_my_docs_word_ar(t)
+    )
 
 
 def _file_names_in(text: str) -> list[str]:
