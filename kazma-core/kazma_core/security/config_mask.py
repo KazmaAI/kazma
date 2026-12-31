@@ -90,7 +90,7 @@ def key_is_secret(key: str) -> bool:
         return False
 
 
-def mask_deep(node: Any, _depth: int = 0) -> Any:
+def mask_deep(node: Any, _depth: int = 0, _auth: bool = False) -> Any:
     """Return *node* with every secret-named member masked, at any depth.
 
     Audit F-02: the previous implementation was documented as recursive but
@@ -101,7 +101,8 @@ def mask_deep(node: Any, _depth: int = 0) -> Any:
     ``GET /api/settings``.
 
     Handles dicts, lists/tuples, and JSON-encoded strings (config values are
-    frequently stored as serialized JSON).
+    frequently stored as serialized JSON). *_auth*: *node* is a server's
+    ``auth``, whose ``value`` is its key (``mcp.secrets``).
     """
     import json
 
@@ -111,12 +112,10 @@ def mask_deep(node: Any, _depth: int = 0) -> Any:
     if isinstance(node, dict):
         out: dict[Any, Any] = {}
         for k, v in node.items():
-            if key_is_secret(k):
+            if key_is_secret(k) or (_auth and k == "value"):
                 out[k] = _mask_leaf(v, _depth)
             else:
-                out[k] = mask_deep(v, _depth + 1)
-                if k == "auth" and isinstance(v, dict) and "value" in v and isinstance(out[k], dict):
-                    out[k]["value"] = _mask_leaf(v["value"], _depth + 1)  # an MCP server's sign-in value
+                out[k] = mask_deep(v, _depth + 1, k == "auth")
         return out
 
     if isinstance(node, (list, tuple)):
@@ -139,7 +138,7 @@ def mask_deep(node: Any, _depth: int = 0) -> Any:
                 decoded = json.loads(stripped)
             except (json.JSONDecodeError, TypeError, ValueError):
                 return mask_urls_in_text(node)
-            return json.dumps(mask_deep(decoded, _depth + 1))
+            return json.dumps(mask_deep(decoded, _depth + 1, _auth))
         # The whole value a URL (its password masked exactly as a form posts
         # it back), then any URL password inside text (``curl https://u:pw@h``)
         # and every token-shaped value (``security.token_shapes``): this

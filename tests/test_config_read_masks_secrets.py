@@ -78,6 +78,7 @@ def test_a_servers_sign_in_value_is_hidden_and_other_values_are_not(as_text) -> 
     servers = [{"name": "web", "auth": {"type": "bearer", "value": "demo-sign-in"}, "env": {"value": "plain"}},
                {"name": "open", "auth": {"type": "none", "value": ""}}, {"name": "odd", "auth": None}]
     masked = mask_deep({"mcp.servers": json.dumps(servers) if as_text else servers})["mcp.servers"]
-    first, second, _odd = json.loads(masked) if as_text else masked
+    first, second, odd = json.loads(masked) if as_text else masked
     assert first["auth"] == {"type": "bearer", "value": "***"} and first["env"] == {"value": "plain"}
-    assert second["auth"]["value"] == ""
+    assert second["auth"]["value"] == "" and odd["auth"] is None
+    assert "demo-sign-in" not in mask_deep({"auth": json.dumps(servers[0]["auth"])})["auth"]

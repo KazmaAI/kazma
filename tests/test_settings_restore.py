@@ -114,6 +114,8 @@ def test_a_backup_never_holds_a_secret(store) -> None:
     assert json.loads(held["mcp.servers"])[1]["auth"] == {"type": "bearer", "value": "****"}
     # The stars never take the value's place: it stays here, and is asked for where it is missing.
     assert _restore(store, text)["plan"]["changed"] == []
+    store._write_db_value("mcp.servers", store._stored_raw("mcp.servers").replace("bearer", "header"), "mcp")
+    assert _restore(store, text)["plan"]["changed"] == ["mcp.servers"] and "demo-sign-in" in str(store._stored_raw("mcp.servers"))
     store._write_db_value("mcp.servers", "[]", "mcp")
     assert "mcp.servers:web.auth.value" in _restore(store, text)["plan"]["keys_to_reenter"]
     assert "****" not in str(store._stored_raw("mcp.servers"))
