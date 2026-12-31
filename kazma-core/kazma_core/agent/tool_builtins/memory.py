@@ -227,16 +227,65 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     return None, source
 
 
+def _outside_turn() -> bool:
+    """Live reads, or outside text carried by the turn's messages alone."""
+    from kazma_core.memory.belief_extractor import _with_outside
+
+    return _with_outside(_turn_question(), None) or bool(_note_stamp(""))
+
+
+def _check_home(people: Any, value: str) -> None:
+    """Apply the conversation reader's residence and short-answer checks."""
+    from kazma_core.memory.belief_extractor import _answers_where, supports_home
+    from kazma_core.memory.consolidator import extract_turn_texts
+    from kazma_core.memory.outside_source import _this_turn, users_words_hold
+    from kazma_core.tools.export_session import get_current_session_messages
+
+    question = _turn_question()
+    if users_words_hold(value, question, names=people.all_names()):
+        if supports_home("user", "lives_in", value, question, outside=True):
+            return
+        messages = get_current_session_messages()
+        previous = extract_turn_texts(messages[:len(messages) - len(_this_turn(messages))])
+        fact = {"subject": "user", "predicate": "lives_in", "object": value}
+        if _answers_where(fact, question, previous):
+            return
+    raise RefusedBeforeEffect(_HOME_NOT_STORED)
+
+
+def _check_home_merge(conn: sqlite3.Connection, tenant: str, source: str, name: str, target: str) -> None:
+    """A merge rewrites both ends of existing facts without the mutation trust check."""
+    from kazma_core.memory.belief_extractor import is_users_home
+
+    if not _outside_turn():
+        return
+    people, asker = _speakers_here(tenant)
+    entry = people.entry_for(asker)
+    if not entry:
+        return
+    # The caller holds the write lock of the redirects. A merge cannot
+    # confirm a move or transfer someone else's statement to the asker.
+    for (predicate,) in conn.execute(
+        "SELECT predicate FROM beliefs WHERE tenant_id=? "
+        "AND valid_until IS NULL AND invalidated_at IS NULL "
+        "AND ((subject=? AND object IN (?, ?)) OR (subject IN (?, ?) AND ?=?))",
+        (tenant, entry, source, name, source, name, target, entry),
+    ):
+        if is_users_home("user", predicate):
+            raise RefusedBeforeEffect(_HOME_NOT_JOINED)
+
+
 def _checked_fact(
-    people: Any, asker: str | None, subject: str, predicate: str, value: str,
+    primary: sqlite3.Connection, tenant: str, people: Any, asker: str | None, subject: str, predicate: str, value: str,
     *, note: str = "", note_method: str = "",
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, bool]:
     """Screen a tool fact and resolve whose entry it names before trusting it."""
     import re
     import unicodedata
 
     from kazma_core.documents.arabic import fold_keeping_word_ends
-    from kazma_core.memory.belief_extractor import _about_a_person
+    from kazma_core.memory.belief_extractor import _about_a_person, is_users_home
+    from kazma_core.memory.entity_resolution import canonical_entity_id, slug
     from kazma_core.memory.outside_source import _PREFIXES, OUTSIDE_TEXT, _name_words, text_holds, users_words_hold
     from kazma_core.memory.provenance import USER_SOURCES
     from kazma_core.memory.own_words import own_words
@@ -255,6 +304,19 @@ def _checked_fact(
     filed = _filed_for(people, asker, subject, value)
     if filed is None:
         raise RefusedBeforeEffect(_NO_SPEAKER)
+    sub, obj = filed
+    check_home = False
+    if is_users_home("user", predicate) and _outside_turn():
+        # Mutation follows merge redirects: check the person whose fact it
+        # would be. The place is checked as the call names it, as the reader
+        # does: a name the user joined to another is still theirs to say.
+        owner = canonical_entity_id(primary, slug(sub), tenant_id=tenant)
+        if owner == people.entry_for(asker):
+            check_home = True
+            _check_home(people, obj)
+            if method == OUTSIDE_TEXT:
+                raise RefusedBeforeEffect(_HOME_NOT_STORED)
+            note_method = ""  # the user's own message says it, however the note words it
     if note_method:
         names = people.all_names()
         question = _turn_question()
@@ -290,8 +352,7 @@ def _checked_fact(
         # A page's, a file's or a forward's claim about the user is not
         # the user's (memory.outside_source; the memory poisoning fix).
         raise RefusedBeforeEffect(_FROM_OUTSIDE)
-    sub, obj = filed
-    return sub, obj, people.label(method, sub, asker)
+    return sub, obj, people.label(method, sub, asker), check_home
 
 
 def _space_names() -> list[str]:
@@ -329,6 +390,12 @@ def _note_stamp(method: str) -> dict[str, Any]:
 #: forwarded message in the user's message holds its value.
 _FROM_OUTSIDE = ("Not stored: only the page, file or forwarded message the user shared says this, and what it "
                  "says about the user is not the user's own statement. Ask the user if it is true.")
+#: A place may be in the user's own words without being their home. A bare
+#: "Salmiya" or "yes" is refused again, a full sentence is not.
+_HOME_NOT_STORED = 'Home not stored. Ask the user where they live, and to answer in a full sentence ("I live in ...").'
+#: No answer in this chat can allow the join, so it names the way that can.
+_HOME_NOT_JOINED = ("Not joined: it would change the home Kazma keeps for the user, and this chat holds outside "
+                    "text. Ask the user to join them on the Memory page instead.")
 
 
 #: What memory_store answers when the user's own words did not ask to
@@ -368,7 +435,8 @@ _PUT_TO_THE_USER = (
 )
 
 
-def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thread: str, turn: int) -> bool:
+def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thread: str, turn: int,
+                     check_home: bool) -> bool:
     """A memory tool's write that would replace the user's own fact (the
     third review of F1, item 1: the subject and the fact's name are the
     model's, even when the value is the user's): put to the user as a
@@ -377,8 +445,11 @@ def _put_to_the_user(primary: Any, result: dict, *, value: str, tenant: str, thr
     import sqlite3
 
     from kazma_core.memory import changes
+    from kazma_core.memory.belief_extractor import home_evidence
 
     latest = _turn_question()
+    if check_home:
+        latest = home_evidence("lives_in", latest, outside=True)
     try:
         return bool(changes.record_pending(primary, tenant_id=tenant, refused=result, new_value=value,
                                            user_text=latest, session=thread or None, turn=turn or None,
@@ -891,6 +962,8 @@ def register_memory_tools(registry: Any) -> None:
                     ensure_ascii=False,
                 ))
             from kazma_core.memory.entity_resolution import join_entities
+
+            _check_home_merge(conn, tenant, src_id, src["name"], tgt_id)
             receipt = join_entities(conn, src, tgt, tenant)
             mid = "m_" + _uuid.uuid4().hex[:16]
             now = _time.time()
@@ -953,18 +1026,22 @@ def register_memory_tools(registry: Any) -> None:
         if _chat_kept_out(thread, get_current_tenant_id(), writing=True):
             return _KEPT_OUT
         people, asker = _speakers_here(get_current_tenant_id())
-        sub, object_, method = _checked_fact(people, asker, sub, pred, object_)
+        tenant = get_current_tenant_id()
         try:
             primary = sqlite3.connect(
                 primary_memory_db(), check_same_thread=False
             )
             primary.row_factory = sqlite3.Row
             ensure_primary_schema(primary)
+            try:
+                sub, object_, method, check_home = _checked_fact(primary, tenant, people, asker, sub, pred, object_)
+            except RefusedBeforeEffect:
+                primary.close()
+                raise
             ops = sqlite3.connect(
                 memory_ops_db(), check_same_thread=False
             )
             ensure_ops_schema(ops)
-            tenant = get_current_tenant_id()
             from kazma_core.memory.speakers import account_of_entry
 
             for eid, etype in ((sub, "concept"), (object_, "concept")):
@@ -1002,7 +1079,7 @@ def register_memory_tools(registry: Any) -> None:
                 said_by=people.said_by(asker),
             )
             asked = result.get("blocked") == "lower_trust_source" and _put_to_the_user(
-                primary, result, value=object_, tenant=tenant, thread=thread, turn=turn)
+                primary, result, value=object_, tenant=tenant, thread=thread, turn=turn, check_home=check_home)
             ops.close()
             primary.close()
             if asked:
@@ -1219,15 +1296,19 @@ def register_memory_tools(registry: Any) -> None:
             current = fact_candidates(text, meta)
             checked = {}
             omitted = []
+            ask_home = False
             for index, fact in enumerate(current, 1):
                 subject, predicate = users_names(fact.get("subject") or "user", fact["predicate"])
                 value = str(fact["object"])
                 try:
-                    sub, obj, source = _checked_fact(
-                        people, asker, subject, predicate, value, note=text, note_method=method,
+                    sub, obj, source, check_home = _checked_fact(
+                        primary, _tenant, people, asker, subject, predicate, value, note=text, note_method=method,
                     )
                 except RefusedBeforeEffect as exc:
                     reason = {_FROM_OUTSIDE: "outside text", _NO_SPEAKER: "member entry"}.get(str(exc), str(exc))
+                    if reason == _HOME_NOT_STORED:
+                        ask_home = True
+                        reason = "unconfirmed home with outside text"
                     if reason.startswith("Not stored"):
                         reason = "refused by screen"
                     label = "" if screen_agent_text(predicate.replace("_", " ")) else " " + predicate[:60]
@@ -1235,7 +1316,7 @@ def register_memory_tools(registry: Any) -> None:
                     continue
                 # A list keeps each of its values, one home or reset date the last one.
                 listed = _classify_predicate(predicate, fact["predicate_type"], source=source) == "set"
-                checked[sub, predicate, obj if listed else ""] = fact, sub, predicate, obj, source
+                checked[sub, predicate, obj if listed else ""] = fact, sub, predicate, obj, source, check_home
             # Episode (raw text snapshot) — always keep diary trail
             # Filed under the tool's own name, never a chat the call's
             # arguments name: the chat it came from is ``note_meta`` above,
@@ -1250,7 +1331,7 @@ def register_memory_tools(registry: Any) -> None:
             )
             actions: list[dict] = []
             if current:
-                for fact, subject, predicate, value, source in checked.values():
+                for fact, subject, predicate, value, source, check_home in checked.values():
                     actions.append(
                         mutate_belief(
                             primary,
@@ -1274,7 +1355,7 @@ def register_memory_tools(registry: Any) -> None:
                     )
                     if actions[-1].get("blocked") == "lower_trust_source" and _put_to_the_user(
                             primary, actions[-1], value=value, tenant=_tenant, thread=thread,
-                            turn=turn):
+                            turn=turn, check_home=check_home):
                         actions[-1]["asked_the_user"] = True
             else:
                 # Generic free-text remember — additive diary belief
@@ -1311,6 +1392,8 @@ def register_memory_tools(registry: Any) -> None:
                     note += " Facts not stored: " + ", ".join(omitted[:10])
                     if len(omitted) > 10:
                         note += f" and {len(omitted) - 10} more"
+                if ask_home:
+                    note += " " + _HOME_NOT_STORED
                 return f"Stored memory (v2 episode={eid or 'n/a'}, {detail}).{note}"
             return "Error: memory store failed — V2 write returned no ids."
         except Exception as exc:

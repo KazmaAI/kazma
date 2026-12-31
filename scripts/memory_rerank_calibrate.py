@@ -12,8 +12,8 @@ evidence together, measured better than either alone), so a floor of 0.3
 says the same thing for a turn, a fact and a weekly summary. This script
 asks the benchmark's store the first set's questions with the reranker on
 and every candidate it reads collected (no floor), each labelled by whether
-it answers (the benchmark's gold, a summary standing for an answer
-counting), fits (c0, c_evidence, c_score) per kind by logistic regression,
+it answers (a linked summary must contain at least one answer piece),
+fits (c0, c_evidence, c_score) per kind by logistic regression,
 and prints the fit's reliability and ranking (AUC) on the first set and on
 the second set, which it never fitted on. It writes nothing but ``--out``;
 the values go into ``reranker.CALIBRATION`` by hand, with the run that made
@@ -67,6 +67,7 @@ def collect(questions: list[dict[str, Any]], scores: Path) -> list[tuple[str, fl
         stack.enter_context(reranker.used(True))
         data = benchmark.load_dataset()
         conn, refs, covers = stack.enter_context(benchmark._seeded_store(data))
+        summaries = {refs[s["id"]]: s["text"] for s in data["summaries"] + data["rollups"]}
         for q in questions:
             query = standalone_query(q["text"], q.get("context"))
             asked_on = benchmark.BASE_TIME + float(q.get("now_day", benchmark._ASKED_ON_DAY)) * 86400
@@ -79,6 +80,9 @@ def collect(questions: list[dict[str, Any]], scores: Path) -> list[tuple[str, fl
                     continue
                 for mid, score in row["scores"].items():
                     good = mid in answers or bool(covers.get(mid, set()) & answers)
+                    if good and mid in summaries:
+                        missing = benchmark.missing_words(q, summaries[mid])
+                        good = len(missing) < len(benchmark.answer_words()[q["id"]])
                     rows.append((row["kind"], float(row["today"][mid]), float(score), good))
     return rows
 

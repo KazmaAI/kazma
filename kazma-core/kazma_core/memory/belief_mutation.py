@@ -1237,6 +1237,10 @@ def _insert_belief(
         from kazma_core.memory.forget import TURN_UID
 
         meta[TURN_UID] = turn_uid
+        from kazma_core.memory.local_model import running_local_model
+
+        if local := running_local_model(turn_uid):
+            meta["local_model"] = local
     meta.update(_written_day(gained=False))
     try:
         from kazma_core.memory.embedder import get_embedding_model_name

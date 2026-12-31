@@ -495,7 +495,7 @@ def run_v5(variant: str) -> dict[str, Any]:
             report = run_benchmark(data)
     else:
         report = run_benchmark(data)
-    return gated_scores(report)
+    return {k: v for k, v in gated_scores(report).items() if not k.endswith(".answer_shown")}  # measured since 2026-12-30
 
 
 # ── Extraction, every turn tagged with its speaker ─────────────────────────

@@ -673,6 +673,8 @@
     return one.indexOf(other) === 0 || other.indexOf(one) === 0;
   }
 
+  var BEFORE_THE_CLOSE = ['tool', 'memory', 'thinking', 'plan'];
+
   /**
    * Parts in event order: each text stretch keeps its place. An unkeyed
    * text (a legacy final, or the content column) updates the last stretch
@@ -750,9 +752,10 @@
       }
       if (part.type === 'reasoning' && reasoningAlreadyShown(part, out)) return;
       seen[key] = 1;
-      // A late tool closes the narration just before a provisional final.
-      if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
-          && (out[out.length - 1].notice || stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
+      // What the run did before its closer wrote the last words is saved after them, and stands above them.
+      var before = out[out.length - 2];
+      if (BEFORE_THE_CLOSE.indexOf(part.type) >= 0 && out.length && out[out.length - 1].placed
+          && (out[out.length - 1].notice || (before && (stretchOf(before) != null || BEFORE_THE_CLOSE.indexOf(before.type) >= 0)))) {
         out.splice(out.length - 1, 0, part);
         return;
       }
