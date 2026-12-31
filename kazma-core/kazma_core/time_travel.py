@@ -56,9 +56,11 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from kazma_core.config_store import apply_sqlite_pragmas
+from kazma_core.db.pg_helpers import store_errors
 
 __all__ = [
     "CAPTURE_ALL_UNTIL",
@@ -656,20 +658,22 @@ class SnapshotStore:
                     if extra > 0:
                         doomed = [r[0] for r in rows[1:1 + extra] if r[0] != record.id]
                         out["per_turn"] = self._delete_ids(doomed)
-                out["thread_count"] = self._conn.execute(
-                    "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
-                    "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
-                    (thread, thread, max(1, int(max_snapshots))),
-                ).rowcount
+                if max_snapshots:
+                    out["thread_count"] = self._conn.execute(
+                        "DELETE FROM snapshots WHERE thread_id = ? AND id NOT IN ("
+                        "SELECT id FROM snapshots WHERE thread_id = ? ORDER BY seq DESC LIMIT ?)",
+                        (thread, thread, max(1, int(max_snapshots))),
+                    ).rowcount
                 out["thread_bytes"] = self._trim_bytes(
                     "WHERE thread_id = ? AND id != ?", (thread, record.id), max_thread_bytes,
                     "WHERE thread_id = ?", (thread,),
                 )
-                out["total_count"] = self._conn.execute(
-                    "DELETE FROM snapshots WHERE id NOT IN ("
-                    "SELECT id FROM snapshots ORDER BY seq DESC LIMIT ?)",
-                    (max(1, int(max_global_snapshots)),),
-                ).rowcount
+                if max_global_snapshots:
+                    out["total_count"] = self._conn.execute(
+                        "DELETE FROM snapshots WHERE id NOT IN ("
+                        "SELECT id FROM snapshots ORDER BY seq DESC LIMIT ?)",
+                        (max(1, int(max_global_snapshots)),),
+                    ).rowcount
                 out["total_bytes"] = self._trim_bytes(
                     "WHERE id != ?", (record.id,), max_total_bytes, "", (),
                 )
@@ -760,6 +764,28 @@ class SnapshotRecorder:
         # concurrent to_thread captures cannot double-create it.
         self._store: SnapshotStore | None = store
         self._store_lock = threading.Lock()
+        self._pending: dict[str, tuple[str, Any]] = {}
+        self._retry_at: float | None = None
+
+    def _read_counts(self) -> None:
+        # Capture already runs off the loop. Serialize retries across concurrent captures.
+        with self._store_lock:
+            if self._retry_at is not None and monotonic() < self._retry_at:
+                return
+            for name, (key, fallback) in list(self._pending.items()):
+                try:
+                    value = _stored_limit(key)
+                except store_errors() as exc:
+                    if self._retry_at is None:
+                        logger.warning("Cannot read %s (%s), will retry", key, type(exc).__name__)
+                    # A configured count is always >= 1. Zero means no count cap in force.
+                    setattr(self, "_" + name, 0)
+                    continue
+                default = DEFAULT_MAX_SNAPSHOTS if name == "max_snapshots" else DEFAULT_MAX_GLOBAL_SNAPSHOTS
+                count = _limit(key, value, fallback)
+                setattr(self, "_" + name, default if count is None else max(1, count))
+                del self._pending[name]
+            self._retry_at = monotonic() + 5
 
     @property
     def enabled(self) -> bool:
@@ -828,6 +854,8 @@ class SnapshotRecorder:
         """
         if not self._enabled:
             return None
+        if self._pending:
+            self._read_counts()
 
         thread_id = str(state.get("thread_id") or "unknown")
         iteration = state.get("iteration", 0)
@@ -1043,6 +1071,22 @@ _LIMIT_KEYS = (
 )
 
 
+def _stored_limit(key: str) -> Any:
+    from kazma_core.config_store import get_config_store
+
+    return get_config_store().get(key, None)
+
+
+def _limit(key: str, *sources: Any) -> int | None:
+    for source in sources:
+        if source is not None:
+            try:
+                return int(source)
+            except (TypeError, ValueError):
+                logger.warning("[TimeTravel] %s is not a number, ignored", key)
+    return None
+
+
 def create_recorder(
     *,
     config: dict[str, Any] | None = None,
@@ -1061,26 +1105,27 @@ def create_recorder(
     enabled = tt_cfg.get("enabled", True)
     explicit = {"max_snapshots": max_snapshots, "max_global_snapshots": max_global_snapshots}
     limits: dict[str, int] = {}
-    stored: dict[str, Any] = {}
-    try:
-        from kazma_core.config_store import get_config_store
-
-        cs = get_config_store()
-        for name, key in _LIMIT_KEYS:
-            stored[name] = cs.get(key, None)
-    except Exception:  # noqa: BLE001 - never break startup over the override
-        logger.debug("[TimeTravel] ConfigStore override unavailable; using yaml/default", exc_info=True)
-    for name, _key in _LIMIT_KEYS:
-        for source in (explicit.get(name), stored.get(name), tt_cfg.get(name)):
-            if source is None:
+    pending = {}
+    for name, key in _LIMIT_KEYS:
+        if name in explicit:
+            value = _limit(key, explicit[name])
+            if value is None:
+                pending[name] = (key, tt_cfg.get(name))
                 continue
+        else:
             try:
-                limits[name] = int(source)
-                break
-            except (TypeError, ValueError):
-                logger.warning("[TimeTravel] %s=%r is not a number; ignored", name, source)
+                stored = _stored_limit(key)
+            except store_errors() as exc:
+                logger.debug("Cannot read %s (%s), using YAML or default", key, type(exc).__name__)
+                stored = None
+            value = _limit(key, stored, tt_cfg.get(name))
+        if value is not None:
+            limits[name] = value
     _db = db_path or tt_cfg.get("db_path") or None
-    return SnapshotRecorder(enabled=enabled, db_path=_db, store=store, **limits)
+    recorder = SnapshotRecorder(enabled=enabled, db_path=_db, store=store, **limits)
+    recorder._pending = pending
+    recorder._read_counts()
+    return recorder
 
 
 _process_lock = threading.Lock()
