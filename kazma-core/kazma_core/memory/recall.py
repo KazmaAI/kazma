@@ -5504,7 +5504,6 @@ def build_memory_explain_payload(
     weekly = [_hit(h) for h in (result.summaries if result else [])[:max_items]]
     knowledge: list[dict[str, Any]] = []
     from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
-
     # Every injected Knowledge chunk, never a shortened list: the record says
     # exactly what the turn injected (Knowledge audit KB-S02); the inject is
     # bounded by its own top-k (at most 10).
