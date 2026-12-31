@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from kazma_core.agent_skills.integrity import read_install_meta
 from kazma_core.agent_skills.parser import ParsedSkill, parse_skill_md
 from kazma_core.paths import agent_skills_dir
 
@@ -230,23 +231,6 @@ def _is_enabled(skill_name: str) -> bool:
         return True
 
 
-def _read_install_meta(skill_dir: Path) -> dict[str, Any]:
-    """Read the ``.kazma-install.json`` next to a skill as a dict.
-
-    Returns the full parsed meta (source/checksum/signature/...) so callers can
-    pull whatever they need; empty dict if absent/unreadable.
-    """
-    meta = skill_dir / ".kazma-install.json"
-    if not meta.is_file():
-        return {}
-    try:
-        import json
-
-        return json.loads(meta.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return {}
-
-
 def skill_files(
     *,
     project_root: Path | None = None,
@@ -292,7 +276,7 @@ def discover_skills(
         if not enabled and not include_disabled:
             continue
 
-        _meta = _read_install_meta(skill_md.parent)
+        _meta = read_install_meta(skill_md.parent)
         skill = AgentSkill(
             name=parsed.name,
             description=parsed.description,

@@ -12,7 +12,8 @@ integrity verification** of the ``SKILL.md`` content:
   recomputed and compared (constant-time). A **mismatch fails closed** (the
   skill body is refused — possible tampering). A skill with **no stored
   checksum** (unsigned) loads with a prominent warning (backward-compat), not a
-  hard failure.
+  hard failure. A file that is not a JSON object, or a record that holds a
+  signature or algorithm and no checksum, is damaged and refused.
 
 This mirrors the existing Hub-skill HMAC pattern (``hub/loader.py`` /
 ``hub/cli.py``) but applies it to the text format users actually install.
@@ -95,10 +96,10 @@ def compute_skill_signature(skill_md_text: str, *, secret: str | None = None) ->
 
 
 def read_install_meta(skill_dir: Path) -> dict[str, Any]:
-    """Read the ``.kazma-install.json`` next to a skill; empty dict if absent.
+    """The install record. ``{}`` when the file is missing or not a JSON object.
 
-    Returns the full parsed dict (callers extract ``source``/``checksum``/
-    ``signature`` as needed) rather than only the source string.
+    Callers can rewrite that dict. :func:`verify_skill` refuses a file that
+    is not an object; it does not treat it as unsigned.
     """
     meta = skill_dir / _INSTALL_META
     if not meta.is_file():
@@ -106,9 +107,29 @@ def read_install_meta(skill_dir: Path) -> dict[str, Any]:
     try:
         import json
 
-        return json.loads(meta.read_text(encoding="utf-8")) or {}
-    except Exception:
+        parsed = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _damaged_install(skill_dir: Path) -> bool:
+    """True when the install file exists and is not a JSON object."""
+    path = skill_dir / _INSTALL_META
+    if not path.is_file():
+        return False
+    try:
+        import json
+
+        return not isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        return True
+
+
+_DAMAGED = (
+    "the install record is damaged. Repair it with: "
+    "kazma agent-skills sign <its folder>"
+)
 
 
 def write_install_meta(skill_dir: Path, meta: dict[str, Any]) -> None:
@@ -126,9 +147,11 @@ def verify_skill(
     """Verify the integrity of a SKILL.md against its stored install meta.
 
     Behavior:
-      * **No stored checksum** (unsigned skill): ``ok=True``, ``signed=False``,
-        logs a prominent warning. The skill still loads (backward-compat) but
-        the caller can surface the "unsigned" status.
+      * **No install file, or a record that names only its source** (unsigned):
+        ``ok=True``, ``signed=False``, logs a warning. The skill still loads.
+      * **Damaged record** (the file is not a JSON object, or it holds a
+        signature or algorithm and no checksum): ``ok=False``. Repair it
+        with ``kazma agent-skills sign <its folder>``.
       * **Checksum present, matches**: ``ok=True``, ``signed=True``. If a
         signature is also present it is verified too (fail-closed on mismatch).
       * **Checksum present, mismatch (tamper)**: ``ok=False`` — fail closed.
@@ -150,11 +173,21 @@ def verify_skill(
     except Exception as exc:
         return VerifyResult(ok=False, reason=f"cannot read SKILL.md: {exc}")
 
+    folder = skill_md_path.parent
     if meta is None:
-        meta = read_install_meta(skill_md_path.parent)
+        if _damaged_install(folder):
+            say("[AgentSkill] '%s' install record is damaged — refusing.", folder.name)
+            return VerifyResult(ok=False, reason=_DAMAGED, signed=False)
+        meta = read_install_meta(folder)
 
     stored_checksum = str(meta.get("checksum") or "").strip()
     stored_signature = str(meta.get("signature") or "").strip()
+    stored_algo = str(meta.get("algo") or "").strip()
+
+    # A signature or algorithm with no checksum is not an unsigned skill.
+    if not stored_checksum and (stored_signature or stored_algo):
+        say("[AgentSkill] '%s' install record is damaged — refusing.", folder.name)
+        return VerifyResult(ok=False, reason=_DAMAGED, signed=False)
 
     # Unsigned skill: warn but allow (backward-compat).
     if not stored_checksum:
