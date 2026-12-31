@@ -362,7 +362,7 @@ PRAGMA journal_size_limit=67108864; -- WAL cut back to 64 MB after a checkpoint
 | V2 memory (hot) | `kazma-data/memory_state.db` | Beliefs, episodes, entities, PPR |
 | V2 memory (ops) | `kazma-data/memory_ops.db` | Durable queue, audit — do not merge with hot |
 | Cron | `kazma-data/cron.db` | Reminders; `delivery_target` captured at schedule |
-| Hub registry | `~/.kazma/hub/registry.db` | Installed skills |
+| Hub registry | `.kazma/hub/registry.db` in the install folder (`KAZMA_USER_HOME` moves `.kazma`) | Installed skills |
 | Vector / KB | `kazma-data/vector_memory`, `kazma_kb_*` | Isolated from chat memory |
 | Session store (gateway) | configurable | Platform ID ↔ thread_id mapping (TTL 300s — not for reminders) |
 | Document store | `{documents.storage_root}/documents.db` + CAS tree (default root `kazma-data/document-store/`) | Catalog, jobs, intake reservations and audit + blobs and manifests. On a Postgres install the jobs and (by default, `KAZMA_DOCUMENTS_METADATA_BACKEND` unset or `auto`) the catalog are Postgres tables; the files stay on disk |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import textwrap
 from pathlib import Path
 
@@ -318,3 +319,29 @@ async def test_manifest_reads_off_loop(skills_dir, monkeypatch):
     assert "test-skill" in await loader.list_available()
     await loader.load_skill("test-skill")
     assert len(reads) >= 2 and loop_thread not in reads
+
+
+def test_an_unresolved_skills_folder_reads_an_old_one_and_does_not_make_one(
+    tmp_path, monkeypatch, caplog,
+):
+    """Any error used to point at ~/.kazma/skills without a word. An old
+    folder that is already there is still read. A missing one is not created."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+
+    def boom():
+        raise OSError("usual folder cannot be resolved")
+
+    monkeypatch.setattr("kazma_core.paths.installed_skills_dir", boom)
+    with pytest.raises(OSError, match="usual folder cannot be resolved"):
+        SkillLoader()
+    assert not (home / ".kazma").exists()
+
+    legacy = home / ".kazma" / "skills"
+    legacy.mkdir(parents=True)
+    with caplog.at_level(logging.WARNING):
+        loader = SkillLoader()
+    assert loader.skills_dir == legacy
+    assert "legacy" in caplog.text.lower()

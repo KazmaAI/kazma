@@ -275,6 +275,37 @@ class TestRenderRouting:
         assert "if self.profile.shape_arabic and self._render_via_docx" in source
         assert "if self.profile.rtl and self._render_via_docx" not in source
 
+    def test_libreoffice_that_writes_no_pdf_warns_like_a_crash(self, tmp_path, monkeypatch):
+        """A clean LibreOffice exit that leaves no PDF took the simpler path
+        quietly. A crash of the same route already warns."""
+        from kazma_core.documents.content_model import BodyBlock, ContentModel
+        from kazma_core.documents.engines.pdf import PdfEngine
+
+        import kazma_core.documents.binaries as binaries
+        import kazma_core.documents.engines.docx as docx_mod
+        import kazma_core.documents.fonts as fonts
+
+        warnings: list[str] = []
+        engine = PdfEngine(DocProfile.for_content(PLAIN), warnings)
+        model = ContentModel(blocks=[BodyBlock(text=PLAIN)])
+        out = tmp_path / "out.pdf"
+        monkeypatch.setattr(binaries, "find_soffice", lambda: "soffice")
+        monkeypatch.setattr(fonts, "give_soffice_the_bundled_fonts", lambda *_a, **_k: True)
+
+        def _write_nothing(_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(binaries, "run_soffice_cli", _write_nothing)
+        monkeypatch.setattr(
+            docx_mod, "DocxEngine",
+            lambda _profile: type("Docx", (), {"render": lambda *a, **k: None})(),
+        )
+        assert engine._render_via_docx(model, out) is False
+        assert warnings == [
+            "Arabic PDF DOCX-route conversion failed; used the limited reportlab fallback"
+        ]
+        assert not out.exists()
+
 
 class TestLocaleChrome:
     """S3: Kazma had a Hijri engine wired to chat and never to documents."""

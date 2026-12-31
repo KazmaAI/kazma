@@ -761,7 +761,7 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 
 ## 9. `kazma hub` — skill hub (Click group)
 
-The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `~/.kazma/hub/registry.db`), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
+The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `.kazma/hub/registry.db` in the install folder), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
 
 | Subcommand | Description |
 |---|---|
