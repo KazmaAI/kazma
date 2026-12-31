@@ -32,7 +32,7 @@ the ten nearest chunks, each plain method's nearest chunks read whole while
 they fit Kazma's block at its median and its 95th percentile over the run's
 questions (``bge_p50``, ``bge_p95``, ``bm25_p50``, ``bm25_p95``); the free
 proxies on every row, with no model (a chunk holding a gold answer is
-shown, by the benchmark's own match; the answer is in what the reader
+returned, by the benchmark's own match; the answer is in what the reader
 reads; "every conversation" does not apply: one text an instance); and
 ``kazma_turn``, Kazma's own chat turn on the fixed sample of 300 questions
 drawn by set before any run (``tests/fixtures/memoryagentbench/turn_sample.json``,
@@ -285,11 +285,11 @@ def kazma_block(inst: dict[str, Any], question: str, store: Path) -> str:
 
 def kazma_recall(inst: dict[str, Any], question: str, store: Path) -> tuple[str, list[str]]:
     """The recall block for *question*, and the ids of the chunks it showed."""
-    result, block = recall_on(inst, question, store)
+    result, block, _trace = recall_on(inst, question, store)
     return block, [h.id for h in result.episodes]
 
 
-def recall_on(inst: dict[str, Any], question: str, store: Path) -> tuple[Any, str]:
+def recall_on(inst: dict[str, Any], question: str, store: Path) -> tuple[Any, str, dict[str, Any]]:
     """*question* through ``recall()`` on a copy of *inst*'s store: the
     result, and the block a chat turn's model is given."""
     import sqlite3
@@ -311,7 +311,7 @@ def recall_on(inst: dict[str, Any], question: str, store: Path) -> tuple[Any, st
             result = recall(question, conn=conn, tenant_id=TENANT, limit=bench.LIMIT, local_only=True,
                             now=asked_at(inst))
             block = (format_recall_block(result) if not result.empty else "") or bench.NO_MEMORIES
-            return result, block
+            return result, block, bench.reader_trace(result, block, conn, TENANT)
     finally:
         conn.close()
         for suffix in ("", "-wal", "-shm"):
@@ -338,8 +338,10 @@ def build_contexts(items: list[dict[str, Any]], folder: Path, data: Path
             by_id = {e["row"]["id"]: e for e in rows}
             embedder.fill(inst["questions"])
             for n, question in enumerate(inst["questions"]):
-                block, ids = kazma_recall(inst, question, folder / "stores" / f"{inst['id']}.db")
-                ctx: dict[str, Any] = {"kazma": block, "block_tokens": bench.shown_tokens(block),
+                result, block, trace = recall_on(inst, question, folder / "stores" / f"{inst['id']}.db")
+                ids = [h.id for h in result.episodes]
+                ctx: dict[str, Any] = {"reader": trace, "returned": [by_id[i] for i in trace["returned_ids"] if i in by_id],
+                                       "kazma": block, "block_tokens": bench.shown_tokens(block),
                                        "entries": {"kazma": [by_id[i] for i in ids if i in by_id]}, "ranked": {},
                                        "holding": any(right(e["row"]["user_text"], inst["answers"][n]) for e in rows)}
                 for how in ("bge", "bm25"):
@@ -360,7 +362,9 @@ def build_contexts(items: list[dict[str, Any]], folder: Path, data: Path
 def row_proxies(golds: list[str], ctx: dict[str, Any]) -> dict[str, Any]:
     """A result row's free proxies, and whether a gold answer is in the
     chunks Kazma's recall showed, read whole (the block cut the rest)."""
-    return {"proxies": {c: proxies(golds, ctx["entries"][c], ctx[c], ctx["holding"]) for c in RETRIEVED
+    matcher = (lambda text: right(text, golds)) if any(_normal(g) for g in golds) else None
+    return {**bench.reader_stages(ctx, match=matcher),
+            "proxies": {c: proxies(golds, ctx["entries"][c], ctx[c], ctx["holding"]) for c in RETRIEVED
                         if c in ctx["entries"]},
             "kazma_answer_in_shown": right(read_chunks(ctx["entries"]["kazma"]), golds)}
 
@@ -368,12 +372,12 @@ def row_proxies(golds: list[str], ctx: dict[str, Any]) -> dict[str, Any]:
 def block_lines(inst: dict[str, Any], n: int, store: Path, by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """What question *n*'s block keeps of what recall returned (a model
     consult's step 0, 2026-12; ``bench.block_lines`` for LongMemEval): the
-    chunks returned and the lines kept, by the ids in the block's text; a
+    chunks returned and the lines the renderer kept; a
     chunk holding a gold answer among each; a gold answer in the chunks
     returned and in the block; and, for an answer the block cut, the line its
     chunk had (``bench.cut_line``)."""
     golds = inst["answers"][n]
-    result, block = recall_on(inst, inst["questions"][n], store)
+    result, block, trace = recall_on(inst, inst["questions"][n], store)
     kept = bench.kept_ids(result, block)
 
     def text(hit_id: str) -> str:
@@ -385,6 +389,7 @@ def block_lines(inst: dict[str, Any], n: int, store: Path, by_id: dict[str, dict
     in_block = right(block, golds)
     row: dict[str, Any] = {
         "id": f"{inst['id']}_q{n}", "set": inst["set"], "listing": bool(result.listing),
+        "reader": trace,
         "returned": len(returned), "kept": len(kept), "facts": len(result.beliefs),
         "answer_chunk_returned": any(right(text(i), golds) for i in returned),
         "answer_chunk_kept": any(right(text(i), golds) for i in kept),
@@ -440,7 +445,7 @@ def _cmd_kept(args: argparse.Namespace) -> int:
         "chunk_chars": CHUNK_CHARS, "answers": Path(args.answers).name if args.answers else None,
         "made_on": datetime.now(UTC).date().isoformat(),
         "what": "What the recall block keeps of what recall returned (a model consult's step 0, 2026-12): the "
-                "lines kept, by the ids in the block's text; a chunk holding a gold answer among the chunks "
+                "lines the renderer kept; a chunk holding a gold answer among the chunks "
                 "returned and the lines kept; and each answer whose text recall returned and the block cut, by "
                 "the line its chunk had (strong or weak, cut short or left out). No model call. Ids and counts "
                 "only.",
@@ -591,6 +596,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         "turn_sample": len(sample) if bench.TURN in conditions else 0,
         "usage": usage, "spend": bench.say_spend(), **summary,
         "results": [{"id": r["id"], "set": r["set"], "block_tokens": r["block_tokens"], "proxies": r["proxies"],
+                     "reader": r["reader"], "stages": r["stages"],
                      "kazma_answer_in_shown": r["kazma_answer_in_shown"], **{c: r[c] for c in conditions}}
                     for r in results],
     })
@@ -636,7 +642,7 @@ def _cmd_proxies(args: argparse.Namespace) -> int:
     out.write_text(bench.dump_result({
         "source": SOURCE, "questions": len(rows), "label": args.label, "limit": bench.LIMIT,
         "chunk_chars": CHUNK_CHARS, "made_on": datetime.now(UTC).date().isoformat(), "size_budgets": budgets,
-        "what": "The free proxies (no model), by the benchmark's own match: a chunk holding a gold answer shown, "
+        "what": "The free proxies (no model), by the benchmark's own match: a chunk holding a gold answer returned, "
                 "a gold answer in what each condition shows; Kazma's recall and the plain methods at ten "
                 "chunks and at Kazma's sizes. Ids and booleans only.",
         "overall": bench.proxy_rates(rows, list(RETRIEVED)),

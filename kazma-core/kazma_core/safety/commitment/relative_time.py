@@ -33,11 +33,13 @@ import functools
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
 from kazma_core.documents.arabic import fold_for_search
-from kazma_core.memory.query_terms import without_prefix
+from kazma_core.memory import time_words
+from kazma_core.memory.own_words import message_words
+from kazma_core.memory.query_terms import closed_word, without_prefix
 from kazma_core.number_words import AR, EN
 
 logger = logging.getLogger(__name__)
@@ -485,7 +487,12 @@ _RE_CLOCK_NAMED = re.compile(
     r"\bat\s+(?:noon|midday|midnight|\d|(?:half past |(?:a )?quarter (?:to|past) )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s*(?:[,.;!?]|$)|\s+(?:am|pm|o'clock|in the|at night|to|that|sharp|fifteen|thirty|forty)\b))"
     r"|(?<!\w)(?:الساعة|الساعه|(?:وحد\w|ثنتين|ثلاث|\wربع|خمس|ست|سبع|ثمان|تسع|عشر)\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل))", re.IGNORECASE)
 #: "tomorrow evening", «باچر العصر», or a bare day: a part belongs only to the day it stands beside.
-_RE_DAY_PART = re.compile(r"\b(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري) )?(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين)(?: (?:early |in the |في |من ){0,2}(?:(early|morning|الصبا?ح|صباحا?|الفجر|فجرا|بدري)|(afternoon|الظهر|العصر)|(evening|night|المساء?|مساء|المغرب|العشاء?|ب?الليل)))?(?<!\bday)(?<!\bيوم)\b")
+_MORNING = "early|morning|الصبح|الصباح|صباح|صباحا|الفجر|فجرا|بدري"
+_AFTERNOON = "afternoon|الظهر|العصر"
+_EVENING = "evening|night|المسا|المساء|مساء|المغرب|العشا|العشاء|الليل|بالليل"
+_RE_DAY_PART = re.compile(
+    rf"\b(?:({_MORNING}) )?(?:tomorrow|days?|weeks?|months?|بكره|باجر|باچر|غدا?|يوم|يومين|ايام|اسبوع|اسبوعين)"
+    rf"(?: (?:early |in the |في |من ){{0,2}}(?:({_MORNING})|({_AFTERNOON})|({_EVENING})))?(?<!\bday)(?<!\bيوم)\b")
 _RE_OTHER_DAY = re.compile(r"\d|(?<!birth)day\b|\b(?:next|every|each|week|month)|(?<!\w)(?:كل|يوم)(?!\w)|ال(?:احد|اثنين|ثلاثا|اربعا|خميس|جمعه|سبت)", re.I)
 _RE_CLOCK_AR = re.compile(
     r"(?:الساعة|الساعه|ساعة|(?:بكر\w|با\wر|يومين|\wيام)(?=\s+\d\d?(?::\d\d)?\s+(?:الصبح|الظهر|العصر|المسا|المغرب|بالليل)))\s*(\d{1,2})(?::(\d{2}))?\s*(?:في\s+)?"
@@ -496,26 +503,38 @@ _RE_CLOCK_PART_AR = re.compile(r"(الساع[ةه]\s+)(?!12\s*[إا]لا)(\d{1,2
 _AR_PM = ("الظهر", "العصر", "مساء", "مساءً", "مساءا", "المساء", "المسا", "المغرب", "العشاء", "العشا", "الليل", "بالليل", "ليلا", "ليلاً")
 
 
-def _clock_in_text(text: str | None) -> tuple[int, int] | None:
+def _clock_in_text(text: str | re.Match[str] | None, *, proposed: time | None = None) -> tuple[int, int] | None:
     """The time of day the user named ("at 9am", "at 21:30", "الساعة 9 الصبح"), or None."""
-    part = {"ن": 30, "ر": 15, "ث": 20}
-    norm = _RE_CLOCK_PART_AR.sub(lambda m: f"{m[1]}{int(m[2]) - 1 or 12}:{60 - part[m[4]]}" if m[3] else f"{m[1]}{m[2]}:{part[m[4]]}",
-                                 normalize_digits(text or ""))
-    m = _RE_CLOCK_EN.search(norm)
-    if m:
-        hour, minute = int(m.group(1)), int(m.group(2) or 0)
-        ampm = (m.group(3) or "").replace(".", "").lower()
-        if ampm:
-            if not 1 <= hour <= 12:
-                return None
-            hour = hour % 12 + (12 if ampm in ("pm", "in the afternoon", "in the evening", "at night") else 0)
+    if isinstance(text, re.Match):
+        # A folded clock token can also have a word hour or a fraction.
+        hour = int(_HOURS.get(text["hour"], text["hour"]))
+        minute = 30 if text["half"] else {"ربع": 15, "ثلث": 20}.get(text["part_hour"], 30) if text["part_hour"] else int(text["minute"] or 0)
+        if text["less"]:
+            hour, minute = hour - 1 or 12, 60 - minute
+        marker = {"ص": "am", "م": "pm"}.get(text["period"], text["period"])
     else:
-        m = _RE_CLOCK_AR.search(norm)
-        if not m:
+        part = {"ن": 30, "ر": 15, "ث": 20}
+        norm = _RE_CLOCK_PART_AR.sub(lambda m: f"{m[1]}{int(m[2]) - 1 or 12}:{60 - part[m[4]]}" if m[3] else f"{m[1]}{m[2]}:{part[m[4]]}",
+                                     normalize_digits(text or ""))
+        m = _RE_CLOCK_EN.search(norm)
+        if m:
+            hour, minute, marker = int(m[1]), int(m[2] or 0), m[3]
+        else:
+            m = _RE_CLOCK_AR.search(norm)
+            if not m:
+                return None
+            hour, minute, marker = int(m[1]), int(m[2] or 0), None
+            if m[3] in _AR_PM and hour < 12:
+                hour += 12
+    if marker:
+        ampm = marker.replace(".", "").lower()
+        if not 1 <= hour <= 12:
             return None
-        hour, minute = int(m.group(1)), int(m.group(2) or 0)
-        if m.group(3) in _AR_PM and hour < 12:
-            hour += 12
+        hour = hour % 12 + (12 if ampm in ("pm", "in the afternoon", "in the evening", "at night") else 0)
+    if isinstance(text, re.Match):
+        if not marker and 1 <= hour <= 12 and proposed and text["hour"][0] != "0":
+            hour = hour % 12 + 12 * (proposed.hour // 12)
+        return hour, minute
     before, after = ([*_RE_DAY_PART.finditer(fold_for_search(side))] for side in (norm[:m.start()], norm[m.end():]))
     day = after[0] if after and (not before or after[0].start() < 2) else before[-1] if before else None  # "at 10 tomorrow", else the last day before it
     part = day if day and day.lastindex and not m[3] else None
@@ -550,6 +569,133 @@ def compact_relative_delta(timing: str) -> timedelta | None:
     return timedelta(minutes=n) if m.group(2).lower() == "m" else timedelta(hours=n)
 
 
+# A model-supplied instant only has to fit the words. Unlike the resolver we
+# needn't pick a default hour for "Friday", or one half of the day for "at 5".
+_WEEKDAYS = time_words._WEEKDAYS_EN | time_words._said_words().weekdays | {"sat": 5, "sun": 6}
+_MONTH_NUMBERS = time_words._EN_MONTHS | time_words._said_words().months
+_HOURS = {w: n for w, n in (EN | _COUNTS_AR).items() if 1 <= n <= 12}
+_HOURS.update(zip("الواحده الثانيه الثالثه الرابعه الخامسه السادسه السابعه الثامنه التاسعه العاشره".split(),
+                  range(1, 11), strict=True))
+_HOURS.update({"وحده": 1, "الحاديه عشره": 11, "الثانيه عشره": 12})
+_DAY_OFFSETS = {
+    "today": 0, "اليوم": 0, "tomorrow": 1, "بكره": 1, "باجر": 1, "باچر": 1, "باكر": 1, "غدا": 1, "غد": 1,
+    "day after tomorrow": 2, "the day after tomorrow": 2,
+    **{f"{after} {day}": 2 for after in ("بعد", "عقب") for day in ("بكره", "باجر", "باچر", "باكر", "غد", "الغد")},
+}
+_PART_HOURS = {
+    **dict.fromkeys(_MORNING.split("|"), range(4, 12)),
+    **dict.fromkeys(_AFTERNOON.split("|"), range(11, 18)),
+    **dict.fromkeys(_EVENING.split("|"), range(16, 24)),
+    **dict.fromkeys(("tonight", "الليله", "ليلا", "هالليله", "end of the day", "end of day", "اخر اليوم", "نهايه اليوم"), range(16, 24)),
+    **dict.fromkeys(("after lunch", "بعد الغدا", "بعد الغداء", "عقب الغدا", "عقب الغداء", "بعد الظهر", "عقب الظهر"), range(12, 17)),
+    "noon": range(12, 13), "midday": range(12, 13), "الظهر": range(11, 15), "ظهرا": range(11, 15),
+    "عصرا": range(13, 18), "مساءا": range(16, 24), "هالصبح": range(4, 12),
+}
+_TIME_WORDS = {w for phrase in (*_WEEKDAYS, *_MONTH_NUMBERS, *_DAY_OFFSETS, *_PART_HOURS)
+               for w in phrase.split()} | {"الساعه", "نص", "نصف", "ربع", "ثلث"}
+_MONTH_WORD = _alternatives(_MONTH_NUMBERS)
+# Consume only a run of time words adjoining the request. The first errand
+# word ends it, even in Arabic where there's often no "to" between them.
+_RE_WHEN = re.compile(
+    rf"(?:(?:on |for |في |حق |this |in the |at the |at |around |by |late )?(?P<part>{_alternatives(_PART_HOURS)})"
+    rf"|(?P<relative>{_alternatives(_DAY_OFFSETS)})"
+    rf"|(?:يوم |this (?:coming )?|(?P<next>next ))?(?P<weekday>{_alternatives(_WEEKDAYS)})(?: (?P<coming>(?:الجاي|الياي|القادم|المقبل|اللي [جي]اي)ه?))?"
+    rf"|(?:(?P<month>{_MONTH_WORD})\.? (?P<md>\d{{1,2}})(?:st|nd|rd|th)?"
+    rf"|(?:يوم |the )?(?P<dm>\d{{1,2}})(?:st|nd|rd|th)? (?:of |من )?(?:شهر )?(?P<month_last>{_MONTH_WORD})"
+    r"|(?:يوم |تاريخ |the )(?P<dom>\d{1,2})(?:st|nd|rd|th)?|(?P<ordinal>\d{1,2})(?:st|nd|rd|th))"
+    r"(?:(?P<next_month> of next month| (?:من |ب)?الشهر (?:الجاي|الياي|القادم|المقبل))| of (?:this|the) month| من الشهر| هالشهر|,? (?P<year>\d{4}))?"
+    rf"|(?P<clock>(?P<at>at |around |by |about (?=\d[\d:]*+ ?[ap]\.?m)|(?:علي |ع |حوالي |تقريبا |في تمام )?الساعه )?(?P<half>half past )?(?P<hour>\d{{1,2}}|{_alternatives(sorted(_HOURS, key=len, reverse=True))})"
+    r"(?::(?P<minute>\d{2})| (?P<less>الا )?(?P<part_hour>نصف?|ربع|ثلث))?(?: o['’]clock)?(?: ?(?P<period>[ap]\.?m\.?|ص|م))?)"
+    r"|(?P<link>on|for|and|yes|sometime|في|حق|please|عند|لو سمحت|بالضبط|تقريبا|هذا|هذي|اي|نعم))(?=$|[\s,،.!?؟:;؛–—-])"
+)
+_RE_REQUEST = re.compile(r"\b(?:remind(?:ed|er(?: for me)?| (?:me|us))?|wake me(?: up)?|ت?(?:ذكر|نبه)ي?ني|تذكير(?:ي)?|منبه)\b")
+# What stands here says more about the day or the clock: "Friday after next", "3 to 5", «الجمعة اللي بعدها».
+_RE_MORE_TIME = re.compile(
+    r"\d|(?:at|or|next|before(?! i\b)|in|not(?! to\b)|between|from|until|till|after (?:next|\d\w*)|week|every|each|except|no later|past|fifteen|twenty|thirty|forty|gmt|utc|[ecmp][sd]t"
+    r"|of (?:next|this|every|each)|الساعه|او|قبل(?! (?:لا|ما) )|بعد|مو|بين|من (?:\d++|كل|ال(?:ساعه|شهر))|اللي|(?:ال)?شهر|الاسبوع|كل (?:شهر|اسبوع)|الا|نص|و(?:عشر|خمس)|عقب ال(?:ساعه|عصر|مغرب|عشا)|بتوقيت)(?!\w)")
+
+
+def _fits_day(m: re.Match[str], today: date, day: date, gone: bool) -> bool:
+    first = today + timedelta(days=gone)  # On a Tuesday at ten, "Tuesday at 9" is next week's.
+    if m["relative"]:
+        return (day - today).days == _DAY_OFFSETS[m["relative"]]
+    if m["weekday"]:
+        ahead = (_WEEKDAYS[m["weekday"]] - first.weekday()) % 7 + gone
+        if not ahead and (m["next"] or m["coming"]):
+            ahead = 7
+        return (day - today).days == ahead
+    number = int(m["md"] or m["dm"] or m["dom"] or m["ordinal"])
+    month = _MONTH_NUMBERS.get(m["month"] or m["month_last"])
+    if m["year"]:
+        return (day.year, day.month, day.day) == (int(m["year"]), month, number)
+    # First such day on or after today, including year rollover and leap day.
+    for offset in (1,) if m["next_month"] else range(12 * 8):
+        year, index = divmod(today.year * 12 + today.month - 1 + offset, 12)
+        if month and index + 1 != month:
+            continue
+        try:
+            candidate = date(year, index + 1, number)
+        except ValueError:
+            continue
+        if candidate >= first:
+            return day == candidate
+    return False
+
+
+def _names_moment(text: str, request_at: datetime, when: datetime, zone: tzinfo, either_half: bool) -> bool:
+    """Do the reminder's own words name *when*? A bare "at 9" is also 21:00 beside a part of the day, or with *either_half*."""
+    now = _to_utc(request_at)
+    if when <= now:
+        return False
+    local, today = when.astimezone(zone), now.astimezone(zone).date()
+    spoken = _reminder_words(message_words(text), now, zone)
+    words = fold_for_search(spoken)
+    words = re.sub(r"[ء-ي]++", lambda m: closed_word(m[0], _TIME_WORDS)[1] or m[0], words)
+    request = _RE_REQUEST.search(words)
+    before, after = (words[:request.start()], words[request.end():]) if request else ("", words)
+    if re.search(r"\b(?:not|never|cancel|don['’]?t(?! forget)|لا(?! (?:تنس|تخل|انس))|مو)\b", before):
+        return False
+    named_day = named_clock = named_part = other_half = False
+    for leading, side in ((True, before), (False, after)):
+        pos = 0
+        while pos < len(side):
+            if side[pos] in " ,،.!?؟:;؛–—-":
+                pos += 1
+                continue
+            m = _RE_WHEN.match(side, pos)
+            if not m:
+                if leading and (named_day or named_clock or named_part):
+                    return False
+                if _RE_MORE_TIME.match(side, pos):
+                    return False
+                break
+            pos = m.end()
+            if m["link"]:
+                continue
+            if m["part"]:
+                if local.hour not in _PART_HOURS[m["part"]]:
+                    return False
+                named_part = True
+            elif m["clock"]:
+                if not (m["at"] or m["half"] or m["minute"] or m["part_hour"] or m["period"]
+                        or named_part or side[pos:].lstrip().split(" ", 1)[0] in _PART_HOURS):
+                    return False
+                if named_clock or _clock_in_text(m, proposed=local.time()) != (local.hour, local.minute):
+                    return False
+                named_clock, other_half = True, _clock_in_text(m) != (local.hour, local.minute)
+            else:
+                if not _fits_day(m, today, local.date(), local.time() <= now.astimezone(zone).time()):
+                    return False
+                named_day = True
+    if other_half and not (named_part or either_half):
+        return False
+    if not (named_clock or named_part) and (clock := _clock_in_text(spoken)) and clock != (local.hour, local.minute):
+        # "Friday to call Ali at 4pm": the only clock goes with the only day. "Thursday to book Friday at 8" has another.
+        if not (either_half and _RE_OTHER_DAY.search(re.sub(r"\d", "", side[pos:]))):
+            return False
+    return named_day or (named_clock or named_part) and local.date() == today
+
+
 def validate_timing_against_memory(
     timing: str,
     memory_beliefs: list[dict[str, Any]],
@@ -559,11 +705,12 @@ def validate_timing_against_memory(
     request_at: datetime | None = None,
     require_subject_match: bool = False,
     zone: tzinfo | None = None,
+    either_half: bool = True,
 ) -> tuple[str, dict[str, Any] | None]:
     """Validate a ``timing`` arg against stored beliefs (CoPilot guard).
 
     *zone* is the operator's zone: a time without an offset is read there,
-    as the scheduler reads it (SCH-E03).
+    as the scheduler reads it (SCH-E03). *either_half*: see ``_names_moment``.
 
     Returns ``(consistency, matched_belief)`` where consistency is:
 
@@ -606,6 +753,7 @@ def validate_timing_against_memory(
     win = window if window is not None else timedelta(days=2)
 
     abs_dt = parse_absolute_timing(timing, zone=zone)
+    absolute = abs_dt is not None
     if abs_dt is None and request_at is not None:
         delta = compact_relative_delta(timing)
         if delta is not None:
@@ -645,6 +793,12 @@ def validate_timing_against_memory(
             preds = {p for p, _, _ in _match_events(user_text, scoped)}
         except Exception:  # pragma: no cover
             preds = set()
+        else:
+            # Only a full one-off, never a compact delay or recurrence. A
+            # failed subject lookup is not evidence that no event was named.
+            if (not preds and absolute and request_at is not None and not require_subject_match
+                    and _names_moment(user_text, request_at, abs_dt, zone or timezone.utc, either_half)):
+                return ("user_asserted", None)
     if preds:
         scoped = [
             b for b in scoped

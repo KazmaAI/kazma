@@ -148,6 +148,64 @@ def test_a_letter_ends_at_its_sign_off_or_an_aside(said, own):
     assert own not in pasted
 
 
+@pytest.mark.parametrize(("message", "value", "mine"), [
+    ("Lara: Guess what\nI booked Lisbon for July!\nMe: neat", "Lisbon", False),
+    ("يوسف: هلا\nعندي خبر سيئ\nضيعت جوازي\nأنا:", "جوازي", False),
+    ("Rita: Hi\nMe:\nI resigned from Delta\nRita: why?", "Delta", True),
+    ("فهد: السلام عليكم\nأنا: وعليكم السلام\nشريت ناي", "ناي", True),
+    ("I dropped out of college, said Farah.", "college", False),
+    ("We visited Muscat, wrote Rami.", "Muscat", False),
+    ("عملت في طنجة، قَالَ عَبْدالله.", "طنجة", False),
+    ("خيمت في ويلز، قالت ياسمين العتيبي!", "ويلز", False),
+    ("I met Tala, said goodbye.", "Tala", True),
+    ("I arrived in Bali, wrote three letters.", "Bali", True),
+    ("شفت زيد، قلت هلا ومشيت.", "زيد", True),
+    ("وصلت بالي، كتبت ثلاث رسائل.", "بالي", True),
+    ("Forwarded message\nHello\n\nAnyway I booked Basel.\n\nCheers,\nNina", "Basel", False),
+    ("من: مها\nالموضوع: الزيارة\n\nمرحبا،\n\nبالمناسبة رأيت ريتا.\n\nتحياتي،\nمها", "ريتا", False),
+    ("Subject: Trip\n\nDear Bea,\nI'm back.\nSincerely,\nSam\n\nP.S. I loved Kyoto.", "Kyoto", False),
+    ("من: نور\nالموضوع: الدفع\n\nمرحبا\n\nشكرا،\n\nنور\n\nملحوظة: دفعت الإيجار.", "الإيجار", False),
+    ("P.S. I bought a jacket.", "jacket", True),
+    ("رسالة محولة\nالسلام عليكم\nمع تحياتي\nمنى\n\nالمهم تبنيت قطوة.", "قطوة", True),
+    ("```text\ndemo\n\nI founded Zinc.", "Zinc", False),
+    ("~~~\nسلام\n\nتسابقت في قطر.", "قطر", False),
+    ("Translate these two lines: Good news!\nI passed calculus.", "calculus", False),
+    ("ترجم هالسطرين: خبر حلو!\nنجحت في التفاضل.", "التفاضل", False),
+    ("تذكر كلام سلمى:\n > رقصت في لندن.", "لندن", False),
+    ("«لقد حصلت على منحة.»", "منحة", False),
+    # What follows a chat's last line is the user's own.
+    ("Omar: coming?\nMe: yes\nOmar: great\n\nI sold my kayak.", "kayak", True),
+    ("Omar: hi\nDana: hello\nSara: food?\nOmar: me\nI ordered from Solo.", "Solo", True),
+    ("عمر: بتيي؟\nأنا: إي\nعمر: زين\n\nبعت السيكل.", "السيكل", True),
+    ("كريم: ٢٠\nسارة: ١٥\nكريم: ٥\nدفعت الباقي في سلايدر.", "سلايدر", True),
+    ("[12:01, 1/12/2026] Omar: home?\n\nI moved to Jabriya.", "Jabriya", True),
+    ("18/11/2026, 12:01 - نورة: متى؟\n\nنجحت في الفنطاس.", "الفنطاس", True),
+    ("[12:01, 1/12/2026] Omar: news\nI left Zain\n[12:03, 1/12/2026] Dana: what?", "Zain", False),
+    ("عمر: هلا\nأنا: هلا\nعمر:\nصدمت سيارتي في الري.", "الري", False),
+    ("10:30 Dentist: fine\nI met Yousef.\n11:30 Work: mail", "Yousef", True),
+    # A last "Thanks" is the user's to Kazma, "Best, Hamad" the letter's.
+    ("From: a@b.com\nSubject: Flat\n\nIs it free?\n\nBy the way, Hamad has it.\n\nThanks", "Hamad", True),
+    ("من: a@b.com\nالموضوع: الشقة\n\nهل هي متاحة؟\n\nأجرتها لحمد. ساعدني أرد.\n\nشكرا", "لحمد", True),
+    ("From: a@b.com\nSubject: Hi\n\nAll well.\n\nBy the way, I bought a horse.\n\nBest,\nHamad\n\nBye.\n\nThanks", "horse", False),
+    # Arabic has no capitals: a word that is no name tells what was answered.
+    ("كلمت البنك، قال أكيد.", "البنك", True),
+    ("شريت ساعة، قالت سارة مبروك.", "ساعة", True),
+    ("بعت الشقة، قال أبو ناصر الدوسري.", "الشقة", False),
+    ("I sold my flat, says my brother.", "flat", False),
+    ("I left the mosque, said my prayers.", "mosque", True),
+    ("```npm run build```\n\nI joined Vercel.", "Vercel", True),
+    ("```\nx = 1```\n\nخلصت السكربت.", "السكربت", True),
+    ("Translate these two sentences: Hi. Bye.\nI flew to Oman.", "Oman", True),
+    ("ترجم الجملتين: هلا. مع السلامة.\nسافرت عمان.", "عمان", True),
+    ("Remember what I told Omar:\n> I parked in B4", "B4", True),
+    ("تذكر ما كتبته لعمر:\n> وقفت في B4", "B4", True),
+])
+def test_event_stays_with_its_speaker(message, value, mine):
+    told, pasted = pasted_text.told_and_pasted(message)
+    assert (value in told, value in pasted) == (mine, not mine), message
+    assert event_text.stands_elsewhere(value, message) is not mine
+
+
 @pytest.mark.parametrize("make", [
     lambda n: "a" * n, lambda n: "1 " * (n // 2), lambda n: "\n" * n, lambda n: '"I ' * (n // 3),
     lambda n: "والسبت " * (n // 7), lambda n: "> x\n" * (n // 4), lambda n: "Omar: hi\n" * (n // 9),

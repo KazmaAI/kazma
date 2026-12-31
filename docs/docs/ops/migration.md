@@ -44,7 +44,7 @@ A `.zip` archive with:
 | `manifest.json` | Version, source OS/host, per-file sha256, vault-key fingerprint, table counts |
 | `meta.env` | `KAZMA_VAULT_KEY` + `KAZMA_PUBLIC_URL` (needed for vault decryption + OAuth). Set the public URL separately on the target. |
 | `config.yaml` | Saved settings merged with the YAML defaults (secrets kept in the vault are `vault://` refs, not plaintext). Import reads this file only from an older bundle, one without a Postgres dump and without `settings_rows.json` |
-| `settings_rows.json` | Every settings row as stored. Without a Postgres dump, import restores them from here; runtime state, browser sessions and values that fail validation stay behind |
+| `settings_rows.json` | Every settings row as stored. Without a Postgres dump, import restores them from here; runtime state and browser sessions stay behind, and so does a folder setting (`workspace.home`, `backups.folder.path`) that names a folder of the other system: a warning names it, and you choose a folder in Settings. Any other value Settings refuses stops the import. With a Postgres dump the settings come whole, such a folder too |
 | `data/vault.db` | Encrypted secrets store — travels WITH the vault key |
 | `data/*.db` | Portable SQLite databases (memory, cron, chat, checkpoints, etc.). Time Travel snapshots stay behind |
 | `data/documents.db` | **Document Intelligence** metadata (versions, ACL, audit, and the jobs when they are on SQLite) when the document catalog is on SQLite |
