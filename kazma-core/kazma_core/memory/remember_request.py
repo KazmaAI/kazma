@@ -44,7 +44,7 @@ _ENGLISH = (
     r"don't forget",
     r"do not forget",
     r"dont forget",
-    r"never forget(?! to\b)",
+    r"never forget(?=\s*:|\s+(?:that\s+)?(?:i|i'm|my|we|our)\b)",
     r"note that",
     r"keep in mind",
     r"bear in mind",
@@ -57,7 +57,7 @@ _ARABIC = (
     "تذكر", "تذكري",
     "احفظ", "احفظي",
     "لا تنس", "لا تنسي", "ما تنس", "ما تنسي",
-    "لا تنسين", "ما تنسين", "ما تنساش", "ما تنسيش",
+    "لا تنسين", r"ما تنسين(?=\s*:|\s+(?:ان|اني|انني|اننا)\b)", "ما تنساش", "ما تنسيش",
     "سجل عندك", "سجلي عندك", "دون عندك", "دوني عندك",
     r"سجل(?=\s*:)", r"سجلي(?=\s*:)", r"دون(?=\s*:)", r"دوني(?=\s*:)",
     "خلك فاكر", "خليك فاكر", "خلك فاكره", "خليك فاكره",
@@ -155,7 +155,8 @@ def _asks(text: str, phrases: re.Pattern[str], openers: frozenset[str], asking: 
 
 _DREAM = re.compile(r"(?:i (?:dreamt|dreamed)|(?:انا )?(?:حلمت|احلم))\b")
 #: One request, two statements: "تذكر أن اسمي عمر وأني ساكن في صلالة".
-_AND_THAT_AR = re.compile(r"(?<=\s)و[أإا]ن[\u064b-\u0652]*(?:(ن?ي)[\u064b-\u0652]*(?=\s)|\s+)")
+#: Never "وإن" or "وان" before a verb: "and if".
+_AND_THAT_AR = re.compile(r"(?<=\s)و(?:[أإا]ن[\u064b-\u0652]*(ن?ي)[\u064b-\u0652]*(?=\s)|أن[\u064b-\u0652]*\s+(?=[\u0621-\u064a]))")
 _WORD = re.compile(r"""[^\s.!?؟;:,،؛()"“”«»–—-]+""")
 
 
@@ -175,11 +176,17 @@ def _statement(sentence: str) -> str:
     if not request:
         return sentence
     # Locate the same words before folding (marks and spaces change offsets).
+    # Where they can't be told apart for certain, nothing is cut: a word too
+    # many would take the "not" of the statement along.
     start, found, asked = request
     words = list(_WORD.finditer(sentence))
     first = len(_WORD.findall(found.string[:start]))
     count = len(_WORD.findall(found.string[:found.end()]))
-    if not first < count <= len(words):
+    if len(words) != len(_WORD.findall(found.string)) or not first < count <= len(words):
+        return sentence
+    cut = sentence[words[first].start():words[count - 1].end()]
+    if found.string[start:found.end()].split() not in (
+            cut.lower().replace("’", "'").split(), fold_for_search(cut).split()):
         return sentence
     prefix = sentence[:words[first].start()]
     rest = sentence[words[count - 1].end():].lstrip(" \t,،:")

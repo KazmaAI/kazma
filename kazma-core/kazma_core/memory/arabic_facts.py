@@ -260,7 +260,7 @@ def _present_lead(words: list[_Word], i: int) -> bool:
         return True
     if words[i - 1].folded in {"اني", "انني", "اننا"}:
         opening = [w.folded for w in words[max(0, i - 3):i - 1]]
-        return opening[-1:] == ["اخبرك"] or opening == ["قلت", "لك"]
+        return opening[-1:] in (["تذكر"], ["اخبرك"]) or opening == ["قلت", "لك"]
     return False
 
 
@@ -639,7 +639,7 @@ def extract_arabic_facts(text: str, named: list[str | None] | None = None) -> li
                 if not value or end >= len(words) or words[end].folded != "علي":
                     continue  # "أفضل الطرق" is "the best ways"
             keep(_fact("prefers", value, "set", 0.7, 3))
-        elif w.folded in _HAVE and nxt is not None and nxt.folded in _ALLERGY:
+        elif _is(w, _HAVE) and nxt is not None and nxt.folded in _ALLERGY:
             j = i + 2
             if j < len(words) and words[j].folded in _ALLERGY_PREPS:
                 j += 1

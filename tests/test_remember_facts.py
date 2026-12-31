@@ -130,6 +130,23 @@ def test_both_facts_and_corrections():
         assert states_a_fact(text)
 
 
+@pytest.mark.parametrize("text", [
+    "أهلا…تذكر ما أنا ساكن في دبي", "اللهم ﷺ، تذكر أني أنا ما ساكن في دبي", "لا تنسى/ما أنا ساكن في دبي",
+    "Don't forget/never I live in Milan.", "تذكر أن اسمي عمر وإن سكنت في لندن", "تذكر أن اسمي عمر وان انتقلت إلى لندن",
+    "Don't forget this email:\n> I live in Milan", "Never forget this message:\n> I live in Milan",
+    "لا تنسى هالإيميل:\n> أنا ساكن في القاهرة", "ما تنساش الإيميل ده:\n> أنا ساكن في القاهرة",
+])
+def test_nothing_is_read_where_the_words_cannot_be_told_apart_or_are_pasted(text):
+    assert "lives_in" not in dict(_facts(text))
+
+
+def test_what_was_read_before_stays_read():
+    for text in ("تذكر أني أسكن في صلالة، وعنواني: قطعة 4", "لذلك تذكر أني أسكن في صلالة"):
+        assert _facts(text) == [("lives_in", "صلالة")], text
+    assert ("lives_in", "Milan") in _facts("تذكر أن اسمي عمر وأن I live in Milan")
+    assert _facts("تذكر أن اسمي عمر وأن عندي حساسية من البيض") == [("name_is", "عمر"), ("allergic_to", "البيض")]
+
+
 def test_request_does_not_make_a_dream_home_evidence():
     from kazma_core.memory.belief_extractor import supports_home
 
@@ -174,7 +191,7 @@ def test_new_requests_and_outside_text():
             assert (row["tier"] == "recall") is asked
             assert _facts(message) == ([("lives_in", city)] if asked else [])
     for text in ("أتذكر أني ساكن في صلالة", "I remember that I live in Milan.", "تتذكر أني ساكن في صور؟",
-                 "ممكن تتذكر اسم المطعم؟", "تقدر تتذكر متى سافرت؟"):
+                 "ممكن تتذكر اسم المطعم؟", "تقدر تتذكر متى سافرت؟", "Never forget that day", "ما تنسين شي أبداً!"):
         assert not is_remember_request(text)
     assert is_remember_request("Don't forget to call mom.") and is_remember_request("لا تنس ترسل الملف")
 
