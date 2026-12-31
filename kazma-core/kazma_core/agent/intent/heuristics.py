@@ -95,23 +95,20 @@ _MORE_ORDERS = frozenset(
 _ALSO_A_THING = frozenset("email list test report update answer review print book call count search close run copy draft set use move export".split())
 #: Its Arabic twin: «وضع السوق», «تاريخ ودور الكويت», «شاي وسكر», «مطاعم وغيرها».
 _AR_ALSO_A_THING = frozenset("ضع دور شغل نظم عدل سكر حمل حدث جدول غير".split())
-_TAKES = re.compile(
-    r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b"
-)
+_TAKES = re.compile(r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your|his|her|their|all|each|every|any|some|for|to|by|with|in|on)\b")
+#: To look and then to tell is one ask: "read it and tell me the status", «افتح الملف ولخصه». The answer is the telling.
+_LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|افتح|شوف|شيك|دور|ابحث|راجع|طالع)")
+_TELLS = re.compile(r"(?:tell|report|describe|explain|summari[sz]e|translate|list|outline|answer)\b|و?(?:لخص|ترجم|اشرح|اختصر|جاوب)")
 _JOINED_FORMS = {
-    verb + ending + obj
+    verb + ending + obj for ending in ("", "ي", "وا", "و") for obj in ("", "ه", "ها", "هم", "هما", "هن")
     for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
-    for ending in ("", "ي", "وا", "و")
-    for obj in ("", "ه", "ها", "هم", "هما", "هن")
 }
 _START_ORDER = re.compile(r"^(?:(?:can|could|would|will) you )?(?:(?:please|kindly|ممكن|لو سمحتي?|من فضلك) )?")
 _TIME_QUESTION = re.compile(
     r"^(?:what|who|when|where|which|how|why|did|was|were|had|has|is|are|do (?:you|they|we|i)"
     r"|و?(?:ما|ماذا|من|منو|هل|اين|وين|متي|كيف|ليش|لماذا|شنو|وش|شصار|شلون|ايش))\b"
 )
-_NARRATION = re.compile(
-    r"^(?:(?:i|we|he|she|they|it) (?:(?!need)\w+ed|was|were|had|went|saw|left|did)|كنت|كنا|كان|كانت)\b"
-)
+_NARRATION = re.compile(r"^(?:(?:i|we|he|she|they|it) (?:(?!need)\w+ed|was|were|had|went|saw|left|did)|كنت|كنا|كان|كانت)\b")
 _AFTER_MARK = re.compile(r"[ ,،]*(\w+)")
 
 
@@ -142,7 +139,7 @@ def _joined_orders(sentence: str) -> bool:
     words = re.findall(r"\w+|[,،]", _START_ORDER.sub("", sentence))
     if not words or not _order(words[0])[1]:
         return False
-    aim = False  # "how to open and close a file", "a script to fetch a page and save it": one ask
+    aim, looked = False, _LOOKS.match(words[0])  # "how to open and close a file", "a script to fetch a page and save it": one ask
     for i, word in enumerate(words[1:], 1):
         before = words[i - 1]
         aim = aim or (before == "to" and (words[i - 2] == "how" or _order(word)[1]))
@@ -156,12 +153,14 @@ def _joined_orders(sentence: str) -> bool:
         if (joined and _names_a_thing(word, before, after)) or (before == "and" and aim):
             continue
         # So do "read and write permissions" and "the edit and delete buttons", not "Make a chart and add it".
-        if before == "and" and i > 2 and words[i - 3] not in (",", "and") and words[i - 2] not in _ALSO_A_THING:
-            if _order(words[i - 2])[1] and not (_TAKES.match(words[i - 3]) and _TAKES.match(after)):
-                continue
-        if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING):
-            if not _TAKES.match(after):
-                continue
+        if (before == "and" and i > 2 and words[i - 3] not in (",", "and") and words[i - 2] not in _ALSO_A_THING
+                and _order(words[i - 2])[1] and not (_TAKES.match(words[i - 3]) and _TAKES.match(after))):
+            continue
+        if before == "and" and (after or word in _ALSO_A_THING) and (i == 2 or word in _ALSO_A_THING) and not _TAKES.match(after):
+            continue
+        if looked and _TELLS.match(word):
+            looked = None
+            continue
         return True
     return False
 

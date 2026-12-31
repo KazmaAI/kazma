@@ -31,17 +31,18 @@ def test_continuation(text, expected):
 
 
 @pytest.mark.parametrize("text, expected", _cases(
-    "read and summarise it|Open the file and translate it.|Save and share the notes|"
+    "Read it and save it|Open the file and edit it.|Save and share the notes|Read it, summarise it and save it|"
     "Check the date then call me|Can you read it then email me?|1) Find a cafe 2) book it|"
-    "Compare them. Next, explain your choice.|Draft it, then revise it|Read and summarize this|"
-    "Find the invoice and send it|"
-    "لخصه وترجمه|افتح الملف ولخصه|اقرأها ولخّصها|انسخهم واحفظهم|راجع العقد وبعدين دزه لي|"
+    "Compare them. Next, explain your choice.|Draft it, then revise it|Look at the logs, tell me what failed and fix it|"
+    "Find the invoice and send it|Read it and summarize it and translate it|"
+    "لخصه وترجمه|افتح الملف وعدله|اقرأها ولخّصها وترجمها|انسخهم واحفظهم|راجع العقد وبعدين دزه لي|"
     "دور على كتاب بعدها حطه بالسلة|١. رتب\n٢. اطبع|قارن ثم اختر|ترجم الرسالة وأرسلها|اكتبه وراجعه",
     "What happened then?|Where did you live then?|Who was in charge after that?|What then happened to her?|"
     "the causes and effects of inflation|Read the terms and conditions|Did you read and save it?|"
-    "I read and translate books|What did the team do afterwards?|Then what happened?|"
+    "I read and translate books|What did the team do afterwards?|Then what happened?|Read and summarize this|"
+    "Read status.txt and tell me the release status.|Open the file and translate it.|Check my mail and tell me what's new|"
     "شنو صار بعدها؟|وين كنت بعدين؟|ماذا حدث بعد ذلك؟|ومن وصل بعدها؟|شنو صار بعدها بالدوام؟|"
-    "بعدين شصار؟|اشرح الأسباب والنتائج|افتح الملف والصورة|هو لخصه وترجمه|من كان الرئيس حينها؟",
+    "بعدين شصار؟|اشرح الأسباب والنتائج|افتح الملف والصورة|هو لخصه وترجمه|من كان الرئيس حينها؟|افتح الملف ولخصه|اقرأها واشرحها لي",
 ))
 def test_several_asks(text, expected):
     assert has_several_asks(text) is expected, text
@@ -118,7 +119,7 @@ def test_recall_and_plan():
     # After a short answered question the task is "completed": every form of the word still goes on.
     for text, mode in _cases("continue|Continue.|go on|yes, continue|كمل!|كملي|نعم كمل|استمري", "yes|ok|again"):
         assert classify_turn_intent(text, task_status="completed") == ("continue" if mode else "normal"), text
-    assert should_request_plan("اقرأه ولخصه")
+    assert should_request_plan("لخصه وترجمه") and not should_request_plan("اقرأه ولخصه")
     assert not should_request_plan("What happened then?")
 
 
