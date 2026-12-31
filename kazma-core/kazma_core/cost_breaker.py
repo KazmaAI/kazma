@@ -117,7 +117,7 @@ class CostCircuitBreaker:
             self._reader_thread = Thread(target=copy_context().run, args=(self._read_limits,),
                                          name="cost-limits", daemon=True)
             self._reader_thread.start()
-        except RuntimeError:
+        except (RuntimeError, OSError):
             self._retry_at = monotonic() + 5
             self._reader.release()
             logger.warning("Cannot start cost limit reader, will retry")
@@ -141,8 +141,8 @@ class CostCircuitBreaker:
                 if limit != getattr(self, name):
                     setattr(self, name, limit)
                     self._halted = False  # Recheck a halt under provisional limits, keeping spend.
-            self._retry_at = monotonic() + 5
         finally:
+            self._retry_at = monotonic() + 5
             self._reader.release()
 
     def record_cost(self, amount: float) -> None:
@@ -153,8 +153,8 @@ class CostCircuitBreaker:
         """
         if amount < 0:
             raise ValueError(f"Cost amount must be non-negative, got {amount}")
-        self._refresh_limits()
         self.current_cost += amount
+        self._refresh_limits()
         logger.debug(
             "Cost recorded: $%.4f (total: $%.4f / $%.2f)",
             amount,

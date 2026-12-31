@@ -373,6 +373,8 @@ def test_settings_reports_the_live_recorders_cap(tmp_path):
         got = _settings_client(tmp_path, agent).get("/api/settings/time_travel").json()
         assert got["store"]["max_snapshots"] == 120 and got["effective"] == 120
         assert got["limits"]["max_snapshots"] == 120 and got["effective_retention_days"] == 30
+        rec._max_snapshots = 0  # not read yet: the next step takes the saved number, no restart
+        assert _settings_client(tmp_path, agent).get("/api/settings/time_travel").json()["effective"] == 120
         # Negative control: a recorder without the public property (the old one).
         old = SimpleNamespace(_max_snapshots=120)
         got = _settings_client(tmp_path, SimpleNamespace(snapshot_recorder=old,
