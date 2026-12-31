@@ -435,6 +435,8 @@ class ModelRegistry:
             url, key = self._row_credentials(entry)
             return provider_name, url, key, model
         base_url = http_scheme_lowercase(str(self._config_store.get("llm.base_url", "") or "").strip())
+        if base_url and "://" not in base_url:
+            base_url = f"http://{base_url}"  # as the request reads it (normalize_provider_url)
         api_key = coerce_api_key(self._config_store.get("llm.api_key", ""))
         model = model or str(self._config_store.get("llm.model", "") or "")
         if not api_key:
@@ -800,7 +802,9 @@ class ModelRegistry:
                 self._clients.pop(slot, None)
 
             # Resolve provider config (shared with get_active_profile)
-            _, base_url, api_key, effective_model = self._resolve_provider_config(
+            # *profile* is whose address and key these are: the generic
+            # profile's for a name with no row, never that name's own client.
+            profile, base_url, api_key, effective_model = self._resolve_provider_config(
                 provider_name, effective_model,
             )
 
@@ -826,7 +830,8 @@ class ModelRegistry:
                         "substituted", provider_name, str(effective_model or ""),
                         ready_name, str(ready_model or effective_model or ""),
                     )
-                    provider_name, base_url, api_key = ready_name, ready_url, ready_key
+                    profile = provider_name = ready_name
+                    base_url, api_key = ready_url, ready_key
                     effective_model = ready_model or effective_model
 
             # Fallback model if still empty.
@@ -852,7 +857,7 @@ class ModelRegistry:
             # (see kazma_core.provider_adapters). This used to be a four-way
             # branch on the vendor's name, written out again in get_model and
             # get_client_by_provider.
-            client = build_client(provider_name, config, entry)
+            client = build_client(profile, config, entry)
 
             if model is None and (
                 self._key_is_usable(api_key) or self._url_is_local(base_url)

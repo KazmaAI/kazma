@@ -174,8 +174,11 @@ def _is_openai_api(base_url: str) -> bool:
 
     from kazma_core.provider_endpoints import ENDPOINTS
 
+    text = str(base_url or "").strip()
+    if any(c <= " " or c == "\x7f" for c in text):
+        return False  # urlsplit drops a tab or line break: the request may go to another host
     try:
-        address = urlsplit(str(base_url or ""))
+        address = urlsplit(text)
     except ValueError:
         return False
     host = address.netloc.lower().removesuffix(":443")

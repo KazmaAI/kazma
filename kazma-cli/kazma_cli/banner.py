@@ -305,9 +305,12 @@ def check_config(project_root: Path | None = None) -> list[str]:
         warnings.append("⚠️  No .venv found. Run 'python -m venv .venv' to create one.")
 
     # 3. API key
-    from kazma_core.llm_provider import missing_key_words, provider_key_env
+    from types import SimpleNamespace
+
+    from kazma_core.llm_provider import LLMConfig, LLMError, missing_key_words, require_chat_key
     from kazma_core.model_registry import ModelRegistry, get_model_registry
-    from kazma_core.runtime.live_llm import key_is_usable, url_is_local
+    from kazma_core.provider_check import credentials_problem
+    from kazma_core.providers import get_base_url
 
     registry = None
     if use_install:
@@ -320,9 +323,16 @@ def check_config(project_root: Path | None = None) -> list[str]:
         registry = ModelRegistry({f"llm.{k}": v for k, v in llm.items()} if isinstance(llm, dict) else {})
     name = registry.get_active_profile()["provider"]
     url, key = registry.resolve_provider_credentials(name)
-    if not url_is_local(url) and not key_is_usable(key):
-        variable = (provider_key_env(name, url) or "KAZMA_API_KEY") if url else "OPENAI_API_KEY"
-        host, note = missing_key_words(url, variable)
-        warnings.append(f"⚠️  No API key set for {host or 'OpenAI'}. Set {variable}. {note}".rstrip())
+    row = registry.get_provider(name) or {"name": name, "base_url": url}
+    if credentials_problem(registry, row, key) == "api_key_required":
+        url = url or get_base_url("openai")
+        try:  # the chat's own check: it knows the row's headers and the variable to set
+            config = LLMConfig(base_url=url, api_key=key, extra_headers=row.get("secret_headers") or {})
+            url = config.base_url
+            require_chat_key(SimpleNamespace(provider_name=name, config=config), url, key)
+        except (LLMError, ValueError) as exc:  # ValueError: an address that cannot be read
+            variable = getattr(exc, "missing_key_env", "CUSTOM_API_KEY")
+            host, note = missing_key_words(url, variable)
+            warnings.append(f"⚠️  No API key set for {host or 'your model server'}. Set {variable}. {note}".rstrip())
 
     return warnings

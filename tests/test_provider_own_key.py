@@ -289,22 +289,69 @@ async def test_generic_requests(monkeypatch, wire, url, saved, custom, general, 
 @pytest.mark.parametrize("url", [
     "https://api.openai.com.example.org", "http://api.openai.com", "https://api.openai.com@example.org",
     "https://api.openai.com:8443", "https://api.openai.com.", "https://[invalid",
+    "https:\t//api.openai.com", "ht\ntps://api.openai.com", "https://api.openai.com\t/v1",
 ])
 def test_generic_origin(url):
     assert ModelRegistry({"llm.base_url": url}).resolve_provider_credentials("custom")[1] == ""
 
 
-def test_generic_status(monkeypatch, tmp_path):
+@pytest.mark.parametrize("url", [get_base_url("openai"), _owner])
+@pytest.mark.parametrize("name", ["anthropic", "google", "azure", "gone"])
+async def test_a_name_without_a_row_uses_the_generic_address(wire, name, url):
+    from kazma_core.retry import friendly_llm_error
+
+    reg = ModelRegistry({"registry.active_provider": name, "llm.base_url": url, "llm.model": "mine"})
+    await asyncio.to_thread(reg._deserialize)
+    client = await asyncio.to_thread(reg.get_client)
+    messages = [{"role": "user", "content": "Hello"}]
+    try:
+        if url == _owner:
+            with pytest.raises(LLMError) as caught:
+                await client.chat(messages)
+            said = friendly_llm_error(caught.value, user_text="Hello there")
+            assert "owner.example" in said and "CUSTOM_API_KEY" in said
+        else:
+            assert (await client.chat(messages)).content == "ok"
+    finally:
+        await client.close()
+    assert wire == ([] if url == _owner else [("api.openai.com", "/v1/chat/completions", "Bearer openai-only")])
+
+
+@pytest.mark.parametrize("row,env,variable", [
+    ({"name": "custom", "base_url": get_base_url("openai")}, {}, "OPENAI_API_KEY"),
+    ({"name": "custom", "base_url": "https://[invalid"}, {}, "CUSTOM_API_KEY"),
+    ({"name": "gate", "base_url": _owner, "secret_headers": {"Authorization": "Bearer held"}}, {}, ""),
+    ({"name": "bedrock", "aws_access_key_id": "made", "aws_secret_access_key": "up"}, {}, ""),
+    ({"name": "google", "google_mode": "vertex_ai", "project_id": "example"}, {}, ""),
+    ({"name": "anthropic", "base_url": get_base_url("anthropic")}, {}, "ANTHROPIC_API_KEY"),
+    ({"name": "anthropic", "base_url": get_base_url("anthropic")}, {"ANTHROPIC_API_KEY": "own"}, ""),
+])
+def test_the_start_text_asks_for_the_key_the_chat_needs(monkeypatch, tmp_path, row, env, variable):
+    from kazma_cli.banner import check_config
+
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setattr("kazma_cli.banner._find_project_root", lambda: tmp_path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    reg = ModelRegistry({"providers.list": [row], "registry.active_provider": row["name"]})
+    reg._deserialize()
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: reg)
+    said = [w for w in check_config() if "API key" in w]
+    assert [f"Set {variable}." in w for w in said] == ([True] if variable else [])
+
+
+@pytest.mark.parametrize("url", [_owner, _owner.removeprefix("https://")])
+def test_generic_status(monkeypatch, tmp_path, url):
     from kazma_cli.banner import check_config
     from kazma_ui.health import check_llm_provider
     from kazma_ui.setup_api import compute_setup_status
 
-    reg = ModelRegistry({"llm.base_url": _owner, "llm.model": "mine"})
+    reg = ModelRegistry({"llm.base_url": url, "llm.model": "mine"})
     reg._deserialize()
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: reg)
     monkeypatch.setattr("kazma_cli.banner._find_project_root", lambda: tmp_path)
     assert "owner.example" in " ".join(check_config())
-    (tmp_path / "kazma.yaml").write_text(f"llm:\n  base_url: {_owner}\n", encoding="utf-8")
+    (tmp_path / "kazma.yaml").write_text(f"llm:\n  base_url: {url}\n", encoding="utf-8")
     for key in ("", "custom"):
         monkeypatch.setenv("CUSTOM_API_KEY", key)
         assert compute_setup_status(reg)["ready"] is bool(key)
