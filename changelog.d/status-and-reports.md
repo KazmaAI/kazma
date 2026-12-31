@@ -3,6 +3,5 @@
 **Web UI** · Voice recognises saved speech keys and keyless speech servers, and Knowledge shows the active smart search setting.
 
 Council models read the latest shared message and direct questions in full.
-The dashboard uses Memory’s Tidy up label. Swarm explains worker reuse, and
-X reply rules accept trailing blank lines. Setup reports unfinished cleanup
-after a move. Benchmark reports omit impossible plans and count uncapped wins separately.
+The dashboard uses Memory’s Tidy up label. Swarm explains worker reuse.
+Setup reports unfinished cleanup after a move. Benchmark reports omit impossible plans and count uncapped wins separately.
