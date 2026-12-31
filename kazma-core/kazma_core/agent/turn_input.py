@@ -567,7 +567,7 @@ def latest_turn_priority_note(
 WORKING_MEMORY_MARKER = "[KAZMA_WORKING_MEMORY]"
 
 # Constraint tags placed into SupervisorState.hard_constraints at iter 0.
-SEND_LIMITS = frozenset({"no_send", "no_mail_or_file", "no_email"})
+SEND_LIMITS = frozenset({"no_send", "send_taken_back", "no_email"})
 AUDIT_ONLY_CONSTRAINTS = frozenset(
     {
         "audit_only",
@@ -779,53 +779,32 @@ def _bare(words: str) -> set[str]:
     return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
 
 
-# A last sentence that is nothing but a take-back retracts the order right before it.
-# "خلاص", "يكفي" and "خلصنا" alone also mean "that is all": they take nothing back.
-_SENTENCE_BREAK = re.compile(r"[.!?؟;؛\n…]+")
-_TAKE_BACK_LEAD = (
-    r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|on second thought"
-    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا) ){0,3}"
-)
+# One order to send and its take-back, nothing else in the message: "Send it to Ali. Never mind." With more in
+# the message it stays open what is taken back, and the model reads that. "خلاص", "يكفي" and "خلصنا" alone mean
+# "that is all" too; "stop", "wait", a bare "no" and "cancel it" may pause, answer or name something else.
 _TAKE_BACK = re.compile(
-    _TAKE_BACK_LEAD + r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel (?:that|it)"
-    r"|just kidding|لا خلاص|خلاص لا|خلاص بطلت|خلاص ما يسوى|لا لا|هونت|تراجعت|[أا]مزح)"
+    r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|stop|hold on|on second thought"
+    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا|خلاص) ){0,3}"
+    r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel that|disregard(?: that)?|abort"
+    r"|(?:i )?(?:have |ve )?changed my mind|(?:i )?take that back|false alarm|(?:just )?(?:kidding|joking)|jk|no no"
+    r"|لا لا|لا خلاص|خلاص لا|(?:ما ?|مو )[أا]بي|بطلت|هونت|تراجعت|كنسل(?:ي)?|[أا]مزح|[أا]تغشمر"
+    r"|غيرت ر[أا]يي?|عدلت عن ر[أا]يي?|صرفت (?:ال)?نظر|(?:كنسلي?|[أاإ]?لغي?|[أاإ]نس[يى]?) (?:الموضوع|ال[أا]مر))"
 )
-_TAKE_BACK_ALONE = re.compile(
-    _TAKE_BACK_LEAD + r"(?:do not|dont|stop|no|wait|hold on|on second thought|leave it|drop it|skip it|ignore (?:that|it)"
-    r"|لا|كنسل(?:يها|يه|ها|ه|ي)?|(?:ماكو|لا|ما له) داعي|ما يحتاج|بطل|سيبي?ها|سيبه"
-    r"|[أاإ]?لغ(?:ي|ها|ه)(?: ذلك| الموضوع|ها|ه)?|[أاإ]نس(?:[يى](?:ها|ه)?|ها|ه)(?: الموضوع)?"
-    r"|وقف|دعك من(?:ه|ها| ذلك)?|لا يهم|ما يسوى|بلاش)"
-)
-_CONDITION = re.compile(r"\b(?:if|when|unless|in case|[وف]?(?:[إا]ذا|لو|[إا]ن))\b")
-# An order for a chat message to somebody. "Tell me" is this chat's own answer unless a chat app is named.
-_CHAT_APP = r"(?:telegram|slack|discord|whats ?app|تيلي?جرام|تلي?جرام|سلاك|ديسكورد|واتس ?اب)"
-_ASKS_A_MESSAGE = re.compile(
-    r"(?:^|[.,!?;] ?|\b(?:just|please|kindly|and|then|but|now|you|to|only|also|rather|instead) )"
-    r"(?:(?:message|text|tell|dm|ping|notify|inform|alert|remind)\s(?!me\b|us\b|text\b)\w|let\s(?!me\b|us\b)\w+(?:\s\w+)?\sknow\b"
-    r"|(?:message|text|tell|dm|ping|notify|alert|remind|let|reply|answer|post)\b[^.!?;]{0,80}\b" + _CHAT_APP + r")"
-    r"|(?:^|[.,!?;،؟؛] ?|\b(?:بس|ثم|رجاء|لو سمحتي?|يلا) |\b[وف])"
-    r"(?:(?:خبر|بلغ|كلم|راسل|ذكر|نبه|علم)(?:ي|وا)?(?:ه|ها|هم)?\s|(?:قول|قل)(?:ي|وا)?\sل(?!ي\b|نا\b)"
-    r"|(?:خبر|بلغ|كلم|راسل|ذكر|نبه|علم|قول|رد)(?:ي|وا)?(?:ني|نا)?\b[^.!?؟؛]{0,80}\b(?:ال|بال|عال)?" + _CHAT_APP + r")"
-)
+_CONDITION = re.compile(r"\b(?:if|when|unless|until|in case|[وف]?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
 
 
 def _taken_back(text: str) -> bool:
-    """Whether the last sentence only takes back the order to send before it. A quote is an object, never a take-back."""
-    text = re.sub(r"[—–]|\s-\s", ", ", re.sub(_SEND_QUOTE, " quoted ", text)).rstrip()
-    if text.endswith((",", "،", ":", "?", "؟")):
-        return False  # what the "no" belongs to follows, or it is a question
-    said = [part for part in (part.strip(" ,،") for part in _SENTENCE_BREAK.split(text)) if part]
-    if not said:
-        return False
-    last = " ".join(re.split(r"[,،\s]+", said[-1]))
-    before = [" ".join(part.split()) for part in said[:-1]]
-    if _TAKE_BACK.fullmatch(last):
-        return any(_SEND_ORDER.search(part) for part in before)
-    if _TAKE_BACK_ALONE.fullmatch(last):
-        return bool(before) and _SEND_ORDER.search(before[-1]) is not None
-    order, _, end = said[-1].replace("،", ",").rpartition(",")
-    return (_TAKE_BACK.fullmatch(" ".join(end.split())) is not None and not _CONDITION.search(order)
-            and _SEND_ORDER.search(" ".join(order.split())) is not None)
+    text = re.sub(r"[—–]|\s-\s", ", ", re.sub(_SEND_QUOTE, " quoted ", text)).replace("،", ",").rstrip()
+    if text.endswith((",", "?", "؟")) or re.search(r"[:：](?!\d)", text):
+        return False  # a question, a "no" whose words follow, or a text that is dictated
+    said = [part for part in (part.strip(" ,\r") for part in re.split(r"[.!?؟;؛\n…]+", text)) if part]
+    if len(said) == 1:
+        order, _, said[0] = said[0].rpartition(",")
+        if _CONDITION.search(order):
+            return False
+        said.insert(0, order)
+    return (len(said) == 2 and _TAKE_BACK.fullmatch(" ".join(re.split(r"[,\s]+", said[1].strip(" ,")))) is not None
+            and _SEND_ORDER.search(" ".join(said[0].split())) is not None)
 
 
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
@@ -857,12 +836,6 @@ def _requests_delivery(text: str) -> tuple[bool, set[str], int]:
             ordered |= _bare(wanted)
             first = min(first, part.start())
     return here, ordered, first
-
-
-def _no_send_but(text: str) -> str:
-    """A stop closes every way out. "Don't email it, just message Ali" keeps the chat message."""
-    asked = " ".join(re.sub(_SEND_QUOTE, " ", text).replace("\n", " . ").split())
-    return "no_mail_or_file" if _ASKS_A_MESSAGE.search(asked) else "no_send"
 
 
 def _send_limit(text: str) -> str:
@@ -899,12 +872,12 @@ def _send_limit(text: str) -> str:
             words -= _SEND_TO_THEM  # "Send it to Ali. No, don't send it to him."
         if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
                 ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
-            return _no_send_but(text)
+            return "no_send"
     if _taken_back(text):
-        return "no_send"
+        return "send_taken_back"
     if ordered is None or ordered:
         return ""
-    return "no_email" if here else _no_send_but(text)
+    return "no_email" if here else "no_send"
 
 
 _OUTSIDE_SCOPE = re.compile(r"(?:(?:files?|code|anything)\s+)?(?:outside|beyond)\b|خارج(?:\s|$)", re.I)
@@ -1446,9 +1419,9 @@ def is_tool_allowed_under_constraints(
         return False
     if n in ("send_email", "email_send") and cons.intersection(SEND_LIMITS):
         return False
-    if n == "send_file" and cons.intersection(("no_send", "no_mail_or_file")):
+    if n == "send_file" and cons.intersection(("no_send", "send_taken_back")):
         return False
-    if n == "send_message" and "no_send" in cons:
+    if n == "send_message" and "send_taken_back" in cons:
         return False
     if _is_write_execute_tool(n) and cons.intersection(
         {"audit_only", "read_only", "no_code_change", "no_writes"}

@@ -1,8 +1,8 @@
 ## An order to send that you take back sends nothing (2026-12-31)
 
-**Chat** · "Send it to Ali. Never mind." and «أرسليه لعلي. لا خلاص» send nothing, and "don't send anything" closes chat messages as well as mail and files.
+**Chat** · "Send it to Ali. Never mind." and «أرسليه لعلي. لا خلاص» send no mail, no file and no chat message.
 
-Only a last sentence that is nothing but a take-back counts. "Never mind the
-typos", a new order after it, a quote or a pasted note don't stop a send, and
-neither does «خلاص» alone, which can also mean "that's all". "Don't email it,
-just message Ali" still sends the message.
+This holds when the message is one order and its take-back, nothing else. With
+more in the message, Kazma reads what you took back as before. "Never mind the
+typos", a quote, a pasted note or «خلاص» alone, which can also mean "that's
+all", take nothing back.
