@@ -172,11 +172,13 @@ def truncate_tool_result(
 
 _EN_RESULT = re.compile(r"\b(status:|summary:|result:|done|completed|found:)\b")
 _AR_RESULT = re.compile(r"\b(?:(?:ال)?(?:حاله|ملخص|نتيجه) *:|(?:تم|وجدت|اكتمل|انتهي)\b)")
-#: "Let me check", "I'll use": as in English, "سأتحقق" ("I'll check") alone stays an answer.
+#: "Let me check", "I'll use the tool": as in English, "سأتحقق" ("I'll check") alone stays an answer.
+#: "أشغل" is also a song's or a post's, so those verbs want a tool behind them.
 _AR_PROGRESS = re.compile(
     r"(?:(?:حسنا|طيب|لحظه|اكيد|تمام)[،,]? )?"
     r"(?:(?:دعني|خل+ي?ني) (?:اتحقق+|اتاك+د|افحص|اشي+ك|اشوف|انظر|القي (?:ال)?نظره)"
-    r"|(?:(?:(?:الان|الحين) )?س|(?:راح|سوف) (?:(?:الان|الحين) )?)(?:استخدم|استدعي|اشغ+ل))"
+    r"|(?:(?:(?:الان|الحين) )?س|(?:راح|سوف) (?:(?:الان|الحين) )?)(?:استخدم|استدعي|اشغ+ل)"
+    r"(?=(?: (?:الان|الحين))?(?: (?:هذه |هذا )?(?:ال)?(?:اداه|ادوات|بحث|اختبار|اختبارات|امر|سكربت)\b| \w*_\w|[.…:۔]*$)))"
     r"(?= |[.…:۔]*$)"
 )
 _AR_COMMITMENT = re.compile(

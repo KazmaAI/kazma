@@ -62,7 +62,6 @@ def test_short_let_me_stub():
     ("راح الحين أستخدم web_search.", "I'll now use web_search."),
     ("الآن سأشغّل الأداة.", "I'll now run the tool."),
     ("سأشغغل الأداة.", "I'll run the tool."),
-    ("سأستخدم python3.", "I will use python3."),
     ("الساعة ١٠:٣٠. دعني أتحقق من التقويم.", "It's 10:30. Let me check the calendar."),
     ("حسنًا، خلني أشوف.", "OK, let me look."),
     ("لحظة.\nدعني أتحقق من الحالة.", "One moment.\nLet me check the status."),
@@ -75,6 +74,12 @@ def test_progress_lines(ar, en):
 # The English rule already drops some genuine answers. Pin that decision
 # separately so a conservative Arabic match never widens the English rule.
 @pytest.mark.parametrize("ar,en,drops_en", [
+    ("سأستخدم python3.", "I will use python3.", True),
+    ("سأستخدم الزيت البارد.", "I'll use cold oil.", True),
+    ("سوف أستدعي الطبيب.", "I will call the doctor.", True),
+    ("راح أشغل الأغنية من أولها عشانك.", "I'll play the song from the start for you.", False),
+    ("راح أشغل الغسيل بعدين.", "I'll start the laundry later.", False),
+    ("سأشغل المنصب لمدة سنة كاملة.", "I will hold the post for a full year.", False),
     ("سأتحقق.", "I'll check.", False),
     ("سأتأكد الآن.", "I'll verify now.", False),
     ("راح أشيك الحين.", "I'll check now.", False),
