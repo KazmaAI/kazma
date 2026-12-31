@@ -47,6 +47,17 @@ def base_key(key: str) -> str:
     return key
 
 
+def _command_keys(value):
+    import re
+
+    if not isinstance(value, dict) or not all(
+        isinstance(name, str) and name.strip() and isinstance(fp, str) and re.fullmatch("[0-9a-f]{64}", fp)
+        for name, fp in value.items()
+    ):
+        raise SettingRejected("Invalid MCP command permissions")
+    return value
+
+
 def _x_fixed_rules(value: Any) -> dict:
     from kazma_core.x_api.fixed_rules import normalize_fixed_rules
 
@@ -849,6 +860,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "mcp.command_key_yes": (_command_keys, "mcp"),
         "connectors.x.reply.fixed_rules": (_x_fixed_rules, "connectors"),
         "connectors.x.reply.subjects": (_x_subjects, "connectors"),
         "connectors.x.reply.max_replies_per_thread": (_x_thread_limit, "connectors"),
@@ -1005,6 +1017,8 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
     leaves = _import_leaf_keys()
     longest = max(map(len, leaves), default=0)
     for key, value, category in items:
+        if base_key(key).startswith("mcp.command_key_yes"):
+            continue
         if classify(key) == SETTING:
             parent = _invalid_mapping(key, value, leaves, longest)
             if parent is not None:

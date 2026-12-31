@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 
 from kazma_ui.models import MCPServerAddRequest, MCPServerTestRequest
 from kazma_core.errors import refusal_message, safe_error
+from kazma_core.mcp import command_key
 
 if TYPE_CHECKING:
     from kazma_core.agent import KazmaAgent
@@ -93,6 +94,10 @@ def _expected_test_failures() -> tuple[type[BaseException], ...]:
 def _test_failure(name: str, exc: BaseException, stderr: str) -> dict[str, Any]:
     from kazma_core.errors import validation_error
 
+    if isinstance(exc, command_key.CommandKeyRequired):
+        return {"success": False, "command_key": exc.fingerprint, "error": exc.message}
+    if isinstance(exc, command_key.RefusedBeforeEffect):
+        return {"success": False, "error": command_key.unavailable()}
     if isinstance(exc, _expected_test_failures()):
         reason = validation_error(exc)
         logger.warning("[mcp_api] test of %s failed: %s", name, reason)
@@ -120,6 +125,7 @@ async def _probe_server(server_cfg: dict[str, Any], name: str) -> dict[str, Any]
                 name=label,
                 transport=transport,
                 command=server_cfg.get("command", []),
+                _resolved_workspace=server_cfg.get("_resolved_workspace"),
                 url=server_cfg.get("url", ""),
                 env=server_cfg.get("env", {}),
                 working_dir=server_cfg.get("working_dir"),
@@ -303,8 +309,24 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         return result
 
     @router.post("/api/mcp/servers/{name}/start")
-    async def api_start_server(name: str) -> dict[str, Any]:
+    async def api_start_server(name: str, request: Request, decision: dict[str, str] | None = None) -> Any:
         """Start/connect an MCP server (``KazmaAgent.start_mcp_server``)."""
+        if decision and "command_key" in decision:
+            from fastapi.responses import JSONResponse
+            from kazma_core.config_store import _said
+            from kazma_core.db.pg_helpers import store_errors
+            from kazma_ui.auth import admin_decision, get_request_principal
+
+            principal = await asyncio.to_thread(get_request_principal, request) or {}
+            # No credential at all: admin_decision lets it through only where sign-in is switched off.
+            if principal.get("source", "session") != "session" or await asyncio.to_thread(admin_decision, request) != "ok":
+                return JSONResponse({"error": _said("access.err_session_only", "Sign in as an administrator.")}, 403)
+            try:
+                if not await asyncio.to_thread(command_key.approve, name, decision["command_key"], agent.stored_mcp_servers):
+                    return JSONResponse({"error": _said("settings.mcp_changed", "The server changed. Test it again.")}, 409)
+            except store_errors() as exc:
+                logger.warning("[MCP] Could not record permission (%s)", type(exc).__name__)
+                return JSONResponse({"error": command_key.unavailable()}, 503)
         return await agent.start_mcp_server(name)
 
     @router.post("/api/mcp/servers/{name}/stop")

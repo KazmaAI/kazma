@@ -2556,6 +2556,8 @@ class SettingsRouterBuilder:
             }
             if outcome.get("status") != "ok":
                 body["error"] = str(outcome.get("error") or "")
+                if outcome.get("command_key"):
+                    body["command_key"] = outcome["command_key"]
             return body
 
         # Test is the MCP page's route (POST /api/mcp/servers/{name}/test),

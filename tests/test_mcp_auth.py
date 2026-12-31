@@ -1,5 +1,7 @@
 """Tests for MCP manager stdio authentication."""
 
+from __future__ import annotations
+
 import pytest
 
 
@@ -68,6 +70,9 @@ class TestMCPStdioAuth:
             },
         }
 
+        from kazma_core.mcp.command_key import approve, _stored_shape
+
+        assert await asyncio.to_thread(approve, cfg["name"], _stored_shape(cfg), lambda: [cfg])
         captured_cmd = []
 
         async def mock_create_subprocess(*args, **kwargs):

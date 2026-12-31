@@ -73,6 +73,7 @@ def test_values_a_setting_cannot_hold(key, value) -> None:
 #: constants: a rule that goes, or a constant that is renamed (the saved value
 #: would stay under the old name, unread), has to fail here.
 VALIDATED = {
+    "mcp.command_key_yes": "a malformed record could allow a key on an unapproved command line",
     "a2a.enabled": "a switch that is neither yes nor no",
     "agent.chat_reasoning": "a level the model call cannot send",
     "agent.daily_cost_limit_usd": "not an amount the daily limit can read",

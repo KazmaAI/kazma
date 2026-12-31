@@ -208,6 +208,9 @@ def test_the_start_log_never_prints_a_key(vault, caplog):
         "command": ["kazma-no-such-command-xyz", f"--api-key={STRIPE}", "--token", TOKEN],
         "auth": {"type": "arg", "name": "--secret", "value": BRAVE},
     }
+    from kazma_core.mcp.command_key import approve, _stored_shape
+
+    assert approve("leaky", _stored_shape(cfg), lambda: [cfg])
     with caplog.at_level(logging.INFO, logger="kazma_core.mcp.manager"):
         with pytest.raises((MCPBridgeError, OSError)):
             asyncio.run(AsyncMCPManager()._connect_stdio("leaky", cfg))
