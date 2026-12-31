@@ -192,7 +192,9 @@ def _statement(sentence: str) -> str:
     rest = sentence[words[count - 1].end():].lstrip(" \t,،:")
     # Keep a colon label intact unless the whole heading asks to remember.
     # Otherwise "Remember this: ..." becomes someone else's line ("this:").
-    if ":" in rest:
+    # A colon in a later clause is the statement's own: "أني أسكن في صلالة، وعنواني: قطعة 4".
+    that = fold_for_search(rest.split(maxsplit=1)[0]) in THAT_I_AR | {"ان", "that"} if rest.strip() else False
+    if ":" in rest and not (that and _CLAUSE_END.search(rest.partition(":")[0])):
         label, _, body = sentence[words[first].start():].partition(":")
         if not asks_to_remember(label + ":", heading=True):
             return sentence
@@ -201,10 +203,11 @@ def _statement(sentence: str) -> str:
         # A task ("to call Ali") states nothing, and own_words has already
         # admitted a personal quote under this heading.
         return sentence
-    if rest.endswith(("?", "؟")):
-        if not asked or _CLAUSE_END.search(rest[:-1]):
+    if rest.rstrip().endswith(("?", "؟")):
+        rest = rest.rstrip()[:-1]
+        if not asked or _CLAUSE_END.search(rest):
             return sentence
-        rest = rest[:-1] + "."
+        rest += "."
     head = rest.split(maxsplit=1)
     word = fold_for_search(head[0])
     if len(head) == 2 and word in THAT_I_AR | {"ان", "that"}:

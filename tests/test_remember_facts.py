@@ -135,14 +135,20 @@ def test_both_facts_and_corrections():
     "Don't forget/never I live in Milan.", "تذكر أن اسمي عمر وإن سكنت في لندن", "تذكر أن اسمي عمر وان انتقلت إلى لندن",
     "Don't forget this email:\n> I live in Milan", "Never forget this message:\n> I live in Milan",
     "لا تنسى هالإيميل:\n> أنا ساكن في القاهرة", "ما تنساش الإيميل ده:\n> أنا ساكن في القاهرة",
+    "But do not forget this email:\n> I live in Milan", "ولا تنسى هالإيميل:\n> أنا ساكن في القاهرة",
 ])
 def test_nothing_is_read_where_the_words_cannot_be_told_apart_or_are_pasted(text):
     assert "lives_in" not in dict(_facts(text))
 
 
 def test_what_was_read_before_stays_read():
-    for text in ("تذكر أني أسكن في صلالة، وعنواني: قطعة 4", "لذلك تذكر أني أسكن في صلالة"):
+    from kazma_core.memory.belief_extractor import supports_home
+
+    for text in ("تذكر أني أسكن في صلالة، وعنواني: قطعة 4", "لذلك تذكر أني أسكن في صلالة",
+                 "لا تنسى إني ساكن في صلالة، وعنواني: قطعة 4", "ممكن تتذكر أني أسكن في صلالة؟\n"):
         assert _facts(text) == [("lives_in", "صلالة")], text
+        if "لذلك" not in text:
+            assert supports_home("user", "lives_in", "صلالة", text), text
     assert ("lives_in", "Milan") in _facts("تذكر أن اسمي عمر وأن I live in Milan")
     assert _facts("تذكر أن اسمي عمر وأن عندي حساسية من البيض") == [("name_is", "عمر"), ("allergic_to", "البيض")]
 

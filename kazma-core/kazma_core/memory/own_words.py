@@ -534,9 +534,11 @@ def _remembers_pasted_text_en(words: list[str]) -> bool:
     """Whether the head (courtesy words left out) asks to remember a text the
     user pasted: "remember this email", "save the message below" -- never
     "remember my email", "remember this email address"."""
-    if "forget" in words[1:3]:  # "don't forget this email", "do not forget ..."
+    if not words or any(w in _FIRST_PERSON_EN for w in words):
+        return False
+    if "forget" in words[1:5]:  # "don't forget this email", "but do not ever forget ..."
         words = words[words.index("forget"):]
-    if not words or words[0] not in _REMEMBER_VERBS_EN | {"forget"} or any(w in _FIRST_PERSON_EN for w in words):
+    elif words[0] not in _REMEMBER_VERBS_EN:
         return False
     for k in range(1, min(len(words), 5)):
         if words[k] not in _PASTED_THINGS_EN:
@@ -723,7 +725,7 @@ def _names_someones_text_ar(words: list[str]) -> bool:
 def _remembers_pasted_text_ar(words: list[str]) -> bool:
     """Whether the folded head *words* ask to remember a pasted text: "احفظ
     هذا الإيميل", "تذكر هالرسالة"."""
-    if words[:1] in (["لا"], ["ما"]) and words[1:] and words[1].startswith("تنس"):
+    if words[1:] and words[0] in ("لا", "ما", "ولا", "وما", "فلا", "فما") and words[1].startswith("تنس"):
         words = words[1:]  # "لا تنسى هالإيميل"
     elif not words or not any(v in _REMEMBER_VERBS_AR for v in _ar_verb_forms(words[0])):
         return False
