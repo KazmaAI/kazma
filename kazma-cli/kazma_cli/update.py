@@ -83,6 +83,7 @@ PACKAGE_NAME = "kazma"
 # Timeouts (seconds) for various subprocess operations.
 _CHECK_TIMEOUT = 15.0
 _INSTALL_TIMEOUT = 120.0
+_UV_MISSING = "uv is not installed"
 # RAG pulls sentence-transformers + torch — allow a long first install.
 _INSTALL_TIMEOUT_HEAVY = 900.0
 #: The wait between two attempts to rewrite the packages (a Windows file lock passes).
@@ -508,7 +509,7 @@ def _locked_versions(cwd: str, folder: Path) -> tuple[Path | None, str]:
     try:
         result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=_INSTALL_TIMEOUT)
     except FileNotFoundError:
-        return None, "uv is not installed"
+        return None, _UV_MISSING
     except subprocess.TimeoutExpired:
         return None, "uv export took too long"
     if result.returncode != 0 or not out.is_file():
@@ -1435,9 +1436,8 @@ def _reinstall_local(cwd: str) -> bool:
     1. Detect + persist active extras
     2. Clean broken ``~azma*`` dist leftovers
     3. Prefer **additive** ``uv pip install -e ".[extras]"``
-    4. Fall back to ``uv sync --inexact --extra …`` (never bare ``uv sync``)
-    5. Fall back to ``python -m pip install -e ".[extras]"``
-    6. **Verify** ``kazma_cli`` imports — never report success if the CLI is broken
+    4. Fall back to ``python -m pip install -e ".[extras]"`` when uv is absent
+    5. Verify imports before considering packages only the old lock needed
 
     Refuses while the server answers: every flow stops it first
     (:class:`_ServerHold`), and this covers any caller that did not.
@@ -1487,10 +1487,11 @@ def _reinstall_local(cwd: str) -> bool:
             console.print(f"[yellow]uv.lock could not be used ({why}): installing the newest versions "
                           "pyproject.toml allows.[/yellow]", soft_wrap=True)
             pins = []
-        return _install_editable(cwd, spec, extras, timeout, pins)
+        return _install_editable(cwd, spec, extras, timeout, pins, uv_missing_at_export=why == _UV_MISSING)
 
 
-def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pins: list[str]) -> bool:
+def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pins: list[str],
+                      *, uv_missing_at_export: bool = False) -> bool:
     """The editable install of :func:`_reinstall_local`, with *pins* (``-c
     <locked versions>``, or nothing) on every attempt."""
     if _packages_in_use():  # _reinstall_local asked already; any other caller too
@@ -1529,6 +1530,8 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
             if extras:
                 persist_extras(extras)
             console.print(f"[green]{label} completed; Kazma imports.[/green]")
+            if pins:  # Never prune against a lock uv rejected.
+                _clean_leftovers(cwd, uv=True)
             return True
         console.print(f"[yellow]{label}: {problem}[/yellow]  (whole output: {_update_log()})", soft_wrap=True)
         _cleanup_broken_distributions()
@@ -1549,6 +1552,8 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
             console.print("[green]pip install -e completed.[/green]")
             if extras:
                 persist_extras(extras)
+            if pins or uv_missing_at_export:
+                _clean_leftovers(cwd, uv=False)
             return True
         err = (result.stderr or result.stdout or "").strip()
         console.print(f"[yellow]pip install -e failed or CLI still broken:[/yellow] {err[:400]}")
@@ -1559,6 +1564,53 @@ def _install_editable(cwd: str, spec: str, extras: list[str], timeout: float, pi
     # Code may be on origin/main, but the venv is broken — fail the update
     # so operators do not run ``kazma serve`` into ModuleNotFoundError.
     return False
+
+
+def _cleanup_step(cwd: str, cmd: list[str]) -> bool:
+    try:
+        result = _run_cmd(cmd, cwd=cwd, timeout=_INSTALL_TIMEOUT)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        result = subprocess.CompletedProcess(cmd, 1, "", str(exc))
+    _log_update_step("package cleanup", cmd, result)
+    return result.returncode == 0
+
+
+def _clean_leftovers(cwd: str, *, uv: bool) -> None:
+    """Best effort, inside the same server hold as the successful install."""
+    try:
+        from kazma_cli import leftovers
+        from kazma_core.english_count import count_noun
+
+        plan = leftovers.plan(Path(cwd))
+        if _packages_in_use():
+            return
+        plan.save(protect=True)
+        if not plan.remove:
+            return
+        pip = [sys.executable, "-P", "-m", "pip"]
+        uninstall = ["uv", "pip", "uninstall", "--python", sys.executable] if uv else [*pip, "uninstall", "-y"]
+        removed = _cleanup_step(cwd, [*uninstall, *plan.remove])
+        problem = _environment_problem()
+        if removed and not problem:
+            plan.save(protect=False)
+            count = count_noun(len(plan.remove), "package")
+            message = f"Removed {count} that only the older version used: {', '.join(plan.remove)}."
+        else:
+            # Even a nonzero exit may have removed some of the batch.
+            install = ["uv", "pip", "install", "--python", sys.executable] if uv else [*pip, "install"]
+            pins = [f"{name}=={version}" for name, version in plan.remove.items()]
+            force = "--reinstall" if uv else "--force-reinstall"
+            if (not _packages_in_use() and _cleanup_step(cwd, [*install, force, "--no-deps", *pins])
+                    and not _environment_problem()):
+                message = "Package cleanup failed, so Kazma restored the previous versions and will keep them."
+            else:
+                message = "Package cleanup failed and Kazma could not verify recovery (see .kazma/update.log)."
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, ImportError, RuntimeError,
+            OverflowError, subprocess.SubprocessError) as exc:
+        logger.debug("Package cleanup failed", exc_info=True)
+        _log_update_step("package cleanup", [], subprocess.CompletedProcess([], 1, "", repr(exc)))
+        message = "Package cleanup could not finish (see .kazma/update.log)."
+    console.print(message, markup=False, highlight=False, soft_wrap=True)
 
 
 def _reinstall_via_subprocess(cwd: str) -> bool:
@@ -1605,6 +1657,9 @@ def _reinstall_via_subprocess(cwd: str) -> bool:
             timeout=_INSTALL_TIMEOUT_HEAVY,
         )
         if result.returncode == 0:
+            for line in (result.stdout or "").splitlines():
+                if line.startswith(("Removed ", "Package cleanup ")):
+                    console.print(line, markup=False, highlight=False, soft_wrap=True)
             return True
         err = (result.stderr or result.stdout or "").strip()
         console.print(
