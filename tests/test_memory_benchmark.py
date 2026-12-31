@@ -114,6 +114,34 @@ def test_every_question_was_scored(report):
     assert report["memories"] > 1000
 
 
+@pytest.mark.parametrize(("old", "new"), [("Porto", "Braga"), ("بورتو", "براغا")])
+def test_order_shown_reads_the_block(monkeypatch, old, new):
+    from kazma_core.safety.prompt_fence import format_untrusted_block
+
+    q = dict(id="home", text="?", category="update", gold=["current"], below=["former"])
+    monkeypatch.setattr(benchmark, "answer_words", lambda: {"home": [new], "both": [new, f"other|{old}"]})
+    monkeypatch.setattr(benchmark, "_below_sources", lambda: {"former": (benchmark.words(old), ["both"])})
+
+    def score(text, first="weekly"):
+        block = format_untrusted_block(text, source="memory")
+        return benchmark._score(q, {}, [first, "current"], {first: {"former"}}, block=block)
+
+    stale = score(f"{old}\n{new}")
+    assert stale["order"] and not stale["order_shown"]
+    assert not score(f"{old}\n{new}", "rollup")["order_shown"]
+    assert not score(f"{old}\n{new}", "former")["order"]
+    assert not score(old)["order_shown"]
+    assert score(f"{new} (before: {old})")["order_shown"]
+    fresh = score(f"{old}abc\n{new}\n{old}")
+    assert fresh["order_shown"]
+    q["below"].append("unlabelled")
+    omitted = score(new)
+    summary = benchmark._summarise([stale, fresh, omitted], [])
+    row = summary["categories"]["update"]
+    assert row["order_shown"] == 0.5 and row["order_shown_n"] == 2 and row["order_shown_skipped"] == 1
+    assert not any("order_shown" in k for k in benchmark.gated_scores(summary))
+
+
 def _locked_extraction() -> dict:
     return json.loads(THRESHOLDS.read_text(encoding="utf-8"))["extraction"]
 
@@ -348,7 +376,8 @@ def test_a_new_recording_needs_the_standard_askings_and_a_finished_recorder(tmp_
         _part, problems = script._extraction_lock(_locked_extraction(), new_recording="asked again")
         assert any(refused in p for p in problems), (refused, problems)
     path.write_text(json.dumps(_askings(today, benchmark.ASKINGS_STANDARD), ensure_ascii=False), encoding="utf-8")
-    part, problems = script._extraction_lock(_locked_extraction(), new_recording="asked again")
+    part, problems = script._extraction_lock(_locked_extraction(), new_recording="asked again",
+                                             accept_lower="the fabricated recording omits later turns")
     assert not problems, problems
     assert part["recording"]["askings"] == benchmark.ASKINGS_STANDARD
     # Five askings answered alike: no spread, and the same scores as one.
@@ -498,6 +527,40 @@ def _probe_turns() -> list[dict]:
         {"id": "p3", "lang": "en", "user": "I love hiking.",
          "facts": [[{"subject": "user", "predicates": ["prefers"], "object": "hiking"}]]},
     ]
+
+
+@pytest.mark.parametrize(("lang", "city", "job"), [("en", "Rome", "Acme"), ("ar", "روما", "أكمي")])
+def test_named_requires_the_same_find(lang, city, job):
+    turn = dict(id="t", lang=lang, facts=[
+        [dict(subject="user", predicates=["lives_in"], object=city)],
+        [dict(subject="user", predicates=["works_at"], object=job)]])
+    got = [dict(subject="user", predicate="lives_in", object=city),
+           dict(subject="user", predicate="works_at", object=job, ended=True)]
+    row = benchmark._score_extraction([turn], {"t": got})[lang]
+    assert (row["found"], row["named"], row["right"]) == (0.5, 1.0, 0.5)
+    assert (row["kept_listed"], row["recall"], row["precision"]) == (2, 1.0, 1.0)
+    got.append(dict(got[1], predicate="unlisted_work", ended=False))
+    row = benchmark._score_extraction([turn], {"t": got})[lang]
+    assert row["found"] == 1.0 and row["named"] == 0.5
+
+
+@pytest.mark.parametrize("name", ["Adel", "عادل"])
+def test_undated_meeting_requires_an_event(name):
+    from kazma_core.memory import benchmark_events
+
+    expected = dict(objects=[name], days=[])
+    turn = dict(stored=dict(entries=[expected], undated=True))
+
+    def judge(predicate):
+        row = dict(subject="user", object=name, predicate=predicate, meta={})
+        return benchmark_events._judge(turn, [row], [], [])
+
+    wrong = judge("lives_in")
+    assert wrong["stored"] == wrong["day"] == wrong["whole"] == 0
+    assert judge("met")["whole"] == 1
+    expected["predicates"] = ["ran_into"]
+    assert judge("met")["stored"] == 0
+    assert judge("ran_into")["whole"] == 1
 
 
 def test_found_reads_the_value_and_named_reads_the_name():
@@ -836,6 +899,33 @@ def test_no_recording_cannot_be_locked(tmp_path, monkeypatch):
     assert part == {} and any("no recording" in p for p in problems)
 
 
+def test_replacement_uses_the_old_spread(monkeypatch):
+    script = _build_script()
+    old = dict(recording={"sha256": "old"}, spread={"ar": {"found": 0.03, "named": 0.1}},
+               events_spread={"en": {"day": 0.02}},
+               scores={"llm.ar.found": 0.9, "llm.ar.named": 0.8, "events.en.day": 0.95, "events.ar.whole": 1.0})
+    report = dict(version=4, llm_replay="current", llm_recording=dict(sha256="new", askings=5),
+                  llm_spread={"ar": {"found": 0.5}}, events_spread={"en": {"day": 0.5}})
+    now = {"llm.ar.found": 0.86, "llm.ar.named": 0.7, "events.en.day": 0.92, "events.ar.whole": 0.99}
+    monkeypatch.setattr(benchmark, "run_extraction_benchmark", lambda **kw: report)
+    monkeypatch.setattr(benchmark, "extraction_scores", lambda r: now)
+    _, problems = script._extraction_lock(old, new_recording="repeat")
+    assert any(all(x in p for x in ("llm.ar.found", "0.9", "0.03", "0.86")) for p in problems), problems
+    assert any(all(x in p for x in ("events.en.day", "0.95", "0.02", "0.92")) for p in problems)
+    assert any("events.ar.whole" in p and "no spread" in p for p in problems)
+    assert not any("llm.ar.named" in p for p in problems)
+    assert script._extraction_lock(old, fresh=True, new_recording="repeat")[1]
+    for reason, accept in ((" ", "reviewed"), ("repeat", " ")):
+        assert script._extraction_lock(old, new_recording=reason, accept_lower=accept)[1]
+    part, problems = script._extraction_lock(old, new_recording="repeat", accept_lower="reviewed")
+    assert not problems and part["scores"] == now
+    change = part["recordings"][-1]
+    assert change["reason"] == "repeat" and change["accept_lower"] == "reviewed"
+    assert len(change["lower"]) == 3
+    now.update({"llm.ar.found": 0.87, "events.en.day": 0.93, "events.ar.whole": 1.0})
+    assert not script._extraction_lock(old, new_recording="repeat")[1]
+
+
 def test_a_second_recording_is_locked_only_on_purpose(tmp_path, monkeypatch):
     """A new recording replaces the model's scores exactly, and only when asked
     with a reason; the old rule (the higher of the two, score by score) made a
@@ -855,6 +945,8 @@ def test_a_second_recording_is_locked_only_on_purpose(tmp_path, monkeypatch):
     part, problems = script._extraction_lock(old)
     assert any("changed" in p for p in problems), problems
     part, problems = script._extraction_lock(old, new_recording="asked again")
+    assert any("llm.ar.found" in p and "spread" in p for p in problems), problems
+    part, problems = script._extraction_lock(old, new_recording="asked again", accept_lower="a01 deliberately empty")
     assert not problems, problems
     new_score = part["scores"]["llm.ar.found"]
     assert new_score < old["scores"]["llm.ar.found"]

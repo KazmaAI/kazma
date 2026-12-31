@@ -3097,7 +3097,7 @@ def _edge_lock(
 
 def _cmd_lock(rebaseline: bool, trade: str | None = None, new_recording: str | None = None,
               edges: list[tuple[str, str]] | None = None, prompt_changed: str | None = None,
-              why: str | None = None) -> int:
+              why: str | None = None, accept_lower: str | None = None) -> int:
     """Write the replayed scores as the ratchet; refuse to lower any of them.
 
     The ratchet names the dataset versions it was measured on (the recall
@@ -3183,7 +3183,8 @@ def _cmd_lock(rebaseline: bool, trade: str | None = None, new_recording: str | N
 
     try:
         extraction, problems = _extraction_lock(old.get("extraction") or {}, fresh=extraction_new,
-                                                new_recording=new_recording, prompt_changed=prompt_changed)
+                                                new_recording=new_recording, prompt_changed=prompt_changed,
+                                                accept_lower=accept_lower)
         writes, more = _writes_lock(old.get("writes") or {}, fresh=writes_new, new_recording=new_recording,
                                     pending=extraction.get("pending_recording"), why=why)
         problems += more
@@ -3293,9 +3294,29 @@ def _relabelled(locked: dict[str, Any], identity: dict[str, Any]) -> bool:
             or int(locked.get("message_shape") or 1) != int(identity.get("message_shape") or 1))
 
 
+def _recording_drops(old: dict[str, Any], now: dict[str, float]) -> list[str]:
+    """Compare the printed decimals exactly, including a drop of exactly one spread."""
+    from decimal import Decimal
+
+    drops = []
+    for key, value in sorted((old.get("scores") or {}).items()):
+        if not key.startswith(("llm.", "events.")) or key not in now:
+            continue
+        group, lang, score = key.split(".")
+        spreads = old.get("events_spread" if group == "events" else "spread") or {}
+        spread = spreads.get(lang, {}).get(score)
+        detail = f"spread {spread}" if spread is not None else "no spread, comparing with old value"
+        line = f"{key}: old {value}, {detail}, new {now[key]}"
+        if Decimal(str(now[key])) < Decimal(str(value)) - Decimal(str(spread or 0)):
+            drops.append(line)
+        elif spread is None:
+            print(line, file=sys.stderr)
+    return drops
+
+
 def _extraction_lock(
     old: dict[str, Any], *, fresh: bool = False, new_recording: str | None = None,
-    prompt_changed: str | None = None,
+    prompt_changed: str | None = None, accept_lower: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """The extraction part of the lock, and why it is refused (empty: it is not).
 
@@ -3310,9 +3331,8 @@ def _extraction_lock(
       recording is locked only on purpose (``--new-recording "why"``), only
       with ``ASKINGS_STANDARD`` askings a turn and finished
       (:func:`_new_recording_problems`), and its scores replace the old ones
-      exactly; its spread is kept beside them, for the next recording of the
-      same prompt to be compared against (R3, not built yet). The change is
-      written down.
+      exactly. A drop beyond the previous recording's spread also requires
+      ``--accept-lower "why"``. Both reasons are kept in the history.
     * No recording, a prompt it did not answer, or a locked score missing
       from today's run: refused, never a shorter lock.
     * A prompt change waiting for its recording (framework audit part C2)
@@ -3335,6 +3355,8 @@ def _extraction_lock(
         return {}, [f"no recording of the model's pass ({LLM_REPLIES.name}): it cannot be locked without "
                     f"one; {RECORD_AGAIN}"]
     replies = json.loads(LLM_REPLIES.read_text(encoding="utf-8"))
+    new_recording = (new_recording or "").strip()
+    accept_lower = (accept_lower or "").strip()
     pending, problems = old.get("pending_recording"), []
     if prompt_changed:
         pending, problems = _declare_prompt_change(replies, pending, prompt_changed)
@@ -3358,29 +3380,30 @@ def _extraction_lock(
         # prompt: a relabelled recording, never a new one.
         problems.append("the recording now says it answered another prompt than the one locked: a recording "
                         f"is not relabelled; {RECORD_AGAIN}")
-    if fresh:
-        if old.get("recording") and not same:
-            problems += _new_recording_problems(replies, identity)
-            history.append({"date": _dt.date.today().isoformat(),
-                            "reason": f"a new extraction dataset (v{report['version']})"
-                                      + (f": {new_recording}" if new_recording else ""),
-                            "replaced": {"recording": old.get("recording"),
-                                         "scores": {k: v for k, v in sorted((old.get("scores") or {}).items())
-                                                    if k.startswith(("llm.", "events."))}}})
-    elif same:
+    if same:
         if new_recording:
             problems.append("--new-recording: the recording is the one already locked")
         problems += [f"{k}: {now[k]} < {v} on the same recording" for k, v in sorted(was.items())
                      if k.startswith(("llm.", "events.")) and k in now and now[k] < v]
-    elif not new_recording:
-        problems.append("the recording of the model's pass changed: a new recording is locked only on purpose, "
-                        "with lock --new-recording \"why\" (its scores replace the old ones)")
-    else:
+    elif locked or not fresh:
         problems += _new_recording_problems(replies, identity)
+        drops = _recording_drops(old, now)
+        if not new_recording and (not fresh or drops):
+            problems.append('the recording changed: use lock --new-recording "why"')
+        if drops and not (new_recording and accept_lower):
+            problems.extend(drops)
+            problems.append('scores below the old spread require --new-recording "why" and --accept-lower "why"')
+        elif drops:
+            for line in drops:
+                print(line, file=sys.stderr)
+        reason = new_recording
+        if fresh:
+            reason = f"a new extraction dataset (v{report['version']})" + (f": {reason}" if reason else "")
+        replaced = {k: v for k, v in sorted((old.get("scores") or {}).items()) if k.startswith(("llm.", "events."))}
         history.append({
-            "date": _dt.date.today().isoformat(), "reason": new_recording,
-            "replaced": {"recording": old.get("recording"),
-                         "scores": {k: v for k, v in sorted(was.items()) if k.startswith(("llm.", "events."))}},
+            "date": _dt.date.today().isoformat(), "reason": reason,
+            **({"accept_lower": accept_lower, "lower": drops} if drops else {}),
+            "replaced": {"recording": locked, "scores": replaced},
             # The prompt changes this recording measures for the first time.
             **({"answers": old["pending_recording"]} if old.get("pending_recording") else {}),
         })
@@ -3780,6 +3803,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="lower some scores for a larger gain elsewhere, under TRADE_RULE; recorded")
     lock.add_argument("--new-recording", metavar="REASON",
                       help="lock a new recording of the model's extraction pass; its scores replace the old")
+    lock.add_argument("--accept-lower", metavar="REASON",
+                      help="with --new-recording, explain drops beyond the previous recording's spread")
     lock.add_argument("--prompt-changed", metavar="REASON",
                       help="declare a change of the extraction prompt that waits for its recording; recorded")
     lock.add_argument("--edge", nargs=2, action="append", metavar=("QUESTION", "REASON"),
@@ -3822,7 +3847,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_vectors(fresh=args.fresh)
     if args.cmd == "lock":
         return _cmd_lock(args.rebaseline, args.trade, args.new_recording,
-                         [tuple(e) for e in args.edge] if args.edge else None, args.prompt_changed, args.why)
+                         [tuple(e) for e in args.edge] if args.edge else None, args.prompt_changed, args.why,
+                         accept_lower=args.accept_lower)
     if args.cmd == "lock-pgvector":
         return _cmd_lock_pgvector(args.source, args.run, args.mode)
     if args.cmd == "sealed":
