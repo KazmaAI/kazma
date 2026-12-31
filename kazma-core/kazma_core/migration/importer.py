@@ -1494,7 +1494,8 @@ def _stage_legacy_knowledge(staged_data: Path, report: ImportReport, log: Callab
                 moved = copy_legacy_knowledge(store._get_conn(), str(legacy))  # noqa: SLF001
             if not moved:
                 raise RuntimeError("the bundle's Knowledge tables could not be read")
-            store.rebuild_fts(reason="migration import")
+            if store.rebuild_fts(reason="migration import") is None:
+                raise RuntimeError("the Knowledge keyword index could not be built")
         finally:
             store.close()
     except Exception as exc:

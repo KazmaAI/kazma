@@ -3251,7 +3251,7 @@ def _first_rewound_turn(messages: list[Any]) -> int:
 
 
 def _forget_rewound_turns(
-    thread_id: str, old_messages: list[Any], *, from_turn: int, tenant_id: str,
+    thread_id: str, old_messages: list[Any], *, from_turn: int, tenant_id: str, aborted: bool = False,
 ) -> dict[str, Any]:
     """Forget what memory holds of a chat's turns from *from_turn* on: undo,
     edit, a replay restore and abort took them back (Memory audit M09).
@@ -3286,7 +3286,7 @@ def _forget_rewound_turns(
             # A line added in a turn (a steer, "continue") has its turn's id. A command has none.
             added = not opens_turn(m) or is_graph_nudge(row_role_and_text(m)[1])
             own = uid_of(m) or (uid if added else "")
-            uid = own or uid
+            uid = own
             if seen >= from_turn:
                 questions[seen] = [question_sha(extract_turn_texts(list(old_messages)[: i + 1])[0]), own]
     # Journaled BEFORE the memory database is opened (FA-102): it opened the
@@ -3294,11 +3294,15 @@ def _forget_rewound_turns(
     # had nothing to apply, and /undo said memory was cleared. Raises when
     # the journal cannot write: a rewind that starts without its entry is one
     # a restore undoes.
+    # An abort names exactly one open turn, including its in-turn writes.
+    # Preserve that distinction on replay: older turns can have higher numbers.
+    sha, turn_uid = questions[from_turn] if aborted else ("", "")
     detail = json.dumps({"keys": keys, **questions})
     when = time.time()
-    seq = forget_journal.append("rewind", tenant_id=tenant_id, session_key=thread_id,
-                                turn_number=from_turn, detail=detail, at=when)
-    entry = forget_journal.Entry(seq, when, "rewind", tenant_id, thread_id, from_turn, "", "", "", detail)
+    seq = forget_journal.append("rewind", tenant_id=tenant_id, session_key=thread_id, turn_number=from_turn,
+                                question_sha=sha, turn_uid=turn_uid, detail=detail, at=when)
+    entry = forget_journal.Entry(seq, when, "rewind", tenant_id, thread_id, from_turn, sha, "", "", detail,
+                                 turn_uid=turn_uid)
     try:
         conn = _open()
     except (sqlite3.Error, OSError):
@@ -3367,7 +3371,7 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
         }
         # Compaction reuses numbers. Only an unidentified question can own pre-ID memories.
         stored: set[int] = set()
-        if any(not (q + ["", ""])[1] for q in questions.values()):
+        if not entry.question_sha and any(not (q + ["", ""])[1] for q in questions.values()):
             stored = {int(r[0]) for r in conn.execute(
                 f"SELECT DISTINCT turn_number FROM episodes WHERE session_id IN ({marks}) AND turn_number >= ? "
                 f"AND created_at <= ?{within}{no_uid}",
@@ -3382,7 +3386,11 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
         for turn in sorted(stored | set(questions)):
             sha, uid = (list(questions.get(turn) or []) + ["", ""])[:2]
             for owner in sorted(tenants):
-                if uid:
+                if entry.question_sha:
+                    # replay_turn matches by id or by number AND question,
+                    # including notes and facts even without a saved episode.
+                    rows = []
+                elif uid:
                     rows = conn.execute(
                         f"SELECT id FROM episodes WHERE tenant_id = ? AND session_id IN ({marks}) "
                         f"AND tier != ? AND {_EPISODE_TURN_UID} = ?",
@@ -3417,19 +3425,20 @@ def replay_rewind(conn: sqlite3.Connection, entry: Any) -> int:
 
 async def rewind_memory(
     thread_id: str, old_messages: list[Any], new_messages: list[Any], *,
-    tenant_id: str | None = None, from_turn: int | None = None,
+    tenant_id: str | None = None, from_turn: int | None = None, aborted: bool = False,
 ) -> dict[str, Any]:
     """What every chat-state rewrite (undo, edit, replay restore, abort) calls
     after it writes: the turns it took back leave memory too
     (:func:`_forget_rewound_turns`, in a thread). *from_turn* when the rewrite
-    replaced a turn it kept (``/edit``); else the first turn *new_messages*
+    replaced a turn it kept (``/edit``) or abandoned it (*aborted*, only
+    the open turn); else the first turn *new_messages*
     holds no answer to. Never raises: the rewrite already happened."""
     import asyncio
 
     turn = from_turn if from_turn is not None else _first_rewound_turn(new_messages)
     try:
         return await asyncio.to_thread(_forget_rewound_turns, thread_id, list(old_messages or []),
-                                       from_turn=turn, tenant_id=space_named_or_bound(tenant_id))
+                                       from_turn=turn, tenant_id=space_named_or_bound(tenant_id), aborted=aborted)
     except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         # The journal itself could not be written: nothing will apply it.
         logger.warning("[forget] the rewind of %s could not be journaled; its turns stay in "

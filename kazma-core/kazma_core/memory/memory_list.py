@@ -23,10 +23,9 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
-from kazma_core.memory import word_search
+from kazma_core.memory import fact_days, word_search
 from kazma_core.memory.limits import LIST_PAGE, LIST_SHOW_ANSWER, LIST_SHOW_ONE, LIST_SHOW_QUESTION
 
 __all__ = ["MemoryListing", "list_memories"]
@@ -51,23 +50,6 @@ _ISO_RANGE = re.compile(r"^\s*(\d{4}-\d{2}(?:-\d{2})?)\s*(?:\.\.|to|/)\s*(\d{4}-
 _ISO_ONE = re.compile(r"^\s*(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?\s*$")
 
 
-def _iso_span(text: str, zone: Any) -> tuple[float, float] | None:
-    """A day, a month or a year written as ISO ("2026-08", "2026-08-14")."""
-    m = _ISO_ONE.match(text)
-    if not m:
-        return None
-    year, month, day = int(m.group(1)), m.group(2), m.group(3)
-    if day:
-        start = datetime(year, int(month), int(day), tzinfo=zone)
-        return start.timestamp(), start.timestamp() + 86400.0
-    if month:
-        m_ = int(month)
-        start = datetime(year, m_, 1, tzinfo=zone)
-        end = datetime(year + (m_ == 12), m_ % 12 + 1, 1, tzinfo=zone)
-        return start.timestamp(), end.timestamp()
-    return datetime(year, 1, 1, tzinfo=zone).timestamp(), datetime(year + 1, 1, 1, tzinfo=zone).timestamp()
-
-
 def _read_when(when: str, *, now: float, zone: Any) -> tuple[float, float] | None:
     """The period *when* names: ISO ("2026-08", "2026-08-01..2026-08-31")
     or words ("last week", "in August", "الشهر الماضي", read as the past by
@@ -77,12 +59,12 @@ def _read_when(when: str, *, now: float, zone: Any) -> tuple[float, float] | Non
         return None
     rng = _ISO_RANGE.match(text)
     if rng:
-        first, last = _iso_span(rng.group(1), zone), _iso_span(rng.group(2), zone)
+        first, last = fact_days.day_span(rng.group(1), zone), fact_days.day_span(rng.group(2), zone)
         if first and last:
             return first[0], last[1]
-    one = _iso_span(text, zone)
-    if one:
-        return one
+        return None
+    if _ISO_ONE.match(text):
+        return fact_days.day_span(text, zone)
     from kazma_core.memory.time_words import read_time
 
     ask = read_time(text, now=now, zone=zone, past=True)
@@ -172,26 +154,32 @@ def list_memories(
     finally:
         if own:
             conn.close()
-    from kazma_core.memory.fact_days import today as day_now
     from kazma_core.memory.outside_source import episode_sources, tagged
-    from kazma_core.memory.recall import _event_label
+    from kazma_core.memory.recall import _event_label, _in_period, _started_label
 
     from kazma_core.memory.query_terms import content_terms
 
     # Each turn's line cut around the asked words (step 5), not its start.
     asked_words = frozenset(content_terms(about)) if about else frozenset()
-    today = day_now(now, zone).isoformat()
+    today = fact_days.today(now, zone).isoformat()
     lines: list[dict[str, Any]] = []
     for f in facts:
         sub = people.shown_subject(str(f["subject"] or ""), asker) if people.shared else str(f["subject"] or "")
         text = f"{sub.replace('_', ' ')} {str(f['predicate'] or '').replace('_', ' ')} {f['object']}".strip()
-        held = _event_label(_event_of(f), today) or _day(f["valid_from"], zone)
+        held = _event_label(_event_of(f), today)
+        if period and not held:
+            started = fact_days.metadata_of(f["metadata_json"]).get("started")
+            if started and fact_days.day_span(started, zone):
+                held = _started_label(started)
+        held = held or _day(f["valid_from"], zone)
         if f["valid_until"] is not None:
             held = f"{held} to {_day(f['valid_until'], zone)}"
         # Where it came from (memory.outside_source, the one tag decision).
         text = tagged(" ".join(text.split()), kind="belief", method=f["extraction_method"])
         lines.append({"kind": "fact", "id": str(f["id"]), "date": held, "text": text})
     for r in turns:
+        if period is not None and not _in_period(r["created_at"], period):
+            continue
         # Each turn under who said it (finding 23): another member's under
         # their name, a chat turn with one side labelled too.
         name = people.line_author(r["said_by"], asker, r["user_text"] or r["assistant_text"] or "")
@@ -226,7 +214,7 @@ def _facts(conn: sqlite3.Connection, only: str | None, asked: word_search.Asked,
     every value that held during it (an earlier value included) -- an event
     by its own day, whenever it was told. Never a forgotten fact (its value
     is gone)."""
-    from kazma_core.memory import fact_days
+    from kazma_core.memory.recall import _in_period
 
     where = ["(? IS NULL OR tenant_id = ?)", "COALESCE(object, '') != ''"]
     params: list[Any] = [only, only]
@@ -236,9 +224,9 @@ def _facts(conn: sqlite3.Connection, only: str | None, asked: word_search.Asked,
         # Held during the period: began before its end, ended after its start.
         # An earlier value is a fact another one replaced (``supersedes_id``):
         # a fact the user took back was never true, and is not listed.
-        where.append("((valid_from < ? AND (valid_until IS NULL OR valid_until > ?)) "
-                     f"OR (valid_until IS NULL AND COALESCE(json_extract({_META}, '$.happened'), "
-                     f"json_extract({_META}, '$.planned')) IS NOT NULL))")
+        where.append(f"(valid_from < ? OR json_extract({_META}, '$.started') IS NOT NULL "
+                     f"OR json_extract({_META}, '$.planned') IS NOT NULL) "
+                     "AND (valid_until IS NULL OR valid_until > ?)")
         params.extend([period[1], period[0]])
         where.append("(invalidated_at IS NULL OR id IN (SELECT supersedes_id FROM beliefs "
                      "WHERE supersedes_id IS NOT NULL))")
@@ -253,10 +241,4 @@ def _facts(conn: sqlite3.Connection, only: str | None, asked: word_search.Asked,
         params,
     ).fetchall()
 
-    def in_period(row: sqlite3.Row) -> bool:
-        if period is None:
-            return True
-        span = fact_days.day_span(fact_days.event_day(_event_of(row)), zone)
-        return span is None or (span[0] < period[1] and span[1] > period[0])
-
-    return [r for r in rows if in_period(r)]
+    return [r for r in rows if period is None or _in_period(r["valid_from"], period, fact=r, zone=zone)]

@@ -40,11 +40,11 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kazma_core.memory import tidy_store
-from kazma_core.memory.tidy_graph import Fact, Graph, for_model, is_sensitive, read_space
+from kazma_core.memory.tidy_graph import Fact, Graph, _fold, for_model, is_sensitive, read_space
 from kazma_core.memory.tidy_store import KINDS, LINK_PREDICATES, TYPES, Proposal
 
 logger = logging.getLogger(__name__)
@@ -573,8 +573,66 @@ async def _drive(run_id: str, tenant: str, asker: str, client: Any, caps: Caps, 
         return status
 
 
+def _cloud_graph(g: Graph) -> Graph:
+    """What a cloud model may read of *g*: all of it in a space that never had
+    a local turn. Else the facts that one unmarked turn told, and those from
+    before the first local turn, each with the names it uses itself: the
+    entity's own name or alias may come from a local turn."""
+    from contextlib import closing
+
+    from kazma_core.memory.entity_resolution import slug
+    from kazma_core.memory.forget import TURN_SHA, question_shas, turn_uid_of
+
+    safe = Graph(g.tenant, person=g.person, truncated=g.truncated)
+    with closing(tidy_store.open_state()) as conn:
+        if "local_model" not in {r[1] for r in conn.execute("PRAGMA table_info(episodes)")}:
+            return g
+        # A fact carries the mark itself when a tool stored it: its turn's row comes later, or never.
+        first = conn.execute(
+            "SELECT MIN(at) FROM (SELECT created_at AS at FROM episodes WHERE tenant_id=:t AND local_model != '' "
+            "UNION ALL SELECT ingested_at FROM beliefs WHERE tenant_id=:t AND "
+            "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.local_model') != '')",
+            {"t": g.tenant}).fetchone()[0]
+        if first is None:
+            return g
+        # A merge since then gives facts of other turns a name that may be a local turn's.
+        joined = {row[0] for row in conn.execute(
+            "SELECT target_entity_id FROM entity_merges WHERE tenant_id=? AND status IN ('approved','auto_merged') "
+            "AND COALESCE(resolved_at,requested_at) > ?", (g.tenant, first - 86400))} - g.person
+        for fid, *said, at, meta, turns, private, source, question in conn.execute(
+            "SELECT b.id,b.subject,b.predicate,b.object,b.ingested_at,b.metadata_json,COUNT(e.id),"
+            "MAX(e.local_model != '' OR e.tier='forgotten'),e.metadata_json,e.user_text "
+            "FROM beliefs b LEFT JOIN episodes e ON +e.tenant_id=b.tenant_id AND e.session_id=b.source_session "
+            "AND e.turn_number=b.source_turn WHERE +b.tenant_id=? "
+            "AND b.id IN (SELECT value FROM json_each(?)) GROUP BY b.id",
+            (g.tenant, json.dumps(list(g.facts))),
+        ):
+            fact = g.facts[fid]
+            if private or said != [fact.subject, fact.predicate, fact.object]:
+                continue  # a local turn's, or changed since the graph was read
+            try:
+                data, episode = json.loads(meta or "{}"), json.loads(source or "{}")
+                traced = turns == 1 and turn_uid_of(data) == turn_uid_of(episode) and (
+                    not data.get(TURN_SHA) or data[TURN_SHA] in question_shas(question))
+            except (ValueError, AttributeError):
+                traced = False
+            # A day's margin: a tool stores a fact before its turn has a row.
+            if not traced and not (at and at < first - 86400):
+                continue
+            told = _fold(question) if traced else ""
+            if any(name in joined and _fold(name) not in told for name in (fact.subject, fact.object)):
+                continue
+            safe.facts[fid] = fact
+            for eid, label in ((fact.subject_id, fact.subject), (fact.object_id, fact.object)):
+                if eid and label.strip() and slug(label) == eid and eid not in g.person:
+                    safe.entities[eid] = replace(g.entities[eid], name=label, aliases=())
+    safe.facts = {fid: fact for fid, fact in g.facts.items() if fid in safe.facts}  # newest first, as read
+    return safe
+
+
 async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps, language: str,
                    spend: Spend) -> tuple[str, str]:
+    from kazma_core.memory.local_model import _local_ref
     from kazma_core.observability.llm_ledger import ledgered_chat
     from kazma_core.spaces.daily_limits import call_refusal
 
@@ -592,6 +650,9 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
         proposed += added
 
     await store(found)
+    whole = g  # an answer is checked against all of it, also what a cloud model is not shown
+    if not _local_ref(client):
+        g = await asyncio.to_thread(_cloud_graph, g)
     order = sorted(g.facts)
     h = Handles.of(g, order)
     work = [(b, False) for b in batches(g, h, sensitive)] + [(b, True) for b in _name_batches(g, h)]
@@ -626,7 +687,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
         spend.add(response)
         answer = _parse_answer(response)
         if answer is not None:
-            await store([p for p in validate(answer, batch, g, h) if p.kind in KINDS])
+            await store([p for p in validate(answer, batch, whole, h) if p.kind in KINDS])
         else:  # paid for and empty: said in the log and as the run's reason
             unanswered += 1
             logger.warning("[memory_tidy] run %s: part %d of %d got no answer from the model",
@@ -637,5 +698,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
             return "capped", "cost_cap" if spend.cost_usd >= caps.max_cost_usd else "token_cap"
     if unanswered:
         return "done", "unanswered"
+    if len(g.facts) < len(whole.facts) or whole.entities.keys() - g.entities.keys() - g.person:
+        return "done", "local_only"
     return "done", "truncated" if g.truncated else ""
 

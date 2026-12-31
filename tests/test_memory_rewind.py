@@ -207,6 +207,118 @@ def test_an_aborted_turn_is_never_written_later(mem):
     assert _turn_one_kept(mem) and _recall_holds_turn_two(mem)
 
 
+@pytest.mark.parametrize("question", ["Where is my office?", "أين مكتبي؟"], ids=["en", "ar"])
+@pytest.mark.parametrize("uid", ["second", ""], ids=["named", "legacy"])
+@pytest.mark.parametrize("case", [
+    "before", "tools", "approval", "steer", "archive", "gateway", "stop", "quiet",
+    "finished", "replacement", "failed", "unclear", "compacted", "plan", "commands",
+])
+def test_abort_only_forgets_the_open_turn(mem, monkeypatch, caplog, question, uid, case):
+    from langgraph.types import interrupt
+
+    from kazma_core.agent.plan_fence import AUTO_CONTINUE_PROMPT
+    from kazma_core.agent.steer import soft_steer_note
+    from kazma_core.memory import consolidator, turn_reconcile
+    from kazma_core.memory.belief_mutation import mutate_belief
+    from kazma_core.memory.dual_write import mirror_episode
+    from kazma_ui.turn_abort import abort_turn, mark_turn_abandoned
+
+    first = {"role": "user", "content": Q1, "turn_uid": "first" if uid else ""}
+    last = {"role": "user", "content": question, "turn_uid": uid}
+    rows = [first, MESSAGES[1], last]
+    if case == "commands":
+        rows[2:2] = [{"role": "user", "content": cmd} for cmd in ("/undo", "/long on")]
+    messages = list(rows)
+    if case == "tools":
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]})
+    if case == "steer":
+        messages.extend([{"role": "user", "content": soft_steer_note("today")},
+                         {"role": "user", "content": AUTO_CONTINUE_PROMPT}])
+    if case == "unclear":
+        messages = [{"role": "user", "content": "/long on"}]
+    if case == "quiet":
+        messages.append(MESSAGES[3])
+
+    def held():
+        return ({r[0] for r in mem.db.execute("SELECT user_text FROM episodes WHERE tier != 'forgotten'")},
+                {r[0] for r in mem.db.execute("SELECT object FROM beliefs WHERE object != ''")})
+
+    for n, row in enumerate([first, last], 1):
+        # The graph and the stored chat need not agree on a named turn's number.
+        number = 1 if uid or n == 1 else consolidator.user_turn_index(rows)
+        if case == "compacted" and n == 1:
+            number = 9
+        meta = {"turn_uid": row["turn_uid"]}
+        assert mirror_episode(session_id=THREAD, turn_number=number, user_text=row["content"],
+                              assistant_text=A1, metadata=meta)
+        assert mirror_episode(session_id="memory_store", turn_number=0, user_text=f"note{n}",
+                              source="memory_store_tool", metadata={**meta, "chat": THREAD, "chat_turn": number})
+        mutate_belief(mem.db, f"office{n}", "located_in", f"city{n}", ops_conn=mem.ops,
+                      source_session=THREAD, source_turn=number, source_question=row["content"],
+                      source_turn_uid=row["turn_uid"])
+        mem.db.commit()
+    both = ({Q1, question, "note1", "note2"}, {"city1", "city2"})
+    if case == "steer":
+        combined = consolidator.extract_turn_texts(messages[:-1])[0]
+        assert mirror_episode(session_id=THREAD, turn_number=3, user_text=combined, metadata={"turn_uid": uid})
+        both[0].add(combined)
+    assert held() == both
+
+    def work(state):
+        if case in ("approval", "plan"):
+            interrupt({"tool": "python_exec" if case == "approval" else "task_plan"})
+        return {"messages": state["messages"]}
+
+    builder = StateGraph(_State)
+    builder.add_node("work", work)
+    builder.set_entry_point("work")
+    builder.add_edge("work", END)
+    graph = builder.compile(checkpointer=MemorySaver(),
+                            interrupt_before=[] if case in ("approval", "plan", "quiet") else ["work"])
+    config = {"configurable": {"thread_id": THREAD, "checkpoint_ns": ""}}
+
+    async def during_cancel(*args, **kwargs):
+        if case == "finished":
+            await graph.ainvoke(None, config)
+        if case == "replacement":
+            await graph.ainvoke({"messages": [*rows, MESSAGES[3], {**last, "turn_uid": "new"}]}, config)
+        return {"stopped": False}
+
+    async def run():
+        from unittest.mock import AsyncMock
+
+        await graph.ainvoke({"messages": messages, "tenant_id": "default"}, config)
+        assert bool((await graph.aget_state(config)).next) == (case != "quiet")
+        monkeypatch.setattr("kazma_core.agent.task_stop.stop_task_and_children", during_cancel)
+        if case == "failed":
+            monkeypatch.setattr(graph, "aupdate_state", AsyncMock(side_effect=OSError("write failed")))
+        if case in ("archive", "stop"):
+            assert await mark_turn_abandoned(THREAD, graph, stop=case == "stop")
+        elif case == "gateway":
+            from tests.test_long_runs_stage3_4_mouths import _gateway_stop
+
+            await _gateway_stop("telegram", THREAD, graph)
+        else:
+            assert (await abort_turn(THREAD, graph))["ok"] == (case != "failed")
+        if case in ("tools", "stop"):  # ended already: nothing more goes
+            assert (await abort_turn(THREAD, graph))["ok"]
+
+    asyncio.run(run())
+    if case == "unclear":
+        assert "unclear" in caplog.text and "/long on" not in caplog.text
+    if case in ("stop", "quiet", "finished", "replacement", "failed", "unclear"):
+        assert held() == both
+        assert not mem.db.execute("SELECT 1 FROM memory_forgotten").fetchone()
+        return
+    earlier = ({Q1, "note1"}, {"city1"})
+    assert held() == earlier
+    assert consolidator.run_deferred_turn_memory(dict(session_id=THREAD, turn=2, user_text=question,
+                                                     assistant_text=A2, turn_uid=uid, tenant_id="default"))
+    chat = dict(session_id=THREAD, thread_id=THREAD, messages=rows, tenant_id="default", updated_at=1, created_at=1)
+    assert turn_reconcile._reconcile_session(mem.db, chat, time.time(), {}) == (0, 0)
+    assert held() == earlier
+
+
 def test_without_the_rewind_memory_keeps_the_undone_answer(mem):
     """Negative control: the rewrite alone, as before 2026-10-13."""
     from kazma_core.agent.rewind import drop_last_answer
@@ -364,3 +476,25 @@ def test_the_old_undo_is_caught():
     assert _writers({"g.py": old}) == ["g.py:_handle_undo"]
     gateway = "kazma-gateway/kazma_gateway/agent_handler/graph.py"
     assert _writers({gateway: old}) == [f"{gateway}:_handle_undo"]
+
+
+def test_an_abort_marker_is_known_in_both_forms_a_row_takes():
+    from langchain_core.messages import SystemMessage
+
+    from kazma_core.agent.steer import abort_messages, is_abort_marker
+
+    note = abort_messages([MESSAGES[0]])[-1]
+    assert is_abort_marker(note) and is_abort_marker(SystemMessage(content=note["content"]))
+    assert not is_abort_marker({**note, "role": "user"}) and not is_abort_marker(MESSAGES[1])
+
+
+def test_an_abort_that_cannot_name_the_open_turn_takes_none(monkeypatch):
+    from kazma_ui.turn_abort import _question, aborted_turn
+
+    first = {**MESSAGES[0], "turn_uid": "first"}
+    assert _question({"messages": [first], "turn_uid": "second"}) is None
+    assert _question({"messages": [first, {**first, "content": "/steer today", "turn_uid": "second"}]}) is None
+    snap = SimpleNamespace(next=("n",), values={"messages": [first]})
+    assert aborted_turn(THREAD, snap, _question(snap.values)) == 1
+    monkeypatch.setattr("kazma_ui.active_turns.is_turn_running", lambda thread: True)
+    assert aborted_turn(THREAD, snap, _question(snap.values)) == 0

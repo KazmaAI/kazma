@@ -192,14 +192,23 @@ def score_report_markdown(
     *topic*: the question the report answers; with it, the body must cover
     half of its content words (EN/AR, ``memory.query_terms``).
     """
+    from kazma_core.tools.research_synthesize import REPORT_WORDS
+
     text = report_md or ""
+    # The review repeats the cited sentences. It is not additional analysis.
+    body, sources_section = _split_sources(text)
+    for words in REPORT_WORDS.values() if sources_section else ():
+        before, found, _ = body.rpartition(f"## {words['review']}\n\n{words['comparison'].partition('{')[0]}")
+        if found and (not before or before.endswith("\n")):
+            text, body = before + text[len(body):], before
+            break
     checks: dict[str, bool] = {}
     detail: list[str] = []
 
     checks["has_title"] = bool(re.search(r"^#\s+\S", text, re.M))
     checks["min_length"] = len(text) >= min_chars
     # Either language's heading (the Arabic report's "المصادر" failed the English-only check).
-    checks["has_sources_section"] = bool(_split_sources(text)[1].strip())
+    checks["has_sources_section"] = bool(sources_section.strip())
     unique_urls = sorted(set(_urls(text)))
     checks["min_urls"] = len(unique_urls) >= max(1, min_sources // 2)
     domains = set()
@@ -214,7 +223,6 @@ def score_report_markdown(
     checks["has_body"] = _has_body(text)
 
     # ── content (FA-235) ─────────────────────────────────────────────
-    body, sources_section = _split_sources(text)
     paragraphs = _paragraphs(body)
     cited = [p for p in paragraphs if _urls(p) or _FILE_REF.search(p)]
     checks["cited_paragraphs"] = bool(paragraphs) and len(cited) >= 0.5 * len(paragraphs)

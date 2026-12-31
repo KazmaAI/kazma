@@ -75,14 +75,14 @@ def seeded(tmp_path, monkeypatch):
     p.close(); o.close()
 
 
-async def _build_graph(tmp_path):
+async def _build_graph(tmp_path, hitl_config=None):
     from kazma_core.agent.graph_builder import tool_worker_node
 
     exe = _Rec()
     tr = _Tracer()
 
     async def worker(state: ClarifyState) -> dict[str, Any]:
-        return await tool_worker_node(state, tool_executor=exe, tracer=tr, hitl_config=None)
+        return await tool_worker_node(state, tool_executor=exe, tracer=tr, hitl_config=hitl_config)
 
     b = StateGraph(ClarifyState)
     b.add_node("worker", worker)
@@ -154,3 +154,123 @@ async def test_clarify_resume_cancel_blocks(seeded, tmp_path):
         assert any("cancelled" in str(d.get("content", "")).lower() for d in done)
     finally:
         await conn.close()
+
+
+@pytest.mark.parametrize("choice", [0, 1, 2])
+async def test_reminder_choice_survives_restart_and_approval(tmp_path, monkeypatch, choice):
+    from importlib import import_module
+
+    from kazma_core.cron import scheduler
+    from kazma_core.safety import hitl
+    from kazma_core.safety.commitment import authorize, constraints
+    from kazma_core.safety.commitment.resume import build_resume_command, pending_interrupt
+    from kazma_skills.native.task_scheduler_cron.tools import schedule_task
+
+    monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    far = [{"predicate": "grok_next_reset", "object": (now + timedelta(days=90)).date().isoformat()}]
+    monkeypatch.setattr(constraints, "load_constraint_beliefs", lambda tenant: far)
+    policy = {"enabled": True, "require_approval_for": ["schedule_task"]}
+    monkeypatch.setattr(hitl, "get_hitl_config", lambda cfg: policy)
+    original = authorize._authorize_effect
+
+    def at_clock(*args, **kwargs):
+        return original(*args, **{**kwargs, "requested_at": now})
+
+    monkeypatch.setattr(authorize, "_authorize_effect", at_clock)
+    config = {"configurable": {"thread_id": "choice"}}
+    state = {"messages": [{"role": "user", "content": "ذكرني بعد ساعتين أكلم علي"}],
+             "tool_calls_pending": [{"id": "r", "name": "schedule_task", "arguments": {
+                 "timing": (now + timedelta(hours=3)).isoformat(), "prompt": "اتصل بعلي"}}],
+             "tenant_id": "default"}
+    graph, exe, conn = await _build_graph(tmp_path, policy)
+    try:
+        await graph.ainvoke(state, config)
+        card, _ = await pending_interrupt(graph, config)
+        assert not exe.executed and card["kind"] == "semantic_clarify"
+        assert card["card_lang"] == "ar"
+        option = card["items"][0]["options"][choice]
+    finally:
+        await conn.close()
+
+    now += timedelta(minutes=11)
+    if choice == 1:
+        far.clear()  # Even a changed memory cannot decide for the person.
+    graph, exe, conn = await _build_graph(tmp_path, policy)
+    store = scheduler.SQLiteCronStore(":memory:")
+    await store.init()
+    try:
+        cron = scheduler.CronScheduler(store)
+        monkeypatch.setattr(scheduler, "get_cron_scheduler", lambda: cron)
+        monkeypatch.setattr(import_module("kazma_core.tools.send_message"), "resolve_delivery_target",
+                            lambda: "telegram:123")
+        record = exe.execute
+
+        async def book(name, args):
+            await record(name, args)
+            return {"content": await schedule_task(**args), "is_error": False}
+
+        monkeypatch.setattr(exe, "execute", book)
+        saved, iid = await pending_interrupt(graph, config)
+        assert saved == card
+        await graph.ainvoke(build_resume_command(saved, semantic_option=option["id"], interrupt_id=iid), config)
+        approval, iid = await pending_interrupt(graph, config)
+        assert not exe.executed
+        if choice == 2:
+            assert approval is None and not (await graph.aget_state(config)).next
+            assert not await store.list_active()
+            return
+        due = option["slots_patch"]["timing"]
+        assert approval["kind"] == "security" and approval["args"]["timing"] == due
+        now += timedelta(minutes=7)
+        result = await graph.ainvoke(build_resume_command(approval, approved=True, interrupt_id=iid), config)
+        assert not (await graph.aget_state(config)).next
+        assert exe.executed == [("schedule_task", {"timing": due, "prompt": "اتصل بعلي"})]
+        assert any("user chose" in m["content"].lower() and due in m["content"] for m in result["messages"])
+        job, = await store.list_active()
+        assert job.prompt == "اتصل بعلي" and datetime.fromisoformat(job.next_run) == datetime.fromisoformat(due)
+    finally:
+        await store.close()
+        await conn.close()
+
+
+async def test_second_reminder_asks_and_late_approval_keeps_both_delays(tmp_path, monkeypatch):
+    from kazma_core.safety import hitl
+    from kazma_core.safety.commitment import authorize, constraints
+    from kazma_core.safety.commitment.resume import build_resume_command, pending_interrupt
+
+    monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    far, *due = (now + timedelta(hours=h) for h in (2160, 1, 2))
+    policy, config = {"enabled": True, "require_approval_for": ["schedule_task"]}, {"configurable": {"thread_id": "2"}}
+    monkeypatch.setattr(constraints, "load_constraint_beliefs", lambda _: [{"predicate": "ends", "object": str(far.date())}])
+    monkeypatch.setattr(hitl, "get_hitl_config", lambda cfg: policy)
+    monkeypatch.setattr(authorize, "_authorize_effect",
+                        lambda *a, _real=authorize._authorize_effect, **k: _real(*a, **{**k, "requested_at": now}))
+    graph, exe, conn = await _build_graph(tmp_path, policy)
+    calls = [{"id": str(i), "name": "schedule_task", "arguments": {"timing": at.isoformat()}} for i, at in enumerate(due)]
+    try:
+        await graph.ainvoke({"tool_calls_pending": calls, "tenant_id": "default", "messages": [
+            {"role": "user", "content": "ذكرني بعد ساعة أشيك على الفرن وبعد ساعتين أطلع الأكل"}]}, config)
+        for answer in ({"semantic_option": "later"}, {"approved": True}):
+            card, iid = await pending_interrupt(graph, config)
+            now += timedelta(minutes=11)
+            await graph.ainvoke(build_resume_command(card, interrupt_id=iid, **answer), config)
+        assert [datetime.fromisoformat(args["timing"]) for _, args in exe.executed] == due
+    finally:
+        await conn.close()
+
+
+def test_no_card_denies_a_time_choice(tmp_path, monkeypatch):
+    from kazma_core.agent.graph_tool_worker import _commitment_resolve_gate
+    from kazma_core.safety.commitment import constraints
+
+    monkeypatch.setenv("KAZMA_MEMORY_OPS_DB", str(tmp_path / "ops.db"))
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    far = [{"predicate": "grok_next_reset", "object": (now + timedelta(days=90)).date().isoformat()}]
+    monkeypatch.setattr(constraints, "load_constraint_beliefs", lambda tenant: far)
+    kept, blocked = _commitment_resolve_gate(
+        {"messages": [{"role": "user", "content": "Remind me in two hours"}], "tenant_id": "default"},
+        [{"id": "r", "name": "schedule_task", "arguments": {"timing": (now + timedelta(hours=3)).isoformat()}}],
+        allow_interrupt=False)
+    assert not kept and blocked[0]["outcome"] == "terminal" and "cannot pause" in blocked[0]["content"]

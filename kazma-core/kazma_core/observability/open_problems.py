@@ -95,6 +95,9 @@ def _bell(source: str, row: Any) -> Problem | None:
     data = row.to_dict() if hasattr(row, "to_dict") else row
     if not isinstance(data, dict):
         return None
+    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX
+    if str(data.get("subsystem")).startswith(UNDELIVERED_PREFIX + "program.missing."):
+        return None  # The persisted problem already covers this undelivered card.
     # Activation and informational notices belong only in the bell.
     if data.get("status") in {"ACTIVE", "OK"} or data.get("severity") == "SUCCESS":
         return None
@@ -350,6 +353,16 @@ def _second_lock(language: str) -> list[Problem]:
                     fix=found.closes, reason=found.reason, names=list(found.names))]
 
 
+def _programs(language: str) -> list[Problem]:
+    from kazma_core.config_store import get_config_store
+    from kazma_core.observability.program_watch import PROGRAMS, STATE, rows, words
+
+    found = [(name, row["since"], *words(name, language)) for name, row in rows(get_config_store().get(STATE)).items()
+             if name in PROGRAMS and row.get("since") is not None]
+    return [Problem(_pid("alert", name, since), "alert", title, detail, since, "/settings?tab=backup", fix=fix,
+                    reason="program") for name, since, title, detail, fix in found]
+
+
 def _malware_scanner(language: str) -> list[Problem]:
     """The document malware scanner's conditions, as its last check found
     them (the maintenance sweep, a refused upload): each the alert it is,
@@ -401,13 +414,13 @@ def _document_dead_letters(language: str) -> list[Problem]:
 
 
 _SOURCES = (_alerts, _incidents, _acquisition, _requirements, _advisories, _observer, _second_lock,
-            _malware_scanner, _document_dead_letters, _integrity)
+            _malware_scanner, _document_dead_letters, _integrity, _programs)
 #: A passive read's stand-ins (``open_problems(passive=True)``): what reaches
 #: out of the machine reads what this process already holds instead.
 _PASSIVE = {_observer: _observer_held}
 #: The install's own problems: the admin's only once Spaces is enforced
 #: (S1-32). The incidents and acquisition alerts keep to their space.
-_INSTALL_SOURCES = (_alerts, _requirements, _advisories, _observer, _second_lock, _malware_scanner, _integrity)
+_INSTALL_SOURCES = (_alerts, _requirements, _advisories, _observer, _second_lock, _malware_scanner, _integrity, _programs)
 
 
 #: The sources each kind of read last found it could not read (``"read"``:

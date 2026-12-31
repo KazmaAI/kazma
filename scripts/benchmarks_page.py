@@ -424,7 +424,39 @@ def _parallel_of(row: dict, lang: str, key: str) -> str:
     return cell if n is None else f"{cell} (of {n})"
 
 
-def _parallel_lines(report: dict) -> list[str]:
+#: The parallel set's runs. The page prints the newest by its own date.
+PARALLEL_RUNS = ("parallel.json", "parallel_d1.json")
+#: From this day a question's answer counts only from its own conversations.
+PARALLEL_OWN_SINCE = "2026-12-02"
+#: What the run of 30 Nov reads counted that way (the later file's "what").
+PARALLEL_BEFORE_TODAY = "84.0, 79.0 and 75.7 %"
+
+
+def _parallel_runs(folder: Path) -> list[dict]:
+    """The committed runs of the parallel set, the newest last."""
+    runs = [_result(folder / name) for name in PARALLEL_RUNS if (folder / name).is_file()]
+    return sorted(runs, key=lambda run: str(run.get("made_on") or ""))
+
+
+def _parallel_measure(report: dict, before: dict | None) -> list[str]:
+    """What "answer shown" counts and since when, and what an earlier run that counted more had read."""
+    made_on = str(report.get("made_on") or "")
+    if made_on < PARALLEL_OWN_SINCE:
+        return []
+    line = (f"Measured on {made_on}. A question counts as \"answer shown\" when Kazma's recall finds at least one round "
+            "that holds its answer, or a part of it, in one of the question's own conversations. The round can reach the "
+            "model shortened, and whether a model then answers rightly is not measured here.")
+    old_date = str((before or {}).get("made_on") or "")
+    if before and old_date < PARALLEL_OWN_SINCE:
+        old = [f"{name} {_pct(before['overall'][key])}" for lang, name in _PARALLEL_COLUMNS
+               if (key := f"{lang}_evidence_turn") in before["overall"]]
+        line += (f" The run of {old_date}, which this page showed before, read {', '.join(old)}: it also counted rounds "
+                 f"from other questions' conversations. Counted as today, that run reads {PARALLEL_BEFORE_TODAY}. Since "
+                 "then some question translations were corrected and Kazma matches Arabic words better.")
+    return [line, ""]
+
+
+def _parallel_lines(report: dict, before: dict | None = None) -> list[str]:
     """The parallel English and Arabic set. The published 40 print as they
     do today. A later run names its real denominators, the questions recall
     did not score, the questions left out because a conversation could not
@@ -473,6 +505,7 @@ def _parallel_lines(report: dict) -> list[str]:
         f"Recall uses {report.get('embedding_model')}; "
         "there is no reading model. The wordings are each other's baselines.",
         "",
+        *_parallel_measure(report, before),
         "| | " + " | ".join(name for _lang, name in columns) + " |",
         "|---|" + "---|" * len(columns),
         "| Answer shown | " + " | ".join(_parallel_of(overall, lang, "evidence_turn") for lang, _name in columns) + " |",
@@ -552,8 +585,8 @@ def _longmemeval(folder: Path) -> list[str]:
     full-context and oracle run on the same reader proves nothing."""
     retrieval = folder / "retrieval.json"
     answers = folder / "answers.json"
-    parallel = folder / "parallel.json"
-    if not any(p.is_file() for p in (retrieval, answers, parallel)):
+    parallel = _parallel_runs(folder)
+    if not (retrieval.is_file() or answers.is_file() or parallel):
         return []
     lines = [
         "## Memory against a public benchmark: LongMemEval {#longmemeval}",
@@ -623,8 +656,8 @@ def _longmemeval(folder: Path) -> list[str]:
             "comparable: compare the columns with each other.",
             "",
         ]
-    if parallel.is_file():
-        lines += _parallel_lines(_result(parallel))
+    if parallel:
+        lines += _parallel_lines(parallel[-1], parallel[-2] if len(parallel) > 1 else None)
     lines += _longmemeval_dev(folder)
     lines += _w9(folder)
     lines += ["Reproduce: download LongMemEval into a folder of its own, then `python scripts/longmemeval_bench.py "

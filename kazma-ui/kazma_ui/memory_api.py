@@ -22,6 +22,7 @@ from kazma_core.db.sqlite_session import committed_and_closed
 from kazma_core.errors import safe_error
 from kazma_core.memory.hygiene import belief_version
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
+from kazma_core.observability.log_words import words_for_log
 from kazma_ui.json_body import check_switches
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def _protection(conn: sqlite3.Connection, eid: str, tenant: str) -> str | None:
     try:
         return protection(conn, eid, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] protection check failed for %r", str(eid)[:60], exc_info=True)
+        logger.warning("[memory_api] protection check failed for %s", words_for_log(eid), exc_info=True)
         return "unknown"
 
 
@@ -54,7 +55,7 @@ def _merge_refusal(conn: sqlite3.Connection, source_id: str, target_id: str, ten
     try:
         return merge_refusal(conn, source_id, target_id, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] merge protection check failed for %r", str(source_id)[:60], exc_info=True)
+        logger.warning("[memory_api] merge protection check failed for %s", words_for_log(source_id), exc_info=True)
         return "unknown"
 
 
@@ -333,7 +334,7 @@ def _entity_owner(conn: sqlite3.Connection, eid: str) -> str | None:
     try:
         return entity_owner(conn, eid, _memory_tenant_id())
     except sqlite3.Error:
-        logger.warning("[memory_api] entity owner lookup failed for %r", str(eid)[:60], exc_info=True)
+        logger.warning("[memory_api] entity owner lookup failed for %s", words_for_log(eid), exc_info=True)
         return None
 
 
@@ -640,7 +641,7 @@ async def undo_action(token: str) -> dict[str, Any]:
         logger.info(
             "[memory_api] undo %s (%s): %s",
             entry.get("kind"),
-            entry.get("label"),
+            words_for_log(entry.get("label")),
             "restored",
         )
         return {

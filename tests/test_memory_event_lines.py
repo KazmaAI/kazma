@@ -110,7 +110,7 @@ def test_a_day_after_the_turn_is_never_one_it_happened(memory):
     _apply(memory, [{**EXHIBITION, "on": "2026-06-07"}], user_text=said)
     assert _marks(conn) == [(None, None, SUNDAY_THE_31ST)]
     assert "planned" not in _block(conn, "the pottery exhibition")
-    _apply(memory, [{**EXHIBITION, "predicate": "scheduled_event", "on": "2026-06-07"}], user_text=said, turn=2)
+    _apply(memory, [{**EXHIBITION, "predicate": "scheduled_event", "on": "2026-06-07"}], user_text=said + " It is on June 7.", turn=2)
     block = _block(conn, "the pottery exhibition")
     assert "planned for 7 Jun 2026] user scheduled event a pottery exhibition" in block and "[on " not in block
 
