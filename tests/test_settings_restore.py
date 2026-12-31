@@ -103,13 +103,20 @@ def test_a_backup_never_holds_a_secret(store) -> None:
     store._write_db_value("backups.offsite.webdav.url", "https://owner:demo-pw@nas.local/dav", "backups")
     store._write_db_value("mcp.servers", json.dumps([
         {"name": "gh", "command": "npx", "env": {"GITHUB_TOKEN": "demo-gh-token"}},
+        {"name": "web", "url": "https://mcp.example/mcp", "auth": {"type": "bearer", "value": "demo-sign-in"}},
     ]), "mcp")
     text = sr.backup_text(store)
-    for secret in ("demo-plain-token", "demo-pw", "demo-gh-token"):
+    for secret in ("demo-plain-token", "demo-pw", "demo-gh-token", "demo-sign-in"):
         assert secret not in text, secret
     held = yaml.safe_load(text)["settings"]
     assert held["connectors.telegram.bot_token"] == "****"
     assert json.loads(held["mcp.servers"])[0]["env"]["GITHUB_TOKEN"] == "****"
+    assert json.loads(held["mcp.servers"])[1]["auth"] == {"type": "bearer", "value": "****"}
+    # The stars never take the value's place: it stays here, and is asked for where it is missing.
+    assert _restore(store, text)["plan"]["changed"] == []
+    store._write_db_value("mcp.servers", "[]", "mcp")
+    assert "mcp.servers:web.auth.value" in _restore(store, text)["plan"]["keys_to_reenter"]
+    assert "****" not in str(store._stored_raw("mcp.servers"))
 
 
 def test_acquisition_effects_and_spent_allowances_survive_settings_restore(store):

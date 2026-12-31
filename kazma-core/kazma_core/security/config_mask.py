@@ -115,6 +115,8 @@ def mask_deep(node: Any, _depth: int = 0) -> Any:
                 out[k] = _mask_leaf(v, _depth)
             else:
                 out[k] = mask_deep(v, _depth + 1)
+                if k == "auth" and isinstance(v, dict) and "value" in v and isinstance(out[k], dict):
+                    out[k]["value"] = _mask_leaf(v["value"], _depth + 1)  # an MCP server's sign-in value
         return out
 
     if isinstance(node, (list, tuple)):
