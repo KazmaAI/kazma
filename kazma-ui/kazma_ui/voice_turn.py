@@ -296,6 +296,8 @@ async def run_voice_user_turn(
         )
     )
     input_state["messages"] = messages
+    input_state["turn_uid"] = turn_uid
+    input_state["turn_sent_at"] = datetime.fromisoformat(ts).timestamp()
     try:
         from kazma_core.tools.send_message import web_gateway_block
 

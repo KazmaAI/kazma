@@ -32,7 +32,7 @@ from kazma_core.observability.llm_ledger import (
 )
 from kazma_core.observability.log_words import error_for_log
 
-__all__ = ["reset_failover_cache", "resilient_chat"]
+__all__ = ["backup_name", "backup_shown", "is_the_primary", "reset_failover_cache", "resilient_chat"]
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,50 @@ def _failed(exc: BaseException, model: str, until: float, refused: BaseException
         refused.backup_tried = True  # type: ignore[attr-defined]
     if not is_content_refused(exc):
         _cooldowns[model] = until
+
+
+def _names(written: str) -> tuple[str, str]:
+    """A backup as Settings holds it, and without the provider before it."""
+    return written, written.partition(":")[2].strip()
+
+
+def _spellings(client: Any, name: str) -> tuple[str, str]:
+    """*name*, and as the config of *client* holds it: a server on this
+    network's behind a tag of Kazma's own (``openai/qwen3-8b``)."""
+    from kazma_core.url_utils import normalize_model_name
+
+    address = getattr(client, "_direct_base_url", "") or getattr(getattr(client, "config", None), "base_url", "")
+    return name, normalize_model_name(name, str(address or ""))
+
+
+def backup_name(client: Any, written: str) -> str:
+    """The name *client*, a backup's, asks its provider for. Settings writes
+    a backup with its provider (``openrouter:google/gemini-3.8-flash``),
+    which the provider does not know: the model alone, without the tag a
+    local server's client holds (:func:`_spellings`). A client the registry
+    built for another provider (the named one has no key) asks for its own
+    model. *written* for a client that does not say."""
+    model = getattr(getattr(client, "config", None), "model", None)
+    if not isinstance(model, str) or not model:
+        return written
+    return next((name for name in _names(written) if name and model in _spellings(client, name)), model)
+
+
+def backup_shown(client: Any, written: str) -> str:
+    """The backup as a notice names it: *written*, unless another provider's
+    client stood in for it (:func:`backup_name`)."""
+    from kazma_core.model_refs import format_ref
+
+    asked = backup_name(client, written)
+    return written if asked in _names(written) else format_ref(provider_of(client), asked)
+
+
+def is_the_primary(client: Any, model: str, backup: Any, written: str) -> bool:
+    """Whether the backup *written* is *model* of *client*, the call that
+    just failed: the same provider of Settings asked for the same model."""
+    named = getattr(client, "provider_name", "")
+    return bool(named) and named == getattr(backup, "provider_name", "") and model in _spellings(
+        backup, backup_name(backup, written))
 
 
 def _backups(ns: Any, frozen: Any) -> tuple[tuple[str, ...], float]:
@@ -332,16 +376,19 @@ async def resilient_chat(
                         _clients[fb_model] = fb_client
                     if refused and not other_vendor(client, fb_client):
                         continue  # the same filter would refuse it again
+                    if is_the_primary(client, _primary_name(client, model), fb_client, fb_model):
+                        continue  # it is the model that just failed
                     logger.warning(
                         "[%s] primary model %s — failover to '%s'",
                         label or "resilient-chat",
                         "was refused by its provider's content filter" if refused else "failed transiently",
                         fb_model,
                     )
+                    asked = backup_name(fb_client, fb_model)
                     response = await fb_client.chat(
                         messages,
                         tools=tools if tools else None,
-                        model=fb_model,
+                        model=asked,
                         **_kwargs_for(fb_client, chat_kwargs),
                     )
                     usage = getattr(response, "usage", {}) or {}
@@ -349,7 +396,7 @@ async def resilient_chat(
                         thread_id=thread_id,
                         iteration=iteration,
                         provider=provider_of(fb_client),
-                        model=fb_model,
+                        model=asked,
                         usage=usage,
                         cost_usd=float(getattr(response, "cost_usd", 0.0) or 0.0),
                         duration_ms=(time.monotonic() - start) * 1000,
@@ -365,7 +412,7 @@ async def resilient_chat(
                     from kazma_core.observability.model_fallback import report_failover
 
                     report_failover(
-                        model=_primary_name(client, model), used_model=fb_model,
+                        model=_primary_name(client, model), used_model=backup_shown(fb_client, fb_model),
                         reason=str(getattr(last_exc, "kind", "") or type(last_exc).__name__),
                     )
                     return response

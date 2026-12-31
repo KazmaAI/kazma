@@ -15,7 +15,7 @@ exact versions (``/v1/querybatch``, then each advisory's summary and fixed
 version). A failure to ask raises :class:`DependencyQueryError`: a package
 that was not asked about is never reported clean.
 
-:func:`scan_skill_manifests` checks the skills installed from the hub: a
+:func:`scan_skill_manifests` checks installed skills: a
 credential written into a manifest, MCP settings that hand a server the
 host, and the installed versions of a skill's ``requirements.txt``.
 """
@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from kazma_skills import native_loader
 
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.secret_scan import find_credentials
@@ -167,6 +168,8 @@ class DependencyReport:
 
     total: int
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
+    #: The version OSV was asked about, per package. One missing here is not known to be clean.
+    asked: dict[str, str] = field(default_factory=dict)
 
     @property
     def open_vulnerabilities(self) -> list[Vulnerability]:
@@ -200,6 +203,9 @@ class SkillScanResult:
     skill_path: str
     issues: list[str] = field(default_factory=list)
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
+    not_checked: list[str] = field(default_factory=list)
+    enabled: bool | None = None
+    kind: str | None = None
 
 
 def _canonical_name(name: str) -> str:
@@ -361,7 +367,7 @@ async def _audit_packages(
                 fixed_version=max(fixes, key=_version_key) if fixes else None,
                 aliases=tuple(sorted(set(group) - {vuln_id})),
             ))
-    return DependencyReport(total=len(packages), vulnerabilities=vulns)
+    return DependencyReport(total=len(packages), vulnerabilities=vulns, asked=dict(packages))
 
 
 def _same_advisories(ids: list[str], records: dict[str, dict[str, Any]]) -> list[list[str]]:
@@ -402,8 +408,12 @@ async def audit_installed(*, client: httpx.AsyncClient | None = None) -> Depende
 
 
 # ---------------------------------------------------------------------------
-# Installed hub skills
+# Installed skills
 # ---------------------------------------------------------------------------
+
+_SKILL_FILES = (native_loader.MANIFEST_NAME, "manifest.yaml", "manifest.yml", "SKILL.md")
+#: A larger file is named as not checked, so one file cannot hold the whole scan.
+_MAX_FILE_BYTES = 1024 * 1024
 
 #: A ``command:`` whose program is a shell (``command: bash``,
 #: ``command: ["/bin/sh", ...]``), and the flag that hands it a script.
@@ -426,25 +436,33 @@ _MANIFEST_FLAGS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\bset[ug]id\b"), "sets a set-user-ID or set-group-ID bit"),
 )
 
-_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
+def _requirements(text: str, result: SkillScanResult) -> list[tuple[str, str]]:
+    from packaging.requirements import InvalidRequirement, Requirement
 
-def _requirement_names(path: Path) -> list[str]:
-    names: list[str] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line or line.startswith("-"):
+    packages = []
+    for number, line in enumerate(text.replace("\\\n", " " * 2).splitlines(), 1):
+        # A locked file carries its hashes behind the package, as options.
+        line = f" {line}".replace("\t", " ").split(" #", 1)[0].partition(" --")[0].strip()
+        if not line:
             continue
-        match = _REQUIREMENT.match(line)
-        if match:
-            names.append(_canonical_name(match.group(1)))
-    return names
+        try:
+            name = _canonical_name(Requirement(line).name)
+        except InvalidRequirement:
+            result.not_checked.append(f"requirements.txt line {number}: cannot identify package")
+            continue
+        version = _installed_version(name)
+        if version:
+            packages.append((name, version))
+        else:
+            result.not_checked.append(f"requirement {name}: installed version unknown")
+    return packages
 
 
 def _installed_version(name: str) -> str | None:
     try:
-        return importlib.metadata.version(name).split("+", 1)[0]
-    except importlib.metadata.PackageNotFoundError:
+        return (importlib.metadata.version(name) or "").split("+", 1)[0].strip() or None
+    except (importlib.metadata.PackageNotFoundError, OSError, ValueError):
         return None
 
 
@@ -465,43 +483,117 @@ def _default_skills_dir() -> Path:
     return Path(installed_skills_dir())
 
 
+def _scan_folder(folder: Path, result: SkillScanResult, native: bool) -> list[tuple[str, str]]:
+    from kazma_core.agent_skills import discovery, parser
+    from kazma_core.config_availability import ConfigStoreUnavailableError
+    from kazma_core.skills import switches
+
+    files = {p.name for p in folder.iterdir()}
+    manifests = [n for n in _SKILL_FILES if n in files]
+    if not manifests:
+        result.not_checked.append("no skill manifest or SKILL.md")
+        return []
+    result.kind = "manifest"
+    if "SKILL.md" in manifests:
+        result.kind = "both" if len(manifests) > 1 else "agent_skill"
+    parsed = None
+    packages = []
+    for name in manifests + (["requirements.txt"] if "requirements.txt" in files else []):
+        path = folder / name
+        try:
+            if path.is_symlink() or not path.is_file():
+                result.not_checked.append(f"{name} is not a regular file")
+                continue
+            if path.stat().st_size > _MAX_FILE_BYTES:
+                result.not_checked.append(f"{name} is larger than 1 MB")
+                continue
+            if name == "SKILL.md":
+                parsed = parser.parse_skill_md(path.read_text(encoding="utf-8"), path=path, directory_name=folder.name)
+                if parsed is None:
+                    result.not_checked.append("cannot read the name in SKILL.md")
+                continue
+            text = path.read_bytes().decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+        except (OSError, UnicodeDecodeError):
+            result.not_checked.append(f"cannot read {name}")
+            continue
+        if "\ufffd" in text:  # what can be read is still checked
+            result.not_checked.append(f"cannot read all of {name}")
+        if name == "requirements.txt":
+            packages = _requirements(text, result)
+        else:
+            result.issues.extend(_manifest_issues(text))
+    if "SKILL.md" in manifests and parsed is None:
+        return packages
+    try:
+        if native and native_loader.MANIFEST_NAME in manifests:
+            result.enabled = switches.is_skill_enabled(f"native:{folder.name}")
+        elif parsed:
+            result.enabled = discovery.read_skill_switch(parsed.name)
+    except ConfigStoreUnavailableError:
+        result.not_checked.append("cannot read skill switch")
+    return packages
+
+
+def _scan_folders(skills_dir: str | Path | None) -> list[tuple[SkillScanResult, list[tuple[str, str]]]]:
+    from kazma_core.agent_skills import discovery
+    from kazma_core.agent_skills.tools import _workspace_root
+    from kazma_core.diagnostic_scope import read_only_diagnostic
+
+    native = None
+    if skills_dir is not None:
+        roots = [Path(skills_dir).expanduser().absolute()]
+    else:
+        # Use the same path lookups as self-check, which leave absent roots absent.
+        with read_only_diagnostic("kazma self-check skills"):
+            native = native_loader.NativeSkillLoader(registry=None).native_dir
+            bases = discovery.skill_base_dirs(workspace_root=_workspace_root())
+            roots = [_default_skills_dir(), native, *(p for _, p in bases)]
+    rows = []
+    for root in dict.fromkeys(roots):
+        try:
+            children = sorted(root.iterdir())
+            folders = {p.parent for p in discovery._iter_skill_md_files(root)}
+        except FileNotFoundError:
+            continue
+        except OSError:
+            rows.append((SkillScanResult(root.name, str(root), not_checked=["cannot read folder"]), []))
+            continue
+        # A collection or a directory skipped by Agent discovery can also hold a Hub manifest.
+        parents = {parent for folder in folders for parent in folder.parents}
+        for child in children:
+            if root == native and child.name.startswith("_"):
+                continue
+            try:
+                candidate = child not in parents and child.name not in discovery._SKIP_DIR_NAMES
+                if child.is_dir() and (candidate or any((child / n).exists() for n in _SKILL_FILES)):
+                    folders.add(child)
+            except OSError:
+                rows.append((SkillScanResult(child.name, str(child), not_checked=["cannot read folder"]), []))
+        for folder in sorted(folders):
+            result = SkillScanResult(folder.name, str(folder))
+            try:
+                with read_only_diagnostic("installed skills"):
+                    packages = _scan_folder(folder, result, root == native)
+            except OSError:
+                result.not_checked.append("cannot read folder")
+                packages = []
+            rows.append((result, packages))
+    return rows
+
+
 async def scan_skill_manifests(
     skills_dir: str | Path | None = None, *, client: httpx.AsyncClient | None = None,
 ) -> list[SkillScanResult]:
-    """Every installed skill with a manifest, and what is wrong with it.
+    """Every installed skill, including disabled skills and incomplete checks.
 
     Raises :class:`DependencyQueryError` when a skill's requirements could
     not be checked against OSV.
     """
-    root = Path(skills_dir).expanduser() if skills_dir else _default_skills_dir()
-    results: list[SkillScanResult] = []
-    asked: list[tuple[SkillScanResult, list[tuple[str, str]]]] = []
-    if not root.is_dir():
-        return results
-    for skill_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        manifest = next((skill_dir / n for n in ("manifest.yaml", "manifest.yml") if (skill_dir / n).is_file()), None)
-        if manifest is None:
-            continue
-        result = SkillScanResult(skill_name=skill_dir.name, skill_path=str(skill_dir))
-        try:
-            result.issues.extend(_manifest_issues(manifest.read_text(encoding="utf-8", errors="replace")))
-        except OSError as exc:
-            result.issues.append(f"the manifest cannot be read: {exc}")
-        requirements = skill_dir / "requirements.txt"
-        if requirements.is_file():
-            pinned: list[tuple[str, str]] = []
-            for name in _requirement_names(requirements):
-                version = _installed_version(name)
-                if version is None:
-                    result.issues.append(f"requirement {name} is not installed")
-                else:
-                    pinned.append((name, version))
-            asked.append((result, pinned))
-        results.append(result)
+    asked = await asyncio.to_thread(_scan_folders, skills_dir)
     wanted = sorted({pkg for _result, pkgs in asked for pkg in pkgs})
     if wanted:
         report = await _audit_packages(wanted, client=client)
         for result, pkgs in asked:
             mine = set(pkgs)
             result.vulnerabilities = [v for v in report.vulnerabilities if (v.package, v.version) in mine]
-    return results
+    return [result for result, _ in asked]

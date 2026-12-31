@@ -160,6 +160,10 @@ class RecallResult:
     #: Said by an explicit search (``memory_search``), in the question's
     #: language (the C4 review: the failure was only logged).
     beside_unread: bool = False
+    #: Last block and its line owners in display order, by section. An empty
+    #: id reserves the position of a line with no excerpt.
+    rendered: tuple[str, dict[str, list[str]]] = field(default_factory=lambda: ("", {}), init=False,
+                                                       repr=False, compare=False)
 
     @property
     def empty(self) -> bool:
@@ -819,8 +823,8 @@ def _month_of(ts: Any, zone: Any) -> str:
 def _fact_dates(conn: sqlite3.Connection, ids: list[str], tenant_id: str) -> dict[str, tuple]:
     """``fact id -> (started, kind, replaced value, its from, its until, its id,
     (where it was said), (where the replaced value was said), metadata,
-    method)``: the start its turn named (``metadata.started``; the rest of its
-    day is read from its metadata, ``fact_days``), and the fact it replaced
+    method, previous metadata, previous method)``: the start its turn named
+    (``metadata.started``, see ``fact_days``), and the fact it replaced
     (``supersedes_id``) when that still holds its value (a forgotten fact
     keeps none); each "where" is its ``(source_session, source_turn)``."""
     marks = ",".join("?" for _ in ids)
@@ -828,12 +832,13 @@ def _fact_dates(conn: sqlite3.Connection, ids: list[str], tenant_id: str) -> dic
         f"SELECT cur.id, json_extract(CASE WHEN json_valid(cur.metadata_json) THEN cur.metadata_json END, "
         f"'$.started'), cur.predicate_type, prev.object, "
         f"prev.valid_from, prev.valid_until, prev.id, cur.source_session, cur.source_turn, "
-        f"prev.source_session, prev.source_turn, cur.metadata_json, cur.extraction_method FROM beliefs cur "
+        f"prev.source_session, prev.source_turn, cur.metadata_json, cur.extraction_method, "
+        f"prev.metadata_json, prev.extraction_method FROM beliefs cur "
         f"LEFT JOIN beliefs prev ON prev.id = cur.supersedes_id AND prev.tenant_id = cur.tenant_id "
         f"AND COALESCE(prev.object, '') != '' "
         f"WHERE +cur.tenant_id = ? AND cur.id IN ({marks})",
         (tenant_id, *ids)).fetchall()
-    return {str(r[0]): (*r[1:7], (r[7], r[8]), (r[9], r[10]), r[11], r[12]) for r in rows}
+    return {str(r[0]): (*r[1:7], (r[7], r[8]), (r[9], r[10]), *r[11:]) for r in rows}
 
 
 def _stated_in(conn: sqlite3.Connection, turns: set[tuple[Any, Any]], tenant_id: str) -> dict[tuple[str, int], str]:
@@ -935,6 +940,25 @@ def _event_label(meta: dict[str, Any], today: str) -> str:
     return f"{'was planned' if planned < today[: len(planned)] else 'planned'} for {label}"
 
 
+def _past_start(meta: dict[str, Any], end: Any, zone: Any) -> str:
+    """A named start, only if it can precede the recorded end in this zone."""
+    day = meta.get("started")
+    span = fact_days.day_span(day, zone) if day and _local(end, zone) else None
+    return _started_label(day) if span and span[0] <= float(end) else ""
+
+
+def _before_value(value: str, start: Any, end: Any, raw: Any, method: Any, zone: Any) -> str:
+    """The value this fact replaced, dated by the same rule as a direct hit."""
+    from kazma_core.memory.provenance import USER_SOURCES
+
+    meta = fact_days.metadata_of(raw)
+    since = _past_start(meta, end, zone)
+    span = " to ".join(m for m in (since or _month_of(start, zone), _month_of(end, zone)) if m)
+    if since and fact_days.days_method(meta, method) not in USER_SOURCES:
+        span += _day_read_tag(value)
+    return f"{value} ({span})" if span else str(value)
+
+
 def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_id: str,
                now: float | None = None, ask: Any = None) -> None:
     """Put the dates on what recall shows: ``said_on`` on each turn,
@@ -988,16 +1012,18 @@ def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_
             # A change the user stated waits for their yes (finding 17).
             hit.metadata["waiting"] = waiting[hit.id]
     for hit in result.beliefs:
-        if hit.id not in dates or hit.metadata.get("until"):
+        if hit.id not in dates:
             continue
-        started, kind, value, start, end, prev_id, where, before_where, meta_json, method = dates[hit.id]
+        (started, kind, value, start, end, prev_id, where, before_where, meta_json, method,
+         prev_json, prev_method) = dates[hit.id]
         # The start the turn named ("we moved last month") is the fact's own;
         # the month it was said is the fallback. An event's day is the day
         # it happened (W4): "[on 13 May 2023]" -- a list entry's: on a single
         # value an older write marked so, the day is its start.
         meta = fact_days.metadata_of(meta_json)
-        label = _started_label(started)
-        event = _event_label(meta, today) if (kind or "set") == "set" else ""
+        ended = hit.metadata.get("until")
+        label = _past_start(meta, hit.metadata["valid_until"], zone) if ended else _started_label(started)
+        event = _event_label(meta, today) if not ended and (kind or "set") == "set" else ""
         if event:
             hit.metadata["on"] = event
             hit.metadata.pop("since", None)
@@ -1007,11 +1033,10 @@ def _date_hits(result: RecallResult, *, conn: sqlite3.Connection | None, tenant_
             # The user's own fact, with a day the model read (its line is not
             # tagged as Kazma's reading, the day is).
             hit.metadata["day_read"] = True
-        if statements and not _in_period(start, (ask.start, ask.end)):
+        if ended or (statements and not _in_period(start, (ask.start, ask.end))):
             continue
         if value is not None and (kind or (hit.metadata or {}).get("predicate_type")) in ("functional", "state"):
-            span = " to ".join(m for m in (_month_of(start, zone), _month_of(end, zone)) if m)
-            hit.metadata["before"] = f"{value} ({span})" if span else str(value)
+            hit.metadata["before"] = _before_value(value, start, end, prev_json, prev_method, zone)
             # Which fact that line shows (the benchmark scores it as shown).
             hit.metadata["before_id"] = str(prev_id)
             # A changed value's history names the conversations that said
@@ -2376,8 +2401,10 @@ def _in_order(query: str, ranked: list[RecallHit], rows: dict[str, Any], conn: s
     before that too; only the occasions of an event the question names come
     before them."""
     from kazma_core.memory.event_text import is_event_name
+    from kazma_core.memory.time_words import asks_first_occurrence
 
-    firsts, others = _by_event(ranked, rows, conn, tenant_id)
+    first = {"first": True} if not _LISTING.get() and not _PARTS.get() and asks_first_occurrence(query) else {}
+    firsts, others = _by_event(ranked, rows, conn, tenant_id, **first)
     firsts = _facts_in_time(firsts, rows, _ASK.get())
     if not _LISTING.get() or conn is None:
         return _latest_first([*firsts, *others], rows)
@@ -2702,9 +2729,11 @@ def _without_other_occasions(rows: dict[str, Any]) -> dict[str, Any]:
 
 
 def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Connection | None,
-              tenant_id: str) -> tuple[list[RecallHit], list[RecallHit]]:
+              tenant_id: str, *, first: bool = False) -> tuple[list[RecallHit], list[RecallHit]]:
     """*ranked*, where a hit that is an occasion of an event stands for all of
-    them: the latest is shown, with how many more there are (``more``) -- for a
+    them: the latest, with how many more there are (``more``) -- with *first*,
+    the earliest that happened on a day it holds; a plan, and an event without
+    a day ("stayed at Hotel Forum"), stay as they are -- for a
     question about a period ("what did I do last month") or one asking for all
     of a kind, the latest of that period, and beside it the list of the other
     occasions, the events' in turn (each one's second, then each one's third).
@@ -2712,6 +2741,7 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
     from kazma_core.memory.fact_days import event_day, metadata_of
 
     ask = _ASK.get()
+    zone = _memory_zone() if first else None
     # Every dated occasion of an event: for a list, a period, and a question
     # about two events' order or the time between them (step 4).
     every = _LISTING.get() or (ask is not None and ask.period) or _PARTS.get() is not None
@@ -2724,15 +2754,31 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
             out.append(hit)
             continue
         held = {bid: r for bid, r in rows.items() if _event_of(r) == key and _field(r, "valid_until") is None}
+        capped = True  # no database here: the other occasions were not read
         if conn is not None:
-            held.update(_occasions(conn, tenant_id, row, key))
-        order = sorted(held, key=lambda b: event_day(metadata_of(_field(held[b], "metadata_json"))), reverse=True)
+            found, capped = _occasions(conn, tenant_id, row, key)
+            held.update(found)
+        # Filter before choosing: the first in a period can be neither the
+        # earliest overall nor the first one mentioned. "In 2026" is not
+        # before 15 Jan 2026: the one that was over first, and it may be earlier.
+        days = {bid: span for bid, r in held.items()
+                if (span := fact_days.day_span(metadata_of(_field(r, "metadata_json")).get("started"), zone))
+                and (not ask or not ask.period or _held_in(r, ask))} if first else {}
+        if days:
+            order = [min(days, key=lambda b: days[b][::-1])]
+            capped = capped or min(days.values())[0] < days[order[0]][0]
+            count = len(days)
+        else:
+            order = sorted(held, key=lambda b: event_day(metadata_of(_field(held[b], "metadata_json"))), reverse=True)
+            count = len(order)
         rows.update(held)
         hits = [RecallHit(id=bid, content=_format_belief_text(held[bid]), score=hit.score, kind=hit.kind,
                           source=hit.source, metadata=dict(hit.metadata)) for bid in order]
-        if not every:
-            if len(hits) > 1:
-                hits[0].metadata["more"] = len(hits) - 1
+        if days or not every:
+            if count > 1:
+                hits[0].metadata["more"] = count - 1
+            if days and capped:
+                hits[0].metadata["possibly_earlier"] = True
             out.append(hits[0])
             continue
         hits = _facts_in_time(hits, rows, ask)
@@ -2742,8 +2788,9 @@ def _by_event(ranked: list[RecallHit], rows: dict[str, Any], conn: sqlite3.Conne
     return out, [h[turn] for turn in range(turns) for h in others if turn < len(h)]
 
 
-def _occasions(conn: sqlite3.Connection, tenant_id: str, row: Any, key: tuple[Any, ...]) -> dict[str, Any]:
-    """The current facts of the event *key* that *row* is an occasion of."""
+def _occasions(conn: sqlite3.Connection, tenant_id: str, row: Any,
+               key: tuple[Any, ...]) -> tuple[dict[str, Any], bool]:
+    """The event's current facts, and whether there may be more: the read hit its limit, or failed."""
     try:
         ids = [str(r[0]) for r in conn.execute(
             "SELECT id FROM beliefs WHERE tenant_id = ? AND subject = ? AND predicate = ? "
@@ -2753,8 +2800,9 @@ def _occasions(conn: sqlite3.Connection, tenant_id: str, row: Any, key: tuple[An
             (tenant_id, _field(row, "subject"), _field(row, "predicate"), _OCCASIONS_READ)).fetchall()]
     except sqlite3.Error:
         logger.debug("[recall] an event's occasions could not be read", exc_info=True)
-        return {}
-    return {str(r["id"]): r for r in _hydrate_beliefs(conn, ids, tenant_id) if _event_of(r) == key}
+        return {}, True
+    found = {str(r["id"]): r for r in _hydrate_beliefs(conn, ids, tenant_id) if _event_of(r) == key}
+    return found, len(ids) == _OCCASIONS_READ
 
 
 def _latest_first(ranked: list[RecallHit], rows: dict[str, Any]) -> list[RecallHit]:
@@ -4049,7 +4097,9 @@ def _recall_summaries(conn: sqlite3.Connection, query: str, tenant_id: str) -> l
     level = {str(row["id"]): str(row["level"] or "week") for row in rows}
     weeks = _project_weeks(conn, rows)
     span = _spans(rows, weeks)
-    if ask is not None and ask.period and ask.said:
+    from kazma_core.memory.question_shape import names_our_talk
+
+    if ask is not None and ask.period and (ask.said or names_our_talk(query)):
         months = _months_said_in(query, ask, rows, level, span)
         if months:
             return months
@@ -5112,13 +5162,14 @@ def _outside_line_tag(hit: RecallHit, shown: str) -> str:
     return memory_tag(kind=hit.kind, outside=outside, text=shown)
 
 
-def _day_read_tag(hit: RecallHit) -> str:
+def _day_read_tag(hit: RecallHit | str) -> str:
     """After the day of a fact the user stated when the day is the model's
     reading, in the fact's own language: the fact is the user's word, the day
     is not (``fact_days.days_method``)."""
     from kazma_core.documents.arabic import is_rtl_dominant
 
-    arabic = is_rtl_dominant(str((hit.metadata or {}).get("object") or shown_text(hit)))
+    value = hit if isinstance(hit, str) else (hit.metadata or {}).get("object") or shown_text(hit)
+    arabic = is_rtl_dominant(str(value))
     return f"، {READING_TAG_AR[1:-1]}" if arabic else f", {READING_TAG_EN[1:-1]}"
 
 
@@ -5139,14 +5190,15 @@ def _dated_line(hit: RecallHit, shown: str) -> str:
         return f"[{meta['said_on']}] {shown}"
     if hit.kind != "belief":
         return shown
+    read = _day_read_tag(hit) if meta.get("day_read") else ""
     if meta.get("until"):
         # An earlier value (part F): the months it held, and no "before
         # that" -- the question asked about this one.
-        return f"[{meta.get('since') or '?'} to {meta['until']}] {shown}"
-    read = _day_read_tag(hit) if meta.get("day_read") else ""
+        return f"[{meta.get('since') or '?'} to {meta['until']}{read}] {shown}"
     if meta.get("on"):
         more = f", and {int(meta['more'])} more" if meta.get("more") else ""
-        shown = f"[{meta['on']}{read}{more}] {shown}"
+        caveat = ", possibly earlier" if meta.get("possibly_earlier") else ""
+        shown = f"[{meta['on']}{read}{more}{caveat}] {shown}"
     elif meta.get("since"):
         shown = f"[since {meta['since']}{read}] {shown}"
     if meta.get("before"):
@@ -5335,13 +5387,18 @@ def format_recall_block(
     shown, exact = _room_by_rank(result, _kept)
     room.update(shown)
     sections = _select(exact)
-    if result.time_question:
-        # A question about time reads its conversations oldest first (step
-        # 3); the lines and their room stay as score order chose them.
-        sections = [(kind, header, [line for _at, line in sorted(
-            zip(_times(hits), lines, strict=True), key=lambda pair: pair[0])] if kind == "episodes" else lines)
-            for (kind, header, lines), hits in zip(sections, chosen, strict=True)]
-    return _assemble(sections, measure=False)
+    owners = {}
+    for (kind, _header, lines), hits in zip(sections, chosen, strict=True):
+        ids = [h.id if (room[h.id][0] if h.id in room else shown_text(h)).strip() else "" for h in hits]
+        if result.time_question and kind == "episodes":
+            # Sort the lines and their owners together, after allocating room by rank.
+            ordered = sorted(zip(_times(hits), lines, ids, strict=True), key=lambda row: row[0])
+            lines[:] = [row[1] for row in ordered]
+            ids = [row[2] for row in ordered]
+        owners[kind] = ids
+    block = _assemble(sections, measure=False)
+    result.rendered = block, owners
+    return block
 
 
 def _times(hits: list[RecallHit]) -> list[float]:
@@ -5503,6 +5560,7 @@ def build_memory_explain_payload(
     episodes = [_hit(h) for h in (result.episodes if result else [])[:max_items]]
     weekly = [_hit(h) for h in (result.summaries if result else [])[:max_items]]
     knowledge: list[dict[str, Any]] = []
+    from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
     # Every injected Knowledge chunk, never a shortened list: the record says
     # exactly what the turn injected (Knowledge audit KB-S02); the inject is
     # bounded by its own top-k (at most 10).
@@ -5513,7 +5571,8 @@ def build_memory_explain_payload(
             {
                 "id": h.get("id") or "",
                 "kind": "knowledge",
-                "content": str(h.get("content") or "")[:content_n],
+                # Both the live and stored turn render at most 160 characters.
+                "content": knowledge_excerpt(str(h.get("content") or ""), query, min(content_n, 160)),
                 "score": h.get("score"),
                 "sources": list(h.get("sources") or ["kb_rrf"])[
                     : (6 if detail == "full" else 2)

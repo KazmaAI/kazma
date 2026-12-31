@@ -1019,26 +1019,37 @@ def test_the_committed_parallel_run_names_its_count_its_exclusion_and_the_missed
     by the content filter, each wording out of 181, and the plan's target
     not met where the rate or the spread misses it."""
     page = _page()
-    published = json.loads((REPO / "tests" / "fixtures" / "longmemeval" / "parallel.json").read_text(encoding="utf-8"))
+    folder = REPO / "tests" / "fixtures" / "longmemeval"
+    before, published = page._parallel_runs(folder)
+    assert {path.name for path in folder.glob("parallel*.json")} == set(page.PARALLEL_RUNS), "a run the page never reads"
+    assert page.PARALLEL_BEFORE_TODAY.replace(", ", " / ").replace(" and ", " / ") in published["what"]
+    assert (before["made_on"], published["made_on"]) == ("2026-11-30", "2026-12-03")
     assert published["questions"] == 181 and len(published["results"]) == 181
     assert published["left_out"]["n"] == 1
     assert published["left_out"]["ids"] == ["561fabcd"]
     assert published["left_out"]["ids"][0] not in {row["id"] for row in published["results"]}
-    text = "\n".join(page._parallel_lines(published))
+    text = "\n".join(page._parallel_lines(published, before))
     assert "181 of dev's answerable questions" in text
-    assert "91.7 % (of 181)" in text and "89.5 % (of 181)" in text and "85.6 % (of 181)" in text
+    assert "| Answer shown | 84.0 % (of 181) | 81.2 % (of 181) | 77.9 % (of 181) |" in text
+    # The page says what counts, and what the run it showed before had read.
+    assert "Measured on 2026-12-03." in text and "in one of the question's own conversations" in text
+    assert "The run of 2026-11-30, which this page showed before, read English 91.7 %, Gulf Arabic 89.5 %, MSA 85.6 %" in text
+    assert "of 181)" in text and "91.7 % (of 181)" not in text
+    # Control: a run from before that day makes no such claim, whichever file holds the newest run.
+    assert "own conversations" not in "\n".join(page._parallel_lines(before))
+    assert "which this page showed before" not in "\n".join(page._parallel_lines(published, published))
     assert ("1 question was left out: the provider's content filter refused to translate one of its "
             "conversations (561fabcd).") in text
-    assert "English 91.7 % is not met" in text
-    assert "Gulf Arabic 89.5 % is not met" in text
-    assert "MSA 85.6 % is not met" in text
+    assert "English 84.0 % is not met" in text
+    assert "Gulf Arabic 81.2 % is not met" in text
+    assert "MSA 77.9 % is not met" in text
     assert "within 3 points is not met" in text
     assert "18 short of 200" in text and "6 with no answer" in text and "12 preferences" in text
     assert "reading" not in published
     assert ("The Arabic translations are model translations "
             "(qwen3.7-plus; the first 40 deepseek-flash), not yet read by a person") in text
     assert "The questions come from dev, the split used to choose settings, not a held-out one." in text
-    usage = published["translation_usage"]
+    usage = before["translation_usage"]
     assert usage["errors"] == 30 and "error" not in usage
     assert usage["calls"] == 6273 and usage["prompt_tokens"] == 5646970
 

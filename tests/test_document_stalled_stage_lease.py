@@ -43,7 +43,7 @@ def svc(tmp_path, monkeypatch):
         service.close()
 
 
-def _claimed(svc):
+def _queued(svc):
     body = f"stall {time.time_ns()}".encode()
     sha = hashlib.sha256(body).hexdigest()
     svc.storage.for_space(TENANT).put_stream(io.BytesIO(body), kind="originals", max_bytes=1 << 20)
@@ -57,6 +57,11 @@ def _claimed(svc):
     for state in (DocumentJobState.QUARANTINED, DocumentJobState.VALIDATING, DocumentJobState.READY_TO_PARSE):
         job = svc.jobs.transition(tenant_id=TENANT, job_id=job.id, expected_state=job.state,
                                   expected_version=job.version, new_state=state)
+    return job
+
+
+def _claim(svc):
+    """The 0.6 s lease starts once the loop is up, not during store setup."""
     claimed = svc.jobs.claim_next(owner="w:0", lease_seconds=0.6, tenant_id=TENANT)
     assert claimed is not None
     return claimed
@@ -87,10 +92,11 @@ def test_a_hung_stage_lets_its_lease_run_out_and_frees_the_worker(svc):
         release.wait(30)  # a host-side copy that never returns, no progress
         return StageResult(DocumentJobState.NORMALIZING, stage="normalizing")
 
-    job = _claimed(svc)
+    _queued(svc)
     worker = _worker(svc, copy_that_hangs)
 
     async def scenario():
+        job = await asyncio.to_thread(_claim, svc)
         started = time.monotonic()
         try:
             # The worker leaves the stage: it does not wait for the copy.
@@ -99,11 +105,11 @@ def test_a_hung_stage_lets_its_lease_run_out_and_frees_the_worker(svc):
             await asyncio.sleep(0.8)  # the lease it no longer renews runs out
             # The queue's recovery takes the job over: claimed again, a new attempt.
             again = await asyncio.to_thread(svc.jobs.claim_next, owner="w:1", lease_seconds=60, tenant_id=TENANT)
-            return left_after, again
+            return left_after, again, job
         finally:
             release.set()  # the copy returns at last (asyncio.run waits for its thread)
 
-    left_after, again = asyncio.run(scenario())
+    left_after, again, job = asyncio.run(scenario())
     assert hung.is_set() and left_after < 8
     assert again is not None and again.id == job.id and again.attempt == job.attempt + 1
     # The left stage ended: its result changed nothing (it no longer held the lease).
@@ -118,7 +124,13 @@ def test_control_a_long_stage_that_makes_progress_keeps_its_lease(svc):
             context.note_progress()
         return StageResult(DocumentJobState.NORMALIZING, stage="normalizing")
 
-    job = _claimed(svc)
-    asyncio.run(asyncio.wait_for(_worker(svc, long_ocr)._process_claimed(job, "w:0"), timeout=8))
+    _queued(svc)
+
+    async def scenario():
+        job = await asyncio.to_thread(_claim, svc)
+        await _worker(svc, long_ocr)._process_claimed(job, "w:0")
+        return job
+
+    job = asyncio.run(asyncio.wait_for(scenario(), timeout=8))
     latest = svc.jobs.get(tenant_id=TENANT, job_id=job.id)
     assert latest.state is DocumentJobState.READY and latest.attempt == job.attempt

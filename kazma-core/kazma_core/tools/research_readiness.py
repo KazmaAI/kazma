@@ -142,14 +142,19 @@ def _research_readiness(*, probe_search, job_id, within):
     checks.extend(worker_checks)
     if any(not check['ok'] for check in worker_checks):
         ok = False
-    from kazma_core.web_acquire.crawl_jobs import inspect_jobs, projection
+    from kazma_core.web_acquire.crawl_jobs import _MAX_ACTIVE, _MAX_BYTES, _MAX_JOBS, inspect_jobs, projection
     from kazma_core.web_acquire.result import AcquisitionError
 
     durable_jobs = None
     try:
         durable_jobs = projection(job_id, within=within) if job_id else inspect_jobs(within=within)
         checks.append({'id': 'durable_crawls', 'ok': True, 'level': 'info',
-            'message': 'KB and crawl_site frontiers/outcomes persist before acquisition; four active jobs, 24 retained, 8MiB registry cap. Interrupted work resumes explicitly; uncertain effects are not replayed. Research pipelines remain separate.'})
+            'message': (
+                f'KB and crawl_site frontiers/outcomes persist before acquisition; {_MAX_ACTIVE} active jobs, '
+                f'{_MAX_JOBS} retained, {_MAX_BYTES // 1024**2}MiB registry cap. '
+                'Interrupted work resumes explicitly; uncertain effects are not replayed. '
+                'Research pipelines remain separate.'
+            )})
     except AcquisitionError as exc:
         checks.append({'id': 'durable_crawls', 'ok': False, 'level': 'error', 'message': str(exc)})
         ok = False

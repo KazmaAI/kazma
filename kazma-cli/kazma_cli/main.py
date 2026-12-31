@@ -580,7 +580,7 @@ def _agent_skills_list() -> None:
     INTEGRITY said "verified" whenever a checksum was recorded; a skill
     activation refuses (another key signed it) read as verified (2026-10-02).
     """
-    from kazma_core.agent_skills.catalog import skill_integrity
+    from kazma_core.agent_skills.catalog import NOT_LOADED, skill_integrity
     from kazma_core.agent_skills.discovery import discover_skills
 
     skills = discover_skills(include_disabled=True)
@@ -593,7 +593,7 @@ def _agent_skills_list() -> None:
     for s in sorted(skills.values(), key=lambda x: x.name):
         integrity, reason = skill_integrity(s)
         print(f"{s.name:<28} {s.scope:<10} {integrity:<12} {s.source or '-'}")
-        if integrity == "refused":
+        if integrity in NOT_LOADED:
             refused.append((s, reason))
     for s, reason in refused:
         print()

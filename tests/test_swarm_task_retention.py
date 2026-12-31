@@ -145,7 +145,7 @@ def test_the_maintenance_cadence_carries_the_retention_sweep():
         "task queue purge", "swarm task retention", "pipeline log retention", "swarm approval rows",
         "run incident retention",
         "chat outbox retention",
-        "WAL archive",
+        "backup programs", "WAL archive",
         "checkpoint retention",
         "supervisor watch", "install changes", "document worker broker", "guard dependencies",
         "malware signatures", "update watch",

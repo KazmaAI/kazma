@@ -74,22 +74,22 @@ def test_every_discovered_skill_passes(client, seeded):
 
 
 @pytest.mark.parametrize(
-    ("state", "reason"),
+    ("state", "reason", "loads"),
     [
-        ("unchecked", "the integrity check did not finish"),
-        ("unsigned", "no integrity checksum is stored"),
+        ("unchecked", "the integrity check did not finish", False),
+        ("unsigned", "no integrity checksum is stored", True),
     ],
 )
-def test_an_unconfirmed_skill_warns(client, seeded, monkeypatch, state, reason):
-    """Validate warns when the integrity check did not finish, as it does when unsigned."""
+def test_an_unconfirmed_skill_is_said(client, seeded, monkeypatch, state, reason, loads):
+    """Validate says what activation does: an unsigned skill loads, one whose check did not finish doesn't."""
     from kazma_core.agent_skills import catalog
 
     monkeypatch.setattr(catalog, "skill_integrity", lambda skill: (state, reason))
     body = _validate(client, "fa249-demo").json()
     assert body["state"] == state
-    assert body["passed"] is True
-    assert reason in body["warnings"]
-    assert body["errors"] == []
+    assert body["passed"] is loads
+    assert (reason in body["warnings"]) is loads
+    assert body["errors"] == ([] if loads else [reason])
 
 
 def test_a_relative_folder_is_read_in_the_skill_folders(client, seeded):

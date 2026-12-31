@@ -7370,6 +7370,24 @@ def maintenance_preview(reason: str) -> str:
     return "guard" if _guard_alive() else "no_guard"
 
 
+#: ``kazma update``'s pause (``kazma_cli.update._UPDATE_PAUSE_REASON``).
+UPDATE_PAUSE_REASON = "kazma update: replacing Kazma's packages"
+
+
+def start_refusal() -> str:
+    """Why the code on disk would refuse to start with the install's settings
+    (``kazma_core.security.boot_guard``, run where the server runs), or "":
+    it would start, or it could not be asked, and the install goes on."""
+    try:
+        done = subprocess.run([sys.executable, "-P", "-m", "kazma_core.security.boot_guard"],
+                              cwd=os.environ.get("KAZMA_GUARD_CWD") or REPO_ROOT, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120, check=False,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stderr.strip() if done.returncode == 3 else ""
+
+
 def stop_for_maintenance(reason: str, *, ttl_s: float = DEFAULT_PAUSE_TTL_S,
                          idle_timeout_s: float = 900.0,
                          hold_timeout_s: float | None = None) -> str:
@@ -7387,12 +7405,18 @@ def stop_for_maintenance(reason: str, *, ttl_s: float = DEFAULT_PAUSE_TTL_S,
                     is lifted again; one it took over stays.
     ``"no_guard"``  no live guard supervises this install; nothing changed.
     ``"paused"``    supervision is paused for something else; left alone.
+
+    ``OSError`` for an update to a version that would refuse to start
+    (:func:`start_refusal`): every updater, older ones too, loads this file
+    from the new version, prints the reason and puts its own version back.
     """
     current = read_pause()
     if current is not None and current.get("reason") != reason:
         return "paused"
     if not _guard_alive():
         return "no_guard"
+    if reason == UPDATE_PAUSE_REASON and (why := start_refusal()):
+        raise OSError(why)
     log = GuardLog(_default_log_path(), echo=False)  # the caller prints its own account
     health = health_url(of_running_guard=True)
     if current is None and probe(health, 5.0).answered and not _wait_until_idle(

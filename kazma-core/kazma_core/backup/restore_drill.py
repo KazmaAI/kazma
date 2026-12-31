@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.language_lock import operator_message
+from kazma_core.observability.program_watch import copy_words, restic_repos
 
 logger = logging.getLogger(__name__)
 
@@ -673,7 +674,7 @@ def _check_restic_data(res: DrillResult) -> None:
         return
 
     if not restic_repo.restic_available():
-        if any(restic_repo.repo_paths().values()):
+        if restic_repos():
             res.add("restic:data", None, "restic is not installed; configured repositories unverified")
         return
     password, _ = restic_repo.ensure_password()
@@ -723,6 +724,9 @@ def _check_restic_data(res: DrillResult) -> None:
             )
             continue
 
+        if getattr(out, "skipped", ""):
+            res.add(f"restic:{scope}", None, out.skipped)
+            continue
         res.add(
             f"restic:{scope}", bool(out.ok),
             f"{_DEEP_RESTIC_SUBSET} of packs re-read" if out.ok
@@ -761,7 +765,7 @@ def _check_offsite_object(backup: Path, res: DrillResult) -> None:
                       "in flight", copy_window.universal_copying(int(backup.name) if backup.name.isdigit() else 0))
         return
     if not off.get("ok"):
-        res.add("offsite:object", False, f"upload failed: {str(off.get('error'))[:160]}")
+        res.add("offsite:object", False, f"upload failed: {off.get('note', '')} {str(off.get('error'))[:160]}")
         return
 
     remote_name = f"{backup.name}.zip"
@@ -1470,10 +1474,11 @@ def _alert_failure(res: DrillResult) -> None:
             for c in (res.failures + [u for u in res.unverified if not u.get("copying")])[:4]
         )
         incomplete = res.verdict == "UNVERIFIED"
+        key = "backup.restore_drill_unverified" if incomplete else "backup.restore_drill_failed"
+        reasons = " ".join(c["detail"] for c in res.failures or res.unverified if not c.get("copying"))
         alert(
-            "backup.restore_drill_unverified" if incomplete else "backup.restore_drill_failed",
-            "Backup verification is incomplete." if incomplete else "Backup verification failed.",
-            f"{res.summary()}. Checks requiring attention: {failed}.",
+            key, *copy_words(key, reasons, "Backup verification is incomplete." if incomplete else "Backup verification failed.",
+                             f"{res.summary()}. Checks requiring attention: {failed}.", keep=True),
             severity="warning" if incomplete else "critical",
         )
     except Exception:  # noqa: BLE001

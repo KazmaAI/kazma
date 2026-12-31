@@ -301,7 +301,8 @@ list shows the result of that check:
 |---|---|
 | `verified` | Signed by this install's key and unchanged since. Loads. |
 | `unsigned` | Never signed. Loads, with a warning in the log. |
-| `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Not loaded, and left out of the skill list the model sees. |
+| `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Or its install record (`.kazma-install.json`) is damaged: look at the skill or install it again from its source, then `kazma agent-skills sign <folder>` writes a new record. Not loaded, and left out of the skill list the model sees. |
+| `unchecked` | The check itself did not finish. Not loaded, and left out like a refused one. |
 
 | Subcommand | Description |
 |---|---|
@@ -761,7 +762,7 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 
 ## 9. `kazma hub` — skill hub (Click group)
 
-The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `~/.kazma/hub/registry.db`), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
+The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `.kazma/hub/registry.db` in the install folder), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
 
 | Subcommand | Description |
 |---|---|
@@ -824,11 +825,11 @@ same commands as Telegram's "/" menu.
 | `/sessions` · `/session <#>` · `/new` | List, take over or start a season (shared with the Web UI). |
 | `/reset` · `/compact` | Clear the conversation, or compact its context now. |
 | `/undo` · `/edit <text>` | Remove the last reply, or replace it with corrected text. |
-| `/replay list \| <iter> \| compare <a> <b> \| clear` · `/fork <iter>` | Time travel: snapshots, rewind in place, compare, clear, branch. |
+| `/replay list \| <step> \| compare <a> <b> \| clear` · `/fork <step>` | Time travel: snapshots, rewind in place, compare, clear, branch. A step is the id `/replay list` shows. |
 | `/steer <text>` · `/steer! <text>` · `/abort` (`/stop`) | Add to, interrupt or abandon the running task. |
 | `/long` · `/mission` · `/unrestricted` | The next task's budget: Long, Long (mission is the same), or Unrestricted. `/long off` returns to Standard. `/yolo` is the approval bypass for its own hour. The YOLO half of `/long yolo` and `/unrestricted` lasts the task's active time, and the reply says how long. |
 | `/plan` | Plan mode: inspect and propose, execute on approval. |
-| `/hitl approve \| deny \| approve_task` | Answer a pending approval from the chat. |
+| `/hitl approve <id>` / `/hitl deny <id>` / `/hitl approve_task <id>` | Answer the approval card with that id from the chat. |
 | `/model` (`/models`) | Show and switch the model (a picker on Telegram). |
 | `/status` | Each chat app's connection, the queue, messages in progress. |
 | `/memory` · `/memory off \| on` | Facts held and whether this chat is remembered; keep it out of memory, or let it back in. |

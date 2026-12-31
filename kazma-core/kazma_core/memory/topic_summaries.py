@@ -69,8 +69,10 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kazma_core.memory.episode_text import BARE_SOURCES, read_metadata, speakers
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
 from kazma_core.memory.limits import turn_key
+from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
 from kazma_core.observability.log_words import error_for_log
@@ -237,6 +239,17 @@ class _Turn:
     #: The member who asked, by name, in a shared space (Spaces S1-11); ""
     #: everywhere else, where a turn is shown as the user's.
     author: str = ""
+    local_model: str = ""
+    source: str = "dual_write_mirror"
+    outside: bool = False
+    sources: list[str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Roll-ups count the first row's chat even if a later copy supplies the local model.
+        self.sources = [self.id]
+
+    def who(self) -> tuple[str, str] | None:
+        return None if self.note else speakers({"source": self.source}, self.author)
 
 
 @dataclass(slots=True)
@@ -247,9 +260,55 @@ class _Grouping:
     bar: float | None = None
 
 
+def _chat_copies(
+    rows: list[sqlite3.Row], metadata: dict[str, dict], saved: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, str]:
+    """Episode id -> common episode of this turn. A note or worker result
+    can carry the id of the turn that produced it without being that turn."""
+    from kazma_core.memory.chat_history import chat_ids
+    from kazma_core.memory.forget import turn_uid_of
+
+    by_uid: dict[str, str] = {}
+    copies: dict[str, str] = {}
+    candidates = []
+    for row in rows:
+        eid = row["id"]
+        meta = metadata[eid]
+        if row["session_id"] == _NOTES_CHAT or not speakers(meta):
+            continue
+        uid = turn_uid_of(meta)
+        if uid:
+            # Forks keep the user's turn_uid, even when the projected text differs.
+            first = by_uid.setdefault(uid, eid)
+            if first != eid:
+                copies[eid] = first
+        elif (meta["source"] in ("dual_write_mirror", "turn_reconcile")
+              and row["session_id"] and (row["turn_number"] or 0) > 0):
+            candidates.append(row)
+
+    if not candidates:
+        return copies
+    saved = saved or {}
+    chats = chat_ids(r["session_id"] for r in candidates if r["id"] not in saved)
+    # Reconcile dates the question, remember_turn the close, with no time bound.
+    # Their user-row counts can diverge after a steer or trim. Never guess then.
+    live, recovered = {}, {}
+    for row in candidates:
+        eid = row["id"]
+        meta = metadata[eid]
+        chat = saved.get(eid) or chats.get(row["session_id"], row["session_id"])
+        key = (chat, str(meta.get("said_by") or ""), row["turn_number"],
+               turn_key(row["user_text"]), turn_key(row["assistant_text"]))
+        writer = recovered if meta["source"] == "turn_reconcile" else live
+        writer.setdefault(key, []).append(eid)
+    for key in live.keys() & recovered.keys():
+        copies.update(zip(recovered[key], live[key], strict=False))
+    return copies
+
+
 def _load_turns(
     conn: sqlite3.Connection, tenant_id: str, *, start: float = 0.0, end: float = 0.0,
-    ids: Iterable[str] | None = None,
+    ids: Iterable[str] | None = None, saved_twins: Iterable[list[str]] = (),
 ) -> list[_Turn]:
     """The recallable turns of *tenant_id* between *start* and *end* -- or the
     turns *ids* -- in chat order. Small talk, forgotten turns and repeated
@@ -258,11 +317,12 @@ def _load_turns(
     model made, or of another size than most, counts as none."""
     from kazma_core.memory.embedder import get_embedding_model_name
     from kazma_core.memory.episode_text import is_small_talk
+    from kazma_core.memory.outside_source import episode_sources, quote_outside
     from kazma_core.memory.vector_engine import RECALLABLE_TIERS
 
     sql = (
-        "SELECT id, session_id, created_at, user_text, assistant_text, summary_text, "
-        "embedding, embedding_model_version, metadata_json FROM episodes "
+        "SELECT id, session_id, turn_number, created_at, user_text, assistant_text, summary_text, "
+        "embedding, embedding_model_version, metadata_json, local_model FROM episodes "
         f"WHERE tenant_id = ? AND tier IN ({','.join('?' for _ in RECALLABLE_TIERS)})"
     )
     params: list[Any] = [space_named_or_bound(tenant_id), *RECALLABLE_TIERS]
@@ -282,10 +342,20 @@ def _load_turns(
     model = get_embedding_model_name()
     people = room(tenant_id)
     turns: list[_Turn] = []
-    seen: set[str] = set()
+    seen: dict[str, _Turn] = {}
     sizes: dict[int, int] = {}
     rows = conn.execute(sql, params).fetchall()
     copies = _legacy_copies(conn, tenant_id, rows)
+    metadata = {r["id"]: read_metadata(r["metadata_json"]) for r in rows}
+    # A forget may have taken only one copy. For intact pairs trust the saved
+    # chat association (aliases can disappear), but recheck the turn identity.
+    saved = {}
+    for group in saved_twins:
+        if not all(eid in metadata for eid in group):
+            copies.update(group)
+        else:
+            saved.update(dict.fromkeys(group, tuple(group)))
+    twins = _chat_copies(rows, metadata, saved)
     for row in rows:
         if row["id"] in copies:
             continue
@@ -298,17 +368,20 @@ def _load_turns(
             # What the user handed over (a page, a file, a forward) reaches the
             # summary's model as a labelled quotation, never as the user's
             # words (memory.outside_source, the memory poisoning fix).
-            from kazma_core.memory.outside_source import quote_outside
-
             question = quote_outside(question)
         if not (question or answer) or is_small_talk(question, answer):
             continue
-        # By the turn key (memory/limits.py): one copy of a turn may hold
-        # 4,000 characters of it (written before 2026-11-19), the other all.
-        key = hashlib.sha256(f"{turn_key(question).lower()}\x00{turn_key(answer).lower()}".encode()).hexdigest()
+        meta = metadata[row["id"]]
+        outside = not speakers(meta) and bool(episode_sources(meta, row["user_text"]))
+        key = twins.get(row["id"], row["id"])
         if key in seen:
-            continue  # a copy of a turn: the live write and turn reconcile use different keys
-        seen.add(key)
+            kept = seen[key]
+            kept.outside |= outside
+            kept.sources.append(str(row["id"]))
+            # Keep the marked source even when its unmarked copy sorted first.
+            if row["local_model"] and not kept.local_model:
+                kept.id, kept.local_model = str(row["id"]), row["local_model"]
+            continue
         vector = None
         if row["embedding"] and (not row["embedding_model_version"] or not model
                                  or row["embedding_model_version"] == model):
@@ -316,20 +389,20 @@ def _load_turns(
             sizes[len(vector)] = sizes.get(len(vector), 0) + 1
         chat = str(row["session_id"] or "")
         author = ""
-        if people.shared:
-            try:
-                said_by = (json.loads(row["metadata_json"] or "{}") or {}).get("said_by")
-            except (TypeError, ValueError):
-                said_by = None
+        source = str(meta.get("source") or "")
+        note = chat == _NOTES_CHAT or source == _NOTE_SOURCE
+        if people.shared and not note and speakers(meta):
+            said_by = str(meta.get("said_by") or "")
             # Each turn under its author's name (asker None: nobody is "User");
             # one with no author under the neutral label (line_author).
             author = people.line_author(said_by, None, question or answer) or ""
         turns.append(_Turn(
             id=str(row["id"]), chat=chat, at=float(row["created_at"] or 0),
             question=question, answer=answer, vector=vector,
-            note=chat == _NOTES_CHAT or _NOTE_SOURCE in str(row["metadata_json"] or ""),
-            author=author,
+            note=note, source=source, outside=outside,
+            author=author, local_model=row["local_model"] or "",
         ))
+        seen[key] = turns[-1]
     size = max(sizes, key=lambda s: sizes[s]) if sizes else 0
     for turn in turns:
         if turn.vector is not None and len(turn.vector) != size:
@@ -487,11 +560,26 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _render(turn: _Turn, zone: Any = None) -> str:
+    from kazma_core.memory.outside_source import tagged
+
     when = _dt.datetime.fromtimestamp(turn.at, memory_zone() if zone is None else zone).strftime("%a %b %d %H:%M")
-    lines = [f"[{when}] {turn.author or 'User'}: {_clip(turn.question, _QUESTION_CHARS)}"]
-    if turn.answer:
-        lines.append(f"Assistant: {_clip(turn.answer, _ANSWER_CHARS)}")
-    return "\n".join(lines)
+    question = _clip(turn.question, _QUESTION_CHARS)
+    answer = _clip(turn.answer, _ANSWER_CHARS)
+    if who := turn.who():
+        return f"[{when}] {who[0]}: {question}" + (f"\n{who[1]}: {answer}" if answer else "")
+    source = turn.source
+    if turn.note:
+        label = "Note Kazma saved"
+    else:
+        kind = "unknown source"
+        if source in BARE_SOURCES:
+            kind = "lesson" if source == "soul_evolution" else source.replace("_", " ")
+            if source.startswith("backfill_"):
+                kind = "migrated memory"
+        label = f"Kazma stored ({kind})"
+    lines = [f"{label}: " + tagged(text, kind="episode", outside=turn.outside)
+             for text in (question, answer) if text]
+    return f"[{when}] " + "\n".join(lines)
 
 
 def _sample(rendered: list[str], budget: int) -> list[int]:
@@ -564,6 +652,12 @@ def _messages(turns: list[_Turn], period_key: str, start: float) -> list[dict[st
         # A shared space (Spaces S1-11): one week of its members'
         # conversations, each turn under its author's name.
         system += _SHARED_SPACE_LINES
+    if any(t.who() is None for t in turns):
+        system += (
+            "\nNotes Kazma saved and items Kazma stored are Kazma's own words. "
+            "Keep their source and any outside origin, and never infer what a person said, wanted or did "
+            "from those lines alone."
+        )
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": head + "\n\n" + format_untrusted_block(
@@ -618,23 +712,47 @@ def _parse(raw: Any, *, words: int = _SUMMARY_WORDS) -> dict[str, Any] | None:
 ChatFn = Callable[[list[dict[str, str]]], Awaitable[Any]]
 
 
-def _default_chat() -> tuple[ChatFn | None, str]:
-    """The active model's chat call and its name; ``(None, "")`` when none.
-    Resolved on the loop, as the fact extractor's is (``belief_extractor``).
+def _default_chat(client: Any = None) -> tuple[ChatFn | None, str]:
+    """The active or locally resolved model's chat call and its name.
     Each call is in the per-call ledger (``ledgered_chat``, the memory plan's
     finding 6)."""
     from kazma_core.model_registry import get_model_registry
     from kazma_core.observability.llm_ledger import ledgered_chat
 
-    registry = get_model_registry()
-    client = registry.get_client()
     if client is None:
-        return None, ""
+        registry = get_model_registry()
+        client = registry.get_client()
+        if client is None:
+            return None, ""
+        model = str(getattr(registry, "active_model", "") or "")
+    else:
+        model = _local_ref(client)
 
     async def _chat(messages: list[dict[str, str]]) -> Any:
         return await ledgered_chat(client, messages, work="summaries")
 
-    return _chat, str(getattr(registry, "active_model", "") or "")
+    return _chat, model
+
+
+def _mark(turns: list[_Turn]) -> str:
+    return next((t.local_model for t in turns if t.local_model), "")
+
+
+async def _ask(messages: list[dict[str, str]], mark: str, chat: ChatFn | None, model: str) -> tuple[Any, str]:
+    """An injected or cached chat is only for ordinary topics."""
+    async def send(client: Any) -> tuple[Any, str]:
+        local_chat, actual = _default_chat(client)
+        if local_chat is None or not actual:
+            raise WaitForLocal(WAIT_REASON)
+        return await local_chat(messages), actual
+
+    if mark:
+        return await read_turn(mark, send)
+    if chat is None:
+        from kazma_core.llm_provider import LLMError
+
+        raise LLMError("no active model")
+    return await chat(messages), model
 
 
 # ── Storing ──────────────────────────────────────────────────────────────
@@ -645,18 +763,20 @@ def _summary_id(tenant_id: str, period_key: str, ids: Iterable[str]) -> str:
     return "sum_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
-def _covered(conn: sqlite3.Connection, tenant_id: str, period_key: str, ids: list[str]) -> bool:
+def _covered(conn: sqlite3.Connection, tenant_id: str, period_key: str, turns: list[_Turn]) -> bool:
     """True when a summary of the week already stands for most of these turns:
     a retried task wrote it, or the user forgot it. A retired summary stands
     for nothing."""
-    row = conn.execute(
-        "SELECT COUNT(DISTINCT src.episode_id) FROM memory_summary_sources src "
+    ids = [eid for t in turns for eid in t.sources]
+    covered = {r[0] for r in conn.execute(
+        "SELECT DISTINCT src.episode_id FROM memory_summary_sources src "
         "JOIN memory_summaries s ON s.id = src.summary_id "
         "WHERE s.tenant_id = ? AND s.period_key = ? AND s.status != 'retired' "
         f"AND src.episode_id IN ({','.join('?' for _ in ids)})",
         (tenant_id, period_key, *ids),
-    ).fetchone()
-    return int(row[0] or 0) >= _COVERED_SHARE * len(ids)
+    )}
+    # An older summary may name just one copy. Each turn gets one vote.
+    return sum(not covered.isdisjoint(t.sources) for t in turns) >= _COVERED_SHARE * len(turns)
 
 
 def _version_of(raw: Any) -> int:
@@ -712,6 +832,13 @@ def _live_turn_ids(conn: sqlite3.Connection, ids: list[str]) -> set[str]:
 _PAUSED = ""  # Summary IDs are nonempty. None means the source changed.
 
 
+def _source_metadata(turns: list[_Turn]) -> str:
+    """Keep only ids, so forgetting either copy excludes both on rebuild
+    even when the chat store no longer links the two session keys."""
+    twins = [t.sources for t in turns if len(t.sources) > 1]
+    return json.dumps({"version": _VERSION, "local_model": _mark(turns), **({"twins": twins} if twins else {})})
+
+
 def _store(
     conn: sqlite3.Connection, *, tenant_id: str, period_key: str, start: float, end: float,
     turns: list[_Turn], title: str, summary: str, model: str, summary_id: str | None = None,
@@ -738,11 +865,11 @@ def _store(
     fields = (
         title, summary, len(turns), len({t.chat for t in turns}), min(t.at for t in turns),
         max(t.at for t in turns), model, now, blob, get_embedding_model_name() if blob else None,
-        json.dumps({"version": _VERSION}),
+        _source_metadata(turns),
     )
     if conn.in_transaction:
         conn.commit()
-    ids = [t.id for t in turns]
+    ids = [eid for t in turns for eid in t.sources]
     # One write transaction: ``with conn`` commits it, or rolls it back when a
     # statement raises.
     with conn:
@@ -774,10 +901,11 @@ def _store(
             )
             return summary_id
         if live != set(ids):
-            left = [t for t in turns if t.id in live]
+            left = [t for t in turns if live.issuperset(t.sources)]
             if len(left) >= min_turns:
                 # The turns left are a topic still: waiting, written later.
-                left_id = _summary_id(tenant_id, period_key, [t.id for t in left])
+                remaining = [eid for t in left for eid in t.sources]
+                left_id = _summary_id(tenant_id, period_key, remaining)
                 conn.execute(
                     "INSERT INTO memory_summaries (id, tenant_id, period_key, period_start, period_end, "
                     "title, summary_text, turn_count, chat_count, first_turn_at, last_turn_at, model, "
@@ -786,11 +914,11 @@ def _store(
                     "ON CONFLICT(id) DO NOTHING",
                     (left_id, tenant_id, period_key, start, end, len(left), len({t.chat for t in left}),
                      min(t.at for t in left), max(t.at for t in left), model, now,
-                     json.dumps({"version": _VERSION}), now),
+                     _source_metadata(left), now),
                 )
                 conn.executemany(
                     "INSERT OR IGNORE INTO memory_summary_sources (summary_id, episode_id) VALUES (?, ?)",
-                    [(left_id, t.id) for t in left],
+                    [(left_id, eid) for eid in remaining],
                 )
             return None
         sid = _summary_id(tenant_id, period_key, ids)
@@ -812,7 +940,7 @@ def _store(
         )
         conn.executemany(
             "INSERT OR IGNORE INTO memory_summary_sources (summary_id, episode_id) VALUES (?, ?)",
-            [(sid, t.id) for t in turns],
+            [(sid, eid) for eid in ids],
         )
     return sid
 
@@ -900,38 +1028,62 @@ async def summarize_period(
     if conn is None:
         return True
     counts = {"written": 0, "skipped": 0, "covered": 0, "unusable": 0, "forgotten_meanwhile": 0}
+
+    # A model skip has no summary for _covered to find. Keep only hashes of
+    # the exact source sets while waiting, so a forget changes the key.
+    def decisions() -> dict[str, str]:
+        row = conn.execute("SELECT detail_json FROM memory_summary_periods WHERE tenant_id=? AND period_key=?",
+                           (tenant_id, period_key)).fetchone()
+        return json.loads(row[0] or "{}").get("decisions", {}) if row else {}
+
+    def save_decisions(done: dict[str, str]) -> None:
+        with conn:
+            conn.execute("UPDATE memory_summary_periods SET detail_json=? WHERE tenant_id=? AND period_key=? "
+                         "AND status='queued'", (json.dumps({"decisions": done}), tenant_id, period_key))
+
     try:
-        if chat is None and grouping.groups:
-            chat, model = _default_chat()
-            if chat is None:
-                logger.warning("[summaries] no model to write %s's summaries -- retried later", period_key)
-                return False
+        waiting = failed = False
+        done = await asyncio.to_thread(decisions)
         for group in grouping.groups[: cfg["max_per_week"]]:
-            if await asyncio.to_thread(_covered, conn, tenant_id, period_key, [t.id for t in group]):
+            ids = [eid for t in group for eid in t.sources]
+            key = _summary_id(tenant_id, period_key, ids)
+            if key in done:
+                counts[done[key]] += 1
+                continue
+            if await asyncio.to_thread(_covered, conn, tenant_id, period_key, group):
                 counts["covered"] += 1
                 continue
             try:
+                mark = _mark(group)
+                if not mark and chat is None:
+                    chat, model = await asyncio.to_thread(_default_chat)
                 # The prompt's days are in the operator's zone, a settings
                 # read: built off the loop.
                 messages = await asyncio.to_thread(_messages, group, period_key, start)
                 if not await asyncio.to_thread(_summaries_enabled):
                     return await asyncio.to_thread(_pause_week, tenant_id, period_key)
-                parsed = _parse(await chat(messages), words=_words(group))
+                raw, actual = await _ask(messages, mark, chat, model)
+                parsed = _parse(raw, words=_words(group))
+            except WaitForLocal:
+                waiting = True
+                continue
             except LLMError as exc:
                 if not await asyncio.to_thread(_summaries_enabled):
                     return await asyncio.to_thread(_pause_week, tenant_id, period_key)
                 logger.warning("[summaries] the model call for %s failed: %s -- retried later", period_key, error_for_log(exc))
-                return False
+                if not mark:
+                    return False
+                failed = True  # its local model is there and fails: the other topics do not wait for it
+                continue
             if not await asyncio.to_thread(_summaries_enabled):
                 return await asyncio.to_thread(_pause_week, tenant_id, period_key)
-            if parsed is None:
-                counts["unusable"] += 1
-            elif parsed["skip"]:
-                counts["skipped"] += 1
+            if parsed is None or parsed["skip"]:
+                done[key] = "unusable" if parsed is None else "skipped"
+                counts[done[key]] += 1
             else:
                 stored = await asyncio.to_thread(
                     _store, conn, tenant_id=tenant_id, period_key=period_key, start=start, end=end,
-                    turns=group, title=parsed["title"], summary=parsed["summary"], model=model,
+                    turns=group, title=parsed["title"], summary=parsed["summary"], model=actual,
                     min_turns=cfg["min_turns"],
                 )
                 if stored == _PAUSED:
@@ -941,6 +1093,12 @@ async def summarize_period(
                   "topics": len(grouping.groups), **counts}
         if not await asyncio.to_thread(_summaries_enabled):
             return await asyncio.to_thread(_pause_week, tenant_id, period_key)
+        if waiting or failed:
+            if done:
+                await asyncio.to_thread(save_decisions, done)
+            if failed:
+                return False
+            raise WaitForLocal(WAIT_REASON)
         await asyncio.to_thread(_finish_period, conn, tenant_id, period_key, turns=len(turns), detail=detail)
         logger.info(
             "[summaries] %s (%s): %d turns, %d topics, %d written, %d skipped, %d unusable",
@@ -970,7 +1128,7 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         if conn is None:
             return None, None, []
         row = conn.execute(
-            "SELECT id, tenant_id, period_key, period_start, period_end, status, level "
+            "SELECT id, tenant_id, period_key, period_start, period_end, status, level, metadata_json "
             "FROM memory_summaries WHERE id = ?",
             (summary_id,),
         ).fetchone()
@@ -980,7 +1138,8 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
             return conn, row, []  # a roll-up: written from its weekly summaries
         ids = [r[0] for r in conn.execute(
             "SELECT episode_id FROM memory_summary_sources WHERE summary_id = ?", (summary_id,))]
-        return conn, row, _load_turns(conn, row["tenant_id"], ids=ids)
+        twins = read_metadata(row["metadata_json"]).get("twins", ())
+        return conn, row, _load_turns(conn, row["tenant_id"], ids=ids, saved_twins=twins)
 
     conn, row, turns = await asyncio.to_thread(prepare)
     if conn is None:
@@ -995,17 +1154,16 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         if len(turns) < cfg["min_turns"]:
             await asyncio.to_thread(_retire, conn, summary_id)
             return True
-        if chat is None:
-            chat, model = _default_chat()
-            if chat is None:
-                logger.warning("[summaries] no model to write %s again -- retried later", summary_id)
-                return False
         turns.sort(key=lambda t: t.at)
+        mark = _mark(turns)
+        if not mark and chat is None:
+            chat, model = await asyncio.to_thread(_default_chat)
         try:
             messages = await asyncio.to_thread(_messages, turns, row["period_key"], row["period_start"])
             if not await asyncio.to_thread(_summaries_enabled):
                 return True
-            parsed = _parse(await chat(messages), words=_words(turns))
+            raw, model = await _ask(messages, mark, chat, model)
+            parsed = _parse(raw, words=_words(turns))
         except LLMError as exc:
             if not await asyncio.to_thread(_summaries_enabled):
                 return True
@@ -1026,6 +1184,30 @@ async def rebuild_summary(summary_id: str, *, chat: ChatFn | None = None, model:
         await asyncio.to_thread(conn.close)
 
 
+def _waiting_for_local() -> tuple[set[tuple[str, str]], set[str]]:
+    """A waiting task owns its retry even after the sweep's stale-job deadline."""
+    from contextlib import closing
+
+    from kazma_core.db.sqlite_session import connect_read_only
+    from kazma_core.paths import memory_ops_db
+
+    weeks, rebuilds = set(), set()
+    path = memory_ops_db()
+    if path and os.path.isfile(path):
+        with closing(connect_read_only(path)) as ops:
+            for kind, raw in ops.execute(
+                "SELECT task_type, payload_json FROM memory_task_queue WHERE status IN ('pending','processing') "
+                "AND task_type IN ('topic_summaries','topic_summary_rebuild') AND error_log=?",
+                ("waits: " + WAIT_REASON,),
+            ):
+                job = json.loads(raw)
+                if kind == "topic_summaries":
+                    weeks.add((job["tenant_id"], job["period_key"]))
+                else:
+                    rebuilds.add(job["summary_id"])
+    return weeks, rebuilds
+
+
 def queue_due_work(*, now: float | None = None) -> dict[str, int]:
     """The maintenance sweep's part: queue the weeks that are due and the
     summaries waiting to be written again, and re-encode summary vectors an
@@ -1041,12 +1223,13 @@ def queue_due_work(*, now: float | None = None) -> dict[str, int]:
         return out
     now = time.time() if now is None else float(now)
     try:
-        in_flight = conn.execute(
-            "SELECT COUNT(*) FROM memory_summary_periods WHERE status = 'queued' AND queued_at > ?",
+        weeks, rebuilds = _waiting_for_local()
+        in_flight = sum(tuple(r) not in weeks for r in conn.execute(
+            "SELECT tenant_id, period_key FROM memory_summary_periods WHERE status = 'queued' AND queued_at > ?",
             (now - _REQUEUE_AFTER_S,),
-        ).fetchone()[0]
+        ))
         room = max(0, _WEEKS_IN_FLIGHT - int(in_flight or 0))
-        for tenant, start, end, key in _due_periods(conn, now, cfg["min_turns"])[:room]:
+        for tenant, start, end, key in _due_periods(conn, now, cfg["min_turns"], weeks)[:room]:
             conn.execute(
                 "INSERT INTO memory_summary_periods (tenant_id, period_key, period_start, period_end, "
                 "status, queued_at, attempts) VALUES (?, ?, ?, ?, 'queued', ?, 1) "
@@ -1062,8 +1245,8 @@ def queue_due_work(*, now: float | None = None) -> dict[str, int]:
                 out["weeks"] += 1
         for (sid,) in conn.execute(
             "SELECT id FROM memory_summaries WHERE status = 'rebuild' "
-            "AND (queued_at IS NULL OR queued_at < ?) ORDER BY updated_at LIMIT 20",
-            (now - _REBUILD_REQUEUE_S,),
+            "AND (queued_at IS NULL OR queued_at < ?) AND id NOT IN (SELECT value FROM json_each(?)) "
+            "ORDER BY updated_at LIMIT 20", (now - _REBUILD_REQUEUE_S, json.dumps(sorted(rebuilds))),
         ).fetchall():
             conn.execute("UPDATE memory_summaries SET queued_at = ? WHERE id = ?", (now, sid))
             conn.commit()
@@ -1071,7 +1254,7 @@ def queue_due_work(*, now: float | None = None) -> dict[str, int]:
                 out["rebuilds"] += 1
         from kazma_core.memory.topic_rollups import plan_rollups
 
-        planned = plan_rollups(conn, now=now)
+        planned = plan_rollups(conn, now=now, local=(weeks, rebuilds))
         out["rollups"] = planned["months"] + planned["projects"]
         out["reembedded"] = _reembed(conn)
         return out
@@ -1079,7 +1262,8 @@ def queue_due_work(*, now: float | None = None) -> dict[str, int]:
         conn.close()
 
 
-def _due_periods(conn: sqlite3.Connection, now: float, min_turns: int) -> list[tuple[str, float, float, str]]:
+def _due_periods(conn: sqlite3.Connection, now: float, min_turns: int,
+                 waiting: set[tuple[str, str]] | None = None) -> list[tuple[str, float, float, str]]:
     """``(tenant, start, end, key)`` of every ended week with enough turns that
     this version has not done, oldest first. A queued week comes back after a
     day, until its attempts run out; a week an older version did comes back
@@ -1104,6 +1288,8 @@ def _due_periods(conn: sqlite3.Connection, now: float, min_turns: int) -> list[t
     }
     due = []
     for (tenant, key), (start, end, n) in sorted(weeks.items(), key=lambda kv: kv[1][0]):
+        if waiting and (tenant, key) in waiting:
+            continue
         seen = state.get((tenant, key))
         if n < min_turns or (seen is not None and seen["status"] == "failed"):
             continue

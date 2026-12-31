@@ -135,6 +135,8 @@ DECLARED: dict[tuple[str, str], tuple[int, str]] = {
 #: ``.chat`` that is data, not a model: (file, function) -> (sites, why).
 _TURN_CHAT = "a stored turn's chat id (_Turn.chat), not a model"
 NOT_A_MODEL: dict[tuple[str, str], tuple[int, str]] = {
+    ("kazma-core/kazma_core/llm_provider.py", "LLMProvider._refuse_a_model_not_allowed.refusal"): (
+        2, "compares type(self).chat with LLMProvider.chat to identify the model spelling used by the client"),
     ("kazma-core/kazma_core/memory/topic_summaries.py", "_meaning_groups"): (4, _TURN_CHAT),
     ("kazma-core/kazma_core/memory/topic_summaries.py", "_messages"): (1, _TURN_CHAT),
     ("kazma-core/kazma_core/memory/topic_summaries.py", "_store"): (2, _TURN_CHAT),

@@ -87,10 +87,30 @@ def validate_skill_name(name: str) -> list[str]:
     return warnings
 
 
+class _FrontMatterLoader(yaml.SafeLoader):
+    """Keep the YAML tree small before constructing or formatting any values."""
+
+    nodes = 0
+
+    def compose_node(self, parent: Any, index: Any) -> yaml.Node:
+        self.nodes += 1
+        if self.nodes > 1000 or self.check_event(yaml.AliasEvent):
+            raise ValueError("SKILL.md front matter has aliases or too many nodes")
+        return super().compose_node(parent, index)
+
+
+def _load_yaml(text: str) -> Any:
+    loader = _FrontMatterLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _lenient_yaml_load(text: str) -> dict[str, Any]:
     """Parse frontmatter YAML; retry with quoted values if colons break parse."""
     try:
-        data = yaml.safe_load(text)
+        data = _load_yaml(text)
         if isinstance(data, dict):
             return data
     except yaml.YAMLError:
@@ -113,7 +133,7 @@ def _lenient_yaml_load(text: str) -> dict[str, Any]:
                 continue
         fixed_lines.append(line)
     try:
-        data = yaml.safe_load("\n".join(fixed_lines))
+        data = _load_yaml("\n".join(fixed_lines))
         if isinstance(data, dict):
             return data
     except yaml.YAMLError as exc:
@@ -159,7 +179,10 @@ def parse_skill_md(
         logger.warning("SKILL.md missing YAML frontmatter: %s", path or "<string>")
         return None
 
-    fm = _lenient_yaml_load(match.group(1))
+    try:
+        fm = _lenient_yaml_load(match.group(1)) if match.end(1) <= 16_384 + len("---\n") else {}
+    except (ValueError, OverflowError, RecursionError):  # The limits, an invalid scalar, or lists too deep.
+        fm = {}
     if not fm:
         logger.warning("SKILL.md frontmatter empty/unparseable: %s", path or "<string>")
         return None

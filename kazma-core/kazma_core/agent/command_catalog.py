@@ -176,7 +176,7 @@ COMMANDS: tuple[Command, ...] = (
         "إنشاء محادثة من لقطة",
         web=True,
         page=None,
-        arguments="<iteration>",
+        arguments="<step>",
     ),
     Command("undo", "Undo last response", "التراجع عن آخر رد", web=False, page=None, arguments=""),
     Command("edit", "Edit last response", "تعديل آخر رد", web=False, page=None, arguments=""),

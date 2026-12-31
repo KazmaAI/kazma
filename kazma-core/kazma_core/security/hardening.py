@@ -481,6 +481,7 @@ class SecurityHardeningRunner:
             WEAK_SECRET_CHARS,
             check_exposure_posture,
             env_flag,
+            exposed_switch,
             exposure,
             secret_refusal,
         )
@@ -488,8 +489,7 @@ class SecurityHardeningRunner:
         host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
         reached = exposure(host)
         ok, warning = check_exposure_posture(host)
-        if not ok:
-            switch = "KAZMA_AUTH_DISABLED" if env_flag("KAZMA_AUTH_DISABLED") else "KAZMA_DEV_WS_BYPASS"
+        if not ok and (switch := exposed_switch()):
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
@@ -497,7 +497,7 @@ class SecurityHardeningRunner:
                 message=f"Kazma refuses {switch} when reachable through {reached}",
                 recommendation=f"Unset {switch}: Kazma refuses to start this way, and the next restart will fail.",
             )
-        if refusal := secret_refusal():
+        if refusal := (secret_refusal() if ok else warning):
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
@@ -629,7 +629,7 @@ class SecurityHardeningRunner:
     def _skills(self) -> HardeningCheck:
         from kazma_skills.native_loader import NativeSkillLoader
 
-        from kazma_core.agent_skills.catalog import activation_integrity
+        from kazma_core.agent_skills.catalog import NOT_LOADED, skill_integrity
         from kazma_core.agent_skills.discovery import discover_skills, skill_files
         from kazma_core.agent_skills.parser import parse_skill_md
 
@@ -649,10 +649,10 @@ class SecurityHardeningRunner:
         skills = discover_skills(project_root=self.project_root, include_disabled=True)
         unsigned = 0
         for skill in skills.values():
-            verdict = activation_integrity(skill, warn=False)
-            if not verdict.ok:
-                problems.append(f"agent skill {skill.name}: refused at activation ({verdict.reason})")
-            elif not verdict.signed:
+            state, reason = skill_integrity(skill)
+            if state in NOT_LOADED:
+                problems.append(f"agent skill {skill.name}: refused at activation ({reason})")
+            elif state == "unsigned":
                 unsigned += 1
 
         if problems:

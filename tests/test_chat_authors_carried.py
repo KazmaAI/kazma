@@ -18,7 +18,7 @@ import types
 from pathlib import Path
 
 import pytest
-from kazma_ui import reply_sink, thread_rewind
+from kazma_ui import i18n, reply_sink, thread_rewind
 
 from tests import _tt_graph as tt
 from tests._chat_move_world import world  # noqa: F401 - a fixture
@@ -257,7 +257,8 @@ def _compact(w, space, session, thread):
     async def state():
         await w.held["graph"].aupdate_state(tt.config(thread), {
             "workspace_root": tempfile.gettempdir(),
-            "messages": [{"role": "system", "content": "BASE PROMPT. About me: a private line"}, *_said("the tent")],
+            "messages": [{"role": "system", "content": "BASE PROMPT. About me: a private line"},
+                         *_said("الخيمة " * 500, "the tent")],
         }, as_node="respond")
 
     w.run(space, "reem", state)
@@ -271,10 +272,12 @@ def test_compact_leaves_the_chat_s_row_as_it_was_said(world, where):
     session, thread = _chat(w, i[where], ("reem", "الخيمة"), ("reem", "the tent"))
     before = [dict(m) for m in w.row(i[where], "reem", session).messages]
     answer = _compact(w, i[where], session, thread)
-    assert answer.status_code == 200 and "compaction completed" in answer.text, answer.text
+    reply = i18n.t("chat.compact_done", i18n.current_language())
+    assert answer.status_code == 200 and reply in answer.text, answer.text
     after = w.row(i[where], "reem", session).messages
     assert after[: len(before)] == before, "authors, times and parts are kept"
     assert [m["role"] for m in after[len(before):]] == ["user", "assistant"], "and the command's own line"
+    assert [m["content"] for m in after[len(before):]] == ["/compact", reply]
     assert not [m for m in after if m["role"] == "system"]
     assert "private line" not in str(after)
     if where == "family":
@@ -282,21 +285,21 @@ def test_compact_leaves_the_chat_s_row_as_it_was_said(world, where):
         w.moved("reem", i["family"], session, i["mine"])
 
 
-def test_compact_still_runs_the_compaction(world, monkeypatch):
+def test_compact_shortens_the_state_without_running_a_turn(world, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from kazma_core.safety.prompt_fence import whole_fences
     from kazma_ui import turn_runtime
 
     w, i = world, world.ids
     session, thread = _chat(w, i["family"], ("reem", "the tent"))
-    ran = []
-    real = turn_runtime.invoke_turn
-
-    async def invoke(graph, values, config, **kwargs):
-        ran.append(values.get("needs_compaction"))
-        return await real(graph, values, config, **kwargs)
-
+    invoke = AsyncMock()
     monkeypatch.setattr(turn_runtime, "invoke_turn", invoke)
     _compact(w, i["family"], session, thread)
-    assert ran == [True]
+    invoke.assert_not_called()
+    saved = _state_of(w, i["family"], thread)["messages"]
+    assert whole_fences(saved[1]["content"], source="compaction")
+    assert saved[2:] == _said("the tent")
 
 
 # ── A hydrate ─────────────────────────────────────────────────────────────

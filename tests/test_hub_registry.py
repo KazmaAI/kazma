@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from pathlib import Path
 
 import pytest
 from kazma_core.hub.manifest_schema import SkillManifest
+from kazma_core.hub.registry import KazmaHub
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -363,3 +366,40 @@ class TestRoundTrip:
             assert fetched.data["capabilities"] == ["compute", "storage"]
         finally:
             await hub.close()
+
+
+def _fake_home(monkeypatch, tmp_path: Path) -> Path:
+    """A home that is not this machine's, so a fallback cannot write there."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def _folder_cannot_be_resolved(monkeypatch, name: str) -> None:
+    def boom():
+        raise OSError("usual folder cannot be resolved")
+
+    monkeypatch.setattr(f"kazma_core.paths.{name}", boom)
+
+
+def test_an_unresolved_hub_folder_reads_an_old_registry_and_does_not_make_one(
+    tmp_path, monkeypatch, caplog,
+):
+    """Any error used to build a new database under ~/.kazma. An old registry
+    that is already there is still read. A missing one is not created."""
+    home = _fake_home(monkeypatch, tmp_path)
+    _folder_cannot_be_resolved(monkeypatch, "hub_registry_db")
+    with pytest.raises(OSError, match="usual folder cannot be resolved"):
+        KazmaHub()
+    assert not (home / ".kazma").exists()
+
+    legacy = home / ".kazma" / "hub" / "registry.db"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"old")
+    with caplog.at_level(logging.WARNING):
+        hub = KazmaHub()
+    assert hub.db_path == legacy
+    assert legacy.read_bytes() == b"old"
+    assert "legacy" in caplog.text.lower()

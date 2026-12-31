@@ -61,6 +61,8 @@ _editing_servers = ContextVar("editing_mcp_servers", default=False)
 CONFIG_KEY = "mcp.servers"
 #: Servers removed from a page that kazma.yaml still lists (module docstring).
 REMOVED_KEY = "mcp.removed_servers"
+LIST_KEYS = (CONFIG_KEY, REMOVED_KEY)
+UNREADABLE = "unreadable"
 _DEFAULT_YAML = "kazma.yaml"
 
 
@@ -585,6 +587,11 @@ def editing_servers():
     finally:
         _editing_servers.reset(token)
 
+
+class UnreadableList(ValueError):
+    """The saved lists, or the two YAML files, can't say which sign-ins are in use."""
+
+
 def _checked_names(value: Any, markers: bool = False) -> set[str]:
     value = json.loads(value) if isinstance(value, str) else value
     if not isinstance(value, list):
@@ -594,22 +601,44 @@ def _checked_names(value: Any, markers: bool = False) -> set[str]:
         raise ValueError("Invalid MCP entry")
     return set(names)
 
+
+def unreadable_list(base: str, value: Any) -> bool:
+    """A list saved as text that is no JSON (cut off, half written). A list that
+    parses stays as it is: its readers skip an entry without a name, never the rest."""
+    if base not in LIST_KEYS or not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        return isinstance(json.loads(value), str)
+    except (ValueError, RecursionError):
+        return True
+
+
+def restorable_list(base: str, value: Any) -> bool:
+    """Every entry has a name: what a restore may write."""
+    try:
+        _checked_names(value, base == REMOVED_KEY)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def _used_names(store, yaml_path, edits=None, include=None) -> set[str]:
+    from kazma_core.config_loader import install_yaml_now
     from kazma_core.config_store import base_key
     from kazma_core.spaces.identity import OWNER_SPACE_ID, REGISTRY_KEY, _live_space
     from kazma_core.tenant_isolation import tenant_key
 
     rows = store.mcp_rows() | (edits or {})
     registry = rows.pop(REGISTRY_KEY, {"spaces": {}})
+    if UNREADABLE in rows.values():
+        raise UnreadableList("Invalid MCP entry")
     lists = {key: _checked_names(raw, base_key(key) == REMOVED_KEY) for key, raw in rows.items()}
     used = {name for key, names in lists.items() if base_key(key) == CONFIG_KEY for name in names}
     path = _resolve_yaml_path(yaml_path if yaml_path is not None else getattr(store, "_yaml_path", None))
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        document = None
-    section = document.get("mcp") if document is not None else None
-    seed = section.get("servers") if section is not None else None
+        seed = install_yaml_now("mcp", path).get("servers")
+    except (OSError, ValueError) as exc:
+        raise UnreadableList(f"kazma.yaml or kazma.local.yaml ({type(exc).__name__})") from None
     if seed is not None and (seed := _checked_names(seed)):
         spaces = registry["spaces"]
         if not isinstance(spaces, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, dict) for k, v in spaces.items()):
@@ -628,6 +657,10 @@ def forget_unused_logins(names: set[str], store=None, *, yaml_path=None) -> bool
     from kazma_core.mcp.oauth import _config_key as login_key, clear_oauth
     try:
         used = _used_names(store if store is not None else get_config_store(), yaml_path)
+    except cleanup_errors() as exc:
+        logger.warning("Could not check MCP server lists. No sign-ins were removed (%s)", type(exc).__name__)
+        return False
+    try:
         kept = {login_key(n) for n in used}
         dropped = {login_key(n): n for n in names if login_key(n) not in kept}
         return all([clear_oauth(n, store=store) for n in dropped.values()])

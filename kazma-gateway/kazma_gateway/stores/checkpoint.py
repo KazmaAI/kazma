@@ -778,8 +778,7 @@ async def create_checkpoint_manager(
         a caller that names its own store (a test's world, which the
         Postgres job runs with ``KAZMA_DATABASE_URL`` set).
 
-    A refusal (Spaces enforced) raises: the start fails with the reason, never
-    on an empty SQLite state.
+    A Spaces refusal or Postgres outage reaches the caller.
 
     Returns:
         Initialized CheckpointManager ready for graph.compile(checkpointer=...).
@@ -808,7 +807,11 @@ async def create_checkpoint_manager(
                 exc,
             )
         except Exception as exc:
+            from kazma_core.db import availability
+
             no_other_store_on_refusal(exc, "[Checkpoint]")
+            if availability.is_outage(exc):
+                raise
             logger.exception(
                 "[Checkpoint] AsyncPostgresSaver failed (%s) — SQLite fallback",
                 exc,

@@ -646,6 +646,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
             # Which turn it is, whatever the lists count: every memory
             # row of the turn carries it, and the forget ledger names it.
             "turn_uid": str(state.get("turn_uid") or ""),
+            "at": state.get("turn_sent_at"),
             # The turn's space (the bound scope's once Spaces is enforced:
             # a checkpoint from before may hold another value).
             "tenant_id": space_of_state(state),

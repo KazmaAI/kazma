@@ -731,6 +731,7 @@ INSTALL: dict[str, str] = {
         "kazma-gateway/kazma_gateway/chat_adapters.py::ChatAdapters.first_outcome",
         "kazma-gateway/kazma_gateway/gateway.py::GatewayManager._outbox_loop",
         "kazma-gateway/kazma_gateway/gateway.py::RateLimiter.acquire",
+        "kazma-ui/kazma_ui/app.py::KazmaAppBuilder._on_startup",
         "kazma-ui/kazma_ui/app.py::KazmaAppBuilder._start_background_loops._heartbeat_loop",
         "kazma-ui/kazma_ui/hitl_timeout.py::_watchdog_loop",
         "kazma-ui/kazma_ui/read_only_mode.py::create_read_only_app._watch",

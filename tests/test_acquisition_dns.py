@@ -61,6 +61,25 @@ async def published(marker, task):
     return json.loads(marker.read_text())
 
 
+def deadline_counts_once_published(monkeypatch, marker):
+    """The parent's deadline counts once the child is inside the blocked call."""
+    import kazma_core.security.process_budget as budget
+
+    real, anchor, began = time.monotonic, time.monotonic(), []
+
+    def clock():
+        now = real()
+        # Startup does not spend the budget. After five seconds with no
+        # marker the clock runs, so a child that never publishes still ends.
+        if not marker.exists():
+            return anchor if now - anchor < 5 else anchor + (now - anchor)
+        if not began:
+            began.append(now)
+        return anchor + (now - began[0])
+
+    monkeypatch.setattr(budget.time, 'monotonic', clock)
+
+
 @pytest.mark.asyncio
 async def test_all_addresses_reach_the_existing_ssrf_validator_without_credentials(resolver, monkeypatch):
     install, marker, calls, _ = resolver
@@ -90,12 +109,13 @@ async def test_transport_endpoint_dns_uses_owned_child_and_trusts_only_explicit_
 
 @pytest.mark.asyncio
 async def test_transport_native_dns_deadline_terminates_its_child(resolver, monkeypatch):
-    install, _, _, children = resolver
+    install, marker, _, children = resolver
     install(' time.sleep(60);return []\n')
+    deadline_counts_once_published(monkeypatch, marker)
     monkeypatch.setattr(dns, '_TIMEOUT', .5)
     with pytest.raises(AcquisitionError) as failure:
         await dns.resolve_endpoint('stalled-proxy.example', trusted_proxy=True)
-    assert failure.value.code == 'timeout'
+    assert marker.exists() and failure.value.code == 'timeout'
     assert all(tree.closed and proc.poll() is not None for proc, tree in children)
 
 
@@ -133,6 +153,7 @@ async def test_dns_memory_budget_is_enforced_by_the_os(resolver, monkeypatch):
 async def test_dns_deadline_ends_a_real_blocked_native_call(resolver, monkeypatch):
     install, marker, _, _ = resolver
     install(' time.sleep(30)\n')
+    deadline_counts_once_published(monkeypatch, marker)
     monkeypatch.setattr(dns, '_TIMEOUT', .5)
     with pytest.raises(AcquisitionError) as failure:
         await dns.validate_public_url('https://fixture.example/')

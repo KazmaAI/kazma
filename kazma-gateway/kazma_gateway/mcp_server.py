@@ -242,7 +242,7 @@ def _resolve(root: Path, p: str, *, write: bool = False) -> Path:
     return target
 
 
-def _tool_search_code(root: Path, args: dict[str, Any]) -> str:
+def _tool_search_code(root: Path, args: dict[str, Any], max_file_size: int = 1_048_576) -> str:
     """Search for regex pattern in project files."""
     import re
 
@@ -278,7 +278,7 @@ def _tool_search_code(root: Path, args: dict[str, Any]) -> str:
         if is_kazma_store(fpath):
             continue
         # Skip binary / large files
-        if fpath.stat().st_size > 1_000_000:
+        if fpath.stat().st_size > max_file_size:
             continue
         try:
             text = fpath.read_text(encoding="utf-8", errors="ignore")
@@ -298,15 +298,15 @@ def _tool_search_code(root: Path, args: dict[str, Any]) -> str:
     return "\n".join(matches)
 
 
-def _tool_read_file(root: Path, args: dict[str, Any]) -> str:
-    """Read a file with optional offset/limit."""
+def _tool_read_file(root: Path, args: dict[str, Any], max_file_size: int = 1_048_576) -> str:
+    """Read a file with optional offset/limit, up to this server's limit."""
     fpath = _resolve(root, args["path"])
     if not fpath.exists():
         return f"Error: file not found: {args['path']}"
     if not fpath.is_file():
         return f"Error: not a file: {args['path']}"
-    if fpath.stat().st_size > 1_048_576:
-        return "Error: file exceeds 1 MB read limit"
+    if fpath.stat().st_size > max_file_size:
+        return f"Error: file exceeds {max_file_size} byte read limit"
 
     lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
     offset = max(args.get("offset", 1), 1)
@@ -604,7 +604,11 @@ class MCPServer:
 
             _ws_token = pin_workspace_path(self.root)
             try:
-                result = DISPATCH[tool_name](self.root, arguments)
+                tool = DISPATCH[tool_name]
+                if tool_name in ("read_file", "search_code"):
+                    result = tool(self.root, arguments, self.max_file_size)
+                else:
+                    result = tool(self.root, arguments)
             finally:
                 reset_workspace_path(_ws_token)
             return make_response(

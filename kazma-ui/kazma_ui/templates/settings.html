@@ -1519,10 +1519,10 @@
             <div class="form-group" style="margin-top:16px" x-show="(soulPending || []).length" x-cloak>
                 <div class="form-label" style="margin-bottom:0">{{ t('settings.soul_pending') }}</div>
                 <template x-for="row in soulPending" :key="row.commitment_id">
-                    <div class="card-nested" style="padding:12px 16px;margin:8px 0;display:flex;gap:8px;align-items:flex-start;justify-content:space-between">
-                        <div style="min-width:0">
+                    <div class="card-nested" style="padding:12px 16px;margin:8px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;justify-content:space-between">
+                        <div style="min-width:0;flex:1 1 16rem">
                             <div translate="no" style="font-size:0.8rem;color:var(--text-muted)" x-text="row.agent_id || row.worker_name || row.commitment_id"></div>
-                            <div style="font-size:0.85rem;white-space:pre-wrap" x-text="row.delta_preview || row.goal_text || ''"></div>
+                            <div translate="no" style="font-size:0.85rem;white-space:pre-wrap;overflow-wrap:anywhere" x-text="row.delta_preview || row.goal_text || ''"></div>
                         </div>
                         <div style="display:flex;gap:6px;flex-shrink:0">
                             <button type="button" class="btn btn-sm btn-primary" @click="confirmSoul(row.commitment_id)">{{ t('settings.soul_confirm') }}</button>
@@ -4006,7 +4006,7 @@
                     </span>
                 </label>
             </div>
-            <div x-show="proxyTestResult" class="notice" style="margin-bottom:12px;" :class="proxyTestResult?.success ? 'tone-success' : 'tone-danger'" x-cloak><span style="display:inline-flex;align-items:center;gap:6px"><span class="ki" :data-icon="proxyTestResult?.success ? 'check-circle' : 'x'" x-html="KazmaIcons.get(proxyTestResult?.success ? 'check-circle' : 'x')" aria-hidden="true"></span><span translate="no" x-text="proxyTestResult?.success ? ((window.t('settings.proxy_exit_ip') || 'Exit IP') + ': ' + proxyTestResult.exit_ip) : (proxyTestResult?.error === 'proxy_not_allowed' ? t('settings.proxy_policy_off') : (proxyTestResult?.message || proxyTestResult?.error || t('settings.sys.proxy_test_failed')))"></span></span></div>
+            <div x-show="proxyTestResult" class="notice" style="margin-bottom:12px;" :class="proxyTestResult?.success ? 'tone-success' : 'tone-danger'" x-cloak><span style="display:inline-flex;align-items:center;gap:6px"><span class="ki" :data-icon="proxyTestResult?.success ? 'check-circle' : 'x'" x-html="KazmaIcons.get(proxyTestResult?.success ? 'check-circle' : 'x')" aria-hidden="true"></span><span translate="no" x-text="proxyTestResult?.success ? (proxyTestResult.exit_ip ? ((window.t('settings.proxy_exit_ip') || 'Exit IP') + ': ' + proxyTestResult.exit_ip) : (window.t('settings.proxy_direct') || proxyTestResult.message)) : (proxyTestResult?.error === 'proxy_not_allowed' ? t('settings.proxy_policy_off') : (proxyTestResult?.message || proxyTestResult?.error || t('settings.sys.proxy_test_failed')))"></span></span></div>
             <div style="display:flex;gap:8px;">
                 <button class="btn btn-primary" @click="saveProxy()">{{ t('settings.proxy_save') }}</button>
                 <button class="btn btn-secondary" @click="testProxy()" :disabled="proxyTesting">{{ t('settings.proxy_test') }}</button>

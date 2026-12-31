@@ -27,7 +27,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from kazma_core.council import store, view
+from kazma_core.council import engine, store, view
 
 from tests._council_page_js import me_note, needs_node, run_page
 from tests._js_source import js_function_body
@@ -318,10 +318,13 @@ def test_control_before_the_final_views_the_whole_share_is_kept_back():
 
 
 def _capped_page(*, spent: float, held: float, share_left: float, reason: str = "cap") -> dict:
-    return {"council": {"status": "paused", "pause_reason": reason, "spent_usd": spent, "reserved_usd": held,
-                        "cap_usd": 1.0, "close_reserve_usd": 0.3, "share_left_usd": share_left,
+    page = {"council": {"status": "paused", "pause_reason": reason, "spent_usd": spent, "reserved_usd": held,
+                        "cap_usd": 1.0, "close_reserve_usd": 0.3, "share_left_usd": share_left, "closing": True,
+                        "cap_unlimited": False, "reserved_tokens": 0, "share_left_tokens": 0,
                         "at_least": False, "estimated": True, "spent_tokens": 0, "cap_tokens": 1_000_000},
-            "seats": [{"letter": "A", "label": "m", "cost_known": True}], "messages": []}
+            "seats": [{"letter": "A", "label": "m", "cost_known": True, "status": "resting"}], "messages": []}
+    page["council"].update(engine._raise_info(page))
+    return page
 
 
 @needs_node

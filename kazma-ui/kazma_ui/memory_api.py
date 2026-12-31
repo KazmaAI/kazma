@@ -22,6 +22,7 @@ from kazma_core.db.sqlite_session import committed_and_closed
 from kazma_core.errors import safe_error
 from kazma_core.memory.hygiene import belief_version
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
+from kazma_core.observability.log_words import words_for_log
 from kazma_ui.json_body import check_switches
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def _protection(conn: sqlite3.Connection, eid: str, tenant: str) -> str | None:
     try:
         return protection(conn, eid, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] protection check failed for %r", str(eid)[:60], exc_info=True)
+        logger.warning("[memory_api] protection check failed for %s", words_for_log(eid), exc_info=True)
         return "unknown"
 
 
@@ -54,7 +55,7 @@ def _merge_refusal(conn: sqlite3.Connection, source_id: str, target_id: str, ten
     try:
         return merge_refusal(conn, source_id, target_id, tenant_id=tenant)
     except sqlite3.Error:
-        logger.warning("[memory_api] merge protection check failed for %r", str(source_id)[:60], exc_info=True)
+        logger.warning("[memory_api] merge protection check failed for %s", words_for_log(source_id), exc_info=True)
         return "unknown"
 
 
@@ -333,7 +334,7 @@ def _entity_owner(conn: sqlite3.Connection, eid: str) -> str | None:
     try:
         return entity_owner(conn, eid, _memory_tenant_id())
     except sqlite3.Error:
-        logger.warning("[memory_api] entity owner lookup failed for %r", str(eid)[:60], exc_info=True)
+        logger.warning("[memory_api] entity owner lookup failed for %s", words_for_log(eid), exc_info=True)
         return None
 
 
@@ -640,7 +641,7 @@ async def undo_action(token: str) -> dict[str, Any]:
         logger.info(
             "[memory_api] undo %s (%s): %s",
             entry.get("kind"),
-            entry.get("label"),
+            words_for_log(entry.get("label")),
             "restored",
         )
         return {
@@ -1055,33 +1056,37 @@ async def delete_entity(entity_id: str) -> dict[str, Any]:
     return await asyncio.to_thread(_delete_entity_sync, entity_id)
 
 
+def _entity_delete_failed(exc: Exception) -> dict[str, Any]:
+    from kazma_ui.i18n import current_language, t
+
+    logger.warning("[memory_api] entity deletion failed: %s", type(exc).__name__)
+    return {"ok": False, "code": "entity_delete_failed",
+            "error": t("memory.err.entity_delete_failed", current_language())}
+
+
 def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
     """Blocking half of :func:`delete_entity` -- runs off the event loop."""
+    from kazma_core.memory.entity_resolution import preserve_merge_ledger
+
     eid = (entity_id or "").strip()
     if not eid:
         return {"ok": False, "error": "entity_id required"}
-    conn = _conn()
-    # Protection: the hub, the agent, the owner's own names and the per-row
-    # flag (entity_protection). Resolved against a connection: the hub's
-    # aliases and the flag are data.
-    owner = _entity_owner(conn, eid)
-    # The core ids are policy (no row needed); the hub's names and the flag
-    # are the owner's data, else the caller's own.
-    kind = _protection(conn, eid, owner or _memory_tenant_id())
-    if kind:
-        conn.close()
-        return {"ok": False, "error": "protected", "code": "protected", "id": eid, "protected": kind}
-    if owner is None:
-        conn.close()
-        return {"ok": False, "error": "not_found"}
+    conn = None
     try:
+        conn = _conn()
+        conn.execute("BEGIN IMMEDIATE")
+        owner = _entity_owner(conn, eid)
+        kind = _protection(conn, eid, owner or _memory_tenant_id())
+        if kind:
+            return {"ok": False, "error": "protected", "code": "protected", "id": eid, "protected": kind}
+        if owner is None:
+            return {"ok": False, "error": "not_found"}
         row = conn.execute(
             "SELECT id, type, name, aliases_json, metadata_json, is_high_stakes, is_protected "
             "FROM entities WHERE id=? AND tenant_id=?",
             (eid, owner),
         ).fetchone()
         if not row:
-            conn.close()
             return {"ok": False, "error": "not_found"}
         # Snapshot for undo (restore the exact row).
         snap = {
@@ -1093,12 +1098,7 @@ def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
             "is_high_stakes": int(row["is_high_stakes"] or 0),
             "is_protected": int(row["is_protected"] or 0),
         }
-        try:
-            from kazma_core.memory.entity_resolution import preserve_merge_ledger
-
-            preserve_merge_ledger(conn, eid, tenant_id=owner, reason="entity_delete")
-        except Exception:
-            logger.debug("[memory_api] merge-ledger archive skipped", exc_info=True)
+        preserve_merge_ledger(conn, eid, tenant_id=owner)
         conn.execute(
             "DELETE FROM entity_merges WHERE tenant_id=? AND (source_entity_id=? OR target_entity_id=?)",
             (owner, eid, eid),
@@ -1124,11 +1124,20 @@ def _delete_entity_sync(entity_id: str) -> dict[str, Any]:
                     [owner, *other_ids],
                 )
         except Exception:
+            if not conn.in_transaction:
+                raise
             logger.debug("[memory_api] delete co-occur stale-mark failed", exc_info=True)
         conn.execute("DELETE FROM entities WHERE id=? AND tenant_id=?", (eid, owner))
         conn.commit()
-        conn.close()
+    except Exception as exc:
+        return _entity_delete_failed(exc)
+    finally:
+        if conn is not None:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.close()
 
+    try:
         def _restore_entity_sync() -> dict[str, Any]:
             c = _conn()
             c.execute(

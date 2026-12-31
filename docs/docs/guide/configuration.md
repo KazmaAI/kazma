@@ -308,6 +308,8 @@ They go where Settings → **Alerts** sends every alert (next section). For a ch
 
 Problems and recoveries, the daily digest, the weekly report and the server status messages all go where these settings say. Settings → **Alerts** writes them; **Send a test alert** there sends one message the way a real alert travels and names each route that took it.
 
+Shortly after startup and daily, Kazma checks the programs your backups need, tells you once what is missing and how to restore it, and tells you when it returns.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `notifications.ops.channels` | list | every chat app set up | The routes: `telegram`, `telegram-group`, `discord`, `slack`. None chosen sends to every chat app that is set up. |
@@ -414,7 +416,7 @@ checked; any other wrong value shows at the next document operation.
 | `documents.ocr.*` | Enable, languages, DPI, confidence, concurrency, timeouts, output limit; `tables` (default on): ruled tables on scanned pages are read cell by cell, at most 600 cells and 120 s a page; a table not read within those bounds keeps the page's own reading |
 | `documents.workers.*` | Timeout, memory, concurrency, lease, heartbeat, retries, result size |
 | `documents.indexing.*` | Chunk tokens, overlap, preserve tables/pages |
-| `documents.retention.*` / `documents.gc.*` | Retention windows + GC schedule / bounds |
+| `documents.retention.rejected_days` (7), `dead_letter_days` (14), `tombstone_days` (30), `quarantine_days` (3), `audit_days` (365); `documents.gc.*` | How long a rejected version, a dead letter, a deleted document's tombstone, a promoted quarantine copy and an audit row are kept, plus the GC grace, cap and schedule. Originals and parse results stay until you delete the document |
 | `documents.capacity.*` | Queue caps, rate/byte windows, storage free floor, `max_concurrent_uploads` (4 uploads received at once per process) |
 | `documents.quotas.*` | Per-tenant byte / daily page quotas |
 
@@ -470,7 +472,8 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `DISCORD_BOT_TOKEN` | Discord adapter token. | empty |
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
-| `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
+| `OPENAI_API_KEY` | Key for OpenAI's HTTPS API. A server you set as `llm.base_url` doesn't get it. | empty |
+| `CUSTOM_API_KEY` | Your server's key for the generic `llm.base_url`. | empty |
 | `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
 | `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
@@ -506,7 +509,9 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 
 Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`. For saved Bearer rows, `KAZMA_API_KEY` comes last.
 With `KAZMA_PROVIDER` and a key variable, Kazma uses the provider's default model unless a saved selection applies, and `KAZMA_MODEL` chooses another. Self-hosted servers can use `llm.api_key` with `llm.base_url`.
-The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
+For a generic profile, Kazma checks `llm.api_key` first, then `CUSTOM_API_KEY`.
+It checks `OPENAI_API_KEY` next only for OpenAI's HTTPS API or when no address is set, in which case that key selects OpenAI.
+`KAZMA_API_KEY` comes last. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py`):
 

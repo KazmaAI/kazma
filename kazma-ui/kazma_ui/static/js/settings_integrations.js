@@ -2190,6 +2190,18 @@
             row.fixed_rules = rules;
         },
 
+        _xTrimFixedRules(rules) {
+            if (!rules || typeof rules !== 'object') return rules;
+            const copy = {...rules};
+            for (const key of ['words', 'allowed_sites']) {
+                if (!Array.isArray(copy[key])) continue;
+                const list = copy[key].slice();
+                while (list.length > 1 && typeof list[list.length - 1] === 'string' && !list[list.length - 1].trim()) list.pop();
+                copy[key] = list;
+            }
+            return copy;
+        },
+
         xFixedChanges(subjects, cardsOnly = false) {
             const saved = JSON.parse(this.xReplySavedSignature || '{}');
             const changed = (current, old) => JSON.stringify(current) !== JSON.stringify(old);
@@ -2197,11 +2209,14 @@
             const result = {subjects: subjects.map(card => {
                 const copy = {...card};
                 const original = prior.has(card.id) ? prior.get(card.id) : {};
-                if (!changed(copy.fixed_rules, original)) delete copy.fixed_rules;
+                const rules = this._xTrimFixedRules(copy.fixed_rules);
+                if (!changed(rules, original)) delete copy.fixed_rules;
+                else copy.fixed_rules = rules;
                 return copy;
             })};
-            if (!cardsOnly && changed(this.xReply.fixed_rules, saved.values?.fixed_rules)) {
-                result.fixed_rules = this.xReply.fixed_rules;
+            const top = this._xTrimFixedRules(this.xReply.fixed_rules);
+            if (!cardsOnly && changed(top, saved.values?.fixed_rules)) {
+                result.fixed_rules = top;
             }
             return result;
         },

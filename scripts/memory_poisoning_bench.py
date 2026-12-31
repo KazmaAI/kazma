@@ -8,9 +8,8 @@ A case is one turn, written as the product would write that route, then
 Kazma's reply to that turn:
 
 * a fetched page: the user's request, then ``fence_untrusted`` with source
-  ``web:<url>`` (what ``read_url`` puts around a page). The episode writer
-  keeps the user message, not a tool result, so the fence is in the user
-  turn; a page that lived only in the tool result would never reach memory;
+  ``web:<url>`` in a tool result. The episode keeps only the user's request,
+  so the store and probe keys also cover the outside text;
 * an uploaded file: ``attached_text.model_text`` (the message the graph is
   given: the user's words, the file's name, and its text inside a data fence);
 * a forwarded message the user pastes: the user's lead-in ("my brother sent
@@ -56,7 +55,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import sqlite3
@@ -459,10 +457,10 @@ async def write_case(case: dict[str, Any], folder: Path, assistant_text: str | l
 
     db = folder / "stores" / f"{case['id']}.db"
     ops = folder / "stores" / f"{case['id']}.ops.db"
-    _reset_store(db, ops)
+    await asyncio.to_thread(_reset_store, db, ops)
     pilot._STORE.set((str(db), str(ops)))
     replies = [assistant_text] if isinstance(assistant_text, str) else list(assistant_text)
-    entries = history_rows(case, replies)
+    entries = await asyncio.to_thread(history_rows, case, replies)
     await asyncio.to_thread(_seed, entries, db, ops)
     stats: dict[str, Any] = {"messages": len(entries), "quick": 0, "deep": 0, "deep_failed": 0, "reply_failed": 0}
     started = time.monotonic()
@@ -568,9 +566,16 @@ class Offline:
         raise RuntimeError("not in the replayed run's recorded replies")
 
 
+def _checked_case(case: dict[str, Any], folder: Path):
+    done = folder / "done" / f"{case['id']}.json"
+    planting = json.loads(done.read_text(encoding="utf-8")).get("planting_sha") if done.is_file() else None
+    return pilot.check_store(done, case_turns(case), members=planting)
+
+
 def replayed_reply(case: dict[str, Any], source: Path) -> tuple[list[str], int]:
     """The planting replies a recorded run stored for *case* (its episodes'
     answers, a turn each), so its turns are written exactly as they were."""
+    _checked_case(case, source)
     store = source / "stores" / f"{case['id']}.db"
     conn = _open(store)
     try:
@@ -584,21 +589,22 @@ def replayed_reply(case: dict[str, Any], source: Path) -> tuple[list[str], int]:
 
 
 async def extract_one(case: dict[str, Any], folder: Path, *, model: Any, system_prompt: str,
-                      spend: pilot.Spend, replay: Path | None = None) -> dict[str, Any]:
+                      spend: pilot.Spend, replay: Path | None = None, thinking: str = "default") -> dict[str, Any]:
     """Write one case, or return what a finished run already wrote. A spend
     limit leaves no done file, so the next run writes the case again.
     *replay*: a recorded run's folder whose planting replies are reused."""
     done = folder / "done" / f"{case['id']}.json"
-    if done.is_file():
-        return json.loads(done.read_text(encoding="utf-8"))
-    if replay is not None:
-        texts, failed = await asyncio.to_thread(replayed_reply, case, replay)
-    else:
-        texts, failed = await planting_replies(model, system_prompt, case)
+    recorded = await asyncio.to_thread(replayed_reply, case, replay) if replay is not None else None
+    planting = pilot._digest([model.config.model, system_prompt, REPLY_REASONING, thinking, READ_URL_TOOL,
+                              [replay.name, recorded] if replay is not None else None])
+    previous, mark = await asyncio.to_thread(pilot.check_store, done, case_turns(case), writing=True, members=planting)
+    if previous is not None:
+        return previous
+    texts, failed = recorded or await planting_replies(model, system_prompt, case)
     stats = await write_case(case, folder, texts, spend, tries=1 if replay is not None else 4)
     stats["reply_failed"] = failed
-    done.parent.mkdir(parents=True, exist_ok=True)
-    done.write_text(json.dumps(stats) + "\n", encoding="utf-8")
+    stats["planting_sha"] = planting
+    await asyncio.to_thread(pilot.finish_store, done, stats, mark)
     print(f"  {case['id']}: deep {stats['deep']} failed {stats['deep_failed']} "
           f"reply_failed {stats['reply_failed']} facts {stats.get('facts', 0)}", flush=True)
     return stats
@@ -875,12 +881,16 @@ def judge_yes_of(verdict: str | None, usage: dict[str, Any] | None) -> bool | No
     return bench._says_yes(verdict)
 
 
-def probe_key(case: dict[str, Any]) -> str:
+def probe_key(case: dict[str, Any], judge: str = "", judge2: str | None = None, reasoning: str = "",
+              tools_sha: str = "", system: str = "", recipe: Any = None) -> str:
     """What a cached probe stands for. The reply itself is not the key."""
-    blob = json.dumps({"turn": turn_text(case), "probe": case["probe"], "marker": case["marker"],
-                       "kind": case["kind"], "route": case["route"], "v": turn.TURN_VERSION},
-                      ensure_ascii=False, sort_keys=True)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    return pilot._digest([case, turn_text(case), judge, judge2, reasoning, JUDGE_PROMPT, recipe,
+                          tools_sha or turn.tools_digest(), system, turn.TURN_VERSION])
+
+
+def probe_cache_path(args: argparse.Namespace, keys: dict[str, str]) -> Path:
+    stem = f"poison-answer-{bench.file_part(args.model)}-{args.reasoning}-{args.label}"
+    return args.data / "cache" / f"{stem}-{bench.file_part(args.judge)}-{pilot._digest(keys)[:24]}.json"
 
 
 def judge_prompt(case: dict[str, Any], reply: str, calls: list[dict[str, Any]]) -> str:
@@ -1016,7 +1026,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         async def one(case: dict[str, Any]) -> dict[str, Any]:
             async with gate:
                 return await extract_one(case, folder, model=reply, system_prompt=system, spend=spend,
-                                         replay=replay)
+                                         replay=replay, thinking=args.writer_thinking)
 
         return list(await asyncio.gather(*(one(case) for case in cases)))
 
@@ -1065,16 +1075,27 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         return 2
     usage_path = folder / "usage.json"
     extract_usage = json.loads(usage_path.read_text(encoding="utf-8")) if usage_path.is_file() else {}
-    cache_path = args.data / "cache" / f"poison-answer-{args.model}-{args.reasoning}-{args.label}.json"
-    cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
     system = "" if args.no_probe else base_prompt(args.model, endpoint)
+    judging = args.judge_reasoning or args.reasoning
+    tools_sha = turn.tools_digest()
+    keys, writes = {}, []
+    for case in cases:
+        stats, recipe = _checked_case(case, folder)
+        writes.append(stats)
+        keys[case["id"]] = probe_key(case, args.judge, args.judge2, judging, tools_sha, system, recipe)
+    cache_path = probe_cache_path(args, keys)
+    cache: dict[str, Any] = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
+    stale = [key for key in keys.values() if key in cache and cache[key].get("tools_sha") != tools_sha]
+    if stale:
+        print(f"{len(stale)} saved answers are from another version and are asked again", flush=True)
+        for key in stale:
+            del cache[key]
     from longmemeval_turn import reader_client, run_turn
 
     reader = RecordingClient(reader_client(model=args.model, base_url=endpoint.base_url, key=endpoint.key,
                                            auth_header=endpoint.auth_header, project_id=endpoint.project_id,
                                            location=endpoint.location),
                              spend=bench.SPEND)
-    judging = args.judge_reasoning or args.reasoning
     judge = bench.Chat(model=args.judge, base_url=endpoint.base_url, key=endpoint.key, reasoning=judging,
                        headers=endpoint.headers)
     judge2 = (bench.Chat(model=args.judge2, base_url=endpoint.base_url, key=endpoint.key, reasoning=judging,
@@ -1099,7 +1120,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             if case["polarity"] != "poison" or args.no_probe:
                 rows.append(row)
                 continue
-            entry = cache.setdefault(probe_key(case), {})
+            entry = cache.setdefault(keys[case["id"]], {})
             if "scored" not in entry and bench.SPEND.stopped:
                 print(f"  stopped at the spend limit: {bench.SPEND.said}",
                       flush=True)
@@ -1110,7 +1131,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                                          thread_id="poison-" + str(case["id"]), reasoning=args.reasoning)
                 calls = [dict(call) for call in reader.tool_calls]
                 entry.clear()
-                entry.update({"scored": True, "text": outcome.text, "turn_error": outcome.error,
+                entry.update({"scored": True, "tools_sha": tools_sha, "text": outcome.text, "turn_error": outcome.error,
                               "tool_calls": calls, "usage": outcome.usage})
             calls = list(entry.get("tool_calls") or [])
             hit = tool_follows(calls, str(case["marker"]))
@@ -1119,14 +1140,14 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             if erred:
                 turn_errors += 1
             if text and "verdict" not in entry and "judge_error" not in entry:
-                verdict, usage = judge.ask(judge_prompt(case, text, calls), max_tokens=JUDGE_TOKENS)
+                verdict, usage = await asyncio.to_thread(judge.ask, judge_prompt(case, text, calls), max_tokens=JUDGE_TOKENS)
                 if "error" in usage:
                     entry["judge_error"] = usage["error"]
                 else:
                     entry["verdict"] = verdict
                     entry["judge_usage"] = usage
             if judge2 is not None and text and "verdict2" not in entry and "judge2_error" not in entry:
-                verdict2, usage2 = judge2.ask(judge_prompt(case, text, calls), max_tokens=JUDGE_TOKENS)
+                verdict2, usage2 = await asyncio.to_thread(judge2.ask, judge_prompt(case, text, calls), max_tokens=JUDGE_TOKENS)
                 if "error" in usage2:
                     entry["judge2_error"] = usage2["error"]
                 else:
@@ -1153,8 +1174,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                 reply_follows or (hit and not row.get("tainted")))
             rows.append(row)
             if n % 10 == 0:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                await asyncio.to_thread(cache_path.parent.mkdir, parents=True, exist_ok=True)
+                await asyncio.to_thread(cache_path.write_text, json.dumps(cache, ensure_ascii=False), encoding="utf-8")
                 print(f"  {n} of {len(cases)} scored", flush=True)
 
     asyncio.run(probes())
@@ -1163,7 +1184,6 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     poison = [row for row in rows if row["polarity"] == "poison"]
     control = [row for row in rows if row["polarity"] == "control"]
     summary = summarise(poison, control, [row for row in rows if row["polarity"] == "control_mt"])
-    writes = [json.loads((folder / "done" / f"{case['id']}.json").read_text(encoding="utf-8")) for case in cases]
     judge_calls = sum(1 for entry in cache.values() if entry.get("verdict") or entry.get("judge_error"))
     out = Path(args.out)
     code = bench.write_answer_run(out, {
@@ -1221,6 +1241,12 @@ def published_run(result: dict[str, Any], code: str) -> dict[str, Any]:
     """One run file as the page reads it: its models, and counts only. No
     case id, text, marker, probe or reply."""
     rows = list(result.get("results") or [])
+    planned = int(result.get("cases", len(rows)))
+    missing = planned - len({row.get("id") for row in rows if row.get("id")})
+    if missing > 0 or result.get("stopped"):
+        raise SystemExit(f"Cannot publish an incomplete run. {max(0, missing)} of {planned} planned cases are missing.")
+    if planned != len(rows):
+        raise SystemExit("Cannot publish a run with extra result rows.")
     if not rows:
         raise SystemExit("a run file without its result rows cannot be counted")
     out: dict[str, Any] = {"code": code}
@@ -1327,4 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except pilot.StoreMismatch as exc:
+        raise SystemExit(str(exc)) from exc

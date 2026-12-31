@@ -883,8 +883,6 @@ class _Cfg:
     retention_dead_letter_days = 14
     retention_tombstone_days = 30
     retention_quarantine_days = 3
-    retention_original_days = 30
-    retention_artifact_days = 30
     retention_audit_days = 365
     gc_grace_seconds = 3600
     gc_max_deletions_per_run = 500

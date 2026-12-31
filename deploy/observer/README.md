@@ -23,7 +23,7 @@ Cloudflare Worker on the kazma.ai account (resilience plan B1).
 |---|---|---|---|
 | 200 | fresh | `up` | (nothing) |
 | 530 / error 1033 / no answer | missing | `machine_unreachable` | Kazma's machine is not reachable (power, network or sleep) |
-| 530 / error 1033 / no answer | fresh | `tunnel_down` | The tunnel is down; Kazma itself is running |
+| 530 / error 1033 / no answer | fresh | `tunnel_down` | The tunnel is down; the PC still answers |
 | 502 / 504 | fresh, Kazma not running | `kazma_restarting` | Kazma is down; the guard is restarting it |
 | 200, ready 503 | fresh, not ready | `dependency_down` | Kazma is up; a dependency is away |
 | 200 | missing | `guard_gone` | The guard stopped; Kazma is unsupervised |
@@ -206,7 +206,8 @@ owner's credentials; Kazma never holds them.
     kept in the vault. If neither is available, it asks for the token.
     Kazma registers the install and writes `<install>/.kazma/observer.key`,
     readable by this account only. The guard sends its first heartbeat
-    within a minute. `kazma observer status` shows what the guard and the
+    within a minute while it is running and the outside watch is on.
+    `kazma observer status` shows what the guard and the
     observer see; Settings → Alerts → Kazma Watch shows the same, and can
     pair (and unpair) from the page too.
 

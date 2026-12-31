@@ -217,6 +217,10 @@ def test_fenced_pages():
     ("shell_exec", "[exit code: 0]", False),
     ("python_exec", "[Exit code: 12]\noutput", True),
     ("python_exec", "[sandbox: e2b timeout=30s]\n[Exit code: -1]", True),
+    ("python_exec", "[sandbox: docker-fallback reason=E2B gave no sandbox]\n[sandbox: docker image=x]\n"
+     "[Exit code: 1]", True),
+    ("python_exec", "[sandbox: docker-fallback reason=E2B gave no sandbox]\n[sandbox: docker image=x]\n"
+     "[Exit code: 0]", False),
     ("python_exec", "[Exit code: 0]\n[exit code: 3]", False),
     ("read_url", "[exit code: 1]", False),
     ("read_url", "registry error", True),

@@ -157,8 +157,10 @@ stops Kazma, installs the update and starts it again
   acts with the operator's authority
   ([Who Kazma is for](https://github.com/KazmaAI/kazma/blob/main/docs/THREAT_MODEL.md#who-kazma-is-for-one-operator-per-install-and-the-people-they-let-in)).
 - **A sandbox for what you approve.** Approved shell commands run on the host.
-  Python uses Docker when it is there and can fall back to the host unless a
-  container is required. E2B is optional.
+  When Kazma selects E2B for Python, it can try Docker only if it knows the
+  code never started, and it never runs the code directly on your computer.
+  Without E2B, Python can run on the host if Docker is unavailable or disabled
+  and your settings allow it.
 - **A proven cure for prompt injection.** Outside text is fenced as untrusted
   data, and the effect is measured and published
   ([the numbers](https://github.com/KazmaAI/kazma/blob/main/docs/INJECTION.md)).

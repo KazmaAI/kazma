@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 from kazma_ui import health as health_mod
 from kazma_ui.health import router as health_router
 
+from tests._work_clock import WorkClock
+
 
 @pytest.fixture()
 def client():
@@ -163,17 +165,19 @@ def test_a_check_that_hangs_is_answered_and_not_started_again(monkeypatch):
     import threading
 
     started = _counted_checks(monkeypatch)
-    let_go, hung = threading.Event(), []
+    let_go, hung, clock = threading.Event(), [], []
 
     def hangs():
         hung.append(1)
+        clock[0].run()
         let_go.wait(10)
         return {"status": "ok", "component": "database"}
 
-    monkeypatch.setattr(health_mod, "check_database", hangs)
     monkeypatch.setattr(health_mod, "_DEEP_CHECK_CAP_S", 0.4)
+    monkeypatch.setattr(health_mod, "check_database", hangs)
 
     async def scenario():
+        clock.append(WorkClock(monkeypatch))  # the 0.4 s counts once the hung check runs
         answers = [await health_mod.deep_canary()]
         health_mod._deep_cache.update(ts=0.0, payload=None)
         answers.append(await health_mod.deep_canary())

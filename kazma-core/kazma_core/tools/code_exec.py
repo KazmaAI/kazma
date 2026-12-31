@@ -7,7 +7,7 @@ Runs user-provided Python snippets with layered isolation:
 1. **Docker jail** (preferred on one trusted box) — ``--network none``, memory
    limit, read-only root, ephemeral tmpfs. Enabled by default when the
    ``docker`` CLI is on PATH, or forced via ``KAZMA_CODE_EXEC_DOCKER=1``.
-2. **Local subprocess** fallback — ``python -I``, import blocklist, scrubbed
+2. **Local subprocess** (only with E2B off) — ``python -I``, import blocklist, scrubbed
    env, resource limits (POSIX) / Job Object (Windows).
 
 A person's code (Spaces S4-05, S4-05b, ``spaces.member_code.code_rule``):
@@ -453,7 +453,22 @@ def host_exec_banned_by_install(*, strict: bool = False) -> bool:
     return _production_or_multi_user_read() if strict else _production_or_multi_user()
 
 
+_CLOUD_NOTE = {
+    "en": "After approval, code runs in E2B or, if it hasn't started there, in Docker when "
+          "enabled and available. It runs only in a sandbox, never directly on this computer.",
+    "ar": "بعد الموافقة، تحاول كاظمه تشغيل الكود في E2B أولاً، ثم في Docker إذا كان مفعّلاً ومتاحاً "
+          "وتأكدت أن التنفيذ لم يبدأ في E2B. لن يعمل الكود مباشرة على هذا الجهاز أبداً.",
+}
+_PROBE_NOTE = {
+    "en": "BLOCKED: Kazma could not read the E2B settings. Check them and try again.",
+    "ar": "توقّف التنفيذ لأن كاظمه لم تستطع قراءة إعدادات E2B. تحقّق منها وحاول مجدداً.",
+}
+
+
 def localize_jail_note(note: str, lang: str) -> str:
+    for words in (_CLOUD_NOTE, _PROBE_NOTE):
+        if note == words["en"]:
+            return words.get(lang, note)
     if lang == "ar" and note == "This runs in Docker after Approve (no network).":
         return "يُنفّذ هذا في Docker بعد الموافقة (بلا اتصال بالشبكة)."
     return note
@@ -476,11 +491,13 @@ def jail_note_for_tool(tool: str) -> str:
         return "This command runs on the HOST after Approve (allowlisted binaries)."
     if name not in ("python_exec", "code_exec"):
         return ""
+    cloud = None
     try:
-        from kazma_core.sandbox.e2b import e2b_enabled
+        from kazma_core.sandbox.e2b import e2b_selected
 
-        if e2b_enabled():
-            return "This attempts E2B after Approve; fallback depends on the execution policy."
+        cloud = e2b_selected()
+        if cloud:
+            return _CLOUD_NOTE["en"]
         if use_docker_jail():
             if not local_exec_forbidden():
                 return "This attempts Docker after Approve (no network); HOST fallback is permitted if Docker fails."
@@ -491,6 +508,9 @@ def jail_note_for_tool(tool: str) -> str:
                         "internet only).")
             return "This runs in Docker after Approve (no network)."
     except Exception:
+        if cloud is None:
+            logger.warning("[code_exec] E2B settings unavailable for approval")
+            return _PROBE_NOTE["en"]
         logger.debug("[code_exec] jail note probe failed", exc_info=True)
     return "This runs on the HOST after Approve."
 
@@ -1087,11 +1107,35 @@ async def _run_on_host(code: str, code_file: Path, tmp_dir: str, timeout: int) -
     return await _run_local_subprocess(code_file, tmp_dir, timeout)
 
 
+_CLOUD_STOP = (
+    "The E2B cloud sandbox couldn't run the code. Nothing ran directly on this computer. "
+    "Try again, start Docker, or remove the E2B key to allow local runs if your settings permit.\n"
+    "تعذّر تشغيل الكود في بيئة E2B السحابية. لم يُشغّل شيء مباشرة على هذا الجهاز. "
+    "حاول مجدداً أو شغّل Docker أو أزل مفتاح E2B للسماح بالتشغيل المحلي إذا سمحت إعداداتك."
+)
+_DOCKER_UNCERTAIN = (
+    "The E2B cloud sandbox couldn't run the code. Nothing ran directly on this computer. "
+    "The code may have run in Docker. Check before you try again.\n"
+    "تعذّر تشغيل الكود في بيئة E2B السحابية. لم يُشغّل شيء مباشرة على هذا الجهاز. "
+    "قد يكون الكود نُفّذ في Docker. تحقّق قبل إعادة المحاولة."
+)
+
+
+def _sandbox_unknown(message: str, exc: Exception) -> str:
+    """Keep the reason for the effect journal without logging provider text."""
+    from kazma_core.agent.tool_refusal import effect_unknown
+    from kazma_core.errors import ErrorInfo, safe_error
+
+    info = safe_error(exc, log=False)
+    logger.warning("[code_exec] sandbox outcome unknown (%s, %s, ref=%s)", type(exc).__name__, info.code, info.ref)
+    return effect_unknown(ErrorInfo("Error: " + message, code=info.code, ref=info.ref))
+
+
 async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
     """Execute Python code in a sandboxed environment.
 
-    Order: E2B (if keyed) → Docker (``--network none``) → local subprocess
-    with import blocklist. HITL still gates this tool before it runs.
+    E2B permits only a Docker fallback before submission. With E2B off,
+    the execution policy decides whether a local subprocess is allowed.
 
     Args:
         code:    Python source code to execute.
@@ -1135,21 +1179,35 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
         logger.warning("[code_exec] execution profile unavailable; refusing execution", exc_info=True)
         raise RefusedBeforeEffect("Execution policy is unavailable; execution refused.") from None
     try:
-        from kazma_core.sandbox.e2b import e2b_enabled
-        from kazma_core.sandbox.e2b import run_python as _e2b_run
+        from kazma_core.sandbox import e2b
 
-        if not strict_container and await asyncio.to_thread(e2b_enabled):
-            try:
-                return await _e2b_run(code, timeout)
-            except Exception as exc:
-                if await asyncio.to_thread(local_exec_forbidden) and not await asyncio.to_thread(docker_available):
-                    logger.error("[code_exec] E2B required but failed: %s", exc)
-                    return f"[Exit code: 1]\nE2B sandbox failed: {exc}"
-                logger.warning(
-                    "[code_exec] E2B unavailable (%s) — Docker/local fallback", exc
-                )
-    except Exception:
-        logger.debug("[code_exec] E2B probe failed", exc_info=True)
+        cloud = not strict_container and await asyncio.to_thread(e2b.e2b_selected)
+    except policy_read_failures():
+        logger.warning("[code_exec] E2B settings unavailable; refusing execution")
+        raise RefusedBeforeEffect(
+            _PROBE_NOTE["en"] + " Nothing ran on this computer.\n" + _PROBE_NOTE["ar"] + " لم يعمل شيء على هذا الجهاز."
+        ) from None
+
+    if cloud:
+        try:
+            return await e2b.run_python(code, timeout)
+        except e2b.NotStarted as exc:
+            why = str(exc)
+        except Exception as exc:
+            return _sandbox_unknown(
+                "The code may have run in E2B. No result arrived. It was not repeated. "
+                "Check E2B before trying again.\nقد يكون الكود نُفّذ في E2B. لم تصل النتيجة ولم يتكرر التنفيذ. "
+                "تحقّق من E2B قبل المحاولة مجدداً.",
+                exc,
+            )
+        try:
+            docker_ready = await asyncio.to_thread(use_docker_jail) and await asyncio.to_thread(docker_available)
+        except policy_read_failures():
+            logger.warning("[code_exec] Docker availability unknown")
+            docker_ready = False
+        if not docker_ready:
+            raise RefusedBeforeEffect(f"{_CLOUD_STOP}\n{why}")
+        logger.warning("[code_exec] E2B did not start the code; Docker runs it")
 
     from kazma_core.spaces.member_code import code_rule
 
@@ -1157,7 +1215,7 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
     # container, so the network modules are never unblocked on the host.
     rule = await asyncio.to_thread(code_rule)
     network = rule.container_only and rule.network
-    tmp_dir = tempfile.mkdtemp(prefix="kazma_exec_")
+    tmp_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="kazma_exec_")
     code_file = Path(tmp_dir) / "snippet.py"
 
     try:
@@ -1168,12 +1226,14 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
         await asyncio.to_thread(code_file.write_text,
                                 _build_sandbox_script(code, network=network, container=True),
                                 encoding="utf-8")
-        no_local = await asyncio.to_thread(local_exec_forbidden)
+        no_local = cloud or await asyncio.to_thread(local_exec_forbidden)
 
-        if await asyncio.to_thread(use_docker_jail):
+        if cloud or await asyncio.to_thread(use_docker_jail):
             try:
-                return await _run_docker_jail(code_file, tmp_dir, timeout, network=network)
+                result = await _run_docker_jail(code_file, tmp_dir, timeout, network=network)
             except Exception as exc:
+                if cloud:
+                    return _sandbox_unknown(_DOCKER_UNCERTAIN, exc)
                 if no_local:
                     logger.error("[code_exec] Docker jail required but failed: %s", exc)
                     return f"[Exit code: 1]\nDocker jail failed: {exc}"
@@ -1182,6 +1242,7 @@ async def python_exec(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
                 )
                 local = await _run_on_host(code, code_file, tmp_dir, timeout)
                 return f"[sandbox: local-fallback reason={exc}]\n{local}"
+            return f"[sandbox: docker-fallback reason={why}]\n{result}" if cloud else result
 
         if no_local:
             return (

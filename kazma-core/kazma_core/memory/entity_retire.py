@@ -42,6 +42,7 @@ import logging
 import sqlite3
 from collections.abc import Collection, Iterable
 
+from kazma_core.observability.log_words import words_for_log
 from kazma_core.spaces.scope import space_of_record
 
 logger = logging.getLogger(__name__)
@@ -178,9 +179,9 @@ def retire_empty_entities(
                 )
                 removed.append(eid)
         except sqlite3.Error:
-            logger.warning("[entity_retire] could not check entity %r", eid[:60], exc_info=True)
+            logger.warning("[entity_retire] could not check entity %s", words_for_log(eid), exc_info=True)
     if removed:
-        logger.info("[entity_retire] removed %d empty entit(ies): %s", len(removed), removed[:10])
+        logger.info("[entity_retire] removed %d empty entit(ies)", len(removed))
     return removed
 
 

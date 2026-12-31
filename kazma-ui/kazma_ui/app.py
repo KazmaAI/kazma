@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from kazma_core.db import availability
-from kazma_core.security.boot_guard import env_flag, secret_refusal
+from kazma_core.security.boot_guard import env_flag, exposed_switch, factory_exposure_refusal, secret_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +127,13 @@ def _ensure_generated_secrets() -> None:
         # Production must not invent vault keys silently (audit M5 / 3.4)
         logger.error(
             "[Vault] KAZMA_PRODUCTION=1 requires KAZMA_VAULT_KEY — "
-            "set a Fernet key before starting (see .env.example)"
+            "set a long random secret before starting. "
+            "Make one: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
         raise RuntimeError(
             "KAZMA_PRODUCTION=1 requires KAZMA_VAULT_KEY to be set. "
-            "Generate one: python -c \"import secrets; print(secrets.token_hex(32))\""
+            "Any long secret works: the vault derives its own key from it. "
+            "Make one: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
     vault_key = secrets.token_hex(32)
     os.environ["KAZMA_VAULT_KEY"] = vault_key
@@ -256,7 +258,7 @@ class KazmaAppBuilder:
             # Logging has no file yet; _adopt_process_environment repeats it.
             self._env_load_error = f"{type(e).__name__}: {e}"[:300]
         # The installation file can override the factory's process environment.
-        if refusal := secret_refusal():
+        if refusal := secret_refusal() or factory_exposure_refusal():
             import sys
 
             print(refusal, file=sys.stderr)
@@ -2055,7 +2057,54 @@ class KazmaAppBuilder:
         except Exception as e:  # noqa: BLE001
             logger.debug("[App] lifecycle 'starting' notification failed: %s", e)
 
+        from kazma_core import config_availability as boot
+        from kazma_core.db.pg_helpers import is_space_refusal
+        from kazma_core.shutdown import add_shutdown_waker
+        from kazma_ui.read_only_mode import ReadOnlyStart, read_only_after
+
         try:
+            from kazma_core.db.backend import is_postgres as _is_pg
+            from kazma_core.eventloop import log_running_loop
+
+            log_running_loop(postgres_intended=_is_pg())
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            logger.debug("[eventloop] loop identity probe skipped", exc_info=True)
+
+        # Open before timers or transports. Only an outage holds up those services.
+        wait = boot.BootDatabaseWait()
+        pending = failure = None
+        startup = asyncio.current_task()
+        assert startup is not None
+        remove = add_shutdown_waker(lambda: startup.get_loop().call_soon_threadsafe(startup.cancel))
+        try:
+            while True:
+                try:
+                    from kazma_core.paths import checkpoints_db
+                    from kazma_gateway.stores.checkpoint import create_checkpointer
+
+                    checkpoint_path = await asyncio.to_thread(checkpoints_db)
+                    pending = await create_checkpointer(checkpoint_path)
+                    break
+                except Exception as exc:
+                    if not availability.is_outage(exc) or is_space_refusal(exc):
+                        failure = exc
+                        break
+                    reason = availability.cached_reason() or type(exc).__name__
+                    if await asyncio.to_thread(wait.retry, reason, boot.BOOT_RETRY_S,
+                                               lambda elapsed: read_only_after(elapsed, since=wait.since)):
+                        await asyncio.sleep(boot.BOOT_RETRY_S)
+                        continue
+                    raise
+        except ReadOnlyStart:
+            logger.warning("[startup] The database is still away. Ending this start. "
+                           "The next one starts read-only.")
+            raise
+        finally:
+            remove()
+
+        try:
+            if wait.reported_at is not None:
+                await asyncio.to_thread(wait.answered)
             # ── Arm deferred checkpoint timeouts ────────────────────────
             # _setup_swarm() (sync, constructor) restores paused HITL
             # pipeline tasks but can't asyncio.create_task their auto-reject
@@ -2137,19 +2186,9 @@ class KazmaAppBuilder:
             except Exception as exc:
                 logger.warning("[App] MCP reconnector failed to start: %s", exc)
 
-            from kazma_gateway.stores.checkpoint import create_checkpointer
-
-            try:
-                from kazma_core.db.backend import is_postgres as _is_pg
-                from kazma_core.eventloop import log_running_loop
-
-                log_running_loop(postgres_intended=_is_pg())
-            except Exception:
-                logger.debug("[eventloop] loop identity probe skipped", exc_info=True)
-
-            from kazma_core.paths import checkpoints_db as _cpdb
-
-            self._checkpointer = await create_checkpointer(str(_cpdb()))
+            if failure is not None:
+                raise failure
+            self._checkpointer, pending = pending, None
             _saver = getattr(self._checkpointer, "_saver", self._checkpointer)
             logger.info(
                 "[Checkpoint] checkpointer initialized: %s",
@@ -2347,9 +2386,9 @@ class KazmaAppBuilder:
                 try:
                     from kazma_core.db.backend import is_postgres as _cp_is_pg
 
-                    _cp_path = "" if _cp_is_pg() else str(_cpdb())
+                    _cp_path = "" if _cp_is_pg() else checkpoint_path
                 except Exception:
-                    _cp_path = str(_cpdb())
+                    _cp_path = checkpoint_path
                 self.gateway.set_persistence(
                     session_store=getattr(self, "session_store", None),
                     checkpointer=self._checkpointer,
@@ -2562,6 +2601,12 @@ class KazmaAppBuilder:
 
                 no_other_store_on_refusal(e, "[Checkpoint]")
             logger.warning("[Checkpoint] Checkpointer not available: %s", e)
+        finally:
+            if pending is not None:
+                close = getattr(pending, "aclose", None) or pending.close
+                problem, = await asyncio.gather(close(), return_exceptions=True)
+                if problem is not None:
+                    logger.warning("[Checkpoint] An unused store did not close", exc_info=problem)
 
         if self.gateway is not None:
             try:
@@ -3405,15 +3450,11 @@ def create_app(config_path: str | None = None) -> FastAPI:
 
     With the database away a minute into the boot and a copy of the settings
     on this machine, the read-only server instead (resilience plan A4)."""
-    from kazma_core.security.boot_guard import factory_exposure_refusal
-
     from kazma_ui.read_only_mode import ReadOnlyStart, create_read_only_app
 
-    # A launcher that builds the app itself (`uvicorn ... --factory`, the
-    # Docker image) skipped the exposure check serve.py and the CLI run: a
-    # sign-in switch on a network bind served every /api route (security
-    # audit 2026-11-10). A no-op unless such a switch is on.
-    refusal = factory_exposure_refusal()
+    # Check sign-in switches before construction. The builder checks the
+    # effective secret and proxy after loading the installation file.
+    refusal = factory_exposure_refusal() if exposed_switch() else ""
     if not refusal:
         # Spaces S4-08: an install declared public (KAZMA_CLOUD_PROFILE)
         # refuses to start without what the environment must give it -- TLS,

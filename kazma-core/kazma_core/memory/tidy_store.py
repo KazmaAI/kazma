@@ -205,13 +205,18 @@ class Proposal:
 # ── runs (memory_ops.db) ───────────────────────────────────────────────────
 
 
-def start_run(tenant: str, asker: str, *, model: str, max_tokens: int, max_cost_usd: float) -> str | None:
-    """A new run's id, or None when the space has one running already (one
-    at a time per space). The check and the insert are one transaction.
-    Blocking."""
+def new_run_id() -> str:
+    return "tr_" + uuid.uuid4().hex[:16]
+
+
+def start_run(tenant: str, asker: str, *, model: str, max_tokens: int, max_cost_usd: float,
+              run_id: str = "") -> str | None:
+    """A new run's id (*run_id* when given), or None when the space has one
+    running already (one at a time per space). The check and the insert are
+    one transaction. Blocking."""
     import os
 
-    run_id = "tr_" + uuid.uuid4().hex[:16]
+    run_id = run_id or new_run_id()
     now = time.time()
     conn = _open_ops()
     try:

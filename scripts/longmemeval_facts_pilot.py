@@ -129,7 +129,7 @@ def _record_shown() -> None:
         shown = held(conn, **kw)
         entry = _ROUND.get()
         if entry is not None:
-            entry["held"] = [{k: h.get(k) for k in ("ref", "subject", "predicate", "object")} for h in shown]
+            entry["held"] = [{k: h.get(k) for k in ("ref", "subject", "predicate", "object", "day")} for h in shown]
         return shown
 
     held_facts.records_rounds = True  # type: ignore[attr-defined]
@@ -587,6 +587,7 @@ class StoreMismatch(ValueError):
 
 
 _MARK_LOCK = threading.Lock()
+_LEGACY_NOTICES: set[Path] = set()
 _SAID = ("session_id", "turn_number", "user_text", "assistant_text", "created_at", "embedding_model_version")  # not a newer Kazma's own fields
 
 
@@ -602,8 +603,6 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
     from kazma_core.model_registry import get_model_registry
 
     stats = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
-    if not writing and "written_with" in stats:  # longmemeval_replay.py's store names its own source
-        return stats, {}
     folder, header = done.parents[1], done.parents[1] / "writer.json"
 
     def mismatch(why: str) -> StoreMismatch:
@@ -612,6 +611,11 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
     prompt = ([belief_extractor._EXTRACT_SYSTEM, belief_extractor.MESSAGE_SHAPE] if now is None else
               [topic_summaries._SYSTEM_PROMPT, topic_rollups._SYSTEM_PROMPT])
     with _MARK_LOCK:
+        if not writing and "written_with" in stats and "recipe" not in stats:
+            if folder not in _LEGACY_NOTICES:
+                print(f"{folder} predates the writer mark. Its writer cannot be checked.", file=sys.stderr)
+                _LEGACY_NOTICES.add(folder)
+            return stats, {"count": len(rows), "input_sha256": _digest(rows)} if rows else {}
         saved = json.loads(header.read_text(encoding="utf-8")) if header.exists() else None
         if saved is None and (not writing or any(folder.glob("done/*.json")) or
                               any(folder.glob("stores/*.db")) or any(folder.glob("replies*.jsonl"))):
@@ -621,7 +625,8 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
             cfg = client.config
             endpoint = [getattr(cfg, key, None) for key in ("base_url", "auth_header")]
             bound = BOUNDS["deep_pass" if now is None else "summaries"]
-            writer = {"model": cfg.model, "provider": getattr(client.provider, "provider_name", "") or "unknown",
+            provider = getattr(client, "provider", client)
+            writer = {"model": cfg.model, "provider": getattr(provider, "provider_name", "") or "unknown",
                       "endpoint_sha256": _digest(endpoint), "prompt_sha256": _digest(prompt),
                       **{key: getattr(cfg, key, None) for key in ("temperature", "max_tokens")},
                       "level": bound.reasoning, "time_limit_s": bound.timeout_s}

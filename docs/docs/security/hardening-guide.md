@@ -273,7 +273,7 @@ a Git change, a GitHub follow, a vault change and a forget by text ask every tim
 
 The vault tools also refuse Kazma's own secrets (settings secrets named `cfg:...`, mail and calendar sign-ins) and leave them out of `vault_list`: those belong to Settings.
 
-In Telegram, Discord and Slack an approval card has ✅ Approve, ❌ Deny and 🔓 Approve for task (every approval of this task until your next message). A card for a tool in the list above offers no task approval, and an X card names its action instead ("Post now", "Schedule post", "Delete post", "Cancel scheduled post"). A card nobody answers expires after `safety.hitl.approval_timeout_seconds` (default 300 s): the tool is not run, and the chat is told. The card of an active task waits longer (`agent.task_runtime.approval_wait_hours`).
+In Telegram, Discord and Slack an approval card has ✅ Approve, ❌ Deny and 🔓 Approve for task (also this task's later local steps, files and the like, until your next message, at most 10 minutes). A card for a tool in the list above offers no task approval, and an X card names its action instead ("Post now", "Schedule post", "Delete post", "Cancel scheduled post"). A card nobody answers expires after `safety.hitl.approval_timeout_seconds` (default 300 s): the tool is not run, and the chat is told. The card of an active task waits longer (`agent.task_runtime.approval_wait_hours`).
 
 A CI gate (`tests/test_static_gates.py::test_every_registered_tool_has_a_tier`)
 fails the build if a newly registered tool has no tier, so the map stays

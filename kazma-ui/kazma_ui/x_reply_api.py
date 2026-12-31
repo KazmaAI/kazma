@@ -61,10 +61,16 @@ def _fixed_error(exc: RequestValidationError) -> dict | None:
             items = value.get(field)
             if not isinstance(items, list):
                 continue
-            for line, item in enumerate(items[:257], 1):
-                if line > 256 or _invalid_rules({field: [item]}):
-                    return {"card": loc[-2] if len(loc) > 1 and isinstance(loc[-2], int) else None,
-                            "field": field, "line": line}
+            where = {"card": loc[-2] if len(loc) > 1 and isinstance(loc[-2], int) else None, "field": field}
+            if items and all(isinstance(v, str) and not v.strip() for v in items):
+                return {**where, "line": 1}
+            kept = 0
+            for line, item in enumerate(items, 1):
+                if isinstance(item, str) and not item.strip():
+                    continue
+                kept += 1
+                if kept > 256 or _invalid_rules({field: [item]}):
+                    return {**where, "line": line}
     return None
 
 
@@ -1527,9 +1533,12 @@ async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONRes
                 proposal = await asyncio.to_thread(_guide_proposal)
                 if proposal:
                     return JSONResponse({"ok": True, "suggestion": proposal})
-            notes = await _knowledge_notes(
-                card.target + " " + PROFILE_QUERY, libraries=tuple(card.libraries[:20]))
-            excerpts = "\n".join(str(row["content"])[:320] for row in notes.sources[:3])
+            from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
+
+            query = card.target + " " + PROFILE_QUERY
+            notes = await _knowledge_notes(query, libraries=tuple(card.libraries[:20]))
+            excerpts = "\n".join(await asyncio.to_thread(
+                lambda: [knowledge_excerpt(str(row["content"]), query, 320) for row in notes.sources[:3]]))
             return JSONResponse({"ok": True, "suggestion": excerpts})
         if body.safety_only:
             from kazma_ui.auth import require_admin

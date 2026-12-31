@@ -974,6 +974,7 @@ def _knowledge_notes_sync(
         return KnowledgeGrounding()
     try:
         from kazma_core.memory.federated_search import resolve_kb_library_ids
+        from kazma_core.memory.knowledge_excerpt import knowledge_excerpt
         from kazma_core.safety.prompt_fence import format_untrusted_block
         from kazma_core.stores.knowledge import get_knowledge_store
         from kazma_core.stores.knowledge_index import get_knowledge_index
@@ -1033,7 +1034,7 @@ def _knowledge_notes_sync(
             if lid not in ids:
                 continue
             content = str(getattr(hit, "content", "") or "")
-            text = content[:2400]
+            text = knowledge_excerpt(content, q, 2400)
             if not text:
                 continue
             title = (getattr(hit, "document_title", "") or "").strip()

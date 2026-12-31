@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 class Unavailable(RuntimeError):
     """Never put response bodies or transport exceptions in the UI."""
+    code = ""  # the server's error code: compared, never shown
 
 
 def _open() -> httpx.AsyncClient:
@@ -75,7 +77,10 @@ class TerminalClient:
             return response.json()
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:
             logger.warning("Terminal API request failed (%s)", type(exc).__name__)
-            raise Unavailable from None
+            failed = Unavailable()
+            with contextlib.suppress(AttributeError, ValueError):  # only an HTTP refusal has an answer
+                failed.code = str(exc.response.json().get("error") or "")
+            raise failed from None
 
     async def close(self) -> None:
         if self.http is not None:
