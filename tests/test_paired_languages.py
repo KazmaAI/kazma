@@ -1185,6 +1185,12 @@ def _pipeline_steps(case: tuple[str, str, str]) -> bool:
     return not workers and len(errors) == 2 and choose in errors[0] and missing in errors[1]
 
 
+def _unfinished_answer(text: str) -> bool:
+    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+
+    return is_unusable_assistant_content(text)
+
+
 def _short_time(text: str) -> bool:
     from kazma_core.agent.tool_builtins.system import _names_a_short_time
 
@@ -1201,18 +1207,12 @@ def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
     return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
 
 
-def _unfinished_answer(text: str) -> bool:
-    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
-
-    return is_unusable_assistant_content(text)
-
-
 PAIRS: list[Pair] = [
-    Pair("unfinished_answer", (M + "agent/graph_helpers.py",),
-         "Let me check.", "دعني أتحقق.", _unfinished_answer, True),
     Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
          ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
          _routing_choice, ("reasoning", 1)),
+    Pair("unfinished_answer", (M + "agent/graph_helpers.py",),
+         "Let me check.", "دعني أتحقق.", _unfinished_answer, True),
     Pair("career_request", (M + "agent/memory_work.py",),
          "Do deep research on jobs", "ابحث بعمق عن وظائف", _career_request, True),
     Pair("career_mention", (M + "agent/memory_work.py",),
