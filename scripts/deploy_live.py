@@ -773,6 +773,9 @@ def page(live: Path, title: str, detail: str) -> None:
     say(f"   paged the owner ({'sent' if code == 0 else 'NOT sent: ' + out[-200:]})")
 
 
+START_REFUSED_EXIT = 3  # boot_guard's; this script runs before the live install's code
+
+
 def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool = False,
            server: Server | None = None, resume_pulled: str = "") -> int:
     if revert and (problem := revert_problem(dev)):
@@ -843,13 +846,11 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
     run["to"] = after
     progress(live, run, "pull")
     # Ask the pulled version before either a package update or a reload can stop Kazma.
-    code, out = run_live(live, "-c", (
-        "from kazma_core.env_files import load_env_files\n"
-        "load_env_files()\n"
-        "from kazma_core.security.boot_guard import restart_secret_refusal\n"
-        "raise SystemExit(restart_secret_refusal() or 0)"
-    ))
-    if code:
+    code, out = run_live(live, "-m", "kazma_core.security.boot_guard", timeout=600)
+    if code not in (0, START_REFUSED_EXIT):
+        # Not an answer (a package the next step installs, say): the steps below judge the new version.
+        say(f"   the start check could not be asked (exit {code}): {essential(out)}; going on")
+    if code == START_REFUSED_EXIT:
         progress(live, run, "pull", failed=True)
         say(f"Deployment paused before stopping Kazma. {out}")
         # Not reverted: the code is not at fault. The live tree holds it, so any start reads it.

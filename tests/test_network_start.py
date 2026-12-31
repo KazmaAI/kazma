@@ -78,12 +78,14 @@ def test_network_start(monkeypatch, capsys, caplog, way, host, proxy, kind):
 def test_secret_boundary(monkeypatch):
     for value in ("a", "Q7-zy!9", "admin", "password", "Kazma123!", "Password1!", "ADMIN!!12",
                   "x" * 32, "abc" * 4, "abcdabcd", "12345678", "abcdefgh", "87654321", "ABCDEFGH",
-                  "Rain-924" * 2, "1234567890", "welcome!"):
+                  "Rain-924" * 2, "1234567890", "welcome!", "1234567890123456", "1234567890" * 2, "9876543210987",
+                  "KazmaKAZMA", "P@ssw0rd1", "Admin@123", "abcd1234", "١٢٣٤٥٦٧٨", "كاظمه١٢٣", "password١٢"):
         monkeypatch.setenv("KAZMA_SECRET", value)
         assert not boot_guard.check_exposure_posture(NETWORK)[0], value
+        assert boot_guard.factory_exposure_refusal(["custom"]) and not boot_guard.factory_exposure_refusal(["uvicorn"])
         assert boot_guard.check_exposure_posture(LOCAL) == (True, "")
     for value in ("", "Q7-zy!91", ORDINARY, "password-thing", "admin!room", "1234567x", "x" * 18 + "y",
-                  "ABCDEFGx", "Rain-924Rain-925", "saffron_7", "north.wind43"):
+                  "ABCDEFGx", "Rain-924Rain-925", "saffron_7", "north.wind43", "99887766", "بحر-الكويت٧"):
         monkeypatch.setenv("KAZMA_SECRET", value)
         assert boot_guard.check_exposure_posture(NETWORK) == (True, "")
         assert not boot_guard.factory_exposure_refusal(["custom"])
@@ -93,6 +95,7 @@ def test_factory_uses_explicit_bind(monkeypatch):
     monkeypatch.setenv("KAZMA_HOST", LOCAL)
     for host in ("", NETWORK, "::"):
         assert boot_guard.factory_exposure_refusal(["uvicorn", "--factory", f"--host={host}"])
+    assert boot_guard.factory_exposure_refusal(["uvicorn", "--host", LOCAL, "--host", NETWORK])  # uvicorn: the last
     monkeypatch.delenv("KAZMA_HOST")
     monkeypatch.setenv("KAZMA_TRUSTED_PROXIES", LOCAL)
     assert boot_guard.factory_exposure_refusal(["custom"])
@@ -129,25 +132,44 @@ def test_cloud_sign_in(monkeypatch):
     assert not cloud_profile._sign_in()[0]
 
 
-def test_update_checks_before_stop(monkeypatch, capsys):
+def test_update_checks_before_stop(monkeypatch, tmp_path, capsys):
+    """The real guard file and the real question in a child, typed in another folder."""
     from kazma_cli import update
 
-    guard = Mock()
-    guard.maintenance_preview.return_value = "guard"
-    guard.stop_for_maintenance.return_value = "held"
+    root = Path(__file__).parents[1]
+    install, elsewhere = tmp_path / "install", tmp_path / "elsewhere"
+    install.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("KAZMA_SECRET")
+    monkeypatch.delenv("KAZMA_ENV_FILE", raising=False)
+    monkeypatch.setenv("KAZMA_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KAZMA_GUARD_CWD", str(install))
+    monkeypatch.setenv("PYTHONPATH", str(root / "kazma-core"))
+    guard = update._load_guard(root)
+    assert guard.UPDATE_PAUSE_REASON == update._UPDATE_PAUSE_REASON
+    monkeypatch.setattr(guard, "_guard_alive", lambda: True)
+    monkeypatch.setattr(guard, "read_pause", lambda: None)
+    monkeypatch.setattr(guard, "resume_after_maintenance", lambda reason, wait=True: "not_paused")
+    monkeypatch.setattr(guard, "health_url", lambda **kw: "")
+    monkeypatch.setattr(guard, "probe", lambda *a: Mock(answered=True))
+    monkeypatch.setattr(guard, "_default_log_path", lambda: tmp_path / "guard.log")
+    asked = Mock(return_value=False)  # the wait for running turns: the stop has begun
+    monkeypatch.setattr(guard, "_wait_until_idle", asked)
     monkeypatch.setattr(update, "_is_server_running", lambda port: True)
-    monkeypatch.setattr(update, "_load_guard", lambda root: guard)
-    monkeypatch.setattr(update, "_install_root", lambda: None)
+    monkeypatch.setattr(update, "_load_guard", lambda where: guard)
     monkeypatch.setattr(update, "_resolve_server_port", lambda: 9090)
-    monkeypatch.setenv("KAZMA_TRUSTED_PROXIES", LOCAL)
     hold = update._ServerHold("update")
-    assert not hold.stop_for_update()
-    guard.stop_for_maintenance.assert_not_called()
-    said = capsys.readouterr().out
-    assert "KAZMA_SECRET" in said and "changeme" not in said
-    monkeypatch.setenv("KAZMA_SECRET", ORDINARY)
-    assert hold.stop_for_update()
-    guard.stop_for_maintenance.assert_called_once()
+    for text, said in (("KAZMA_SECRET=changeme\nKAZMA_HOST=0.0.0.0\n".encode(), "KAZMA_SECRET"),
+                       ("KAZMA_HOST=0.0.0.0\n".encode("utf-16"), "UTF-8")):
+        (install / ".env").write_bytes(text)
+        assert not hold.stop_for_update()
+        out = capsys.readouterr().out
+        assert said in out and "changeme" not in out
+        asked.assert_not_called()
+    (install / ".env").write_text(f"KAZMA_SECRET={ORDINARY}\nKAZMA_HOST=0.0.0.0\n", encoding="utf-8")
+    hold.stop_for_update()
+    asked.assert_called_once()
 
 
 def test_deploy_checks_before_packages(monkeypatch, tmp_path, capsys):
@@ -161,10 +183,10 @@ def test_deploy_checks_before_packages(monkeypatch, tmp_path, capsys):
         return "pyproject.toml" if command == "diff" else ""
 
     def run(live, flag, code, **kwargs):
-        assert flag == "-c"
+        assert flag == "-m" and deploy.START_REFUSED_EXIT == boot_guard.START_REFUSED_EXIT
         with pytest.raises(SystemExit) as stop:
-            exec(code, {})
-        return 1, str(stop.value)
+            runpy.run_module(code, run_name="__main__")
+        return stop.value.code, capsys.readouterr().err
 
     monkeypatch.setattr(deploy, "git", git)
     monkeypatch.setattr(deploy, "run_live", run)

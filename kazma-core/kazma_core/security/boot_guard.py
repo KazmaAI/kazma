@@ -70,26 +70,30 @@ _COMMON_PASSWORDS = frozenset({
     "guest", "iloveyou", "kazma", "letmein", "login", "monkey", "pass", "passw0rd",
     "password", "passwords", "princess", "qwerty", "qwertyuiop", "root", "secret",
     "sunshine", "superman", "test", "trustno", "welcome", "whatever", "qwertyui", "zxcvbnm",
+    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كاظمة", "كلمةالسر",
 })
 
 
 def _guessable(value: str) -> bool:
     if len(value) < 8:
         return True
-    folded = value.casefold()
+    # ١٢٣ are the same digits as 123.
+    folded = "".join(str(int(c)) if c.isdecimal() else c for c in value.casefold())
     if folded.rstrip("0123456789!") in _COMMON_PASSWORDS:
         return True
-    if any(folded in run or folded in run[::-1] for run in ("01234567890", "abcdefghijklmnopqrstuvwxyz")):
-        return True
-    for size in range(1, min(8, len(value) // 2) + 1):
-        if len(value) % size == 0 and value == value[:size] * (len(value) // size):
+    for signs in ("0123456789", "abcdefghijklmnopqrstuvwxyz"):
+        run = signs * (len(folded) // len(signs) + 2)  # a run may start again: 1234567890123456
+        if folded in run or folded in run[::-1]:
+            return True
+    for size in range(1, min(8, len(folded) // 2) + 1):
+        if len(folded) % size == 0 and folded == folded[:size] * (len(folded) // size):
             return True
     return False
 
 
 def restart_secret_refusal() -> str:
     """Check the guard's serve.py bind before stopping the running server."""
-    return secret_refusal(os.environ.get("KAZMA_HOST", "").strip() or "127.0.0.1")
+    return secret_refusal(os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1")
 
 
 def secret_refusal(host: str | None = None) -> str:
@@ -347,7 +351,7 @@ def _uvicorn_cli_host(argv: list[str]) -> str | None:
         return None
     if "--fd" in argv or any(a.startswith("--fd=") for a in argv):
         return None
-    for i, arg in enumerate(argv):
+    for i, arg in reversed(list(enumerate(argv))):  # given twice, uvicorn takes the last
         if arg == "--host" and i + 1 < len(argv):
             return argv[i + 1]
         if arg.startswith("--host="):
@@ -378,5 +382,25 @@ def factory_exposure_refusal(argv: list[str] | None = None) -> str:
             "    KAZMA_HOST=127.0.0.1               (say the bind is loopback)\n"
             "    start Kazma with serve.py, `kazma serve` or `kazma-web`\n"
         )
+    if host is None and (refusal := secret_refusal("0.0.0.0")):  # nosec B104 - judged, not bound
+        return refusal  # nothing says that the server listens on this machine only
     ok, message = check_exposure_posture("127.0.0.1" if host is None else host)
     return "" if ok else message
+
+
+#: What running this module answers when Kazma would refuse to start (Python's own errors exit 1).
+START_REFUSED_EXIT = 3
+
+if __name__ == "__main__":
+    # Asked in the install folder before an update or a deploy stops Kazma.
+    import sys
+
+    from kazma_core.env_files import load_env_files
+
+    try:
+        load_env_files()
+        _refusal = restart_secret_refusal()
+    except ValueError as _exc:  # a settings file that a start could not read either
+        _refusal = str(_exc)
+    print(_refusal, file=sys.stderr)
+    sys.exit(START_REFUSED_EXIT if _refusal else 0)

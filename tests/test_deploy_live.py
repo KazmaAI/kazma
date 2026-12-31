@@ -1137,6 +1137,32 @@ def test_a_deploy_that_stops_at_any_step_leaves_the_install_as_recorded(installs
         assert any(args[:len(start)] == start for args in live_code["live"]), (start, live_code["live"])
 
 
+@pytest.mark.parametrize("answer", [(deploy_live.START_REFUSED_EXIT, "Kazma cannot start."),
+                                    (1, "ModuleNotFoundError: No module named 'new'")])
+def test_only_a_refusal_of_the_start_check_pauses_the_deploy(installs, live_code, stub, monkeypatch, answer):
+    """A package the update has yet to install is no refusal: the deploy goes on and installs it."""
+    dev, live = installs
+    handler, url = stub
+    server = _server(live, url, handler, _ship(dev, 2))
+    real, asked = deploy_live.run_live, []
+
+    def run_live(where, *args, timeout=1800):
+        if args[-1] == "kazma_core.security.boot_guard" and not asked:
+            asked.append(args)
+            return answer
+        return real(where, *args, timeout=timeout)
+
+    monkeypatch.setattr(deploy_live, "run_live", run_live)
+    refused = answer[0] == deploy_live.START_REFUSED_EXIT
+    assert deploy_live.deploy(live, dev=dev, server=server) == refused and asked
+    assert any(args[:3] == _STEP_CALLS["packages"] for args in live_code["live"]) != refused
+    assert len(live_code["pages"]) == refused and _drift("--check") == (0, "")
+    if refused:
+        assert deploy_live.unfinished_deploy(live)["step"] == "pull"
+        assert deploy_live.deploy(live, dev=dev, server=server) == 0
+        assert any(args[:3] == _STEP_CALLS["packages"] for args in live_code["live"])
+
+
 def test_control_recorded_only_after_the_build_a_failed_build_leaves_the_pull_unrecorded(
         installs, live_code, stub, monkeypatch):
     """The order before: the record came after the image build. Skipping the

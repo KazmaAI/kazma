@@ -1193,6 +1193,12 @@ def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
     return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
 
 
+def _easy_secret(value: str) -> bool:
+    from kazma_core.security.boot_guard import _guessable
+
+    return _guessable(value)
+
+
 PAIRS: list[Pair] = [
     Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
          ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
@@ -2202,6 +2208,8 @@ PAIRS: list[Pair] = [
          "Topics", "المواضيع", _help_lists_the_topics, True),
     Pair("help_question_about_topics", ("kazma-gateway/kazma_gateway/guide_command.py",),
          "topics about memory", "مواضيع الذاكرة", _help_lists_the_topics, False),
+    Pair("easy_sign_in_secret", (M + "security/boot_guard.py",), "password123", "كلمةالسر١٢٣", _easy_secret, True),
+    Pair("ordinary_sign_in_secret", (M + "security/boot_guard.py",), "gulf-sea7", "بحر-الكويت٧", _easy_secret, False),
 ]
 
 

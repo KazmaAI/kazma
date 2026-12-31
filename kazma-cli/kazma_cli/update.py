@@ -2156,11 +2156,6 @@ class _ServerHold:
                 console.print(self._refusal(plan), soft_wrap=True)
                 return False
             return True
-        from kazma_core.security.boot_guard import restart_secret_refusal
-
-        if refusal := restart_secret_refusal():
-            console.print(refusal, markup=False, soft_wrap=True)
-            return False
         if running:
             console.print("[cyan]Stopping Kazma through its guard once no chat turn is running…[/cyan]")
         else:
@@ -2171,8 +2166,9 @@ class _ServerHold:
             outcome = str(self.guard.stop_for_maintenance(
                 _UPDATE_PAUSE_REASON, idle_timeout_s=_IDLE_TIMEOUT_S,
             ))
-        except OSError as exc:  # the pause file could not be written
-            console.print(f"[red]The guard could not stop Kazma ({exc}); nothing was installed.[/red]")
+        except OSError as exc:  # the pause file could not be written, or the new version would not start
+            console.print(f"The guard did not stop Kazma: {exc}\nNothing was installed.", style="red",
+                          markup=False, soft_wrap=True)
         finally:
             # Interrupted (Ctrl+C in the wait) or failed part way: never leave
             # a pause behind that holds Kazma stopped for nothing. One an

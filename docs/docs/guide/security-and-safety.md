@@ -369,7 +369,7 @@ the code.
 
 > Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
 
-Kazma refuses example secrets on every start. On a network address or behind a proxy declared in `KAZMA_TRUSTED_PROXIES`, it also refuses a hand-set secret with fewer than eight characters, a repeated block of up to eight characters, a sequence of letters or digits, or a common password even with trailing digits or exclamation marks.
+Kazma refuses example secrets on every start. On a network address, behind a proxy declared in `KAZMA_TRUSTED_PROXIES`, or when your own start program doesn't tell it the address (`KAZMA_HOST`), it also refuses a hand-set secret with fewer than eight characters, a repeated block of up to eight characters, a sequence of letters or digits, or a common password even with trailing digits or exclamation marks.
 
 Generate 32 random characters with `python -P -c "import secrets; print(secrets.token_hex(16))"`. Set `KAZMA_SECRET` in the file named at startup and in the environment if you set it there too. For local use without a proxy, Kazma warns about short secrets. Other secrets of 8 to 19 characters also get a warning on a network bind. The cloud profile requires at least 20 characters when you set the secret yourself.
 
