@@ -156,6 +156,20 @@ def test_waiting_notes_are_bounded_and_a_full_disk_is_not_tried_at_every_look(mo
     assert len(json.loads(path.read_text())) == 99 and path not in pages._unsaved
 
 
+def test_a_joined_note_takes_the_oldest_place_and_damaged_bytes_are_said(monkeypatch, tmp_path, caplog):
+    path = tmp_path / "notes.json"
+    monkeypatch.setattr(pages, "_file", lambda: path)
+    path.write_text(json.dumps({f"n{n}": {"since": n, "cause": "", "paged_at": n} for n in range(100)}))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", Mock(side_effect=PermissionError()))
+        pages.note_outage_page("new", since=1)
+    assert pages.outage_page_owed("n0") is None and pages.outage_page_owed("new")
+    path.write_bytes(b"\xff\xfe{")
+    with caplog.at_level("WARNING", logger=pages.__name__):
+        assert pages.owed_outage_pages("") == {}
+    assert "not readable JSON" in caplog.text
+
+
 def test_agent_retries_at_prompt(monkeypatch, tmp_path):
     config = tmp_path / "agent.yaml"
     config.write_text("agent: {name: local, language: en}\nsystem_prompt: local")

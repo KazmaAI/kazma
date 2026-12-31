@@ -63,15 +63,13 @@ def _read(path: Path) -> dict[str, dict[str, Any]] | None:
     if path in _unsaved:
         return dict(_unsaved[path])
     try:
-        text = path.read_text(encoding="utf-8")
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except OSError as exc:
         logger.warning("[outage] the owed recovery notes in %s cannot be read: %s", path, exc)
         return None
-    try:
-        data = json.loads(text)
-    except ValueError:
+    except ValueError:  # damaged, also when its bytes are no text
         logger.warning("[outage] %s is not readable JSON; its owed recovery notes are lost", path)
         return {}
     if not isinstance(data, dict):
@@ -80,8 +78,6 @@ def _read(path: Path) -> dict[str, dict[str, Any]] | None:
 
 
 def _newest(marks: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    if len(marks) <= _MAX_MARKS:
-        return marks
     keep = sorted(marks, key=lambda k: float(marks[k].get("paged_at") or 0), reverse=True)[:_MAX_MARKS]
     return {k: marks[k] for k in keep}
 
@@ -92,7 +88,7 @@ def _marks(path: Path) -> tuple[dict[str, dict[str, Any]], bool]:
     if marks is None:
         return dict(_waiting.get(path, {})), False
     if waiting := _waiting.pop(path, None):
-        marks |= waiting
+        marks = _newest(marks | waiting)
         _write(path, marks)
     return marks, True
 

@@ -630,8 +630,8 @@ def apply_engine_choice(engine: object, *, provisional: bool = False) -> str | N
         _retry_at = time.monotonic() + _RETRY_CHOICE_S if provisional else None
         if provisional and _choice_applied:
             return os.environ.get("DOCKER_CONTEXT") or None
-        _choice_applied = True
         _engine_choice = normalize_engine(engine)
+        _choice_applied = True  # last: another thread reads both without the lock
         current = os.environ.get("DOCKER_CONTEXT")
         if os.environ.get("DOCKER_HOST") or (current and current != _applied):
             os.environ.pop(ENGINE_BY_CHOICE_ENV, None)  # the operator's engine, for children too
