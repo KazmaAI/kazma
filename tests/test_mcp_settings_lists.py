@@ -51,7 +51,7 @@ def test_settings_and_exports_mark_unreadable_lists(store, client, monkeypatch, 
     assert TOKEN not in caplog.text
     log = tmp_path / "test.log"
     log.write_text("test ERROR fixture\n" + caplog.text, encoding="utf-8")
-    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "data_dir", lambda **_: tmp_path)
     monkeypatch.setattr(problem_report, "_readiness", lambda port: {})
     monkeypatch.setattr(problem_report, "_install_parts", lambda: {})
     monkeypatch.setattr(problem_report, "_problems", lambda: [])
