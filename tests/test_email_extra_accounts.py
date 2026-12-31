@@ -183,6 +183,9 @@ def test_the_general_mailbox_is_listed_as_imap_or_pop_when_complete(vault, monke
     assert accounts.accounts_overview() == [{**exp, "name": "pop", "alias": "pop", "type": "pop"}]
     assert router.detect_available_provider() == "pop"
     assert "- pop: main POP account, box@example.org, password, calendar no" in asyncio.run(email_accounts())
+    monkeypatch.delenv("EMAIL_IMAP_HOST")
+    monkeypatch.setenv("EMAIL_PROTOCOL", "imap")  # only a POP server is set: it is the one there is
+    assert router.generic_mailbox() == ("pop", "box@example.org") and router.get_backend("auto").name == "pop"
     monkeypatch.delenv("EMAIL_ADDRESS")
     assert accounts.accounts_overview() == []
     vault["email.generic.address"] = "v@e.org"

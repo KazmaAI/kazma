@@ -120,8 +120,6 @@ def generic_mailbox() -> tuple[str, str] | None:
     proto = (_env("EMAIL_PROTOCOL") or vault_retrieve("email.generic.auth") or "").lower()
     if proto == "pop":
         return ("pop", address) if pop_host else None
-    if proto == "imap":
-        return ("imap", address) if imap_host else None
     if imap_host:
         return "imap", address
     return ("pop", address) if pop_host else None
