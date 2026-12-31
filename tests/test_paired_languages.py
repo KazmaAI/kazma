@@ -1201,7 +1201,15 @@ def _routing_choice(case: tuple[str, str]) -> tuple[str, int]:
     return classify_prompt(prompt).value, UnifiedRouter._score_worker(_tokenize(prompt), caps)
 
 
+def _unfinished_answer(text: str) -> bool:
+    from kazma_core.agent.graph_helpers import is_unusable_assistant_content
+
+    return is_unusable_assistant_content(text)
+
+
 PAIRS: list[Pair] = [
+    Pair("unfinished_answer", (M + "agent/graph_helpers.py",),
+         "Let me check.", "دعني أتحقق.", _unfinished_answer, True),
     Pair("routing_by_topic", (M + "models/router.py", M + "routing_engine.py"),
          ("Compare the budgets", "budgets"), ("قارن بين الميزانيات", "ميزانيات"),
          _routing_choice, ("reasoning", 1)),
