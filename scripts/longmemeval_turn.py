@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 #: The memory tools a chat turn reads with. The write ones (store, forget,
@@ -57,9 +59,20 @@ TOOLS = ("memory_search", "memory_read", "memory_list")
 #: and answers from what it has.
 TOOL_ROUNDS = 3
 #: Bumped when what a turn is asked changes, so a cached answer is asked again.
-TURN_VERSION = 2
+TURN_VERSION = 3
 
 _ONE_TURN = asyncio.Lock()
+
+
+def tools_digest() -> str:
+    """Fingerprint the actual offered definitions and memory implementation once per run."""
+    core = Path(__file__).resolve().parents[1] / "kazma-core" / "kazma_core"
+    files = [core / "agent/tool_builtins/memory.py", *sorted((core / "memory").glob("*.py"))]
+    digest = hashlib.sha256(json.dumps(MemoryTools().definitions(), sort_keys=True).encode())
+    for path in files:
+        digest.update(path.relative_to(core).as_posix().encode() + b"\0")
+        digest.update(path.read_text(encoding="utf-8").encode() + b"\0")
+    return digest.hexdigest()
 
 
 @dataclass

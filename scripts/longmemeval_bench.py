@@ -1260,7 +1260,8 @@ WRITTEN_EPISODES = "the history's episodes alone: no facts, weekly summaries, ro
 WRITTEN_STEPS = ("episodes", "facts", "summaries", "merge")
 
 
-def written_stores(data: Path, label: str, ids: list[str]) -> tuple[dict[str, Path], dict[str, Any], list[str]]:
+def written_stores(data: Path, label: str, ids: list[str], items: dict[str, Any] | None = None
+                   ) -> tuple[dict[str, Path], dict[str, Any], list[str]]:
     """The written run *label*'s store a question, what wrote each step, and
     the questions whose store lacks a step (a run with any is refused): its
     done file names every step, and the store itself shows each done
@@ -1275,6 +1276,15 @@ def written_stores(data: Path, label: str, ids: list[str]) -> tuple[dict[str, Pa
         if not store.is_file() or any(not steps.get(step) for step in WRITTEN_STEPS) or store_unfinished(store, steps):
             lacking.append(qid)
             continue
+        if items is not None:
+            written_script = _sibling("longmemeval_written")
+            facts = data / "cache" / "facts-pilot" / steps["facts"]["run"]
+            try:
+                written_script.checked_written(items[qid], facts, done)
+            except written_script.pilot.StoreMismatch as exc:
+                print(exc, file=sys.stderr)
+                lacking.append(qid)
+                continue
         stores[qid], written[qid] = store, steps
     return stores, written, lacking
 
@@ -2117,16 +2127,29 @@ def pair_changes(results: list[dict[str, Any]], new: str, old: str) -> dict[str,
             "gained_ids": gained, "lost_ids": lost}
 
 
-def turn_identity(item: dict[str, Any], block: str, *, model: str, reasoning: str, system_prompt: str) -> str:
+def _prepare_turns(cache: dict[str, Any], ids: Iterator[str]) -> str:
+    """Discard stale answers and verdicts even if spending stops midway through the list."""
+    from longmemeval_turn import tools_digest
+
+    digest = tools_digest()
+    stale = 0
+    for qid in ids:
+        entry = cache.get(qid, {}).get(TURN, {})
+        if entry.get("tools_sha") != digest:
+            stale += "hypothesis" in entry
+            entry.clear()
+    if stale:
+        print(f"{stale} saved answers are from another version and are asked again", flush=True)
+    return digest
+
+
+def turn_identity(item: dict[str, Any], block: str, *, model: str, reasoning: str, system_prompt: str,
+                  tools_sha: str = "") -> str:
     """What Kazma's turn for *item* is asked from: a cached answer stands
     while this is unchanged (the base prompt, the question, its date, the
     recall block of its history, the reader, the turn's own version)."""
-    from longmemeval_turn import TOOL_ROUNDS, TURN_VERSION
-
-    return "\n".join((
-        f"kazma_turn v{TURN_VERSION} rounds={TOOL_ROUNDS} model={model} reasoning={reasoning}",
-        _prompt_digest(system_prompt), str(item["question_date"]), str(item["question"]), block,
-    ))
+    return turn_entry_identity(question=str(item["question"]), now=str(item["question_date"]), block=block,
+                               model=model, reasoning=reasoning, system_prompt=system_prompt, tools_sha=tools_sha)
 
 
 def turn_entry(entry: dict[str, Any], identity: str, run: Any) -> None:
@@ -2177,14 +2200,16 @@ def _answer_turns(items: list[dict[str, Any]], histories: dict[str, dict[str, An
     from longmemeval_turn import run_turn
 
     client, system_prompt = _turn_reader(model, endpoint)
+    tools_sha = _prepare_turns(cache, (str(item["question_id"]) for item in items))
 
     async def all_of_them() -> None:
         for n, item in enumerate(items, 1):
             qid = str(item["question_id"])
             identity = turn_identity(item, histories[qid]["kazma"], model=model, reasoning=reasoning,
-                                     system_prompt=system_prompt)
+                                     system_prompt=system_prompt, tools_sha=tools_sha)
             entry = cache.setdefault(qid, {}).setdefault(TURN, {})
             _fresh_entry(entry, identity)
+            entry["tools_sha"] = tools_sha
             if "hypothesis" in entry:
                 continue
             if turn_stopped():
@@ -2450,14 +2475,14 @@ def add_turn_size(parser: argparse.ArgumentParser) -> None:
                         help="Kazma's own turn on this many of the fixed sample, drawn from it by category")
 
 
-def turn_entry_identity(*, question: str, now: float, block: str, model: str, reasoning: str,
-                        system_prompt: str, who: str = "") -> str:
+def turn_entry_identity(*, question: str, now: float | str, block: str, model: str, reasoning: str,
+                        system_prompt: str, who: str = "", tools_sha: str = "") -> str:
     """What Kazma's turn for one question is asked from (the outside sets'
     :func:`turn_identity`): a cached answer stands while this is unchanged."""
-    from longmemeval_turn import TOOL_ROUNDS, TURN_VERSION
+    from longmemeval_turn import TOOL_ROUNDS, TURN_VERSION, tools_digest
 
     return "\n".join((f"kazma_turn v{TURN_VERSION} rounds={TOOL_ROUNDS} model={model} reasoning={reasoning}",
-                      _prompt_digest(system_prompt), str(now), who, question, block))
+                      tools_sha or tools_digest(), _prompt_digest(system_prompt), str(now), who, question, block))
 
 
 def ask_turns(asks: list[dict[str, Any]], cache: dict[str, Any], save: Callable[[], None], *, model: str,
@@ -2473,14 +2498,16 @@ def ask_turns(asks: list[dict[str, Any]], cache: dict[str, Any], save: Callable[
     from longmemeval_turn import run_turn
 
     client, system_prompt = _turn_reader(model, endpoint)
+    tools_sha = _prepare_turns(cache, (ask["id"] for ask in asks))
 
     async def all_of_them() -> None:
         for n, ask in enumerate(asks, 1):
             identity = turn_entry_identity(question=ask["question"], now=ask["now"], block=ask["block"],
                                            model=model, reasoning=reasoning, system_prompt=system_prompt,
-                                           who=ask.get("asker") or "")
+                                           who=ask.get("asker") or "", tools_sha=tools_sha)
             entry = cache.setdefault(ask["id"], {}).setdefault(TURN, {})
             _fresh_entry(entry, identity)
+            entry["tools_sha"] = tools_sha
             if "hypothesis" in entry:
                 continue
             # Each request the turn sends is reserved by its client
@@ -2497,9 +2524,9 @@ def ask_turns(asks: list[dict[str, Any]], cache: dict[str, Any], save: Callable[
             block = ask["block"]
             entry["same_block"] = outcome.block.strip() == ("" if block == NO_MEMORIES else block.strip())
             if n % 5 == 0:
-                save()
+                await asyncio.to_thread(save)
                 print(f"  {n} of {len(asks)} asked through Kazma's turn", flush=True)
-        save()
+        await asyncio.to_thread(save)
 
     with rooms if rooms is not None else contextlib.nullcontext():
         asyncio.run(all_of_them())
@@ -2548,7 +2575,7 @@ def _cmd_answer(data: Path, limit: int | None, model: str, base_url: str, worker
     if written:
         # One seeding for Kazma's three conditions; a store lacking a step
         # refuses the run, and today's seeding stays as a labelled row.
-        stores, steps, lacking = written_stores(data, written, [str(i["question_id"]) for i in items])
+        stores, steps, lacking = written_stores(data, written, asked, by_id)
         if lacking:
             print(f"written run {written}: {len(lacking)} stores lack a step (e.g. {lacking[0]}); "
                   "write them with scripts/longmemeval_written.py first", file=sys.stderr)
@@ -4358,7 +4385,7 @@ def _cmd_kept(data: Path, split: str, look: str | None, written: str, answers: P
     items = [by_id[q] for q in ids]
     stores: dict[str, Path] = {}
     if written:
-        stores, _steps, lacking = written_stores(data, written, [str(i["question_id"]) for i in items])
+        stores, _steps, lacking = written_stores(data, written, ids, by_id)
         if lacking:
             print(f"written run {written}: {len(lacking)} stores lack a step (e.g. {lacking[0]})", file=sys.stderr)
             return 2
