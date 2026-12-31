@@ -400,7 +400,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
                 # The sender's "Images and voice" first, as on Telegram: with it off nothing is fetched.
                 from kazma_gateway.adapters.voice_helpers import VOICE_OFF, tell_voice_off, voice_refused
 
-                words = await voice_refused("whatsapp", m.from_id, "" if m.text.strip() == "[audio]" else m.text)
+                words = await voice_refused("whatsapp", m.from_id, m.text)
                 if words:
                     self._note_drop(VOICE_OFF, m)
                     await tell_voice_off(self, f"whatsapp:{m.from_id}", {"chat_id": m.from_id}, words)
