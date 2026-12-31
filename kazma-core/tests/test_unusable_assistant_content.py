@@ -79,6 +79,8 @@ def test_progress_lines(ar, en):
     ("سوف أستدعي الطبيب.", "I will call the doctor.", True),
     ("راح أشغل الأغنية من أولها عشانك.", "I'll play the song from the start for you.", False),
     ("راح أشغل الغسيل بعدين.", "I'll start the laundry later.", False),
+    ("راح أشغل الأدوات الكهربائية بعدين.", "I'll turn on the power tools later.", False),
+    ("سوف أستدعي هذا البحث لإثبات الفكرة.", "I'll cite this study to prove the point.", False),
     ("سأشغل المنصب لمدة سنة كاملة.", "I will hold the post for a full year.", False),
     ("سأتحقق.", "I'll check.", False),
     ("سأتأكد الآن.", "I'll verify now.", False),
