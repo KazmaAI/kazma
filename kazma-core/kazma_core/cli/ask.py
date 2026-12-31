@@ -44,6 +44,7 @@ __all__ = [
     "extract_hitl_interrupt",
     "handle_acp_request",
     "map_permission_outcome",
+    "note_rows",
     "apply_repl_line",
     "parse_ask_argv",
     "prompt_from_acp_blocks",
@@ -241,10 +242,8 @@ _FILE_CHANGES = ("file_write", "file_apply_patch", "file_apply_patch_set")
 
 
 def _clip(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
     keep = limit - 40
-    return f"{text[:keep]}… [{len(text) - keep} characters omitted]"
+    return text if len(text) <= limit else f"{text[:keep]}… [{len(text) - keep} characters omitted]"
 
 
 def acp_tool_call_content(
@@ -292,8 +291,9 @@ def acp_tool_call_content(
     return out
 
 
-def acp_locations(tool: str, args: dict[str, Any] | None, *, workspace: str = "") -> list[dict[str, str]]:
-    content = acp_tool_call_content(tool, args, workspace=workspace)
+def acp_locations(tool: str, args: dict[str, Any] | None, *, workspace: str = "",
+                  whole: bool = False) -> list[dict[str, str]]:
+    content = acp_tool_call_content(tool, args, workspace=workspace, whole=whole)
     locs: list[dict[str, str]] = []
     seen: set[str] = set()
     for block in content:
@@ -450,10 +450,7 @@ def _grant_asked_tools(thread_id: str, payload: dict[str, Any], *, actor: str) -
 
 
 def approval_line(value: Any) -> str:
-    """Keep outside text on one line, including Windows line endings.
-
-    What it holds of a call is masked before, by the one masker of every
-    approval card (``redact_arguments``)."""
+    """Outside text on one line, Windows line endings too (``redact_arguments`` masks before)."""
     from kazma_core.security.approval_args import visible_marks
 
     return visible_marks(str(value or "").replace("\n", r"\n").replace("\t", r"\t"))[0]
@@ -512,6 +509,15 @@ def _call_args(call: dict[str, Any]) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {"arguments": raw}
 
 
+def note_rows(notes: Any, lang: str) -> list[list[str]]:
+    """Each note of a card as its lines. Only the first is Kazma's: a break
+    can come from a name or an address in the note, so the others start with ``|``."""
+    from kazma_core.safety.card_notes import note_lines
+
+    return [["| " * bool(i) + approval_line(row) for i, row in enumerate(note.split("\n"))]
+            for note in note_lines(notes, lang)]
+
+
 def _stored_texts(name: str, call: dict[str, Any]) -> list[str]:
     """What *call* names by an id alone: who it follows, the stored draft it posts."""
     from kazma_core.security.approval_args import redact_arguments, visible_marks
@@ -534,7 +540,6 @@ def single_call_details(payload: dict[str, Any], message: str) -> list[str]:
 def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], list[str]]]:
     """Each call in order, with the same summary and sandbox details as one call."""
     from kazma_core.agent.graph_helpers import _hitl_message_parts
-    from kazma_core.safety.card_notes import note_lines
     from kazma_core.tools.code_exec import localize_jail_note
 
     lang = str(payload.get("card_lang") or "")
@@ -546,7 +551,7 @@ def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], 
         summary, jail = _hitl_message_parts(name, raw)
         unseen = [*_unseen_arguments(name, args, summary), *_stored_texts(name, item)]
         lines = [summary, *("| " + text for text in unseen)]  # never Kazma's own line
-        lines.extend(note_lines(item.get("card_notes"), lang))
+        lines.extend(row for note in note_rows(item.get("card_notes"), lang) for row in note)
         jail = item.get("jail_note") or localize_jail_note(jail, lang)
         if jail:
             lines.append(jail)
@@ -563,8 +568,7 @@ def _acp_batch(payload: dict[str, Any], workspace: str) -> tuple[list[dict[str, 
     for name, args, lines in batch_calls(payload):
         content.extend({"type": "content", "content": {"type": "text", "text": line}} for line in lines)
         content.extend(acp_tool_call_content(name, args, workspace=workspace, whole=True))
-        for loc in acp_locations(name, args, workspace=workspace):
-            paths[loc["path"]] = loc
+        paths.update((loc["path"], loc) for loc in acp_locations(name, args, workspace=workspace, whole=True))
     return content, list(paths.values())
 
 
@@ -572,11 +576,11 @@ def _acp_card_notes(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
     """A card's notes as ACP content blocks (``safety.card_notes``), and the
     forget-by-text fingerprints they show (every chosen form fits, else
     none: the approval is then refused)."""
-    from kazma_core.safety.card_notes import forget_shown, note_lines
+    from kazma_core.safety.card_notes import forget_shown
 
     lang = str(payload.get("card_lang") or "")
-    blocks = [{"type": "content", "content": {"type": "text", "text": line}}
-              for line in note_lines(payload.get("card_notes"), lang)]
+    blocks = [{"type": "content", "content": {"type": "text", "text": "\n".join(note)}}
+              for note in note_rows(payload.get("card_notes"), lang)]
     return blocks, forget_shown(payload, lang)
 
 
@@ -1445,7 +1449,7 @@ async def _acp_run_prompt(
         else:
             args = await asyncio.to_thread(_approval_args, tool_name, args)
             diffs = await asyncio.to_thread(acp_tool_call_content, tool_name, args, workspace=ws, whole=True)
-            locs = await asyncio.to_thread(acp_locations, tool_name, args, workspace=ws)
+            locs = await asyncio.to_thread(acp_locations, tool_name, args, workspace=ws, whole=True)
             diffs = [*diffs, *({"type": "content", "content": {"type": "text", "text": text}}
                                for text in _stored_texts(tool_name, (tools or [payload])[0]))]
             try:

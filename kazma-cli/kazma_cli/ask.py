@@ -14,6 +14,7 @@ from kazma_core.cli.ask import (
     ask_help_text,
     batch_calls,
     batch_grant_label,
+    note_rows,
     parse_ask_argv,
     run_acp_stdio,
     run_ask,
@@ -30,7 +31,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     turned on YOLO for the whole thread (audit 2026-10-26 AUD-107). An
     always-ask tool (``always_ask``: X writes) is offered y/N only.
     """
-    from kazma_core.safety.card_notes import forget_fingerprints, forget_shown, note_lines
+    from kazma_core.safety.card_notes import forget_fingerprints, forget_shown
 
     label = batch_grant_label(payload)
     tool = approval_line(payload.get("tool") or "danger tool")
@@ -39,7 +40,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     # The card's notes, as every surface shows them: a forget by text lists
     # every form it forgets, or there are too many to show and it is denied.
     lang = str(payload.get("card_lang") or "")
-    notes = note_lines(payload.get("card_notes"), lang)
+    notes = [row for note in note_rows(payload.get("card_notes"), lang) for row in note]
     # Every call to its end: a yes covers all of them. What scrolled away is
     # named beside the question below.
     calls = ([(approval_line(name), lines) for name, _, lines in batch_calls(payload)]
@@ -47,7 +48,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     for _, lines in calls:
         for line in lines:
             print(f"[HITL] {line}", file=sys.stderr)
-    rows = [(name, sum(1 + (len(line) + 6) // 80 for line in lines)) for name, lines in [*calls, ("notes", notes)]]
+    rows = [(name, sum((len(line) + 86) // 80 for line in lines)) for name, lines in [*calls, ("notes", notes)]]
     for line in notes:
         print(f"[HITL] {line}", file=sys.stderr)
     shown = forget_shown(payload, lang)

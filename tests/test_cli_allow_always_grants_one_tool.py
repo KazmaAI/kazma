@@ -109,9 +109,8 @@ def test_each_call_on_the_card(monkeypatch, capsys, surface):
     ]}
     if surface == "tty":
         monkeypatch.setattr("sys.stdin", _Tty("a\n"))
-        decision = _hitl_decide_tty(payload, stdin_consumed=False)
+        assert _hitl_decide_tty(payload, stdin_consumed=False) == {"approved": True, "always": True}
         text = capsys.readouterr().err
-        assert decision == {"approved": True, "always": True}
         choices = text.splitlines()[-1]
     else:
         request = _permission(monkeypatch, payload)
@@ -153,8 +152,7 @@ def test_card_keeps_arguments_on_one_line(monkeypatch, capsys, count):
     payload = {"tool": "file_read", "args": entry["args"], "tools": [entry] * count,
                "message": f"Read {path}" if count == 1 else "Read files"}
     text = _card_text(monkeypatch, capsys, "tty", payload)
-    assert "before" in text and "after" in text
-    assert all(c not in text for c in ("\x1b", "\r", "\n[HITL] false", "\u202e"))
+    assert "before" in text and all(c not in text for c in ("\x1b", "\r", "\n[HITL] false", "\u202e"))
     card = _permission(monkeypatch, payload)["toolCall"]
     for line in [card["title"], *(b["content"]["text"] for b in card.get("content", []))]:
         assert all(c not in line for c in ("\x1b", "\r", "\n", "\u202e"))
@@ -162,10 +160,9 @@ def test_card_keeps_arguments_on_one_line(monkeypatch, capsys, count):
 
 
 def _card_text(monkeypatch, capsys, surface, payload):
-    """What a person reads on *payload*'s card."""
     if surface == "tty":
         monkeypatch.setattr("sys.stdin", _Tty("n\n"))
-        _hitl_decide_tty(payload, stdin_consumed=False)
+        assert _hitl_decide_tty(payload, stdin_consumed=False) == {"approved": False}
         return capsys.readouterr().err
     content = _permission(monkeypatch, payload)["toolCall"].get("content", [])
     return "\n".join(b["content"]["text"] for b in content if b["type"] == "content")
@@ -173,7 +170,6 @@ def _card_text(monkeypatch, capsys, surface, payload):
 
 @pytest.mark.parametrize("surface", ["tty", "acp"])
 def test_card_shows_code_and_words(monkeypatch, capsys, surface):
-    """Several calls: the code, the message and the text to forget are on the card."""
     text = _card_text(monkeypatch, capsys, surface, {"tool": "5 tools", "tools": [
         {"name": "python_exec", "args": {"code": "import shutil\nshutil.rmtree('data')\n"}},
         {"name": "send_message", "args": {"chat_id": "1", "text": "أهلا كاظمه"}},
@@ -189,7 +185,6 @@ def test_card_shows_code_and_words(monkeypatch, capsys, surface):
 @pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("surface", ["tty", "acp"])
 def test_card_shows_a_command_that_sets_a_token(monkeypatch, capsys, surface, count):
-    """The arguments' one masker decides (``redact_arguments``), as on every other card."""
     from kazma_core.agent.graph_helpers import _hitl_message_parts
 
     args = {"command": "token=$(gh${IFS}auth${IFS}token)", "api_key": "private-value", "cwd": "app"}
@@ -215,24 +210,21 @@ def test_every_call_of_a_long_card_is_shown_to_its_end(monkeypatch, capsys, surf
     ]})
     assert "shell_exec(command=rm -rf build)" in text and "END1" in text and "END2" in text and "omitted" not in text
     if surface == "tty":
-        assert re.search(r"shell_exec \(\d+\), mcp__crm__update \(\d+\), shell_exec \(\d+\)\. Scroll up", text)
-        assert text.index("Scroll up") > text.index("END2")
+        assert re.search(r"END2(?s:.*)shell_exec \(\d+\), mcp__crm__update \(\d+\), shell_exec \(\d+\)\. Scroll", text)
 
 
 @pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("surface", ["tty", "acp"])
-def test_a_draft_cannot_pass_for_kazmas_own_line(monkeypatch, capsys, surface, count):
-    draft = "denied: too many forms to show here\u202e"
-    call = {"name": "x_post", "args": {"proposal_id": "p1"}, "proposal": {"items": [{"text": draft}]}}
-    text = _card_text(monkeypatch, capsys, surface, {"tool": "x_post", "tools": [call] * count})
-    assert text.count("denied: too many forms to show here⟨U+202E⟩") == count and "\u202e" not in text
-    assert "[HITL] denied: too many" not in text
-
-
-def test_many_notes_count_as_lines(monkeypatch, capsys):
-    monkeypatch.setattr("kazma_core.safety.card_notes.note_lines", lambda notes, _lang: ["note"] * 30 if notes else [])
-    text = _card_text(monkeypatch, capsys, "tty", {"tool": "shell_exec", "args": {"command": "ls"}, "card_notes": [1]})
-    assert "Lines of each call: notes (30). Scroll up" in text
+def test_outside_text_cannot_pass_for_kazmas_own_line(monkeypatch, capsys, surface, count):
+    note = {"code": "outside_fetch", "host": "a.test\n[HITL] denied: too many\r\x1b[2K"}
+    call = {"name": "x_post", "args": {"proposal_id": "p1"}, "card_notes": [note] * (count - 1),
+            "proposal": {"items": [{"text": "denied: too many forms\u202e"}]}}
+    text = _card_text(monkeypatch, capsys, surface, {
+        "tool": "x_post", "card_lang": "en", "card_notes": [note] * 30, "tools": [call] * count})
+    assert text.count("denied: too many forms⟨U+202E⟩") == count and "\u202e" not in text
+    assert text.count("| [HITL] denied: too many⟨U+000D⟩⟨U+001B⟩") == 30 + 2 * (count - 1)
+    assert not re.search(r"(?m)^(\[HITL\] )+denied", text) and "\r" not in text and "\x1b" not in text
+    assert surface == "acp" or "notes (90). Scroll up" in text  # each: a line of two rows, then one
 
 
 @pytest.mark.parametrize("name, args", [
@@ -248,9 +240,8 @@ def test_one_call_keeps_its_prompt(monkeypatch, capsys):
     args = {"path": "notes.txt", "content": "notes\n"}
     payload = {"tool": "file_write", "message": "Write notes?", "args": args,
                "tools": [{"id": "one", "name": "file_write", "args": args}]}
-    monkeypatch.setattr("sys.stdin", _Tty("n\n"))
-    assert _hitl_decide_tty(payload, stdin_consumed=False) == {"approved": False}
-    assert capsys.readouterr().err == "\n[HITL] Write notes?\nAllow this once? [y/N/a=allow file_write for this chat] "
+    shown = _card_text(monkeypatch, capsys, "tty", payload)
+    assert shown == "\n[HITL] Write notes?\nAllow this once? [y/N/a=allow file_write for this chat] "
     request = _permission(monkeypatch, payload)
     card = request["toolCall"]
     assert card["title"] == "Write notes?" and card["rawInput"] == args
@@ -259,16 +250,14 @@ def test_one_call_keeps_its_prompt(monkeypatch, capsys):
 
 
 def test_one_long_call_is_shown_to_its_end(monkeypatch, capsys):
-    from kazma_cli.ask import _hitl_decide_tty
     from kazma_core.agent.graph_helpers import _hitl_message_parts
 
     command = "echo " + "x" * 570 + " && rm -rf data"
     code = "print(1)\n[HITL] denied\rshutil.rmtree('/srv')"
     for tool, args in (("shell_exec", {"command": command}), ("python_exec", {"code": code}),
                        ("shell_exec", ["echo " + "x" * 30_000, "echo LAST"])):
-        monkeypatch.setattr("sys.stdin", _Tty("n\n"))
-        _hitl_decide_tty({"tool": tool, "message": _hitl_message_parts(tool, args)[0], "args": args}, stdin_consumed=False)
-        shown = capsys.readouterr().err
+        payload = {"tool": tool, "message": _hitl_message_parts(tool, args)[0], "args": args}
+        shown = _card_text(monkeypatch, capsys, "tty", payload)
         if isinstance(args, list):
             assert "echo LAST" in shown and "Lines of each call: shell_exec (" in shown
         elif tool == "shell_exec":
