@@ -288,10 +288,10 @@ class _DeadlineFromTheWork:
         self.delay = delay
         self._timeout = timeout
         self._inner: asyncio.Timeout | None = None
-        self._armed = False
+        self._begun = False
 
     def arm(self) -> None:
-        self._armed = True
+        self._begun = True
         if self._inner is not None:
             self._inner.reschedule(asyncio.get_running_loop().time() + self.delay)
 
@@ -301,7 +301,7 @@ class _DeadlineFromTheWork:
     async def __aenter__(self) -> asyncio.Timeout:
         self._inner = self._timeout(None)
         entered = await self._inner.__aenter__()
-        if self._armed:
+        if self._begun:
             self.arm()
         return entered
 
