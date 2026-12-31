@@ -645,7 +645,7 @@ ALWAYS_ON: dict[str, AlwaysOn] = {
             "kazma-core/kazma_core/agent/child_run_tool.py::wait_for_child_run_impl",
             "kazma-core/kazma_core/agent/supervisor_watchdog.py::heartbeat_ticker._tick",
             "kazma-core/kazma_core/llm_provider.py::LLMProvider._chat_stream_once",
-            "kazma-core/kazma_core/safety/bus_bridge.py::request_approval_via_registry",
+            "kazma-core/kazma_core/safety/bus_bridge.py::_ask_and_wait",
             "kazma-gateway/kazma_gateway/agent_handler/graph.py::create_graph_handler._handler_body",
             "kazma-ui/kazma_ui/routes_direct/misc.py::_await_segment_tail",
             "kazma-ui/kazma_ui/sse_chat/__init__.py::create_sse_chat_router.steer_chat_turn",

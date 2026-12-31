@@ -339,7 +339,7 @@ async def _end_timed_out_segment(
 
     def timed_reply(values: dict[str, Any]) -> str:
         from kazma_core.agent.graph_helpers import is_unusable_assistant_content
-        from kazma_core.agent.plan_fence import running_turn
+        from kazma_core.agent.plan_fence import prose_for_user, running_turn
 
         source = input_state if isinstance(input_state, dict) and input_state.get("messages") else values
         asked = extract_latest_user_text(list(source.get("messages") or []), image_marker=False)
@@ -354,7 +354,7 @@ async def _end_timed_out_segment(
             line = tail.get("content")
             if (tail.get("role") == "assistant" and not tail.get("tool_calls")
                     and not values.get("tool_calls_pending") and isinstance(line, str)
-                    and not is_unusable_assistant_content(line)):
+                    and not is_unusable_assistant_content(prose_for_user(line))):  # a plan is no answer
                 first = line
         if first:
             old = next((m for m in reversed(turn) if m.get("role") == "assistant" and m.get("content") == first), None)

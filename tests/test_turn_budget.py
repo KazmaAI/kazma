@@ -677,7 +677,11 @@ def test_timeout_during_answer_check(monkeypatch, alerts, web_session, asked, an
     assert [p["text"].strip() for p in _reply_row(web_session)["parts"] if p["type"] == "text"] == [answer, notice]
 
 
-@pytest.mark.parametrize("line,pending", [("Let me check.", False), ("سأتحقق…", False), ("Looking.", True)])
+@pytest.mark.parametrize("line,pending", [
+    ("Let me check.", False), ("سأتحقق…", False), ("Looking.", True),
+    ("```plan\n1. Look up the distance\n2. Answer\n```", False),
+    ("```plan\n١. أبحث عن المسافة\n٢. أجيب\n```\n\nسأتحقق…", False),
+])
 def test_timeout_skips_unfinished_text(alerts, line, pending):
     from kazma_core.agent import turn_budget as tb
 
