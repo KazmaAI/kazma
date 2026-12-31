@@ -1156,6 +1156,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "بحث في المهارات...",
         "en": "Search skills...",
     },
+    "skills.switches_refusal": {
+        "ar": "تعذّر على كاظمه قراءة الأدوات المعطّلة الآن، فلم تنفّذ شيئًا. حاول مجددًا بعد قليل.",
+        "en": "Kazma can't read which tools are switched off right now, so it ran nothing. Try again in a moment.",
+    },
+    "skills.switches_unavailable": {
+        "ar": "تعذّر على كاظمه قراءة إعدادات تشغيل المهارات الآن. حاول مجددًا بعد قليل.",
+        "en": "Kazma can't read which skills are switched off right now. Try again in a moment.",
+    },
     "skills.tab_hub": {
         "ar": "تصفح المركز",
         "en": "Hub Browse",
