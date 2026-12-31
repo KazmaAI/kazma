@@ -1779,7 +1779,7 @@ def same_user_turn(last: Any, incoming: dict[str, Any]) -> bool:
 
 def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]:
     """The transcript *rows* that show whether turns are missing in *ckpt*: all,
-    or once ``/compact`` made it shorter on purpose (:data:`COMPACTED`), those
+    or once Kazma shortened it on purpose (:data:`COMPACTED`), those
     from the oldest question it kept. A turn without an id behind that one is a
     quick command: no checkpoint holds it."""
     from kazma_core.agent.steer import is_question
@@ -1821,7 +1821,7 @@ async def build_turn_messages(
     Priority:
       1. Checkpoint history when it is the richest source (tool-aware)
       2. Session/UI fallback when checkpoint is empty OR thinner (restart gap),
-         counted from what ``/compact`` kept (:func:`_comparable`)
+         counted from what the last shortening kept (:func:`_comparable`)
       3. Earlier turns' notes dropped, this turn's system_messages prepended
          (``turn_notes``; the base prompt only when not already present)
       4. The new user message always last
@@ -1895,7 +1895,7 @@ async def build_turn_messages(
                 out = [*to_prepend, *out]
 
     from kazma_core.agent.message_authors import stamp_author
-    from kazma_core.agent.turn_identity import stamp
+    from kazma_core.agent.turn_identity import COMPACTED, stamp
 
     incoming = stamp_author(stamp({"role": "user", "content": user_text}, turn_uid))
     if out and same_user_turn(out[-1], incoming):
@@ -1903,4 +1903,8 @@ async def build_turn_messages(
         out[-1] = dict(out[-1])
     else:
         out.append(incoming)
+    if any(m.get(COMPACTED) for m in ckpt):
+        from kazma_core.agent.semantic_compact import kept_after_forget
+
+        return await kept_after_forget(config, out)
     return out

@@ -11,17 +11,25 @@ Kill-switch: ``KAZMA_SEMANTIC_COMPACT=0``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+import sqlite3
+from collections import Counter
 from typing import Any
+
+from kazma_core.agent.turn_identity import COMPACTED, uid_of
+from kazma_core.safety.prompt_fence import fenced_parts, format_untrusted_block
 
 __all__ = [
     "dropped_conversation_turns",
     "estimate_message_tokens",
     "describe_dropped",
+    "finish_trim",
     "heuristic_dropped_summary",
     "inject_summary_of_dropped",
+    "kept_after_forget",
     "semantic_compact_enabled",
     "semantic_compact_messages",
 ]
@@ -47,15 +55,20 @@ def _dropped_conversation(
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    kept = {_fp(m) for m in after if isinstance(m, dict)}
+    # A repeated question or reply uses up just one copy, newest first.
+    kept = Counter(_fp(m) for m in after if isinstance(m, dict))
     out: list[dict[str, Any]] = []
-    for m in before:
+    for m in reversed(before):
         if not isinstance(m, dict):
             continue
         if m.get("role") not in ("user", "assistant", "tool"):
             continue
-        if _fp(m) not in kept:
+        key = _fp(m)
+        if kept[key]:
+            kept[key] -= 1
+        else:
             out.append(m)
+    out.reverse()
     return out
 
 
@@ -175,6 +188,78 @@ def heuristic_dropped_summary(dropped: list[dict[str, Any]], heads: int = 6) -> 
     return "\n".join(lines)
 
 
+def _note_text(message: dict[str, Any]) -> str:
+    if message.get("role") != "system":
+        return ""
+    text = str(message.get("content") or "")
+    return next((body for start, end, source, body in fenced_parts(text)
+                 if start == 0 and end == len(text) and source == "compaction"), "")
+
+
+def _mark_question(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from kazma_core.agent.steer import is_question
+
+    for i, message in enumerate(messages):
+        if is_question(message):
+            return [*messages[:i], {**message, COMPACTED: True}, *messages[i + 1:]]
+    return messages
+
+
+async def kept_after_forget(
+    config: dict[str, Any], messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """A summary cannot separate one source turn from the rest. Discard it
+    after a forget, retaining the boundary so the page cannot undo the trim."""
+    thread = (config.get("configurable") or {}).get("thread_id")
+    if not thread:
+        return messages
+    from kazma_core.agent.steer import is_question
+    from kazma_core.memory import forget
+    from kazma_core.memory.consolidator import message_text
+    from kazma_core.spaces.scope import NoSpaceBound, require_space_id
+
+    def read():
+        tenant = require_space_id()
+        keys = forget.chat_keys(thread, tenant_id=tenant)
+        whole, turns = forget.forgotten_in_chat(tenant, keys)
+        ids = forget.forgotten_uids_in_chat(tenant, keys)[0] if turns else set()
+        return whole, turns, ids
+
+    try:
+        whole, turns, ids = await asyncio.to_thread(read)
+    except (sqlite3.Error, OSError, NoSpaceBound):
+        logger.warning("Cannot check shortened history against the forget ledger", exc_info=True)
+        return _mark_question(messages[-1:])
+    if not whole and not turns:
+        return messages
+
+    # The selected history can also be the transcript after a genuine gap.
+    # Never filter the incoming question, even if its words repeat an old one.
+    kept = []
+    hidden = False
+    for m in messages[:-1]:
+        if is_question(m):
+            uid = uid_of(m)
+            hidden = uid in ids if uid else forget.held_question(turns, message_text(m.get("content")))
+        if not hidden and not _note_text(m):
+            kept.append(m)
+    return _mark_question([*kept, messages[-1]])
+
+
+async def finish_trim(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], *, llm: Any,
+) -> list[dict[str, Any]]:
+    """Both automatic paths keep the boundary even with summaries turned off."""
+    if semantic_compact_enabled():
+        return await inject_summary_of_dropped(before, after, llm=llm)
+    if not _dropped_conversation(before, after):
+        return after
+    # The system anchor limit can evict even a previously saved summary.
+    notes = [m for m in before if _note_text(m) and m not in after]
+    kept = [*notes, *after]
+    return kept if any(m.get(COMPACTED) for m in kept) else _mark_question(kept)
+
+
 async def inject_summary_of_dropped(
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
@@ -192,7 +277,10 @@ async def inject_summary_of_dropped(
     dropped = _dropped_conversation(before, after)
     if not dropped:
         return after
-    dropped_tokens = estimate_message_tokens(dropped)
+    # Repetitions still represented in the kept text count toward the
+    # boundary, but must not push a local summary into a new model call.
+    retained = {_fp(m) for m in after}
+    dropped_tokens = estimate_message_tokens([m for m in dropped if _fp(m) not in retained])
     summary = ""
     if llm is not None and dropped_tokens >= 2000:
         try:
@@ -209,15 +297,24 @@ async def inject_summary_of_dropped(
         summary = heuristic_dropped_summary(dropped, heads=heads)
     if not (summary or "").strip():
         return after
-    try:
-        from kazma_core.safety.prompt_fence import format_untrusted_block
-
-        body = format_untrusted_block(summary, source="compaction")
-    except Exception:
-        body = summary
+    # Read the original anchors, including any lost to the system-message
+    # cap. Keep one bounded observation. /compact supplies an empty after
+    # and retains its own anchors separately.
     out = list(after)
+    if after:
+        previous = dict.fromkeys(text for m in before if (text := _note_text(m)))
+        if previous:
+            earlier = "\n".join(previous)
+            if len(earlier) > 8000:
+                earlier = "(older summary details omitted)\n" + earlier[-8000:]
+            if summary not in previous:
+                summary = earlier + "\n" + summary
+            else:
+                summary = earlier
+        out = [m for m in out if not _note_text(m)]
+    body = format_untrusted_block(summary, source="compaction")
     insert_at = 1 if out and isinstance(out[0], dict) and out[0].get("role") == "system" else 0
-    out.insert(insert_at, {"role": "system", "content": body})
+    out.insert(insert_at, {"role": "system", "content": body, COMPACTED: True})
     logger.info(
         "[semantic_compact] summarized %d dropped turns (%d chars, %s path)",
         len(dropped),
@@ -234,7 +331,7 @@ async def semantic_compact_messages(
     max_tokens: int = 18000,
 ) -> list[dict[str, Any]]:
     """Trim then summarize whatever the trim dropped (overflow recovery)."""
-    if not semantic_compact_enabled() or not messages:
+    if not messages:
         return messages
     from kazma_core.agent.turn_input import (
         format_working_memory_anchor,
@@ -260,4 +357,4 @@ async def semantic_compact_messages(
         keep_last_tool_rounds=6,
         working_memory_block=wm,
     )
-    return await inject_summary_of_dropped(messages, trimmed, llm=llm)
+    return await finish_trim(messages, trimmed, llm=llm)
