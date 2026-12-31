@@ -69,15 +69,15 @@ _COMMON_PASSWORDS = frozenset({
     "guest", "iloveyou", "kazma", "letmein", "login", "monkey", "pass", "passw0rd",
     "password", "passwords", "princess", "qwerty", "qwertyuiop", "root", "secret",
     "sunshine", "superman", "test", "trustno", "welcome", "whatever", "qwertyui", "zxcvbnm",
-    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كاظمة", "كلمةالسر", "كلمهالسر",
+    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كلمهالسر",
 })
 
 
 def _guessable(value: str) -> bool:
     if len(value) < 8:
         return True
-    # ١٢٣ are the same digits as 123.
-    folded = "".join(str(int(c)) if c.isdecimal() else c for c in value.casefold())
+    # ١٢٣ are the same digits as 123, and a word is as easy with either ending.
+    folded = "".join(str(int(c)) if c.isdecimal() else c for c in value.casefold().replace("ة", "ه"))
     if folded.rstrip("0123456789!") in _COMMON_PASSWORDS:
         return True
     for signs in ("0123456789", "abcdefghijklmnopqrstuvwxyz"):
