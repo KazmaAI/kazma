@@ -127,6 +127,10 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
     counts = {"opened": 0, "resolved": 0, "sent": 0, "automatic": 0}
     bad: set[tuple[str, str]] = set()
     runs_by_id = {r.run_id: r for r in listing.runs}
+    # An expired lease awaiting confirmation neither closes an existing
+    # incident nor releases a pending notification left by the last process.
+    waiting = {r.run_id for r in listing.runs if r.kind == "memory_task"
+               and r.native_state == "processing" and r.owner_alive is None}
 
     for run in listing.runs:
         condition = _condition_of(run)
@@ -162,7 +166,7 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
 
     for row in live:
         key = (row["run_id"], row["condition"])
-        if row["state"] != "open" or key in bad or row["kind"] in listing.errors:
+        if row["state"] != "open" or key in bad or row["kind"] in listing.errors or row["run_id"] in waiting:
             continue
         run = runs_by_id.get(row["run_id"])
         if run is None:
@@ -182,6 +186,8 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
             await notify.send_recovery(row, finished=run is not None and run.state == RunState.DONE)
 
     for row in await asyncio.to_thread(store.pending_notifications):
+        if row["run_id"] in waiting:
+            continue
         outcome = await notify.deliver(row)
         if outcome in ("delivered", "sending"):
             counts["sent"] += 1

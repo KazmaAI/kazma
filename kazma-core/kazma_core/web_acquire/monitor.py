@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 _TASK = None
 _LAUNCHED_AT = None
 _POLL_SECONDS = 15
+_job_samples = {}
+_failure_sample = None
+_bell_sample = None
 #: How long the monitor must have been unable to run before it pages. A
 #: database or Docker restart takes well under a minute, and the guard
 #: already pages a database that stays down (2026-10-22: a 35-second
@@ -335,7 +338,15 @@ def _settle_for_success(state, success_row):
             old['settled_by'] = success_row['key']
 
 
-def _observe_jobs(state, jobs, cfg, now, event):
+def _sample(previous, now, gap=3 * _POLL_SECONDS):
+    """First and latest looks in this process; a longer ``gap`` between two (the PC slept) starts anew."""
+    if (previous is None or not 0 <= now - previous[1] <= gap
+            or (_LAUNCHED_AT is not None and previous[0] < _LAUNCHED_AT)):
+        return now, now
+    return previous[0], now
+
+
+def _observe_jobs(state, jobs, cfg, now, event, samples):
     retained = set()
     for job in jobs:
         key, status = job['key'], job['status']
@@ -379,7 +390,12 @@ def _observe_jobs(state, jobs, cfg, now, event):
                         if old['key'] == key and old['condition'] == 'stalled':
                             old['resolved'] = True
                     _settle_for_success(state, dict(key=key, subject=job.get('subject'), timestamp=now))
-        if not terminal and not previous['stalled'] and now - previous['since'] >= cfg['stall_seconds']:
+        if not terminal:
+            samples[key] = _sample(_job_samples.get(key), now, max(cfg['stall_seconds'], 3 * _POLL_SECONDS))
+        # After a start or a sleep the run gets its whole time again: it may
+        # still be picking up where it stopped.
+        if (not terminal and not previous['stalled']
+                and now - max(previous['since'], samples[key][0]) >= cfg['stall_seconds']):
             previous['stalled'] = True
             event(key, 'stalled', job['link'], sources=job['sources'], result_available=job['result_available'],
                   space=job.get('space', INSTALL))
@@ -437,12 +453,14 @@ def _observe_providers(state, balances, allowance, jobs, cfg, now, event):
 
 def tick(*, now=None):
     """One bounded reconciliation; fake-clock friendly, without launching work."""
+    global _job_samples
     now = time.time() if now is None else now
     cfg = settings()
     if not cfg['enabled']:
         return []
     jobs, balances, allowance, left_to_agent, stored = _collect()
     emitted = []
+    samples = {}
 
     def change(state):
         emitted.clear()  # Conditional-write conflicts may replay this callback.
@@ -476,7 +494,8 @@ def tick(*, now=None):
             if condition in _SUCCESS:
                 _settle_for_success(state, row)
 
-        retained = _observe_jobs(state, jobs, cfg, now, event)
+        samples.clear()
+        retained = _observe_jobs(state, jobs, cfg, now, event, samples)
         _observe_providers(state, balances, allowance, jobs, cfg, now, event)
         # An alert stored before an agent's own runs were left to the agent
         # stays in the bell for 30 days (live 2026-10-21: yesterday's
@@ -501,6 +520,7 @@ def tick(*, now=None):
         state['events'] = sorted(history[-128:] + active, key=lambda r: r['timestamp'])
 
     mutate('monitor', change, entries=5, bytes_limit=2 * 1024**2)
+    _job_samples = samples
     from kazma_core.observability.ops_alerts import alert
     from kazma_core.runs.spaces import kept_in_its_space
 
@@ -641,6 +661,7 @@ def _shown_here(space, install_ok):
 
 
 def _recent_alerts(language):
+    global _bell_sample
     from kazma_core.runs.spaces import install_notices_here
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
@@ -660,8 +681,11 @@ def _recent_alerts(language):
                 CRAWL_LIMIT_ACTION[int(ar)].format(n=row['action']['next_pages']) if row['condition'] == 'page_cap'
                 else 'عرض التنفيذ والنتائج' if ar else 'View run and results'),
             timestamp=row['timestamp'], severity=_severity(row['condition']), dispatch=row['dispatch']))
-    checked = state.get('checked_at') or _LAUNCHED_AT
-    if install_ok and settings()['enabled'] and checked and time.time() - checked > 60:
+    checked = max(state.get('checked_at') or 0, _LAUNCHED_AT or 0)
+    now = time.time()
+    _bell_sample = _sample(_bell_sample, now)
+    if (install_ok and settings()['enabled'] and checked and now - checked > 60
+            and (checked == _LAUNCHED_AT or now - _bell_sample[0] >= _POLL_SECONDS)):
         result.append(dict(id='acquisition-monitor-unavailable-' + str(int(checked)),
             title='مراقبة الأبحاث والزحف غير متاحة' if ar else 'Research/crawl monitoring unavailable',
             subsystem='AcquisitionMonitor', status='unavailable',
@@ -735,13 +759,14 @@ def _monitor_failed(exc, *, alert, banner):
 
     True when this check sent the page (its recovery note is then owed).
     """
-    global _failing_since, _failure_cause, _paged
+    global _failing_since, _failure_cause, _paged, _failure_sample
     now = time.time()
+    _failure_sample = _sample(_failure_sample if _failing_since is not None else None, now)
     _failure_cause = _cause_of(exc)
     if _failing_since is None:
         _failing_since = now
         logger.warning('Acquisition monitoring could not run: %s', _failure_cause, exc_info=True)
-    if _paged or now - _failing_since < _UNAVAILABLE_AFTER_S:
+    if _paged or now - _failing_since < _UNAVAILABLE_AFTER_S or now - _failure_sample[0] < _POLL_SECONDS:
         return False
     _paged = True
     detail = 'It has not run for %s: %s. Research and crawl alerts are not being checked.' % (

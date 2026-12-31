@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.atomic_files import read_shared_text
+from kazma_core.backup.copy_window import SWEEP_MINUTES
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ STATE_ENV = "KAZMA_GUARD_STATE_FILE"
 STALE_AFTER_S = 300.0
 
 _lock = threading.Lock()
-_state = {"confirmed": False, "gone": False}
+_state: dict[str, Any] = {"confirmed": False, "gone": False}
 
 
 def _supervisor_status(now: float | None = None) -> dict[str, Any] | None:
@@ -62,11 +63,17 @@ def _supervisor_status(now: float | None = None) -> dict[str, Any] | None:
 
 def check_supervisor() -> None:
     """One check. Pages when the guard that started this server is gone."""
-    status = _supervisor_status()
+    now = time.time()
+    status = _supervisor_status(now)
     if status is None:
         return
     age = status["heartbeat_age_s"]
     with _lock:
+        interval = SWEEP_MINUTES * 60
+        last = _state.get("last")
+        if last is None or not 0 <= now - last <= 3 * interval or _state.get("path") != status["state_file"]:
+            _state.update(first=now, path=status["state_file"])
+        _state["last"] = now
         if status["supervised"]:
             if _state["gone"]:
                 logger.warning(
@@ -82,6 +89,9 @@ def check_supervisor() -> None:
                 )
             _state["confirmed"] = True
             _state["gone"] = False
+            return
+        # A beat from before boot or sleep does not tell us who is watching now.
+        if now - _state["first"] < interval:
             return
         _state["gone"] = True
     since = "no heartbeat on record" if age is None else f"no heartbeat for {int(age // 60)} min"
@@ -146,4 +156,5 @@ def request_guard_reload(reason: str) -> bool:
 
 def _reset_for_tests() -> None:
     with _lock:
+        _state.clear()
         _state.update(confirmed=False, gone=False)
