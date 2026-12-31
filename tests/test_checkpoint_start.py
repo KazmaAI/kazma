@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from threading import Event
+import logging
+import time
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from kazma_core import agent_runner, checkpoints_pg, checkpoints_shared, process_exit, shutdown
-from kazma_core.db import backend, pg_helpers, postgres_pool
+from kazma_core import agent_runner, checkpoints_pg, checkpoints_shared, shutdown
+from kazma_core import config_availability as ca
+from kazma_core.db import availability, backend, pg_helpers, postgres_pool
 from kazma_core.observability.correlation import current_turn_id
 from kazma_gateway.stores import checkpoint
 from kazma_ui import read_only_mode
-from kazma_ui.app import KazmaAppBuilder
+from kazma_ui.app import KazmaAppBuilder, create_app
 
 
 def _driver(name, state=None, module="psycopg"):
@@ -93,63 +96,166 @@ async def test_sqlite_checkpoint_choices(stores, monkeypatch, error):
     assert file.await_count == 3
 
 
+class Enough(BaseException):
+    """Stop at the schema check or the gateway, whichever comes first."""
+
+
 @pytest.fixture
 def builder(monkeypatch):
     builder = KazmaAppBuilder()
     builder.app = FastAPI()
     builder._server_lease = Mock()
     builder.agent = SimpleNamespace(connect_mcp_servers=AsyncMock(return_value=0), shutdown=AsyncMock())
-    builder.gateway = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
+    builder.gateway = SimpleNamespace(start=AsyncMock(side_effect=Enough), stop=AsyncMock())
     builder._start_background_loops = Mock()
     builder._stop_background_loops = Mock()
     builder._setup_lifecycle_and_errors()
+    builder.swarm_manager = Mock()
+    builder.swarm_manager.engine.arm_pending_checkpoint_timeouts = AsyncMock(return_value=0)
+    monkeypatch.setattr("kazma_core.db.pg_backup.pg_backup_enabled", Mock(side_effect=Enough))
+    monkeypatch.setattr("kazma_core.container_engine.watch_engine_setting", Mock())
+    monkeypatch.setattr("kazma_core.spaces.departure_ends.install", Mock())
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.bind_server_loop", Mock())
+    monkeypatch.setattr(shutdown, "install_shutdown_signal_hooks", Mock())
     monkeypatch.setattr("kazma_core.safety.hitl_gates.gate_registry_enabled", lambda: False)
     monkeypatch.setattr("kazma_core.lifecycle_notifier.notify_lifecycle", AsyncMock())
     monkeypatch.setattr("kazma_core.security.cloudflare_access.warm", Mock())
-    monkeypatch.setattr("kazma_core.settings_snapshot.load_snapshot", lambda: None)
     return builder
 
 
-async def test_a_broken_checkpoint_file_stops_nothing_else(stores, builder, monkeypatch):
-    class Enough(BaseException):
-        """Ends the start behind the chat state."""
+@pytest.fixture
+def waiting(monkeypatch, tmp_path):
+    monkeypatch.setenv(ca.BOOT_STATUS_ENV, str(tmp_path / "boot.json"))
+    monkeypatch.setenv("KAZMA_READ_ONLY_START", "1")
+    monkeypatch.setattr("kazma_core.settings_snapshot.has_snapshot", lambda: True)
+    monkeypatch.setattr(availability, "cached_reason", lambda: None)
+    reports, sleeps = [], []
+    monkeypatch.setattr(ca, "time", SimpleNamespace(monotonic=lambda: sum(sleeps), time=time.time))
+    loop_thread = get_ident()
 
+    def report(state, **kwargs):
+        assert get_ident() != loop_thread
+        reports.append(state)
+        return True
+
+    async def pause(seconds):
+        assert len(sleeps) < 10 and seconds == ca.BOOT_RETRY_S
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(ca, "write_boot_status", report)
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    return reports, sleeps
+
+
+async def test_start_waits_for_chat_steps(stores, builder, waiting):
+    stores[0].side_effect = [_driver("OperationalError"), _driver("PoolTimeout", module="psycopg_pool"), "postgres"]
+    with pytest.raises(Enough):
+        await builder._on_startup()
+    assert waiting == (["database", "database", None], [ca.BOOT_RETRY_S] * 2)
+    assert builder._checkpointer._saver == "postgres"
+    builder._start_background_loops.assert_called_once()
+    builder.agent.connect_mcp_servers.assert_awaited_once()
+    stores[1].assert_not_awaited()
+
+
+async def test_a_broken_checkpoint_file_stops_nothing_else(stores, builder, monkeypatch):
     monkeypatch.setattr(pg_helpers, "use_postgres", lambda: False)
     stores[1].side_effect = OSError("the file cannot be opened")
-    builder.gateway.start.side_effect = Enough
     with pytest.raises(Enough):
         await builder._on_startup()
     builder._start_background_loops.assert_called_once()
     builder.agent.connect_mcp_servers.assert_awaited_once()
+    builder.gateway.start.assert_awaited_once()
 
 
-def test_read_only_until_postgres_answers(stores, builder, monkeypatch):
-    pg, file = stores
-    pg.side_effect = _driver("PoolTimeout", module="psycopg_pool")
-    file.side_effect = lambda *_: pytest.fail("opened the SQLite checkpoint file")
-    # As in the server's own process: the stop's countdown to the process's end.
-    monkeypatch.setattr(shutdown, "_stop_listeners", [process_exit._arm_exit_deadline])
-    ended = Mock()
-    monkeypatch.setattr(process_exit, "exit_after_fatal_error", ended)
-    close = Mock()
-    monkeypatch.setattr(postgres_pool, "reset_postgres_pool", close)
+def _nothing_started(builder):
+    builder.swarm_manager.engine.arm_pending_checkpoint_timeouts.assert_not_awaited()
+    builder._start_background_loops.assert_not_called()
+    builder.agent.connect_mcp_servers.assert_not_awaited()
+    builder.gateway.start.assert_not_awaited()
+    assert builder._checkpointer is None
+
+
+@pytest.mark.parametrize("case", ["outage", "password", "wrong_database", "budget"])
+async def test_wait_ends_this_start(stores, builder, waiting, monkeypatch, case, caplog):
+    error = _driver("OperationalError", "28P01" if case == "password" else None)
+    stores[0].side_effect = [error] * 8
+    limit = read_only_mode.READ_ONLY_AFTER_S
+    expected = read_only_mode.ReadOnlyStart
+    if case == "wrong_database":
+        monkeypatch.setattr(availability, "cached_reason", lambda: availability.WRONG)
+        limit = 0
+    if case == "budget":
+        monkeypatch.delenv(ca.BOOT_STATUS_ENV)
+        monkeypatch.setattr(ca, "BOOT_WAIT_S", ca.BOOT_RETRY_S)
+        limit, expected = ca.BOOT_WAIT_S, type(error)
+    with pytest.raises(expected):
+        async with builder.app.router.lifespan_context(builder.app):
+            pytest.fail("served during an outage")
+    assert sum(waiting[1]) == limit
+    if expected is read_only_mode.ReadOnlyStart:
+        assert "ending this start" in caplog.text.lower()
+    _nothing_started(builder)
+    stores[1].assert_not_awaited()
+    builder.gateway.stop.assert_not_awaited()
+    builder.agent.shutdown.assert_not_awaited()
+    builder._stop_background_loops.assert_not_called()
+    builder._server_lease.release.assert_not_called()
+    assert not shutdown.is_shutting_down()
+
+
+async def test_read_only_off_waits_under_the_guard(stores, builder, waiting, monkeypatch, caplog):
+    monkeypatch.setenv("KAZMA_READ_ONLY_START", "0")
+    monkeypatch.setattr(ca, "BOOT_WAIT_S", ca.BOOT_RETRY_S)
+    stores[0].side_effect = [_driver("OperationalError")] * 8 + ["postgres"]
+    with caplog.at_level(logging.INFO, logger=ca.__name__), pytest.raises(Enough):
+        await builder._on_startup()
+    assert sum(waiting[1]) > read_only_mode.READ_ONLY_AFTER_S
+    assert [r.levelname for r in caplog.records if r.name == ca.__name__] == ["WARNING", "INFO", "INFO"]
+    assert builder._checkpointer._saver == "postgres"
+    stores[1].assert_not_awaited()
+
+
+@pytest.mark.parametrize("phase", ["open", "sleep"])
+async def test_stop_interrupts_start(stores, builder, waiting, monkeypatch, phase):
+    before = asyncio.all_tasks()
+
+    async def stop(*args, **kwargs):
+        shutdown.signal_shutdown()
+        await asyncio.wait_for(asyncio.Event().wait(), 2)
+
+    stores[0].side_effect = stop if phase == "open" else [_driver("OperationalError")]
+    if phase == "sleep":
+        monkeypatch.setattr(asyncio, "sleep", stop)
+    with pytest.raises(asyncio.CancelledError):
+        await builder._on_startup()
+    _nothing_started(builder)
+    stores[1].assert_not_awaited()
+    assert asyncio.all_tasks() == before
+
+
+async def test_unclaimed_store_closes(stores, builder, monkeypatch):
+    close = AsyncMock()
+    stores[0].return_value = SimpleNamespace(conn=SimpleNamespace(close=close))
+    monkeypatch.setattr("kazma_core.container_engine.watch_engine_setting", Mock(side_effect=AttributeError))
+    with pytest.raises(Enough):
+        await builder._on_startup()
+    close.assert_awaited_once()
+    assert builder._checkpointer is None
+    builder.gateway.start.assert_awaited_once()
+
+
+def test_read_only_until_postgres_answers(monkeypatch):
     restart = Event()
     create = read_only_mode.create_read_only_app
     monkeypatch.setattr(read_only_mode, "PROBE_EVERY_S", 0.05)
+    monkeypatch.setattr("kazma_core.settings_snapshot.load_snapshot", lambda: None)
+    monkeypatch.setattr("kazma_core.settings_snapshot.has_snapshot", lambda: True)
+    monkeypatch.setenv("KAZMA_READ_ONLY_START", "1")
+    monkeypatch.setattr(KazmaAppBuilder, "build", lambda self: read_only_mode.read_only_after(60, since=1))
     monkeypatch.setattr(read_only_mode, "create_read_only_app",
                         lambda start: create(start, probe=lambda: True, on_back=restart.set))
-    with TestClient(builder.app) as client:
+    with TestClient(create_app()) as client:
         assert client.get("/health/live").json()["read_only"]
         assert client.post("/api/chat").json()["code"] == read_only_mode.CODE
-        builder.gateway.start.assert_not_awaited()
-        builder._start_background_loops.assert_not_called()
-        builder.gateway.stop.assert_awaited_once()
-        builder.agent.shutdown.assert_awaited_once()
-        builder._stop_background_loops.assert_called_once()
-        builder._server_lease.release.assert_called_once()
-        close.assert_called_once()
-        assert not shutdown.is_shutting_down()
-        process_exit._deadline_thread.join(5)
-        assert not process_exit._deadline_thread.is_alive() and not process_exit._deadline_armed.is_set()
-        ended.assert_not_called()
         assert restart.wait(5)
