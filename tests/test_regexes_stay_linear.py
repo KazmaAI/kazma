@@ -15,7 +15,7 @@ measured before it was changed:
   e-mail scrubber (``problem_report.redacted``) were quadratic;
 * the fence sentinel (``prompt_fence._SENTINEL_RE``, 2026-11-15) was
   quadratic on a run of dashes, and the fence's markers read on a folded copy
-  (``prompt_fence._FOLDED_MARKER_RE``) are held to the same time;
+  (``prompt_fence._FOLDED_MARKER_RE``) are held to the same growth;
 * the whole-fence reader (``prompt_fence.outside_fences``, 2026-11, the review
   of the memory framework audit's F3) read to the end of the text from every
   opening with no closing after it: a message of repeated openings cost the
@@ -24,9 +24,8 @@ measured before it was changed:
   layout only: its answers are held to ``tests/test_fence_one_reader.py``'s
   reference, not the old pattern's, which read a typed tag as a fence).
 
-Each new pattern is held to the old one's answers on random inputs, and to a
-time on hostile input that the old one could not meet; the old patterns'
-growth is the negative control.
+Compare answers on random inputs and count work on hostile inputs.
+The old patterns' growth is the negative control.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from kazma_core.support import problem_report
 from kazma_core.url_utils import normalize_provider_url
 
 from tests._growth import grows_faster_than_linear, stays_linear
+from tests._regex_work import counting
 
 OLD_VERSION = re.compile(r"^v?\d+([._]\d+)+([._-]?[a-z0-9]+)*$", re.I)
 OLD_VERSIONED = re.compile(r"/v\d+[a-z0-9]*(?:/|$)")
@@ -158,28 +158,50 @@ def test_the_attachment_scan_still_reads_a_stub():
 
 # ── linear on hostile input ───────────────────────────────────────────────
 
-def test_hostile_inputs_finish_at_once():
-    assert _timed(ego_anchor._VERSION_RE.match, "0.0" + "a" * 50000 + "!") < 0.5
-    assert _timed(prompt_fence._FENCE_TAG_RE.sub, "x", "<kazma:data" * 100000) < 1.0
-    assert _timed(normalize_provider_url, "https://h.example" + "/v1" * 100000 + "x") < 1.0
-    assert _timed(normalize_provider_url, "https://h.example/v0" + "0" * 200000 + "!") < 1.0
-    assert _timed(lambda: extract_active_attachments(None, user_text="[attached\t" + "\t\t" * 100000)) < 1.0
-    assert _timed(problem_report._EMAIL.sub, "x", "%" * 200000) < 1.0
-    assert _timed(prompt_fence._SENTINEL_RE.sub, "x", "-" * 200000) < 1.0
-    assert _timed(prompt_fence._sanitize_fence_body, "-" * 200000) < 1.0
+def _hostile_inputs():
+    yield "version", ego_anchor._VERSION_RE.match, lambda n: "0.0" + "a" * n + "!", 50000
+    yield "tags", lambda s: prompt_fence._FENCE_TAG_RE.sub("x", s), lambda n: "<kazma:data" * n, 100000
+    yield "paths", normalize_provider_url, lambda n: "https://h.example" + "/v1" * n + "x", 100000
+    yield "digits", normalize_provider_url, lambda n: "https://h.example/v0" + "0" * n + "!", 200000
+    yield "attachment", lambda s: extract_active_attachments(None, user_text=s), lambda n: "[attached\t" + "\t\t" * n, 100000
+    yield "email", lambda s: problem_report._EMAIL.sub("x", s), lambda n: "%" * n, 200000
+    yield "sentinel", lambda s: prompt_fence._SENTINEL_RE.sub("x", s), lambda n: "-" * n, 200000
     opening = '<kazma:data source="x" untrusted="true">\n'
-    for hostile in (opening * 20000, (opening + "--- BEGIN OBSERVATION ---\n") * 10000):
-        assert _timed(prompt_fence.outside_fences, hostile) < 1.0
-        assert _timed(prompt_fence.observation_text, hostile) < 1.0
-    for hostile in ("< " + " " * 200000, "<|" + "a" * 200000, "\uff1c\uff0fkazma" * 50000,
-                    ("\u2010" * 100 + " END") * 2000, "\u200b" * 200000):
-        assert _timed(prompt_fence._sanitize_fence_body, hostile) < 1.0, hostile[:20]
-    # The token table every masker reads (security.token_shapes, 2026-11-15):
-    # each shape starts at a literal or at the start of a run.
-    for hostile in ("1" * 200000, "eyJ" * 70000, "a" * 200000, "sk-" * 70000, "Bearer " * 30000,
-                    "Bearer " + " " * 200000 + "x", "1//0" * 50000, "M" + "a" * 200000 + ".",
-                    "bot1234567:" * 20000, "xapp-" * 40000, "kazma_" * 30000, "A" * 200000):
-        assert _timed(token_shapes.mask_tokens, hostile) < 1.0, hostile[:20]
+    for reader in (prompt_fence.outside_fences, prompt_fence.observation_text):
+        yield reader.__name__, reader, lambda n: opening * n, 20000
+        yield reader.__name__ + " begin", reader, lambda n: (opening + "--- BEGIN OBSERVATION ---\n") * n, 10000
+    sanitize = prompt_fence._sanitize_fence_body
+    yield "dashes", sanitize, lambda n: "-" * n, 200000
+    yield "spaces", sanitize, lambda n: "< " + " " * n, 200000
+    yield "role", sanitize, lambda n: "<|" + "a" * n, 200000
+    yield "fullwidth", sanitize, lambda n: "\uff1c\uff0fkazma" * n, 50000
+    yield "end", sanitize, lambda n: ("\u2010" * 100 + " END") * n, 2000
+    yield "zero width", sanitize, lambda n: "\u200b" * n, 200000
+    for unit, size in (("1", 200000), ("eyJ", 70000), ("a", 200000), ("sk-", 70000), ("Bearer ", 30000),
+                       ("1//0", 50000), ("bot1234567:", 20000), ("xapp-", 40000), ("kazma_", 30000), ("A", 200000)):
+        yield unit, token_shapes.mask_tokens, lambda n, unit=unit: unit * n, size
+    yield "bearer spaces", token_shapes.mask_tokens, lambda n: "Bearer " + " " * n + "x", 200000
+    yield "discord", token_shapes.mask_tokens, lambda n: "M" + "a" * n + ".", 200000
+
+
+def test_hostile_inputs_finish_at_once():
+    cases = list(_hostile_inputs())
+    for _, fn, make, _size in cases:
+        fn(make(1))  # Load dependencies before counting their patterns.
+    with counting():
+        for name, fn, make, _size in cases:
+            # Count at least 600 characters (past twice the repeat bounds)
+            # and four times as many. Keep whole multi-character units.
+            unit = len(make(2)) - len(make(1))
+            small = max(10, (600 + unit - 1) // unit)
+            # The path pattern succeeds on the first /v1/. Only the URL
+            # parser's builtin scans see the rest, so keep their ceiling.
+            assert stays_linear(fn, make, small, flat=name == "paths"), name
+    for name, fn, make, size in cases:
+        if name == "paths":
+            assert _timed(fn, make(size)) < 1.0
+        else:
+            fn(make(size))
 
 
 def _grows_faster_than_linear(fn, make, small: int, factor: int = 2) -> bool:
@@ -209,6 +231,7 @@ def test_control_a_token_shape_without_its_run_start_grows_faster_than_the_input
     scans to the run's end and fails."""
     unanchored = re.compile(r"eyJ[A-Za-z0-9_\-]{8,}+\.eyJ")
     assert _grows_faster_than_linear(lambda s: unanchored.sub("x", s), lambda n: "eyJ" * n, 1500, 4)
+    assert not stays_linear(lambda s: unanchored.sub("x", s), lambda n: "eyJ" * n, 200)
     assert _stays_linear(token_shapes.mask_tokens, lambda n: "eyJ" * n, 1500, 4)
 
 

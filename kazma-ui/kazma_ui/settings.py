@@ -1546,7 +1546,8 @@ class SettingsRouterBuilder:
                     # Public properties (TT-08): this read an attribute the
                     # recorder did not have, the AttributeError was swallowed,
                     # and "Restart required" never cleared after a restart.
-                    effective = int(rec.max_snapshots)
+                    # 0 while it is unread: the next step it saves takes the saved one.
+                    effective = int(rec.max_snapshots) or store.get("max_snapshots")
                     limits = dict(rec.limits)
             except Exception:
                 logger.debug("[Settings] live time-travel cap unavailable", exc_info=True)

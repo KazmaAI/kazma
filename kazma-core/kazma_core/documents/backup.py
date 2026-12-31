@@ -536,6 +536,98 @@ def _inventory_problems(
     return list(dict.fromkeys(problems))
 
 
+def _broken_sources(check: dict[str, Any]) -> set[str]:
+    from .storage import blob_digest
+
+    paths = (rel.replace("\\", "/") for field in ("missing", "corrupt") for rel in check.get(field, ()))
+    return {rel for rel in paths if blob_digest(rel) and "/artifacts/sha256/" not in "/" + rel}
+
+
+def _source_documents(folder: Path, dsn: str, broken: set[str]) -> list:
+    """Read titles only on failure. The Postgres backup holds a dump, not a readable catalog."""
+    from .storage import blob_digest
+
+    digests = sorted({blob_digest(rel) for rel in broken})
+    query = """SELECT DISTINCT d.tenant_id AS tenant, d.id AS doc, d.title, b.sha256 AS sha
+               FROM document_blobs b JOIN document_versions v ON v.source_blob_id=b.id AND v.tenant_id=b.tenant_id
+               JOIN documents d ON d.id=v.document_id AND d.tenant_id=v.tenant_id
+               WHERE d.deleted_at IS NULL AND b.sha256 """
+    if dsn:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(dsn, row_factory=dict_row) as conn, conn.cursor() as cur:
+            cur.execute(query + "= ANY(%s)", (digests,))
+            return cur.fetchall()
+    conn = _open_snapshot(folder / "documents.db")
+    try:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(query + "IN (SELECT value FROM json_each(?))", (json.dumps(digests),)).fetchall()
+    finally:
+        conn.close()
+
+
+#: A damaged original is told once, and again this often while nothing was done: every run keeps a backup more.
+_ORIGINAL_REMIND_S = 7 * 86400.0
+
+
+def _original_alert(report: dict[str, Any], root: Path, dsn: str = "") -> None:
+    """Name each document whose original is broken; say when a backup verifies again. Never fails a backup."""
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        _tell_originals(report, root, dsn)
+    except (ImportError, LookupError, *store_errors()):
+        logger.warning("[documents.backup] the damaged-original alert was not raised", exc_info=True)
+
+
+def _tell_originals(report: dict[str, Any], root: Path, dsn: str) -> None:
+    from kazma_core.observability import outage_pages
+    from kazma_core.observability.alerts import AlertDispatcher
+    from kazma_core.observability.ops_alerts import UNDELIVERED_PREFIX, alert
+    from kazma_core.observability.program_watch import _title
+    from kazma_core.security.approval_args import redact_text, visible_marks
+    from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
+    from kazma_ui.i18n import install_language, t
+
+    from .storage import blob_rels
+
+    lang = install_language()
+    prefix = "backup.original." + hashlib.sha256(str(root).encode()).hexdigest() + "."
+    owed = outage_pages.owed_outage_pages(prefix)
+    if report["ok"]:
+        if owed:
+            alert("backup.documents_verified", _title("backup.documents_verified", lang), severity="info", cooldown_s=0)
+            AlertDispatcher.resolve_alerts_for_subsystem(UNDELIVERED_PREFIX + "backup.document_original")
+            for key in owed:
+                outage_pages.settle_outage_page(key)
+        return
+    broken = _broken_sources(report.get("verification") or {})
+    if not broken:
+        return
+    now, seen = time.time(), set()
+    for row in _source_documents(Path(report["path"]), dsn, broken):
+        if not any((places := object_places(blob_rels, row["tenant"], kind, row["sha"]))
+                   and _held_rel(root, places) in broken
+                   for kind in ("originals", "quarantine")):
+            continue
+        key = prefix + str(row["doc"])
+        report["original_incomplete"] = True
+        told, again = owed.get(key), key in seen
+        seen.add(key)
+        if again or told and now - float(told.get("paged_at") or 0) < _ORIGINAL_REMIND_S:
+            continue
+        title = " ".join((row["title"] or "").split())
+        # A member's title is theirs: the admin reads the number.
+        shown = title and not {"/", "\\"} & set(title) and (not spaces_enforced() or row["tenant"] == OWNER_SPACE_ID)
+        name = visible_marks(redact_text(title if shown else str(row["doc"])))[0][:160]
+        if alert("backup.document_original", _title("backup.document_original", lang),
+                 f"{name}\n{t('backup.document_original.fix', lang)}", severity="warn", cooldown_s=0) is not False:
+            outage_pages.note_outage_page(key, since=told["since"] if told else now)
+    for key in owed.keys() - seen if seen else ():
+        outage_pages.settle_outage_page(key)  # whole again or gone, while another one is still broken
+
+
 def _perform_installed_pg_backup(dest_dir: str | Path | None, *, retention: int) -> dict[str, Any]:
     """The installed Postgres store, through the coordinated backup (F06)."""
     from kazma_core.db.backend import get_database_url
@@ -550,14 +642,15 @@ def _perform_installed_pg_backup(dest_dir: str | Path | None, *, retention: int)
         from kazma_core.paths import backups_dir
 
         dest_dir = backups_dir()
-    report = backup_pg.perform_pg_document_backup(
-        dsn=dsn, storage_root=get_document_storage_root(), dest_dir=dest_dir)
+    root = get_document_storage_root()
+    report = backup_pg.perform_pg_document_backup(dsn=dsn, storage_root=root, dest_dir=dest_dir)
     if report.get("path"):
         # After every run that left a folder, verified or not: one rule for
         # both formats (recheck 5; ``prune_backups``).
         prune_backups(Path(dest_dir), Path(dest_dir).glob("document-pg-*"), retention=retention,
                       verify=backup_pg.verify_pg_document_backup, kind="Postgres document", prefix="document-pg-",
                       published=Path(report["path"]))
+        _original_alert(report, root, dsn)
     return report
 
 
@@ -762,7 +855,9 @@ def perform_document_backup(
             out.name,
             verification["ok"],
         )
-        return {"ok": bool(verification["ok"]), "path": str(out), **manifest}
+        report = {"ok": bool(verification["ok"]), "path": str(out), **manifest}
+        _original_alert(report, root)
+        return report
     except Exception as exc:  # noqa: BLE001 - backup must never crash the worker
         logger.warning("[documents.backup] backup failed: %s", exc, exc_info=True)
         if out is not None and out.name.endswith(".partial"):
@@ -1427,8 +1522,10 @@ def prune_backups(
     if published is not None:
         stale = [p for p in stale if p.name != published.name]
     deleted = sum(1 for folder in stale if _delete_backup(folder))
-    _say_what_is_kept(kind, unknown, [p for p in standing if p not in stale and standing[p] != VERIFIED],
-                      window=window)
+    # Runs that already reported a broken original do not raise a second pile-up alert.
+    unproven = [p for p in standing if p not in stale and standing[p] != VERIFIED
+                and not (checks.get(p, {}).get("recorded_ok") is False and _broken_sources(checks[p]))]
+    _say_what_is_kept(kind, unknown, unproven, window=window)
     if prefix:
         _sweep_leftovers(parent, prefix, moment)
     return deleted

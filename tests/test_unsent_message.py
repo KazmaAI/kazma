@@ -19,10 +19,12 @@ def _check_turn(text, *, limit):
     assert constraints == ([limit] if limit else [])
     assert f"**Hard constraints:** {limit or '(none)'}" in turn.format_working_memory_anchor(active_goal=text, hard_constraints=constraints)
     assert not turn.should_suppress_memory_recall(hard_constraints=constraints)
-    expected = {"no_send": (), "no_email": ("send_file",), "": SEND}[limit] + OTHER
+    expected = {"no_send": (), "send_taken_back": (), "no_email": ("send_file",), "": SEND}[limit] + OTHER
     assert tuple(d["function"]["name"] for d in turn.filter_tools_for_constraints(tools, constraints)) == expected
     for name in SEND + OTHER:
         assert turn.is_tool_allowed_under_constraints(name, constraints) == (name in expected)
+    # A chat message asks first; only an order that is taken back closes it.
+    assert turn.is_tool_allowed_under_constraints("send_message", constraints) == (limit != "send_taken_back")
 
 PAYMENT = "Dear Ali, please send the payment by Monday."
 PAYMENT_AR = "السلام عليكم، لو سمحت أرسل الدفعة قبل الاثنين."
@@ -201,7 +203,7 @@ def test_repeated_mentions_stay_linear(fragment):
     assert turn.parse_hard_constraints(fragment * 1500 + "Never send") == ["no_send"]
 
 
-@pytest.mark.parametrize("limit", ["no_send", "no_email"])
+@pytest.mark.parametrize("limit", ["no_send", "send_taken_back", "no_email"])
 async def test_child_keeps_parent_limit(limit):
     from tests.test_sub_agent import MockGraph, SubAgentManager
 
@@ -213,7 +215,87 @@ async def test_child_keeps_parent_limit(limit):
         turn.reset_active_turn_context(token)
     assert child.invocations[0]["state"].get("hard_constraints") == [limit]
 
-@pytest.mark.parametrize(("limit", "names"), [("no_send", SEND), ("no_email", SEND[1:])])
+# One order and its take-back in one plain line, nothing else: nothing is sent.
+TAKEN_BACK = [
+    ("Send it to Ali. Never mind.", "أرسليه لعلي. لا خلاص"),
+    ("Send the report to Sara. Forget it.", "أرسلي التقرير لسارة. خلاص لا"),
+    ("Email Omar the invoice. Scratch that.", "دزي الملف لعمر. لا، لا"),
+    ("Forward the file to the team. Cancel that.", "أرسل العرض لأحمد. كنسلي الموضوع"),
+    ("Email the receipt to Hassan. Actually, never mind.", "ابعثيها لدانة. لا، خلاص."),
+    ("Send Dana the photos. Sorry, forget it!", "أرسلي الطلب لسارة. آسف، لا خلاص"),
+    ("Please email the form to the bank. On second thought, never mind.", "دزي الرسالة لعمر. خلاص ما أبي"),
+    ("Send Ali's file to Bader. Wait, never mind.", "طرشيها لبدر. انسي الموضوع"),
+    ("Send it to Ali - never mind", "أرسل التقرير إلى خالد. ألغِ الأمر"),
+    ("Send it to Ali, never mind.", "ابعثي العرض لمديري، لا خلاص"),
+    ("Send it to Ali… no, no", "أرسلي الفاتورة لعمر… كنسلي الموضوع"),
+]
+# What is taken back isn't sure, or nothing is. Then the message is read as before.
+STILL_OPEN = [
+    ("Send it to Ali. Never mind the typos.", "أرسليه لعلي ولا تنسي المرفق"),
+    ("Never mind. Send it to Ali.", "لا خلاص. أرسليه لعلي"),
+    ("Send it to Ali. No, wait, send it to Sara.", "أرسليه لعلي. لا، أرسليه لسارة"),
+    # A quote, a dictated text, a second line.
+    ("Send Ali 'never mind' as an answer.", "أرسلي لأحمد «لا خلاص»"),
+    ("Send it to Ali. No, \"use the new PDF\"", "أرسليها لعلي. لا، «النسخة الجديدة»."),
+    ("Send Ali's reply: I'm fine. Sorry, never mind.", "أرسلي لعلي:100 دينار. لا خلاص"),
+    ("Send Ali \"Hi Ali,\nNever mind", "أرسلي لعلي «هلا\nلا خلاص"),
+    ("Send Ali this reply\nNever mind", "أرسلي لعلي هذا الرد\nلا خلاص"),
+    ("Send Ali the invoice. Translate \"hello\", never mind.", "أرسلي الفاتورة لعلي. ترجم «هلا»، لا خلاص."),
+    # A second order that nothing leads.
+    ("Send the photos to mom while you send a copy to dad. Never mind.", "أرسلي الصور لأمي دزي نسخة لأبوي. لا خلاص"),
+    ("Send Ali the invoice send Sara the receipt. Never mind.", "دزي الفاتورة لعلي أرسلي الوصل لسارة. لا خلاص"),
+    # A question or a condition.
+    ("Send it to Ali. Not the draft, no?", "أرسليه لعلي. مو المسودة، لا؟"),
+    ("Send Ali's invoice. Can't we update Sara's sheet too? Never mind.", "أرسل الملف إلى خالد. هل أضيف الجدول؟ لا خلاص."),
+    ("Send it to Ali and if he is busy, never mind.", "أرسليه لعلي وإذا مشغول، لا خلاص"),
+    ("Send it to Ali and if he is busy; never mind.", "أرسليه لعلي وإذا مشغول. لا خلاص"),
+    ("Send the bid by five, otherwise, forget it.", "أرسلي العرض قبل الخميس، وإلا، لا خلاص."),
+    # The first thing is wanted, the last one is taken back.
+    ("Email Ali the invoice and email Sara a copy. Never mind.", "دزي الفاتورة لعلي ودزي نسخة لسارة. لا خلاص"),
+    ("Email Ali the invoice, book a table, cancel that.", "دزي الفاتورة لعلي، حجز المطعم باجر، لا خلاص"),
+    ("Email Ali the invoice. Email Sara a copy too. Never mind.", "دزي الفاتورة لعلي. ودزي نسخة لسارة. لا خلاص"),
+    ("Email the report to Omar. The booking is still open. Cancel that.", "دزي التقرير لعمر. الحجز باقي. كنسل"),
+    ("Send the invoice to Ali but send the receipt to Sara. Never mind.", "دزي الفاتورة لعلي و دزي نسخة لسارة. لا خلاص"),
+    ("Email Ali the invoice or email Sara the receipt. Never mind.", "أرسل الفاتورة إلى علي أو أرسل الإيصال إلى سارة. لا خلاص"),
+    ("Email Ali the invoice, please email Sara too. Never mind.", "أرسل الفاتورة إلى علي ثم أرسل الإيصال إلى سارة. لا خلاص"),
+    ("Send it to Ali as well. Never mind.", "أرسل الفاتورة إلى علي أيضا. لا خلاص"),
+    ("Send Ali the bill, or call him. Never mind.", "دزي الفاتورة لعلي بعدين دزي الإيصال لسارة. لا خلاص"),
+    # The words can be what is sent, or mean a pause, an end or something else.
+    ("Email Ali I can't come. Changed my mind.", "أرسلي لعلي ما أقدر أجي. هونت"),
+    ("Email Ali I can't come, just kidding.", "دزي لعلي إني سافرت، أمزح"),
+    ("Send Ali a note — I found it, never mind.", "دزي للمطعم، كنسل"),
+    ("Send batch one. Stop.", "أرسليه لعلي. خلاص"), ("Send it to Ali. That's all.", "أرسلي العرض للمورد. يكفي"),
+    ("Send Ali the invoice. Cancel it.", "دز التقرير لعلي، بطل!"), ("Reply and send it to Ali, no.", "دزي الإيميل حق علي بدون رسميات، ما يحتاج."),
+]
+
+
+@pytest.mark.parametrize("language", [0, 1], ids=["en", "ar"])
+@pytest.mark.parametrize(("limit", "both"), [*[("send_taken_back", x) for x in TAKEN_BACK], *[("", x) for x in STILL_OPEN]])
+def test_only_one_order_and_its_take_back_sends_nothing(language, limit, both):
+    _check_turn(both[language], limit=limit)
+
+
+@pytest.mark.parametrize(("order", "back"), [("Send it to Ali.", "Never mind."), ("أرسليه لعلي.", "لا خلاص")])
+def test_a_pasted_text_neither_orders_nor_takes_back(order, back):
+    _check_turn(order + "\n" + format_untrusted_block(back, source="document_attachment"), limit="")
+    _check_turn(format_untrusted_block(order, source="document_attachment") + "\n" + back, limit="")
+
+
+@pytest.mark.parametrize("text", [
+    "Don't email it, just message Ali", "Don't send the file, tell Sara it's late", "No Telegram", "Don't send anything",
+    "لا ترسلي الملف، بس خبري سارة", "لا ترسلي إيميل، كلمي علي بالواتساب", "لا ترسلي شي",
+])
+def test_a_stop_leaves_the_chat_message_to_its_question(text):
+    limits = turn.build_turn_working_memory(text)["hard_constraints"]
+    assert limits == ["no_send"] and turn.is_tool_allowed_under_constraints("send_message", limits)
+
+
+@pytest.mark.parametrize("fragment", ["Send it to Ali, ", "no wait sorry ", "send a - ", "أرسليه لعلي، لا "])
+def test_a_long_message_is_read_in_line(fragment):
+    assert stays_linear(turn._taken_back, lambda n: fragment * n, 400)
+
+
+@pytest.mark.parametrize(("limit", "names"), [("no_send", SEND), ("send_taken_back", (*SEND, "send_message")), ("no_email", SEND[1:])])
 async def test_yolo_cannot_restore_blocked_tools(limit, names):
     from kazma_core.agent.graph_tool_worker import tool_worker_node
 
