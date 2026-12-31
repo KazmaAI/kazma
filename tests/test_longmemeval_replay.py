@@ -143,7 +143,7 @@ def test_the_extraction_keeps_each_rounds_reply_and_what_it_was_shown(replay, pr
     assert _jobs(private["extracted"] / "stores" / "replay_q.db") == {"dentist": False, "surgeon": True}
 
 
-def test_a_replay_writes_the_same_store_and_asks_no_model(replay, private):
+def test_a_replay_writes_the_same_store_and_asks_no_model(replay, private, monkeypatch, capsys):
     model = Model()
     first = _extract(replay, private["extracted"], model)
     stats = _replay(replay, private["extracted"], private["replayed"])
@@ -151,10 +151,19 @@ def test_a_replay_writes_the_same_store_and_asks_no_model(replay, private):
     assert {k: stats[k] for k in ("facts", "current", "deep_pass")} == \
         {k: first[k] for k in ("facts", "current", "deep_pass")}
     assert _jobs(private["replayed"] / "stores" / "replay_q.db") == {"dentist": False, "surgeon": True}
+    done, rows = private["replayed"] / "done/replay_q.json", replay.pilot.bench.history_rows(_item())
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", mock.Mock(side_effect=AssertionError))
+    done.write_bytes(b'{"rounds":3,"written_with":{}}')
+    assert all(replay.pilot.check_store(done, r)[0] == {"rounds": 3, "written_with": {}} for r in (rows, []))
+    assert capsys.readouterr().err.count("writer mark") == 1
+    with pytest.raises(replay.pilot.StoreMismatch):
+        replay.pilot.check_store(done, rows, writing=True)
 
 
-def test_unclear_replay_stops(replay, private):
-    source = private["extracted"]
+@pytest.mark.parametrize("keep", ["other.db", "replay_q.db", "replay_q.ops.db-wal"])
+def test_unclear_replay_stops(replay, private, keep):
+    source, target = private["extracted"], private["replayed"]
+    (target / "stores" / keep).write_bytes(b"original")
     _extract(replay, source, Model())
     rounds = replay.read_map(source / "map", "replay_q")
     last = next(e for e in rounds.values() if "replaces" in str(e["content"]))
@@ -162,7 +171,9 @@ def test_unclear_replay_stops(replay, private):
     assert held.pop("day") == ""
     last["held"].append(dict(held, ref="f99"))
     with pytest.raises(ValueError, match="unclear"):
-        _replay(replay, source, private["replayed"], rounds=rounds)
+        _replay(replay, source, target, rounds=rounds)
+    assert {p.name: p.read_bytes() for p in (target / "stores").iterdir()} == {keep: b"original"}
+    assert not (target / "done/replay_q.json").exists()
 
 
 def test_control_a_round_with_no_kept_reply_is_counted_and_not_written(replay, private):

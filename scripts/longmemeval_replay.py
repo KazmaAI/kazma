@@ -44,6 +44,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from anyio import TemporaryDirectory
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import longmemeval_facts_pilot as pilot  # noqa: E402
@@ -108,11 +110,6 @@ def renumber(entry: dict[str, Any], shown: list[dict[str, Any]], conn: Any, tena
                     and same_statement(h["predicate"], old["predicate"]))
 
         day = old.get("day")
-        unclear = "The replacement is unclear because the recording gives no day for repeated facts."
-        same = sorted((h for h in shown if matches(h) and (day is None or day == h.get("day", ""))),
-                      key=lambda h: h["predicate"] != old["predicate"])
-        if day is None and (len(same) > 1 or sum(map(matches, was.values())) > 1):
-            raise ValueError(unclear)
         rows = conn.execute(
             "SELECT id, subject, predicate, predicate_type, object, extraction_method, metadata_json FROM beliefs WHERE "
             "tenant_id = ? AND subject = ? AND object = ? AND valid_until IS NULL AND invalidated_at IS NULL "
@@ -120,16 +117,18 @@ def renumber(entry: dict[str, Any], shown: list[dict[str, Any]], conn: Any, tena
             (tenant_id, old["subject"], old["object"], old["predicate"])).fetchall()
         held = [(r, _held_day(metadata_of(r[6])) if (r[3] or "set") == "set" else "")
                 for r in rows if same_statement(r[2], old["predicate"])]
-        if day is None and len({r[0] for r, _ in held} | {h.get("id") for h in same}) > 1:
-            raise ValueError(unclear)
+        same = sorted((h for h in shown if matches(h) and (day is None or day == h.get("day", ""))),
+                      key=lambda h: h["predicate"] != old["predicate"])
+        if day is None and (len(same) > 1 or sum(map(matches, was.values())) > 1
+                            or len({r[0] for r, _ in held} | {h.get("id") for h in same}) > 1):
+            raise ValueError("The replacement is unclear because the recording gives no day for repeated facts.")
         if same:
             refs[ref] = same[0]["ref"]
             counts["refs_cross_name"] = counts.get("refs_cross_name", 0) + (same[0]["predicate"] != old["predicate"])
             continue
-        found = next((pair for pair in held if day is None or day == pair[1]), None)
-        if found is None:
+        row, held_day = next((pair for pair in held if day is None or day == pair[1]), (None, None))
+        if row is None:
             continue
-        row, held_day = found
         new = f"f{len(shown) + 1}"
         shown.append({"ref": new, "id": row[0], "subject": row[1], "shown": row[1], "predicate": row[2],
                       "predicate_type": row[3] or "set", "object": row[4], "method": row[5], "day": held_day})
@@ -224,14 +223,16 @@ async def replay_question(item: dict[str, Any], rounds: dict[str, dict[str, Any]
                           counts: dict[str, int]) -> dict[str, Any]:
     """*item*'s store written again from *rounds* (its map), as the pilot's
     ``extract`` writes it; its counts."""
+    async with TemporaryDirectory(dir=str(folder / "stores")) as tmp:
+        return await _replay_into(item, rounds, Path(tmp), counts)
+
+
+async def _replay_into(item: dict, rounds: dict, tmp: Path, counts: dict) -> dict:
     from kazma_core.memory import worker_bootstrap
     from kazma_core.memory.belief_extractor import is_filler_turn
 
     qid = str(item["question_id"])
-    db, ops = folder / "stores" / f"{qid}.db", folder / "stores" / f"{qid}.ops.db"
-    for path in (db, ops):
-        for suffix in ("", "-wal", "-shm"):
-            Path(str(path) + suffix).unlink(missing_ok=True)
+    db, ops = tmp / f"{qid}.db", tmp / f"{qid}.ops.db"
     pilot._STORE.set((str(db), str(ops)))
     rows = await asyncio.to_thread(pilot._seed, item, db, ops)
     counts.update(refs_added=0, refs_lost=0, refs_cross_name=0)
@@ -249,17 +250,20 @@ async def replay_question(item: dict[str, Any], rounds: dict[str, dict[str, Any]
         if entry is None or entry.get("content") is None:
             stats["no_reply"] += 1
             continue
-        record = {"entry": entry, "refs": {}}
-        token = _ROUND.set(record)
+        token = _ROUND.set({"entry": entry, "refs": {}})
         try:
             ok = await worker_bootstrap._handle_micro_consolidation({"episode_id": row["id"]})
-            if "error" in record:
-                raise record["error"]
+            if error := (_ROUND.get() or {}).get("error"):
+                raise error
         finally:
             _ROUND.reset(token)
         stats["deep" if ok else "deep_failed"] += 1
     stats.update(await asyncio.to_thread(pilot.store_counts, db))
     stats.update(counts, seconds=round(time.monotonic() - started))
+    for path in (db, ops):
+        for suffix in ("-wal", "-shm"):
+            await asyncio.to_thread((tmp.parent / (path.name + suffix)).unlink, missing_ok=True)
+        await asyncio.to_thread(path.replace, tmp.parent / path.name)
     return stats
 
 

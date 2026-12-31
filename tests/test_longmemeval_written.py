@@ -216,6 +216,10 @@ def test_the_written_store_holds_the_facts_one_summary_and_the_merge(scripts, ma
     assert "fundraiser" in today and "Pottery club spring fundraiser" not in today and shown["summaries"] == 0
     today, _whole, shown = bench.kazma_history(_item(WHEN), rows)
     assert "user attended" not in today and shown["facts"] == 0
+    header = store.parents[1] / "writer.json"
+    header.write_text(json.dumps(dict(json.loads(header.read_bytes()), model="different")), encoding="utf-8")
+    with pytest.raises(written.pilot.StoreMismatch, match="model"):
+        written.checked_written(_item(), made["facts"], store.parents[1] / "done/written_q.json")
 
 
 def test_written_resume(scripts, made, monkeypatch):
