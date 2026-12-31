@@ -543,6 +543,16 @@ def _show_thinking(value: Any) -> bool:
     return shown
 
 
+class _MissingEngine(SettingRejected):
+    """A valid choice that is not set up on this machine."""
+
+    def __init__(self, engine: str) -> None:
+        self.engine = engine
+        super().__init__(
+            "Kazma's container engine is not set up on this machine (kazma setup engine)"
+            if engine == "kazma" else "Docker Desktop is not set up on this machine")
+
+
 def _container_engine(value: Any) -> str:
     """``containers.engine``: ``kazma`` (Kazma's own engine), ``desktop``
     (Docker Desktop) or ``""`` (no choice: the docker CLI's current context).
@@ -554,9 +564,7 @@ def _container_engine(value: Any) -> str:
     if text not in ("", *ENGINE_CHOICES):
         raise SettingRejected(f"containers.engine must be one of {['', *ENGINE_CHOICES]}")
     if text and not engine_installed(text):
-        raise SettingRejected(
-            "Kazma's container engine is not set up on this machine (kazma setup engine)"
-            if text == "kazma" else "Docker Desktop is not set up on this machine")
+        raise _MissingEngine(text)
     return text
 
 
@@ -1001,7 +1009,8 @@ def _other_systems_folder(value: Any) -> bool:
 
 def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object], *,
                          with_passwords: bool | None = None,
-                         missing_folder: Callable[[str, str], None] | None = None):
+                         missing_folder: Callable[[str, str], None] | None = None,
+                         missing_engine: Callable[[str, str], None] | None = None):
     """Apply the Settings rules before the single import write. Retain
     migration rows of other classes intact and never report their values."""
     from kazma_core.config_store import is_vault_ref
@@ -1031,9 +1040,17 @@ def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[s
             if parent is not None:
                 refused(parent)
                 continue
+            # The document reader resolves relative paths, including /docs on Windows.
+            # Only a move treats an absolute path of the other system as unavailable.
+            if missing_folder is not None and base_key(key) == "documents.storage_root" and _other_systems_folder(value):
+                missing_folder(key, value.strip())
+                continue
             try:
                 value, _ = validate_setting(key, value, _moving=moving)
             except SettingRejected as exc:
+                if missing_engine is not None and isinstance(exc, _MissingEngine):
+                    missing_engine(key, exc.engine)
+                    continue
                 if missing_folder is not None and isinstance(exc, _RelativeFolder) and _other_systems_folder(value):
                     missing_folder(key, value.strip())
                     continue

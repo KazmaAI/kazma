@@ -745,6 +745,11 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
         report.warn(f"Skipped {key!r}. The folder {redact_secrets(folder)} belongs to another system. "
                     "Choose a folder in Settings.")
 
+    def missing_engine(key: str, engine: str) -> None:
+        label = "Kazma's engine" if engine == "kazma" else "Docker Desktop"
+        report.warn(f"Skipped {key!r}. {label} is not set up on this computer. "
+                    "Set it up and choose it in Settings.")
+
     paired = bundle.has_file("data/vault.db")
     rows_path = staging / _SETTINGS_ROWS
     try:
@@ -755,7 +760,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
             items = [(str(r["key"]), r["value"], str(r.get("category") or "general"))
                      for r in rows if isinstance(r, dict) and _carried_in_migration(str(r.get("key", "")))]
             n = get_config_store().batch_set(validate_import_rows(
-                items, refused, with_passwords=paired, missing_folder=missing_folder))
+                items, refused, with_passwords=paired, missing_folder=missing_folder, missing_engine=missing_engine))
             left = len(rows) - len(items)
             log(f"  restored {n} settings row(s); {left} row(s) of runtime state and sessions stayed behind")
             return
@@ -770,7 +775,7 @@ def _restore_settings(staging: Path, bundle: Any, report: ImportReport,
                 raise ValueError(f"config.yaml is not readable YAML: {exc}") from exc
             items = [row for row in import_leaves(data) if _carried_in_migration(row[0])]
             n = get_config_store().batch_set(validate_import_rows(
-                items, refused, with_passwords=paired, missing_folder=missing_folder))
+                items, refused, with_passwords=paired, missing_folder=missing_folder, missing_engine=missing_engine))
             log(f"  imported {n} config keys")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         # An error, not a warning: the target would run without the source's
@@ -1348,16 +1353,25 @@ def _restore_document_store(
     staged_tree = staging / "document-store"
     if not staged_db.exists() and not staged_tree.exists():
         return
+    from kazma_core.config_store import get_config_store
     from kazma_core.documents.backup import UNSUPPORTED_SHAPE, installed_document_backends
-    from kazma_core.documents.config import get_document_storage_root
+    from kazma_core.documents.config import _default_storage_root, get_document_storage_root
+    from kazma_core.logging_config import _one_line
     from kazma_core.memory.backup import _backup_one
+    from kazma_core.settings_validation import _other_systems_folder
 
     # The target's catalog decides what goes where (DOC-A7): on Postgres it
     # came with data/postgres.dump and only the content files are put back.
     metadata, jobs = installed_document_backends()
     if metadata == "postgres" and jobs != "postgres":
         raise RuntimeError(UNSUPPORTED_SHAPE)
-    target_root = Path(get_document_storage_root())
+    # A dump bypasses row validation. Check the saved path before the reader
+    # resolves it against the working directory or the current drive.
+    saved_root = None
+    if (staged_data / "postgres.dump").is_file():
+        saved_root = get_config_store().snapshot("documents").get("documents.storage_root")
+    foreign = _other_systems_folder(saved_root)
+    target_root = _default_storage_root() if foreign else Path(get_document_storage_root())
     recovery = report if isinstance(report, ImportReport) else ImportReport()
     _make_folder(target_root, recovery)
 
@@ -1432,6 +1446,13 @@ def _restore_document_store(
             recovery._rollback.callback(_undo_file, journal, saved, recovery)
         journal.unlink(missing_ok=True)
         _log(f"  restored {count} document content file(s)")
+
+    location = _one_line(redact_secrets(str(target_root)))
+    recovery.files_restored.append(f"Documents in {location}")
+    if foreign:
+        recovery.warn(f"Documents are in {location}. The restored documents.storage_root still names "
+                      f"{redact_secrets(saved_root)}. Kazma will find the documents once you clear "
+                      "that setting or set it to the folder shown above.")
 
 
 def _merge_workspaces_into_settings(settings_db: str, workspaces_db: str) -> int:
