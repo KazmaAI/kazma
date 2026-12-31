@@ -17,6 +17,88 @@ def test_research_protocol_in_product_knowledge():
     assert "run_research_pipeline" in pk or "research" in pk.lower()
 
 
+@pytest.mark.parametrize("ask,topic", [
+    ("Research solar panels thoroughly", "solar panels"),
+    ("Please research the cost of home batteries thoroughly.", "the cost of home batteries"),
+    ("Could you research night trains to Paris thoroughly?", "night trains to Paris"),
+    ("Research thoroughly the best time to visit Oman", "the best time to visit Oman"),
+    ("Thoroughly research electric cars", "electric cars"),
+    ("Research the history of Muscat in depth", "the history of Muscat"),
+    ("I read your research and I thoroughly enjoyed it", None),
+    ("The research was thoroughly checked", None),
+    ("Don't research this thoroughly", None),
+    ("He researched it thoroughly", None),
+    ("How does Kazma research thoroughly?", None),
+    ("Research the price of bread", None),
+    ("ابحث عن الألواح الشمسية بعمق", "الألواح الشمسية"),
+    ("ابحث لي عن الألواح الشمسية بالتفصيل", "الألواح الشمسية"),
+    ("ممكن تبحث عن القطارات الليلية إلى باريس بعمق؟", "القطارات الليلية إلى باريس"),
+    ("ابحث بعمق عن أفضل وقت لزيارة عمان", "أفضل وقت لزيارة عمان"),
+    ("لو سمحت ابحث لي عن السيارات الكهربائية بعمق.", "السيارات الكهربائية"),
+    ("ابحث في تاريخ مسقط بالتفصيل", "تاريخ مسقط"),
+    ("قرأت بحثك واستمتعت به كثيرا", None),
+    ("تمت مراجعة البحث بالتفصيل", None),
+    ("لا تبحث في هذا الموضوع بعمق", None),
+    ("ابحث عن طرق تنظيف السجاد بالتفصيل", None),
+    ("كيف تبحث كاظمه بعمق؟", None),
+    ("ابحث عن سعر الخبز", None),
+])
+def test_research_word_order(ask, topic):
+    from kazma_core.agent.intent.heuristics import detect_acts
+    from kazma_core.agent.intent.types import ActKind
+    from kazma_core.agent.research_policy import extract_topic_hint, is_deep_research_intent
+
+    assert is_deep_research_intent(ask) is (topic is not None), ask
+    topics = [act.slots["topic"] for act in detect_acts(ask) if act.kind == ActKind.RESEARCH_DEEP]
+    assert topics == ([] if topic is None else [topic])
+    if topic is not None:
+        assert extract_topic_hint(ask) == topic
+
+
+@pytest.mark.parametrize("ask", [
+    "I want you to thoroughly research electric cars",
+    "I'd like you to research electric cars thoroughly",
+    "Hi Kazma, research thoroughly the new visa rules",
+    "Hello Kazma! Research the new visa rules thoroughly, please",
+    "Go and research thoroughly the best schools in Kuwait",
+    "How about a comprehensive report on solar energy?",
+    "Research solar panels thoroughly and write a summary",
+    "Research solar panels thoroughly. Thanks!",
+    "Deep research on solar panels. No need to research wind power in depth",
+    "Don't do deep research, just write a report on my notes",
+    "ابحث بعمق عن الطاقة الشمسية ولا تبحث عن البطاريات بعمق",
+    "أبيك تبحث بعمق في الألواح الشمسية",
+    "أبيك تبحث لي عن الألواح الشمسية بالتفصيل",
+    "كاظمه، ابحث عن تاريخ الكويت بالتفصيل واكتب لي ملخص",
+    "حلل الموضوع بعمق",
+])
+def test_a_deep_ask_in_other_words(ask):
+    from kazma_core.agent.research_policy import is_deep_research_intent
+
+    assert is_deep_research_intent(ask)
+
+
+@pytest.mark.parametrize("ask", [
+    "Research how to clean a carpet thoroughly",
+    "Research our prices. Read the attached file thoroughly and summarize it",
+    "Research a book that explains physics thoroughly",
+    "What is a research paper?",
+    "Do not do deep research",
+    "ابحث عن سعر المنتج. ثم اقرأ العقد بالتفصيل",
+    "ابحث عن فيديو يشرح البرمجة بالتفصيل",
+    "تنفس بعمق",
+    "بحثت بعمق عن الهجرة أمس",
+    "How does deep research work in Kazma?",
+    "How is the deep research going?",
+    "Do not thoroughly research this, one search is enough",
+    "No need to research thoroughly, just tell me the capital of Kuwait",
+])
+def test_no_deep_ask_in_other_words(ask):
+    from kazma_core.agent.research_policy import is_deep_research_intent
+
+    assert not is_deep_research_intent(ask)
+
+
 def test_deep_intent_and_nudge():
     from kazma_core.agent.research_policy import (
         is_deep_research_intent,
