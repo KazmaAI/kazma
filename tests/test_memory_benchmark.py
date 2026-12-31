@@ -529,19 +529,32 @@ def _probe_turns() -> list[dict]:
     ]
 
 
-@pytest.mark.parametrize(("lang", "city", "job"), [("en", "Rome", "Acme"), ("ar", "روما", "أكمي")])
-def test_named_requires_the_same_find(lang, city, job):
-    turn = dict(id="t", lang=lang, facts=[
+def test_named_found_on_recorded_arabic_x02():
+    # Asking four says "ends" instead of "ended". It names Paris but misses the ending.
+    turn = next(t for t in _turns() if t["id"] == "x02")
+    report = benchmark.run_extraction_benchmark({"version": 4, "turns": [turn]},
+                                                llm_replies=_recording(), pending=_pending())
+    row = report["llm"]["ar"]
+    assert (row["gold_found"], row["gold_named"]) == (4, 5)
+    assert (row["found"], row["named"], row["named_found"]) == (0.8, 1.25, 1.0)
+
+
+@pytest.mark.parametrize(("lang", "city", "job", "text"), [
+    ("en", "Rome", "Acme", "I live in Rome. I work at Acme."),
+    ("ar", "روما", "أكمي", "أسكن في روما. أعمل في أكمي."),
+])
+def test_named_found_requires_the_same_find(lang, city, job, text):
+    turn = dict(id="t", lang=lang, user=text, facts=[
         [dict(subject="user", predicates=["lives_in"], object=city)],
         [dict(subject="user", predicates=["works_at"], object=job)]])
     got = [dict(subject="user", predicate="lives_in", object=city),
            dict(subject="user", predicate="works_at", object=job, ended=True)]
     row = benchmark._score_extraction([turn], {"t": got})[lang]
-    assert (row["found"], row["named"], row["right"]) == (0.5, 1.0, 0.5)
+    assert (row["found"], row["named"], row["named_found"], row["right"]) == (0.5, 2.0, 1.0, 0.5)
     assert (row["kept_listed"], row["recall"], row["precision"]) == (2, 1.0, 1.0)
     got.append(dict(got[1], predicate="unlisted_work", ended=False))
     row = benchmark._score_extraction([turn], {"t": got})[lang]
-    assert row["found"] == 1.0 and row["named"] == 0.5
+    assert (row["found"], row["named"], row["named_found"]) == (1.0, 1.0, 0.5)
 
 
 @pytest.mark.parametrize("name", ["Adel", "عادل"])
@@ -904,7 +917,7 @@ def test_replacement_uses_the_old_spread(monkeypatch):
     old = dict(recording={"sha256": "old"}, spread={"ar": {"found": 0.03, "named": 0.1}},
                events_spread={"en": {"day": 0.02}},
                scores={"llm.ar.found": 0.9, "llm.ar.named": 0.8, "events.en.day": 0.95, "events.ar.whole": 1.0})
-    report = dict(version=4, llm_replay="current", llm_recording=dict(sha256="new", askings=5),
+    report = dict(version=4, llm_replay="current", llm_recording=dict(sha256="new", askings=5, prompt_sha256="p"),
                   llm_spread={"ar": {"found": 0.5}}, events_spread={"en": {"day": 0.5}})
     now = {"llm.ar.found": 0.86, "llm.ar.named": 0.7, "events.en.day": 0.92, "events.ar.whole": 0.99}
     monkeypatch.setattr(benchmark, "run_extraction_benchmark", lambda **kw: report)
@@ -914,7 +927,12 @@ def test_replacement_uses_the_old_spread(monkeypatch):
     assert any(all(x in p for x in ("events.en.day", "0.95", "0.02", "0.92")) for p in problems)
     assert any("events.ar.whole" in p and "no spread" in p for p in problems)
     assert not any("llm.ar.named" in p for p in problems)
-    assert script._extraction_lock(old, fresh=True, new_recording="repeat")[1]
+    for reason in (None, "repeat"):
+        fresh, problems = script._extraction_lock(old, fresh=True, new_recording=reason)
+        assert not problems and "lower" not in fresh["recordings"][-1]
+    same = dict(old, recording=report["llm_recording"])
+    assert not script._extraction_lock(same, fresh=True, new_recording="repeat")[1]
+    assert script._extraction_lock(same, new_recording="repeat")[1]
     for reason, accept in ((" ", "reviewed"), ("repeat", " ")):
         assert script._extraction_lock(old, new_recording=reason, accept_lower=accept)[1]
     part, problems = script._extraction_lock(old, new_recording="repeat", accept_lower="reviewed")

@@ -3331,8 +3331,8 @@ def _extraction_lock(
       recording is locked only on purpose (``--new-recording "why"``), only
       with ``ASKINGS_STANDARD`` askings a turn and finished
       (:func:`_new_recording_problems`), and its scores replace the old ones
-      exactly. A drop beyond the previous recording's spread also requires
-      ``--accept-lower "why"``. Both reasons are kept in the history.
+      exactly. On the same dataset a drop beyond the previous recording's
+      spread also requires ``--accept-lower "why"``. Both reasons are kept in the history.
     * No recording, a prompt it did not answer, or a locked score missing
       from today's run: refused, never a shorter lock.
     * A prompt change waiting for its recording (framework audit part C2)
@@ -3381,14 +3381,14 @@ def _extraction_lock(
         problems.append("the recording now says it answered another prompt than the one locked: a recording "
                         f"is not relabelled; {RECORD_AGAIN}")
     if same:
-        if new_recording:
+        if new_recording and not fresh:
             problems.append("--new-recording: the recording is the one already locked")
         problems += [f"{k}: {now[k]} < {v} on the same recording" for k, v in sorted(was.items())
                      if k.startswith(("llm.", "events.")) and k in now and now[k] < v]
     elif locked or not fresh:
         problems += _new_recording_problems(replies, identity)
-        drops = _recording_drops(old, now)
-        if not new_recording and (not fresh or drops):
+        drops = [] if fresh else _recording_drops(old, now)
+        if not fresh and not new_recording:
             problems.append('the recording changed: use lock --new-recording "why"')
         if drops and not (new_recording and accept_lower):
             problems.extend(drops)

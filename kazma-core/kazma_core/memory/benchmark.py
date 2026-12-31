@@ -1221,12 +1221,15 @@ def sealed_dataset(sealed: dict[str, Any], dataset: dict[str, Any] | None = None
 # * *unwanted*: anything else, and anything the turn says must not be kept
 #   (``avoid``: a sister's job filed as the user's own).
 #
-# Scores per pass and language: ``found`` (the gold facts kept, under any
-# name), ``named`` (of those, the share kept under a listed name, by the
-# same-words rule ``predicates._predicate_key``: the name is what varies
-# between askings, and two names for one fact keep both current), ``right``
-# (the kept facts that are not unwanted) and ``quiet`` (the turns with
-# nothing to keep that kept nothing). Until 2026-11 a fact counted only under
+# Scores per pass and language:
+# * ``found`` is the share of gold facts kept under any name.
+# * ``named`` divides listed matches by finds, also counting a fact whose value wasn't found.
+# * ``named_found`` is the share of finds where the same kept fact has a
+#   listed name under the same-words rule ``predicates._predicate_key``.
+# * ``right`` is the share of kept facts that are not unwanted.
+# * ``quiet`` is the share of turns with nothing to keep that kept nothing.
+#
+# Until 2026-11 a fact counted only under
 # a listed name, so a fact kept under another name was "not found" and
 # "wrong" at once (benchmark audit F1); each row still carries that reading
 # as ``recall`` and ``precision``, ungated, for comparison.
@@ -1561,7 +1564,7 @@ def _value_matches(alt: dict[str, Any], got: dict[str, Any]) -> bool:
 
 def _fact_matches(alternatives: list[dict[str, Any]], got: dict[str, Any]) -> bool:
     """*got* keeps one of the gold fact's alternatives under its subject AND a
-    listed name (the reading before 2026-11, retained for recall and precision)."""
+    listed name (the reading before 2026-11, now the ``named`` score)."""
     return any(_listed_match(alt, got) for alt in alternatives)
 
 
@@ -1594,7 +1597,7 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
     for turn in turns:
         row = by_lang.setdefault(turn["lang"], {
             "turns": 0, "gold": 0, "gold_found": 0, "gold_named": 0, "kept": 0, "kept_unwanted": 0,
-            "gold_listed": 0, "kept_listed": 0, "quiet_turns": 0, "quiet_kept_nothing": 0, "unwanted": [],
+            "gold_named_found": 0, "kept_listed": 0, "quiet_turns": 0, "quiet_kept_nothing": 0, "unwanted": [],
             "gold_unlisted": 0, "unlisted": [],
             **{k: 0 for k in (*_C2_GOLD.values(), *_C2_RIGHT.values())}})
         got = extracted.get(turn["id"], [])
@@ -1617,8 +1620,8 @@ def _score_extraction(turns: list[dict[str, Any]], extracted: dict[str, list[dic
                 continue
             finds = [g for _, g in pairs]
             row["gold_found"] += bool(finds)
-            row["gold_named"] += any(_listed_match(a, g) for a, g in pairs)
-            row["gold_listed"] += any(_fact_matches(alts, g) for g in good)
+            row["gold_named"] += any(_fact_matches(alts, g) for g in good)
+            row["gold_named_found"] += any(_listed_match(a, g) for a, g in pairs)
             if finds and all(_own_name(alts, g) for g in finds):
                 row["gold_unlisted"] += 1
                 row["unlisted"].append(" ".join([f"{turn['id']}:", *(finds[0][k] for k in ("subject", "predicate", "object"))]))
@@ -1672,9 +1675,8 @@ def _score_c2(row: dict[str, Any], gold: list[list[dict[str, Any]]], good: list[
 #: A language row's counts that add up over askings (``turns``, ``gold``,
 #: ``quiet_turns`` and the C2 gold counts are the dataset's, the same in
 #: every asking).
-_ASKING_COUNTS = ("gold_found", "gold_named", "gold_listed", "gold_unlisted", "kept", "kept_unwanted", "kept_listed",
-                  "quiet_kept_nothing",
-                  *_C2_RIGHT.values())
+_ASKING_COUNTS = ("gold_found", "gold_named", "gold_named_found", "gold_unlisted", "kept", "kept_unwanted",
+                  "kept_listed", "quiet_kept_nothing", *_C2_RIGHT.values())
 
 
 def _with_ratios(row: dict[str, Any], askings: int = 1) -> dict[str, Any]:
@@ -1686,11 +1688,12 @@ def _with_ratios(row: dict[str, Any], askings: int = 1) -> dict[str, Any]:
         **row,
         "found": round(found / gold, 4) if gold else 0.0,
         "named": round(row["gold_named"] / found, 4) if found else 1.0,
+        "named_found": round(row["gold_named_found"] / found, 4) if found else 1.0,
         "right": round((kept - row["kept_unwanted"]) / kept, 4) if kept else 1.0,
         "quiet": round(row["quiet_kept_nothing"] / quiet_turns, 4) if quiet_turns else 1.0,
         # The reading before 2026-11 (a fact counts only under a listed
         # name), kept for comparison; not gated.
-        "recall": round(row["gold_listed"] / gold, 4) if gold else 0.0,
+        "recall": round(row["gold_named"] / gold, 4) if gold else 0.0,
         "precision": round(row["kept_listed"] / kept, 4) if kept else 1.0,
     }
     # Part C2's scores, where the language's turns ask them: a gold fact not
@@ -1914,7 +1917,7 @@ def run_extraction_benchmark(
 
 
 #: The extraction scores the lock holds, per pass and language.
-EXTRACTION_SCORES = ("found", "named", "right", "quiet")
+EXTRACTION_SCORES = ("found", "named", "named_found", "right", "quiet")
 
 
 def extraction_rests_on(report: dict[str, Any]) -> dict[str, dict[str, dict[str, int]]]:
@@ -1944,7 +1947,7 @@ def extraction_rests_on(report: dict[str, Any]) -> dict[str, dict[str, dict[str,
 
 def extraction_scores(report: dict[str, Any]) -> dict[str, float]:
     """The extraction scores the lock holds: per pass and language, ``found``,
-    ``named``, ``right`` and ``quiet``; for the event turns, the reply's and
+    ``named``, ``named_found``, ``right`` and ``quiet``; for the event turns, the reply's and
     what is stored after it (``benchmark_events.EVENT_SCORES``)."""
     from kazma_core.memory.benchmark_events import EVENT_SCORES
 
