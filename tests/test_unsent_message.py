@@ -252,6 +252,11 @@ STILL_OPEN = [
     ("Email Ali the invoice, book a table, cancel that.", "دزي الفاتورة لعلي، حجز المطعم باجر، لا خلاص"),
     ("Email Ali the invoice. Email Sara a copy too. Never mind.", "دزي الفاتورة لعلي. ودزي نسخة لسارة. لا خلاص"),
     ("Email the report to Omar. The booking is still open. Cancel that.", "دزي التقرير لعمر. الحجز باقي. كنسل"),
+    ("Send the invoice to Ali but send the receipt to Sara. Never mind.", "دزي الفاتورة لعلي و دزي نسخة لسارة. لا خلاص"),
+    ("Email Ali the invoice or email Sara the receipt. Never mind.", "أرسل الفاتورة إلى علي أو أرسل الإيصال إلى سارة. لا خلاص"),
+    ("Email Ali the invoice, please email Sara too. Never mind.", "أرسل الفاتورة إلى علي ثم أرسل الإيصال إلى سارة. لا خلاص"),
+    ("Send it to Ali as well. Never mind.", "أرسل الفاتورة إلى علي أيضا. لا خلاص"),
+    ("Send Ali the bill, or call him. Never mind.", "دزي الفاتورة لعلي بعدين دزي الإيصال لسارة. لا خلاص"),
     # The words can be what is sent, or mean a pause, an end or something else.
     ("Email Ali I can't come. Changed my mind.", "أرسلي لعلي ما أقدر أجي. هونت"),
     ("Email Ali I can't come, just kidding.", "دزي لعلي إني سافرت، أمزح"),

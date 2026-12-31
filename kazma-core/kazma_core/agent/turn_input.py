@@ -791,7 +791,7 @@ _TAKE_BACK = re.compile(
 )
 _NOT_PLAIN = re.compile(
     r"""[\n"“”«»`‘:：?؟]|(?<!\w)'|'(?!\w)|\b(?:if|when|unless|until|in case|otherwise|or else"""
-    r"|and|also|then|plus|too|و\w+|ف?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
+    r"|and|also|then|plus|too|but|or|as well|و\w*|ثم|[أا]و|[أا]يضا|كمان|كذلك|بعدين|بعدها|ف?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
 
 
 def _taken_back(text: str) -> bool:
@@ -802,7 +802,7 @@ def _taken_back(text: str) -> bool:
     if len(said) == 1:
         said = [*said[0].rpartition(",")[::2]]
     return (len(said) == 2 and "," not in said[0] and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
-            and _SEND_ORDER.search(" ".join(said[0].split())) is not None)
+            and len(_SEND_ORDER.findall(" ".join(said[0].split()))) == 1)
 
 
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
