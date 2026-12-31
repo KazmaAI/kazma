@@ -71,20 +71,25 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
     if name == "file_write":
         from kazma_core.safety.deployment_policy import policy_read_failures
         from kazma_core.tools.text_newlines import encoding_refusal, save_refusal
-        from kazma_core.workspace.path_policy import check_path_access
+        from kazma_core.workspace.path_policy import check_path_access, denied_message
 
         raw, text = str(args.get("path") or ""), str(args.get("content") or "")
         if why := encoding_refusal(args.get("encoding"), text):
             return why.removeprefix("Error: ")
-        if raw and "\ufffd" in text:
+        if raw:
             try:
                 access = check_path_access(raw, "write")
+                if not access.allowed:
+                    return denied_message(raw, "write", result=access)
             except policy_read_failures():
                 logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
                 return None
-            if access.allowed:
+            if "\ufffd" in text:
                 return save_refusal(Path(access.resolved), raw, before_card=True) or None
         return None
+    if name in ("file_append", "file_apply_patch"):
+        # The new file's own text is the tool's to check; where it goes is known now.
+        return file_refusal("file_write", {"path": args.get("path")})
     if name == "document_import":
         return workspace_file(str(args.get("path") or ""))[1]
     if name == "convert_document":

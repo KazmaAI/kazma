@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 #: that runs on the person's own key only, ``spaces.install_paid``).
 PAID_BACKENDS = frozenset({"dall-e", "flux"})
 
+#: The environment variable that holds each paid backend's key.
+_KEYS = {"dall-e": "OPENAI_API_KEY", "flux": "FAL_KEY"}
+
 #: Backends whose service is gone, and what the person is told. Asked for by
 #: name (or by ``KAZMA_IMAGE_PROVIDER``), the tool says this and makes no
 #: call; ``auto`` never picks one.
@@ -58,6 +61,21 @@ def resolve_provider(provider: str | None = None) -> str:
     if p in ("", "auto"):
         return detect_available_provider()
     return p
+
+
+def provider_refusal(provider: str | None = None) -> str | None:
+    """Why the service a call names cannot draw, or None. ``auto`` always
+    can: a missing key was hidden by a picture from the free service, after a
+    card that named another one (live 2027-01-01)."""
+    asked = (provider or "").strip().lower()
+    if resolve_provider(asked) in RETIRED_BACKENDS:
+        return (f"{RETIRED_BACKENDS[resolve_provider(asked)]}. "
+                "Use 'auto', 'pollinations', 'dall-e' (OpenAI) or 'flux' (FAL).")
+    if asked in ("", "auto", "pollinations") or os.getenv(_KEYS.get(asked, "")):
+        return None
+    ready = ["pollinations", *(name for name, key in _KEYS.items() if os.getenv(key) and not _own_keys_only())]
+    why = "has no key on this install" if asked in _KEYS else "is not one Kazma knows"
+    return f"The picture service '{asked[:40]}' {why}: use provider 'auto' or one that is ready ({', '.join(ready)})."
 
 
 def get_backend(provider: str | None = None) -> Any:

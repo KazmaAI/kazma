@@ -82,16 +82,17 @@ def _is_address(source: str) -> bool:
     return bool(_SCHEME.match(lowered))  # http://, https://, ftp://, s3:// ...
 
 
-def _kazma_folders() -> tuple[Path, ...]:
+def _kazma_folders(kinds: tuple[str, ...]) -> tuple[Path, ...]:
     """Folders of images Kazma made or received itself (blocking)."""
     from kazma_core.spaces.files import space_folder
 
     # The bound space's own (Spaces S1-19): never another space's pictures.
-    return tuple(space_folder(kind, create=False).resolve() for kind in ("images", "attachments"))
+    return tuple(space_folder(kind, create=False).resolve() for kind in kinds)
 
 
-def _in_kazma_folder(source: str) -> Path | None:
-    """*source* when it is a file in one of Kazma's own image folders (blocking).
+def in_kazma_folder(source: str, kinds: tuple[str, ...] = ("images", "attachments")) -> Path | None:
+    """*source* when it is a file in one of Kazma's own image folders (blocking):
+    "images", what its tools made, and "attachments", what it received.
 
     Only an absolute path, checked on its text before it is resolved
     (``remote_path_reason``), and resolved strictly so a link cannot point out.
@@ -110,7 +111,7 @@ def _in_kazma_folder(source: str) -> Path | None:
         return None
     if is_kazma_store(resolved):
         return None
-    if any(resolved.is_relative_to(folder) for folder in _kazma_folders()):
+    if any(resolved.is_relative_to(folder) for folder in _kazma_folders(kinds)):
         return resolved
     return None
 
@@ -178,7 +179,7 @@ class DocumentImages:
                 f"Error: the image {source[:200]} is an address, not a file. Save it first with "
                 "download_image(url=...), then name the path it returns; nothing was made."
             )
-        path = await asyncio.to_thread(_in_kazma_folder, source)
+        path = await asyncio.to_thread(in_kazma_folder, source)
         if path is None:
             from kazma_core.agent.tool_scope import resolve_in_scope
 

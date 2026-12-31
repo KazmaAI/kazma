@@ -175,6 +175,24 @@ def _show_refused_steps(state: dict[str, Any], refused: list[ToolResult]) -> Non
         emit_tool_activity("end", name, call_id=call_id, error=reason, thread_id=thread)
 
 
+def _refused(tc: PendingToolCall, content: str) -> ToolResult:
+    """The answer to a call refused before its card."""
+    return ToolResult(tool_call_id=str(tc.get("id") or ""), name=str(tc.get("name") or ""), content=content,
+                      is_error=True, duration_ms=0, outcome="policy")
+
+
+def _refuse_unstartable_calls(
+    pending: list[PendingToolCall], tool_executor: Any,
+) -> tuple[list[PendingToolCall], list[ToolResult]]:
+    """Take out the calls that name no tool or leave out an argument it needs.
+    Asked after the commitment gate, which fills some in (a proposal's text)."""
+    if not hasattr(type(tool_executor), "cannot_start"):
+        return pending, []
+    said = [(tc, tool_executor.cannot_start(str(tc.get("name") or ""), tc.get("arguments"))) for tc in pending]
+    return ([tc for tc, why in said if not why],
+            [_refused(tc, f"{why} Nothing was run, and no approval was asked.") for tc, why in said if why])
+
+
 async def _refuse_unrunnable_calls(
     pending: list[PendingToolCall],
     *,
@@ -199,31 +217,20 @@ async def _refuse_unrunnable_calls(
         return pending, []
     kept: list[PendingToolCall] = []
     refused: list[ToolResult] = []
+    # A folder grant asked for in the same step runs first: it can open the
+    # path a file call names, so that denial is left to the tool.
+    asks_grant = any(tc.get("name") == "request_path_access" for tc in pending)
     for tc in pending:
         name = str(tc.get("name") or "")
         if _severed_by_truncation(tc, truncated):
             logger.warning("[ToolWorker] %s refused before approval: arguments truncated by max_tokens", name)
-            refused.append(ToolResult(
-                tool_call_id=str(tc.get("id") or ""),
-                name=name,
-                content=_severed_call_message(name),
-                is_error=True,
-                duration_ms=0,
-                outcome="policy",
-            ))
+            refused.append(_refused(tc, _severed_call_message(name)))
             continue
         if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
-            if reason:
+            if reason and not (asks_grant and "request_path_access(" in reason):
                 logger.info("[ToolWorker] %s refused before approval: %s", name, words_for_log(reason))
-                refused.append(ToolResult(
-                    tool_call_id=str(tc.get("id") or ""),
-                    name=name,
-                    content=f"Error: {reason} Nothing was run, and no approval was asked.",
-                    is_error=True,
-                    duration_ms=0,
-                    outcome="policy",
-                ))
+                refused.append(_refused(tc, f"Error: {reason} Nothing was run, and no approval was asked."))
                 continue
         kept.append(tc)
     return kept, refused
@@ -1310,7 +1317,8 @@ async def tool_worker_node(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
             choice_words=choice_words,
         )
-        semantic_blocked = [*preflight_refused, *semantic_blocked]
+        pending, unstartable = _refuse_unstartable_calls(pending, tool_executor)
+        semantic_blocked = [*preflight_refused, *semantic_blocked, *unstartable]
 
         # ── HITL: separate safe and danger tools ──────────────────────
         safe_tools: list[PendingToolCall] = []

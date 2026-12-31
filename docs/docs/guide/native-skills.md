@@ -175,7 +175,7 @@ not a native skill — multi-backend via `image_backends/router.py`:
 `OPENAI_API_KEY` is in the environment, else FAL if `FAL_KEY` is, else
 Pollinations. So with an OpenAI or FAL key in your `.env`, pictures cost money;
 `KAZMA_IMAGE_PROVIDER=pollinations` keeps them on the keyless one. `dall-e` or
-`flux` without its key draws with Pollinations. A person who reached their daily
+`flux` without its key is refused, with the ones that are ready. A person who reached their daily
 limit and goes on with their own model key gets Pollinations, and a paid backend
 asked for by name is refused. Output → `kazma-data/images/` (with Spaces on,
 every space but the owner's has its own `images/` folder).

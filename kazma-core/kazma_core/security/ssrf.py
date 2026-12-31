@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 from contextvars import ContextVar
 from typing import Any
@@ -340,7 +341,22 @@ def mail_host_refusal(host: str, port: Any) -> str | None:
     return None
 
 
-def validate_url(url: str, *, block_unresolved: bool = False, allow_private: bool = False) -> tuple[str, ...]:
+#: The start of an address that names a scheme (``file:``, ``data:text/html,``),
+#: a drive (``C:/``) or a path, never ``host:port``.
+_NOT_A_HOST = re.compile(r"[a-z][a-z0-9+.\-]*:(?!\d)|[./\\]", re.IGNORECASE)
+
+
+def web_address(raw: str) -> str:
+    """The address a web tool opens for what was written: ``https://`` before
+    a bare host, else as written (``file:///G:/x.html`` was refused as
+    ``https://file:///G:/x.html``, an address nobody wrote; live 2027-01-01)."""
+    text = str(raw or "").strip()
+    return text if _NOT_A_HOST.match(text) else "https://" + text
+
+
+def validate_url(
+    url: str, *, block_unresolved: bool = False, allow_private: bool = False, look_up: bool = True,
+) -> tuple[str, ...]:
     """Validate that *url* points at a public, externally reachable host.
 
     Args:
@@ -352,6 +368,8 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
         allow_private: When *True*, private/loopback/local addresses are
             permitted (e.g. for LM Studio, Ollama, or other local providers
             the user explicitly configured). Defaults to *False*.
+        look_up: When *False*, only what the text says is judged and no name
+            is resolved: asked before an approval card (``call_preflight``).
 
     Raises:
         SSRFError: If the URL scheme is not http/https, the hostname is a
@@ -366,14 +384,14 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
         raise SSRFError(
-            f"Blocked URL '{url}': only http and https schemes are allowed."
+            f"Blocked URL '{url[:200]}': only http and https schemes are allowed."
         )
 
     host = parsed.hostname
     if not host:
         raise ValueError(f"URL has no hostname: {url}")
 
-    host_lower = host.lower()
+    host_lower = host.lower().rstrip(".")
 
     # When private addresses are explicitly permitted, skip the checks.
     if allow_private:
@@ -383,7 +401,7 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
         raise SSRFError("Blocked URL: embedded credentials are not allowed for public acquisition.")
 
     # Fast textual rejects for common internal hostnames.
-    if host_lower in _INTERNAL_HOSTS:
+    if host_lower in _INTERNAL_HOSTS or host_lower.endswith(".localhost"):
         raise SSRFError(f"Blocked URL '{url}': hostname '{host}' is not allowed.")
     if host_lower.endswith(_UNRESOLVABLE_SUFFIXES):
         raise SSRFError(
@@ -402,6 +420,8 @@ def validate_url(url: str, *, block_unresolved: bool = False, allow_private: boo
                 f"Blocked URL '{url}': host IP '{ip}' is private or reserved."
             )
         return (str(ip),)  # Literal public IP — allowed.
+    if not look_up:
+        return ()
 
     # Resolve the hostname and check every returned address. Blocking on
     # ANY private IP mitigates DNS-rebinding where the first A record is

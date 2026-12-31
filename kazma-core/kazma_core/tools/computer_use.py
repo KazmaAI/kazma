@@ -383,8 +383,9 @@ async def _act(action: ComputerAction, screen: Screen = Screen()) -> str:
             target = (action.url or "").strip()
             if not target:
                 return "Error: navigate needs url"
-            if not target.lower().startswith(("http://", "https://")):
-                target = "https://" + target
+            from kazma_core.security.ssrf import web_address
+
+            target = web_address(target)
             title, body = await _run_sync(_navigate_sync, target)
             return f"title={title} text={(body or '')[:400]}"
         if action.action == "click":

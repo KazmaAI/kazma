@@ -771,22 +771,11 @@ class LocalToolRegistry:
         # Refuse incomplete calls before any card. The old placement below
         # HITL asked the person to approve an invocation that could not run.
         if sig is not None:
-            required = [
-                param.name
-                for param in sig.parameters.values()
-                if param.default is _inspect.Parameter.empty
-                and param.kind in (
-                    _inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    _inspect.Parameter.KEYWORD_ONLY,
-                )
-            ]
-            missing = [param for param in required if param not in arguments]
-            if missing:
-                schema_hint = tool.input_schema or {}
+            incomplete = self.cannot_start(tool_name, arguments)
+            if incomplete:
                 logger.warning(
-                    "Tool '%s' called without required args %s — argument lengths: %s",
+                    "Tool '%s' called without required args — argument lengths: %s",
                     tool_name,
-                    missing,
                     args_for_log(arguments),
                 )
                 await asyncio.to_thread(
@@ -795,18 +784,7 @@ class LocalToolRegistry:
                     arguments,
                     success=False,
                 )
-                return {
-                    "content": (
-                        f"Error: Tool '{tool_name}' was called with missing required "
-                        f"argument(s): {', '.join(missing)}. "
-                        f"Expected parameters: "
-                        f"{json.dumps(schema_hint, ensure_ascii=False)[:800]}. "
-                        "Re-issue the tool call with ALL required arguments as valid JSON."
-                    ),
-                    "is_error": True,
-                    "refused": True,
-                }
-
+                return {"content": incomplete, "is_error": True, "refused": True}
 
         # ── Safety check — gate danger-tier tools (HITL) ───────────
         # Use the async check() so a real bus adapter can post an approval
@@ -1072,6 +1050,23 @@ class LocalToolRegistry:
     def get_tool(self, name: str) -> LocalTool | None:
         """Get a specific tool by name."""
         return self._tools.get(name)
+
+    def cannot_start(self, name: str, arguments: Any) -> str | None:
+        """Why a call of *name* cannot start (an argument it needs is not
+        given), or None. Asked before any card, here and by the chat graph."""
+        tool = self.get_tool(name)
+        try:
+            params = inspect.signature(tool.func).parameters.values() if tool else ()
+        except (ValueError, TypeError):
+            return None
+        given = arguments if isinstance(arguments, dict) else {}
+        missing = [p.name for p in params if p.default is p.empty and p.name not in given
+                   and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+        if not missing:
+            return None
+        return (f"Error: Tool '{name}' was called with missing required argument(s): {', '.join(missing)}. "
+                f"Expected parameters: {json.dumps(tool.input_schema or {}, ensure_ascii=False)[:800]}. "
+                "Re-issue the tool call with ALL required arguments as valid JSON.")
 
     @property
     def tool_count(self) -> int:

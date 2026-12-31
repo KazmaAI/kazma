@@ -75,6 +75,18 @@ def _validate_dimensions(width: int, height: int) -> str | None:
     return None
 
 
+def request_problem(prompt: object, width: object, height: object) -> str | None:
+    """What is wrong with a picture request before any service is asked, or
+    None: the tool's own check, asked before a card too."""
+    text = str(prompt or "").strip()
+    if not text:
+        return "No prompt provided. Please describe the image you want to generate."
+    if len(text) > MAX_PROMPT_CHARS:
+        return f"Prompt too long ({len(text)} chars). Maximum is {MAX_PROMPT_CHARS}."
+    wrong = _validate_dimensions(width, height)  # type: ignore[arg-type]
+    return wrong.removeprefix("Error: ") if wrong else None
+
+
 #: Each picture format the tool saves: its name and its file extension.
 _FORMATS = {"png": ("PNG", "png"), "jpeg": ("JPEG", "jpg"), "gif": ("GIF", "gif"), "webp": ("WebP", "webp")}
 
@@ -181,19 +193,11 @@ async def generate_image(
     Returns:
         Success message with file path and description, or a friendly error.
     """
-    # ── Validate prompt ─────────────────────────────────────────────
-    if not prompt or not prompt.strip():
-        return "Error: No prompt provided. Please describe the image you want to generate."
-
+    # ── Validate the request ────────────────────────────────────────
+    wrong = request_problem(prompt, width, height)
+    if wrong:
+        return f"Error: {wrong}"
     prompt = prompt.strip()
-
-    if len(prompt) > MAX_PROMPT_CHARS:
-        return f"Error: Prompt too long ({len(prompt)} chars). Maximum is {MAX_PROMPT_CHARS}."
-
-    # ── Validate dimensions ─────────────────────────────────────────
-    dim_error = _validate_dimensions(width, height)
-    if dim_error:
-        return dim_error
 
     # ── Determine description ───────────────────────────────────────
     desc = description if description else prompt[:120]
@@ -201,24 +205,24 @@ async def generate_image(
     # ── A turn on the person's own key only (Spaces S2-04) ──────────
     # A paid backend asked by name would use the install's key: refused
     # before anything is made (the card's preflight refuses it first).
+    from kazma_core.agent.tool_refusal import RefusedBeforeEffect
     from kazma_core.spaces.install_paid import own_key_refusal
+    from kazma_core.tools.image_backends.router import RETIRED_BACKENDS, get_backend, provider_refusal, resolve_provider
 
     refused = own_key_refusal("generate_image", {"provider": provider})
     if refused:
-        from kazma_core.agent.tool_refusal import RefusedBeforeEffect
-
         raise RefusedBeforeEffect(refused)
+    refused = provider_refusal(provider)
+    if refused and resolve_provider(provider) in RETIRED_BACKENDS:
+        return f"Error: {refused}"
+    if refused:
+        raise RefusedBeforeEffect(f"Error: {refused}")
 
     # ── Resolve backend ─────────────────────────────────────────────
     try:
-        from kazma_core.tools.image_backends.router import RETIRED_BACKENDS, get_backend, resolve_provider
-
-        retired = RETIRED_BACKENDS.get(resolve_provider(provider))
-        if retired:
-            return f"Error: {retired}. Use 'auto', 'pollinations', 'dall-e' (OpenAI) or 'flux' (FAL)."
         backend = get_backend(provider)
-        # The backend that draws: a paid one without its key, or in a turn
-        # on the person's own key, hands over to the keyless one.
+        # The backend that draws: the install's own choice without its key,
+        # or in a turn on the person's own key, hands over to the keyless one.
         drew = getattr(type(backend), "name", "")
         chosen = drew if isinstance(drew, str) and drew else resolve_provider(provider)
     except Exception as exc:  # noqa: BLE001

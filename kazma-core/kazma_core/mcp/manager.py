@@ -2562,6 +2562,14 @@ class UnifiedToolExecutor:
     # ── Unified execution ───────────────────────────────────────────
 
     @chaos_injection(InjectionTarget.TOOL_EXECUTOR)
+    def cannot_start(self, name: str, arguments: Any) -> str | None:
+        """Why a call of *name* cannot start, or None (the chat graph asks before its card)."""
+        if self._local is not None and self._local.get_tool(name) is not None:
+            return self._local.cannot_start(name, arguments)
+        if isinstance(self._mcp, AsyncMCPManager) and not self._mcp.get_server_for_tool(name):
+            return f"Error: There is no tool named '{name[:80]}'."
+        return None
+
     async def execute(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute a tool by name, routing to local or MCP.
 
