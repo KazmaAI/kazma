@@ -101,7 +101,7 @@ READS = frozenset({
     "_admin_hint",
     # The line a search adds when part of it could not run: reads the
     # result's own ``partial`` flag, writes nothing.
-    "_kb_partial_note",
+    "_kb_partial_note", "knowledge_excerpt", "fence_safe",  # ... and cut and fence the text of a hit
 })
 
 #: Branches that act and are open to any allowed sender, with why.
