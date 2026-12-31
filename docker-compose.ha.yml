@@ -117,8 +117,7 @@ services:
     restart: unless-stopped
 
 networks:
-  # nginx and Kazma alone. If you use 10.231.77.0/29 already, change it here
-  # and in the three addresses above.
+  # nginx and Kazma alone. In use on your network? Change it and the three addresses above.
   edge:
     ipam:
       config:

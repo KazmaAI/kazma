@@ -11,6 +11,7 @@ from kazma_core import llm_gateway
 from kazma_core.llm_provider import LLMConfig, LLMProvider
 from kazma_core.memory.local_model import _local_ref
 from kazma_core.provider_check import credentials_problem
+from kazma_core.provider_setup import rows_at
 from kazma_core.runtime.live_llm import url_is_cloud, url_is_local, url_needs_no_key
 from kazma_core.url_utils import url_is_this_pc
 from kazma_ui import health
@@ -71,6 +72,9 @@ def test_a_rented_server_needs_no_key_and_is_not_on_the_network(url):
     assert url_needs_no_key(url) and not url_is_cloud(url) and not url_is_local(url) and not url_is_this_pc(url)
     assert credentials_problem(None, {"name": "mine", "base_url": url}) is None
     assert LLMProvider(LLMConfig(base_url=url, api_key="")).config.api_key == "not-needed"
+    row = {"name": "mine", "base_url": url, "enabled": True}
+    pages = SimpleNamespace(list_providers=lambda: [row], get_active_profile=dict, resolve_provider_credentials=lambda _: (url, ""))
+    assert [r["local"] for r in rows_at(pages, dict(row, name="new"))] == [True]  # its setup asks for no key
 
 
 @pytest.mark.parametrize("url,local", [
