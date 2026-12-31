@@ -685,7 +685,6 @@ def _carried_in_migration(key: str) -> bool:
     journals, boot stamps -- and browser sessions never do.
     """
     from kazma_core.settings_restore import RUNTIME, classify
-
     from kazma_core.settings_validation import base_key
 
     if base_key(key).startswith(_NEVER_CARRIED):
