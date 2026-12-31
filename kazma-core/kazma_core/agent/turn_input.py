@@ -567,7 +567,7 @@ def latest_turn_priority_note(
 WORKING_MEMORY_MARKER = "[KAZMA_WORKING_MEMORY]"
 
 # Constraint tags placed into SupervisorState.hard_constraints at iter 0.
-SEND_LIMITS = frozenset({"no_send", "no_email"})
+SEND_LIMITS = frozenset({"no_send", "send_taken_back", "no_email"})
 AUDIT_ONLY_CONSTRAINTS = frozenset(
     {
         "audit_only",
@@ -748,6 +748,11 @@ _SEND_ORDER = re.compile(
     r"|" + _SEND_LEAD + r"(?:ممكن|[أا]بي[كج]|[أا]بغا?[كج]|[أا]ريدك(?: [أا]ن)?|تقدر(?:ين)?) ت(?:رسل|دز|طرش|بعث|بعت))"
     r"(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
 )
+#: Every word that can order a send, with or without what leads it: two of them are more than one order.
+_SEND_VERB = re.compile(
+    r"\b(?:send|forward|e-?mail(?= (?!to\b|for\b|draft\b|about\b)\w))\b"
+    r"|\b[وف]?(?:[أا]رسل|دز|طرش|[إا]بعث|[إا]بعت|ت(?:رسل|دز|طرش|بعث|بعت))(?:ي|ين|وا)?(?:ه|ها|هم|لي|له|لها)?\b"
+)
 #: Where what a stop is about ends.
 _SEND_STOP = re.compile(
     r"[.,،!?؟:;؛…()\n]|\s[-–—]|\b(?:until|unless|before|because|since|and|but|قبل|لين|حتى|لأن|لان|بس|إلا إذا|الا اذا)\b"
@@ -777,6 +782,32 @@ _SEND_ASKED = re.compile(
 def _bare(words: str) -> set[str]:
     """The words of *words*, an Arabic "to" and "the" written onto them left out."""
     return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
+
+
+# One order to send and its take-back, nothing else in the message: "Send it to Ali. Never mind." A plain line
+# only, with no "and" or comma in the order: with more in it, it stays open what is taken back, and the model reads that. The words speak to Kazma:
+# "I changed my mind" or «هونت» can be what is to be sent, "خلاص", "stop" or "cancel it" can mean something else.
+_TAKE_BACK = re.compile(
+    r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|stop|hold on|on second thought"
+    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا|خلاص),? ){0,3}"
+    r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel that|no,? no"
+    r"|لا,? لا|لا,? خلاص|خلاص,? لا|(?:لا|خلاص),? ما ?[أا]بي"
+    r"|(?:كنسلي?|[أاإ]?لغي?|[أاإ]نس[يى]?) (?:الموضوع|ال[أا]مر))"
+)
+_NOT_PLAIN = re.compile(
+    r"""[\n"“”«»`‘:：?؟]|(?<!\w)'|'(?!\w)|\b(?:if|when|unless|until|in case|otherwise|or else"""
+    r"|and|also|then|plus|too|but|or|as well|و\w*|ثم|[أا]و|[أا]يضا|كمان|كذلك|بعدين|بعدها|ف?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
+
+
+def _taken_back(text: str) -> bool:
+    text = re.sub(r"[—–]|\s-\s", ", ", text.strip()).replace("،", ",")
+    if text.endswith(",") or _NOT_PLAIN.search(text):
+        return False
+    said = [part for part in (part.strip(" ,") for part in re.split(r"[.!;؛…]+", text)) if part]
+    if len(said) == 1:
+        said = [*said[0].rpartition(",")[::2]]
+    return (len(said) == 2 and "," not in said[0] and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
+            and _SEND_ORDER.search(" ".join(said[0].split())) is not None and len(_SEND_VERB.findall(said[0])) == 1)
 
 
 _SEND_HERE = re.compile(r"\b(?:me|here|in (?:the|this) chat|[أاإ]?(?:رسل|دز|طرش|بعث|بعت)ي?لي|لي|هني|هنا|بالمحادثة)\b")
@@ -816,6 +847,7 @@ def _send_limit(text: str) -> str:
     text = outside_fences(text)
     # The apostrophe in "don't" does not end a single-quoted example.
     text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
+    taken_back = _taken_back(text)
     text = _SEND_EXAMPLE.sub(" … ", text)
     ordered = None
     here = False
@@ -845,6 +877,8 @@ def _send_limit(text: str) -> str:
         if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
                 ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
             return "no_send"
+    if taken_back:
+        return "send_taken_back"
     if ordered is None or ordered:
         return ""
     return "no_email" if here else "no_send"
@@ -1389,7 +1423,9 @@ def is_tool_allowed_under_constraints(
         return False
     if n in ("send_email", "email_send") and cons.intersection(SEND_LIMITS):
         return False
-    if n == "send_file" and "no_send" in cons:
+    if n == "send_file" and cons.intersection(("no_send", "send_taken_back")):
+        return False
+    if n == "send_message" and "send_taken_back" in cons:
         return False
     if _is_write_execute_tool(n) and cons.intersection(
         {"audit_only", "read_only", "no_code_change", "no_writes"}
