@@ -468,7 +468,7 @@ def build_user_content(
                         excerpt, total, encoding = preview
                         text_parts.append(
                             f"[Attached: {_stub_name(att, path)} — showing {len(excerpt):,} of "
-                            f"{total:,} characters{' (UTF-16)' if encoding == 'utf-16' else ''}.]"
+                            f"{count_noun(total, 'character')}{' (UTF-16)' if encoding == 'utf-16' else ''}.]"
                         )
                         text_parts.append(format_untrusted_block(excerpt, source="document_attachment"))
                         text_parts.append(f"[Full document at: {path} — use file_read for complete content]")
