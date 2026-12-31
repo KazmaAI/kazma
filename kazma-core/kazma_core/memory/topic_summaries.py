@@ -69,8 +69,9 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kazma_core.memory.episode_text import BARE_SOURCES, labelled, read_metadata, speakers
+from kazma_core.memory.episode_text import BARE_SOURCES, read_metadata, speakers
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
+from kazma_core.memory.limits import turn_key
 from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
@@ -241,11 +242,11 @@ class _Turn:
     local_model: str = ""
     source: str = "dual_write_mirror"
     outside: bool = False
-    copies: list[str] = field(default_factory=list)
+    sources: list[str] = field(init=False)
 
-    @property
-    def sources(self) -> list[str]:
-        return [self.id, *self.copies]
+    def __post_init__(self) -> None:
+        # Roll-ups count the first row's chat even if a later copy supplies the local model.
+        self.sources = [self.id]
 
     def who(self) -> tuple[str, str] | None:
         return None if self.note else speakers({"source": self.source}, self.author)
@@ -259,7 +260,9 @@ class _Grouping:
     bar: float | None = None
 
 
-def _chat_copies(rows: list[sqlite3.Row], metadata: dict[str, dict]) -> dict[str, str]:
+def _chat_copies(
+    rows: list[sqlite3.Row], metadata: dict[str, dict], saved: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, str]:
     """Episode id -> common episode of this turn. A note or worker result
     can carry the id of the turn that produced it without being that turn."""
     from kazma_core.memory.chat_history import chat_ids
@@ -279,34 +282,27 @@ def _chat_copies(rows: list[sqlite3.Row], metadata: dict[str, dict]) -> dict[str
             first = by_uid.setdefault(uid, eid)
             if first != eid:
                 copies[eid] = first
-                continue
-        if meta["source"] in ("dual_write_mirror", "turn_reconcile") and row["session_id"]:
+        elif (meta["source"] in ("dual_write_mirror", "turn_reconcile")
+              and row["session_id"] and (row["turn_number"] or 0) > 0):
             candidates.append(row)
 
-    if all(turn_uid_of(metadata[r["id"]]) for r in candidates):
+    if not candidates:
         return copies
-    chats = chat_ids(r["session_id"] for r in candidates)
-    # Reconcile dates the question, consolidator.remember_turn the close.
-    # There is no hard duration bound. Use the shorter reconcile grace
-    # (_LEAVING_SETTLE_S, 60 seconds) exclusively, and pair writers once.
-    from kazma_core.memory.turn_reconcile import _LEAVING_SETTLE_S
-
-    pending = {}
-    for row in sorted(candidates, key=lambda r: (r["created_at"], metadata[r["id"]]["source"] != "turn_reconcile")):
+    saved = saved or {}
+    chats = chat_ids(r["session_id"] for r in candidates if r["id"] not in saved)
+    # Reconcile dates the question, remember_turn the close, with no time bound.
+    # Their user-row counts can diverge after a steer or trim. Never guess then.
+    live, recovered = {}, {}
+    for row in candidates:
         eid = row["id"]
         meta = metadata[eid]
-        key = (chats.get(row["session_id"], row["session_id"]), str(meta.get("said_by") or ""),
-               row["user_text"], row["assistant_text"])
-        if meta["source"] == "turn_reconcile":
-            pending[key] = row
-        elif (other := pending.pop(key, None)) is not None:
-            if row["created_at"] - other["created_at"] >= _LEAVING_SETTLE_S:
-                continue
-            # Point the id-less row at its twin, never join two known ids.
-            if not turn_uid_of(metadata[other["id"]]):
-                copies[other["id"]] = eid
-            elif not turn_uid_of(meta):
-                copies[eid] = other["id"]
+        chat = saved.get(eid) or chats.get(row["session_id"], row["session_id"])
+        key = (chat, str(meta.get("said_by") or ""), row["turn_number"],
+               turn_key(row["user_text"]), turn_key(row["assistant_text"]))
+        writer = recovered if meta["source"] == "turn_reconcile" else live
+        writer.setdefault(key, []).append(eid)
+    for key in live.keys() & recovered.keys():
+        copies.update(zip(recovered[key], live[key], strict=False))
     return copies
 
 
@@ -325,7 +321,7 @@ def _load_turns(
     from kazma_core.memory.vector_engine import RECALLABLE_TIERS
 
     sql = (
-        "SELECT id, session_id, created_at, user_text, assistant_text, summary_text, "
+        "SELECT id, session_id, turn_number, created_at, user_text, assistant_text, summary_text, "
         "embedding, embedding_model_version, metadata_json, local_model FROM episodes "
         f"WHERE tenant_id = ? AND tier IN ({','.join('?' for _ in RECALLABLE_TIERS)})"
     )
@@ -351,14 +347,15 @@ def _load_turns(
     rows = conn.execute(sql, params).fetchall()
     copies = _legacy_copies(conn, tenant_id, rows)
     metadata = {r["id"]: read_metadata(r["metadata_json"]) for r in rows}
-    twins = _chat_copies(rows, metadata)
-    # Check against the rows actually loaded. The chat store may no longer
-    # know the aliases, or a forget may have taken only one of the pair.
+    # A forget may have taken only one copy. For intact pairs trust the saved
+    # chat association (aliases can disappear), but recheck the turn identity.
+    saved = {}
     for group in saved_twins:
         if not all(eid in metadata for eid in group):
             copies.update(group)
         else:
-            twins.update(dict.fromkeys(group, group[0]))
+            saved.update(dict.fromkeys(group, tuple(group)))
+    twins = _chat_copies(rows, metadata, saved)
     for row in rows:
         if row["id"] in copies:
             continue
@@ -380,12 +377,10 @@ def _load_turns(
         if key in seen:
             kept = seen[key]
             kept.outside |= outside
+            kept.sources.append(str(row["id"]))
             # Keep the marked source even when its unmarked copy sorted first.
             if row["local_model"] and not kept.local_model:
-                kept.copies.append(kept.id)
                 kept.id, kept.local_model = str(row["id"]), row["local_model"]
-            else:
-                kept.copies.append(str(row["id"]))
             continue
         vector = None
         if row["embedding"] and (not row["embedding_model_version"] or not model
@@ -571,7 +566,7 @@ def _render(turn: _Turn, zone: Any = None) -> str:
     question = _clip(turn.question, _QUESTION_CHARS)
     answer = _clip(turn.answer, _ANSWER_CHARS)
     if who := turn.who():
-        return f"[{when}] " + labelled(question, answer, who, between="\n")
+        return f"[{when}] {who[0]}: {question}" + (f"\n{who[1]}: {answer}" if answer else "")
     source = turn.source
     if turn.note:
         label = "Note Kazma saved"
@@ -838,9 +833,9 @@ _PAUSED = ""  # Summary IDs are nonempty. None means the source changed.
 
 
 def _source_metadata(turns: list[_Turn]) -> str:
-    """Keep only ids, so a forget of either copy excludes both on rebuild,
-    even if one predates turn ids and the ledger cannot link the pair."""
-    twins = [t.sources for t in turns if t.copies]
+    """Keep only ids, so forgetting either copy excludes both on rebuild
+    even when the chat store no longer links the two session keys."""
+    twins = [t.sources for t in turns if len(t.sources) > 1]
     return json.dumps({"version": _VERSION, "local_model": _mark(turns), **({"twins": twins} if twins else {})})
 
 

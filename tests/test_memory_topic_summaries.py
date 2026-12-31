@@ -331,6 +331,7 @@ def test_weekly_copies(mem, monkeypatch, question, answer, _note):
     turns = _shared_week(mem)
     assert _ids(turns) == {"recovered", "other-chat", "other-member", "a-minute-later", "first", "second"}
     assert ts._mark(turns) == "home:alpha"
+    assert ["live", "recovered"] in json.loads(ts._source_metadata(turns))["twins"]
 
 
 def test_weekly_ten_thanks(mem):
@@ -339,16 +340,55 @@ def test_weekly_ten_thanks(mem):
     assert len(_shared_week(mem)) == 10
 
 
+@pytest.mark.parametrize("delay", [300, 10800])
+def test_weekly_long_turn(mem, delay):
+    for i in range(3):
+        _turn(mem, f"live{i}", chat="c", n=i + 1, question=f"Library registration {i}",
+              at=WEEK_START + delay + i)
+    _turn(mem, "twin", chat="c", n=1, question="Library registration 0", at=WEEK_START,
+          meta={"source": "turn_reconcile"})
+    turns = _shared_week(mem)
+    assert not ts._topic_groups(turns, min_turns=4, bar=None).groups
+    assert len(turns) == 3
+    assert ts._messages(turns, WEEK_KEY, WEEK_START)[1]["content"].count("Library registration 0") == 1
+
+
+@pytest.mark.parametrize("question,answer,_note", _EVENTS)
+@pytest.mark.parametrize("number,uid", [(1, "new"), (2, ""), (0, "")])
+def test_weekly_separate_turns(mem, question, answer, _note, number, uid):
+    _turn(mem, "old", chat="c", n=1 if number else 0, question=question, answer=answer, at=WEEK_START,
+          meta={"source": "turn_reconcile"})
+    _turn(mem, "later", chat="c", n=number, question=question, answer=answer, at=WEEK_START + 30,
+          meta={"source": "dual_write_mirror", "turn_uid": uid})
+    assert len(_shared_week(mem)) == 2
+    # A rebuild may have a pairing saved by the former time-based rule.
+    ids = ["old", "later"]
+    assert len(ts._load_turns(mem.db, "default", ids=ids, saved_twins=[ids])) == 2
+
+
+def test_weekly_turn_keys(mem):
+    question, answer = "q" * 4000, "a" * 4000
+    _turn(mem, "live", chat="c", n=1, question=question, answer=answer)
+    for eid, q, a in [("copy", question, answer), ("ask", "different", answer), ("reply", question, "different")]:
+        _turn(mem, eid, chat="c", n=1, question=q + " more", answer=a + " more", meta={"source": "turn_reconcile"})
+    turns = _shared_week(mem)
+    assert sorted(sorted(t.sources) for t in turns) == [["ask"], ["copy", "live"], ["reply"]]
+
+
 @pytest.mark.parametrize("during", [True, False])
-def test_weekly_forget_copy(mem, during):
+@pytest.mark.parametrize("delay", [0, 300, 10800])
+def test_weekly_forget_copy(mem, monkeypatch, during, delay):
     from kazma_core.memory.forget import forget_episode
 
+    monkeypatch.setattr("kazma_core.memory.chat_history.chat_ids", lambda keys: {"thread": "c"})
     for i in range(5):
         _turn(mem, f"live{i}", chat="c", n=i + 1, question=f"Library registration {i}",
-              meta={"source": "dual_write_mirror", "turn_uid": f"u{i}"})
-    _turn(mem, "twin", chat="c", n=1, question="Library registration 0", meta={"source": "turn_reconcile"})
+              at=WEEK_START + delay + i, meta={"source": "dual_write_mirror", "turn_uid": "" if delay else f"u{i}"})
+    _turn(mem, "twin", chat="thread", n=1, question="Library registration 0", at=WEEK_START,
+          meta={"source": "turn_reconcile", "turn_uid": "" if delay else "u0"})
     turns = ts._load_turns(mem.db, "default", start=WEEK_START, end=WEEK_END)
-    assert len(turns) == 5 and "twin" not in _ids(turns)
+    # The chat can disappear before the forget. Only the summary still knows the pair.
+    monkeypatch.setattr("kazma_core.memory.chat_history.chat_ids", lambda keys: {})
     if during:
         assert forget_episode("twin", tenant_id="default")["ok"]
     sid = ts._store(mem.db, tenant_id="default", period_key=WEEK_KEY, start=WEEK_START, end=WEEK_END,
@@ -356,12 +396,22 @@ def test_weekly_forget_copy(mem, during):
     if during:
         assert sid is None
     else:
-        assert forget_episode("twin", tenant_id="default")["summaries_emptied"] == 1
+        assert forget_episode("live0" if delay else "twin", tenant_id="default")["summaries_emptied"] == 1
     row, = _summaries(mem, "rebuild")
     calls = []
     assert _run(ts.rebuild_summary(row["id"], chat=_fake_chat(calls)))
     assert "Library registration 0" not in calls[0][1]["content"]
     assert _sources(mem, row["id"]) == {f"live{i}" for i in range(1, 5)}
+    assert len(turns) == 5 and "twin" not in _ids(turns)
+
+
+@pytest.mark.parametrize("_question,answer,_note", _EVENTS)
+def test_weekly_answer_only(_question, answer, _note):
+    turn = ts._Turn("one", "c", WEEK_START, "", answer)
+    when = ts._dt.datetime.fromtimestamp(WEEK_START, ts.memory_zone()).strftime("%a %b %d %H:%M")
+    assert ts._render(turn).encode() == f"[{when}] User: \nAssistant: {answer}".encode()
+    turn.source = "swarm_result"
+    assert ts._render(turn) == f"[{when}] Kazma stored (swarm result): {answer}"
 
 
 def test_weekly_plain_prompt(mem):

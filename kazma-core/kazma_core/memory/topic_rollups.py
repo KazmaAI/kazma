@@ -718,11 +718,16 @@ def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[
             return False  # forgotten or retired meanwhile
         # Its parts are the ones it was written from; its sources their turns.
         _set_parts(conn, rollup_id, sorted(ids))
+        # Keep all links for forgetting, but count only the row shown in each weekly turn.
         counts = conn.execute(
-            "SELECT COUNT(DISTINCT src.episode_id), MIN(e.created_at), MAX(e.created_at), "
-            "COUNT(DISTINCT e.session_id) FROM memory_summary_sources src "
+            "WITH copies AS (SELECT DISTINCT member.value AS id FROM memory_summary_parts p "
+            "JOIN memory_summaries s ON s.id = p.part_id, json_each(s.metadata_json, '$.twins') twins, "
+            "json_each(twins.value) member WHERE p.rollup_id = ? AND s.tenant_id = ? AND member.key > 0) "
+            "SELECT COUNT(*) FILTER (WHERE c.id IS NULL), MIN(e.created_at), MAX(e.created_at), "
+            "COUNT(DISTINCT e.session_id) FILTER (WHERE c.id IS NULL) FROM memory_summary_sources src "
             "JOIN episodes e ON e.id = src.episode_id AND e.tenant_id = ? "
-            "WHERE src.summary_id = ?", (tenant_id, rollup_id)).fetchone()
+            "LEFT JOIN copies c ON c.id = src.episode_id "
+            "WHERE src.summary_id = ?", (rollup_id, tenant_id, tenant_id, rollup_id)).fetchone()
         conn.execute(
             "UPDATE memory_summaries SET turn_count = ?, first_turn_at = ?, last_turn_at = ?, chat_count = ? "
             "WHERE id = ? AND tenant_id = ?",
