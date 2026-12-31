@@ -14,7 +14,10 @@ backed up on each call.
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -214,8 +217,6 @@ def _bring_schema_up_to_date(path: Path) -> None:
     cycle restored such a copy and the forget catch-up failed on a missing
     ``memory_forget_applied`` (2026-10-15).
     """
-    import sqlite3
-
     from kazma_core.memory.schema_v2 import ensure_primary_schema
 
     conn = sqlite3.connect(str(path), timeout=30)
@@ -282,7 +283,6 @@ def memory_backup_path(name: str) -> Path | None:
 def _memory_backup_bytes(path: Path, *, whole: bool = False) -> int:
     """Size of the SQLite pages to copy, or zero for an unreadable or unrelated file.
     With *whole*, zero for a damaged page too (every page is read)."""
-    import sqlite3
     from contextlib import closing
     from kazma_core.db.sqlite_session import connect_read_only
 
@@ -302,6 +302,14 @@ class ForgetsPending(RuntimeError):
     def __init__(self, pending: int) -> None:
         self.pending = pending
         super().__init__(f"Memory restore refused with {pending} forgets pending")
+
+
+class RestoreNeedsSpace(OSError):
+    """The drive has no room for the private copy: nothing was restored."""
+
+    def __init__(self, needed: int) -> None:
+        self.needed = needed
+        super().__init__(errno.ENOSPC, f"Memory restore needs {needed} free bytes")
 
 
 #: One restore at a time: they share the private copy's folder.
@@ -345,25 +353,33 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> int:
     """Bring *src* up to date in a private copy, forgets first, then put it over *live*
     in one step. Raises :class:`ForgetsPending`, *live* untouched, while one still waits.
     The copy has a folder of its own, so that SQLite's side files are private too."""
-    import sqlite3
     from contextlib import closing
 
     from kazma_core.config_store import apply_sqlite_pragmas
     from kazma_core.data_folder import _free_bytes
     from kazma_core.db.sqlite_snapshot import snapshot_copy
     from kazma_core.memory import forget
-    from kazma_core.security.file_access import create_private, restrict_to_owner
+    from kazma_core.security.file_access import restrict_to_owner
 
     folder = _private_folder()
     stage = folder / "memory_state.db"
     with _restore_lock:
         _remove_private_copy(folder)
         if any((free := _free_bytes(path)) is not None and free < needed for path in {folder.parent, live.parent}):
-            raise OSError("Insufficient space for a private memory copy")
+            raise OSError(errno.ENOSPC, "Insufficient space for a private memory copy")
         folder.mkdir(mode=0o700)
         try:
-            if not restrict_to_owner(folder) or not create_private(stage):
-                raise PermissionError("Cannot make a private memory copy")
+            # A mounted Windows folder or exFAT takes the file and can't make it private.
+            for path in (folder, stage):
+                if path == stage:
+                    os.close(os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                try:
+                    restricted = restrict_to_owner(path)
+                except OSError:
+                    restricted = False
+                if not restricted:
+                    logger.warning("[memory] could not restrict the restore %s to this account",
+                                   "folder" if path == folder else "file")
             snapshot_copy(src, stage)
             _bring_schema_up_to_date(stage)
             with closing(sqlite3.connect(str(stage), timeout=30)) as conn:
@@ -413,7 +429,15 @@ def restore_memory_backup(src: Path, *, reconcile_budget_s: float = 120.0) -> di
     if not size:
         raise NotAMemoryBackup(f"{Path(src).name} is not a backup of the memory database")
     started = time.monotonic()
-    applied = _prepare_and_copy(Path(src), Path(primary_memory_db()), 2 * size)
+    needed = 2 * size
+    try:
+        applied = _prepare_and_copy(Path(src), Path(primary_memory_db()), needed)
+    except (OSError, sqlite3.Error) as exc:
+        if not (getattr(exc, "errno", None) == errno.ENOSPC or exc.args == (errno.ENOSPC,)
+                or getattr(exc, "winerror", None) in (39, 112)
+                or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL):
+            raise
+        raise RestoreNeedsSpace(needed) from exc
     # The Neo4j copy holds the facts written since the backup: the next graph
     # sync pass compares every fact (the queue knows nothing of them).
     mark_full_due("memory restored")

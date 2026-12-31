@@ -29,6 +29,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from kazma_core.documents import backup, backup_pg
@@ -125,6 +126,75 @@ def _ready(svc) -> tuple[Path, Path]:
         seeded.document_id, seeded.version_id)
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_original_alert_until_verified(svc, tmp_path, monkeypatch, missing):
+    alarm = Mock(return_value=True)
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", alarm)
+    monkeypatch.setattr("kazma_core.observability.outage_pages._file", lambda: tmp_path / "pages.json")
+
+    def run():
+        return backup.perform_document_backup(storage_root=svc.storage.root, dest_dir=tmp_path / "b")["ok"]
+
+    def original(title):
+        doc = seed_document(svc, tenant_id=TENANT, owner="owner", marker=title, title=title)
+        path = svc.storage.root / legacy_blob_rel("originals", doc.sha256)
+        path.chmod(0o600)
+        return doc.document_id, path
+
+    _, first = original("Contract")
+    assert run() and not alarm.called
+    if missing:
+        first.unlink()
+    else:
+        _flip(first)
+    for _ in range(10):
+        assert not run()
+        alarm.assert_called_once()
+    words = " ".join(alarm.call_args.args)
+    assert "Contract" in words and "Delete it on the Documents page" in words and "sha256" not in words
+    doc_id, second = original("private/report.txt")
+    _flip(second)
+    assert not run() and alarm.call_count == 2
+    words = " ".join(alarm.call_args.args)
+    assert doc_id in words and "private/" not in words
+    first.write_bytes(b"Contract")
+    assert not run() and alarm.call_count == 2
+    pages = tmp_path / "pages.json"
+    week_ago = {key: {**mark, "paged_at": mark["paged_at"] - 7 * 86400} for key, mark in json.loads(pages.read_text()).items()}
+    assert [key.rsplit(".", 1)[1] for key in week_ago] == [doc_id]  # the whole one is settled
+    pages.write_text(json.dumps(week_ago))
+    assert not run() and alarm.call_count == 3  # nothing was done for a week
+    assert not run() and alarm.call_count == 3
+    _flip(second)
+    assert run() and alarm.call_count == 4 and alarm.call_args.kwargs["severity"] == "info"
+    assert run() and alarm.call_count == 4
+    _flip(first)
+    alarm.return_value = False  # notifications disabled, no page was requested
+    assert not run() and alarm.call_count == 5
+    alarm.return_value = True
+    assert not run() and alarm.call_count == 6
+    assert not run() and alarm.call_count == 6
+    alarm.side_effect = KeyError("the alert broke")
+    first.write_bytes(b"Contract")
+    assert run()  # an alert never fails a backup
+
+
+@pytest.mark.parametrize(("space", "shown"), [("", "Divorce papers"), ("dana-own", "doc-7")])
+def test_a_members_title_stays_out_of_the_admins_alert(tmp_path, monkeypatch, space, shown):
+    from kazma_core.spaces import scope
+
+    alarm, sha = Mock(return_value=True), "ab" * 32
+    rel = legacy_blob_rel("originals", sha)
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", alarm)
+    monkeypatch.setattr("kazma_core.observability.outage_pages._file", lambda: tmp_path / "pages.json")
+    monkeypatch.setattr(scope, "spaces_enforced", lambda: True)
+    monkeypatch.setattr(backup, "_held_rel", lambda root, places: rel)
+    monkeypatch.setattr(backup, "_source_documents", lambda *_: [
+        {"tenant": space or scope.OWNER_SPACE_ID, "doc": "doc-7", "title": "Divorce papers", "sha": sha}])
+    backup._original_alert({"ok": False, "path": "x", "verification": {"missing": [rel]}}, tmp_path)
+    assert alarm.call_args.args[2].startswith(shown + "\n")
+
+
 @pytest.mark.parametrize("damage", ["original", "manifest"])
 def test_sqlite_a_damaged_file_fails_the_backup_and_the_good_one_is_kept(svc, tmp_path, damage):
     original, manifest = _ready(svc)
@@ -195,6 +265,8 @@ class _Cursor:
 
     def fetchall(self):
         sql = self._sql
+        if "d.title" in sql:
+            return [{"tenant": TENANT, "doc": DOC, "title": "", "sha": self._refs["blobs"][0]["sha"]}]
         if "pg_catalog.pg_class" in sql:
             return []  # the document tables of a restore's target: none in a stand-in
         if "source_sha256 AS sha" in sql:
