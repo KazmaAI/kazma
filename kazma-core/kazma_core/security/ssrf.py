@@ -354,9 +354,8 @@ def web_address(raw: str) -> str:
     return text if _NOT_A_HOST.match(text) else "https://" + text
 
 
-def validate_url(
-    url: str, *, block_unresolved: bool = False, allow_private: bool = False, look_up: bool = True,
-) -> tuple[str, ...]:
+def validate_url(url: str, *, block_unresolved: bool = False, allow_private: bool = False,
+                 look_up: bool = True) -> tuple[str, ...]:
     """Validate that *url* points at a public, externally reachable host.
 
     Args:

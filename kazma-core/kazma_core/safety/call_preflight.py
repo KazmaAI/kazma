@@ -84,7 +84,7 @@ def address_refusal(name: str, args: dict[str, Any]) -> str | None:
             made = ("design_to_image makes a picture of a page you wrote"
                     if get_tool_registry().get_tool("design_to_image") else
                     "send_file gives the user a file you made")
-            return f"{str(exc).rstrip('.')}. {name} opens public web pages only; {made}."
+            return f"{name} refused: {str(exc).rstrip('.')}. It opens public web pages only; {made}."
     return None
 
 

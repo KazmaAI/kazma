@@ -79,8 +79,8 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
         if raw:
             try:
                 access = check_path_access(raw, "write")
-                if not access.allowed:
-                    return denied_message(raw, "write", result=access)
+                if not access.allowed:  # Kazma's install: the owner's switch lets an approved call through
+                    return None if access.via == "install" else denied_message(raw, "write", result=access)
             except policy_read_failures():
                 logger.warning("[file_write] Path policy unavailable before approval. The tool will check it.")
                 return None
@@ -88,7 +88,6 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
                 return save_refusal(Path(access.resolved), raw, before_card=True) or None
         return None
     if name in ("file_append", "file_apply_patch"):
-        # The new file's own text is the tool's to check; where it goes is known now.
         return file_refusal("file_write", {"path": args.get("path")})
     if name == "document_import":
         return workspace_file(str(args.get("path") or ""))[1]

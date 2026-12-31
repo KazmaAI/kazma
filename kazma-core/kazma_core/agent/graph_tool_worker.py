@@ -181,9 +181,8 @@ def _refused(tc: PendingToolCall, content: str) -> ToolResult:
                       is_error=True, duration_ms=0, outcome="policy")
 
 
-def _refuse_unstartable_calls(
-    pending: list[PendingToolCall], tool_executor: Any,
-) -> tuple[list[PendingToolCall], list[ToolResult]]:
+def _refuse_unstartable_calls(pending: list[PendingToolCall],
+                              tool_executor: Any) -> tuple[list[PendingToolCall], list[ToolResult]]:
     """Take out the calls that name no tool or leave out an argument it needs.
     Asked after the commitment gate, which fills some in (a proposal's text)."""
     if not hasattr(type(tool_executor), "cannot_start"):

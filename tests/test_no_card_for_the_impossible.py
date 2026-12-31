@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +24,7 @@ ABROAD = "C:/elsewhere/x.html" if Path("C:/").exists() else "/elsewhere/x.html"
 
 #: (tool, arguments, what the answer says)
 IMPOSSIBLE = [
-    ("browser_navigate", {"url": "file:///G:/x.html"}, "URL 'file:///G:/x.html'"),
+    ("browser_navigate", {"url": "file:///G:/x.html"}, "refused: Blocked URL 'file:///G:/x.html'"),
     ("browser_navigate", {"url": "data:text/html,<h1>2027</h1>"}, "URL 'data:text/html"),
     ("browser_navigate", {"url": "javascript:alert(1)"}, "URL 'javascript:"),
     ("browser_navigate", {"url": "about:config"}, "URL 'about:config'"),
@@ -66,8 +67,7 @@ def host(gate_on, monkeypatch):  # noqa: F811 - the imported fixture
 
 
 def _tools(ran: list[str]):
-    """Fake tools that record what ran. The memory recalled holds outside
-    text, so every tool here that acts or fetches asks."""
+    """Fakes that record what ran; the memory recalled holds outside text, so each asks."""
     registry = _registry(ran, outside=True)
 
     async def file_write(path: str, content: str) -> str:
@@ -110,17 +110,12 @@ def test_in_a_chat_a_call_that_can_work_still_asks(host, tool, args):
 def test_the_registry_answers_the_same(host, monkeypatch, tool, args, words):
     asked: list[str] = []
 
-    class Bus:
-        enabled = True
+    async def check(*, tool_name: str, **_kw: object) -> bool:
+        asked.append(tool_name)
+        return False
 
-        def danger_reason(self, _name: str) -> str:
-            return "danger"
-
-        async def check(self, *, tool_name: str, **_kw: object) -> bool:
-            asked.append(tool_name)
-            return False
-
-    monkeypatch.setattr("kazma_core.swarm.safety.get_safety", Bus)
+    bus = SimpleNamespace(enabled=True, danger_reason=lambda _name: "danger", check=check)
+    monkeypatch.setattr("kazma_core.swarm.safety.get_safety", lambda: bus)
     result = asyncio.run(_tools(asked).execute(tool, dict(args)))
     assert result["refused"] and words in result["content"]
     assert asked == ([] if words else [tool])

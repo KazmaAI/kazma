@@ -76,8 +76,7 @@ def _validate_dimensions(width: int, height: int) -> str | None:
 
 
 def request_problem(prompt: object, width: object, height: object) -> str | None:
-    """What is wrong with a picture request before any service is asked, or
-    None: the tool's own check, asked before a card too."""
+    """What is wrong with a picture request, or None (asked before its card too)."""
     text = str(prompt or "").strip()
     if not text:
         return "No prompt provided. Please describe the image you want to generate."
