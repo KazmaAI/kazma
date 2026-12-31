@@ -72,8 +72,7 @@ def embedding_filter(kind: str, emb: Any = None) -> str:
         return unmarked
     from kazma_core.memory.forget import _EPISODE_TURN_UID
 
-    # One statement. Use the tenant/uid index or the session/turn index
-    # (+tenant_id keeps SQLite from choosing the tenant-only prefix).
+    # Both lookups are indexed ("+": SQLite would take the tenant-only prefix).
     uid = _EPISODE_TURN_UID.replace("metadata_json", "beliefs.metadata_json")
     return unmarked + (
         f" AND CASE WHEN {uid} != '' THEN NOT EXISTS (SELECT 1 FROM episodes e "

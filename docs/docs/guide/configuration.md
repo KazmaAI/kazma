@@ -224,8 +224,6 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 | `memory.embedding.base_url` | str | `https://integrate.api.nvidia.com/v1` | `/embeddings` endpoint for remote providers; not used while the provider is `local`. A hosted provider chosen by name uses its own address as long as this shipped one stands here, except for models NVIDIA hosts. |
 | `memory.embedding.api_key_env` | str | `KAZMA_EMBED_API_KEY` | Env var holding the remote API key. |
 
-Memories from a local model stay searchable by their words until a local embedder is available or you turn on `safety.cloud_when_local_unavailable` to allow cloud embeddings.
-
 The embedder is also configurable from the Web UI: **Settings → Memory**
 (save there takes effect after a server restart, and includes a one-click
 background "Rebuild embeddings" action + the vector-space composition of
@@ -261,7 +259,7 @@ that asks nothing keeps Standard).
 | `gateway.rate_limits.slack` | int | `30` | The same for Slack. Shipped as `1` until 2026-10-01, which allowed one Slack message a minute; an install still holding `1` moves to `30` at its next start. |
 | `gateway.suggestions.enabled` | bool | `true` | Telegram, Discord and Slack: after a turn in which the agent used no tool, up to two "💡" hints when your message looks like a job for a tool (a link to read, something to search). `false` sends none. Read at startup. |
 | `voice.enabled` | bool | `false` | Voice (STT inbound + TTS outbound) across **all platforms** (Telegram, Discord, Slack) + Web. Also settable at runtime via Settings → Voice. |
-| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. This also lets a cloud embedder read memories from local-model chats, including earlier ones during repair or Rebuild. |
+| `safety.cloud_when_local_unavailable` | bool | `false` | **Settings → Voice**. Allow cloud transcription if the speech service on this computer or its network is unavailable. It also lets a cloud embedder read what you say in chats with a local model, earlier chats included; while it is off, Kazma finds those memories by their words. |
 | `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers, not this block. Whisper is not a chat model. |
 | `voice.stt_language` | string | `auto` | STT language (`auto`, `ar`, `en`, …). Settings uses the same `form-select` as the other Voice fields. |
 | `voice.stt_model` | string | `default` | Transcription model id for the chosen STT provider (`default`: OpenAI's `gpt-transcribe`). |

@@ -71,7 +71,7 @@ from typing import Any
 
 from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN
 from kazma_core.memory.limits import turn_key
-from kazma_core.memory.local_model import LOCAL_MARK, WAIT_REASON, WaitForLocal, _local_ref, embedding_filter, may_embed, read_turn
+from kazma_core.memory.local_model import WAIT_REASON, WaitForLocal, _local_ref, embedding_filter, may_embed, read_turn
 
 from kazma_core.memory.tenant_view import narrowed_to, sees_every_tenant
 from kazma_core.observability.log_words import error_for_log
@@ -1222,14 +1222,12 @@ def _reembed(conn: sqlite3.Connection) -> int:
 
     model = get_embedding_model_name()
     rows = conn.execute(
-        f"SELECT id, tenant_id, title, summary_text, updated_at, {LOCAL_MARK} AS mark FROM memory_summaries WHERE status = 'active' "
+        f"SELECT id, tenant_id, title, summary_text, updated_at FROM memory_summaries WHERE status = 'active' "
         f"AND (embedding IS NULL OR COALESCE(embedding_model_version, '') != ?){embedding_filter('memory_summaries')} LIMIT ?",
         (model or "", _REEMBED_PER_PASS),
     ).fetchall()
     done = 0
     for row in rows:
-        if not may_embed(row["mark"]):
-            continue
         blob = encode_text_to_blob(f"{row['title']}\n{row['summary_text']}")
         if blob is None:
             break  # no embedder: nothing else will encode either

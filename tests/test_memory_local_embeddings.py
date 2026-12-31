@@ -13,7 +13,7 @@ from kazma_core.background import background_tasks
 from kazma_core.config_store import get_config_store
 from kazma_core.memory import (
     belief_extractor, belief_mutation, consolidator, dual_write, embedder, entity_resolution, local_model,
-    passages, reembed, swarm_bridge, text_fill, topic_rollups, topic_summaries,
+    passages, reembed, swarm_bridge, text_fill, topic_rollups, topic_summaries, worker_bootstrap,
 )
 from kazma_core.memory.embedder import encode_text_to_blob
 from tests.test_memory_every_turn import _with_the_pool_full
@@ -38,8 +38,9 @@ class Recorder(embedder.OpenAICompatibleEmbedder):
 @pytest.fixture
 def service(mem, monkeypatch):
     remote = Recorder(CLOUD, "", "fake", 2)
-    remote.calls, remote.mode = [], "off"
-    monkeypatch.setattr(embedder, "get_embedder", lambda: remote)
+    remote.calls, remote.mode, remote.shared = [], "off", remote
+    for name in ("get_embedder", "held_embedder"):
+        monkeypatch.setattr(embedder, name, lambda: remote.shared)
     monkeypatch.setattr(embedder, "encode_text_to_blob", encode_text_to_blob)
     monkeypatch.setattr(embedder, "get_embedding_model_name", lambda: "fake")
     monkeypatch.setattr(embedder, "get_embedding_dim", lambda: 2)
@@ -84,7 +85,7 @@ def test_writers(mem, service, monkeypatch, path, mode):
     if mode == "lan":
         service._base_url = "http://192.168.1.7/v1"
     if mode == "process":
-        monkeypatch.setattr(embedder, "get_embedder", lambda: Mock(encode=service.encode))
+        service.shared = Mock(encode=service.encode)
     for word, mark in ((SECRET, HOME), (PUBLIC, "")):
         if path == "episode":
             assert dual_write.mirror_episode(session_id=word, turn_number=1, user_text=word, metadata={"local_model": mark})
@@ -132,7 +133,6 @@ def test_writers(mem, service, monkeypatch, path, mode):
 @pytest.mark.parametrize("rebuild", [False, True])
 def test_repair(mem, service, monkeypatch, rebuild):
     db = mem.db
-    monkeypatch.setattr(embedder, "held_embedder", lambda: service)
     publish = Mock()
     monkeypatch.setattr("kazma_core.memory.vector_write.index_remotely", publish)
     for word, mark in ((SECRET, HOME), (PUBLIC, "")):
@@ -149,7 +149,7 @@ def test_repair(mem, service, monkeypatch, rebuild):
         assert out["remaining"] == 0
     assert not any(SECRET in c for c in service.calls), service.calls
     assert out["episodes"] == out["beliefs"] == 1
-    assert reembed.rebuild_counts("fake", 2) == {"episodes": 0, "beliefs": 0}
+    assert reembed.rebuild_counts("fake", 2) == {"episodes": 2, "beliefs": 2}  # what a local model would read
     assert db.execute("SELECT 1 FROM episodes_fts WHERE episodes_fts MATCH 'البنفسج'").fetchone()
     assert reembed.vector_repair_counts(db)["beliefs"] == dict(searchable=1, pending=0, local_only=2, total=3)
     assert db.execute("SELECT hex(embedding) FROM episodes WHERE id='old'").fetchone()[0] == "01020304"
@@ -171,6 +171,13 @@ def test_source_indexes(mem, service):
     assert "idx_episodes_uid" in plan and "idx_episodes_session_turn" in plan, plan
     assert mem.db.execute(sql, (SECRET,)).fetchone()[0] == 0
     assert mem.db.execute(sql, (PUBLIC,)).fetchone()[0] == 25000
+
+
+def test_the_sweep_follows_the_switch(mem, service):
+    seed(mem.db, SECRET, HOME)
+    for service.mode, seen in ("off", 0), ("off", 0), ("on", 1):
+        worker_bootstrap._repair_memory_vectors()
+        assert service.calls.count(SECRET) == seen
 
 
 async def test_evolution_off_loop(service):

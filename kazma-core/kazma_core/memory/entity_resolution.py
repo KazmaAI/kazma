@@ -9,7 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
-from kazma_core.memory.local_model import LOCAL_MARK, _FACT_MODEL, embedding_filter, may_embed
+from kazma_core.memory.local_model import _FACT_MODEL, embedding_filter
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record
 
 logger = logging.getLogger(__name__)
@@ -265,12 +265,10 @@ def repair_entity_name_vectors(conn: sqlite3.Connection, *, limit: int = 200) ->
     from kazma_core.memory.embedder import encode_text_to_blob
 
     rows = conn.execute(
-        f"SELECT id, tenant_id, name, {LOCAL_MARK} FROM entities WHERE embedding IS NULL AND COALESCE(name, '') != '' "
+        f"SELECT id, tenant_id, name FROM entities WHERE embedding IS NULL AND COALESCE(name, '') != '' "
         f"{embedding_filter('entities')} ORDER BY rowid DESC LIMIT ?", (int(limit),)).fetchall()
     stored = 0
-    for eid, tenant, name, mark in rows:
-        if not may_embed(mark):
-            continue
+    for eid, tenant, name in rows:
         vec = encode_text_to_blob(str(name).replace("_", " "))
         if vec is None:
             break  # the embedder is down: the next pass tries again

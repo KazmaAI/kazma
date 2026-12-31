@@ -177,8 +177,7 @@ def rebuild_counts(model: str, dim: int) -> dict[str, int] | None:
         try:
             for kind in out:
                 out[kind] = int(con.execute(
-                    f"SELECT count(*) FROM {kind} WHERE {_REBUILD_STALE} AND {_REBUILD_ENCODED[kind]}"  # noqa: S608  # nosec B608 - fixed table names and filters
-                    + embedding_filter(kind),
+                    f"SELECT count(*) FROM {kind} WHERE {_REBUILD_STALE} AND {_REBUILD_ENCODED[kind]}",  # noqa: S608  # nosec B608 - fixed table names and filters
                     (model, int(dim) * 4),
                 ).fetchone()[0])
         finally:
