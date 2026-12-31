@@ -393,7 +393,7 @@
                 const told = res.told && res.told.ok;
                 this.watchResult = {
                     note: told
-                        ? _k('settings.alerts.watch_paired', 'Paired. The guard sends its first heartbeat within a minute.')
+                        ? _k('settings.alerts.watch_paired', 'Paired. The guard sends its first heartbeat within a minute, if it is running and the outside watch is on.')
                         : _k('settings.alerts.watch_paired_untold', 'Paired, but Kazma Watch was not told the time zone yet: press "Tell Kazma Watch".'),
                     tone: told ? 'tone-success' : 'tone-warning',
                 };
