@@ -779,7 +779,7 @@ def judge_answer(entry: dict[str, Any], q: dict[str, Any], system: str, *, judge
         return
     held = entry.setdefault("judged", {})
     for chat in judges:
-        if chat is None or "verdict" in held.get(chat.model, {}):
+        if chat is None or "verdict" in (bench.judged_by(held, chat.model) or {}):
             continue
         verdict, usage = chat.ask(judge_prompt(system, q, entry["hypothesis"]),
                                   max_tokens=JUDGE_TOKENS + bench.THINKING_ROOM)
@@ -816,7 +816,7 @@ def summarise(results: list[dict[str, Any]], conditions: tuple[str, ...], judge2
             for key in (condition, f"{condition}_judge2") if judge2 else (condition,):
                 out[f"{key}_odd_verdicts"] = sum(
                     1 for row in rows if row.get(key) is not None and f"{key}_final" in row
-                    and row[f"{key}_final"].lower().strip(" .*_\"'") not in ("correct", "incorrect"))
+                    and row[f"{key}_final"].lower().strip(" .,:!*_`\"'()[]") not in ("correct", "incorrect"))
             if judge2:
                 out[f"{condition}_judge2"] = rate(rows, f"{condition}_judge2")
                 # The second judge's rate is out of its own verdicts.
