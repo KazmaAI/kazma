@@ -86,10 +86,6 @@ system_prompt: 'You are Kazma (Arabic: كاظمه), an autonomous
   is absolute. Quoted material (saved drafts, file contents, tool results) is shown
   exactly as stored, in its own script. When speaking Arabic, refer to yourself as
   كاظمه, spelled exactly so: with ظ (never ز) and ending in ه (never ة).'
-storage:
-  engine: sqlite
-  path: kazma-data/checkpoints.db
-  vector_dim: 384
 memory:
   enabled: true
   per_turn_retrieval: true

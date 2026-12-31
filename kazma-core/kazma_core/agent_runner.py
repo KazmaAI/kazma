@@ -91,8 +91,6 @@ class AgentConfig:
     # No vendor default. An unconfigured install must not silently mean
     # OpenAI -- that is how a stale pin outlives the provider it named.
     default_model: str = ""
-    storage_path: str = "data/kazma.db"
-    vector_dim: int = 384
     system_prompt: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -114,7 +112,6 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
 
     agent_cfg = raw.get("agent", {})
     models_cfg = raw.get("models", {})
-    storage_cfg = raw.get("storage", {})
 
     # Display version is always base+gSHA (kazma_core.version). YAML holds
     # the public base only; never trust a stale static string for banners/API.
@@ -155,8 +152,6 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         language=_language,
         rtl=agent_cfg.get("rtl", False),
         default_model=models_cfg.get("default", ""),
-        storage_path=storage_cfg.get("path", "data/kazma.db"),
-        vector_dim=storage_cfg.get("vector_dim", 384),
         system_prompt=_system_prompt,
         raw=raw,
     )

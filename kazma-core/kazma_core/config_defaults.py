@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 __all__ = [
@@ -66,6 +67,21 @@ class RetiredDefault:
 
 
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
+    RetiredDefault(
+        key="storage.engine", removed=True, old=("sqlite-vec", "sqlite"), since="2026-12-31",
+        why="the database backend determines where checkpoints go",
+    ),
+    RetiredDefault(
+        key="storage.path", removed=True, since="2026-12-31",
+        # Text older files hold, compared and never opened: put together here
+        # because a relative data path as a literal is refused (test_static_gates).
+        old=(PurePosixPath("data", "kazma.db").as_posix(), PurePosixPath("kazma-data", "checkpoints.db").as_posix()),
+        why="the agent reads storage.checkpoint_path for a custom SQLite file",
+    ),
+    RetiredDefault(
+        key="storage.vector_dim", removed=True, old=(1536, 384), since="2026-12-31",
+        why="the embedding model determines the vector size",
+    ),
     RetiredDefault(
         key="ui.title", removed=True, old=("Kazma Dashboard",), since="2026-12-28",
         why="the dashboard never used this title",

@@ -205,9 +205,6 @@
   "x_schedule_repost",
   "x_upload_media"
  ],
- "storage.engine": "sqlite",
- "storage.path": "kazma-data/checkpoints.db",
- "storage.vector_dim": 384,
  "swarm.enabled": true,
  "swarm.group_chat_id": 0,
  "swarm.orchestrator.name": "Kazma Orchestrator",

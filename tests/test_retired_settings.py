@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from kazma_core.agent_runner import load_config
+from kazma_core.agent_runner import AgentConfig, load_config
 from kazma_core.config_defaults import RETIRED_DEFAULTS
 from kazma_core.config_schema import SwarmConfig
 from kazma_core.config_store import ConfigStore
@@ -18,6 +18,9 @@ from kazma_core.settings_restore import BACKUP_MARKER, backup_text, restore
 from kazma_core.settings_validation import shipped_values
 
 OLD = {
+    "storage.engine": "sqlite",
+    "storage.path": "kazma-data/checkpoints.db",
+    "storage.vector_dim": 384,
     "ui.title": "Kazma Dashboard",
     "ui.rtl": True,
     "swarm.default_pattern": "dispatch",
@@ -36,6 +39,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_unused_settings_are_gone():
     assert not OLD.keys() & shipped_values().keys()
+    assert not {"storage_path", "vector_dim"} & vars(AgentConfig()).keys()
     assert not {"default_pattern", "auto_route"} & SwarmConfig.model_fields.keys()
     assert "skip_llm_in_demo" not in config.DEFAULT_MEMORY_CFG["consolidation"]
     for module in (config, health):
@@ -43,10 +47,14 @@ def test_unused_settings_are_gone():
     removed = {e.key: e.old for e in RETIRED_DEFAULTS if e.removed}
     for key, value in OLD.items():
         assert value in removed[key]
+    assert "sqlite-vec" in removed["storage.engine"]
+    assert "data/kazma.db" in removed["storage.path"]
+    assert 1536 in removed["storage.vector_dim"]
 
 
 def test_legacy_settings_round_trip(tmp_path):
     data = {
+        "storage": {"engine": "custom-db", "path": "mine.db", "vector_dim": 768},
         "ui": {"title": "Personal", "rtl": False},
         "swarm": {"default_pattern": "custom", "auto_route": False},
         "memory": {"consolidation": {"skip_llm_in_demo": False}},
@@ -59,7 +67,7 @@ def test_legacy_settings_round_trip(tmp_path):
     try:
         store.reconcile_from_yaml()
         expected = {key: store.get(key) for key in OLD}
-        assert list(expected.values()) == ["Personal", False, "custom", False, False]
+        assert list(expected.values()) == ["custom-db", "mine.db", 768, "Personal", False, "custom", False, False]
         store.batch_set([(k, v, k.split(".")[0]) for k, v in expected.items()])
         store.reconcile_from_yaml()
         backup = backup_text(store, "json")
@@ -133,15 +141,26 @@ def test_an_older_settings_file_starts_the_same(tmp_path, monkeypatch, caplog):
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
-def test_a_backup_with_removed_settings_restores_the_others(tmp_path):
+@pytest.mark.parametrize("custom", [
+    {}, {"storage.engine": "custom-db", "storage.path": "mine.db", "storage.vector_dim": 768},
+])
+def test_a_backup_with_removed_settings_restores_the_others(tmp_path, custom):
     store = ConfigStore(db_path=str(tmp_path / "test.db"), yaml_path=str(tmp_path / "none.yaml"))
     try:
-        backup = yaml.safe_dump({BACKUP_MARKER: 1, "settings": {**REMOVED, "agent.name": "Majlis"}})
+        backup = yaml.safe_dump({BACKUP_MARKER: 1, "settings": {**REMOVED, **custom, "agent.name": "Majlis"}})
         plan = restore(backup, store, dry_run=True)["plan"]
         restore(backup, store, expect=plan["digest"])
         assert store.get("agent.name") == "Majlis"
+        assert {key: store.get(key) for key in custom} == custom
     finally:
         store.close()
+
+
+def test_local_example_uses_current_settings():
+    text = (REPO / "kazma.local.yaml.example").read_text(encoding="utf-8")
+    assert "KAZMA_PORT" in text and "KAZMA_HOST" in text
+    assert "# ui:" not in text and "# gateway:" not in text
+    assert "# voice:\n#   enabled: true" in text
 
 
 def _names_removed(text: str) -> list[str]:

@@ -196,11 +196,9 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 ### `storage`
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `storage.engine` | string | `sqlite` | Nothing reads it. Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when `KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address; otherwise to SQLite. |
-| `storage.path` | string | `kazma-data/checkpoints.db` | Nothing uses it. The SQLite file is `checkpoints.db` in the data folder. |
-| `storage.vector_dim` | int | `384` | Nothing uses it. The size that counts is `memory.embedding.dim` (**1024** for BGE-M3). |
+The agent saves chat steps in PostgreSQL when configured. With SQLite it uses
+`checkpoints.db` in the data folder by default. Set `storage.checkpoint_path`
+in your local YAML file to give the agent a different SQLite file.
 
 ### `memory`
 
