@@ -198,6 +198,28 @@ def test_the_sweep_does_not_page_a_fresh_segment_after_a_reset(tmp_path, monkeyp
     assert pages == []
 
 
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("diagnostic", [
+    'connection to server at "db.internal", port 6543 failed for user "backup_role"',
+    'FATAL: password authentication failed for user "backup_role"',
+    'could not translate host name "db.internal"',
+    "No space left on device",
+])
+def test_weekly_backup_keeps_diagnostics_in_the_log(tmp_path, monkeypatch, caplog, diagnostic, lang):
+    monkeypatch.setattr("kazma_ui.i18n.install_language", lambda: lang)
+    folder = tmp_path / "wal"
+    _plant(folder, NOW - 60)
+    _sweep(monkeypatch, _record(tmp_path, folder), _emptied(), pages := [])
+    monkeypatch.setattr(wal_archive, "_superuser_password", lambda: "stand-in")
+    monkeypatch.setattr(wal_archive, "_base_backup", Mock(side_effect=RuntimeError(diagnostic)))
+    assert wal_archive.wal_sweep(now=NOW) == "current"
+    page, = pages
+    assert diagnostic in caplog.text and page["key"] == "backup.pg_base_backup"
+    assert "db.internal" not in str(page) and "backup_role" not in str(page)
+    refused = "could not connect to Postgres (see kazma.log)" if lang == "en" else "الاتصال بقاعدة بيانات Postgres. راجع سجل kazma.log"
+    assert (diagnostic if "space" in diagnostic else refused) in page["detail"]
+
+
 def test_emptied_statistics_and_a_stale_segment_page_from_the_folder(tmp_path):
     folder = tmp_path / "wal"
     planted = _plant(folder, _stale_at())

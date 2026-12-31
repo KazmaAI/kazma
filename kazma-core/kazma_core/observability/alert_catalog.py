@@ -293,6 +293,12 @@ CATALOG: tuple[_Entry, ...] = (
     # piling up because none can be proven complete (documents/backup.py).
     _ops("backup.documents_kept", "warn", "Document backups are kept that cannot be read or proven complete",
          "تُحفظ نسخ احتياطية للمستندات لا يمكن قراءتها أو إثبات اكتمالها", page=_BACKUP),
+    _ops("backup.document_original", "warn",
+         "The original file of a document is missing or damaged",
+         "الملف الأصلي لأحد المستندات مفقود أو تالف",
+         page=_BACKUP, closed_by="backup.documents_verified"),
+    _ops("backup.documents_verified", "info", "Document backups pass verification again",
+         "نجح التحقق من النسخة الاحتياطية للمستندات من جديد", page=_BACKUP),
     # -- scheduled jobs ----------------------------------------------------------------
     _ops("cron.job_failure", "warn", "A scheduled job failed", "فشلت مهمة مجدولة", page="/scheduled"),
     _ops("cron.job_failed", "error", "A scheduled job failed again and stopped", "فشلت مهمة مجدولة مرارًا فتوقفت",

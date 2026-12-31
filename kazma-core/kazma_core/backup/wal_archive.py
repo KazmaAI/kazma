@@ -828,11 +828,21 @@ def wal_sweep(now: float | None = None) -> str:
             except StoppedByKazma as exc:
                 logger.info("[backup] %s; the next sweep takes it", exc)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                from kazma_core.errors import validation_error
+                from kazma_core.observability.program_watch import _title
+                from kazma_ui.i18n import install_language, t
+
                 logger.warning("[backup] base backup failed: %s", exc)
                 reason = "pg_basebackup is not installed" if isinstance(exc, FileNotFoundError) and (
-                    not exc.filename or Path(exc.filename).stem == "pg_basebackup") else str(exc)
+                    not exc.filename or Path(exc.filename).stem == "pg_basebackup") else validation_error(exc)
+                # The server's own words name its address and the role: they stay in the log.
+                refused = any(word in reason.lower() for word in (
+                    "connection to server", "could not connect", "could not translate host", "authentication failed", "fatal:",
+                ))
+                lang = install_language()
+                detail = t("backup.base_connection", lang) if refused else reason[:500]
                 alert("backup.pg_base_backup", *copy_words("backup.pg_base_backup", reason,
-                      "The weekly database base backup failed", reason[:500]),
+                      _title("backup.pg_base_backup", lang), detail),
                       severity="warn", cooldown_s=6 * 3600.0)
     removed = prune(archive_dir, root)
     pushed = _push_offsite(archive_dir, root=root, tag=str(record.get("offsite_tag") or ""))

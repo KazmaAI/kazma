@@ -2941,6 +2941,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "خطأ",
         "en": "Error",
     },
+    "backup.document_original.fix": {
+        "ar": "لا تكتمل النسخ الاحتياطية للمستندات ما دام كذلك. احذف المستند من صفحة المستندات لتكتمل.",
+        "en": "Document backups can't finish while it is like this. Delete it on the Documents page so they can.",
+    },
+    "backup.base_connection": {
+        "ar": "تعذّر على pg_basebackup الاتصال بقاعدة بيانات Postgres. راجع سجل kazma.log.",
+        "en": "pg_basebackup could not connect to Postgres (see kazma.log)",
+    },
+    "memory.console.restore_space": {
+        "ar": "لا توجد مساحة خالية كافية على قرص الاستعادة. وفّر ما لا يقل عن {size} ميغابايت ثم أعد المحاولة.",
+        "en": "There is not enough free space on the restore drive. Free at least {size} MB and try again.",
+    },
     "memory.console.restoration_error": {
         "ar": "خطأ في الاستعادة: {error}",
         "en": "Restoration error: {error}",
