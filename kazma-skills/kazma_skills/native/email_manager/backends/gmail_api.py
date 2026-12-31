@@ -136,6 +136,8 @@ class GmailApiBackend:
                 refused = SignInLost if r.status_code == 401 else ProviderRefused
                 raise (refused if r.status_code < 500 else RuntimeError)(
                     f"Gmail API {method} {path} → {r.status_code}: {body}")
+            if r.status_code >= 300:  # not followed: nobody took the request
+                raise RuntimeError(f"Gmail API {method} {path} → {r.status_code}")
             if r.status_code == 204 or not r.content:
                 return {}
             return r.json()

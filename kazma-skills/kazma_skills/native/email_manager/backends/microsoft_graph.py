@@ -141,6 +141,8 @@ class MicrosoftGraphBackend:
                 refused = SignInLost if r.status_code == 401 else ProviderRefused
                 raise (refused if r.status_code < 500 else RuntimeError)(
                     f"Graph {method} {path} → {r.status_code}: {r.text[:300]}")
+            if r.status_code >= 300:  # not followed: nobody took the request
+                raise RuntimeError(f"Graph {method} {path} → {r.status_code}")
             if r.status_code == 204 or not r.content:
                 return {}
             return r.json()
@@ -394,13 +396,14 @@ class MicrosoftGraphBackend:
             current = await self._request(
                 "GET", f"/me/messages/{quoted_id}", params={"$select": "categories"}
             )
-            if not isinstance(current, dict) or not isinstance(current.get("categories"), list):
+            if not isinstance(current, dict) or not isinstance(current.get("categories"), list) or not all(
+                    isinstance(label, str) for label in current["categories"]):
                 raise ProviderRefused("could not read the mail's labels")
         except ProviderRefused:
             raise
         except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
             raise ProviderRefused(f"could not read the mail's labels: {exc}") from exc
-        existing = [str(c) for c in current["categories"]]
+        existing = current["categories"]
         drop = {lab.casefold() for lab in remove_labels}
         updated = [c for c in existing if c.casefold() not in drop]
         have = {c.casefold() for c in updated}
@@ -411,7 +414,8 @@ class MicrosoftGraphBackend:
                 have.add(key)
         return updated, existing
 
-    async def categorize(self, req: CategorizeRequest) -> None:
+    async def categorize(self, req: CategorizeRequest) -> list[str]:
+        """What it changed: a label the mail already has, or never had, is no change."""
         if {lab.casefold() for lab in req.add_labels} & {lab.casefold() for lab in req.remove_labels}:
             raise ProviderRefused("the same label is in both lists")
         quoted_id = quote(req.message_id, safe="")
@@ -427,7 +431,9 @@ class MicrosoftGraphBackend:
             updated, existing = await self._next_categories(quoted_id, req.add_labels, req.remove_labels)
             if updated != existing:
                 patch["categories"] = updated
-                done.append("labels")
+                for told, labels, others in (("added", updated, existing), ("removed", existing, updated)):
+                    if changed := [label for label in labels if label not in others]:
+                        done.append(f"labels {told}: {', '.join(changed)}")
         if patch:
             await self._request("PATCH", f"/me/messages/{quoted_id}", json_body=patch)
         if req.move_to_folder:
@@ -441,6 +447,8 @@ class MicrosoftGraphBackend:
                 if patch:
                     raise MoveRefused(done, str(exc)) from exc
                 raise
+            done.append(f"moved to {req.move_to_folder}")
+        return done
 
 
 def graph_token_from_env() -> str:

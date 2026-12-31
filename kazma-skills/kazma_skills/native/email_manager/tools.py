@@ -362,8 +362,11 @@ async def email_categorize(
     try:
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
-        await backend.categorize(req)
-        return f"{banner}\nUpdated `{mail_id}`: {_change_summary(req)}."
+        done = await backend.categorize(req)
+        if done is None:  # every other mailbox does what it was asked, or says no
+            return f"{banner}\nUpdated `{mail_id}`: {_change_summary(req)}."
+        return f"{banner}\n" + (f"Updated `{mail_id}`: {', '.join(done)}." if done else
+                               f"`{mail_id}` is as you want it already: nothing was changed.")
     except MoveRefused as exc:
         return f"{banner}\nThe mail was changed ({', '.join(exc.done)}), but it was not moved: {exc.reason}"
     except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no

@@ -89,7 +89,8 @@ async def test_a_deletion_the_provider_refused_is_not_called_done(web, provider,
 
 @BOTH
 @pytest.mark.parametrize("permanent", [True, False])
-@pytest.mark.parametrize("end", [httpx.Response(503), httpx.ReadTimeout("half way")], ids=["503", "cut off"])
+@pytest.mark.parametrize("end", [httpx.Response(503), httpx.Response(302), httpx.ReadTimeout("half way")],
+                         ids=["503", "sent elsewhere", "cut off"])
 async def test_a_deletion_without_a_clear_answer_may_have_happened(web, provider, permanent, end) -> None:  # noqa: F811
     web.answers["m-1"] = end
     said = await _call(tools.email_delete, message_id="m-1", permanent=permanent, provider=provider)
@@ -144,7 +145,7 @@ async def test_outlook_merges_and_removes_categories_preserving_spelling(web) ->
     web.answers["GET "] = httpx.Response(200, json={"categories": ["Work", "Red"]})
     said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft",
                        add_labels=["work", "Urgent"], remove_labels=["red"])
-    assert "Updated `m-1`: labels added: work, Urgent, labels removed: red." in said["content"] and not said["is_error"]
+    assert "Updated `m-1`: labels added: Urgent, labels removed: Red." in said["content"] and not said["is_error"]
     assert len(web.asked) == 2 and web.asked[0].url.params["$select"] == "categories"
     assert [r.method for r in web.asked] == ["GET", "PATCH"]
     assert json.loads(web.asked[1].content) == {"categories": ["Work", "Urgent"]}
@@ -153,7 +154,8 @@ async def test_outlook_merges_and_removes_categories_preserving_spelling(web) ->
 @pytest.mark.parametrize("end", [
     httpx.Response(404), httpx.Response(503), httpx.ReadTimeout("slow"),
     httpx.Response(200, json={}), httpx.Response(200, json={"categories": None}), httpx.Response(200, text="<html>"),
-], ids=["404", "503", "timeout", "empty", "null", "html"])
+    httpx.Response(200, json={"categories": ["Work", None]}), httpx.Response(302),
+], ids=["404", "503", "timeout", "empty", "null", "html", "a label without a name", "sent elsewhere"])
 async def test_outlook_refuses_when_categories_cannot_be_read(web, end) -> None:  # noqa: F811
     web.answers["GET "] = end
     said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft",
@@ -167,6 +169,7 @@ async def test_outlook_skips_patch_when_categories_do_not_change(web) -> None:  
     said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft",
                        add_labels=["work"], remove_labels=["blue"])
     assert not said["is_error"] and [r.method for r in web.asked] == ["GET"]
+    assert "nothing was changed" in said["content"] and "Updated" not in said["content"]
     web.asked.clear()
     await _call(tools.email_categorize, message_id="m-1", provider="microsoft", mark_read=True, add_labels=["work"])
     assert [r.method for r in web.asked] == ["GET", "PATCH"] and json.loads(web.asked[1].content) == {"isRead": True}
@@ -179,7 +182,7 @@ async def test_outlook_move_refused_after_change_reports_known_partial_result(we
     said = await _call(tools.email_categorize, message_id="m-1", provider="microsoft",
                        mark_read=True, add_labels=["Urgent"], move_to_folder="archive")
     assert not said["is_error"] and not said.get("refused") and not said.get("effect_uncertain")
-    assert "The mail was changed (marked as read, labels), but it was not moved:" in said["content"]
+    assert "The mail was changed (marked as read, labels added: Urgent), but it was not moved:" in said["content"]
     assert "may have been changed" not in said["content"] and [r.method for r in web.asked] == ["GET", "PATCH", "POST"]
     web.asked.clear()
     web.answers["POST "] = httpx.Response(503)
@@ -228,3 +231,12 @@ async def test_nothing_to_change_refuses_before_asking(web, provider) -> None:  
         refused_and_correctable(said)
         assert "say what to change" in said["content"]
     assert not web.asked
+
+
+async def test_the_demo_mailbox_refuses_a_label_taken_away_and_given_back(tmp_path) -> None:
+    from kazma_skills.native.email_manager.backends import sandbox
+    from kazma_skills.native.email_manager.models import CategorizeRequest, ProviderRefused
+
+    box = sandbox.SandboxBackend(tmp_path / "mail.db")
+    with pytest.raises(ProviderRefused, match="both lists"):
+        await box.categorize(CategorizeRequest(message_id="m-1", remove_labels=["Archive"], move_to_folder="Archive"))
