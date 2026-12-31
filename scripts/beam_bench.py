@@ -51,7 +51,7 @@ the ten nearest rounds, each plain method's nearest rounds read whole while
 they fit Kazma's block at its median and its 95th percentile over the run's
 questions (``bge_p50``, ``bge_p95``, ``bm25_p50``, ``bm25_p95``); the free
 proxies on every row, with no model (a round holding one of the question's
-``source_chat_ids`` is shown; every session holding one is shown; the
+``source_chat_ids`` is returned; each source session is represented; the
 answer's text is in what the reader reads, for an answer of at most
 :data:`PHRASE_WORDS` words); and ``kazma_turn``, Kazma's own chat turn on
 the 100K tier's fixed sample of 300 questions drawn by ability before any
@@ -709,7 +709,7 @@ def fill_slots(template: str, slots: dict[str, str]) -> str:
     return out
 
 
-def kazma_block(q: dict[str, Any], conv: dict[str, Any], store: Path, tier: str) -> tuple[str, dict[str, int]]:
+def kazma_block(q: dict[str, Any], conv: dict[str, Any], store: Path, tier: str) -> tuple[str, dict[str, Any]]:
     """The recall block a chat turn's model is shown for *q*, in the conversation's
     personal space, from a copy of its store."""
     block, shown, _ids = kazma_recall(q, conv, store, tier)
@@ -717,8 +717,8 @@ def kazma_block(q: dict[str, Any], conv: dict[str, Any], store: Path, tier: str)
 
 
 def kazma_recall(q: dict[str, Any], conv: dict[str, Any], store: Path, tier: str
-                 ) -> tuple[str, dict[str, int], list[str]]:
-    """:func:`kazma_block`, and the ids of the rounds recall showed."""
+                 ) -> tuple[str, dict[str, Any], list[str]]:
+    """:func:`kazma_block`, and the ids of the rounds recall returned."""
     from unittest import mock
 
     from kazma_core.db.sqlite_snapshot import snapshot_into
@@ -736,7 +736,8 @@ def kazma_recall(q: dict[str, Any], conv: dict[str, Any], store: Path, tier: str
             result = recall(q["question"], conn=conn, tenant_id=tenant_of(tier, q["conv"]), limit=bench.LIMIT,
                             local_only=True, now=asked_at(conv, tier))
             block = format_recall_block(result) if not result.empty else ""
-        shown = {"turns": len(result.episodes), "facts": len(result.beliefs)}
+        shown = {"turns": len(result.episodes), "facts": len(result.beliefs),
+                 "reader": bench.reader_trace(result, block, conn, tenant_of(tier, q["conv"]))}
         ids = [h.id for h in result.episodes]
     finally:
         conn.close()
@@ -754,8 +755,10 @@ def contexts(q: dict[str, Any], conv: dict[str, Any], rows: list[dict[str, Any]]
     ones (:func:`fill_equal_size`), and the rounds each showed."""
     block, shown, ids = kazma_recall(q, conv, store, tier)
     by_id = {e["row"]["id"]: e for e in rows}
-    out: dict[str, Any] = {"kazma": block, "shown": shown, "block_tokens": bench.shown_tokens(block),
+    out: dict[str, Any] = {"kazma": block, "reader": shown.pop("reader"), "shown": shown,
+                           "block_tokens": bench.shown_tokens(block),
                            "entries": {"kazma": [by_id[i] for i in ids if i in by_id]}, "ranked": {}}
+    out["returned"] = [by_id[i] for i in out["reader"]["returned_ids"] if i in by_id]
     for how in ("bge", "bm25"):
         ranked = bench.plain_top(q["question"], rows, how, embedder=embedder, k=bench.RANK_DEPTH)
         out["ranked"][how] = ranked
@@ -791,7 +794,11 @@ def row_proxies(q: dict[str, Any], ctx: dict[str, Any], sessions_of: dict[int, i
     rounds Kazma's recall showed, read whole."""
     words = bench.phrase_words(q.get("gold"), max_words=PHRASE_WORDS)
     shown_text = " ".join(f"{e['row']['user_text']} {e['row']['assistant_text']}" for e in ctx["entries"]["kazma"])
-    return {"proxies": {c: proxies(q, ctx["entries"][c], ctx[c], sessions_of) for c in RETRIEVED
+    wanted = set(q.get("sources") or [])
+    sessions = {sessions_of[i] for i in wanted} if wanted <= sessions_of.keys() else None
+    return {**bench.reader_stages(ctx, words, sessions=sessions,
+                                  source=(lambda e: bool(wanted.intersection(e.get("ids") or []))) if wanted else None),
+            "proxies": {c: proxies(q, ctx["entries"][c], ctx[c], sessions_of) for c in RETRIEVED
                         if c in ctx["entries"]},
             "kazma_answer_in_shown": bench.holds_answer(shown_text, words) if words else None}
 
@@ -1004,7 +1011,7 @@ def compact(row: dict[str, Any], conditions: tuple[str, ...], *, judge2: bool) -
     """A result row as the file keeps it: ids, the ability, the point count,
     and each condition's score (and the second judge's). No question text."""
     out = {k: row[k] for k in ("id", "conv", "ability", "points", "kazma_shown", "block_tokens")}
-    for key in ("proxies", "kazma_answer_in_shown"):
+    for key in ("proxies", "kazma_answer_in_shown", "reader", "stages"):
         if key in row:
             out[key] = row[key]
     for c in conditions:
@@ -1221,9 +1228,9 @@ def _cmd_proxies(args: argparse.Namespace) -> int:
     out.write_text(bench.dump_result(public_result({
         "source": SOURCE, "tier": tier, "questions": len(results), "label": args.label, "limit": bench.LIMIT,
         "made_on": datetime.now(UTC).date().isoformat(), "size_budgets": budgets,
-        "what": "The free proxies (no model): a source round shown, every source session shown, the answer's "
+        "what": "Legacy proxies count returned rounds and sessions. Stages separate retained lines and answer "
                 f"text in what each condition shows (answers of at most {PHRASE_WORDS} words); Kazma's recall "
-                "and the plain methods at ten rounds and at Kazma's sizes. Ids and booleans only.",
+                "and the plain methods at ten rounds and at Kazma's sizes. No conversation text.",
         "overall": bench.proxy_rates(results, list(RETRIEVED)),
         "abilities": {a: bench.proxy_rates([r for r in results if r["ability"] == a], list(RETRIEVED))
                       for a in abilities},

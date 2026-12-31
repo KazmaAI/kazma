@@ -57,6 +57,8 @@ __all__ = [
     "redacted_url",
     "resolve",
     "secret_values",
+    "stdio_command",
+    "unmatched_key",
 ]
 
 logger = logging.getLogger(__name__)
@@ -111,11 +113,20 @@ def _is_ref(value: Any) -> bool:
     return is_vault_ref(value)
 
 
+class _CommandSecret(str):
+    """A vault value remains a secret after resolution, even under a generic flag."""
+    inline: bool
+
+
 def _command_paths(command: list[Any]) -> list[FieldPath]:
     paths: list[FieldPath] = []
     value_next = False
     for i, arg in enumerate(command):
         if not isinstance(arg, str):
+            value_next = False
+            continue
+        if isinstance(arg, _CommandSecret):
+            paths.append(("command", i, _FLAG_VALUE) if arg.inline else ("command", i))
             value_next = False
             continue
         if value_next:
@@ -125,12 +136,14 @@ def _command_paths(command: list[Any]) -> list[FieldPath]:
                 continue
         if arg.startswith("-"):
             flag, sep, _value = arg.partition("=")
-            if _secret_name(flag.lstrip("-")):
+            if _secret_name(flag.lstrip("-")) or (sep and (
+                _value == MASK or _is_ref(_value) or _url_has_password(_value) or _holds_token(_value)
+            )):
                 if sep:
                     paths.append(("command", i, _FLAG_VALUE))
                 else:
                     value_next = True
-        elif _is_ref(arg) or _url_has_password(arg) or _holds_token(arg):
+        elif arg == MASK or _is_ref(arg) or _url_has_password(arg) or _holds_token(arg):
             paths.append(("command", i))
     return paths
 
@@ -142,7 +155,7 @@ def _secret_paths(server: dict[str, Any]) -> list[FieldPath]:
     if isinstance(env, dict):
         for key, value in env.items():
             if isinstance(key, str) and (_secret_name(key) or _url_has_password(value) or _is_ref(value)
-                                         or _holds_token(value)):
+                                         or _holds_token(value) or value == MASK):
                 paths.append(("env", key))
     auth = server.get("auth")
     if isinstance(auth, dict):
@@ -242,11 +255,42 @@ def _vault() -> Any:
     return _try_get_vault()
 
 
+def unmatched_key() -> Exception:
+    """The refusal of a hidden key (``****``) Kazma can't tell the saved value of."""
+    from kazma_core.config_store import _said
+    from kazma_core.settings_validation import SettingRejected
+
+    return SettingRejected(_said("settings.mcp_key_retype", "Kazma could not match a hidden key (****) to the "
+                                 "saved one. Enter that key again."))
+
+
+def _stored_places(command: Any, previous: Any) -> dict[FieldPath, FieldPath]:
+    """Where each secret of an edited *command* stands in the stored one: found by its
+    option (``--api-key``), never by its position, which every argument put in or taken
+    out before it moves. An option with another number of secrets than before is left out."""
+    def by_option(args: Any) -> dict[tuple[int, str], list[FieldPath]]:
+        found: dict[tuple[int, str], list[FieldPath]] = {}
+        for path in _command_paths(args) if isinstance(args, list) else []:
+            i = int(path[1])
+            option = str(args[i]).partition("=")[0] if len(path) == 3 else str(args[i - 1]) if i else ""
+            if len(path) == 2 and (not option.startswith("-") or "=" in option):
+                option = ""  # an argument of its own, no option's value
+            found.setdefault((len(path), option), []).append(path)
+        return found
+
+    stored = by_option(previous)
+    return {new: old for option, places in by_option(command).items()
+            if len(places) == len(stored.get(option, ()))
+            for new, old in zip(places, stored[option], strict=True)}
+
+
 def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
     """*server* with its secrets in the vault and pointers in their place.
 
     *previous* is what is stored for the same server now (pointers
-    unresolved): a masked (``****``) or empty secret keeps it. Without a vault
+    unresolved): a masked (``****``) or empty secret keeps it, one in the command
+    by its option (:func:`_stored_places`); a masked one with no match is
+    refused, never guessed. Without a vault
     a secret stays as it is, with one warning; a pointer to another server's
     secret (a copied configuration) is copied to this server's own name.
 
@@ -268,13 +312,23 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
     if not name:
         return out
     vault: Any = None
+    places = _stored_places(out.get("command"), (previous or {}).get("command"))
+    moved = {ref: "" for new, old in places.items()
+             if (ref := _get(previous, old)) != _own_ref(name, new) and _servers_pointer(ref)}
+    if moved and (vault := _vault()) is not None:
+        # Read before the first write below: a moved key's new name is often another's old one.
+        moved = {ref: _read_ref(ref, vault) or "" for ref in moved}
+    lost = [ref for ref, secret in moved.items() if vault is not None and not secret]
     for path in _secret_paths(out):
         value = _get(out, path)
         own = _own_ref(name, path)
         if value == own:
             continue
         if not isinstance(value, str) or not value or is_masked_secret_placeholder(value):
-            kept = _get(previous, path) if previous else None
+            at = places.get(path) if path[0] == "command" else path
+            if previous and value and (at is None or not _get(previous, at) or _get(previous, at) in lost):
+                raise unmatched_key()
+            kept = _get(previous, at) if previous and at else None
             if not (isinstance(kept, str) and kept and not is_masked_secret_placeholder(kept)):
                 _set(out, path, "")  # never store the stars
                 continue
@@ -291,7 +345,8 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
                            "secret; it is dropped, never read", name)
             _set(out, path, "")
             continue
-        vault = vault if vault is not None else _vault()
+        if vault is None and not moved:  # with moved keys it was asked above, once for the whole save
+            vault = _vault()
         if vault is None:
             _set(out, path, value)
             if not _warned_no_vault:
@@ -303,7 +358,7 @@ def externalize(server: dict[str, Any], previous: dict[str, Any] | None = None) 
                 )
             continue
         if _is_ref(value):
-            secret = _read_ref(value, vault)
+            secret = moved.get(value) or _read_ref(value, vault)
             if secret is None:
                 _set(out, path, value)  # connecting names the missing field
                 continue
@@ -359,7 +414,20 @@ def resolve(server: dict[str, Any]) -> dict[str, Any]:
                 "could not answer (is KAZMA_VAULT_KEY set for this server?)"
             )
         _set(out, path, secret)
+        if path[0] == "command":
+            arg = _CommandSecret(out["command"][path[1]])
+            arg.inline = len(path) == 3
+            out["command"][path[1]] = arg
     return out
+
+
+def stdio_command(cfg: dict[str, Any]) -> list[str]:
+    """The resolved command and its argument authentication for both Start and Test."""
+    command = list(cfg["command"])
+    auth = cfg.get("auth") or {}
+    if auth.get("type") == "arg" and auth.get("name") and auth.get("value"):
+        command[1:1] = [auth["name"], auth["value"]]
+    return command
 
 
 def secret_values(server: dict[str, Any]) -> tuple[str, ...]:

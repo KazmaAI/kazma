@@ -40,11 +40,11 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kazma_core.memory import tidy_store
-from kazma_core.memory.tidy_graph import Fact, Graph, for_model, is_sensitive, read_space
+from kazma_core.memory.tidy_graph import Fact, Graph, _fold, for_model, is_sensitive, read_space
 from kazma_core.memory.tidy_store import KINDS, LINK_PREDICATES, TYPES, Proposal
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,8 @@ MAJOR_MAX = 25
 
 #: Runs this process drives: run id -> its task (the supervisor's owner).
 _RUNNING: dict[str, asyncio.Task[Any]] = {}
+#: Runs this process is starting: from before the row is written until the task is in _RUNNING.
+_STARTING: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -483,7 +485,9 @@ def _client_and_model() -> tuple[Any, str]:
 
 
 def running(run_id: str) -> bool:
-    """Whether this process drives run *run_id* now."""
+    """Whether this process drives run *run_id* now, or is starting it."""
+    if run_id in _STARTING:  # asked first: start() enters the task before it takes this away
+        return True
     task = _RUNNING.get(run_id)
     return task is not None and not task.done()
 
@@ -523,16 +527,20 @@ async def start(tenant: str, asker: str, *, language: str = "en", caps: Caps | N
     # The records grow only when a review runs: each start keeps them to
     # their retention (decided proposals 30 days, 20 ended runs a space).
     await asyncio.to_thread(tidy_store.prune)
-    run_id = await asyncio.to_thread(tidy_store.start_run, tenant, asker, model=model,
-                                     max_tokens=caps.max_tokens, max_cost_usd=caps.max_cost_usd)
-    if run_id is None:
-        return {"ok": False, "error": "run_already_running"}
-    await asyncio.to_thread(tidy_store.supersede_open, tenant)
     from kazma_core.background import spawn_background
 
-    task = spawn_background(_drive(run_id, tenant, asker, client, caps, language), name=f"memory-tidy:{run_id}")
-    _RUNNING[run_id] = task
-    task.add_done_callback(lambda _t: _RUNNING.pop(run_id, None))
+    run_id = tidy_store.new_run_id()
+    _STARTING.add(run_id)  # its row says "running" before its task runs: nobody may take it for cut
+    try:
+        if not await asyncio.to_thread(tidy_store.start_run, tenant, asker, model=model, run_id=run_id,
+                                       max_tokens=caps.max_tokens, max_cost_usd=caps.max_cost_usd):
+            return {"ok": False, "error": "run_already_running"}
+        await asyncio.to_thread(tidy_store.supersede_open, tenant)
+        task = spawn_background(_drive(run_id, tenant, asker, client, caps, language), name=f"memory-tidy:{run_id}")
+        _RUNNING[run_id] = task
+        task.add_done_callback(lambda _t: _RUNNING.pop(run_id, None))
+    finally:
+        _STARTING.discard(run_id)
     return {"ok": True, "run_id": run_id}
 
 
@@ -573,8 +581,66 @@ async def _drive(run_id: str, tenant: str, asker: str, client: Any, caps: Caps, 
         return status
 
 
+def _cloud_graph(g: Graph) -> Graph:
+    """What a cloud model may read of *g*: all of it in a space that never had
+    a local turn. Else the facts that one unmarked turn told, and those from
+    before the first local turn, each with the names it uses itself: the
+    entity's own name or alias may come from a local turn."""
+    from contextlib import closing
+
+    from kazma_core.memory.entity_resolution import slug
+    from kazma_core.memory.forget import TURN_SHA, question_shas, turn_uid_of
+
+    safe = Graph(g.tenant, person=g.person, truncated=g.truncated)
+    with closing(tidy_store.open_state()) as conn:
+        if "local_model" not in {r[1] for r in conn.execute("PRAGMA table_info(episodes)")}:
+            return g
+        # A fact carries the mark itself when a tool stored it: its turn's row comes later, or never.
+        first = conn.execute(
+            "SELECT MIN(at) FROM (SELECT created_at AS at FROM episodes WHERE tenant_id=:t AND local_model != '' "
+            "UNION ALL SELECT ingested_at FROM beliefs WHERE tenant_id=:t AND "
+            "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.local_model') != '')",
+            {"t": g.tenant}).fetchone()[0]
+        if first is None:
+            return g
+        # A merge since then gives facts of other turns a name that may be a local turn's.
+        joined = {row[0] for row in conn.execute(
+            "SELECT target_entity_id FROM entity_merges WHERE tenant_id=? AND status IN ('approved','auto_merged') "
+            "AND COALESCE(resolved_at,requested_at) > ?", (g.tenant, first - 86400))} - g.person
+        for fid, *said, at, meta, turns, private, source, question in conn.execute(
+            "SELECT b.id,b.subject,b.predicate,b.object,b.ingested_at,b.metadata_json,COUNT(e.id),"
+            "MAX(e.local_model != '' OR e.tier='forgotten'),e.metadata_json,e.user_text "
+            "FROM beliefs b LEFT JOIN episodes e ON +e.tenant_id=b.tenant_id AND e.session_id=b.source_session "
+            "AND e.turn_number=b.source_turn WHERE +b.tenant_id=? "
+            "AND b.id IN (SELECT value FROM json_each(?)) GROUP BY b.id",
+            (g.tenant, json.dumps(list(g.facts))),
+        ):
+            fact = g.facts[fid]
+            if private or said != [fact.subject, fact.predicate, fact.object]:
+                continue  # a local turn's, or changed since the graph was read
+            try:
+                data, episode = json.loads(meta or "{}"), json.loads(source or "{}")
+                traced = turns == 1 and turn_uid_of(data) == turn_uid_of(episode) and (
+                    not data.get(TURN_SHA) or data[TURN_SHA] in question_shas(question))
+            except (ValueError, AttributeError):
+                traced = False
+            # A day's margin: a tool stores a fact before its turn has a row.
+            if not traced and not (at and at < first - 86400):
+                continue
+            told = _fold(question) if traced else ""
+            if any(name in joined and _fold(name) not in told for name in (fact.subject, fact.object)):
+                continue
+            safe.facts[fid] = fact
+            for eid, label in ((fact.subject_id, fact.subject), (fact.object_id, fact.object)):
+                if eid and label.strip() and slug(label) == eid and eid not in g.person:
+                    safe.entities[eid] = replace(g.entities[eid], name=label, aliases=())
+    safe.facts = {fid: fact for fid, fact in g.facts.items() if fid in safe.facts}  # newest first, as read
+    return safe
+
+
 async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps, language: str,
                    spend: Spend) -> tuple[str, str]:
+    from kazma_core.memory.local_model import _local_ref
     from kazma_core.observability.llm_ledger import ledgered_chat
     from kazma_core.spaces.daily_limits import call_refusal
 
@@ -592,6 +658,9 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
         proposed += added
 
     await store(found)
+    whole = g  # an answer is checked against all of it, also what a cloud model is not shown
+    if not _local_ref(client):
+        g = await asyncio.to_thread(_cloud_graph, g)
     order = sorted(g.facts)
     h = Handles.of(g, order)
     work = [(b, False) for b in batches(g, h, sensitive)] + [(b, True) for b in _name_batches(g, h)]
@@ -626,7 +695,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
         spend.add(response)
         answer = _parse_answer(response)
         if answer is not None:
-            await store([p for p in validate(answer, batch, g, h) if p.kind in KINDS])
+            await store([p for p in validate(answer, batch, whole, h) if p.kind in KINDS])
         else:  # paid for and empty: said in the log and as the run's reason
             unanswered += 1
             logger.warning("[memory_tidy] run %s: part %d of %d got no answer from the model",
@@ -637,5 +706,7 @@ async def _propose(run_id: str, tenant: str, asker: str, client: Any, caps: Caps
             return "capped", "cost_cap" if spend.cost_usd >= caps.max_cost_usd else "token_cap"
     if unanswered:
         return "done", "unanswered"
+    if len(g.facts) < len(whole.facts) or whole.entities.keys() - g.entities.keys() - g.person:
+        return "done", "local_only"
     return "done", "truncated" if g.truncated else ""
 

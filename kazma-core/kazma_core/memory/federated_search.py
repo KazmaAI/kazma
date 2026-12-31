@@ -52,31 +52,26 @@ def resolve_kb_library_ids(
     store = store if store is not None else get_knowledge_store()
     mode_l = (mode or "all_active").strip().lower()
 
+    def with_content(libraries):
+        return [str(lib["id"]) for lib in libraries or []
+                if lib.get("id") and int(lib.get("chunk_count") or 0) > 0]
+
     if mode_l == "inject":
         if not kb_auto_inject_enabled():
             return []
-        libs = list(store.list_auto_inject_libraries() or [])
-        msg = (user_message or "").strip()
-        if kb_smart_search_enabled() and _looks_technical(msg):
-            by_id = {str(l.get("id")): l for l in libs if l.get("id")}
-            for lib in store.list_libraries(include_archived=False) or []:
-                if int(lib.get("chunk_count") or 0) <= 0:
-                    continue
-                lid = str(lib.get("id") or "")
-                if lid:
-                    by_id.setdefault(lid, lib)
-            libs = list(by_id.values())
-        return [str(l["id"]) for l in libs if l.get("id")]
+        libs = store.list_auto_inject_libraries() or []
+        if not kb_smart_search_enabled():
+            return [str(lib["id"]) for lib in libs if lib.get("id")]
+        # Apply the same content check to opted-in and additional libraries.
+        # Keep opt-ins first, including when the store lists them again.
+        opted = with_content(libs)
+        if not _looks_technical(user_message):
+            return opted
+        active = with_content(store.list_libraries(include_archived=False))
+        return list(dict.fromkeys([*opted, *active]))
 
     # all_active (default federated / tool)
-    out: list[str] = []
-    for lib in store.list_libraries(include_archived=False) or []:
-        if int(lib.get("chunk_count") or 0) <= 0:
-            continue
-        lid = str(lib.get("id") or "")
-        if lid:
-            out.append(lid)
-    return out
+    return with_content(store.list_libraries(include_archived=False))
 
 
 def federated_search(

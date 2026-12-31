@@ -570,14 +570,15 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                 msg.attachments = []  # Help reads its words alone: nothing fetched or transcribed
             else:
                 msg = await self._maybe_transcribe_audio(msg)
-            from kazma_gateway.adapters.voice_helpers import tell_voice_off, voice_stop
+            from kazma_gateway.adapters.voice_helpers import VOICE_KEPT, tell_voice_kept, tell_voice_off, voice_stop
 
             reason, words = voice_stop(msg)
+            where = meta.get("discord_thread_id") or meta.get("channel_id")
             if reason:
                 self._note_drop(reason, raw)
-                where = meta.get("discord_thread_id") or meta.get("channel_id")
                 await tell_voice_off(self, f"discord:{where}", msg.context_metadata, words)
                 return
+            words = msg.context_metadata.pop(VOICE_KEPT, "")
             try:
                 # The record's id for it, so a message the gateway leaves (its
                 # flood guard) is recorded under the same id.
@@ -590,6 +591,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                     msg.context_metadata.get("channel_id", "?"),
                     logged_text(msg.text),
                 )
+                tell_voice_kept(self, f"discord:{where}", msg.context_metadata, words)
             except asyncio.QueueFull:
                 self._note_drop("queue_full", raw)
         except Exception as exc:

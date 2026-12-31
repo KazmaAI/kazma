@@ -65,6 +65,7 @@ from typing import Any
 
 from kazma_core.child_stop import StoppedByKazma, ended_by_kazmas_stop
 from kazma_core.db import availability
+from kazma_core.observability.program_watch import copy_words
 
 logger = logging.getLogger(__name__)
 
@@ -567,6 +568,11 @@ def _push_encrypted(archive_dir: Path, *, root: Path | None = None, tag: str = "
         # Said on the page (no_destination) and by every universal backup.
         return {**out, "ok": False, "skipped": f"the encrypted cloud copy has no bucket ({problem or 'unread'})"}
     if not restic_repo.restic_available():
+        from kazma_core.observability.ops_alerts import alert
+        error = "restic is not installed"
+        encrypted_cloud.record_copy(encrypted_cloud.WAL_COPY_KEY, False, error=error, repo=repo)
+        alert("backup.restic_snapshot_failed", *copy_words("backup.restic_snapshot_failed", error, "", ""),
+              severity="warn", cooldown_s=12 * 3600)
         return {**out, "ok": False, "error": "restic is not installed"}
     password, _ = restic_repo.ensure_password()
     if not password:
@@ -603,10 +609,11 @@ def _push_encrypted(archive_dir: Path, *, root: Path | None = None, tag: str = "
             logger.warning("[backup] the WAL archive's encrypted copy failed: %s", error[:200])
             from kazma_core.observability.ops_alerts import alert
 
-            alert("backup.restic_snapshot_failed", "The cloud restic repository missed a snapshot.",
+            alert("backup.restic_snapshot_failed", *copy_words("backup.restic_snapshot_failed", error,
+                  "The cloud restic repository missed a snapshot.",
                   f"The database's WAL archive was not copied: {error[:300]} The archive stays on "
                   "this machine (point-in-time restore here is not affected) and the next sweep "
-                  "(15 min) tries again; nothing is sent unencrypted.",
+                  "(15 min) tries again; nothing is sent unencrypted."),
                   severity="warn", cooldown_s=12 * 3600)
         return {**out, "ok": False, "error": error[:300]}
     new_segments = 0
@@ -822,7 +829,10 @@ def wal_sweep(now: float | None = None) -> str:
                 logger.info("[backup] %s; the next sweep takes it", exc)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 logger.warning("[backup] base backup failed: %s", exc)
-                alert("backup.pg_base_backup", "The weekly database base backup failed", str(exc)[:500],
+                reason = "pg_basebackup is not installed" if isinstance(exc, FileNotFoundError) and (
+                    not exc.filename or Path(exc.filename).stem == "pg_basebackup") else str(exc)
+                alert("backup.pg_base_backup", *copy_words("backup.pg_base_backup", reason,
+                      "The weekly database base backup failed", reason[:500]),
                       severity="warn", cooldown_s=6 * 3600.0)
     removed = prune(archive_dir, root)
     pushed = _push_offsite(archive_dir, root=root, tag=str(record.get("offsite_tag") or ""))

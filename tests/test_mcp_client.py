@@ -168,7 +168,7 @@ class TestMCPClient:
         mock_client.post = AsyncMock(return_value=mock_response)
         mock_client.aclose = AsyncMock()
 
-        with patch("kazma_core.mcp_client.httpx.AsyncClient", return_value=mock_client):
+        with patch("kazma_core.mcp.manager._MCPClient", return_value=mock_client):
             result = await client.connect(
                 {
                     "name": "sse-server",

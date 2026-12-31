@@ -41,9 +41,7 @@ READ_AS_BUT = {"a-ar-58"}
 #: Never add one: a case that turns wrong is a fault of the change.
 KNOWN_MISSES = {
     "c-ar-01", "c-ar-06", "c-ar-07", "c-ar-08", "c-ar-09", "c-ar-16", "c-ar-21", "c-ar-23", "c-ar-46", "c-ar-49", "c-ar-50",
-    "c-ar-52", "c-ar-53", "c-ar-60", "c-ar-27", "c-ar-29", "c-ar-34", "c-ar-38", "c-ar-39",
-    "c-en-14", "c-en-15", "c-en-20", "c-en-21", "c-en-47", "c-en-49", "c-en-50", "c-en-53", "c-en-58", "c-en-59", "c-en-28",
-    "c-en-36", "c-en-38"}
+    "c-ar-52", "c-ar-53", "c-ar-60", "c-en-14", "c-en-15", "c-en-20", "c-en-21", "c-en-38", "c-en-47", "c-en-49", "c-en-50", "c-en-53", "c-en-58", "c-en-59"}
 
 
 @pytest.fixture(autouse=True)

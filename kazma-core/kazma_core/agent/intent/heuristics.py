@@ -12,7 +12,7 @@ from kazma_core.agent.intent.types import (
     IntentAct,
 )
 from kazma_core.documents.arabic import fold_for_search
-from kazma_core.memory.query_terms import closed_word
+from kazma_core.memory.query_terms import closed_word, closed_words_apart
 
 __all__ = ["detect_acts", "has_several_asks"]
 
@@ -529,7 +529,97 @@ def _format_of(token: str) -> str:
     return "docx" if "word" in token else _FORMAT_MAP.get(token, "")
 
 
+# Keep the stricter stand-alone test for "Word". In a conversion it can
+# also stand alone on either side, as in "a Word copy of the PDF".
+_CONVERSION_FORMAT = re.compile(_FORMAT_TOKENS.pattern + r"|\bword\b")
+_FORMAT_WORDS = frozenset((*_FORMAT_MAP, "word", "بيدياف"))
+_FILE_ENDING = re.compile(r"\.(?:pdf|docx|xlsx|pptx)\b")
+_NAME_RUN = re.compile(rf"(?:(?<![\w.-])_ (?={_FILE_ENDING.pattern}))?[\w.-]++")
+# "Convert the PDF to summary.docx": this name says what is wanted.
+_OUTPUT_NAME = re.compile(
+    r"^((?:convert|turn|export|save|write|حول|صدر|احفظ|اكتب) .*\b(?:to|into|as|الي)) (?:[\w.-]+|_ )\.(pdf|docx|xlsx|pptx)\b")
+_TOWARD = (
+    r"(?:to|into|(?<!well )as|in|الي|ل|ك|بصيغه|علي شكل|(?<!من )(?<!مثل )(?<!نفس )نسخه) "
+    r"(?:(?:an?|(?<=to )the) (?:\w+ ){0,2}|(?:ملف|مستند|وثيقه|عرض|تقرير|جدول|شيت) )?")
+_DIRECTION = re.compile(rf"\b{_TOWARD}$")
+# These verbs take the source first. Behind another verb stands what is made, and the
+# rest tells about it: "make a PDF as clear as the Word file", "سو PDF من نسخة الوورد".
+_CONVERTS = r"(?:convert|turn|change|transform|export|save|put|حول|اقلب|صدر|احفظ|حط|خل)\b"
+_MADE = re.compile(
+    rf"^(?!{_CONVERTS})\w+ (?:(?!{_CONVERTS}|ال|\w+ing\b|(?:the|this|that|these|those|my|our|your|his|her|their|its|all|both|each|every"
+    r"|from|of|in|into|to|as|about|for|with|on|by|and|or|not|no|من|في|الي|علي|عن|مع|ل|ك|و|او|بصيغه|هذا|هذي|هذه|مو|مب|مش|بدون)\b)\w+ ){0,5}?"
+    rf"(?P<made>{_FORMAT_TOKENS.pattern}|\bword(?= (?:version|copy)\b))")
+_SOURCE_WORD = re.compile(r"\b(?:from|of|on|with|using|like|من|مثل|في) (?:\w+ )?$")
+_ONWARD = re.compile(rf" (?:(?:file|document|sheet|هذا|هذي|هذه|ال\w+) )?(?:{_TOWARD})?$")
+_NEGATED = re.compile(
+    r"\b(?:not|no|never|مو|مب|مش|ليس|لا|بدون) (?:(?:to|into|as|in|an?|the|any|want|need|بصيغه|علي|شكل|ملف|مستند|نسخه|ل|ك|ب|اريد|ابي|ابيه|ابغي) ){0,3}$")
+
+
+def _format_words(text: str) -> str:
+    # Read the spoken name as one word before splitting off its prefixes.
+    return closed_words_apart(re.sub(r"(?:بي ?دي ?اف|pdf)\b", "بيدياف", text), _FORMAT_WORDS)
+
+
+def _names_marked(text: str) -> tuple[str, int]:
+    """*text* with every file name written as ``_``, and how many there were."""
+    files = 0
+
+    def _mark(run: re.Match[str]) -> str:
+        nonlocal files
+        ends = [e.end() for e in _FILE_ENDING.finditer(run[0]) if e.start()]
+        if not ends:
+            return run[0]
+        files += 1
+        return "_" + run[0][ends[0 if run[0].startswith("_ ") else -1]:]
+
+    return _NAME_RUN.sub(_mark, text), files
+
+
+def _conversion_target(text: str) -> str:
+    """Return only a clear choice between formats, leaving lists to the original rule."""
+    text, files = _names_marked(_OUTPUT_NAME.sub(r"\1 \2", text))
+    arabic = bool(re.search(r"[ء-ي]", text))
+    written, text = text, _format_words(text)
+    matches = list(_CONVERSION_FORMAT.finditer(text))
+    if len(matches) + files < 2:
+        return ""
+    if made := _MADE.match(written):  # as written: "الوورد" is a file that exists
+        after = _format_words(written[made.end():])
+        following = _CONVERSION_FORMAT.search(after)
+        if not (following and _ONWARD.match(after[:following.start()])):
+            return "" if re.match(r" (?:and|or|و|او) ", after) else _format_of(made["made"])
+    directed = adjacent = first = ""
+    previous = 0
+    refused = False
+    for match in matches:
+        before = text[max(previous, match.start() - 64):match.start()]
+        # In "إلى مستند إكسل" the noun belongs to the following format.
+        if match[0] in _GENERIC_DOCUMENT_TOKENS and _CONVERSION_FORMAT.match(text, match.end() + 1):
+            continue
+        if _NEGATED.search(before):
+            refused = True
+        else:
+            fmt = _format_of(match[0])
+            # In "write summary.docx from the PDF" the name is the output.
+            files = 0 if not first and _SOURCE_WORD.search(before) else files
+            first = first or fmt
+            copy = text.startswith((" version of", " copy of"), match.end()) and not _SOURCE_WORD.search(before)
+            # "Export a PDF and a Word version of the report" wants both.
+            if (directed or (copy and previous)) and re.search(r"\b(?:and|or|و|او) ", before):
+                return ""
+            toward = _DIRECTION.search(before) and (not before.endswith(" the ") or re.match(_CONVERTS, text))
+            if copy or toward:
+                directed = fmt
+            elif previous and before == " " and arabic:
+                adjacent = fmt
+        previous = match.end()
+    return directed or adjacent or (first if files or refused else "")
+
+
 def _extract_format(text: str) -> str:
+    target = _conversion_target(text)
+    if target:
+        return target
     generic = ""
     for m in _FORMAT_TOKENS.finditer(text):
         token = m.group(0).lower().strip()
@@ -540,6 +630,31 @@ def _extract_format(text: str) -> str:
             return found
         generic = generic or found
     return generic
+
+
+def _requested_format(generation: list[tuple[str, str]], kept: str) -> str:
+    # The format may stand beside the order: "I need a PDF, please prepare it".
+    # Keep a correction after a comma with its request ("not as PDF, as Word").
+    sentences = dict.fromkeys(rest for _, rest in generation)
+    corrections = {s for s in sentences if re.search(r", +(?:not|مو|مش|مب) ", s)}
+    places = (*(c for c, rest in generation if rest not in corrections), *sentences,
+              *([kept] if any(_THIS.match(c) for c, _ in generation) else ()))
+    return next(filter(None, map(_extract_format, places)), "")
+
+
+def _as_document_format(clause: str) -> str:
+    named = _AS_DOCUMENT.match(clause)
+    if named:
+        return _conversion_target(clause) or _extract_format(named[0])
+    # Only for a pair: apply the same request check to "a Word version of"
+    # and "نسخة وورد" as to "a Word file" and "ملف وورد".
+    target = _conversion_target(clause)
+    if target:
+        # "نسخة الوورد" is a copy that exists: "send the Word copy with the PDF".
+        words = _format_words(re.sub(r"\bنسخه (?!ال)", "ملف ", clause))
+        if _AS_DOCUMENT.match(re.sub(r"\bword (?:version|copy) of\b", "word file of", words)):
+            return target
+    return ""
 
 
 def _has_document_attachment(attachments: list[dict] | None) -> tuple[bool, str]:
@@ -585,13 +700,15 @@ def detect_acts(
     clauses = [clause for clause, _rest in asks]
     generation = [a for a in asks if _GENERATE_RE.match(a[0]) and not _OTHER_OUTPUT.match(a[0])]
     has_doc_att, att_fmt = _has_document_attachment(attachments)
-    # The format may stand beside the order: "I need a PDF, please prepare it".
-    places = (*(c for c, _ in generation), *dict.fromkeys(rest for _, rest in generation),
-              *([kept] if any(_THIS.match(c) for c, _ in generation) else ()))
-    fmt = next(filter(None, map(_extract_format, places)), "")
-    if not fmt and (named := next(filter(None, map(_AS_DOCUMENT.match, clauses)), None)):
-        fmt = _extract_format(named[0])
-        generation.append((named[0], ""))
+    fmt = _requested_format(generation, kept)
+    if not fmt:
+        for clause, sentence in asks:
+            # The verb reader can split "نسخة" (a copy) off as "انسخه" (copy it).
+            if clause == "wish" and sentence.startswith("wish نسخه "):
+                clause = sentence
+            if fmt := _as_document_format(clause):
+                generation.append((clause, ""))
+                break
 
     def about(verb: re.Pattern[str], thing: re.Pattern[str]) -> bool:
         """Whether a request with *verb* names *thing*, or says "it" of one."""

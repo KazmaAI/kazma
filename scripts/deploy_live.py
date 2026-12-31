@@ -13,9 +13,9 @@ Then it checks, in order:
 
 1. the server answers ``/health/ready`` and ``/health/deep`` with the new
    commit (``/health/live``'s build);
-2. one test turn in a private chat kept out of memory ("Reply with the word
-   OK"), answered OK, then the chat deleted; an approval card it raises is
-   denied through the approval route first, never left waiting;
+2. a private test chat, kept out of memory where the server can, is answered
+   OK; an approval card is denied, never left waiting, and the chat deleted.
+   Only a wrong answer gets one fresh chat;
 3. no ERROR or CRITICAL line in the server's log since the new boot.
 
 When a check fails it undoes the deploy the only way the live install allows:
@@ -60,9 +60,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
@@ -351,6 +353,7 @@ class Server:
         self.base = base or live_base(live)
         self.secret = env_value(live / ".env", "KAZMA_SECRET")
         self.token = owner_token(live)
+        self.failed_deletes = 0  # test chats' deletions the server answered with an error, and logged
 
     def _open(self, method: str, path: str, body: dict | None, timeout: float):
         data = json.dumps(body).encode() if body is not None else None
@@ -429,14 +432,64 @@ def deny_approval(server: Server, payload: dict) -> str:
     status, data = server.json("POST", f"/api/approve/{thread_id}",
                                {"action": "deny", "interrupt_id": str(payload.get("interrupt_id") or ""),
                                 "reason": "deploy check: a test turn runs no tool"})
-    if status != 200:
-        reason = (data.get("reason") or data.get("error") or "") if isinstance(data, dict) else ""
-        return f"the test turn's approval could not be denied (HTTP {status}{': ' + str(reason) if reason else ''})"
+    if status != 200 or _refused(data):
+        return f"the test turn's approval could not be denied (HTTP {status})"
     return ""
 
 
+def _refused(data: dict) -> bool:
+    # These routes can report an application error even with HTTP 200.
+    return not isinstance(data, dict) or data.get("status") == "error" or data.get("ok") is False
+
+
+#: The line the server logs for a chat it could not delete.
+DELETE_FAILED = "ERROR kazma_ui.sse_chat: delete_session failed"
+
+
 def test_turn(server: Server) -> str:
-    """One turn in a private chat kept out of memory; the chat deleted after.
+    """Retry a finished but wrong answer once. Cleanup alone never triggers a revert,
+    nor does a model that says OK with more words around it: the server works."""
+    warnings = []
+    for _ in range(2):
+        session = f"deploy-check-{uuid.uuid4().hex[:12]}"
+        try:
+            answer, problem = _test_chat(server, session)
+        except (OSError, HTTPException) as exc:
+            answer, problem = "", f"the test turn failed: {type(exc).__name__}"
+        finally:
+            warning = _delete_test_chat(server, session)
+            if warning:
+                say(f"   warning: {warning}")
+                warnings.append(warning)
+        if problem:
+            break
+        words = "".join(c if c.isalnum() else "" if unicodedata.combining(c) else " " for c in answer).casefold().split()
+        if "".join(words) in {"ok", "okay", "أوكي", "اوكي", "حسنا"}:
+            return ""
+        if any(word in ("ok", "okay") and before not in ("not", "t", "no", "مو", "ليس", "غير")
+               for before, word in zip(["", *words], words, strict=False)):
+            # No second chat: it could only turn a passed check into a failed one.
+            say("   warning: the test chat said more than OK")
+            return ""
+    else:
+        problem = "the test turn answered incorrectly twice"
+    return ". ".join([problem, *warnings])
+
+
+def _delete_test_chat(server: Server, session: str) -> str:
+    for _ in range(2):
+        try:
+            status, data = server.json("DELETE", f"/api/chat/sessions/{session}", {})
+        except (OSError, HTTPException):
+            status, data = 0, {}
+        if status in (204, 404) or (status == 200 and not _refused(data)):
+            return ""
+        server.failed_deletes += status == 200
+    return f"the test chat {session} could not be deleted (HTTP {status})"
+
+
+def _test_chat(server: Server, session: str) -> tuple[str, str]:
+    """Return the finished answer and an empty problem, or the failure.
 
     A turn that stops for an approval is never left waiting: the card is
     denied through the approval route, as a person's Deny is, the turn's
@@ -444,11 +497,15 @@ def test_turn(server: Server) -> str:
     check's model asked for ``python_exec``, the stream waited at the card,
     the chat was deleted under it, and the run supervisor paged the turn
     "stuck: nothing is running it"."""
-    session = f"deploy-check-{uuid.uuid4().hex[:12]}"
-    status, _ = server.json("PUT", f"/api/memory/v2/chats/{session}/memory", {"remember": False})
-    if status not in (200, 404):
-        return f"the test chat could not be kept out of memory (HTTP {status})"
-    answer, done, denied, problem = "", False, 0, ""
+    # Like the browser, bind the empty chat first: caller_chat refuses an unknown id.
+    status, data = server.json("POST", "/api/chat/sessions", {"session_id": session})
+    if status in (404, 405) or (status == 200 and not _refused(data)):  # older servers may lack the bind route
+        status, data = server.json("PUT", f"/api/memory/v2/chats/{session}/memory", {"remember": False})
+    if status == 404 and data == {"detail": "Not Found"}:  # not_callers_chat carries code=not_found
+        say("   memory exclusion skipped (server has no keep-out route)")
+    elif status != 200 or _refused(data):
+        return "", f"the test chat could not be kept out of memory (HTTP {status})"
+    denied = 0
     try:
         with server.request("POST", "/api/chat/stream",
                             {"message": "Reply with the word OK and nothing else.", "session_id": session},
@@ -459,34 +516,25 @@ def test_turn(server: Server) -> str:
                 if line.startswith("event:"):
                     event = line[6:].strip()
                     continue
-                if not line.startswith("data:") or event not in ("done", "turn_complete", "approval_required"):
+                if not line.startswith("data:") or event not in ("done", "turn_complete", "approval_required", "error"):
                     continue
-                try:
-                    payload = json.loads(line[5:].strip() or "{}")
-                except ValueError:
-                    payload = {}
+                payload = json.loads(line[5:])
+                if event == "error" or not isinstance(payload, dict):
+                    return "", "the test turn failed"
                 if event == "approval_required":
                     denied += 1
                     problem = ("the test turn kept asking for approvals" if denied > MAX_DENIALS
-                               else deny_approval(server, payload if isinstance(payload, dict) else {}))
+                               else deny_approval(server, payload))
                     if problem:
-                        break
+                        return "", problem
                     continue  # the turn goes on in this stream after the Deny
-                answer = str(payload.get("content") or answer) if isinstance(payload, dict) else answer
-                done = True
-                if event == "done":
-                    break
-    except (urllib.error.URLError, OSError) as exc:
-        return f"the test turn failed: {type(exc).__name__}"
-    finally:
-        server.json("DELETE", f"/api/chat/sessions/{session}", {})
-    if problem:
-        return problem
-    if not done:
-        return "the test turn never finished"
-    if "OK" not in answer.upper():
-        return f"the test turn answered {answer[:80]!r}, not OK"
-    return ""
+                if (payload.get("interrupted") or payload.get("stopped_for_shutdown") or payload.get("notice")
+                        or payload.get("state") == "failed" or not isinstance(payload.get("content"), str)):
+                    return "", "the test turn failed"
+                return payload["content"], ""
+    except ValueError:
+        return "", "the test turn returned an invalid stream"
+    return "", "the test turn never finished"
 
 
 def new_boot(live: Path, after_epoch: float) -> float:
@@ -902,6 +950,10 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
         if problem:
             return fail(live, dev, shipped, after, problem, revert, packages=packages, run=run)
     errors = log_errors(live, new_boot(live, boot_from))
+    for _ in range(server.failed_deletes):  # the check's own deletions, said as a warning already
+        own = next((line for line in errors if line.startswith(DELETE_FAILED)), None)
+        if own is not None:
+            errors.remove(own)
     if errors:
         say("   errors in the log since the boot:")
         for line in errors[:10]:

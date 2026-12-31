@@ -30,6 +30,8 @@ import sqlite3
 import time
 from typing import Any
 
+from kazma_core.observability.log_words import words_for_log
+
 __all__ = ["SUGGESTION_LIMIT", "add_suggestion", "dismiss_suggestion", "list_suggestions"]
 
 logger = logging.getLogger(__name__)
@@ -210,7 +212,7 @@ def add_suggestion(conn: sqlite3.Connection, *, tenant_id: str, account: str | N
         return out
     _record(conn, tenant, whose[1], belief_id, "added")
     conn.commit()
-    logger.info("[profile] a suggested line joined About me (%s)", found["predicate"])
+    logger.info("[profile] a suggested line joined About me (%s)", words_for_log(found["predicate"]))
     return {"ok": True, "about": out.get("about", ""), "line": found["line"]}
 
 

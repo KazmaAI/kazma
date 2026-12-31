@@ -2087,15 +2087,20 @@ def create_graph_handler(
                 _ab_cancelled = _gw_cancel(thread_id) is not None
             except Exception:
                 pass
+            from kazma_ui.turn_abort import aborted_turn, question_at_cancel
+
+            _ab_asked = None
             try:
                 from kazma_core.agent.task_stop import stop_task_and_children
 
-                await stop_task_and_children(thread_id, reason="cancelled")
+                _ab_asked, _ = await asyncio.gather(
+                    question_at_cancel(thread_id, graph), stop_task_and_children(thread_id, reason="cancelled"))
             except (RuntimeError, ValueError, OSError, LookupError):
                 logger.debug("[AgentHandler] stop_task_and_children skipped", exc_info=True)
             try:
                 async with cmd_lock:
                     _snap = await graph.aget_state(config)
+                    _ab_turn = aborted_turn(thread_id, _snap, _ab_asked)
                     _msgs = list(
                         (_snap.values if _snap and _snap.values else {}).get("messages") or []
                     )
@@ -2108,20 +2113,22 @@ def create_graph_handler(
                         "tool_calls_pending": [],
                     })
                     # A turn aborted before its answer leaves memory too (M09).
-                    from kazma_core.memory.forget import rewind_memory
+                    if _ab_turn:
+                        from kazma_core.memory.forget import rewind_memory
 
-                    await rewind_memory(thread_id, _before, _msgs, tenant_id=space_of_state(
-                        _snap.values if _snap and _snap.values else {}))
+                        await rewind_memory(thread_id, _before, _msgs, tenant_id=space_of_state(_snap.values),
+                                            from_turn=_ab_turn, aborted=True)
                 from kazma_ui.turn_runtime import close_aborted_turn
 
                 await close_aborted_turn(thread_id)  # never raises
                 from kazma_core.agent.task_ledger import scrub_ledger_for_forget
+                from kazma_core.agent.task_runtime_config import task_runtime_enabled
 
                 await asyncio.to_thread(
                     scrub_ledger_for_forget,
                     thread_ids=[thread_id],
                     reason="aborted",
-                    runtime_only=True,
+                    runtime_only=not await asyncio.to_thread(task_runtime_enabled),
                 )
                 try:
                     from kazma_ui.hitl_gate_bridge import abort_thread_hitl

@@ -320,6 +320,11 @@ def _abort_marker(ts: str | None = None) -> str:
     )
 
 
+def is_abort_marker(message: object) -> bool:
+    """Whether a chat row is the note an abort or a stop left behind its turn."""
+    return _role(message) == "system" and row_role_and_text(message)[1].startswith("[KAZMA ABORT]")
+
+
 #: The answer an aborted request is left with: it was cancelled, not pending.
 ABORTED_ANSWER = "⛔ Cancelled with /abort before an answer -- not continued."
 
