@@ -689,6 +689,11 @@ def _named_entries(value: Any) -> tuple[list[Any], str, bool] | None:
     return None
 
 
+def _hides_a_key(value: list[Any]) -> bool:
+    """Whether a list holds a key the backup hides. The store refuses its stars."""
+    return is_masked_secret_placeholder(json.dumps(value, ensure_ascii=False))
+
+
 def _entry_name(item: Any, ident: str) -> str:
     return str(item.get(ident) or "").strip() if isinstance(item, dict) else ""
 
@@ -807,7 +812,8 @@ class _Planner:
             elif not _present(current):
                 merged = self._merge_list(path, items, [], ident)
             else:
-                return backup  # the install holds something else here: the backup's replaces it
+                # the install holds something else here: the backup's replaces it
+                return self._key_leaf(path, _MASK, current) if _hides_a_key(items) else backup
             return json.dumps(merged, ensure_ascii=False) if as_text else merged
         inner, as_text = _decode(backup)
         # An empty list has no item from which to infer the identity field.
@@ -825,6 +831,8 @@ class _Planner:
             for name, value in now.items():
                 out.setdefault(name, value)  # fields added since the backup stay
             return json.dumps(out, ensure_ascii=False) if as_text else out
+        if isinstance(inner, list) and _hides_a_key(inner):
+            return self._key_leaf(path, _MASK, current)  # a key in the middle of a server's command
         return backup
 
     def decide(self, key: str, value: Any) -> None:

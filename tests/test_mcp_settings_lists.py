@@ -151,6 +151,48 @@ def test_restore_keeps_the_server_when_its_key_needs_reentry(store, client):
     assert done.json()["plan"]["keys_to_reenter"] == ["mcp.servers:notes.env.API_KEY"]
 
 
+def _secret_command():
+    return [{"name": "notes", "command": ["npx", "notes", f"--api-key={TOKEN}"]}, {"name": "mail"}]
+
+
+@pytest.mark.parametrize("text", [True, False])
+@pytest.mark.parametrize("now", ["same", "gone", "damaged"])
+def test_a_key_hidden_in_a_command_never_stops_a_restore(store, client, now, text):
+    saved = json.dumps(_secret_command()) if text else _secret_command()
+    _old_row(store, KEY, saved)
+    rows = yaml.safe_load(client.get("/api/settings/system/backup").text)["settings"]
+    assert "****" in str(rows[KEY]) and TOKEN not in str(rows)
+    if now == "gone":
+        store.delete(KEY)
+    elif now == "damaged":
+        _old_row(store, KEY, CUT, raw=True)
+    done = _apply(client, rows)
+    assert done.status_code == 200, done.text
+    assert store.get("agent.language") == "ar"
+    if now == "same":
+        assert store.get(KEY) == saved and done.json()["plan"]["changed"] == ["agent.language"]
+        return
+    held = store.get(KEY)
+    assert (json.loads(held) if text else held) == [{"name": "notes"}, {"name": "mail"}]
+    assert done.json()["plan"]["keys_to_reenter"] == ["mcp.servers:notes.command"]
+
+
+@pytest.mark.parametrize("text", [True, False])
+def test_hidden_keys_leave_a_list_with_an_unnamed_entry_as_it_is(store, client, text):
+    held = json.dumps([{"name": "notes", "env": {"API_KEY": TOKEN}}, {"command": ["npx"]}])
+    _old_row(store, KEY, held)
+    rows = [{"name": "notes", "env": {"API_KEY": "****"}}]
+    done = _apply(client, {KEY: json.dumps(rows) if text else rows})
+    assert done.status_code == 200, done.text
+    assert store.get("agent.language") == "ar" and store.get(KEY) == held
+
+
+def test_a_setting_saved_without_a_category_is_restored(store, client):
+    store.set("agent.language", "en", category="")
+    assert _apply(client, {}).status_code == 200
+    assert store.get("agent.language") == "ar"
+
+
 @pytest.mark.parametrize(("lang", "word"), [("en", "list"), ("ar", "قائمة")])
 def test_restore_refusal_names_the_list_before_writing(store, client, monkeypatch, lang, word):
     i18n.set_install_language(lang)

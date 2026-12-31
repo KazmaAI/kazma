@@ -1192,7 +1192,7 @@ def _check_reviewed_rows(rows: Iterable[Any], reviewed: dict[str, Any]) -> None:
     actual = {}
     for row in rows:
         value = row["value"]
-        actual[row["key"]] = (_parsed(row["key"], value), row["category"])
+        actual[row["key"]] = (_parsed(row["key"], value), row["category"] or "general")
     if json.dumps(actual, sort_keys=True) != json.dumps(reviewed, sort_keys=True):
         raise ConfigRevisionConflict("Settings changed. Review the current plan.")
 
