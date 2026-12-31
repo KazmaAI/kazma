@@ -13,7 +13,6 @@ from kazma_core.web_acquire import monitor
 
 START = 1_800_000_000.0
 GAP = 10 * 3600
-cases = pytest.mark.parametrize("case", ["restart", "sleep", "stuck"])
 
 
 @pytest.fixture
@@ -23,7 +22,7 @@ def sent(monkeypatch):
     return messages
 
 
-@cases
+@pytest.mark.parametrize("case", ["restart", "sleep", "stuck", "late looks", "steady"])
 def test_guard(monkeypatch, case, sent, caplog):
     now = beat = START - GAP
     monkeypatch.setattr(guard, "time", SimpleNamespace(time=lambda: now))
@@ -33,17 +32,18 @@ def test_guard(monkeypatch, case, sent, caplog):
     guard._reset_for_tests()
     if case == "sleep":
         guard.check_supervisor()
+    if case == "steady":  # it dies while Kazma looks every 15 minutes: said at once
+        now = beat = START - 900
+        guard.check_supervisor()
+        beat += 100
     now = START
     guard.check_supervisor()
-    now += 899
-    guard.check_supervisor()
-    early = sent.copy()
-    now += 1
-    if case != "stuck":
+    assert sent == (["guard.gone"] if case == "steady" else []), sent
+    now += 7200 if case == "late looks" else 900
+    if case in ("restart", "sleep"):
         beat = now
     guard.check_supervisor()
-    assert sent == (["guard.gone"] if case == "stuck" else []), sent
-    assert not early, early
+    assert set(sent) == (set() if case in ("restart", "sleep") else {"guard.gone"}), sent
     if case == "stuck":
         now = beat = now + GAP
         guard.check_supervisor()
@@ -51,8 +51,8 @@ def test_guard(monkeypatch, case, sent, caplog):
         assert caplog.text.count("the guard is back") == 1
 
 
-@cases
-def test_crawl(monkeypatch, case, sent):
+@pytest.mark.parametrize(("case", "step"), [("restart", 15), ("sleep", 15), ("stuck", 15), ("stuck", 90), ("stuck", 400)])
+def test_crawl(monkeypatch, case, step, sent):
     ledger = {}
     monkeypatch.setattr(monitor, "_job_samples", {})
     job = dict(key="job:one", status="running", progress=[1], sources=1, updated=START - GAP,
@@ -63,16 +63,19 @@ def test_crawl(monkeypatch, case, sent):
     monkeypatch.setattr(monitor, "mutate", lambda name, change, **kw: change(ledger))
     monkeypatch.setattr(monitor, "_LAUNCHED_AT", START - GAP)
     monitor.tick(now=START - GAP)
-    if case != "sleep":
-        monkeypatch.setattr(monitor, "_LAUNCHED_AT", START)
-    for at in range(0, 180, 15):
+    monitor.tick(now=START - GAP + 15)
+    if case != "sleep":  # a new process has looked at nothing yet
+        monkeypatch.setattr(monitor, "_job_samples", {})
+    looks = range(0, max(180, step), step)
+    for at in looks:
         monitor.tick(now=START + at)
     early = sent.copy()
+    now = START + looks[-1] + step
     if case != "stuck":
-        job.update(progress=[2], updated=START + 180)
-    monitor.tick(now=START + 180)
-    assert sent == (["acquisition.stalled"] if case == "stuck" else []), sent
+        job.update(progress=[2], updated=now)
+    monitor.tick(now=now)
     assert not early, early
+    assert sent == (["acquisition.stalled"] if case == "stuck" else []), sent
     if case == "stuck":
         job.update(progress=[2], updated=START + GAP)
         monitor.tick(now=START + GAP)
@@ -80,7 +83,7 @@ def test_crawl(monkeypatch, case, sent):
         assert ledger["events"][0]["resolved"]
 
 
-@pytest.mark.parametrize("case", ["restart", "sleep", "stuck", "pending", "fresh"])
+@pytest.mark.parametrize("case", ["restart", "stuck", "late looks", "open before"])
 def test_memory(monkeypatch, tmp_path, case, sent):
     from kazma_core.memory.task_queue import _STUCK_THRESHOLD_SEC
 
@@ -91,84 +94,40 @@ def test_memory(monkeypatch, tmp_path, case, sent):
     monkeypatch.setattr(registry, "KINDS", {"memory_task": registry.KINDS["memory_task"]})
     monkeypatch.setitem(registry._ADAPTERS, "memory_task", adapter)
     monkeypatch.setattr(supervisor, "_watch_started", None)
+    monkeypatch.setattr(supervisor, "_dead_before", frozenset(), raising=False)
     store = incidents.IncidentStore(tmp_path / "incidents.db")
     monkeypatch.setattr(incidents, "_store", store)
 
     def look(now):
         asyncio.run(supervisor.tick(now=now))
-        listing = asyncio.run(registry.list_runs(now=now, mark_handled=False))
-        assert not listing.errors
-        return listing.to_dict()["runs"][0]
 
-    if case == "sleep":
-        assert look(START - GAP)["owner_alive"] is True
-    if case == "pending":
+    if case == "open before":  # the last process opened it and could not send any more
         old = adapter._run(row, START - 900, _STUCK_THRESHOLD_SEC)
         store.open_incident(old, "dead", origin={}, now=START - 900)
-    if case == "fresh":
-        row.update(updated_at=START)
-        for offset in range(0, 600, 30):
-            sample = look(START + offset)
-            assert sample["state"] == "running" and not sent
-            if offset < 300:
-                assert sample["owner_alive"] is True
-        assert look(START + 600)["verdict"] == "dead" and len(sent) == 1
+    look(START)
+    assert not sent and len(store.live()) == (case == "open before")
+    later = START + (3600 if case == "late looks" else 30)
+    if case == "restart":
+        row.update(updated_at=later)
+    look(later)
+    if case == "restart":
+        assert not sent and not store.live()
         return
-    first = look(START)
-    early = sent.copy()
-    if case != "stuck":
-        row.update(updated_at=START + 25)
-    second = look(START + 30)
-    assert (first["state"], early) == ("running", [])
-    assert first["owner_alive"] is None
-    if case == "stuck":
-        assert second["verdict"] == "dead" and second["state"] == "stalled"
-        assert len(sent) == 1 and sent[0].startswith("runs.dead.")
-        ident = store.live()[0]["id"]
-        store.finish_notification(ident, outcome="delivered", detail="fake")
-        look(START + GAP)
-        assert len(sent) == 1 and store.live()
-        row.update(updated_at=START + GAP + 30)
-        look(START + GAP + 30)
-        assert sent[1:] == ["runs.recovered." + ident]
-    else:
-        assert second["owner_alive"] is True and not sent and not store.live()
+    assert len(sent) == 1 and sent[0].startswith("runs.dead.")
+    ident = store.live()[0]["id"]
+    store.finish_notification(ident, outcome="delivered", detail="fake")
+    look(later + 30)
+    assert len(sent) == 1 and store.live()
+    row.update(updated_at=later + 60)
+    look(later + 60)
+    assert sent[1:] == ["runs.recovered." + ident] and not store.live()
 
 
-def test_monitor_outage_after_sleep(monkeypatch, sent):
-    now = START
-    monkeypatch.setattr(monitor, "time", SimpleNamespace(time=lambda: now))
-    monkeypatch.setattr(monitor, "_failing_since", None)
-    monkeypatch.setattr(monitor, "_paged", False)
-    monkeypatch.setattr(monitor, "_failure_cause", "")
-    monkeypatch.setattr(monitor, "_failure_sample", None)
-    for now in (START, START + GAP, START + GAP + 14):
-        monitor._monitor_failed(OSError(), alert=ops_alerts.alert, banner=lambda **kw: None)
-    assert not sent
-    now += 1
-    monitor._monitor_failed(OSError(), alert=ops_alerts.alert, banner=lambda **kw: None)
-    monitor._monitor_ran(alert=ops_alerts.alert, resolve=lambda name: None)
-    assert sent == ["acquisition.monitor_unavailable", "acquisition.monitor_recovered"]
-
-
-def test_monitor_bell_after_restart(monkeypatch):
-    monkeypatch.setattr(monitor, "_bell_sample", None)
+@pytest.mark.parametrize(("after", "shown"), [(0, False), (59, False), (61, True)])
+def test_monitor_bell_after_restart(monkeypatch, after, shown):
+    """One page may ask once: the bell needs no second look, only a minute since the start."""
     monkeypatch.setattr(monitor, "_read", lambda: {"checked_at": START - GAP})
     monkeypatch.setattr(monitor, "_LAUNCHED_AT", START)
-    monkeypatch.setattr(monitor, "time", SimpleNamespace(time=lambda: START))
+    monkeypatch.setattr(monitor, "time", SimpleNamespace(time=lambda: START + after))
     monkeypatch.setattr(monitor, "settings", lambda: monitor._DEFAULTS)
-    assert not monitor.recent_alerts()
-
-
-def test_monitor_bell_after_sleep(monkeypatch):
-    now = START
-    monkeypatch.setattr(monitor, "_bell_sample", None)
-    monkeypatch.setattr(monitor, "_read", lambda: {"checked_at": START})
-    monkeypatch.setattr(monitor, "_LAUNCHED_AT", START - 100)
-    monkeypatch.setattr(monitor, "time", SimpleNamespace(time=lambda: now))
-    monkeypatch.setattr(monitor, "settings", lambda: monitor._DEFAULTS)
-    assert not monitor.recent_alerts()
-    now += GAP
-    assert not monitor.recent_alerts()
-    now += 15
-    assert monitor.recent_alerts()[0]["status"] == "unavailable"
+    assert bool(monitor.recent_alerts()) == shown

@@ -36,7 +36,7 @@ STATE_ENV = "KAZMA_GUARD_STATE_FILE"
 STALE_AFTER_S = 300.0
 
 _lock = threading.Lock()
-_state: dict[str, Any] = {"confirmed": False, "gone": False}
+_state: dict[str, Any] = {"confirmed": False, "gone": False, "suspect": False, "last": None}
 
 
 def _supervisor_status(now: float | None = None) -> dict[str, Any] | None:
@@ -69,11 +69,8 @@ def check_supervisor() -> None:
         return
     age = status["heartbeat_age_s"]
     with _lock:
-        interval = SWEEP_MINUTES * 60
-        last = _state.get("last")
-        if last is None or not 0 <= now - last <= 3 * interval or _state.get("path") != status["state_file"]:
-            _state.update(first=now, path=status["state_file"])
-        _state["last"] = now
+        last, _state["last"] = _state["last"], now
+        watching = last is not None and 0 <= now - last <= 2 * SWEEP_MINUTES * 60
         if status["supervised"]:
             if _state["gone"]:
                 logger.warning(
@@ -88,10 +85,12 @@ def check_supervisor() -> None:
                     status["guard_pid"], age,
                 )
             _state["confirmed"] = True
-            _state["gone"] = False
+            _state["gone"] = _state["suspect"] = False
             return
-        # A beat from before boot or sleep does not tell us who is watching now.
-        if now - _state["first"] < interval:
+        # A beat from before this start, or before the PC slept, does not say
+        # who is watching now: the next look decides, however late it comes.
+        if not watching and not _state["suspect"]:
+            _state["suspect"] = True
             return
         _state["gone"] = True
     since = "no heartbeat on record" if age is None else f"no heartbeat for {int(age // 60)} min"
@@ -156,5 +155,4 @@ def request_guard_reload(reason: str) -> bool:
 
 def _reset_for_tests() -> None:
     with _lock:
-        _state.clear()
-        _state.update(confirmed=False, gone=False)
+        _state.update(confirmed=False, gone=False, suspect=False, last=None)

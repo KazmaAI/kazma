@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
-import threading
 from typing import Any
 
 from kazma_core.runs.adapters._common import short_title
@@ -57,10 +56,6 @@ def _task_space(task_type: str, payload: Any) -> str:
 
 
 class _MemoryQueueAdapter:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._samples: dict[str, tuple[float | None, float, float]] = {}
-
     STATE_MAP: dict[str, str] = {
         "pending": RunState.QUEUED,
         "processing": RunState.RUNNING,
@@ -96,8 +91,6 @@ class _MemoryQueueAdapter:
             raise
         finally:
             conn.close()
-        with self._lock:
-            self._samples = {r["id"]: self._samples[r["id"]] for r in rows if r["id"] in self._samples}
         return [self._run(row, now, _STUCK_THRESHOLD_SEC, _task_space(row["task_type"], row["payload_json"]))
                 for row in rows]
 
@@ -107,22 +100,7 @@ class _MemoryQueueAdapter:
         updated = float(row["updated_at"] or 0.0) or None
         owner = None
         if native == "processing":
-            from kazma_core.runs.supervisor import TICK_SECONDS
-
-            # A page refresh can also read the queue. It cannot confirm a stale
-            # lease before the worker has had a supervisor interval to renew it.
-            with self._lock:
-                key = row["id"]
-                if updated is not None and now - updated < stuck_after:
-                    self._samples.pop(key, None)
-                    owner = True
-                else:
-                    stamp, first, last = self._samples.get(key, (updated, now, now))
-                    if stamp != updated or not 0 <= now - last <= 3 * TICK_SECONDS:
-                        first = now
-                    self._samples[key] = (updated, first, now)
-                    if now - first >= TICK_SECONDS:
-                        owner = False
+            owner = updated is not None and now - updated < stuck_after
         return Run(
             run_id=f"memory_task:{row['id']}", kind="memory_task", native_id=row["id"],
             title=str(row["task_type"]), state=state, native_state=native,

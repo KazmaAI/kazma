@@ -338,9 +338,6 @@ def test_memory_tasks_are_read_from_the_queue(tmp_path, monkeypatch):
     conn.close()
     runs = {r.native_id: r for r in _listing("memory_task").runs}
     assert set(runs) == {"t-proc", "t-stuck", "t-retry", "t-dead"}  # first-time and done work is routine
-    assert runs["t-stuck"].owner_alive is None and runs["t-stuck"].state == RunState.RUNNING
-    listing = asyncio.run(registry.list_runs(kinds=("memory_task",), now=NOW + 30))
-    runs = {r.native_id: r for r in listing.runs}
     assert runs["t-proc"].owner_alive is True and runs["t-stuck"].owner_alive is False
     assert runs["t-dead"].state == RunState.FAILED and runs["t-dead"].actions == ("retry",)
     assert runs["t-retry"].state == RunState.QUEUED

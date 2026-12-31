@@ -51,6 +51,8 @@ _UNAVAILABLE_AFTER_S = 300.0
 
 _task: asyncio.Task[None] | None = None
 _watch_started: float | None = None
+#: The memory tasks the last pass found dead.
+_dead_before: frozenset[str] = frozenset()
 _failing_since: float | None = None
 _paged_unavailable = False
 _PAGE_KEY = "runs.supervisor_unavailable"
@@ -111,7 +113,7 @@ def _quiet_reason(run: Run, condition: str, watch_started: float) -> str:
 
 async def tick(*, now: float | None = None) -> dict[str, int]:
     """One pass. Returns counts (opened, resolved, sent, automatic)."""
-    global _watch_started
+    global _watch_started, _dead_before
     from kazma_core.runs import notify, runbooks
     from kazma_core.runs.incidents import get_incident_store
     from kazma_core.runs.registry import list_runs
@@ -127,10 +129,10 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
     counts = {"opened": 0, "resolved": 0, "sent": 0, "automatic": 0}
     bad: set[tuple[str, str]] = set()
     runs_by_id = {r.run_id: r for r in listing.runs}
-    # An expired lease awaiting confirmation neither closes an existing
-    # incident nor releases a pending notification left by the last process.
-    waiting = {r.run_id for r in listing.runs if r.kind == "memory_task"
-               and r.native_state == "processing" and r.owner_alive is None}
+    # A memory task's old lease after a start or a sleep: its worker may only
+    # now take it up, so a second pass has to find it dead too.
+    dead = frozenset(r.run_id for r in listing.runs if r.kind == "memory_task" and _condition_of(r) == "dead")
+    waiting, _dead_before = dead - _dead_before, dead
 
     for run in listing.runs:
         condition = _condition_of(run)
@@ -145,7 +147,7 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
             if known["state"] == "open" and _changed(known, run):
                 await asyncio.to_thread(store.refresh, known["id"], run, now=stamp)
             continue
-        if (run.run_id, condition, run.version) in decided:
+        if run.run_id in waiting or (run.run_id, condition, run.version) in decided:
             continue  # the owner already decided about this failure
         quiet = _quiet_reason(run, condition, _watch_started)
         opened = await asyncio.to_thread(
@@ -166,7 +168,7 @@ async def tick(*, now: float | None = None) -> dict[str, int]:
 
     for row in live:
         key = (row["run_id"], row["condition"])
-        if row["state"] != "open" or key in bad or row["kind"] in listing.errors or row["run_id"] in waiting:
+        if row["state"] != "open" or key in bad or row["kind"] in listing.errors:
             continue
         run = runs_by_id.get(row["run_id"])
         if run is None:

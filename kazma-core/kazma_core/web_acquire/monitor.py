@@ -24,8 +24,6 @@ _TASK = None
 _LAUNCHED_AT = None
 _POLL_SECONDS = 15
 _job_samples = {}
-_failure_sample = None
-_bell_sample = None
 #: How long the monitor must have been unable to run before it pages. A
 #: database or Docker restart takes well under a minute, and the guard
 #: already pages a database that stays down (2026-10-22: a 35-second
@@ -338,10 +336,10 @@ def _settle_for_success(state, success_row):
             old['settled_by'] = success_row['key']
 
 
-def _sample(previous, now, gap=3 * _POLL_SECONDS):
-    """First and latest looks in this process; a longer ``gap`` between two (the PC slept) starts anew."""
-    if (previous is None or not 0 <= now - previous[1] <= gap
-            or (_LAUNCHED_AT is not None and previous[0] < _LAUNCHED_AT)):
+def _sample(previous, now, gap):
+    """This process's first and latest look at a run. A longer ``gap`` (the PC
+    slept) starts anew, but never twice in a row: late looks still count."""
+    if previous is None or now < previous[1] or (now - previous[1] > gap and previous[0] != previous[1]):
         return now, now
     return previous[0], now
 
@@ -661,7 +659,6 @@ def _shown_here(space, install_ok):
 
 
 def _recent_alerts(language):
-    global _bell_sample
     from kazma_core.runs.spaces import install_notices_here
     from kazma_core.spaces.scope import OWNER_SPACE_ID, spaces_enforced
 
@@ -683,9 +680,7 @@ def _recent_alerts(language):
             timestamp=row['timestamp'], severity=_severity(row['condition']), dispatch=row['dispatch']))
     checked = max(state.get('checked_at') or 0, _LAUNCHED_AT or 0)
     now = time.time()
-    _bell_sample = _sample(_bell_sample, now)
-    if (install_ok and settings()['enabled'] and checked and now - checked > 60
-            and (checked == _LAUNCHED_AT or now - _bell_sample[0] >= _POLL_SECONDS)):
+    if install_ok and settings()['enabled'] and checked and now - checked > 60:
         result.append(dict(id='acquisition-monitor-unavailable-' + str(int(checked)),
             title='مراقبة الأبحاث والزحف غير متاحة' if ar else 'Research/crawl monitoring unavailable',
             subsystem='AcquisitionMonitor', status='unavailable',
@@ -759,14 +754,13 @@ def _monitor_failed(exc, *, alert, banner):
 
     True when this check sent the page (its recovery note is then owed).
     """
-    global _failing_since, _failure_cause, _paged, _failure_sample
+    global _failing_since, _failure_cause, _paged
     now = time.time()
-    _failure_sample = _sample(_failure_sample if _failing_since is not None else None, now)
     _failure_cause = _cause_of(exc)
     if _failing_since is None:
         _failing_since = now
         logger.warning('Acquisition monitoring could not run: %s', _failure_cause, exc_info=True)
-    if _paged or now - _failing_since < _UNAVAILABLE_AFTER_S or now - _failure_sample[0] < _POLL_SECONDS:
+    if _paged or now - _failing_since < _UNAVAILABLE_AFTER_S:
         return False
     _paged = True
     detail = 'It has not run for %s: %s. Research and crawl alerts are not being checked.' % (
