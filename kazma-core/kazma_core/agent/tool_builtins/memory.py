@@ -46,7 +46,7 @@ _KEPT_OUT_UNREAD = "Error: not stored, whether this chat is kept out of memory c
 
 
 class _Origin(NamedTuple):
-    chat: str
+    thread: str
     turn: int
     uid: str
     question: str
@@ -89,7 +89,7 @@ def _chat_of_call() -> tuple[str, int]:
     from kazma_core.tools.export_session import get_current_session_messages
 
     if source := _origin.get():
-        return source.chat, source.turn
+        return source.thread, source.turn
     thread = str(get_current_thread_id() or "")
     if not thread:
         return "", 0
@@ -610,7 +610,7 @@ def _chat_kept_out(thread: str, tenant_id: str, *, writing: bool = False) -> boo
 
     source = _origin.get()
     if source:
-        thread = source.chat
+        thread = source.thread
     if not thread:
         return False
     try:
