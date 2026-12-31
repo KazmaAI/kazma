@@ -267,18 +267,19 @@ A quoted JSON member whose key is a credential label is masked in both.
 
 ## 6. Risky work runs boxed in
 
-- **Code.** `python_exec` runs in a Docker container whenever Docker is
-  present, with no network (unless the admin grants a Spaces member filtered
+- **Code.** With E2B selected, `python_exec` tries the cloud sandbox first
+  and can try Docker only if it knows the code never started. It never runs
+  that code directly on the host. Without E2B, it uses Docker when enabled
+  and available, with no network (unless the admin grants a Spaces member filtered
   internet access), read-only mounts, limits on memory and
   processes, and the snippet's own restricted builtins. Without Docker it
   runs on the machine itself, unless the install requires a container
   (production or multi-user mode without `KAZMA_CODE_EXEC_ALLOW_LOCAL=1`,
   `KAZMA_CODE_EXEC_DOCKER=force`, `kazma setup policy --container-required on`,
   or, with Spaces on, anyone but the admin or any work outside the admin's own
-  space); then it is refused. A cloud microVM
-  (E2B) is available for code that is genuinely untrusted; with
-  `KAZMA_E2B_API_KEY` set it is tried first, except under
-  `--container-required on` and for anyone but the admin. `shell_exec` runs only allowlisted programs, refuses
+  space); then it is refused. The `--container-required on` policy and
+  Spaces members' code require Docker even with `KAZMA_E2B_API_KEY` set.
+  `shell_exec` runs only allowlisted programs, refuses
   their flags that start other programs, runs only git's reading and local
   commands (an allowlist), refuses a tar archive on another machine, and
   keeps paths in the workspace. A saved web page is a note in the research
