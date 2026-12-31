@@ -133,7 +133,7 @@ def test_postgres_stop_failed(monkeypatch, capsys):
     hold = SimpleNamespace(held=False, running=False)
     assert setup._finish_move("old-db", "unused", hold, no_env=False) == 1
     said = capsys.readouterr().out
-    assert "Done" not in said and "new server" in said and "still runs" in said and "docker stop old-db" in said
+    assert "Done" not in said and "new server" in said and "still running" in said and "docker stop old-db" in said
     assert "start Kazma" in said.splitlines()[-1]
 
 
