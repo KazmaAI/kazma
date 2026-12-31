@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from kazma_core.memory.local_model import _FACT_MODEL, may_embed, with_fact_model
 from kazma_core.memory.own_words import own_words
 from kazma_core.observability.log_words import error_for_log, words_for_log
 from kazma_core.spaces.scope import space_named_or_bound
@@ -1920,6 +1921,7 @@ def _day_written(clean: dict[str, Any], replaced: dict[str, Any] | None) -> dict
             "corrects": replaced["id"] if same else None}
 
 
+@with_fact_model
 def _apply_beliefs_to_v2(
     raw_beliefs: list[dict[str, Any]],
     primary_conn,
@@ -2001,7 +2003,7 @@ def _apply_beliefs_to_v2(
         try:
             from kazma_core.memory.embedder import encode_text_to_blob
 
-            return encode_text_to_blob(text)
+            return encode_text_to_blob(text) if may_embed(_FACT_MODEL.get()) else None
         except Exception:
             return None
 

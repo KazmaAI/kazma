@@ -692,8 +692,9 @@ def _store(conn: sqlite3.Connection, rollup_id: str, tenant_id: str, read: dict[
     when it was stored."""
     from kazma_core.memory.embedder import encode_text_to_blob, get_embedding_model_name
     from kazma_core.memory.recall import _summaries_enabled
+    from kazma_core.memory.local_model import may_embed
 
-    blob = encode_text_to_blob(f"{title}\n{summary}")  # never inside the write transaction
+    blob = encode_text_to_blob(f"{title}\n{summary}") if may_embed(local_model) else None
     now = time.time()
     if conn.in_transaction:
         conn.commit()

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable
 
 from kazma_core.memory.episode_text import embed_text
+from kazma_core.memory.local_model import embedding_filter
 from kazma_core.memory.speakers import fact_vector_text
 from kazma_core.spaces.scope import space_of_record
 
@@ -176,7 +177,8 @@ def rebuild_counts(model: str, dim: int) -> dict[str, int] | None:
         try:
             for kind in out:
                 out[kind] = int(con.execute(
-                    f"SELECT count(*) FROM {kind} WHERE {_REBUILD_STALE} AND {_REBUILD_ENCODED[kind]}",  # noqa: S608  # nosec B608 - fixed table names and filters
+                    f"SELECT count(*) FROM {kind} WHERE {_REBUILD_STALE} AND {_REBUILD_ENCODED[kind]}"  # noqa: S608  # nosec B608 - fixed table names and filters
+                    + embedding_filter(kind),
                     (model, int(dim) * 4),
                 ).fetchone()[0])
         finally:
@@ -365,7 +367,7 @@ def rebuild_embeddings(
         # ── Episodes ────────────────────────────────────────────────────
         rows = conn.execute(
             "SELECT id, tenant_id, summary_text, user_text, assistant_text, tier, embedding "
-            f"FROM episodes WHERE {stale}", (target_model, dim * 4),
+            f"FROM episodes WHERE {stale}{embedding_filter('episodes', emb)}", (target_model, dim * 4),
         ).fetchall()
         total = len(rows)
         for i, row in enumerate(rows, 1):
@@ -388,7 +390,8 @@ def rebuild_embeddings(
 
         # ── Beliefs ─────────────────────────────────────────────────────
         rows = conn.execute(
-            f"SELECT id, tenant_id, subject, predicate, object, embedding FROM beliefs WHERE {stale}",
+            f"SELECT id, tenant_id, subject, predicate, object, embedding FROM beliefs WHERE {stale}"
+            + embedding_filter("beliefs", emb),
             (target_model, dim * 4),
         ).fetchall()
         total = len(rows)
@@ -481,7 +484,7 @@ def _embed(emb: Any, text: str) -> list[float] | None:
 
 
 def _unsearchable_counts(
-    conn: sqlite3.Connection, *, dim: int, model: str, tenant_id: str | None = None
+    conn: sqlite3.Connection, *, dim: int, model: str, tenant_id: str | None = None, filters: dict | None = None
 ) -> dict[str, int]:
     """Memories meaning search cannot compare right now, per kind."""
     out = {"episodes": 0, "beliefs": 0}
@@ -490,7 +493,7 @@ def _unsearchable_counts(
             params: list[Any] = [tenant, int(dim) * 4] + ([model] if model else [])
             out[kind] += int(
                 conn.execute(
-                    f"SELECT count(*) FROM {_unsearchable_sql(kind, model)}", params
+                    f"SELECT count(*) FROM {_unsearchable_sql(kind, model)}" + (filters or {}).get(kind, ""), params
                 ).fetchone()[0]
             )
     return out
@@ -536,8 +539,12 @@ def repair_unsearchable_vectors(
     emb = embedder if embedder is not None else get_embedder()
     if emb is None:
         return {"episodes": 0, "beliefs": 0, "remaining": -1}
+    filters = {k: embedding_filter(k, emb) for k in ("episodes", "beliefs")}
     dim = _MODEL_DIMS.get(model) if embedder is None else None
     if not dim:
+        if any(filters.values()) and not any(_unsearchable_counts(
+                conn, dim=0, model=model, tenant_id=tenant_id, filters=filters).values()):
+            return {"episodes": 0, "beliefs": 0, "remaining": 0}
         probe = _embed(emb, "dimension probe")
         if not probe:
             return {"episodes": 0, "beliefs": 0, "remaining": -1}
@@ -551,7 +558,7 @@ def repair_unsearchable_vectors(
     # pass only (the next one reads them again).
     skipped: set[str] = set()
     for kind in ("episodes", "beliefs"):
-        source = _unsearchable_sql(kind, model)
+        source = _unsearchable_sql(kind, model) + filters[kind]
         columns = ("id, user_text, assistant_text, summary_text, tier, session_id, embedding"
                    if kind == "episodes" else "id, subject, predicate, object, '', '', embedding")
         order = "created_at" if kind == "episodes" else "ingested_at"
@@ -583,7 +590,7 @@ def repair_unsearchable_vectors(
                         skipped.add(str(rid))
                         continue
                     done[kind] += 1
-    remaining = sum(_unsearchable_counts(conn, dim=dim, model=model).values())
+    remaining = sum(_unsearchable_counts(conn, dim=dim, model=model, filters=filters).values())
     if done["episodes"] or done["beliefs"]:
         logger.info(
             "[memory] re-encoded %d episode and %d belief vector(s); %d still unsearchable",
@@ -599,7 +606,9 @@ def vector_repair_counts(conn: sqlite3.Connection) -> dict[str, Any]:
 
     model = get_embedding_model_name()
     dim = _MODEL_DIMS.get(model) or int(get_embedding_dim() or 0)
-    pending = _unsearchable_counts(conn, dim=dim, model=model)
+    missing = _unsearchable_counts(conn, dim=dim, model=model)
+    filters = {k: embedding_filter(k) for k in missing}
+    pending = _unsearchable_counts(conn, dim=dim, model=model, filters=filters) if any(filters.values()) else missing
     totals = {
         "episodes": int(
             conn.execute(
@@ -615,7 +624,9 @@ def vector_repair_counts(conn: sqlite3.Connection) -> dict[str, Any]:
     }
     out: dict[str, Any] = {"model": model, "dim": dim}
     for kind, total in totals.items():
-        out[kind] = {"total": total, "searchable": max(0, total - pending[kind]), "pending": pending[kind]}
+        out[kind] = {"total": total, "searchable": max(0, total - missing[kind]), "pending": pending[kind]}
+        if missing[kind] > pending[kind]:
+            out[kind]["local_only"] = missing[kind] - pending[kind]
     return out
 
 

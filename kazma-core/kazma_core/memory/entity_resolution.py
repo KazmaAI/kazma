@@ -9,6 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
+from kazma_core.memory.local_model import LOCAL_MARK, _FACT_MODEL, embedding_filter, may_embed
 from kazma_core.spaces.scope import space_named_or_bound, space_of_record
 
 logger = logging.getLogger(__name__)
@@ -264,10 +265,12 @@ def repair_entity_name_vectors(conn: sqlite3.Connection, *, limit: int = 200) ->
     from kazma_core.memory.embedder import encode_text_to_blob
 
     rows = conn.execute(
-        "SELECT id, tenant_id, name FROM entities WHERE embedding IS NULL AND COALESCE(name, '') != '' "
-        "ORDER BY rowid DESC LIMIT ?", (int(limit),)).fetchall()
+        f"SELECT id, tenant_id, name, {LOCAL_MARK} FROM entities WHERE embedding IS NULL AND COALESCE(name, '') != '' "
+        f"{embedding_filter('entities')} ORDER BY rowid DESC LIMIT ?", (int(limit),)).fetchall()
     stored = 0
-    for eid, tenant, name in rows:
+    for eid, tenant, name, mark in rows:
+        if not may_embed(mark):
+            continue
         vec = encode_text_to_blob(str(name).replace("_", " "))
         if vec is None:
             break  # the embedder is down: the next pass tries again
@@ -290,9 +293,10 @@ def _create_entity(
     tenant = tenant_id
     cur = conn.execute(
         """INSERT OR IGNORE INTO entities
-           (id, tenant_id, type, name, aliases_json, is_high_stakes)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (canonical, tenant, entity_type, name, json.dumps(aliases), is_high_stakes),
+           (id, tenant_id, type, name, aliases_json, is_high_stakes, metadata_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (canonical, tenant, entity_type, name, json.dumps(aliases), is_high_stakes,
+         json.dumps({"local_model": mark}) if (mark := _FACT_MODEL.get()) else "{}"),
     )
     if cur.rowcount == 1:
         # Fresh row — seed aliases with name + alias hash so tier-1 matches

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextvars import ContextVar, Token
+from functools import wraps
 from typing import Any
 
 import httpx
@@ -19,6 +20,8 @@ WAIT_REASON = "a local model"
 
 #: The route of the turn whose tools run now (:func:`turn_route`).
 _ROUTE: ContextVar[dict[str, str] | None] = ContextVar("kazma_memory_route", default=None)
+_FACT_MODEL: ContextVar[str | None] = ContextVar("kazma_fact_model", default=None)
+LOCAL_MARK = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.local_model') END"
 
 
 def bind_route(state: dict) -> Token[dict[str, str] | None]:
@@ -40,9 +43,82 @@ class WaitForLocal(Exception):
     """The turn can be read when a local model is available."""
 
 
-def _local_ref(client: Any, model: str = "") -> str:
+def may_embed(local_model: Any, embedder: Any = ...) -> bool:
+    """Check the actual encoder before its cache or request sees a memory."""
+    if not local_model:
+        return True
+    from kazma_core.memory import embedder as enc
+
+    # SQL filters and counts must not load a model just to inspect its address.
+    emb = enc.get_embedder() if embedder is ... else embedder or enc.held_embedder()
+    if emb is None:
+        address = enc._plan_embedder(enc._read_embedding_config()).get("base_url")
+    else:
+        address = emb._base_url if isinstance(emb, enc.OpenAICompatibleEmbedder) else None
+    if address is None or url_is_local(address):
+        return True
+    from kazma_core.voice.stt import _cloud_allowed
+    return _cloud_allowed()
+
+
+def embedding_filter(kind: str, emb: Any = None) -> str:
+    """Exclude ineligible rows before ordering, limiting or counting them."""
+    if may_embed(True, emb):
+        return ""
+    if kind == "episodes":
+        return " AND COALESCE(local_model, '') = ''"
+    unmarked = f" AND COALESCE({LOCAL_MARK}, '') = ''"
+    if kind != "beliefs":
+        return unmarked
+    from kazma_core.memory.forget import _EPISODE_TURN_UID
+
+    # One statement. Use the tenant/uid index or the session/turn index
+    # (+tenant_id keeps SQLite from choosing the tenant-only prefix).
+    uid = _EPISODE_TURN_UID.replace("metadata_json", "beliefs.metadata_json")
+    return unmarked + (
+        f" AND CASE WHEN {uid} != '' THEN NOT EXISTS (SELECT 1 FROM episodes e "
+        f"WHERE e.tenant_id=beliefs.tenant_id AND {_EPISODE_TURN_UID}={uid} AND e.local_model!='') "
+        "ELSE NOT EXISTS (SELECT 1 FROM episodes e WHERE e.session_id=beliefs.source_session "
+        "AND e.turn_number=beliefs.source_turn AND +e.tenant_id=beliefs.tenant_id AND e.local_model!='') END")
+
+
+def fact_model(conn: Any, tenant: str, session: str | None, turn: int | None, uid: str) -> str:
+    """One indexed lookup for a delayed extraction, including its names and hub links."""
+    if (held := _FACT_MODEL.get()) is not None:
+        return held
+    if uid and (_ROUTE.get() or {}).get("uid") == uid:
+        return running_local_model(uid)
+    if not uid and not (session and turn):
+        return ""
+    from kazma_core.memory.forget import _EPISODE_TURN_UID
+    if uid:
+        clause, params = f"tenant_id=? AND {_EPISODE_TURN_UID}=?", (tenant, uid)
+    else:
+        clause, params = "+tenant_id=? AND session_id=? AND turn_number=?", (tenant, session, turn)
+    row = conn.execute(f"SELECT local_model FROM episodes WHERE {clause} AND local_model!='' LIMIT 1", params).fetchone()
+    return row[0] if row else ""
+
+
+def with_fact_model(apply: Any) -> Any:
+    @wraps(apply)
+    def extract(raw_beliefs: Any, primary_conn: Any, ops_conn: Any, **kw: Any) -> Any:
+        from kazma_core.spaces.scope import space_named_or_bound
+        mark = fact_model(primary_conn, space_named_or_bound(kw.get("tenant_id")), kw.get("session_id"),
+                          kw.get("turn"), kw.get("turn_uid", ""))
+        token = _FACT_MODEL.set(mark)
+        try:
+            return apply(raw_beliefs, primary_conn, ops_conn, **kw)
+        finally:
+            _FACT_MODEL.reset(token)
+
+    return extract
+
+
+def _local_ref(client: Any, model: str = "", *, next_call: bool = False) -> str:
     config = getattr(client, "config", None)
     base = str(getattr(config, "base_url", "") or "")
+    if next_call and (target := getattr(client, "_egress_target", None)) and (destination := target()):
+        base = destination[0]
     # A cloud provider reached through a LiteLLM proxy on this computer is a cloud model.
     if not url_is_local(base) or not url_is_local(str(getattr(client, "_direct_base_url", "") or base)):
         return ""
@@ -95,7 +171,7 @@ def _memory_client(local_model: str, ordinary: Any = None, failed: Any = None) -
             if ref and model_for_work(ref) != ref:
                 continue
             client = registry.get_client_by_provider(*ref.split(":", 1)) if ref else registry.get_client()
-            if (actual := _local_ref(client)) and actual != _local_ref(failed):
+            if (actual := _local_ref(client, next_call=True)) and actual != _local_ref(failed):
                 return client
         except (LookupError, ValueError, OSError, RuntimeError, LLMError):
             logger.debug("Local model unavailable", exc_info=True)
