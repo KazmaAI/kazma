@@ -231,6 +231,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("notifications.push.vapid_public_key", CREDENTIAL, "the browsers' half of that key"),
     KeyRule("notifications.push.subscriptions", CREDENTIAL, "the browsers' push addresses, bound to "
             "this install's signing key; a browser subscribes again by itself"),
+    KeyRule("mcp.command_key_yes", CREDENTIAL, "Only the person may approve a command-line key"),
     KeyRule("mcp.oauth.", CREDENTIAL, "MCP servers' sign-ins: a disconnected server stays disconnected"),
     KeyRule("connectors.x.oauth2.access_token", CREDENTIAL, "the Sign in with X token: an X "
             "sign-in the owner signed out of stays signed out"),

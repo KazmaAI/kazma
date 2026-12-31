@@ -1077,10 +1077,13 @@
         out.innerHTML = mirror + '<span class="mem-muted">' + _esc(_mt('memory.console.no_hits', 'No hits.')) + '</span>' + hints;
       } else {
         // After the degraded banner, as the federated search shows it.
+        const evalBtn = (typeof kazmaInstallSettings !== 'function' || kazmaInstallSettings())
+          ? '<button type="button" class="btn btn-sm btn-outline" id="v2-eval-golden-btn" style="margin-top:8px;margin-inline-start:6px;">' + _esc(_mt('memory.console.run_golden_eval', 'Quick recall check')) + '</button>'
+          : '';
         out.innerHTML = (data.degraded ? lines.shift() : '') + mirror + lines.join('') +
           '<div class="mem-muted" style="margin-top:6px;font-size:0.68rem;">' + _esc(_mt('memory.console.channels_hint', 'Channels: fts5 · dense · belief_ppr · session_boost (enable Explain recall in Settings → Memory)')) + '</div>' +
           '<button type="button" class="btn btn-sm btn-secondary" id="v2-probe-path-btn" style="margin-top:8px;">' + _esc(_mt('memory.console.show_path', 'Show path on graph →')) + '</button>' +
-          '<button type="button" class="btn btn-sm btn-outline" id="v2-eval-golden-btn" style="margin-top:8px;margin-inline-start:6px;">' + _esc(_mt('memory.console.run_golden_eval', 'Quick recall check')) + '</button>';
+          evalBtn;
         document.getElementById('v2-probe-path-btn')?.addEventListener('click', function() { _v2gApplyPathFromQuery(); });
         document.getElementById('v2-eval-golden-btn')?.addEventListener('click', runGoldenEval);
         _wireHitForgets(out);
@@ -1403,10 +1406,10 @@
     }
   }
   async function runGoldenEval() {
+    if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
     const out = document.getElementById('v2-probe-results');
     if (out) out.textContent = _mt('memory.console.running_eval', 'Running the quick recall check…');
     try {
-      if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const resp = await fetch('/api/memory/v2/eval/golden', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -749,6 +749,10 @@ def ensure_primary_schema(conn: Any) -> None:
     conn.executescript(PRIMARY_DDL)
     conn.executescript(RECONCILE_STATE_DDL)
     _ledger_keyed_by_turn_uid(conn)
+    # Check surviving applied marks before a writer can use a recreated table.
+    from kazma_core.memory.forget_journal import ensure_ledger
+
+    ensure_ledger(conn)
     # ── Idempotent column additions for embeddings ───────────────────
     # The VectorEngine reads episode embeddings from a dedicated BLOB
     # column (NOT metadata_json — bytes are not JSON-serializable and

@@ -224,6 +224,7 @@ class MCPReconnector:
             logger.debug("[MCP-reconnect] config unavailable: %s", exc)
             return 0
 
+        from kazma_core.mcp.command_key import pending
         from kazma_core.mcp_servers_store import server_enabled
 
         by_name = {
@@ -284,6 +285,9 @@ class MCPReconnector:
                 # not have been started yet. Let the boot path own that.
                 continue
 
+            if await asyncio.to_thread(pending, self._manager, cfg):
+                self._state.pop(name, None)
+                continue
             if not self._due(name):
                 continue
 

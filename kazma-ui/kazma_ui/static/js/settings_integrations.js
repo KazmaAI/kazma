@@ -29,6 +29,14 @@
             this.showMcpModal = true;
         },
 
+        async allowMcpKey(server) {
+            this.testingMcp = server.name;
+            try { await startWithMcpKey(server.name, server.command_key, null, true); }
+            catch { showToast(_k('mcp.ui.unable_to_start', 'Unable to start server'), 'error'); }
+            finally { this.testingMcp = null; }
+            await this.loadMcpServers();
+        },
+
         async loadMcpServers() {
             await this._loadList('mcpServers', this._fetch('/api/mcp/servers'),
                 loaded => { this.mcpServersLoaded = loaded; });
@@ -106,7 +114,9 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ enabled }),
                 });
-                if (body && body.error) {
+                if (body && body.command_key) {
+                    await startWithMcpKey(name, body.command_key, () => this.changeMcpServer(name));
+                } else if (body && body.error) {
                     showToast(enabled
                         ? _k('settings.int.mcp_on_not_running', '{name} is on, but it did not start: {error}', { name: name, error: body.error })
                         : _k('settings.int.mcp_off_still_running', '{name} is off, but it is still running: {error}', { name: name, error: body.error }),
@@ -133,7 +143,9 @@
             try {
                 const resp = await fetch(`/api/mcp/servers/${encodeURIComponent(name)}/test`, { method: 'POST' });
                 const result = await resp.json();
-                if (result.success) {
+                if (result.command_key) {
+                    await startWithMcpKey(name, result.command_key, () => this.changeMcpServer(name));
+                } else if (result.success) {
                     showToast(window.kazmaCount('settings.int.mcp_tools_found', result.tool_count || 0, { name: name }), 'success');
                 } else {
                     // The server's own last stderr line says why it failed.

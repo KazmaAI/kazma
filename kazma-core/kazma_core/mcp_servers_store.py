@@ -255,6 +255,7 @@ def list_mcp_servers(
     yaml_servers: list[dict[str, Any]] | None = None,
     yaml_path: str | Path | None = None,
     include_disk_yaml: bool = True,
+    rows: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return merged MCP server list (ConfigStore wins on name conflict).
 
@@ -267,7 +268,11 @@ def list_mcp_servers(
     A kazma.yaml server removed from a page (``mcp.removed_servers``) is left
     out: kazma.yaml is never written, so it still lists it.
     """
-    removed = _removed_names()
+    if rows is None:
+        removed, stored = _removed_names(), _cs_get()
+    else:  # an entry without a name is left out, as at every start; the others stay
+        removed = _checked_names(rows.get(_scoped(REMOVED_KEY), []), markers=True)
+        stored = _normalize_list(rows.get(_config_key())) or _normalize_list(rows.get(CONFIG_KEY))
     by_name: dict[str, dict[str, Any]] = {}
 
     if include_disk_yaml:
@@ -280,7 +285,7 @@ def list_mcp_servers(
             if str(s["name"]) not in removed:
                 by_name[str(s["name"])] = s
 
-    for s in _cs_get():
+    for s in stored:
         by_name[str(s["name"])] = s
 
     return [_canonical_server(s) for s in by_name.values()]

@@ -2380,11 +2380,25 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الإنجليزية",
         "en": "English",
     },
+    "settings.mcp_key_wait": {
+        "en": "This server needs permission to take its key on the command line.",
+        "ar": "يحتاج هذا الخادم إلى إذنك لتلقّي مفتاحه عبر سطر الأوامر.",
+    },
+    "settings.mcp_key_unavailable": {
+        "en": "Kazma could not check permission to pass this server's key on the command line.",
+        "ar": "تعذّر على كاظمه التحقّق من الإذن بتمرير مفتاح هذا الخادم عبر سطر الأوامر.",
+    },
     "settings.mcp_key_retype": {
         "en": "Kazma could not match a hidden key (****) to the saved one. Enter that key again.",
         "ar": "تعذّر على كاظمه مطابقة مفتاح مخفي (****) مع المفتاح المحفوظ. أدخل ذلك المفتاح مجددًا.",
     },
+    "settings.mcp_changed": {"en": "The server changed. Test it again.", "ar": "تغيّر الخادم. اختبره مجددًا."},
+    "settings.mcp_key_warning": {
+        "en": "This server gets its key on the command line, where other programs on this computer can read it. If the server accepts an environment variable, put the key in “Environment Variables (JSON)” and remove it from the command.",
+        "ar": "يتلقّى هذا الخادم مفتاحه عبر سطر الأوامر، حيث يمكن لبرامج أخرى على هذا الجهاز قراءته. إذا كان الخادم يقبل المفتاح في متغيّر بيئة، فضعه في «متغيرات البيئة (JSON)» واحذفه من الأمر.",
+    },
     "settings.mcp_change": {"en": "Change the server", "ar": "تعديل الخادم"},
+    "settings.mcp_anyway": {"en": "Start it anyway", "ar": "تشغيله على أي حال"},
     "settings.mcp_remove_arg": {"en": "Remove key argument", "ar": "إزالة وسيطة المفتاح"},
     "settings.env_vars_json": {
         "ar": "متغيرات البيئة (JSON)",
