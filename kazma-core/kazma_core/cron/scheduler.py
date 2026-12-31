@@ -1369,6 +1369,7 @@ class CronScheduler:
             previous = await self._store.prior_task_answer(job) if origin else ""
             system = _STORED_INSTRUCTION_NOTE.format(
                 job_id=job.job_id, created=job.created_at, capabilities=describe_capabilities(job.kind, job.capabilities))
+            from kazma_core.agent.tool_builtins.memory import helper_memory
             from kazma_core.agent.turn import run_agent_turn
 
             # The turn runs in this fire's own task: on Python 3.11
@@ -1378,7 +1379,10 @@ class CronScheduler:
             from kazma_core.cron.weekly_github import incomplete, weekly_check
 
             async with asyncio.timeout(settings.task_budget_seconds) as limit:
-                with weekly_check(job, now.astimezone(zone).date()) as weekly:
+                with (
+                    helper_memory(job.thread_id, scheduled_prompt=job.prompt),
+                    weekly_check(job, now.astimezone(zone).date()) as weekly,
+                ):
                     # Only read tasks get history. On refusal start fresh with the whole time, under the booking's
                     # restrictions. The weekly check compares names itself: its model needs no old report.
                     for answer in (previous if weekly is None else "", ""):
