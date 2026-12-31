@@ -634,7 +634,7 @@ def _search_list(result: Any, tenant: str, asker: str | None) -> tuple[str, int]
     leaders = [i for i, (kind, _) in enumerate(ranked) if not i or kind != ranked[i - 1][0]]
     order = leaders + [i for i in range(len(ranked)) if i not in leaders]
     rooms = [RECALL_OTHER_LEAST]
-    if len(result.episodes) * MEMORY_SHOW_MAX <= MEMORY_SEARCH_CHARS:
+    if result.episodes and len(result.episodes) * MEMORY_SHOW_MAX <= MEMORY_SEARCH_CHARS:
         rooms.insert(0, MEMORY_SHOW_MAX)
     for room in rooms:
         left = MEMORY_SEARCH_CHARS - 1
