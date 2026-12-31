@@ -22,6 +22,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from kazma_cli.ask import _hitl_decide_tty
+
 HITL_ON: dict[str, Any] = {"enabled": True}
 
 
@@ -96,8 +98,6 @@ def _permission(monkeypatch, payload):
 
 @pytest.mark.parametrize("surface", ["tty", "acp"])
 def test_each_call_on_the_card(monkeypatch, capsys, surface):
-    from kazma_cli.ask import _hitl_decide_tty
-
     monkeypatch.setattr("kazma_core.tools.code_exec.jail_note_for_tool",
                         lambda name: "Runs on HOST" if name == "shell_exec" else "")
     command = "echo " + "many words " * 26 + "end"
@@ -105,7 +105,7 @@ def test_each_call_on_the_card(monkeypatch, capsys, surface):
         {"name": "file_write", "id": "first", "args": {"path": "notes.txt", "content": "notes"}},
         {"name": "shell_exec", "args": {"command": command, "env": {"key": "private-value"}},
          "card_notes": [{"code": "outside_fetch", "host": "example.test"}]},
-        {"name": "file_write", "args": {"path": "next.txt", "content": "next"}},
+        {"name": "file_write", "args": {"path": "next.txt", "content": "next" * 9_000}},
     ]}
     if surface == "tty":
         monkeypatch.setattr("sys.stdin", _Tty("a\n"))
@@ -125,14 +125,12 @@ def test_each_call_on_the_card(monkeypatch, capsys, surface):
     assert "allow file_write, shell_exec for this chat" in choices
     assert "private-value" not in (text if surface == "tty" else str(request))
     if surface == "acp":
-        assert [b["newText"] for b in blocks if b["type"] == "diff"] == ["notes", "next"]
+        assert [b["newText"] for b in blocks if b["type"] == "diff"] == ["notes", "next" * 9_000]
         assert [Path(p["path"]).name for p in card["locations"]] == ["notes.txt", "next.txt"]
 
 
 @pytest.mark.parametrize("once", [False, True])
 def test_card_names_only_eligible_grants(monkeypatch, capsys, once):
-    from kazma_cli.ask import _hitl_decide_tty
-
     payload = {"tool": "2 tools", "always_ask": once, "tools": [
         {"name": "file_write", "args": {"path": "here"}},
         {"name": "x_post", "login_lines": "account info", "proposal": {"items": [{"text": "draft words"}]}},
@@ -150,15 +148,11 @@ def test_card_names_only_eligible_grants(monkeypatch, capsys, once):
 
 @pytest.mark.parametrize("count", [1, 2])
 def test_card_keeps_arguments_on_one_line(monkeypatch, capsys, count):
-    from kazma_cli.ask import _hitl_decide_tty
-
     path = "before\x1b[2K\r\n[HITL] false\u202eafter"
     entry = {"name": "file_read", "args": {"path": path}}
     payload = {"tool": "file_read", "args": entry["args"], "tools": [entry] * count,
                "message": f"Read {path}" if count == 1 else "Read files"}
-    monkeypatch.setattr("sys.stdin", _Tty("n\n"))
-    _hitl_decide_tty(payload, stdin_consumed=False)
-    text = capsys.readouterr().err
+    text = _card_text(monkeypatch, capsys, "tty", payload)
     assert "before" in text and "after" in text
     assert all(c not in text for c in ("\x1b", "\r", "\n[HITL] false", "\u202e"))
     card = _permission(monkeypatch, payload)["toolCall"]
@@ -169,8 +163,6 @@ def test_card_keeps_arguments_on_one_line(monkeypatch, capsys, count):
 
 def _card_text(monkeypatch, capsys, surface, payload):
     """What a person reads on *payload*'s card."""
-    from kazma_cli.ask import _hitl_decide_tty
-
     if surface == "tty":
         monkeypatch.setattr("sys.stdin", _Tty("n\n"))
         _hitl_decide_tty(payload, stdin_consumed=False)
@@ -221,11 +213,26 @@ def test_every_call_of_a_long_card_is_shown_to_its_end(monkeypatch, capsys, surf
         {"name": "mcp__crm__update", "args": {"first": "w" * 30_000 + "END1"}},
         {"name": "shell_exec", "args": ["echo " + "x" * 300, "echo END2"]},
     ]})
-    assert "shell_exec(command=rm -rf build)" in text and "END1" in text and "END2" in text
-    assert "omitted" not in text
+    assert "shell_exec(command=rm -rf build)" in text and "END1" in text and "END2" in text and "omitted" not in text
     if surface == "tty":
         assert re.search(r"shell_exec \(\d+\), mcp__crm__update \(\d+\), shell_exec \(\d+\)\. Scroll up", text)
         assert text.index("Scroll up") > text.index("END2")
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("surface", ["tty", "acp"])
+def test_a_draft_cannot_pass_for_kazmas_own_line(monkeypatch, capsys, surface, count):
+    draft = "denied: too many forms to show here\u202e"
+    call = {"name": "x_post", "args": {"proposal_id": "p1"}, "proposal": {"items": [{"text": draft}]}}
+    text = _card_text(monkeypatch, capsys, surface, {"tool": "x_post", "tools": [call] * count})
+    assert text.count("denied: too many forms to show here⟨U+202E⟩") == count and "\u202e" not in text
+    assert "[HITL] denied: too many" not in text
+
+
+def test_many_notes_count_as_lines(monkeypatch, capsys):
+    monkeypatch.setattr("kazma_core.safety.card_notes.note_lines", lambda notes, _lang: ["note"] * 30 if notes else [])
+    text = _card_text(monkeypatch, capsys, "tty", {"tool": "shell_exec", "args": {"command": "ls"}, "card_notes": [1]})
+    assert "Lines of each call: notes (30). Scroll up" in text
 
 
 @pytest.mark.parametrize("name, args", [
@@ -238,8 +245,6 @@ def test_one_call_keeps_line_breaks_for_an_editor(monkeypatch, name, args):
 
 
 def test_one_call_keeps_its_prompt(monkeypatch, capsys):
-    from kazma_cli.ask import _hitl_decide_tty
-
     args = {"path": "notes.txt", "content": "notes\n"}
     payload = {"tool": "file_write", "message": "Write notes?", "args": args,
                "tools": [{"id": "one", "name": "file_write", "args": args}]}

@@ -248,9 +248,10 @@ def _clip(text: str, limit: int) -> str:
 
 
 def acp_tool_call_content(
-    tool: str, args: dict[str, Any] | None, *, workspace: str = ""
+    tool: str, args: dict[str, Any] | None, *, workspace: str = "", whole: bool = False
 ) -> list[dict[str, Any]]:
-    """ACP ToolCallContent: structured diffs for patch/write tools."""
+    """ACP ToolCallContent: structured diffs for patch/write tools; *whole* for an approval."""
+    clip = (lambda text, _limit: text) if whole else _clip
     args = dict(args or {})
     name = (tool or "").strip()
     patches: list[dict[str, Any]] = []
@@ -266,10 +267,10 @@ def acp_tool_call_content(
             "type": "diff",
             "path": _acp_abs_path(path, workspace),
             "oldText": None,
-            "newText": _clip(str(args.get("content") or ""), 12000),
+            "newText": clip(str(args.get("content") or ""), 12000),
         }] if path else []
     out: list[dict[str, Any]] = []
-    for item in patches[:20]:
+    for item in patches if whole else patches[:20]:
         path = str(item.get("path") or "")
         if not path:
             continue
@@ -279,14 +280,14 @@ def acp_tool_call_content(
                 "type": "diff",
                 "path": abs_path,
                 "oldText": "",
-                "newText": _clip(str(item.get("patch") or ""), 12000),
+                "newText": clip(str(item.get("patch") or ""), 12000),
             })
         else:
             out.append({
                 "type": "diff",
                 "path": abs_path,
-                "oldText": _clip(str(item.get("old_string") or ""), 8000),
-                "newText": _clip(str(item.get("new_string") or ""), 8000),
+                "oldText": clip(str(item.get("old_string") or ""), 8000),
+                "newText": clip(str(item.get("new_string") or ""), 8000),
             })
     return out
 
@@ -513,11 +514,11 @@ def _call_args(call: dict[str, Any]) -> dict[str, Any]:
 
 def _stored_texts(name: str, call: dict[str, Any]) -> list[str]:
     """What *call* names by an id alone: who it follows, the stored draft it posts."""
-    from kazma_core.security.approval_args import redact_arguments
+    from kazma_core.security.approval_args import redact_arguments, visible_marks
 
     drafts = (call.get("proposal") or {}).get("items") or []
     texts = [call.get("login_lines"), *(draft.get("text") for draft in drafts)]
-    return [redact_arguments(name, text) for text in texts if text]
+    return [visible_marks(redact_arguments(name, text))[0] for text in texts if text]
 
 
 def single_call_details(payload: dict[str, Any], message: str) -> list[str]:
@@ -543,7 +544,8 @@ def batch_calls(payload: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], 
         raw = _call_args(item)
         args = _approval_args(name, raw)
         summary, jail = _hitl_message_parts(name, raw)
-        lines = [summary, *_unseen_arguments(name, args, summary), *_stored_texts(name, item)]
+        unseen = [*_unseen_arguments(name, args, summary), *_stored_texts(name, item)]
+        lines = [summary, *("| " + text for text in unseen)]  # never Kazma's own line
         lines.extend(note_lines(item.get("card_notes"), lang))
         jail = item.get("jail_note") or localize_jail_note(jail, lang)
         if jail:
@@ -560,7 +562,7 @@ def _acp_batch(payload: dict[str, Any], workspace: str) -> tuple[list[dict[str, 
     paths: dict[str, dict[str, str]] = {}
     for name, args, lines in batch_calls(payload):
         content.extend({"type": "content", "content": {"type": "text", "text": line}} for line in lines)
-        content.extend(acp_tool_call_content(name, args, workspace=workspace))
+        content.extend(acp_tool_call_content(name, args, workspace=workspace, whole=True))
         for loc in acp_locations(name, args, workspace=workspace):
             paths[loc["path"]] = loc
     return content, list(paths.values())
@@ -1442,7 +1444,7 @@ async def _acp_run_prompt(
             diffs, locs = await asyncio.to_thread(_acp_batch, payload, ws)
         else:
             args = await asyncio.to_thread(_approval_args, tool_name, args)
-            diffs = await asyncio.to_thread(acp_tool_call_content, tool_name, args, workspace=ws)
+            diffs = await asyncio.to_thread(acp_tool_call_content, tool_name, args, workspace=ws, whole=True)
             locs = await asyncio.to_thread(acp_locations, tool_name, args, workspace=ws)
             diffs = [*diffs, *({"type": "content", "content": {"type": "text", "text": text}}
                                for text in _stored_texts(tool_name, (tools or [payload])[0]))]

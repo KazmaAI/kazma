@@ -47,7 +47,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     for _, lines in calls:
         for line in lines:
             print(f"[HITL] {line}", file=sys.stderr)
-    rows = [(name, sum(1 + (len(line) + 6) // 80 for line in lines)) for name, lines in calls]
+    rows = [(name, sum(1 + (len(line) + 6) // 80 for line in lines)) for name, lines in [*calls, ("notes", notes)]]
     for line in notes:
         print(f"[HITL] {line}", file=sys.stderr)
     shown = forget_shown(payload, lang)
@@ -63,7 +63,7 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
         )
         return {"approved": False}
     if sum(count for _, count in rows) > 20:
-        said = ", ".join(f"{name} ({count})" for name, count in rows)
+        said = ", ".join(f"{name} ({count})" for name, count in rows if count)
         print(f"[HITL] Longer than one screen. Lines of each call: {said}. Scroll up to read all of them.",
               file=sys.stderr)
     choices = "[y/N]" if one_time else f"[y/N/a=allow {label or tool} for this chat]"
