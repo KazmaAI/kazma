@@ -81,8 +81,7 @@ def _day(day, report):
 
 
 def test_unread_notice(notices, monkeypatch):
-    send = Mock(return_value=True)
-    monkeypatch.setattr(watch, "_send", send)
+    monkeypatch.setattr(watch, "_send", send := Mock(return_value=True))
     osv = FakeOSV({("part", "1"): ["A"]}, {})
     assert _day(0, _audit(osv, [("part", "1")])) == "told"
     for lang, retry, no_fix in [("en", "next check", "No fixed version"), ("ar", "الفحص التالي", "لم يصدر")]:
@@ -95,8 +94,7 @@ def test_unread_notice(notices, monkeypatch):
 
 
 def test_merged_notice(notices, monkeypatch):
-    send = Mock(return_value=True)
-    monkeypatch.setattr(watch, "_send", send)
+    monkeypatch.setattr(watch, "_send", send := Mock(return_value=True))
     osv = FakeOSV({("part", "1"): ["A", "B"]}, {"B": _advisory("B", "part", "2", aliases=("A",))})
     report = _audit(osv, [("part", "1")])
     assert _day(0, report) == "told" and "fixed in 2" in send.call_args.args[2]
@@ -107,8 +105,7 @@ def test_merged_notice(notices, monkeypatch):
 
 
 def test_a_check_that_reads_nothing_keeps_what_was_read(notices, monkeypatch):
-    send = Mock(return_value=True)
-    monkeypatch.setattr(watch, "_send", send)
+    monkeypatch.setattr(watch, "_send", send := Mock(return_value=True))
     osv = FakeOSV({("part", "1"): ["A", "B"]}, {"B": _advisory("B", "part", None, aliases=("A",))})
     assert _day(0, _audit(osv, [("part", "1")])) == "told"
     read, records = advisory_rows("en"), dict(osv.records)
@@ -121,8 +118,7 @@ def test_a_check_that_reads_nothing_keeps_what_was_read(notices, monkeypatch):
 
 
 def test_a_fix_is_told_under_the_notices_other_id(notices, monkeypatch):
-    send = Mock(return_value=True)
-    monkeypatch.setattr(watch, "_send", send)
+    monkeypatch.setattr(watch, "_send", send := Mock(return_value=True))
     osv = FakeOSV({("part", "1"): ["A", "B"]}, {"A": _advisory("A", "part", None, aliases=("B",))})
     assert _day(0, _audit(osv, [("part", "1")])) == "told"
     osv.affected[("part", "1")], osv.records = ["B"], {"B": _advisory("B", "part", "2")}
@@ -131,8 +127,7 @@ def test_a_fix_is_told_under_the_notices_other_id(notices, monkeypatch):
 
 
 def test_unread_beside_an_unfixed_notice(notices, monkeypatch):
-    send = Mock(return_value=True)
-    monkeypatch.setattr(watch, "_send", send)
+    monkeypatch.setattr(watch, "_send", send := Mock(return_value=True))
     osv = FakeOSV({("part", "1"): ["A", "B"]}, {"B": _advisory("B", "part", None)})
     assert _day(0, _audit(osv, [("part", "1")])) == "told"
     osv.affected[("part", "1")] = ["A"]
