@@ -104,7 +104,9 @@ A restore follows the same steps on every surface:
 
 If Kazma cannot tell where the step sits among the chat's messages, the later
 ones stay visible. The page or the reply then says so, and Kazma still goes on
-from the step. It also says when later messages or steps could not be deleted.
+from the step. It also tells you if later messages or steps could not be
+deleted, if forgetting will take a few minutes, or if you need to forget
+the turns yourself on the **Memory** page.
 
 The next message continues from the restored step.
 

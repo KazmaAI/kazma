@@ -91,6 +91,26 @@ function page(source = chat) {
 const LOOK = { tool_name: "file_list", tool_call_id: "c1" };
 const FOUND = { ...LOOK, result: "note.md", state: "done" };
 
+test("the abort reply shows the history warning and the memory notice", async () => {
+  for (const ok of [true, false]) {
+    const shown = [], noop = () => {};
+    const body = { ok, warning: "history warning", memory_notice: "replay.memory_failed" };
+    const context = {
+      inputEl: { value: "/abort", style: {} }, pendingText: "", pendingUploads: [], chatSessionId: "chat",
+      _memoryChoiceHolds: noop, sendLiveYolo: noop, hideSlashMenu: noop, syncSendButtonForDraft: noop,
+      _appendSent: noop, _paintStop: () => noop, _releaseHitlComposer: noop, activeStream: null,
+      forceEndTurn: noop, ti: String, showToast: (text, kind) => shown.push([text, kind]),
+      kazmaT: (key, fallback) => key === body.memory_notice ? "memory warning" : fallback,
+      fetch: async () => ({ ok: true, json: async () => body }),
+    };
+    context.window = context;
+    vm.runInNewContext(["_cmdHead", "isAbortCommand", "sendMessage"].map(name => declared(chat, name)).join("\n")
+      + "\nsendMessage();", context);
+    await settled();
+    assert.deepEqual(shown.slice(1), [["history warning", "warning"], ["memory warning", "warning"]]);
+  }
+});
+
 /** CI's order: the tool's result reaches the page after Stop, before its answer. */
 async function resultAfterStop(source) {
   const p = page(source);

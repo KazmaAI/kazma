@@ -3310,6 +3310,10 @@
           if (body && body.ok === false && body.message && window.showToast) {
             window.showToast(String(body.message), 'error', 5000);
           }
+          if (body && window.showToast) {
+            if (body.warning) window.showToast(String(body.warning), 'warning', 12000);
+            if (body.memory_notice) window.showToast(window.kazmaT(body.memory_notice, ''), 'warning', 12000);
+          }
           abortAnswered(!!(body && body.ok));
         }).catch(function() { abortAnswered(false); });
         forceEndTurn();

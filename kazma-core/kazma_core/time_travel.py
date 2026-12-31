@@ -1472,13 +1472,16 @@ async def apply_snapshot_to_thread(
     graph: Any,
     state: dict[str, Any],
     thread_id: str,
+    *,
+    memory_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a snapshot onto ``thread_id`` as a quiescent, turn-boundary state.
 
     Called by ``kazma_ui.thread_rewind`` only (the gate in
     ``tests/test_time_travel_rewind.py``), which holds the thread's mutation
     lock and has refused a running turn or a pending approval. Callers pass
-    the live thread for a restore and a new id for a fork.
+    the live thread for a restore and a new id for a fork. A restore collects
+    the memory result separately from the payload written to the graph.
     """
     config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
     # The state being replaced: its later turns leave memory.
@@ -1489,9 +1492,12 @@ async def apply_snapshot_to_thread(
     # (Memory audit M09); a fork's new thread holds none.
     from kazma_core.memory.forget import rewind_memory
 
-    await rewind_memory(thread_id, old_messages, list(payload.get("messages") or []),
-                        tenant_id=space_of_state(
-                            {"tenant_id": payload.get("tenant_id") or state.get("tenant_id")}))
+    memory = await rewind_memory(
+        thread_id, old_messages, list(payload.get("messages") or []),
+        tenant_id=space_of_state({"tenant_id": payload.get("tenant_id") or state.get("tenant_id")}),
+    )
+    if memory_result is not None:
+        memory_result.update(memory)
     return payload
 
 
