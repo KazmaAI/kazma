@@ -710,7 +710,7 @@ class SettingsRouterBuilder:
 
             stored, effective = engine_choices(config_store)
             return {
-                "engine": effective if stored is None else stored,
+                "engine": stored,  # None: it could not be read, so the page saves nothing over it
                 "effective": effective,
                 "context": os.environ.get("DOCKER_CONTEXT") or None,
                 "installed": {name: engine_installed(name) for name in ("kazma", "desktop")},

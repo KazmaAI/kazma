@@ -78,7 +78,7 @@ def engine_store(monkeypatch):
     for key in ("_applied", "_applied_said", "_engine_choice", "_choice_applied"):
         monkeypatch.setattr(docker_cli, key, getattr(docker_cli, key))
     monkeypatch.setattr(docker_cli, "_choice_applied", False)
-    monkeypatch.setattr(docker_cli, "_retry_choice", False, raising=False)
+    monkeypatch.setattr(docker_cli, "_retry_at", None)
     store.get.side_effect = OSError("unreadable")
     return store
 
@@ -91,12 +91,17 @@ def test_engine_keeps_choice(engine_store, previous):
     assert os.getenv("DOCKER_CONTEXT") == ("desktop-linux" if previous else None)
 
 
-def test_engine_retries_first_lookup(engine_store):
+def test_engine_retries_first_lookup(engine_store, monkeypatch):
     docker_cli._apply_stored_choice_once()
     assert os.environ["DOCKER_CONTEXT"] == "kazma-engine"
     engine_store.get.side_effect = None
     engine_store.get.return_value = "desktop"
     docker_cli._apply_stored_choice_once()
+    assert engine_store.get.call_count == 1  # not at every docker call
+    monkeypatch.setattr(docker_cli, "_retry_at", 0.0)  # the wait is over
+    docker_cli._apply_stored_choice_once()
+    docker_cli._apply_stored_choice_once()
+    assert engine_store.get.call_count == 2  # read, so no further look
     assert os.environ["DOCKER_CONTEXT"] == "desktop-linux"
 
 
@@ -110,7 +115,7 @@ def test_engine_page(engine_store, monkeypatch):
     app = FastAPI()
     app.include_router(create_settings_router(Mock(), engine_store, Mock()))
     body = TestClient(app).get("/api/settings/containers").json()
-    assert body["engine"] == body["effective"] == "desktop"
+    assert body["engine"] is None and body["effective"] == "desktop"
 
 
 def test_unreadable_notes(monkeypatch, tmp_path):
@@ -122,12 +127,33 @@ def test_unreadable_notes(monkeypatch, tmp_path):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_text", Mock(side_effect=PermissionError()))
         pages.note_outage_page("new", since=3)
-        pages.settle_outage_page("settle")
+        for n in range(130):
+            pages.note_outage_page(f"many{n}", since=4)
+            pages.settle_outage_page(f"many{n}")
+        pages.settle_outage_page("settle")  # its caller saw nothing owed: no reason to drop the note
         assert path.read_bytes() == original, "overwrote unread notes"
         assert pages.outage_page_owed("new")["since"] == 3
     marks = pages.owed_outage_pages("")
-    assert set(marks) == {"keep", "new"}
-    assert json.loads(path.read_text()) == marks
+    assert set(marks) == {"keep", "settle", "new"}
+    assert json.loads(path.read_text()) == marks and not pages._waiting
+
+
+def test_waiting_notes_are_bounded_and_a_full_disk_is_not_tried_at_every_look(monkeypatch, tmp_path):
+    path = tmp_path / "notes.json"
+    monkeypatch.setattr(pages, "_file", lambda: path)
+    path.write_text("{}")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", Mock(side_effect=PermissionError()))
+        for n in range(130):
+            pages.note_outage_page(f"n{n}", since=n)
+        assert len(pages.owed_outage_pages("")) == len(pages._waiting[path]) == 100
+    with monkeypatch.context() as patch:
+        patch.setattr(pages, "atomic_write_text", full := Mock(side_effect=OSError(28, "No space left")))
+        for _ in range(3):
+            assert len(pages.owed_outage_pages("")) == 100
+        assert full.call_count == 1
+    pages.settle_outage_page("n129")
+    assert len(json.loads(path.read_text())) == 99 and path not in pages._unsaved
 
 
 def test_agent_retries_at_prompt(monkeypatch, tmp_path):
