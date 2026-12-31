@@ -23,10 +23,9 @@ class WorkClock:
         monkeypatch.setattr(loop, "time", self.now)
 
     def now(self) -> float:
-        past = self._real() - self._since
-        if self._running:
-            return self._shown + past
-        if past > self._patience:
+        if self._running:  # read first: run() may come from another thread, and sets the time before it
+            return self._shown + self._real() - self._since
+        if self._real() - self._since > self._patience:
             self.run()
         return self._shown
 
