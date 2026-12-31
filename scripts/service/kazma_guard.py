@@ -3899,6 +3899,7 @@ class Dependencies:
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, RecursionError) as exc:
+            self._down_since = None  # nobody looks meanwhile: an outage counts from the next look
             if self.state != "record_unreadable":
                 detail = "Cannot read the dependency record. Docker checks wait for the next read."
                 self.log("warn", "deps.record_unreadable", detail=detail, error=type(exc).__name__)
@@ -3994,7 +3995,8 @@ class Dependencies:
     def owns_engine_alerts(self) -> bool:
         """Whether this class pages about Docker (the broker then does not):
         only while it watches the engine (not off, not idle -- nothing wanted,
-        or not checked yet -- and not without a docker CLI)."""
+        or not checked yet -- and not without a docker CLI or a readable
+        record)."""
         return self.mode != "off" and self.state not in {"off", "idle", "no_docker_cli", "record_unreadable"}
 
     def restart_note(self) -> str:

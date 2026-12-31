@@ -1070,6 +1070,11 @@ def test_unreadable_dependencies_wait_for_a_record(monkeypatch, failure):
     assert h.deps.record()["state"] == "record_unreadable"
     assert h.deps.record()["engine_up"] is None
     assert h.events().count("deps.record_unreadable") == 1
+    # Readable again and the engine still down: the grace time starts now.
+    h.write_record(["kazma-db-win"], engine="kazma")
+    h.clock.now += 65
+    h.deps.tick()
+    assert h.deps.engine_up is False and not h.launches and not h.pages
     h.docker.engine = True
     h.write_record(["kazma-db-win"], engine="desktop")
     h.clock.now += 65

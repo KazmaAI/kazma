@@ -196,9 +196,11 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 
 ### `storage`
 
-The agent saves chat steps in PostgreSQL when configured. With SQLite it uses
-`checkpoints.db` in the data folder by default. Set `storage.checkpoint_path`
-in your local YAML file to give the agent a different SQLite file.
+Saved chat steps go to PostgreSQL when `KAZMA_DB_BACKEND=postgres`, or when
+`KAZMA_DATABASE_URL` (or `DATABASE_URL`) holds a Postgres address. Otherwise
+they go to SQLite, in `checkpoints.db` in the data folder. To give the agent a
+different SQLite file, set `storage.checkpoint_path` in your local YAML file.
+The size of the memory vectors is `memory.embedding.dim`.
 
 ### `memory`
 
