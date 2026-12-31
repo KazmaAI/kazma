@@ -622,7 +622,8 @@
         btn.dataset.when = created;
         btn.className = 'btn btn-xs btn-secondary restore-btn';
         btn.textContent = I18N.restore;
-        tdAction.appendChild(btn);
+        if (backup.damaged) tdAction.textContent = _mt('memory.page.backup_damaged', 'Damaged');
+        else tdAction.appendChild(btn);
 
         tr.appendChild(tdCreated);
         tr.appendChild(tdSize);

@@ -582,6 +582,27 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Could not copy the task queue. There is no memory yet.",
         "ar": "تعذّر نسخ قائمة المهام. لا توجد ذاكرة بعد.",
     },
+    "memory.page.backup_index_rebuilt": {
+        "en": "Every memory is in the copy. Memory's search index was damaged, and Kazma has rebuilt it.",
+        "ar": "كل الذكريات في النسخة. كان فهرس البحث في الذاكرة تالفًا، وقد أعادت كاظمه بناءه.",
+    },
+    "memory.page.backup_index_damaged": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can "
+              "miss memories. Kazma tries again every 6 hours. Restoring a copy from before the damage also cures it.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض "
+              "الذكريات. تعيد كاظمه المحاولة كل 6 ساعات. واستعادة نسخة تسبق التلف تصلحه أيضًا.",
+    },
+    "memory.page.backup_file_damaged": {
+        "en": "Memory's file is damaged. Kazma keeps the last whole copy, made {day}. To go back to it: open Memory, "
+              "Health and maintenance, Backups and upkeep, Show backups, and press Restore beside that copy.",
+        "ar": "ملف الذاكرة تالف. تحتفظ كاظمه بآخر نسخة سليمة، وقد أُنشئت في {day}. للعودة إليها، افتح الذاكرة، "
+              "ثم الصحة والصيانة، ثم النسخ الاحتياطية والصيانة، ثم اعرض النسخ، واضغط استعادة بجانب تلك النسخة.",
+    },
+    "memory.page.backup_none_whole": {
+        "en": "Memory's file is damaged, and no copy here is whole. An earlier full backup may be: see Settings, Backup.",
+        "ar": "ملف الذاكرة تالف، ولا توجد هنا نسخة سليمة. قد تجد واحدة في نسخة احتياطية كاملة سابقة: انظر الإعدادات، ثم النسخ الاحتياطي.",
+    },
+    "memory.page.backup_damaged": {"en": "Damaged", "ar": "تالفة"},
     "memory.page.optimize_done": {"en": "Both databases were compacted.", "ar": "ضُغطت قاعدتا البيانات كلتاهما."},
     "memory.page.optimize_partial": {
         "en": "Not every database could be compacted:",

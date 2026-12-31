@@ -302,6 +302,8 @@ def register_system_routes(self: Any) -> None:
     def _list_memory_backups():
         from contextlib import suppress
 
+        from kazma_core.memory.backup import known_damaged
+
         try:
             backups: list[dict[str, Any]] = []
             for f in sorted(_memory_backup_files(), reverse=True):
@@ -312,6 +314,7 @@ def register_system_routes(self: Any) -> None:
                         "size": st.st_size,
                         "timestamp": int(st.st_mtime),
                         "path": str(f),
+                        "damaged": known_damaged(f.name),
                     })
             return {"backups": backups}
         except Exception as e:
@@ -817,7 +820,7 @@ def register_system_routes(self: Any) -> None:
                 "status": written.status,
                 "failed": written.failed,
                 "absent": written.absent,
-                "message": i18n.t(written.message_key, i18n.current_language(), files=", ".join(files)),
+                "message": i18n.t(written.message_key, i18n.current_language(), files=", ".join(files), day=written.last_whole),
                 **({"detail": "nothing_backed_up"} if written.status == "failed" and not written else {}),
                 "manifest": {
                     "files": files,

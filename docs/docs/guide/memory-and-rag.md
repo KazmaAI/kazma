@@ -1260,13 +1260,17 @@ not hold), and whether you corrected a shown fact within two days (you
 replaced or forgot it). Memory health shows the last week, with what was
 added and replaced; the daily digest has a "Memory:" line.
 
-Three problems page once each, and once more when they are over:
+Five problems page once each, and once more when they are over:
 
 | Page | When |
 |------|------|
 | The model's reading of turns is failing | Three deep passes failed since the last that worked, the first ten minutes back or more |
 | Recall cannot search by meaning | At least 8 in 10 of the last twenty recalls degraded or failed (only the last six hours count, and at least ten recalls are needed) |
 | Recall is slow | The slowest of the last twenty recalls took over 8 seconds (all twenty within six hours) |
+| Memory's search index is damaged | A copy of memory showed it, and Kazma could not rebuild the index. The copy holds every memory and restores |
+| Memory's file is damaged | A copy of memory showed damaged memories. It pages again each day, with the day of the last whole copy |
+
+Damaged copies go, the last whole one stays: **Health and maintenance**, **Backups and upkeep**, **Show backups**, **Restore**.
 
 While the first is open, a deep pass given up on does not page again.
 

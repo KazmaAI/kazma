@@ -2019,11 +2019,17 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                 payload["copied_databases"] = written.copied
                 payload["backup_status"] = written.status
                 payload["pending_databases"] = written.failed
-                if written.status in ("partial", "failed"):
-                    from kazma_core.language_lock import operator_message
+                from kazma_core.language_lock import operator_message
 
+                words = await asyncio.to_thread(operator_message, written.message_key, day=written.last_whole)
+                if written.found:
+                    from kazma_core.memory.quality_watch import memory_looked_at
+
+                    await asyncio.to_thread(memory_looked_at, written.found, words, rebuilt=written.index_rebuilt)
+                # A damaged memory has its own alert, and a second copy would be as damaged: no retry.
+                if written.status in ("partial", "failed") and (written.found, written.failed) != ("damaged", ["memory_state"]):
                     failed[part] = f"not copied: {', '.join(written.failed)}"
-                    memory_reason = operator_message(written.message_key)
+                    memory_reason = words
                 logger.info("[memory_worker] native_backup %s: %d file(s)", written.status, len(written))
             else:
                 from kazma_core.documents.backup import perform_document_backup
