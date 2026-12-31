@@ -108,6 +108,8 @@ def test_reported_clock_english(who):
 def test_spoken_clock_patterns_stay_linear():
     assert stays_linear(lambda s: rt._RE_CLOCK_PART_EN.search(s), lambda n: "at half past" + " " * n + "x", 128)
     assert stays_linear(lambda s: rt._RE_CLOCK_MINUTES_AR.search(s), lambda n: "الساعه 9 و" + " " * n + "x", 128)
+    for make in (lambda n: " " + "ا" * n, lambda n: " " + "ات" * n + "x", lambda n: " " * n + "x"):
+        assert stays_linear(lambda s: rt._bare_minutes("5", s), make, 128)
 
 
 @pytest.mark.parametrize("minutes,en,ar", [
@@ -124,3 +126,88 @@ def test_spoken_clock_patterns_stay_linear():
 def test_second_time(minutes, en, ar):
     for text in (en, ar):
         _check(text, minutes)
+
+
+@pytest.mark.parametrize("minutes,en,ar", [
+    # "half 8" and «9 و 5» beside a clock
+    (1290, "remind me tomorrow at half 8 to call Ali", "ذكرني باجر الساعة ٨ ونص أكلم علي"),
+    (1290, "tomorrow half eight remind me to leave", "باجر الساعة 8 ونص ذكرني أطلع"),
+    (2010, "remind me tomorrow at half 8pm to call Ali", "ذكرني باجر الساعة 8 ونص المسا أكلم علي"),
+    (1325, "remind me tomorrow at 9:05am to call Ali", "ذكرني باجر الساعة 9 و 5 الصبح أكلم علي"),
+    (1325, "tomorrow at 9:05", "باجر الساعة ٩ و٥"),
+    (1340, "remind me tomorrow at 9:20 to call Ali", "ذكرني باجر الساعة 9 و 20 أكلم علي"),
+    (2045, "tomorrow at 9:05pm remind me", "غداً الساعة ٩ وخمس مساءً ذكرني"),
+    (1315, "remind me tomorrow at 8:55 to call Ali", "ذكرني باجر الساعة 9 إلا خمس أكلم علي"),
+    (None, "remind me tomorrow at half 5 to call Ali", "ذكرني باجر الساعة 9 و 5 موعد الأسنان"),
+    (1440, "remind me tomorrow that in half 8 people leave", "ذكرني باجر أطلب نص 8 كيلو"),
+    (30, "remind me in half an hour to cut half 8 cakes", "ذكرني بعد نص ساعة أقص 8 كيكات"),
+    (1305, "tomorrow at quarter to 9 remind me to be there at half 8", "ذكرني باجر الساعة 9 إلا ربع أكون هناك"),
+    (1320, "remind me to be there at half 8 tomorrow at 9am", "ذكرني باجر الساعة 9 و 5 أشخاص يوصلون"),
+    (1335, "remind me tomorrow at quarter past 9 to call Ali", "ذكرني باجر الساعة 9 وربع و 5 أشخاص معاي"),
+    # back from the event that was told
+    (1260, "we have a meeting tomorrow at 9am, remind me an hour before it", "باجر الساعة 9 الصبح عندنا اجتماع، ذكرني قبله بساعة"),
+    (1290, "the party is tomorrow at 9am, remind me half an hour before", "الحفلة باجر الساعة ٩ الصبح، ذكرني قبلها بنص ساعة"),
+    (1290, "I have the dentist tomorrow at half 9, remind me an hour before it to leave", "عندي موعد باجر الساعة 9 ونص ذكرني أطلع قبله بساعة"),
+    (1860, "my flight is tomorrow at 8pm, can you remind me 2h before it?", "رحلتي باجر الساعة ٨ المسا، ممكن تذكرني قبلها بساعتين؟"),
+    (1260, "we've got guests tomorrow at 9am so remind me tomorrow an hour before it", "عندنا ضيوف باجر الساعة 9 الصبح ذكرني باجر قبلها بساعة"),
+    (None, "we have a meeting tomorrow, remind me an hour before it", "عندنا اجتماع باجر، ذكرني قبله بساعة"),
+    (None, "we have a meeting at 9am, remind me an hour before it", "عندنا اجتماع يوم الجمعة الساعة 9 الصبح، ذكرني قبله بساعة"),
+    (None, "we have a meeting tomorrow at 9am and an exam at 11am, remind me an hour before it",
+     "عندنا اجتماع باجر الساعة 9 الصبح وامتحان الساعة 11 الصبح، ذكرني قبله بساعة"),
+    (None, "we have a meeting tomorrow at 9am, remind me before it", "عندنا اجتماع باجر الساعة 9 الصبح، ذكرني قبله"),
+    (None, "we have a meeting tomorrow at 9am, remind me two days before it", "عندنا اجتماع باجر الساعة 9 الصبح، ذكرني قبله بيومين"),
+    (1320, "tomorrow at 9am remind me to eat an hour before it", "باجر الساعة 9 الصبح ذكرني آكل قبلها بساعة"),
+    (120, "in 2 hours remind me to take the pill an hour before", "بعد ساعتين ذكرني آخذ الدوا قبلها بساعة"),
+    (1620, "remind me 1h before the meeting tomorrow at 3pm", "ذكرني ساعة قبل الاجتماع باجر الساعة 3 العصر"),
+    (1320, "remind me tomorrow at 9am to warm it 10m before lunch", "ذكرني باجر الساعة 9 الصبح أحميه 10 دقايق قبل الغدا"),
+    # a weekday is no length
+    (None, "remind me on Friday to wash the car", "ذكرني يوم الجمعة أغسل السيارة"),
+    (None, "on Friday", "يوم الجمعة"),
+    (None, "remind me after Friday to wash the car", "ذكرني بعد يوم الجمعة أغسل السيارة"),
+    (None, "remind me every Friday", "ذكرني كل يوم جمعة"),
+    (1440, "remind me in a day to pack for Friday", "ذكرني بعد يوم أجهز حق يوم الجمعة"),
+    # no date holds it
+    (None, "remind me in 99999999999h to call Ali", "ذكرني بعد ٩٩٩٩٩٩٩٩٩٩٩ ساعة أكلم علي"),
+    (None, "in 99999999999 days", "بعد 99999999999 يوم"),
+    (None, "remind me in 500000 weeks", "ذكرني بعد 500000 أسبوع"),
+    (None, f"in {'9' * 400} hours", f"بعد {'9' * 400} ساعة"),
+    (120, "remind me in 2 hours to pay 99999999999 dinars", "ذكرني بعد ساعتين أدفع 99999999999 دينار"),
+    # the part of the day behind a comma
+    (1140, "remind me tomorrow, in the morning at 6 to run", "ذكرني باجر، الصبح الساعة 6 أركض"),
+    (1680, "tomorrow, in the afternoon at 3 remind me to run", "غداً، العصر الساعة ٣ ذكرني أركض"),
+    (1980, "tomorrow, in the evening at 8 remind me to call Ali", "باجر، المسا الساعة 8 ذكرني أكلم علي"),
+    (1320, "remind me tomorrow at 9 to buy milk, in the evening guests come", "ذكرني باجر الساعة 9 أشتري حليب، المسا عندنا ضيوف"),
+])
+def test_everyday_time(minutes, en, ar):
+    for text in (en, ar):
+        _check(text, minutes)
+
+
+@pytest.mark.parametrize("opening", ["مسا الخير", "هلا وغلا", "الله يسلمج", "قواج الله", "إي والله", "انزين", "عفواً", "ممكن طلب"])
+def test_opening_before_a_delay(opening):
+    _check(opening + " بعد ساعتين ذكريني أكلم أمي", 120)
+    _check(opening + " الضيوف بعد ساعتين ذكريني أطبخ", None)
+
+
+def test_a_length_no_date_can_hold():
+    west = "9999-12-31T23:59:00-12:00"
+    reset = [{"predicate": "copilot_next_reset", "object": "2027-01-25 09:00"}]
+    assert rt.compact_relative_delta("99999999999h") is None and rt.compact_relative_delta("10m") == timedelta(minutes=10)
+    assert rt.parse_absolute_timing(west) is None and rt.parse_belief_date(west) is None
+    assert rt.validate_timing_against_memory("99999999999h", reset, request_at=NOW, zone=ZONE) == ("not_absolute", None)
+    assert rt.detect_conflicts(NOW, reset, matched_event_predicate="copilot_next_reset", lead=timedelta.max) == []
+    for text in ("remind me 99999999999 hours before the copilot reset", "ذكرني قبل copilot reset ب 99999999999 ساعة"):
+        assert rt.resolve_remind(text, request_at=NOW, zone=ZONE, memory_beliefs=reset).decision == "clarify", text
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "remind me tomorrow " + "at half " * n,
+    lambda n: "remind me tomorrow to go " + "at half 8 " * n,
+    lambda n: "we meet tomorrow at 9am, remind me " + "an hour before it " * n,
+    lambda n: "tomorrow " * n + "at 9am we meet, remind me an hour before it",
+    lambda n: "عندنا اجتماع " + "بعد يوم " * n + "الساعة 9 الصبح ذكرني قبله بساعة",
+    lambda n: "remind me tomorrow" + ", in the morning" * n + " at 6",
+    lambda n: "بعد ساعتين " + "مساج الله بالخير " * n + "ذكريني",
+])
+def test_everyday_times_stay_linear(make):
+    assert stays_linear(lambda s: rt.resolve_remind(s, request_at=NOW, zone=ZONE), make, 64)
