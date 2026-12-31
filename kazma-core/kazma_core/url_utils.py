@@ -34,7 +34,7 @@ def dialled(url: Any) -> tuple[str, int | None]:
 
     text = str(url or "").strip()
     if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", text):
-        text = f"http://{text}"
+        text = f"//{text}"  # a host, or a host with its port, written alone
     try:
         parsed = httpx.URL(text)
         host = parsed.raw_host.decode("ascii").lower().removesuffix(".")
