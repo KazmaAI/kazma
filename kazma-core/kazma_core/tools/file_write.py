@@ -23,7 +23,9 @@ from kazma_core.workspace.binding import (
     configure_workspace,
     resolve_active_root,
 )
-from kazma_core.tools.text_newlines import existing_newline, in_newline_style, save_refusal, write_new_text
+from kazma_core.tools.text_newlines import (
+    encoding_refusal, existing_newline, in_newline_style, save_refusal, text_codec, write_new_text,
+)
 from kazma_core.workspace.path_policy import check_path_access, denied_message, resolve_and_check
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
 
@@ -138,13 +140,10 @@ async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str
         # The refusal names the grants: settings reads (audit 2026-10-26 AUD-111).
         raise RefusedBeforeEffect(await asyncio.to_thread(denied_message, path, "write", result=access))
 
-    encoding = encoding or "utf-8"
-    try:
-        encoded_bytes = content.encode(encoding)
-    except UnicodeError:
-        raise RefusedBeforeEffect(f"Error: this text cannot be written in {encoding}.") from None
-    except (LookupError, ValueError):  # ValueError: a name with a null character
-        raise RefusedBeforeEffect(f"Error: Python does not know the encoding {encoding}.") from None
+    if why := encoding_refusal(encoding, content):
+        raise RefusedBeforeEffect(why)
+    encoding = text_codec(encoding)
+    encoded_bytes = content.encode(encoding)
     byte_count = len(encoded_bytes)
     if byte_count > _MAX_BYTES:
         raise RefusedBeforeEffect(f"Error: Content exceeds maximum write limit of 8 MB (received {byte_count} bytes).")
@@ -177,7 +176,7 @@ async def file_write(path: str, content: str, *, encoding: str = "utf-8") -> str
             raise RefusedBeforeEffect(reason)
         # Overwriting keeps the file's own line endings (text mode turned an
         # LF file into CRLF on Windows); a new file takes the platform's.
-        nl = existing_newline(p)
+        nl = existing_newline(p, encoding)
         if nl is None:
             write_new_text(p, content, encoding)
         else:

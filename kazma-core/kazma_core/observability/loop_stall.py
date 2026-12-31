@@ -32,7 +32,6 @@ import faulthandler
 import functools
 import logging
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -123,46 +122,37 @@ def _prune_dumps(folder: Path) -> int:
     return removed
 
 
-def _fill_report(fh: Any, lag_s: float, loop_thread_id: int | None) -> None:
-    fh.write(
-        f"event loop unresponsive for {lag_s:.1f}s\n"
-        f"written {time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
-        f"threads alive: {threading.active_count()}\n"
-        f"{'=' * 70}\n"
-    )
-    try:
-        fh.write(_loop_thread_stack(loop_thread_id))
-    except (RuntimeError, ValueError, AttributeError, OSError):
-        # The all-threads dump below still follows.
-        logger.debug("[loop-stall] loop thread stack unavailable", exc_info=True)
-    fh.flush()
-    # all_threads: the blocked one is the point, and it is not this one.
-    faulthandler.dump_traceback(file=fh, all_threads=True)
-
-
 def _write_dump(lag_s: float, tag: str, loop_thread_id: int | None = None) -> Path | str | None:
     """Dump every thread's stack, the loop's first. Never raises -- this runs during an incident."""
     try:
         try:
             folder = stall_dump_dir()
         except _NoInstallHome:
-            logger.warning("[loop-stall] stall report:\n%s", _report_text(lag_s, loop_thread_id))
+            stacks = ("".join(traceback.format_stack(frame)) for frame in sys._current_frames().values())
+            logger.warning("[loop-stall] event loop unresponsive for %.1fs\n%s%s", lag_s,
+                           _loop_thread_stack(loop_thread_id), "\n".join(stacks))
             return "this log"
         path = folder / f"stall-{tag}.txt"
         with path.open("w", encoding="utf-8") as fh:
-            _fill_report(fh, lag_s, loop_thread_id)
+            fh.write(
+                f"event loop unresponsive for {lag_s:.1f}s\n"
+                f"written {time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
+                f"threads alive: {threading.active_count()}\n"
+                f"{'=' * 70}\n"
+            )
+            try:
+                fh.write(_loop_thread_stack(loop_thread_id))
+            except (RuntimeError, ValueError, AttributeError, OSError):
+                # The all-threads dump below still follows.
+                logger.debug("[loop-stall] loop thread stack unavailable", exc_info=True)
+            fh.flush()
+            # all_threads: the blocked one is the point, and it is not this one.
+            faulthandler.dump_traceback(file=fh, all_threads=True)
         _prune_dumps(folder)
         return path
     except Exception:  # noqa: BLE001
         logger.debug("[loop-stall] could not write the dump", exc_info=True)
         return None
-
-
-def _report_text(lag_s: float, loop_thread_id: int | None) -> str:
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as fh:
-        _fill_report(fh, lag_s, loop_thread_id)
-        fh.seek(0)
-        return fh.read()
 
 
 #: The stall-watchdog thread, kept so it is inspectable and not an anonymous

@@ -25,6 +25,7 @@ from pathlib import Path
 # Shared workspace configuration (re-exported for convenience so callers
 # can import ``configure_workspace`` from either module).
 import kazma_core.tools.file_write as _fw
+from kazma_core.tools.text_newlines import encoding_refusal, text_codec
 from kazma_core.utf16 import looks_utf16
 
 __all__ = ["MAX_CHARS", "MAX_READ_BUDGET", "clear_read_cache", "enter_read_scope", "file_read", "leave_read_scope"]
@@ -269,12 +270,9 @@ async def file_read(path: str, offset: int = 0, limit: int = 500, *, encoding: s
     p, refusal = await resolve_in_scope(path, "reads")
     if refusal:
         return refusal
-    encoding = encoding or "utf-8"
-    try:
-        "".encode(encoding)  # refuses a codec that is not for text too ("hex")
-        codec = codecs.lookup(encoding).name
-    except (LookupError, ValueError):
-        return f"Error: Python does not know the encoding {encoding}."
+    if why := encoding_refusal(encoding):
+        return why
+    codec = text_codec(encoding)
 
     # ── Per-turn dedup: same path+offset+limit already read this turn ──
     cache_key = (_reader(), str(p), int(offset or 0), int(limit or 500), codec)
@@ -409,7 +407,7 @@ async def file_read(path: str, offset: int = 0, limit: int = 500, *, encoding: s
         # the file's first line, whatever window was asked for.
         from kazma_core.tools.research_files import saved_from_web
 
-        from_web = await asyncio.to_thread(saved_from_web, p)
+        from_web = await asyncio.to_thread(saved_from_web, p, codec)
     except FileNotFoundError:
         return _friendly_error(FileNotFoundError(), path)
     except PermissionError:

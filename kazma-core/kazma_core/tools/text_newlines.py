@@ -23,7 +23,7 @@ from pathlib import Path
 
 from kazma_core.utf16 import looks_utf16
 
-__all__ = ["existing_newline", "in_newline_style", "newline_of", "read_exact", "write_new_text"]
+__all__ = ["encoding_refusal", "existing_newline", "in_newline_style", "newline_of", "read_exact", "text_codec", "write_new_text"]
 
 _SNIFF_BYTES = 65536
 
@@ -72,16 +72,42 @@ def newline_of(text: str) -> str:
     return _majority(text.count("\r\n"), text.count("\n"))
 
 
-def existing_newline(path: Path) -> str | None:
+#: Codecs of Python that spell the letters another way: the file would not hold what the approval card shows.
+_REWRITING_CODECS = {"idna", "punycode", "raw-unicode-escape", "undefined", "unicode-escape", "utf-7"}
+
+
+def text_codec(encoding: str | None) -> str:
+    """Python's own name for *encoding* (none given: UTF-8), "" when it is no encoding for a text file."""
+    try:
+        name = codecs.lookup(encoding or "utf-8").name
+        "".encode(name)  # LookupError for a codec that isn't for text ("hex")
+    except (LookupError, TypeError, ValueError):
+        return ""
+    return "" if name.replace("_", "-") in _REWRITING_CODECS else name
+
+
+def encoding_refusal(encoding: str | None, text: str = "") -> str:
+    """Why a file can't be read or *text* be written in *encoding*, or ""."""
+    codec = text_codec(encoding)
+    if not codec:
+        return f"Error: {encoding} is not an encoding for a text file."
+    try:
+        text.encode(codec)
+    except UnicodeError:
+        return f"Error: this text cannot be written in {encoding or codec}."
+    return ""
+
+
+def existing_newline(path: Path, encoding: str = "utf-8") -> str | None:
     """The newline *path* already uses, or None (new, empty, one line, unreadable)."""
     try:
         with open(path, "rb") as fh:
-            head = fh.read(_SNIFF_BYTES)
+            head = fh.read(_SNIFF_BYTES).decode(encoding, "replace")
     except OSError:
         return None
-    if b"\n" not in head:
+    if "\n" not in head:
         return None
-    return _majority(head.count(b"\r\n"), head.count(b"\n"))
+    return _majority(head.count("\r\n"), head.count("\n"))
 
 
 def in_newline_style(text: str, newline: str) -> str:

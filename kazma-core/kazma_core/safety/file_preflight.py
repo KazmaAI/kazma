@@ -70,10 +70,12 @@ def _host_path(value: Any) -> bool:
 def file_refusal(name: str, args: dict[str, Any]) -> str | None:
     if name == "file_write":
         from kazma_core.safety.deployment_policy import policy_read_failures
-        from kazma_core.tools.text_newlines import save_refusal
+        from kazma_core.tools.text_newlines import encoding_refusal, save_refusal
         from kazma_core.workspace.path_policy import check_path_access
 
         raw, text = str(args.get("path") or ""), str(args.get("content") or "")
+        if why := encoding_refusal(args.get("encoding"), text):
+            return why
         if raw and "\ufffd" in text:
             try:
                 access = check_path_access(raw, "write")

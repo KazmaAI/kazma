@@ -4,6 +4,9 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from kazma_core.memory import forget
+from kazma_core.tenant_context import reset_current_tenant_id, set_current_tenant_id
+from kazma_core.tools import own_chats
 
 
 def _chats(names: list[str], *, fail: bool = False):
@@ -24,16 +27,14 @@ def _chats(names: list[str], *, fail: bool = False):
     return _Manager()
 
 
-def _bind():
-    from kazma_core.tenant_context import set_current_tenant_id
-    return set_current_tenant_id("space-a")
+@pytest.fixture(autouse=True)
+def _space():
+    token = set_current_tenant_id("space-a")
+    yield
+    reset_current_tenant_id(token)
 
 
 def test_one_connection_lists_every_chat(monkeypatch) -> None:
-    from kazma_core.memory import forget
-    from kazma_core.tenant_context import reset_current_tenant_id
-    from kazma_core.tools import own_chats
-
     seen: list = []
     real = forget.chat_remembered
 
@@ -42,20 +43,12 @@ def test_one_connection_lists_every_chat(monkeypatch) -> None:
         return real(key, tenant_id=tenant_id, conn=conn)
 
     monkeypatch.setattr(forget, "chat_remembered", spy)
-    token = _bind()
-    try:
-        listed = [row["id"] for row in own_chats.list_chats(_chats(["s0", "s1", "s2", "s3"]))]
-    finally:
-        reset_current_tenant_id(token)
+    listed = [row["id"] for row in own_chats.list_chats(_chats(["s0", "s1", "s2", "s3"]))]
     assert listed == ["s0", "s1", "s2", "s3"]
     assert seen and all(conn is seen[0] and conn is not None for conn in seen)
 
 
 def test_a_closed_ledger_leaves_every_chat_out(monkeypatch, caplog) -> None:
-    from kazma_core.memory import forget
-    from kazma_core.tenant_context import reset_current_tenant_id
-    from kazma_core.tools import own_chats
-
     calls = {"n": 0}
 
     def boom():
@@ -63,20 +56,12 @@ def test_a_closed_ledger_leaves_every_chat_out(monkeypatch, caplog) -> None:
         raise sqlite3.OperationalError("unread")
 
     monkeypatch.setattr(forget, "_open", boom)
-    token = _bind()
-    try:
-        listed = own_chats.list_chats(_chats(["s0", "s1", "s2"]))
-    finally:
-        reset_current_tenant_id(token)
+    listed = own_chats.list_chats(_chats(["s0", "s1", "s2"]))
     assert listed == [] and calls["n"] == 1
     assert caplog.text.count("the forget ledger could not be read") == 1
 
 
 def test_the_connection_is_closed_when_listing_stops(monkeypatch) -> None:
-    from kazma_core.memory import forget
-    from kazma_core.tenant_context import reset_current_tenant_id
-    from kazma_core.tools import own_chats
-
     opened: list = []
     real = forget._open
 
@@ -85,12 +70,8 @@ def test_the_connection_is_closed_when_listing_stops(monkeypatch) -> None:
         return opened[-1]
 
     monkeypatch.setattr(forget, "_open", spy)
-    token = _bind()
-    try:
-        with pytest.raises(RuntimeError, match="stop"):
-            own_chats.list_chats(_chats(["s0"], fail=True))
-    finally:
-        reset_current_tenant_id(token)
+    with pytest.raises(RuntimeError, match="stop"):
+        own_chats.list_chats(_chats(["s0"], fail=True))
     assert opened
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("select 1")

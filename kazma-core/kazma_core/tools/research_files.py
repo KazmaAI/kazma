@@ -28,16 +28,16 @@ def text_saved_from_web(text: str) -> bool:
     return first.startswith(SAVED_FROM_WEB_FIRST_LINES)
 
 
-def saved_from_web(path: Path) -> bool:
+def saved_from_web(path: Path, encoding: str = "utf-8") -> bool:
     """Whether *path* is a file Kazma saved from the web
-    (:func:`text_saved_from_web`). Blocking (a file read); False when it
-    cannot be read."""
+    (:func:`text_saved_from_web`), also when it is read in another
+    *encoding*. Blocking (a file read); False when it cannot be read."""
     try:
         with open(path, "rb") as handle:
             head = handle.read(_HEAD_BYTES)
     except OSError:
         return False
-    return text_saved_from_web(head.decode("utf-8", errors="replace"))
+    return any(text_saved_from_web(head.decode(name, errors="replace")) for name in {"utf-8", encoding})
 
 
 #: Files a folder check opens before it stops and answers "yes": a folder
