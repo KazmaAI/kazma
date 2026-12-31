@@ -11,8 +11,11 @@ checked it.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from kazma_gateway.slash_commands import BOT_MENU_COMMANDS, _cmd_help
 
@@ -70,6 +73,112 @@ def test_the_reference_shows_the_help_the_code_sends():
         "The /help block in docs/docs/reference/slash-commands.md is not what "
         "_cmd_help() sends. Paste the code's text into the page."
     )
+
+
+# The id on the card is ``thread~gate``. Typed without it, approve and
+# approve_task approve nothing. Deny may omit it and still denies this chat's
+# live card; the form the help shows names the card, which is the one that
+# works when several are waiting.
+
+_OLD_HITL_HELP = (
+    "• `/hitl approve` · `/hitl deny` — Answer a pending approval "
+    "(`/hitl approve_task` — every approval of this task)"
+)
+_CARD_ID = "thread~gate-1"
+_LOCAL_CARD = {
+    "type": "hitl_approval", "tool": "file_write", "args": {"path": "notes.txt", "content": "hi"},
+    "tools": [{"id": "c1", "name": "file_write", "args": {}}], "interrupt_id": "gate-1", "card_lang": "en",
+}
+
+
+def hitl_bullet(text: str) -> str:
+    """The one ``/help`` line that shows the approval commands."""
+    for line in text.splitlines():
+        if "/hitl approve" in line:
+            return line.strip()
+    raise AssertionError("the help has no /hitl line")
+
+
+def help_names_the_card(bullet: str) -> bool:
+    """True when the line shows the forms that work, and what approve_task covers."""
+    return (
+        "`/hitl approve <id>`" in bullet
+        and "`/hitl deny <id>`" in bullet
+        and "by the id it shows" in bullet
+        and "`/hitl approve_task <id>`" in bullet
+        and "local steps, files and the like, until your next message, at most 10 minutes" in bullet
+        and "every approval of this task" not in bullet
+    )
+
+
+def forms_the_help_shows(bullet: str) -> list[str]:
+    """Every ``/hitl`` form in backticks on that line, in order."""
+    return re.findall(r"`(/hitl [^`]*)`", bullet)
+
+
+def test_the_old_help_does_not_name_the_card():
+    """Negative control: the line ``/help`` sent before this change."""
+    assert not help_names_the_card(_OLD_HITL_HELP)
+    assert forms_the_help_shows(_OLD_HITL_HELP) == [
+        "/hitl approve", "/hitl deny", "/hitl approve_task",
+    ]
+
+
+def _one_waiting(monkeypatch, text: str):
+    """Type *text* at the real handler while one local card is waiting."""
+    import kazma_ui.hitl_decision as decisions
+    from kazma_core.sessions.directory import record_thread_owner
+    from kazma_gateway.agent_handler import hitl
+    from kazma_gateway.gateway import IncomingMessage
+
+    recorder = AsyncMock(return_value="gate-1")
+    monkeypatch.setattr(decisions, "record_gate_decision", recorder)
+    monkeypatch.setattr(hitl, "_remember_resume", AsyncMock())
+    monkeypatch.setattr(hitl, "_drive_decision", AsyncMock(return_value=None))
+    interrupt = SimpleNamespace(id="gate-1", value=_LOCAL_CARD)
+    graph = SimpleNamespace(
+        aget_state=AsyncMock(return_value=SimpleNamespace(
+            next=("tool_worker",), tasks=[SimpleNamespace(interrupts=[interrupt])])),
+        ainvoke=AsyncMock(),
+    )
+    store = SimpleNamespace(get=AsyncMock(return_value={"sender_id": "user"}))
+    manager = SimpleNamespace(send=AsyncMock(return_value=True))
+    monkeypatch.setenv("KAZMA_GATEWAY_ADMINS", "telegram:user")
+    record_thread_owner("thread", "telegram:user")
+    message = IncomingMessage("telegram", "user", text, context_metadata={"chat_id": 123})
+    assert asyncio.run(hitl._handle_hitl_resume(message, graph, {}, "thread", store, manager))
+    return recorder
+
+
+def test_every_form_the_help_shows_does_what_it_says(monkeypatch):
+    """One waiting approval. Each form ``/help`` shows, typed as shown, does that."""
+    from kazma_core.safety.task_grants import clear_task_grant, has_task_grant
+
+    bullet = hitl_bullet(_cmd_help())
+    assert help_names_the_card(bullet), bullet
+    forms = forms_the_help_shows(bullet)
+    assert forms == [
+        "/hitl approve <id>", "/hitl deny <id>", "/hitl approve_task <id>",
+    ], forms
+    expect = {
+        "/hitl approve <id>": ("approved", False),
+        "/hitl deny <id>": ("denied", False),
+        "/hitl approve_task <id>": ("approved", True),
+    }
+    clear_task_grant("thread")
+    try:
+        for form in forms:
+            decision, grants = expect[form]
+            clear_task_grant("thread")
+            recorder = _one_waiting(monkeypatch, form.replace("<id>", _CARD_ID))
+            recorder.assert_awaited()
+            assert recorder.await_args.kwargs["decision"] == decision, form
+            assert has_task_grant("thread") is grants, form
+            if grants:
+                assert has_task_grant("thread", tool="file_write")
+                assert not has_task_grant("thread", tool="shell_exec")
+    finally:
+        clear_task_grant("thread")
 
 
 def test_every_menu_command_is_on_the_reference_page():
