@@ -276,7 +276,8 @@ def test_tests_are_not_product_code(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("env", "passed", "severity"), [
     ({}, True, "high"),
-    ({"KAZMA_HOST": "0.0.0.0", "KAZMA_SECRET": "x" * 32}, True, "high"),
+    ({"KAZMA_HOST": "0.0.0.0", "KAZMA_SECRET": "test-cloud-profile-owner-value42"}, True, "high"),
+    ({"KAZMA_HOST": "0.0.0.0", "KAZMA_SECRET": "x" * 32}, False, "high"),
     ({"KAZMA_HOST": "0.0.0.0", "KAZMA_AUTH_DISABLED": "1"}, False, "critical"),
     ({"KAZMA_TRUSTED_PROXIES": "127.0.0.1", "KAZMA_AUTH_DISABLED": "1"}, False, "critical"),
     ({"KAZMA_TRUSTED_PROXIES": "127.0.0.1", "KAZMA_DEV_WS_BYPASS": "1"}, False, "critical"),

@@ -54,7 +54,9 @@ With any of them set, an account none of them names is refused. An email the
 IdP marks `email_verified: false` is refused if an email or domain list is set or
 when it would be the user's name or id (no `sub`, or no
 `preferred_username`). An IdP that sends no `email_verified` is taken at its
-word.
+word. In that case, use a provider that only people in your organization can
+sign in to and allow exact addresses (`KAZMA_OIDC_ALLOWED_EMAILS`) or groups
+(`KAZMA_OIDC_ALLOWED_GROUPS`).
 
 Every sign-in also sends a `nonce`, and the `id_token` must carry it back.
 `/api/auth/oidc/start` is rate-limited per client address (bucket

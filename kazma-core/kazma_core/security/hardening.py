@@ -481,6 +481,7 @@ class SecurityHardeningRunner:
             WEAK_SECRET_CHARS,
             check_exposure_posture,
             env_flag,
+            exposed_switch,
             exposure,
             secret_refusal,
         )
@@ -488,8 +489,7 @@ class SecurityHardeningRunner:
         host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
         reached = exposure(host)
         ok, warning = check_exposure_posture(host)
-        if not ok:
-            switch = "KAZMA_AUTH_DISABLED" if env_flag("KAZMA_AUTH_DISABLED") else "KAZMA_DEV_WS_BYPASS"
+        if not ok and (switch := exposed_switch()):
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
@@ -497,7 +497,7 @@ class SecurityHardeningRunner:
                 message=f"Kazma refuses {switch} when reachable through {reached}",
                 recommendation=f"Unset {switch}: Kazma refuses to start this way, and the next restart will fail.",
             )
-        if refusal := secret_refusal():
+        if refusal := (secret_refusal() if ok else warning):
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,

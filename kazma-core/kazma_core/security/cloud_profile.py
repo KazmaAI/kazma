@@ -37,7 +37,9 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from kazma_core.security.boot_guard import OPEN_SWITCHES, WEAK_SECRET_CHARS, env_flag, is_loopback, open_switches_on
+from kazma_core.security.boot_guard import (
+    OPEN_SWITCHES, WEAK_SECRET_CHARS, env_flag, is_loopback, open_switches_on, secret_refusal,
+)
 
 __all__ = ["CHECKS", "PROFILE_SWITCH", "REFUSE", "WARN", "Finding", "boot_refusal", "container_requirement_refusal", "findings", "profile_on"]
 
@@ -168,6 +170,8 @@ def _sign_in() -> tuple[bool, str]:
     secret = (os.environ.get("KAZMA_SECRET") or "").strip()
     if secret and len(secret) < WEAK_SECRET_CHARS:
         problems.append(f"KAZMA_SECRET is shorter than {WEAK_SECRET_CHARS} characters")
+    if refusal := secret_refusal(_bind_host()):
+        problems.append(refusal)
     if problems:
         return False, "; ".join(problems)
     return True, "nobody gets in without signing in (no open switch is on; the secret is not a short hand-set one)"
