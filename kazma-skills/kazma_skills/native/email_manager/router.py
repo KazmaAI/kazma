@@ -101,6 +101,32 @@ def _ms_password_ready() -> bool:
     )
 
 
+def _requested_provider(provider: str | None) -> str:
+    """The provider asked for: *provider* when named, else ``EMAIL_DEFAULT_PROVIDER``."""
+    raw = (provider or "").strip().lower()
+    if raw in ("", "auto"):
+        raw = (_env("EMAIL_DEFAULT_PROVIDER", "auto") or "auto").strip().lower()
+    return raw or "auto"
+
+
+def generic_mailbox() -> tuple[str, str] | None:
+    """The general IMAP or POP mailbox ``(protocol, address)``, when its
+    address, password and host are all set (as :func:`get_backend` asks)."""
+    address = cred("EMAIL_ADDRESS", "email.generic.address")
+    if not address or not cred("EMAIL_PASSWORD", "email.imap.password"):
+        return None
+    imap_host = _env("EMAIL_IMAP_HOST")
+    pop_host = _env("EMAIL_POP_HOST")
+    proto = (_env("EMAIL_PROTOCOL") or vault_retrieve("email.generic.auth") or "").lower()
+    if proto == "pop":
+        return ("pop", address) if pop_host else None
+    if proto == "imap":
+        return ("imap", address) if imap_host else None
+    if imap_host:
+        return "imap", address
+    return ("pop", address) if pop_host else None
+
+
 def detect_available_provider() -> str:
     """Return first real provider with credentials, else sandbox."""
     mode = gmail_auth_mode()
@@ -119,15 +145,9 @@ def detect_available_provider() -> str:
     if _ms_oauth_ready() or _ms_password_ready():
         return "microsoft"
 
-    if cred("EMAIL_ADDRESS") and cred("EMAIL_PASSWORD", "email.imap.password"):
-        proto = (_env("EMAIL_PROTOCOL") or vault_retrieve("email.generic.auth") or "").lower()
-        if proto == "pop" or _env("EMAIL_POP_HOST"):
-            if proto == "pop" or (_env("EMAIL_POP_HOST") and not _env("EMAIL_IMAP_HOST")):
-                return "pop"
-        if _env("EMAIL_IMAP_HOST") or proto == "imap":
-            return "imap"
-        if _env("EMAIL_POP_HOST"):
-            return "pop"
+    generic = generic_mailbox()
+    if generic is not None:
+        return generic[0]
 
     for alias in list_account_aliases():
         cfg = account_config(alias)
@@ -160,7 +180,7 @@ def resolve_provider(provider: str | None = None, account: str | None = None) ->
             return resolve_account(str(account))
         except LookupError as exc:
             raise EmailNotConnectedError(str(account).strip(), str(exc)) from None
-    p = (provider or _env("EMAIL_DEFAULT_PROVIDER", "auto") or "auto").strip().lower()
+    p = _requested_provider(provider)
     if p in ("", "auto"):
         return detect_available_provider()
     if p.startswith("account:"):
@@ -537,7 +557,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
     call or by ``EMAIL_DEFAULT_PROVIDER``. Only ``auto`` with nothing connected,
     or ``sandbox`` itself, answers from the sandbox mailbox.
     """
-    requested = (provider or _env("EMAIL_DEFAULT_PROVIDER", "auto") or "auto").strip().lower()
+    requested = _requested_provider(provider)
     explicit = bool(account and str(account).strip()) or requested not in ("", "auto")
     name = resolve_provider(provider, account)
 

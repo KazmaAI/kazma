@@ -543,7 +543,7 @@
         },
 
         otherEmailAccounts() {
-            return (this.emailAccounts || []).filter((a) => a.source !== 'main');
+            return (this.emailAccounts || []).filter((a) => a.source !== 'main' || a.type === 'imap' || a.type === 'pop');
         },
 
         emailAccountKind(type) {

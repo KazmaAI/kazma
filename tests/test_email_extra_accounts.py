@@ -155,6 +155,40 @@ def test_an_env_account_is_listed_and_not_removable(vault, monkeypatch) -> None:
     assert ".env" in accounts.alias_problem("legacy", kind="imap")
 
 
+def test_the_general_mailbox_is_listed_as_imap_or_pop_when_complete(vault, monkeypatch) -> None:
+    from kazma_skills.native.email_manager import accounts, router
+    from kazma_skills.native.email_manager.tools import email_accounts
+
+    for key in ("EMAIL_IMAP_HOST", "EMAIL_POP_HOST"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(router, "vault_retrieve", lambda name: vault.get(name, ""))
+    monkeypatch.setenv("EMAIL_ADDRESS", "box@example.org")
+    monkeypatch.setenv("EMAIL_PASSWORD", "s3cret-pw")
+    assert accounts.accounts_overview() == [] and router.detect_available_provider() == "sandbox"
+    monkeypatch.setenv("EMAIL_IMAP_HOST", "imap.example.org")
+    exp = {"name": "imap", "alias": "imap", "type": "imap", "address": "box@example.org",
+           "auth": "password", "calendar": False, "source": "main", "removable": False}
+    rows, out = accounts.accounts_overview(), asyncio.run(email_accounts())
+    assert rows == [exp] and router.detect_available_provider() == "imap"
+    assert "- imap: main IMAP account, box@example.org, password, calendar no" in out
+    assert "s3cret-pw" not in str(rows) and "s3cret-pw" not in out
+    assert _client().get("/api/email/accounts").json()["accounts"] == [{**exp, "has_password": True, "has_token": False}]
+    assert accounts._address_owner("BOX@example.org") == "imap"
+    monkeypatch.delenv("EMAIL_PASSWORD")
+    assert accounts.accounts_overview() == []
+    monkeypatch.setenv("EMAIL_PASSWORD", "s3cret-pw")
+    monkeypatch.setenv("EMAIL_PROTOCOL", "pop")
+    assert accounts.accounts_overview() == [] and router.detect_available_provider() == "sandbox"
+    monkeypatch.setenv("EMAIL_POP_HOST", "pop.example.org")
+    assert accounts.accounts_overview() == [{**exp, "name": "pop", "alias": "pop", "type": "pop"}]
+    assert router.detect_available_provider() == "pop"
+    assert "- pop: main POP account, box@example.org, password, calendar no" in asyncio.run(email_accounts())
+    monkeypatch.delenv("EMAIL_ADDRESS")
+    assert accounts.accounts_overview() == []
+    vault["email.generic.address"] = "v@e.org"
+    assert accounts.accounts_overview() == [{**exp, "name": "pop", "alias": "pop", "type": "pop", "address": "v@e.org"}]
+
+
 # ── naming an account in chat ───────────────────────────────────────────
 
 
