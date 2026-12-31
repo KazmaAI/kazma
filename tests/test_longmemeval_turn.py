@@ -335,6 +335,51 @@ def test_the_harness_keeps_the_turns_answer_and_judges_it_once(scripts, quiet, m
     assert len(model.calls) == 3 and lme.verdict_of(cache["q1"][lme.TURN], "judge") is None
 
 
+@pytest.mark.parametrize("outside", [False, True])
+def test_turn_version(scripts, quiet, monkeypatch, tmp_path, capsys, outside):
+    lme, turn = scripts
+    model = Scripted(lambda messages, tools, n: "Doha")
+    monkeypatch.setattr(lme, "_turn_reader", lambda *_: (turn.CountingClient(model), BASE))
+    item = _item("وين ساكن؟", "I live in Doha.")
+    cache = {}
+
+    def run():
+        options = dict(model="m", endpoint=_endpoint(lme), reasoning="low")
+        if outside:
+            ask = dict(id="q1", question=item["question"], block="b", now=1, tenant="t", store=None)
+            lme.ask_turns([ask], cache, lambda: None, **options)
+        else:
+            lme._answer_turns([item], {"q1": {"kazma": "b"}}, cache, tmp_path / "c.json", **options)
+
+    run()
+    run()
+    assert len(model.calls) == 1
+    monkeypatch.setattr(turn, "TOOLS", ("memory_read",))
+    run()
+    assert len(model.calls) == 2
+    cache["q1"][lme.TURN].pop("tools_sha")
+    run()
+    assert len(model.calls) == 3
+    assert capsys.readouterr().out.count("1 saved answers are from another version and are asked again") == 2
+
+
+def test_tools_source(scripts, monkeypatch, tmp_path):
+    _, turn = scripts
+    monkeypatch.setattr(turn, "__file__", str(tmp_path / "scripts/turn.py"))
+    core = tmp_path / "kazma-core/kazma_core"
+    for path in (core / "agent/tool_builtins/memory.py", core / "memory/recall.py"):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"# first\n")
+        original = turn.tools_digest()
+        path.write_bytes(b"# first\r\n")
+        assert original == turn.tools_digest()
+        path.write_bytes(b"# second\n")
+        assert original != turn.tools_digest()
+    current = turn.tools_digest()
+    monkeypatch.setattr(turn.MemoryTools, "definitions", lambda self: [{"description": "changed"}])
+    assert current != turn.tools_digest()
+
+
 def test_a_turn_that_failed_is_asked_again_never_judged(scripts, quiet, monkeypatch, tmp_path):
     from kazma_core.llm_provider import LLMError
 

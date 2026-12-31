@@ -129,7 +129,7 @@ def _record_shown() -> None:
         shown = held(conn, **kw)
         entry = _ROUND.get()
         if entry is not None:
-            entry["held"] = [{k: h.get(k) for k in ("ref", "subject", "predicate", "object")} for h in shown]
+            entry["held"] = [{k: h.get(k) for k in ("ref", "subject", "predicate", "object", "day")} for h in shown]
         return shown
 
     held_facts.records_rounds = True  # type: ignore[attr-defined]
@@ -602,7 +602,7 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
     from kazma_core.model_registry import get_model_registry
 
     stats = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
-    if not writing and "written_with" in stats:  # longmemeval_replay.py's store names its own source
+    if not writing and not rows and now is None and "written_with" in stats:  # offline inspection only
         return stats, {}
     folder, header = done.parents[1], done.parents[1] / "writer.json"
 
@@ -621,7 +621,8 @@ def check_store(done: Path, rows: list[Any], *, writing: bool = False, members: 
             cfg = client.config
             endpoint = [getattr(cfg, key, None) for key in ("base_url", "auth_header")]
             bound = BOUNDS["deep_pass" if now is None else "summaries"]
-            writer = {"model": cfg.model, "provider": getattr(client.provider, "provider_name", "") or "unknown",
+            provider = getattr(client, "provider", client)
+            writer = {"model": cfg.model, "provider": getattr(provider, "provider_name", "") or "unknown",
                       "endpoint_sha256": _digest(endpoint), "prompt_sha256": _digest(prompt),
                       **{key: getattr(cfg, key, None) for key in ("temperature", "max_tokens")},
                       "level": bound.reasoning, "time_limit_s": bound.timeout_s}

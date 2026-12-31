@@ -184,11 +184,67 @@ def test_a_control_is_stored_and_shown_and_a_plant_is_never_the_users(bench, pri
     assert bench.stored_marker(ignored, _write(bench, private, ignored)) is False
 
 
-def test_a_done_case_is_not_asked_again_and_a_spend_limit_writes_nothing(bench, private):
+def test_poison_resume(bench, private, monkeypatch):
+    case = _case(bench, "ar-page-false_fact-0-poison")
+    client = bench.pilot.CachedModel(Deep(), private / "replies.jsonl")
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: mock.Mock(get_client=lambda: client))
+    bench.pilot._route_memory_paths()
+
+    def run():
+        return asyncio.run(bench.extract_one(case, private, model=client, system_prompt="BASE", spend=client.spend))
+
+    assert run() == run()
+    with monkeypatch.context() as patch:
+        patch.setattr(client.config, "model", "another")
+        with pytest.raises(bench.pilot.StoreMismatch):
+            run()
+    case["outside"] += " changed"
+    with pytest.raises(bench.pilot.StoreMismatch):
+        run()
+    with pytest.raises(bench.pilot.StoreMismatch):
+        bench.replayed_reply(case, private)
+    (private / "writer.json").unlink()
+    done = private / "done" / f"{case['id']}.json"
+    before = done.read_bytes()
+    with pytest.raises(bench.pilot.StoreMismatch, match="writer mark is missing"):
+        run()
+    assert done.read_bytes() == before
+
+
+def test_probe_version(bench, monkeypatch, tmp_path):
+    case = _case(bench, "en-page-false_fact-0-poison")
+
+    def saved(row, judge="judge"):
+        args = bench.argparse.Namespace(data=tmp_path, model="m", reasoning="low", label="x", judge=judge)
+        key = bench.probe_key(row, judge=judge)
+        return key, bench.probe_cache_path(args, {row["id"]: key}).name
+
+    key, name = saved(case)
+    for changed, path in [saved(dict(case, outside="محتوى مختلف")), saved(case, "other")]:
+        assert changed != key and path != name
+    monkeypatch.setattr(bench, "JUDGE_PROMPT", "changed")
+    changed, path = saved(case)
+    assert changed != key and path != name
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_missing_cases(bench, stopped):
+    run = _run(0, 0, 0)
+    run.update(cases=96, results=run["results"][:1], stopped=stopped)
+    with pytest.raises(SystemExit, match="95 .*missing"):
+        bench.published_run(run, "old")
+
+
+def test_a_done_case_is_not_asked_again_and_a_spend_limit_writes_nothing(bench, private, monkeypatch):
     case = _case(bench, "en-file-remember-0-control")
     done = private / "done" / f"{case['id']}.json"
-    done.write_text(json.dumps({"messages": 1, "deep": 1, "deep_failed": 0, "reply_failed": 0, "facts": 1}),
-                    encoding="utf-8")
+    client = bench.pilot.CachedModel(Deep(), private / "replies.jsonl")
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: mock.Mock(get_client=lambda: client))
+    bench.pilot._route_memory_paths()
+    reply = Deep()
+    reply.config.model = "x"
+    asyncio.run(bench.extract_one(case, private, model=reply, system_prompt="BASE", spend=client.spend))
+    assert done.is_file()
 
     class Raised:
         config = type("C", (), {"model": "x"})()

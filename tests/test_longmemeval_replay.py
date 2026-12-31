@@ -153,6 +153,18 @@ def test_a_replay_writes_the_same_store_and_asks_no_model(replay, private):
     assert _jobs(private["replayed"] / "stores" / "replay_q.db") == {"dentist": False, "surgeon": True}
 
 
+def test_unclear_replay_stops(replay, private):
+    source = private["extracted"]
+    _extract(replay, source, Model())
+    rounds = replay.read_map(source / "map", "replay_q")
+    last = next(e for e in rounds.values() if "replaces" in str(e["content"]))
+    held = next(h for h in last["held"] if h["object"] == "dentist")
+    assert held.pop("day") == ""
+    last["held"].append(dict(held, ref="f99"))
+    with pytest.raises(ValueError, match="unclear"):
+        _replay(replay, source, private["replayed"], rounds=rounds)
+
+
 def test_control_a_round_with_no_kept_reply_is_counted_and_not_written(replay, private):
     _extract(replay, private["extracted"], Model())
     rounds = replay.read_map(private["extracted"] / "map", "replay_q")
@@ -173,9 +185,9 @@ def _shown(*facts):
 def _held_db(*facts) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE beliefs (id, tenant_id, subject, predicate, predicate_type, object, "
-                 "extraction_method, valid_from, valid_until, invalidated_at)")
+                 "extraction_method, valid_from, valid_until, invalidated_at, metadata_json)")
     for n, (s, p, o) in enumerate(facts, 1):
-        conn.execute("INSERT INTO beliefs VALUES (?, 't', ?, ?, 'set', ?, 'llm_inferred', ?, NULL, NULL)",
+        conn.execute("INSERT INTO beliefs VALUES (?, 't', ?, ?, 'set', ?, 'llm_inferred', ?, NULL, NULL, '{}')",
                      (f"h{n}", s, p, o, n))
     return conn
 
@@ -194,6 +206,27 @@ def test_a_number_is_found_by_what_the_fact_was(replay):
     shown = _shown(("user", "role", "accountant"), ("user", "lives_in", "Porto"))
     refs = replay.renumber(_entry("f2", "f1"), shown, _held_db(), "t", counts)
     assert refs == {"f2": "f1", "f1": "f2"} and counts["refs_added"] == 0
+
+
+@pytest.mark.parametrize("city", ["Porto", "الدوحة"])
+def test_visit_day(replay, city):
+    fact = ("user", "visited", city)
+    visits = _shown(fact, fact)
+    visits[0]["day"], visits[1]["day"] = "on 2026-05-01", "on 2026-05-02"
+    entry = dict(_entry("f2"), held=visits)
+    counts = {"refs_added": 0}
+    assert replay.renumber(entry, visits, _held_db(), "t", counts) == {"f2": "f2"}
+    assert replay.renumber(entry, visits[:1], _held_db(), "t", counts) == {}
+    db = _held_db(fact, fact)
+    for n, visit in enumerate(visits, 1):
+        db.execute("UPDATE beliefs SET metadata_json=? WHERE id=?",
+                   (json.dumps(dict(happened=True, started=visit["day"][3:])), f"h{n}"))
+    hidden = []
+    assert replay.renumber(entry, hidden, db, "t", counts) == {"f2": "f1"}
+    assert hidden[0]["id"] == "h2"
+    entry["held"] = _shown(fact, fact)
+    with pytest.raises(ValueError, match="unclear"):
+        replay.renumber(entry, visits, _held_db(), "t", counts)
 
 
 def test_a_fact_held_but_not_shown_is_handed_to_the_pass(replay):

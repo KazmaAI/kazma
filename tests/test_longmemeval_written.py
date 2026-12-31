@@ -218,6 +218,33 @@ def test_the_written_store_holds_the_facts_one_summary_and_the_merge(scripts, ma
     assert "user attended" not in today and shown["facts"] == 0
 
 
+def test_written_resume(scripts, made, monkeypatch):
+    written, _ = scripts
+    model = made["model"]
+    assert _write(written, made["data"], model)["held"] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(model.config, "model", "another")
+        with pytest.raises(written.pilot.StoreMismatch, match="writer differs"):
+            _write(written, made["data"], model)
+    monkeypatch.setattr(sys.modules[__name__], "RENOVATION", ["غيرت رأيي"])
+    with pytest.raises(written.pilot.StoreMismatch, match="input_sha256"):
+        _write(written, made["data"], model)
+    assert _answer(written, made["data"], monkeypatch)[0] == 2
+
+
+def test_merge_partitions(scripts, tmp_path, monkeypatch):
+    written, _ = scripts
+    store = tmp_path / "parts.db"
+    first = dict(episodes_embedded=2, beliefs_embedded=0, errors=1, duplicate_beliefs_merged=3,
+                 has_more=True, next_partition_index=1, partition_count=2)
+    second = dict(episodes_embedded=0, beliefs_embedded=1, errors=0, duplicate_beliefs_merged=1)
+    monkeypatch.setattr("kazma_core.memory.global_reconsolidation.run_global_reconsolidation",
+                        mock.Mock(side_effect=[first, second]))
+    merge = written.nightly_merge(store, 0, 1)
+    assert merge == dict(nights_run=1, merged=4, embedded=3, errors=1)
+    assert "the nightly merge failed" in written.bench.store_unfinished(store, {"merge": merge})
+
+
 def test_a_week_not_ended_at_the_questions_time_is_not_summarized(scripts, made):
     written, _turn = scripts
     asked = made["summaries_asked"]
@@ -566,6 +593,19 @@ class Refusing(Model):
             self.asked.append(said)
             raise LLMError("refused", transient=self.kind != "content_refused", kind=self.kind)
         return await super().chat(messages, **kw)
+
+
+def test_mixed_refusals(scripts, private):
+    written, _ = scripts
+    _facts(written, private, Model())
+
+    class Mixed(Refusing):
+        async def chat(self, messages, **kw):
+            self.kind = "network" if self.asked else "content_refused"
+            return await super().chat(messages, **kw)
+
+    assert _write(written, private, Mixed("network"))["unwritten"] == 1
+    assert _write(written, private, Model())["written"] == 1
 
 
 @pytest.mark.parametrize("kind", ["content_refused", "network"])
