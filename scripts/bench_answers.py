@@ -46,7 +46,7 @@ def _merge(was, mine, disk, older):
         return mine  # includes intentional expiry, prompt changes and tagging
     if not mine:
         return mine if was and _answer(disk) == _answer(was) else disk
-    if _answer(mine) != _answer(disk):
+    if _answer(mine) != _answer(disk) or _failed(mine) != _failed(disk):
         newer = _failed(disk) or disk.get("prompt_sha") in older
         return mine if newer and not _failed(mine) else disk
     result, previous = dict(disk), (was or {}).get("judged", {})
@@ -59,8 +59,9 @@ def _merge(was, mine, disk, older):
     for n in ("", "2"):
         key, usage, error = f"verdict{n}", f"judge{n}_usage", f"judge{n}_error"
         if key in (was or {}) and key not in mine:  # tagged with its judge's name
-            result.pop(key, None)
-            result.pop(usage, None)
+            if result.get(key) == was[key]:
+                result.pop(key, None)
+                result.pop(usage, None)
         elif key not in result and key in mine:
             result.update({k: mine[k] for k in (key, usage) if k in mine})
             result.pop(error, None)

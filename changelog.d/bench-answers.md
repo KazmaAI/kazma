@@ -2,4 +2,4 @@
 
 **Developer** · LongMemEval and the poisoning benchmark merge answers and verdicts under a file lock.
 
-Unpublished answers stay in a recovery file. Replay checks both stores before replacing either one.
+Unpublished answers stay in a recovery file.
