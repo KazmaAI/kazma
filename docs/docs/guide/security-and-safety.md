@@ -411,12 +411,18 @@ When a later daily check finds none of a package's notices any more, Kazma says 
 
 **Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`), so a minimum is what makes it upgrade an install that holds an affected version. The lock alone changes only fresh installs. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
 
-`GET /api/security/deps` runs `scan_skill_manifests()` over the skills installed from the hub. For each skill it reports:
+`GET /api/security/deps` includes native skills, the Hub folder and Agent Skills in the active workspace and other discovery folders. It includes skills that are switched off. The response gives the scope of the check in `scope`. Kazma checks skill manifests, requirements and their advisories. The text of a `SKILL.md` guides the model and isn't judged. Shell commands follow the tool's approval rules at run time.
+
+Each result gives the folder name, path and `kind`. A folder with `skill_manifest.yaml`, `manifest.yaml` or `manifest.yml` has kind `manifest`, one with only `SKILL.md` has kind `agent_skill`, and one with both has kind `both`. With neither, `kind` is `null`. Kazma reads the name in the front matter of `SKILL.md` to find the Agent Skill's switch. `enabled` is `true` by default, `false` when switched off and `null` when there is no switch or Kazma cannot read the name or switch.
+
+The scan reports the following findings from YAML manifests and `requirements.txt`:
 
 - a credential written into the manifest (by the same `secret_scan`);
 - a `command:` that runs through a shell with `-c`, `/c` or `-Command`;
 - `--privileged`, a host network, `sudo`, `chmod 777` or set-ID bits;
-- OSV advisories for the installed versions of the skill's `requirements.txt`. A requirement that is not installed is named.
+- OSV advisories for the installed versions of packages in the skill's `requirements.txt`.
+
+`not_checked_count` counts the checks that could not run. Each folder's `not_checked` list says if it has no recognized manifest or `SKILL.md`, names files it can't read or that are larger than 1 MB and lists requirements whose installed versions are unknown. Check this list alongside `issues` and `vulnerabilities`.
 
 An OSV failure answers `"status": "error"` with a message, never a clean result.
 
