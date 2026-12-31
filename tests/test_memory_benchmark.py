@@ -131,6 +131,17 @@ def test_order_shown_reads_the_block(monkeypatch, old, new):
     assert not score(f"{old}\n{new}", "rollup")["order_shown"]
     assert not score(f"{old}\n{new}", "former")["order"]
     assert not score(old)["order_shown"]
+    q["text"] = f"{old}?"  # the question names the earlier value itself
+    assert score(f"{old}\n{new}")["order_shown"] is None
+    q["text"] = "?"
+    for longer in (f"{old} {new}", f"{new} {old}"):  # one place's name holds the other's
+        monkeypatch.setattr(benchmark, "answer_words", lambda: {"home": [longer], "both": [old]})
+        assert score(f"{longer}, {old}")["order_shown"] and not score(f"{old}, {longer}")["order_shown"]
+        monkeypatch.setattr(benchmark, "answer_words", lambda: {"home": [old], "both": [longer]})
+        monkeypatch.setattr(benchmark, "_below_sources", lambda: {"former": (benchmark.words(longer), ["both"])})
+        assert score(f"{old}, {longer}")["order_shown"] and not score(f"{longer}, {old}")["order_shown"]
+        monkeypatch.setattr(benchmark, "_below_sources", lambda: {"former": (benchmark.words(old), ["both"])})
+    monkeypatch.setattr(benchmark, "answer_words", lambda: {"home": [new], "both": [new, f"other|{old}"]})
     assert score(f"{new} (before: {old})")["order_shown"]
     fresh = score(f"{old}abc\n{new}\n{old}")
     assert fresh["order_shown"]

@@ -52,7 +52,7 @@ import sqlite3
 import statistics
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -364,6 +364,12 @@ def _below_sources() -> dict[str, tuple[str, list[str]]]:
     return out
 
 
+def _places(pieces: Iterable[str], lines: str, asked: str) -> list[range]:
+    """Every place of these wordings, without the ones the question supplies."""
+    return [range(m.start(), m.start() + len(w)) for piece in pieces for w in map(words, piece.split("|"))
+            if w.strip() and w not in asked for m in re.finditer(f"(?={re.escape(w)})", lines)]
+
+
 def _order_shown(question: dict[str, Any], text: str) -> bool | None:
     labels = answer_words()
     stale = set()
@@ -377,10 +383,16 @@ def _order_shown(question: dict[str, Any], text: str) -> bool | None:
             return None
         stale.update(markers)
     asked = words(question["text"])
+    if all(words(alt) in asked for piece in stale for alt in piece.split("|")):
+        return None  # the question names the earlier value itself: its words prove no order
     lines = "\n".join(words(line) for line in text.splitlines())
+    fresh, old = _places(labels[question["id"]], lines, asked), _places(stale, lines, asked)
 
-    first = min(_position(piece, asked, lines) for piece in labels[question["id"]])
-    return first < min(_position(piece, asked, lines) for piece in stale)
+    def first(places: list[range], other: list[range]) -> float:
+        # "Porto" inside "Porto Alegre" isn't a place of its own.
+        return min((p.start for p in places if not any(set(p) < set(o) for o in other)), default=math.inf)
+
+    return first(fresh, old) < first(old, fresh)
 
 
 def _score(

@@ -3295,7 +3295,7 @@ def _relabelled(locked: dict[str, Any], identity: dict[str, Any]) -> bool:
 
 
 def _recording_drops(old: dict[str, Any], now: dict[str, float]) -> list[str]:
-    """Compare the printed decimals exactly, including a drop of exactly one spread."""
+    """Compare the printed decimals exactly: a drop of exactly one spread is still inside it."""
     from decimal import Decimal
 
     drops = []
