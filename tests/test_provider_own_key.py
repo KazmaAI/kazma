@@ -317,6 +317,30 @@ async def test_a_name_without_a_row_uses_the_generic_address(wire, name, url):
     assert wire == ([] if url == _owner else [("api.openai.com", "/v1/chat/completions", "Bearer openai-only")])
 
 
+@pytest.mark.parametrize("name,url", [("custom", _owner), ("openai", "")])
+async def test_a_persons_key_for_a_row_stays_with_its_server(monkeypatch, wire, name, url):
+    from kazma_core.spaces import own_keys, person_models, scope
+
+    row = {"name": name, "base_url": "https://row.example/v1", "models": ["one"]}
+    reg = ModelRegistry({"registry.active_provider": "gone", "providers.list": [row],
+                         "llm.base_url": url, "llm.model": "mine"})
+    monkeypatch.setenv("CUSTOM_API_KEY", "generic" if url else "")
+    monkeypatch.setattr("kazma_core.model_registry.peek_model_registry", lambda: reg)
+    monkeypatch.setattr(scope, "_enforced", True)
+    monkeypatch.setattr(own_keys, "_read_key", lambda account, provider: "personal" if provider == name else "")
+    monkeypatch.setattr(person_models, "call_refusal", lambda provider, model: None)
+    monkeypatch.setattr(person_models, "model_for_work", lambda asked: asked)
+    await asyncio.to_thread(reg._deserialize)
+    with scope.bind_scope("space-reem", "reem"):
+        for ref in (None, f"{name}:one"):
+            client = await asyncio.to_thread(reg.get_client, ref)
+            await client.chat([{"role": "user", "content": "Hello"}])
+            await client.close()
+    generic, row_call = [(host, key) for host, _, key in wire]
+    assert generic == (("owner.example", "Bearer generic") if url else ("api.openai.com", "Bearer openai-only"))
+    assert row_call == ("row.example", "Bearer personal")
+
+
 @pytest.mark.parametrize("row,env,variable", [
     ({"name": "custom", "base_url": get_base_url("openai")}, {}, "OPENAI_API_KEY"),
     ({"name": "custom", "base_url": "https://[invalid"}, {}, "CUSTOM_API_KEY"),

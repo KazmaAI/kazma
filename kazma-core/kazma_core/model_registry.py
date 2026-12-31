@@ -861,6 +861,7 @@ class ModelRegistry:
             # branch on the vendor's name, written out again in get_model and
             # get_client_by_provider.
             client = build_client(profile, config, entry)
+            client._without_row = entry is None  # no provider a person keeps a key for
 
             if model is None and (
                 self._key_is_usable(api_key) or self._url_is_local(base_url)

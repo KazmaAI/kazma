@@ -1447,8 +1447,11 @@ class LLMProvider:
             return None
         from kazma_core.spaces.own_keys import OwnKeyUnreadable, key_for_call
 
+        # The llm.* profile is called custom or openai: a row of that name is
+        # another server, and a person's key for it stays with it.
+        name = "" if getattr(self, "_without_row", False) else str(getattr(self, "provider_name", "") or "")
         try:
-            found = await asyncio.to_thread(key_for_call, str(getattr(self, "provider_name", "") or ""))
+            found = await asyncio.to_thread(key_for_call, name)
         except OwnKeyUnreadable as exc:
             raise LLMError(f"Not sent: {self._log_text(exc)}", kind="own_key_unreadable", transient=True) from exc
         if found is None:
