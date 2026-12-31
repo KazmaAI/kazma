@@ -2,7 +2,7 @@
 
 A short time limit around code that first opens a store or gets a thread runs
 out on a busy computer before the work begins. With this clock the limit counts
-the work alone.
+from the moment the work starts.
 """
 
 from __future__ import annotations
@@ -11,10 +11,9 @@ import asyncio
 
 
 class WorkClock:
-    """The running loop's time, standing still until :meth:`run`.
-
-    After *patience* real seconds it moves by itself, so a test whose work
-    never starts still ends."""
+    """The running loop's time, standing still until :meth:`run`, or until
+    *patience* real seconds are over: a test whose work never starts still ends.
+    Every limit counts from there with its whole length."""
 
     def __init__(self, monkeypatch, *, patience: float = 8.0) -> None:
         loop = asyncio.get_running_loop()
@@ -25,9 +24,13 @@ class WorkClock:
 
     def now(self) -> float:
         past = self._real() - self._since
-        return self._shown + past if self._running or past > self._patience else self._shown
+        if self._running:
+            return self._shown + past
+        if past > self._patience:
+            self.run()
+        return self._shown
 
     def run(self) -> None:
         """The work has started (may be called from its thread)."""
         if not self._running:
-            self._shown, self._since, self._running = self.now(), self._real(), True
+            self._since, self._running = self._real(), True
