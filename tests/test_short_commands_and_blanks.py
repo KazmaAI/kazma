@@ -105,7 +105,7 @@ def test_a_template_with_an_editing_verb_still_waits_for_its_values(text):
     "Open and close times of the mall|Explain copy and paste|Find the address and email of Ali|find and replace in Word|"
     "Explain how to create and send invoices|Write a script to download a file and unzip it|Explain read and write permissions|"
     "Explain how to record and edit videos|Read and write speed of SSDs|Do you read the mail and answer it?|"
-    "Show me the edit and delete buttons|افتح الملف ودور على الاسم|Check my sent and draft mails|شوف وضع الطقس اليوم|ابحث عن مطاعم وكافيهات وغيرها|"
+    "Show me the edit and delete buttons|Check the news and update me|افتح الملف ودور على الاسم|Check my sent and draft mails|شوف وضع الطقس اليوم|ابحث عن مطاعم وكافيهات وغيرها|"
     "اكتب عن المرأة ودورها في المجتمع|اكتب عن الأسرة ودور المدرسة|اكتب عن قراءة وكتابة الأطفال|"
     "ابحث عن دراسة وشغل في دبي|اكتب وصفة شاي وسكر|اكتب عن الرياضة وغير ذلك",
 ))

@@ -99,9 +99,9 @@ _TAKES = re.compile(r"(?:it|them|this|that|these|those|the|an?|my|me|us|our|your
 #: To look and then to say something about it is one ask: "read it and tell me the status", «افتح الملف ولخصه».
 #: After such a look only an order that changes, makes or sends something is a second one.
 _LOOKS = re.compile(r"(?:read|open|check|look|find|search|inspect|review)\b|(?:اقر|تقرا|[ات]?فتح|شوف|شيك|دور|[ات]?بحث|راجع|طالع|[ات]?فحص|دقق)")
-_DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|update|delete|remove|rename|move|copy|print|upload|download|publish|post"
-                   r"|create|make|add|book|buy|order|call|run|close|sort|clean|unzip|convert|turn|draft|forward|reply|share|set|install)\b"
-                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضيف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|حدث|قفل|سكر|شغل|ا?نشر|حط|غير)")
+_DOES = re.compile(r"(?:send|e?mail|save|write|edit|fix|correct|rewrite|delete|remove|rename|move|copy|upload|download|publish|post"
+                   r"|create|make|add|book|buy|order|call|close|clean|unzip|convert|turn|draft|forward|reply|set|install)\b"
+                   r"|و?ت?(?:ا?رسل|دز|طرش|ا?بعث|ا?حفظ|عدل|صحح|ا?طبع|ا?مسح|ا?حذف|ا?نسخ|ا?نقل|ا?رفع|نزل|حمل|ا?كتب|سو|ا?عمل|ا?ضيف|ا?حجز|ا?شتر|ا?تصل|كلم|حول|قفل|سكر|شغل|ا?نشر|حط|غير)")
 _JOINED_FORMS = {
     verb + ending + obj for ending in ("", "ي", "وا", "و") for obj in ("", "ه", "ها", "هم", "هما", "هن")
     for verb in "اقرا افتح لخص ترجم اشرح راجع دقق صحح اطبع حدث عدل نزل ارفع قفل سكر اختصر حمل افحص جاوب".split()
