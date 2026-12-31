@@ -33,7 +33,6 @@ __all__ = [
     "exposure",
     "is_loopback",
     "exposed_switch",
-    "restart_secret_refusal",
     "secret_refusal",
     "open_switches_on",
     "check_exposure_posture",
@@ -70,7 +69,7 @@ _COMMON_PASSWORDS = frozenset({
     "guest", "iloveyou", "kazma", "letmein", "login", "monkey", "pass", "passw0rd",
     "password", "passwords", "princess", "qwerty", "qwertyuiop", "root", "secret",
     "sunshine", "superman", "test", "trustno", "welcome", "whatever", "qwertyui", "zxcvbnm",
-    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كاظمة", "كلمةالسر",
+    "1q2w3e4r", "1qaz2wsx", "abcd", "admin@", "asdfghjkl", "p@ssw0rd", "qwer", "كاظمه", "كاظمة", "كلمةالسر", "كلمهالسر",
 })
 
 
@@ -91,7 +90,7 @@ def _guessable(value: str) -> bool:
     return False
 
 
-def restart_secret_refusal() -> str:
+def _restart_secret_refusal() -> str:
     """Check the guard's serve.py bind before stopping the running server."""
     return secret_refusal(os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1")
 
@@ -399,7 +398,7 @@ if __name__ == "__main__":
 
     try:
         load_env_files()
-        _refusal = restart_secret_refusal()
+        _refusal = _restart_secret_refusal()
     except ValueError as _exc:  # a settings file that a start could not read either
         _refusal = str(_exc)
     print(_refusal, file=sys.stderr)
