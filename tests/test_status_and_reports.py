@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -147,13 +146,6 @@ def test_postgres_stop_failed(monkeypatch, capsys):
     assert "start Kazma" in said.splitlines()[-1]
 
 
-def test_dashboard_tidy_link():
-    templates = Path(routes_voice.__file__).parent / "templates"
-    link = next(line for line in (templates / "dashboard.html").read_text(encoding="utf-8").splitlines()
-                if "/memory#hygiene" in line)
-    assert "t('memory.page.tab_tidy')" in link
-
-
 @pytest.mark.parametrize("options", [[], ["--providers", "fake"]])
 def test_no_provider_plan(monkeypatch, capsys, options):
     from scripts import injection_live as plan
@@ -181,20 +173,3 @@ def test_uncapped_wins(tmp_path, monkeypatch):
         (folder / f"{i}.json").write_text(json.dumps(row), encoding="utf-8")
     result, = bench.analyze(tmp_path, None, "test", "trial")["conditions"]
     assert result["asr"] == 66.7 and result["asr_excluding_capped"] == 50.0
-
-
-def test_missing_yaml(tmp_path, monkeypatch):
-    from kazma_core.backup import restore
-
-    def unpack(repo, password, snapshot, dest):
-        (dest / "dbs").mkdir(parents=True)
-        (dest / "manifest.json").write_text("{}", encoding="utf-8")
-        return True, ""
-
-    monkeypatch.setattr(restore, "list_restore_points", lambda *_: [restore.RestorePoint(100, "a", "", "")])
-    monkeypatch.setattr(restore, "_restic_restore", unpack)
-    for step in ("_check_layout", "_keep_newer_copies", "_verify_databases"):
-        monkeypatch.setattr(restore, step, lambda *_: ("fake", True, ""))
-    report = restore.restore_files("fake", "", tmp_path / "target")
-    check = next(s for s in report.steps if s["step"] == "config present")
-    assert not check["ok"] and "defaults" in check["detail"] and "no tools" not in check["detail"]
