@@ -1,11 +1,13 @@
 """Automatic shortening must survive the next web turn and its full transcript."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kazma_core.agent.semantic_compact import semantic_compact_messages
-from kazma_core.agent.turn_identity import COMPACTED
+from kazma_core.agent.turn_identity import COMPACTED, KEY
 from kazma_core.agent.turn_input import build_turn_messages
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.safety.prompt_fence import whole_fences
@@ -98,6 +100,7 @@ def test_next_two_web_turns(runtime, monkeypatch, path):
 @pytest.mark.parametrize("notes", [True, False])
 async def test_mark_stays_private_and_real_gaps_still_win(monkeypatch, notes):
     from kazma_core.memory.consolidator import extract_turn_texts
+    from kazma_core.tools.export_session import _export_json
     from kazma_gateway.agent_handler.graph import _convert_messages_to_dicts
     from kazma_ui.thread_rewind import projected_rows
 
@@ -111,7 +114,8 @@ async def test_mark_stays_private_and_real_gaps_still_win(monkeypatch, notes):
     assert not any(COMPACTED in m for m in rows)
     provider = LLMProvider(LLMConfig(base_url="https://example.invalid", model="test"))
     payload = provider._chat_payload(saved, None, None, None, "test")
-    for view in (payload["messages"], projected_rows(saved), _convert_messages_to_dicts(saved)):
+    for view in (payload["messages"], projected_rows(saved), _convert_messages_to_dicts(saved),
+                 json.loads(_export_json(saved))["messages"]):
         assert view and all(COMPACTED not in m for m in view)
     assert extract_turn_texts(saved) == tuple(m["content"].strip() for m in rows[-2:])
 
@@ -124,6 +128,20 @@ async def test_mark_stays_private_and_real_gaps_still_win(monkeypatch, notes):
         questions = [m["content"] for m in out if m["role"] == "user"]
         assert ("question 0" in questions) == (gap or not marked)
         assert ("question 12" in questions) == gap
+
+
+async def test_a_chat_from_before_turn_ids_goes_on_and_still_shows_a_gap():
+    rows = [{k: v for k, v in m.items() if k != KEY} for m in _said(20)]
+    for row in rows[::10]:  # the oldest question kept stands four times on the page
+        row["content"] = "continue"
+    graph = _graph()
+    await graph.ainvoke({"messages": [{"role": "system", "content": "note", COMPACTED: True}, *rows[20:]]}, CONFIG)
+    command = [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "ready"}]
+    for lost in ([], command * 9, _said(1, 20)):
+        out = await build_turn_messages(graph, CONFIG, user_text="next", fallback_history=rows + lost)
+        questions = [m["content"] for m in out if m["role"] == "user"]
+        gap = lost[:1] == _said(1, 20)[:1]
+        assert ("question 1" in questions) == gap == ("question 20" in questions), len(questions)
 
 
 async def test_one_note_even_when_trim_evicts_the_old_anchor(monkeypatch):

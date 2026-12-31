@@ -1781,24 +1781,32 @@ def _comparable(rows: list[Any] | None, ckpt: list[dict[str, Any]]) -> list[Any]
     """The transcript *rows* that show whether turns are missing in *ckpt*: all,
     or once Kazma shortened it on purpose (:data:`COMPACTED`), those
     from the oldest question it kept. A turn without an id behind that one is a
-    quick command: no checkpoint holds it."""
+    quick command: no checkpoint holds it. In a chat from before turn ids that
+    question goes by its words, at the place with enough questions behind it."""
     from kazma_core.agent.steer import is_question
     from kazma_core.agent.turn_identity import COMPACTED, uid_of
 
     rows = [m for m in rows or [] if isinstance(m, dict)]
     if not any(m.get(COMPACTED) for m in ckpt):
         return rows
-    kept = next((m for m in ckpt if is_question(m)), {})
-    same = uid_of if uid_of(kept) else lambda m: m.get("content")
+    asked = [m for m in ckpt if is_question(m)]
+    named = uid_of(asked[0]) if asked else ""
+
+    def is_turn(m: dict[str, Any]) -> bool:
+        return bool(uid_of(m)) or not named and not str(m.get("content") or "").startswith("/")
+
+    places = [i for i, m in enumerate(rows) if is_question(m) and is_turn(m)]
+    starts = [i for i in places if asked and (
+        uid_of(rows[i]) == named if named else rows[i].get("content") == asked[0].get("content"))]
+    if not starts:
+        return []
+    enough = 1 if named else len(asked)
+    start = next((i for i in reversed(starts) if sum(p >= i for p in places) >= enough), starts[0])
     out: list[Any] = []
-    counts = False
-    for m in rows:
+    counts = True
+    for m in rows[start:]:
         if is_question(m):
-            if same(m) == same(kept):
-                out = []
-                counts = True
-            else:
-                counts = bool(out and uid_of(m))
+            counts = is_turn(m)
         if counts:
             out.append(m)
     return out

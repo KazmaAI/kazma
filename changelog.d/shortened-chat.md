@@ -3,4 +3,5 @@
 **Chat** · Kazma continues from the shorter conversation after a trim or a full model window.
 
 Short follow-ups reuse the saved context, including recent tool results.
-Kazma still recovers missing turns from the chat transcript after a restart.
+After a restart Kazma still takes back an answered turn that the saved
+context misses, from the chat transcript.
