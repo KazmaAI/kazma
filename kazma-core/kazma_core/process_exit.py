@@ -21,10 +21,10 @@ import logging
 import os
 import sys
 import threading
-import time
 from collections.abc import Callable
 
-__all__ = ["EXIT_MARGIN_S", "exit_after_fatal_error", "exit_after_shutdown", "prepare_server_exit"]
+__all__ = ["EXIT_MARGIN_S", "call_off_exit_deadline", "exit_after_fatal_error", "exit_after_shutdown",
+           "prepare_server_exit"]
 
 #: Seconds the log handlers get to flush before the process leaves anyway.
 _FLUSH_BOUND_S = 2.0
@@ -99,6 +99,8 @@ EXIT_MARGIN_S = 5.0
 _deadline_armed = threading.Event()
 #: The countdown, kept: it ends the process, so nothing joins it.
 _deadline_thread: threading.Thread | None = None
+#: Ends the countdown that runs without ending the process; each has its own.
+_deadline_called_off = threading.Event()
 
 
 #: Seconds the ``atexit`` handlers get at the end of a graceful stop (never
@@ -137,8 +139,9 @@ def exit_after_shutdown(code: int = 0) -> None:
         os._exit(code)
 
 
-def _exit_at_the_deadline(seconds: float) -> None:
-    time.sleep(max(0.0, seconds))
+def _exit_at_the_deadline(seconds: float, called_off: threading.Event) -> None:
+    if called_off.wait(max(0.0, seconds)):
+        return
     _attempt(lambda: sys.stderr.write(
         f"Kazma's stop passed its budget plus {EXIT_MARGIN_S:.0f} s; ending the process.\n"))
     exit_after_fatal_error(1)
@@ -147,17 +150,25 @@ def _exit_at_the_deadline(seconds: float) -> None:
 def _arm_exit_deadline() -> None:
     """Begin the countdown to the process's end (once): the stop's budget,
     plus the margin."""
-    global _deadline_thread
+    global _deadline_called_off, _deadline_thread
     if _deadline_armed.is_set():
         return
     _deadline_armed.set()
     from kazma_core.shutdown import stop_time_left
 
+    _deadline_called_off = threading.Event()
     _deadline_thread = threading.Thread(
-        target=_exit_at_the_deadline, args=(stop_time_left() + EXIT_MARGIN_S,),
+        target=_exit_at_the_deadline, args=(stop_time_left() + EXIT_MARGIN_S, _deadline_called_off),
         name="kazma-exit-deadline", daemon=True,
     )
     _deadline_thread.start()
+
+
+def call_off_exit_deadline() -> None:
+    """The teardown has ended and this process goes on: a start that became
+    read-only (``kazma_ui.app``). The next stop begins a countdown of its own."""
+    _deadline_called_off.set()
+    _deadline_armed.clear()
 
 
 def prepare_server_exit() -> None:

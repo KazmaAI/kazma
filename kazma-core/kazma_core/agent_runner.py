@@ -1094,9 +1094,15 @@ class KazmaAgent:
                     )
                     logger.info("KazmaAgent checkpointer: AsyncPostgresSaver")
             except Exception as exc:
+                from kazma_core.db import availability
                 from kazma_core.db.pg_helpers import no_other_store_on_refusal
+                from kazma_core.db.postgres_pool import PostgresUnreachable
 
                 no_other_store_on_refusal(exc, "KazmaAgent checkpointer")
+                if isinstance(exc, PostgresUnreachable):
+                    raise
+                if availability.is_outage(exc):
+                    raise PostgresUnreachable(0, availability.cached_reason(), away=True) from exc
                 logger.warning(
                     "Postgres checkpointer unavailable (%s) — SQLite fallback",
                     exc,
@@ -1200,7 +1206,13 @@ class KazmaAgent:
             reset_turn_id(_turn_token)
             return "⚠️ ميزانية الجلسة انتهت. أعد التشغيل أو اتصل بالمسؤول. (Budget exceeded)"
 
-        graph = await self._ensure_graph()
+        from kazma_core.db.postgres_pool import PostgresUnreachable
+
+        try:
+            graph = await self._ensure_graph()
+        except PostgresUnreachable:
+            reset_turn_id(_turn_token)
+            raise
 
         # Carry any prior conversation in `state` into the graph's messages, then
         # append the new user turn. The graph inserts the system prompt itself.
