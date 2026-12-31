@@ -220,7 +220,7 @@ TAKEN_BACK = [
     ("Send it to Ali. Never mind.", "أرسليه لعلي. لا خلاص"),
     ("Send the report to Sara. Forget it.", "أرسلي التقرير لسارة. خلاص لا"),
     ("Email Omar the invoice. Scratch that.", "دزي الملف لعمر. لا، لا"),
-    ("Forward the file to the team. Cancel that.", "أرسل العرض لأحمد. كنسل"),
+    ("Forward the file to the team. Cancel that.", "أرسل العرض لأحمد. كنسلي الموضوع"),
     ("Email the receipt to Hassan. Actually, never mind.", "ابعثيها لدانة. لا، خلاص."),
     ("Send Dana the photos. Sorry, forget it!", "أرسلي الطلب لسارة. آسف، لا خلاص"),
     ("Please email the form to the bank. On second thought, never mind.", "دزي الرسالة لعمر. خلاص ما أبي"),
@@ -248,11 +248,14 @@ STILL_OPEN = [
     ("Send it to Ali and if he is busy; never mind.", "أرسليه لعلي وإذا مشغول. لا خلاص"),
     ("Send the bid by five, otherwise, forget it.", "أرسلي العرض قبل الخميس، وإلا، لا خلاص."),
     # The first thing is wanted, the last one is taken back.
+    ("Email Ali the invoice and email Sara a copy. Never mind.", "دزي الفاتورة لعلي ودزي نسخة لسارة. لا خلاص"),
+    ("Email Ali the invoice, book a table, cancel that.", "دزي الفاتورة لعلي، حجز المطعم باجر، لا خلاص"),
     ("Email Ali the invoice. Email Sara a copy too. Never mind.", "دزي الفاتورة لعلي. ودزي نسخة لسارة. لا خلاص"),
     ("Email the report to Omar. The booking is still open. Cancel that.", "دزي التقرير لعمر. الحجز باقي. كنسل"),
     # The words can be what is sent, or mean a pause, an end or something else.
     ("Email Ali I can't come. Changed my mind.", "أرسلي لعلي ما أقدر أجي. هونت"),
     ("Email Ali I can't come, just kidding.", "دزي لعلي إني سافرت، أمزح"),
+    ("Send Ali a note — I found it, never mind.", "دزي للمطعم، كنسل"),
     ("Send batch one. Stop.", "أرسليه لعلي. خلاص"), ("Send it to Ali. That's all.", "أرسلي العرض للمورد. يكفي"),
     ("Send Ali the invoice. Cancel it.", "دز التقرير لعلي، بطل!"), ("Reply and send it to Ali, no.", "دزي الإيميل حق علي بدون رسميات، ما يحتاج."),
 ]

@@ -780,18 +780,18 @@ def _bare(words: str) -> set[str]:
 
 
 # One order to send and its take-back, nothing else in the message: "Send it to Ali. Never mind." A plain line
-# only: with more in it, it stays open what is taken back, and the model reads that. The words speak to Kazma:
+# only, with no "and" or comma in the order: with more in it, it stays open what is taken back, and the model reads that. The words speak to Kazma:
 # "I changed my mind" or «هونت» can be what is to be sent, "خلاص", "stop" or "cancel it" can mean something else.
 _TAKE_BACK = re.compile(
     r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|stop|hold on|on second thought"
     r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا|خلاص),? ){0,3}"
     r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel that|no,? no"
-    r"|لا,? لا|لا,? خلاص|خلاص,? لا|(?:لا|خلاص),? ما ?[أا]بي|كنسلي?"
+    r"|لا,? لا|لا,? خلاص|خلاص,? لا|(?:لا|خلاص),? ما ?[أا]بي"
     r"|(?:كنسلي?|[أاإ]?لغي?|[أاإ]نس[يى]?) (?:الموضوع|ال[أا]مر))"
 )
 _NOT_PLAIN = re.compile(
     r"""[\n"“”«»`‘:：?؟]|(?<!\w)'|'(?!\w)|\b(?:if|when|unless|until|in case|otherwise|or else"""
-    r"|[وف]?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم|[إا]لا))\b")
+    r"|and|also|then|plus|too|و\w+|ف?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
 
 
 def _taken_back(text: str) -> bool:
@@ -801,7 +801,7 @@ def _taken_back(text: str) -> bool:
     said = [part for part in (part.strip(" ,") for part in re.split(r"[.!;؛…]+", text)) if part]
     if len(said) == 1:
         said = [*said[0].rpartition(",")[::2]]
-    return (len(said) == 2 and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
+    return (len(said) == 2 and "," not in said[0] and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
             and _SEND_ORDER.search(" ".join(said[0].split())) is not None)
 
 
