@@ -779,31 +779,29 @@ def _bare(words: str) -> set[str]:
     return {re.sub(r"^(?:لل|ال|ل(?=\w{3}))", "", w) for w in re.findall(r"\w+", words)}
 
 
-# One order to send and its take-back, nothing else in the message: "Send it to Ali. Never mind." With more in
-# the message it stays open what is taken back, and the model reads that. "خلاص", "يكفي" and "خلصنا" alone mean
-# "that is all" too; "stop", "wait", a bare "no" and "cancel it" may pause, answer or name something else.
+# One order to send and its take-back, nothing else in the message: "Send it to Ali. Never mind." A plain line
+# only: with more in it, it stays open what is taken back, and the model reads that. The words speak to Kazma:
+# "I changed my mind" or «هونت» can be what is to be sent, "خلاص", "stop" or "cancel it" can mean something else.
 _TAKE_BACK = re.compile(
     r"(?:(?:oh|ah|er|um|hmm|actually|sorry|please|ok|okay|well|right|yeah|so|no|wait|stop|hold on|on second thought"
-    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا|خلاص) ){0,3}"
-    r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel that|disregard(?: that)?|abort"
-    r"|(?:i )?(?:have |ve )?changed my mind|(?:i )?take that back|false alarm|(?:just )?(?:kidding|joking)|jk|no no"
-    r"|لا لا|لا خلاص|خلاص لا|(?:ما ?|مو )[أا]بي|بطلت|هونت|تراجعت|كنسل(?:ي)?|[أا]مزح|[أا]تغشمر"
-    r"|غيرت ر[أا]يي?|عدلت عن ر[أا]يي?|صرفت (?:ال)?نظر|(?:كنسلي?|[أاإ]?لغي?|[أاإ]نس[يى]?) (?:الموضوع|ال[أا]مر))"
+    r"|لا|لحظ[ةه]|عفوا|[أاآ]سف[ةه]?|والله|يعني|طيب|زين|يلا|خلاص),? ){0,3}"
+    r"(?:never ?mind(?: that| it)?|nvm|forget (?:about )?(?:it|that)|scratch that|cancel that|no,? no"
+    r"|لا,? لا|لا,? خلاص|خلاص,? لا|(?:لا|خلاص),? ما ?[أا]بي|كنسلي?"
+    r"|(?:كنسلي?|[أاإ]?لغي?|[أاإ]نس[يى]?) (?:الموضوع|ال[أا]مر))"
 )
-_CONDITION = re.compile(r"\b(?:if|when|unless|until|in case|[وف]?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم))\b")
+_NOT_PLAIN = re.compile(
+    r"""[\n"“”«»`‘:：?؟]|(?<!\w)'|'(?!\w)|\b(?:if|when|unless|until|in case|otherwise|or else"""
+    r"|[وف]?(?:[إا]ذا|لو|[إا]ن|لما|عندما|ما لم|[إا]لا))\b")
 
 
 def _taken_back(text: str) -> bool:
-    text = re.sub(r"[—–]|\s-\s", ", ", re.sub(_SEND_QUOTE, " quoted ", text)).replace("،", ",").rstrip()
-    if text.endswith((",", "?", "؟")) or re.search(r"[:：](?!\d)", text):
-        return False  # a question, a "no" whose words follow, or a text that is dictated
-    said = [part for part in (part.strip(" ,\r") for part in re.split(r"[.!?؟;؛\n…]+", text)) if part]
+    text = re.sub(r"[—–]|\s-\s", ", ", text.strip()).replace("،", ",")
+    if text.endswith(",") or _NOT_PLAIN.search(text):
+        return False
+    said = [part for part in (part.strip(" ,") for part in re.split(r"[.!;؛…]+", text)) if part]
     if len(said) == 1:
-        order, _, said[0] = said[0].rpartition(",")
-        if _CONDITION.search(order):
-            return False
-        said.insert(0, order)
-    return (len(said) == 2 and _TAKE_BACK.fullmatch(" ".join(re.split(r"[,\s]+", said[1].strip(" ,")))) is not None
+        said = [*said[0].rpartition(",")[::2]]
+    return (len(said) == 2 and _TAKE_BACK.fullmatch(" ".join(said[1].split())) is not None
             and _SEND_ORDER.search(" ".join(said[0].split())) is not None)
 
 
@@ -844,6 +842,7 @@ def _send_limit(text: str) -> str:
     text = outside_fences(text)
     # The apostrophe in "don't" does not end a single-quoted example.
     text = _ARABIC_MARKS_RE.sub("", text).lower().replace("’", "'").replace("don't", "dont")
+    taken_back = _taken_back(text)
     text = _SEND_EXAMPLE.sub(" … ", text)
     ordered = None
     here = False
@@ -873,7 +872,7 @@ def _send_limit(text: str) -> str:
         if not _bare(" ".join(words - _SEND_NOTHING_MORE)) - ordered and (
                 ordered or not re.search(r"e-?mail|\bout\b|to any|[إا]يميل|[لأا]حد", match[0] + rest)):
             return "no_send"
-    if _taken_back(text):
+    if taken_back:
         return "send_taken_back"
     if ordered is None or ordered:
         return ""

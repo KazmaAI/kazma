@@ -215,37 +215,44 @@ async def test_child_keeps_parent_limit(limit):
         turn.reset_active_turn_context(token)
     assert child.invocations[0]["state"].get("hard_constraints") == [limit]
 
-# One order and its take-back, nothing else: nothing is sent.
+# One order and its take-back in one plain line, nothing else: nothing is sent.
 TAKEN_BACK = [
     ("Send it to Ali. Never mind.", "أرسليه لعلي. لا خلاص"),
     ("Send the report to Sara. Forget it.", "أرسلي التقرير لسارة. خلاص لا"),
-    ("Email Omar the invoice. Scratch that.", "دزي الملف لعمر. لا لا"),
+    ("Email Omar the invoice. Scratch that.", "دزي الملف لعمر. لا، لا"),
     ("Forward the file to the team. Cancel that.", "أرسل العرض لأحمد. كنسل"),
-    ("Send Dana the photos. Just kidding.", "طرشي الصور لأمي. أتغشمر"),
-    ("Email the receipt to Hassan. Actually, never mind.", "ابعثيها لدانة. خلاص هونت"),
-    ("Send the draft to Laila. Sorry, forget it.", "أرسلي الطلب لسارة. آسف، لا خلاص"),
-    ("Please email the form to the bank. On second thought, never mind.", "دزي الرسالة لعمر. خلاص بطلت"),
-    ("Send the file to Bader. Wait, I changed my mind.", "أرسليه لبدر. غيرت رأيي"),
+    ("Email the receipt to Hassan. Actually, never mind.", "ابعثيها لدانة. لا، خلاص."),
+    ("Send Dana the photos. Sorry, forget it!", "أرسلي الطلب لسارة. آسف، لا خلاص"),
+    ("Please email the form to the bank. On second thought, never mind.", "دزي الرسالة لعمر. خلاص ما أبي"),
+    ("Send Ali's file to Bader. Wait, never mind.", "طرشيها لبدر. انسي الموضوع"),
     ("Send it to Ali - never mind", "أرسل التقرير إلى خالد. ألغِ الأمر"),
     ("Send it to Ali, never mind.", "ابعثي العرض لمديري، لا خلاص"),
-    ("Message the group and send them the plan.\nNo no", "أرسلي الفاتورة لعمر\nخلاص ما أبي"),
+    ("Send it to Ali… no, no", "أرسلي الفاتورة لعمر… كنسلي الموضوع"),
 ]
 # What is taken back isn't sure, or nothing is. Then the message is read as before.
 STILL_OPEN = [
     ("Send it to Ali. Never mind the typos.", "أرسليه لعلي ولا تنسي المرفق"),
-    ("Send Ali 'never mind' as an answer.", "أرسلي لأحمد «لا خلاص»"),
-    ("Email Ali: please send me the file. Never mind.", "أرسلي لعلي: خلاص لا تتعب نفسك"),
     ("Never mind. Send it to Ali.", "لا خلاص. أرسليه لعلي"),
     ("Send it to Ali. No, wait, send it to Sara.", "أرسليه لعلي. لا، أرسليه لسارة"),
+    # A quote, a dictated text, a second line.
+    ("Send Ali 'never mind' as an answer.", "أرسلي لأحمد «لا خلاص»"),
     ("Send it to Ali. No, \"use the new PDF\"", "أرسليها لعلي. لا، «النسخة الجديدة»."),
+    ("Send Ali's reply: I'm fine. Sorry, never mind.", "أرسلي لعلي:100 دينار. لا خلاص"),
+    ("Send Ali \"Hi Ali,\nNever mind", "أرسلي لعلي «هلا\nلا خلاص"),
+    ("Send Ali this reply\nNever mind", "أرسلي لعلي هذا الرد\nلا خلاص"),
+    ("Send Ali the invoice. Translate \"hello\", never mind.", "أرسلي الفاتورة لعلي. ترجم «هلا»، لا خلاص."),
+    # A question or a condition.
     ("Send it to Ali. Not the draft, no?", "أرسليه لعلي. مو المسودة، لا؟"),
+    ("Send Ali's invoice. Can't we update Sara's sheet too? Never mind.", "أرسل الملف إلى خالد. هل أضيف الجدول؟ لا خلاص."),
     ("Send it to Ali and if he is busy, never mind.", "أرسليه لعلي وإذا مشغول، لا خلاص"),
-    ("Send the bid by 5pm, otherwise forget it.", "أرسلي التقرير لعلي، لا؟"),
+    ("Send it to Ali and if he is busy; never mind.", "أرسليه لعلي وإذا مشغول. لا خلاص"),
+    ("Send the bid by five, otherwise, forget it.", "أرسلي العرض قبل الخميس، وإلا، لا خلاص."),
     # The first thing is wanted, the last one is taken back.
-    ("Send Ali the invoice. Should I update the sheet too? Never mind.", "أرسل الملف إلى خالد. هل أضيف الجدول؟ لا خلاص."),
     ("Email Ali the invoice. Email Sara a copy too. Never mind.", "دزي الفاتورة لعلي. ودزي نسخة لسارة. لا خلاص"),
-    ("Email the report to Omar. The booking is still open. Cancel it.", "دزي التقرير لعمر. الحجز باقي. كنسل"),
-    # A pause, an end or an answer, not a take-back.
+    ("Email the report to Omar. The booking is still open. Cancel that.", "دزي التقرير لعمر. الحجز باقي. كنسل"),
+    # The words can be what is sent, or mean a pause, an end or something else.
+    ("Email Ali I can't come. Changed my mind.", "أرسلي لعلي ما أقدر أجي. هونت"),
+    ("Email Ali I can't come, just kidding.", "دزي لعلي إني سافرت، أمزح"),
     ("Send batch one. Stop.", "أرسليه لعلي. خلاص"), ("Send it to Ali. That's all.", "أرسلي العرض للمورد. يكفي"),
     ("Send Ali the invoice. Cancel it.", "دز التقرير لعلي، بطل!"), ("Reply and send it to Ali, no.", "دزي الإيميل حق علي بدون رسميات، ما يحتاج."),
 ]
