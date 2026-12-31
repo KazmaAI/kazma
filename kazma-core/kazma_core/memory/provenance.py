@@ -141,9 +141,13 @@ def home_context(message: str, value: str) -> bool:
 
     if supports_home("user", "lives_in", value, home_statement(message), outside=True):
         return True
-    place, context = _fold(value), []
+    place, context, living = _fold(value), [], False
     for clause in _CLAUSE.findall(own_words(message)):
-        if any(_plain_word(t, _HOME_TERMS) for t in _TOKEN_RE.findall(clause)):
+        tokens = _TOKEN_RE.findall(clause)
+        # "I live in a small flat. It's in Doha."
+        living = (any(_plain_word(t, _HOME_TERMS) for t in tokens)
+                  or living and _fold(tokens[0] if tokens else "") in {"it", "it's", "هو", "هي", "وهو", "وهي"})
+        if living:
             context.append(clause)
         label, _, tail = clause.rpartition(":")
         if label.strip() and _fold(tail.lstrip()).startswith(place):

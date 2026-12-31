@@ -353,6 +353,10 @@ def is_a_person_noun(word: str) -> bool:
                for suffix in _AR_SUFFIXES)
 
 
+#: Small words between a negation and what it denies: "not to the milk".
+_BEFORE_OBJECT = frozenset({"to", "in", "at", "from", "on", "of", "the", "a", "an", "any", "من", "في", "علي", "عن", "اي"})
+
+
 def fact_statement(message: str | None, value: str, subject: str, predicate: str) -> str:
     """What the person's own words say against a tool fact: "denied" (or taken
     back), "other" (said of somebody else), "asked" (held only by a question,
@@ -389,7 +393,7 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
             if not all(flags) and not (asks_to_remember(sentence) or memory_work(sentence, bulk=False)[1]):
                 sentence = " ".join(t for t, ok in zip(raw, flags, strict=True) if ok) + "."
             kept.append(sentence)
-        stated = "".join(kept)
+        stated = re.sub(r"(?i)\bnot just\b", "", "".join(kept))  # "tea, not just coffee": both
         if not holds(stated):
             return "asked"
         affirmed = _affirmed(stated)
@@ -405,7 +409,9 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
         first = _fold(core.split()[0])
         for i, t in enumerate(raw[:-1]):
             if _negates(t, raw[i + 1], raw[i - 1] if i else ""):
-                at = i + 1 + (_fold(raw[i + 1]) in {"to", "in", "at", "from", "من", "في", "علي"})
+                at = i + 1
+                while at < len(raw) and _fold(raw[at]) in _BEFORE_OBJECT:
+                    at += 1
                 target = _fold(raw[at]) if at < len(raw) else ""
                 if negative or abs(len(target) - len(first)) > 4 or not _token_holds(target, first):
                     raw[i] = "_"
@@ -439,8 +445,15 @@ def fact_statement(message: str | None, value: str, subject: str, predicate: str
             introduced = names_a_person(before) and not _third_person_pronoun(before)
             wrong = (named[i] == OTHER or person) and not (together or introduced)
             if names_a_person(token):
-                together = named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
-            if named[i] is None and not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token)):
+                # "I work with my brother", "I and my brother": the speaker is there too.
+                at = i - 1 - (prev in {"my", "our"})
+                link = words[at] if at > 0 else ""
+                together = (named[i] == SPEAKER and prev in {"انا", "احنا", "نحن", "and", "مع"}
+                            or link == "with" and named[at] == SPEAKER
+                            or link == "and" and words[at - 1] in {"i", "we"})
+            # "the meeting with Ahmed is at nine" isn't about Ahmed.
+            if (named[i] is None and prev not in {"with", "for", "to", "about", "مع", "عن", "الي"}
+                    and not _ON.fullmatch(token) and (is_a_name(token) or in_arabic(token))):
                 person = True
             person = person and token not in _PUNCTUATION
         else:
