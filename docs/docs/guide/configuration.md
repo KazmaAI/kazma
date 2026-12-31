@@ -472,7 +472,8 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `DISCORD_BOT_TOKEN` | Discord adapter token. | empty |
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
-| `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
+| `OPENAI_API_KEY` | Key for OpenAI's HTTPS API. A server you set as `llm.base_url` doesn't get it. | empty |
+| `CUSTOM_API_KEY` | Your server's key for the generic `llm.base_url`. | empty |
 | `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
 | `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
@@ -508,7 +509,9 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 
 Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`. For saved Bearer rows, `KAZMA_API_KEY` comes last.
 With `KAZMA_PROVIDER` and a key variable, Kazma uses the provider's default model unless a saved selection applies, and `KAZMA_MODEL` chooses another. Self-hosted servers can use `llm.api_key` with `llm.base_url`.
-The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
+For a generic profile, Kazma checks `llm.api_key` first, then `CUSTOM_API_KEY`.
+It checks `OPENAI_API_KEY` next only for OpenAI's HTTPS API or when no address is set, in which case that key selects OpenAI.
+`KAZMA_API_KEY` comes last. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py`):
 

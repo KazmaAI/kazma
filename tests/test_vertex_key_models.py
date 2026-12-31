@@ -586,7 +586,6 @@ _OTHER = "reads no provider row (kazma.yaml, a server's answer, the picker's lis
 #: asks it (or reads ``get_visible_models`` / ``model_options``, which do).
 _DECLARED: dict[tuple[str, str], str] = {
     ("kazma-cli/kazma_cli/banner.py", "show_status"): _OTHER,
-    ("kazma-cli/kazma_cli/banner.py", "check_config"): _OTHER,
     ("kazma-cli/kazma_cli/completions.py", "list_available_models"): _SHOWS,
     ("kazma-core/kazma_core/agent_runner.py", "load_config"): _OTHER,
     ("kazma-core/kazma_core/documents/parser_worker.py", "execute"): _OTHER,

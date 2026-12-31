@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import json
 import os
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 from kazma_core.config_store import ConfigStore
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
@@ -72,7 +75,7 @@ def test_openai_addresses_and_owner_llm_profile(monkeypatch):
         reg._deserialize()
         client = reg.get_client()
         assert client.config.base_url == settings.get("llm.base_url", get_base_url("openai"))
-        assert client.config.api_key == "openai-only"
+        assert client.config.api_key == ("" if settings else "openai-only")
         assert client.config.model
 
 @patch.dict(os.environ, CEREBRAS_API_KEY="own", VERTEX_API_KEY="vertex", VERTEX_PROJECT_ID="example-project")
@@ -212,3 +215,207 @@ def test_preset_key_follows_host(monkeypatch, name, preset):
     assert _registry(name, get_base_url(preset).replace("https:", "http:"), preset=preset).get_model("one").config.api_key == "general"
     monkeypatch.setenv(env_key_for(name), "row")
     assert reg.get_model("one").config.api_key == "row"
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append((request.url.host, request.url.path, request.headers.get("Authorization")))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "mine"}]})
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr("kazma_core.security.ssrf._resolve_host_ips", lambda host: ["93.184.216.34"])
+    monkeypatch.setattr("kazma_core.llm_stream.stream_enabled", lambda: True)
+    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: httpx.MockTransport(respond))
+    return calls
+
+
+@pytest.mark.parametrize("url,saved,custom,general,expected", [
+    pytest.param(_owner, "", "", "", "", id="custom-host"),
+    (_owner, "saved", "custom", "general", "saved"),
+    (_owner, "", "custom", "general", "custom"),
+    (_owner, "", "", "general", "general"),
+    ("", "", "", "", "openai-only"),
+    ("HTTPS://API.OPENAI.COM:443/v1", "", "", "general", "openai-only"),
+    (get_base_url("openai"), "", "custom", "general", "custom"),
+])
+async def test_generic_requests(monkeypatch, wire, url, saved, custom, general, expected):
+    from kazma_core.llm_provider import require_chat_key
+    from kazma_core.provider_check import check_model, list_models
+    from kazma_core.retry import friendly_llm_error
+
+    monkeypatch.setenv("CUSTOM_API_KEY", custom)
+    monkeypatch.setenv("KAZMA_API_KEY", general)
+    reg = ModelRegistry({"llm.base_url": url, "llm.api_key": saved, "llm.model": "mine"})
+    await asyncio.to_thread(reg._deserialize)
+    client = await asyncio.to_thread(reg.get_client)
+    base, key = await asyncio.to_thread(reg.resolve_provider_credentials, "custom")
+    entry = {"name": "custom", "base_url": base, "api_key": key}
+    messages = [{"role": "user", "content": "Hello"}]
+    try:
+        if expected:
+            assert (await client.chat(messages)).content == "ok"
+            assert [d.content async for d in client.chat_stream(messages) if d.content] == ["ok"]
+        else:
+            with pytest.raises(LLMError) as chat:
+                await client.chat(messages)
+            with pytest.raises(LLMError) as stream:
+                await anext(client.chat_stream(messages))
+            with pytest.raises(LLMError) as web:
+                require_chat_key(client, base, key)
+            for caught in (chat, stream, web):
+                for prompt, words in (
+                    ("Hello there", ("Settings", "OPENAI_API_KEY is only for OpenAI's own address.")),
+                    ("مرحبا بك", ("الإعدادات", "المتغيّر OPENAI_API_KEY مخصّص لعنوان OpenAI وحده.")),
+                ):
+                    message = friendly_llm_error(caught.value, user_text=prompt)
+                    assert all(w in message for w in (*words, "owner.example", "CUSTOM_API_KEY"))
+                    assert "openai-only" not in message
+        assert (await list_models(reg, entry)).models == ["mine"]
+        assert (await check_model(entry, "mine"))["ok"] is bool(expected)
+    finally:
+        await client.close()
+    host = httpx.URL(url or get_base_url("openai")).host
+    chat_call = (host, "/v1/chat/completions", f"Bearer {expected}")
+    listing = (host, "/v1/models", f"Bearer {expected}" if expected else None)
+    assert wire == ([chat_call, chat_call, listing, chat_call] if expected else [listing])
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.openai.com.example.org", "http://api.openai.com", "https://api.openai.com@example.org",
+    "https://api.openai.com:8443", "https://api.openai.com.", "https://[invalid",
+    "https:\t//api.openai.com", "ht\ntps://api.openai.com", "https://api.openai.com\t/v1",
+])
+def test_generic_origin(url):
+    assert ModelRegistry({"llm.base_url": url}).resolve_provider_credentials("custom")[1] == ""
+
+
+@pytest.mark.parametrize("url", [get_base_url("openai"), _owner])
+@pytest.mark.parametrize("name", ["anthropic", "google", "azure", "gone"])
+async def test_a_name_without_a_row_uses_the_generic_address(wire, name, url):
+    from kazma_core.retry import friendly_llm_error
+
+    reg = ModelRegistry({"registry.active_provider": name, "llm.base_url": url, "llm.model": "mine"})
+    await asyncio.to_thread(reg._deserialize)
+    client = await asyncio.to_thread(reg.get_client)
+    messages = [{"role": "user", "content": "Hello"}]
+    try:
+        if url == _owner:
+            with pytest.raises(LLMError) as caught:
+                await client.chat(messages)
+            said = friendly_llm_error(caught.value, user_text="Hello there")
+            assert "owner.example" in said and "CUSTOM_API_KEY" in said
+        else:
+            assert (await client.chat(messages)).content == "ok"
+    finally:
+        await client.close()
+    assert wire == ([] if url == _owner else [("api.openai.com", "/v1/chat/completions", "Bearer openai-only")])
+
+
+@pytest.mark.parametrize("name,url", [("custom", _owner), ("openai", "")])
+async def test_a_persons_key_for_a_row_stays_with_its_server(monkeypatch, wire, name, url):
+    from kazma_core.spaces import own_keys, person_models, scope
+
+    row = {"name": name, "base_url": "https://row.example/v1", "models": ["one"]}
+    reg = ModelRegistry({"registry.active_provider": "gone", "providers.list": [row],
+                         "llm.base_url": url, "llm.model": "mine"})
+    monkeypatch.setenv("CUSTOM_API_KEY", "generic" if url else "")
+    monkeypatch.setattr("kazma_core.model_registry.peek_model_registry", lambda: reg)
+    monkeypatch.setattr(scope, "_enforced", True)
+    monkeypatch.setattr(own_keys, "_read_key", lambda account, provider: "personal" if provider == name else "")
+    monkeypatch.setattr(person_models, "call_refusal", lambda provider, model: None)
+    monkeypatch.setattr(person_models, "model_for_work", lambda asked: asked)
+    await asyncio.to_thread(reg._deserialize)
+    with scope.bind_scope("space-reem", "reem"):
+        for ref in (None, f"{name}:one"):
+            client = await asyncio.to_thread(reg.get_client, ref)
+            await client.chat([{"role": "user", "content": "Hello"}])
+            await client.close()
+    generic, row_call = [(host, key) for host, _, key in wire]
+    assert generic == (("owner.example", "Bearer generic") if url else ("api.openai.com", "Bearer openai-only"))
+    assert row_call == ("row.example", "Bearer personal")
+
+
+@pytest.mark.parametrize("row,env,variable", [
+    ({"name": "custom", "base_url": get_base_url("openai")}, {}, "OPENAI_API_KEY"),
+    ({"name": "custom", "base_url": "https://[invalid"}, {}, "CUSTOM_API_KEY"),
+    ({"name": "gate", "base_url": _owner, "secret_headers": {"Authorization": "Bearer held"}}, {}, ""),
+    ({"name": "bedrock", "aws_access_key_id": "made", "aws_secret_access_key": "up"}, {}, ""),
+    ({"name": "google", "google_mode": "vertex_ai", "project_id": "example"}, {}, ""),
+    ({"name": "anthropic", "base_url": get_base_url("anthropic")}, {}, "ANTHROPIC_API_KEY"),
+    ({"name": "anthropic", "base_url": get_base_url("anthropic")}, {"ANTHROPIC_API_KEY": "own"}, ""),
+])
+def test_the_start_text_asks_for_the_key_the_chat_needs(monkeypatch, tmp_path, row, env, variable):
+    from kazma_cli.banner import check_config
+
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setattr("kazma_cli.banner._find_project_root", lambda: tmp_path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    reg = ModelRegistry({"providers.list": [row], "registry.active_provider": row["name"]})
+    reg._deserialize()
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: reg)
+    said = [w for w in check_config() if "API key" in w]
+    assert [f"Set {variable}." in w for w in said] == ([True] if variable else [])
+
+
+@pytest.mark.parametrize("url", [_owner, _owner.removeprefix("https://")])
+def test_generic_status(monkeypatch, tmp_path, url):
+    from kazma_cli.banner import check_config
+    from kazma_ui.health import check_llm_provider
+    from kazma_ui.setup_api import compute_setup_status
+
+    reg = ModelRegistry({"llm.base_url": url, "llm.model": "mine"})
+    reg._deserialize()
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: reg)
+    monkeypatch.setattr("kazma_cli.banner._find_project_root", lambda: tmp_path)
+    assert "owner.example" in " ".join(check_config())
+    (tmp_path / "kazma.yaml").write_text(f"llm:\n  base_url: {url}\n", encoding="utf-8")
+    for key in ("", "custom"):
+        monkeypatch.setenv("CUSTOM_API_KEY", key)
+        assert compute_setup_status(reg)["ready"] is bool(key)
+        assert check_llm_provider()["status"] == ("ok" if key else "degraded")
+        warnings = " ".join(check_config(tmp_path))
+        assert ("CUSTOM_API_KEY" in warnings and "owner.example" in warnings) is (not key)
+        assert "openai-only" not in warnings
+
+
+def test_generic_key_hint(monkeypatch):
+    from kazma_core.retry import friendly_llm_error
+
+    monkeypatch.delenv("OPENAI_API_KEY")
+    url = "https://user:private-tail@owner.example/v1?key=private-tail"
+    with pytest.raises(LLMError) as caught:
+        ModelRegistry({"llm.base_url": url}).get_client()._require_usable_key()
+    message = friendly_llm_error(caught.value)
+    assert "CUSTOM_API_KEY" in message and "owner.example" in message
+    assert "OPENAI_API_KEY" not in message and "private-tail" not in message
+
+
+def test_a_key_typed_for_a_server_stays(monkeypatch):
+    """The same key saved for a server is that server's own."""
+    client = LLMProvider(LLMConfig(base_url=_owner, api_key="openai-only"))
+    client.reconfigure(base_url=_owner, api_key="openai-only")
+    assert client.config.api_key == client._direct_api_key == "openai-only"
+
+
+async def test_openai_redirect_stops_at_origin(monkeypatch):
+    sent = []
+
+    def redirect(request):
+        sent.append((request.url.host, request.headers.get("Authorization")))
+        return httpx.Response(307, headers={"Location": _owner}) if len(sent) == 1 else httpx.Response(403)
+
+    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda self, url: httpx.MockTransport(redirect))
+    client = await asyncio.to_thread(LLMProvider)
+    try:
+        with pytest.raises(LLMError):
+            await client.chat([{"role": "user", "content": "Hello"}])
+    finally:
+        await client.close()
+    assert sent == [("api.openai.com", "Bearer openai-only")]

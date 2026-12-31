@@ -23,6 +23,7 @@ Backward-compatible storage keys:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -33,10 +34,11 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from kazma_core.http_tls import shared_ssl_context
-from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_key_env
+from kazma_core.llm_provider import LLMConfig, LLMProvider, _is_openai_api, http_scheme_lowercase, provider_key_env
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
 from kazma_core.model_registry_store import parse_providers_raw
+from kazma_core.url_utils import normalize_provider_url
 from kazma_core.provider_endpoints import vendor_of
 from kazma_core.provider_keys import current_key, keys_of
 from kazma_core.providers import GOOGLE_API_KEY_HEADER, PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url, is_vertex_key, vertex_key_call
@@ -434,12 +436,15 @@ class ModelRegistry:
         if entry:
             url, key = self._row_credentials(entry)
             return provider_name, url, key, model
-        base_url = str(self._config_store.get("llm.base_url", "") or "")
+        base_url = http_scheme_lowercase(str(self._config_store.get("llm.base_url", "") or "").strip())
+        if base_url and "://" not in base_url:
+            with contextlib.suppress(ValueError):  # a port that is no number: the request says it
+                base_url = normalize_provider_url(base_url, ensure_v1=False)
         api_key = coerce_api_key(self._config_store.get("llm.api_key", ""))
         model = model or str(self._config_store.get("llm.model", "") or "")
         if not api_key:
             api_key = coerce_api_key(os.getenv(env_key_for("custom"), ""))
-            if not api_key and not self._url_is_local(base_url):
+            if not api_key and (not base_url or _is_openai_api(base_url)):
                 api_key = coerce_api_key(os.getenv("OPENAI_API_KEY", ""))
                 if api_key and not base_url:
                     return "openai", get_base_url("openai"), api_key, model or default_model_for("openai")
@@ -800,7 +805,9 @@ class ModelRegistry:
                 self._clients.pop(slot, None)
 
             # Resolve provider config (shared with get_active_profile)
-            _, base_url, api_key, effective_model = self._resolve_provider_config(
+            # *profile* is whose address and key these are: the generic
+            # profile's for a name with no row, never that name's own client.
+            profile, base_url, api_key, effective_model = self._resolve_provider_config(
                 provider_name, effective_model,
             )
 
@@ -826,7 +833,8 @@ class ModelRegistry:
                         "substituted", provider_name, str(effective_model or ""),
                         ready_name, str(ready_model or effective_model or ""),
                     )
-                    provider_name, base_url, api_key = ready_name, ready_url, ready_key
+                    profile = provider_name = ready_name
+                    base_url, api_key = ready_url, ready_key
                     effective_model = ready_model or effective_model
 
             # Fallback model if still empty.
@@ -852,7 +860,8 @@ class ModelRegistry:
             # (see kazma_core.provider_adapters). This used to be a four-way
             # branch on the vendor's name, written out again in get_model and
             # get_client_by_provider.
-            client = build_client(provider_name, config, entry)
+            client = build_client(profile, config, entry)
+            client._without_row = entry is None  # no provider a person keeps a key for
 
             if model is None and (
                 self._key_is_usable(api_key) or self._url_is_local(base_url)

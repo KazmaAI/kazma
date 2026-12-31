@@ -226,7 +226,8 @@ after.
 
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
-| `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
+| `OPENAI_API_KEY` | unset | For OpenAI | The key for OpenAI's HTTPS API, image generation included. A server you set as `llm.base_url` doesn't get it. Selects OpenAI when no address is set. |
+| `CUSTOM_API_KEY` | unset | Optional | Key for the generic `llm.base_url`. A saved `llm.api_key` takes precedence. |
 | `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
 | `KAZMA_API_KEY` | unset | Fallback | Generic API key fallback. |
 | `KAZMA_PROVIDER` | unset | Optional boot | Provider id at startup. |

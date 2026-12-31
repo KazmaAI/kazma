@@ -3325,6 +3325,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}.",
         "ar": "مزوّد هذا النموذج ليس له مفتاح API. أضفه في الإعدادات > المزودون والموصلات، أو اضبط المتغيّر {variable}.",
     },
+    "settings.provider_check.missing_server_key": {
+        "en": "The model server {host} has no API key of its own. Add it in Settings > Providers & Connectors, or set {variable}.",
+        "ar": "خادم النموذج {host} ليس له مفتاح API خاص به. أضفه في الإعدادات > المزودون والموصلات، أو اضبط المتغيّر {variable}.",
+    },
+    "settings.provider_check.openai_key_scope": {
+        "en": "OPENAI_API_KEY is only for OpenAI's own address.",
+        "ar": "المتغيّر OPENAI_API_KEY مخصّص لعنوان OpenAI وحده.",
+    },
     "settings.provider_check.rejected_key": {
         "en": "The model request was rejected{target} due to an invalid or missing API key. "
               "Go to Settings > Providers & Connectors and update the credentials for that provider.",
