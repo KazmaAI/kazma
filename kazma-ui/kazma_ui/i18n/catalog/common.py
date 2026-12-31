@@ -1686,6 +1686,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "ما زالت الخطوات اللاحقة في الجدول الزمني لأن حذفها تعذّر، فجرّب استعادة هذه الخطوة مرة أخرى.",
         "en": "Later steps are still on the timeline because Kazma couldn’t delete them, so try restoring this step again.",
     },
+    "replay.memory_pending": {
+        "ar": "ستنسى كاظمه ما تذكّرته من تلك الأدوار خلال بضع دقائق.",
+        "en": "Kazma will forget what it remembered from those turns within a few minutes.",
+    },
+    "replay.memory_failed": {
+        "ar": "قد تظل تلك الأدوار في الذاكرة. إذا كان الأمر يهمّك، فاحذفها من صفحة الذاكرة.",
+        "en": "Those turns may still be in memory. Forget them on the Memory page if it matters.",
+    },
+    "chat.abort_marker_failed": {
+        "ar": "تعذّر تسجيل الإيقاف في سجل المحادثة.",
+        "en": "The stop could not be written into the chat's history.",
+    },
     "replay.app_restored": {
         "ar": "استُعيدت المحادثة إلى الخطوة `{step}` (الدور {turn}). تبقى آثار تعديل الملفات وتنفيذ الأوامر وإرسال الرسائل.",
         "en": "Restored this chat to step `{step}` (turn {turn}). Files written, commands run and messages sent are not undone.",
