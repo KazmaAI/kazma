@@ -44,7 +44,7 @@ class XlsxEngine:
         t = self.theme
         rtl = self.profile.rtl
         font_name = theme_fonts(rtl=rtl)["cs"]
-        header_hex = str(t["heading_fill"]).lstrip("#")
+        header_hex = str(t["table_header_bg"]).lstrip("#")  # the pair every other format uses with table_header_fg
         body_color_hex = str(t["body"]).lstrip("#")
         grid_hex = str(t["table_grid"]).lstrip("#")
         alt_row_hex = str(t["table_row_bg"]).lstrip("#")
