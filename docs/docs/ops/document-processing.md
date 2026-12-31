@@ -352,7 +352,11 @@ job's attempt limit.
 
 ## Retention and garbage collection
 
-Retention is live ConfigStore-backed (`documents.retention.*`, `documents.gc.*`).
+Retention is live ConfigStore-backed. Originals and parse results have no age
+limit: they stay until you delete the document. The windows are
+`documents.retention.rejected_days` (7), `dead_letter_days` (14),
+`tombstone_days` (30), `quarantine_days` (3) and `audit_days` (365), with
+`documents.gc.*` for the grace, the deletion cap and the schedule.
 The collector is a crash-safe **mark/sweep** with the metadata database
 (SQLite or Postgres) as the sole authority:
 

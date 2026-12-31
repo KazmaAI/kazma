@@ -51,7 +51,7 @@ Primary keys are nested, for example:
 - `documents.intake.max_bytes`, `documents.intake.lease_seconds`, `documents.limits.max_pages`
 - `documents.ocr.*` (including `documents.ocr.tables`, the cell-by-cell reading
   of ruled tables on scanned pages), `documents.workers.*`, `documents.capacity.*`
-- `documents.retention.*`, `documents.gc.*`, `documents.security.*`
+- `documents.retention.rejected_days`, `dead_letter_days`, `tombstone_days`, `quarantine_days` and `audit_days` (originals and parse results stay until you delete the document), `documents.gc.*`, `documents.security.*`
 
 See [Document Intelligence — live configuration](../guide/document-intelligence.md#live-configuration)
 and `kazma_core.documents.config.DocumentConfig`. The strict execution profile
