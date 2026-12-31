@@ -126,7 +126,7 @@ def test_one_skill_that_cannot_be_checked_leaves_the_others_and_is_not_offered(
     (other / "SKILL.md").write_text(_BODY.replace("test-skill", "other-skill"), encoding="utf-8")
     monkeypatch.setattr(discovery, "skill_base_dirs", lambda **_: [("user", tmp_path)])
     assert set(discovery.discover_skills()) == {"other-skill", "test-skill"}
-    check = catalog.activation_integrity
+    check = catalog._activation_integrity
 
     def broken(skill, **kw):
         if skill.name == "test-skill":
@@ -134,7 +134,7 @@ def test_one_skill_that_cannot_be_checked_leaves_the_others_and_is_not_offered(
         return check(skill, **kw)
 
     for stand_in in (check, broken):  # refused, then a check that did not finish
-        monkeypatch.setattr(catalog, "activation_integrity", stand_in)
+        monkeypatch.setattr(catalog, "_activation_integrity", stand_in)
         prompt = catalog.build_catalog_prompt()
         assert catalog.catalog_names(prompt) in ([], ["other-skill"]) and "<name>test-skill" not in prompt
         assert "<name>other-skill" in prompt and "not listed: test-skill" in prompt
@@ -151,7 +151,7 @@ def test_activation_refuses_when_the_check_does_not_finish(tmp_path: Path, monke
         raise RuntimeError("api_key=secret-value")
 
     skill = _agent(_folder(tmp_path))
-    monkeypatch.setattr("kazma_core.agent_skills.catalog.activation_integrity", boom)
+    monkeypatch.setattr("kazma_core.agent_skills.catalog._activation_integrity", boom)
     out = format_skill_activation(skill)
     assert "failed integrity verification" in out and "Refusing to load the skill body" in out
     assert "RuntimeError" in out and "secret-value" not in out and "This is the skill body" not in out

@@ -436,7 +436,7 @@ def _skill_status(state: str) -> str:
 
 def _skill_title(name: str, state: str, status: str) -> tuple[str, str]:
     if status == NOT_RUN:
-        return (f"{name}: the signature check did not run", f"{name}: فحص التوقيع لم يُجرَ")
+        return (f"{name}: the signature check did not finish", f"{name}: لم يكتمل فحص التوقيع")
     if state == "verified":
         return (f"{name}: signed and unchanged", f"{name}: موقّعة ولم تتغيّر")
     if state == "refused":
@@ -466,8 +466,8 @@ def _skills_from(rows: Sequence[tuple[str, str, str]]) -> Section:
         detail_en = "A skill has no signature, or its signature was refused."
         detail_ar = "مهارة بلا توقيع، أو رُفض توقيعها."
     else:
-        detail_en = "A skill's signature check did not run, so this is not a pass."
-        detail_ar = "فحص توقيع مهارة لم يُجرَ، فهذه ليست نتيجة نجاح."
+        detail_en = "A skill's signature check did not finish, so this is not a pass."
+        detail_ar = "لم يكتمل فحص توقيع مهارة، فهذه ليست نتيجة نجاح."
     return _section("skills", status, detail_en, detail_ar, items)
 
 

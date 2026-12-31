@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CATALOG_SOURCE",
     "SKILL_TOOLS",
-    "activation_integrity",
     "build_catalog_prompt",
     "catalog_names",
     "format_skill_activation",
@@ -117,7 +116,7 @@ def skill_integrity(skill: AgentSkill) -> tuple[str, str]:
     error's kind, not its text.
     """
     try:
-        verdict = activation_integrity(skill, warn=False)
+        verdict = _activation_integrity(skill, warn=False)
     except Exception:
         logger.warning("[skills] the integrity check did not finish", exc_info=True)
         return "unchecked", "the integrity check did not finish"
@@ -194,12 +193,12 @@ def format_skill_activation(skill: AgentSkill, *, max_resources: int = 40) -> st
 
     Integrity: verifies the SKILL.md against its stored install meta first.
     A tampered skill, a damaged install record, or a check that does not
-    finish fails closed: the body is refused. The refusal names the error's
-    kind, never its text. An unsigned skill (no checksum stored) loads with
+    finish fails closed: the body is refused. For the last one the refusal names the
+    error's kind, never the error's text. An unsigned skill (no checksum stored) loads with
     a warning. The body is wrapped in the untrusted-data prompt fence.
     """
     try:
-        vr = activation_integrity(skill)
+        vr = _activation_integrity(skill)
     except Exception as exc:
         kind = type(exc).__name__
         logger.warning(
@@ -248,7 +247,7 @@ def format_skill_activation(skill: AgentSkill, *, max_resources: int = 40) -> st
     return "\n".join(parts)
 
 
-def activation_integrity(skill: AgentSkill, *, warn: bool = True) -> VerifyResult:
+def _activation_integrity(skill: AgentSkill, *, warn: bool = True) -> VerifyResult:
     """Whether *skill* may be activated: the check activation makes.
 
     Bundled skills ship with the distribution: their integrity is a SHA-256
