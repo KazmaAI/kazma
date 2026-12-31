@@ -173,6 +173,7 @@ def test_deferred_alerts(notices, monkeypatch, caplog, held):
     report = scanner.DependencyReport(1, [scanner.Vulnerability("part", "1", "A")])
     monkeypatch.setattr(ops_alerts, "ops_alerts_enabled", lambda: held)
     monkeypatch.setattr(ops_alerts, "_held_by", lambda key: "guard" if held else "")
+    caplog.set_level("WARNING", logger="kazma_core")  # a held alert's own line is INFO
     results = [_day(i, report) for i in range(3)]
     assert results == ["quiet"] * 3 and not caplog.records and not notices["told"]
     monkeypatch.setattr(ops_alerts, "ops_alerts_enabled", lambda: True)
