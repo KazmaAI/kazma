@@ -324,7 +324,7 @@ class MCPReconnector:
                 st.kind = "transient"
                 recovered += 1
                 logger.info("[MCP-reconnect] '%s' reconnected", name)
-                if st.short_run or (name not in errors and name not in owed):
+                if (st.short_run and name in owed) or (name not in errors and name not in owed):
                     continue
                 await asyncio.to_thread(self._alert,
                     "mcp.server_recovered",

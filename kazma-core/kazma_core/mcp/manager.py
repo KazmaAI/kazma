@@ -104,6 +104,7 @@ class _MCPClient(httpx.AsyncClient):
 #: seconds of politeness is enough. The ``kill()`` path is unchanged and still
 #: guarantees the process goes away.
 _TERMINATE_GRACE_SECONDS = 2.0
+_LOST_CONNECTION = (httpx.NetworkError, httpx.RemoteProtocolError)
 
 _active_mcp_manager: AsyncMCPManager | None = None
 
@@ -944,8 +945,10 @@ class AsyncMCPManager:
                 else:
                     logger.error("[MCP] Failed to connect server '%s': %s", name, message)
             finally:
-                lock.pending = None
+                pending, lock.pending = lock.pending, None
                 lock.release()
+                if pending is not None:  # cancelled while connecting
+                    await self._close_handle(pending)
         failed = {n: e for n, e in failed.items() if revisions.get(n) == self.revisions.get(n) and not self.closed}
         if quiet:
             if raise_on_error and failed:
@@ -1001,6 +1004,10 @@ class AsyncMCPManager:
                 *(self.disconnect_server(n) for n in names),
                 return_exceptions=True,
             )
+
+    def is_starting(self, name: str) -> bool:
+        """Whether *name* is being started now."""
+        return name in self._locks and self._locks[name].locked()
 
     async def disconnect_server(self, name: str, *, edited: bool = False) -> bool:
         """Disconnect one server, safely handling an already-dead transport.
@@ -1486,7 +1493,9 @@ class AsyncMCPManager:
             return None
         finally:
             self._spawning -= 1
-            lock.pending = None
+            pending, lock.pending = lock.pending, None
+            if pending is not None:
+                await self._close_handle(pending)
         spawned = self._servers.pop(alias, None)
         if spawned is None or not spawned.connected:
             return None
@@ -2052,10 +2061,13 @@ class AsyncMCPManager:
             if handle.transport == "stdio":
                 result = await self._send_stdio(handle, raw, timeout=timeout)
             elif handle.transport == "streamable_http":
-                result = await self._send_streamable_http(handle, raw)
+                result = await self._send_streamable_http(handle, raw, initializing=method == "initialize")
             else:
                 result = await self._send_sse(handle, raw)
             return handle.mask.tools(result) if method == "tools/list" else handle.mask(result)
+        except _LOST_CONNECTION:
+            handle.connected = False
+            raise
         finally:
             handle.in_flight -= 1
 
@@ -2287,7 +2299,8 @@ class AsyncMCPManager:
             resp.raise_for_status()
             return _jsonrpc_parse(resp.text)
         except httpx.HTTPError as exc:
-            handle.connected = False
+            if isinstance(exc, _LOST_CONNECTION):
+                handle.connected = False
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
                 try:
@@ -2401,7 +2414,7 @@ class AsyncMCPManager:
             await self._close_handle(handle)
             raise MCPBridgeError(handle.mask.text(_why(exc))) from None
 
-    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str) -> Any:
+    async def _send_streamable_http(self, handle: MCPServerHandle, raw: str, *, initializing: bool = False) -> Any:
         """POST a JSON-RPC request to the streamable HTTP endpoint.
 
         Reads the response as either an SSE stream (collecting ``data:``
@@ -2418,7 +2431,7 @@ class AsyncMCPManager:
         async with handle.read_lock:
             resp = await handle.http.post(handle.url, content=raw, headers=headers)
             # While connecting only: a tool call is never sent a second time.
-            if not handle.connected and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
+            if initializing and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
                 again = await handle.http.post(other, content=raw, headers=headers)
                 if not not_here(again):
                     handle.url, resp = other, again
@@ -2426,6 +2439,8 @@ class AsyncMCPManager:
             sid = resp.headers.get("mcp-session-id")
             if sid and not handle.session_id:
                 handle.session_id = sid
+            if resp.status_code == 404 and handle.session_id:
+                handle.connected = False  # the server ended this session: the sweeper opens another
             resp.raise_for_status()
 
             ctype = (resp.headers.get("content-type") or "").lower()
@@ -2931,7 +2946,7 @@ class UnifiedToolExecutor:
         """
         if self._mcp is None:
             return False
-        disconnected = await self._mcp.disconnect_server(name)
+        disconnected = await self._mcp.disconnect_server(name, edited=not forget_config)
         if forget_config and self._server_configs is not getattr(self._mcp, "_server_templates", None):
             # A manually stopped/deleted workspace-bound server must not be
             # resurrected by the next workspace-switch rebind event.

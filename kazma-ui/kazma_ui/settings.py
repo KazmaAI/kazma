@@ -2516,7 +2516,8 @@ class SettingsRouterBuilder:
             from kazma_core.mcp.manager import AsyncMCPManager
 
             manager, name = self.agent.tools.mcp, req.name.strip()
-            running = self.agent.tools.is_server_connected(name)
+            running = isinstance(manager, AsyncMCPManager) and (
+                self.agent.tools.is_server_connected(name) or manager.is_starting(name))
             saved = await asyncio.to_thread(lambda: _get_sm().add_mcp_server(req.model_dump()))
             if not saved.get("error") and isinstance(manager, AsyncMCPManager):
                 await manager.disconnect_server(name, edited=True)
