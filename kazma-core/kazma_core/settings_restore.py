@@ -830,7 +830,7 @@ class _Planner:
     def _moved(self, path: str, now: dict[str, Any], backup: dict[str, Any]) -> bool:
         """Whether *backup* would send the entry's keys elsewhere than *now*."""
         for name, value in backup.items():
-            held, label = now.get(name), f"{path}.{name}"
+            held, label = now.get(name, "stdio" if name == "transport" else None), f"{path}.{name}"
             if not _PLACE_FIELD.search(name) or (
                     self._holds_key(held) and (self._secretish(label, value) or self._secretish(label, held))):
                 continue  # not an address, or one with its password inside: the one held now stays
@@ -845,8 +845,7 @@ class _Planner:
         return _launch({**now, **line}) != _launch(now)
 
     def _without_held_keys(self, path: str, now: dict[str, Any], backup: dict[str, Any]) -> tuple[dict, dict, bool]:
-        """Both entries without the keys this install holds, and whether there
-        were any. A key the backup itself carries comes with its address."""
+        """Both entries without the keys this install holds, and whether there were any. The backup's own keys stay."""
         now, backup = copy.deepcopy(now), copy.deepcopy(backup)
         carried, held = set(), set()
         for entry in (backup, now):

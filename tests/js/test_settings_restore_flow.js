@@ -170,10 +170,10 @@ const TEXT = "kazma_settings_backup: 1\nsettings:\n  agent.language: ar\n";
     ok("nothing to change: an alert, no confirmation, no write", ui.alerts.length === 1 && ui.confirms.length === 0 && ui.saves.length === 1, ui);
   }
   for (const changed of [undefined, []]) {
-    const { app, ui } = load(server({ plans: [{ ...plan("d3", changed), left_out: { "connectors.slack.allowed_users": ["U7"] } }] }));
+    const { app, ui } = load(server({ plans: [{ ...plan("d3", changed), left_out: { "connectors.slack.allowed_users": ["U7"] }, refused: { "llm.base_url": "WHY" } }] }));
     await app.restoreSettings(TEXT, {});
-    const said = ui.confirms.concat(ui.alerts)[0].message.match(/Not brought back in .*slack.allowed_users.*U7/g) || [];
-    ok("the names left out are said once", said.length === 1, said);
+    const said = ui.confirms.concat(ui.alerts)[0].message.match(/Not brought back in .*slack.allowed_users.*U7|llm.base_url: WHY|already match/g) || [];
+    ok("what is refused and who is left out is said once, also when nothing else changes", said.length === 2 && !said.includes("already match"), said);
   }
   // 5. No restart offered when the server does not recommend one.
   {

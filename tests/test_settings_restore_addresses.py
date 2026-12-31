@@ -11,10 +11,8 @@ import yaml
 from kazma_core import settings_restore as sr
 from tests.test_settings_restore import store  # noqa: F401 -- the settings store fixture
 
-REPO = Path(__file__).resolve().parents[1]
 HERE, THERE = "https://api.here.example/v1", "https://api.there.example/v1"
-ZAI = "vault://cfg:providers.list.zai.api_key"
-DOCS = "vault://cfg:mcp.servers.docs."
+ZAI, DOCS = "vault://cfg:providers.list.zai.api_key", "vault://cfg:mcp.servers.docs."
 
 
 def _restore(cs, settings: dict, **kw) -> dict:
@@ -72,7 +70,7 @@ def test_a_key_comes_only_from_the_backup_or_from_its_own_place(store, monkeypat
 
 
 @pytest.mark.parametrize("change,kept", [
-    ({}, True), ({"enabled": False}, True), ({"command": ["npx", "other"]}, False), ({"args": ["--to", THERE]}, False),
+    ({}, True), ({"enabled": False, "transport": "stdio"}, True), ({"command": ["npx", "other"]}, False), ({"args": ["--to", THERE]}, False),
     ({"env": {"API_URL": THERE, "DOCS_KEY": DOCS + "env.DOCS_KEY"}}, False), ({"url": THERE, "transport": "http"}, False),
 ])
 def test_an_mcp_server_keeps_its_keys_only_as_it_is_started_now(store, change, kept):  # noqa: F811
@@ -110,8 +108,8 @@ def test_an_address_with_its_key_beside_it_stays(store, monkeypatch, parent):  #
 def test_a_key_in_the_environment_keeps_its_address(store, monkeypatch):  # noqa: F811
     monkeypatch.delenv("KAZMA_EMBED_API_KEY", raising=False)
     monkeypatch.setenv("OTHER_KEY", "demo-env-key")
-    plan = _restore(store, {"embedding.base_url": THERE, "embedding.api_key_env": "OTHER_KEY", "embedding.dim": 8})
-    assert set(plan["refused"]) == {"embedding.base_url", "embedding.api_key_env", "embedding.dim"}
+    backup = {"embedding.base_url": THERE, "embedding.api_key_env": "OTHER_KEY", "embedding.dim": 8}
+    assert set(_restore(store, backup)["refused"]) == set(backup)
 
 
 def test_every_address_beside_a_key_is_named() -> None:
@@ -122,7 +120,7 @@ def test_every_address_beside_a_key_is_named() -> None:
         return {p for p, n in keys if p in secret and sr._PLACE_FIELD.search(n)} - set(sr._KEY_BESIDE) - {"settings.bk"}  # a sentence
 
     source = "\n".join(f.read_text(encoding="utf-8") for d in ("kazma-core", "kazma-ui", "kazma-gateway", "kazma-skills")
-                       for f in (REPO / d).rglob("*.py") if "i18n" not in f.parts)
+                       for f in (Path(__file__).resolve().parents[1] / d).rglob("*.py") if "i18n" not in f.parts)
     assert unnamed(source) == {f"backups.offsite.{s}" for s in ("ftp", "s3", "webdav")} | {"voice"}  # bound by their own rule
     assert unnamed("'new.url' 'new.api_key'") == {"new"}
 
@@ -134,6 +132,5 @@ def test_every_address_beside_a_key_is_named() -> None:
 ])
 def test_a_restore_lets_nobody_in(store, key, now, backup, left):  # noqa: F811
     _put(store, key, now)
-    plan = _restore(store, {key: backup})
-    assert plan["left_out"] == ({key: left} if left else {})
+    assert _restore(store, {key: backup})["left_out"] == ({key: left} if left else {})
     assert store._stored_raw(key) == (backup if left is None else now)
