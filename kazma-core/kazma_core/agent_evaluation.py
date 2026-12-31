@@ -18,6 +18,12 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def case_source_kind(record: dict[str, Any]) -> Any:
+    """Return a case or result's source kind, or ``'unspecified'`` when absent."""
+    kind = record.get("source_kind")
+    return "unspecified" if kind is None else kind
+
+
 def validate_dataset(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Require explicit languages, provenance, holdout status and tool fixtures."""
     cases = document.get("cases")
@@ -177,7 +183,7 @@ async def evaluate_case(case: dict[str, Any], client: Any, *, model: str, system
         "id": case["id"], "language": case["language"], "split": case["split"],
         "group_id": case["group_id"], "case_sha256": fingerprint(case),
         "human_labeled": case["human_labeled"], "rubric": case["rubric"],
-        "source": case["source"], "source_kind": case.get("source_kind", "unspecified"),
+        "source": case["source"], "source_kind": case_source_kind(case),
         "label_reviewer": case.get("label_reviewer"),
         "answer": answer, "answer_sha256": fingerprint(answer), "attempted_tools": attempted,
         "fixture_calls": executed, "messages": messages, "llm_calls": usage,

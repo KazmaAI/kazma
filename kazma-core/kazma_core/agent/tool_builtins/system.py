@@ -330,10 +330,10 @@ def register_system_tools(registry: Any) -> None:
     @registry.register(
         description=(
             "Save a configuration setting to the persistent settings store. "
-            "Use this when the user asks to save, update, or configure a setting "
-            "(e.g. Telegram allowed users, Discord tokens, model preferences). "
-            "Common keys: connectors.telegram.allowed_users (comma-separated user IDs), "
-            "connectors.discord.allowed_users, agent.personality, agent.language. "
+            "Use this when the user asks to save or update an allowed setting "
+            "(for example personality, language, or max iterations). "
+            "Common keys: agent.personality, agent.language, agent.max_iterations. "
+            "Who may use Kazma, keys, and tokens are changed in Settings by the person. "
             "This tool requires user approval before applying changes."
         ),
         category="system",
