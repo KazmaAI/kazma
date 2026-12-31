@@ -209,14 +209,15 @@ _RE_AR_DIR = re.compile(r"(?<!\w)[وف]?قبل(?![ء-ي])")
 _RE_BEFORE_EVENT_EN = re.compile(
     r"\b(before|prior\s+to|ahead\s+of)\b", re.IGNORECASE
 )
-#: What follows a second length that is no part of the delay: "10 minutes before the call", "15 minutes of stretching".
-_RE_SECOND_OFFSET = re.compile(r"\s*+(?:before|prior to|ahead of|after|until|of|قبل|بعد|عقب)\b")
+#: A second length without its "and" can be the errand's: "in 2 hours 10 minutes walk", "بعد ساعة 10 دقايق رياضة".
+#: It is the delay's only where the delay clearly ends (folded): "to call Ali", "أكلم علي". Any other word leaves it alone.
 _RE_DELAY_ENDS = re.compile(r"\s*+(?:$|[.!?؟;؛])")
-#: Arabic says "ساعة و10 دقايق". Without its "and" a length can be the errand's: "بعد ساعة 10 دقايق رياضة".
-#: Before my own verb it is the delay's: "بعد ساعتين 30 دقيقة أكلم علي" (folded; never "اجتماع", "استراحه").
-_RE_DELAY_ENDS_AR = re.compile(
-    _RE_DELAY_ENDS.pattern + r"|\s*+(?:[,،]|(?:من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|ت?(?:ذكر|نبه)ي?ني)\b"
-    r"|(?:ان )?(?:ا(?!ل|\w{2,}ا\w\b)\w*[^\Wه]|ن(?:اخذ|ذهب|روح|دفع|شتري|تصل|حجز|زور|طلع|جدد|سوي|راجع|رسل|كلم))\b)")
+_RE_DELAY_ENDS_BEFORE = re.compile(
+    _RE_DELAY_ENDS.pattern + r"|\s*+(?:to|about|that|so|or so|please|pls|from now|later|remind|(?:can|could|would|will) you"
+    r"|i (?:need|have|want|must|should)|من ال(?:ان|حين)|لو سمحتي?|رجاء|بليز|تقريبا|بالضبط|ع?ل?شان|ت?(?:ذكر|نبه)ي?ني"
+    r"|(?:(?:ان|لازم) )?(?:اخذ|ناخذ|[ان](?:كلم|تصل|طلع|روح|ذهب|دفع|شتري|رسل|حجز|راجع|زور|جدد|سوي|نام|قوم|صلي|شرب|فتح|سكر|قفل"
+    r"|طفي|شغل|وقف|مشي|رجع|تاكد|شوف|شيك|نزل|حط|طلب|كتب|قرا|غسل|وصل|جيب|جهز|نظف|طبخ|حضر|تابع|سال|شحن|حول|طبع|لغي|لبس|ذاكر|درس)))\b")
+_SIDE_BY_SIDE = frozenset(("", "and", ", and", "و", "، و", ",", "،"))
 _RE_DAY_NUMBER = re.compile(r"\s*+\d++(?!\s*+(?:ساعه|ساعات|دقيقه|دقايق)\b)")
 
 
@@ -936,7 +937,12 @@ def _durations(text: str):
     forms = {"ساعه": "ساعة", "دقيقه": "دقيقة", "دقايق": "دقائق", "يوما": "يوم", "شهور": "اشهر"}
     for pattern in (_RE_AR_UNIT, _RE_N_UNITS_EN):
         previous, end, seconds, last = None, 0, 0.0, 0.0
-        for m in pattern.finditer(text):
+        found, ends, after, ending = list(pattern.finditer(text)), {}, len(text), (False, False)
+        for m in reversed(found):  # "1 day 2 hours 15 minutes to leave": what follows the last part decides for all.
+            on = text[m.end():after].strip() in _SIDE_BY_SIDE
+            ending = tuple(bool(p.match(text, m.end()) or on and e) for p, e in zip((_RE_DELAY_ENDS, _RE_DELAY_ENDS_BEFORE), ending))
+            ends[m], after = ending, m.start()
+        for m in found:
             num, unit = m.groups()
             if pattern is _RE_AR_UNIT:
                 if unit == "يوم" and not num and _RE_DAY_NUMBER.match(text, m.end()):
@@ -957,13 +963,7 @@ def _durations(text: str):
             part = count * size
             joint = text[end:m.start()].strip() if previous and size < last else None
             last = size
-            adjacent = joint in ("", ",", "،", ", and", "، و") and (num or count == 2) and not _RE_SECOND_OFFSET.match(text, m.end())
-            if adjacent and joint in (",", "،"):
-                adjacent = _RE_DELAY_ENDS.match(text, m.end())
-            elif adjacent and not joint:  # "a 10 minute walk" is one thing, not a part of the delay.
-                adjacent = (_RE_DELAY_ENDS_AR.match(text, m.end()) if pattern is _RE_AR_UNIT
-                            else count == 1 or unit not in ("minute", "hour", "day", "week", "month"))
-            if adjacent or joint in ("and", "و", "الا"):
+            if joint in ("and", "و", "الا") or joint in _SIDE_BY_SIDE and (num or count == 2) and ends[m][joint not in (",", "،")]:
                 seconds += -part if joint == "الا" else part
             else:
                 if previous:
@@ -1225,10 +1225,13 @@ _RE_MORE_CLOCK = re.compile(r"[:.]\d|(?:or|او|الا|past|fifteen|thirty|forty
 def _spoken_clock(text: str) -> str | None:
     """Give the resolver's ordinary clock reader the equivalent digits, including its AM/PM rules."""
     norm = normalize_digits(text)
-    match = _RE_CLOCK_PART_EN.search(norm) or _RE_CLOCK_MINUTES_AR.search(norm)
-    if not match:
-        return text
-    if match.re is _RE_CLOCK_MINUTES_AR and fold_for_search(match[3]) not in ("دقيقه", "دقايق"):
+    request = _RE_ASKED.search(norm)
+    asked = request.start() if request else 0
+    both = (_RE_CLOCK_PART_EN, _RE_CLOCK_MINUTES_AR)
+    match = next((m for at in (asked, 0) for p in both if (m := p.search(norm, at))), None)
+    if not match or (match.start() < asked and _has_clock(norm[asked:])):
+        return text  # "call Ali at half past 8, remind me tomorrow at 9": the request has its own clock.
+    if match.re is _RE_CLOCK_MINUTES_AR and (fold_for_search(match[3]) not in ("دقيقه", "دقايق") or match[2] in ("نص", "نصف", "ربع", "ثلث")):
         return text
     left, right = norm[:match.start()], norm[match.end():]
     if _RE_CLOCK_EN.search(left) or _RE_CLOCK_AR.search(left):
