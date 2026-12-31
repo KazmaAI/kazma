@@ -1062,6 +1062,7 @@ def register_memory_tools(registry: Any) -> None:
     def _mem_delete_entity(entity_id: str) -> str:
         import sqlite3
 
+        from kazma_core.memory.entity_resolution import preserve_merge_ledger
         from kazma_core.memory.schema_v2 import ensure_primary_schema
         from kazma_core.paths import primary_memory_db
         from kazma_core.safety.hitl import get_current_tenant_id
@@ -1069,6 +1070,7 @@ def register_memory_tools(registry: Any) -> None:
         eid = (entity_id or "").strip()
         if not eid:
             raise RefusedBeforeEffect("Error: entity_id required")
+        conn = None
         try:
             conn = sqlite3.connect(
                 primary_memory_db(), check_same_thread=False
@@ -1080,24 +1082,18 @@ def register_memory_tools(registry: Any) -> None:
             # agent, the owner's own names and the operator's flag.
             from kazma_core.memory.entity_protection import protection
 
+            conn.execute("BEGIN IMMEDIATE")
             if protection(conn, eid, tenant_id=tenant):
-                conn.close()
                 raise RefusedBeforeEffect(f"Error: refusing to delete protected entity '{eid}'")
             row = conn.execute(
                 "SELECT id, type, name FROM entities WHERE id=? AND tenant_id=?",
                 (eid, tenant),
             ).fetchone()
             if not row:
-                conn.close()
                 raise RefusedBeforeEffect(json.dumps(
                     {"ok": False, "error": "not_found", "entity_id": eid}
                 ))
-            try:
-                from kazma_core.memory.entity_resolution import preserve_merge_ledger
-
-                preserve_merge_ledger(conn, eid, tenant_id=tenant, reason="entity_delete")
-            except Exception:
-                logger.debug("[memory_delete_entity] merge-ledger archive skipped", exc_info=True)
+            preserve_merge_ledger(conn, eid, tenant_id=tenant)
             conn.execute(
                 "DELETE FROM entity_merges WHERE tenant_id=? AND (source_entity_id=? OR target_entity_id=?)",
                 (tenant, eid, eid),
@@ -1106,9 +1102,7 @@ def register_memory_tools(registry: Any) -> None:
                 "DELETE FROM entities WHERE id=? AND tenant_id=?",
                 (eid, tenant),
             )
-            conn.commit()
-            conn.close()
-            return json.dumps(
+            receipt = json.dumps(
                 {
                     "ok": True,
                     "deleted": eid,
@@ -1117,11 +1111,18 @@ def register_memory_tools(registry: Any) -> None:
                 },
                 ensure_ascii=False,
             )
+            conn.commit()
+            return receipt
         except RefusedBeforeEffect:
             raise
         except Exception as exc:
-            logger.warning("[memory_delete_entity] failed: %s", exc)
-            return f"Error: memory_delete_entity failed — {exc}"
+            logger.warning("[memory_delete_entity] failed: %s", type(exc).__name__)
+            return "Error: memory_delete_entity failed — nothing was removed."
+        finally:
+            if conn is not None:
+                if conn.in_transaction:
+                    conn.rollback()
+                conn.close()
     def _mem_purge_empty_entities(*, confirm: bool = False) -> str:
         """Delete entity shells that hold nothing (safe clutter).
 
