@@ -226,6 +226,25 @@ async def test_nothing_is_written_while_the_settings_are_away(machine, monkeypat
     assert await asyncio.to_thread(command_key._record, store) is None
 
 
+@pytest.mark.parametrize("odd", [{"name": "b", "command": ["runner"], "auth": "none"}, {"name": "b", "command": 5},
+                                 {"command": ["runner"]}], ids=["auth is a word", "command is a number", "no name"])
+async def test_an_entry_kazma_cannot_start_stops_no_other(machine, tmp_path, monkeypatch, odd):
+    from kazma_core.agent_runner import KazmaAgent
+    from kazma_core.mcp.manager import UnifiedToolExecutor
+
+    store, calls = machine
+    await asyncio.to_thread(store.delete, KEY)
+    listed = json.dumps([odd, dict(ARG, name=365)])
+    monkeypatch.setattr(store, "mcp_rows", lambda: {"mcp.servers": listed})
+    monkeypatch.setattr("kazma_core.mcp_servers_store._cs_read", {"mcp.servers": listed}.get)
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", lambda *args, **kwargs: None)
+    agent = KazmaAgent.__new__(KazmaAgent)
+    agent.config, agent.tools = SimpleNamespace(raw={}, config_path=tmp_path / "kazma.yaml"), UnifiedToolExecutor()
+    await agent.connect_mcp_servers()
+    assert [args for args, _ in calls] == [["--key", FAKE]]
+    assert await asyncio.to_thread(store.get, KEY) == {"365": command_key._stored_shape(ARG)}
+
+
 @pytest.mark.parametrize("written", [None, {}], ids=["never written", "written"])
 def test_kazma_yaml_and_an_import_give_no_yes(machine, written):
     store, _ = machine
