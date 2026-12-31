@@ -1952,7 +1952,7 @@ def _finish_move(container: str, url: str, hold: _MoveHold, *, no_env: bool, run
         _say(f"-> Container {container} stopped and kept (it will not start again by itself). It is the way "
              f"back; remove it with docker rm {container} (and its data volume) once you are sure.")
     else:
-        _say(f"The data is on the new server, but the old container {container} still runs. "
+        _say("The data is on the new server, but the old container is still running. "
              f"Stop it: docker stop {container}")
         if not hold.running:
             _say("Then start Kazma; it uses the new database.")
