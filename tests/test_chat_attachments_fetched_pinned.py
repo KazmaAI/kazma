@@ -243,9 +243,9 @@ def test_a_file_sent_on_discord_is_kept_with_its_bytes(tmp_path, monkeypatch, na
         {"id": "2", "filename": name, "content_type": mime, "url": "https://cdn.example/1"}]})
     received: list = []
     content = attachments.build_user_content(sent.text, sent.attachments, vision_capable=False, received=received)
-    [(path, shown, digest)] = received
+    [(path, shown, digest, plain)] = received
     assert Path(path).read_bytes() == data and shown == name and digest == hashlib.sha256(data).hexdigest()
-    assert path in content
+    assert path in content and plain is name.endswith(".txt")
 
 
 @pytest.mark.parametrize(("name", "mime"), [("contract.txt", "text/plain"), ("عقد.pdf", "application/pdf"), ("photo.png", "image/png")])
