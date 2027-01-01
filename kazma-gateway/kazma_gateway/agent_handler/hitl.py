@@ -908,8 +908,9 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]
     invisible characters shown as marks (2026-12). The user approves the
     stored text, not the model's memory: it has the budget of a call's
     arguments, and what does not fit is said and denied like theirs."""
-    from kazma_core.security.approval_args import visible_marks
+    from kazma_core.security.approval_args import redact_arguments, visible_marks
 
+    counted = any(isinstance(n, dict) and n.get("code") == "hidden_parts" for n in payload.get("card_notes") or ())
     lines: list[str] = []
     try:
         sources: list[dict[str, Any]] = []
@@ -924,9 +925,20 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]
                 continue
             lines.extend(say_key("gateway.hitl.proposal", lang,
                                  id=str(proposal.get("proposal_id", ""))).splitlines())
-            drafts = "\n".join(f"  • {item.get('id', '')}: {visible_marks(str(item.get('text') or ''))[0]}"
-                               for item in items if isinstance(item, dict))
-            lines.append(as_written(_clip_to_budget("x_post", drafts, budget, lang=lang)))
+            original, shown = [], []
+            for item in items:
+                if isinstance(item, dict):
+                    prefix = f"  • {item.get('id', '')}: "
+                    text = str(item.get("text") or "")
+                    original.append(prefix + visible_marks(text)[0])
+                    if counted:
+                        shown.append(prefix + visible_marks(redact_arguments("x_post", text))[0])
+            # The original length decides whether the draft was cut, even if a mask makes it fit.
+            clipped = _clip_to_budget("x_post", "\n".join(original), budget, lang=lang)
+            if counted:
+                masked = "\n".join(shown)
+                clipped = masked[:budget] + clipped[budget:] if _CLIP_MARK in clipped else masked
+            lines.append(as_written(clipped))
         if lines:
             lines.append("")
     except Exception:

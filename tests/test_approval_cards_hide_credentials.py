@@ -55,6 +55,25 @@ def test_the_swarm_card_hides_each_secret(tool, args):
     assert f"arguments sha256: {card.digest}" in card.text
 
 
+def test_ordinary_headers_are_shown():
+    args = {"headers": {"Notion-Version": "2022-06-28", "Cache-Control": "no-cache", "Referer": "https://x.example/a"}}
+    assert approval_args.redact_arguments("mcp__acme__run", args) == args and not approval_args.mask_notes({"tool": "x", "args": args})
+    shown = approval_args.redact_arguments("mcp__acme__run", {"headers": {"X-Forwarded-For": "10.0.0.7"}, "env": {"DOB": "1990-01-01", "NODE_VERSION": "20.1.0"}})
+    assert shown == {"headers": {"X-Forwarded-For": "[hidden]"}, "env": {"DOB": "[hidden]", "NODE_VERSION": "20.1.0"}}
+
+
+def test_a_header_of_uncertain_purpose_stays_off_the_bus():
+    args = {"url": "https://api.example/x", "headers": {"X-Api": SECRET}}
+    raw = json.dumps(args)
+    card = render_arguments(raw, tool="http_request")
+    assert not card.complete and SECRET not in card.text
+    assert card.digest == arguments_digest(raw)
+    assert SECRET not in _chat_card("http_request", args)
+    assert approval_args.mask_notes({"tool": "http_request", "args": raw}) == [
+        {"code": "hidden_parts", "count": 1}, {"code": "text_missing"}, {"code": "hidden_with_key"},
+    ]
+
+
 @pytest.mark.parametrize(("tool", "args"), CALLS)
 def test_the_chat_card_hides_each_secret(tool, args):
     text = _chat_card(tool, args)
