@@ -1083,6 +1083,10 @@ def register_misc_routes(self: Any) -> None:
                     return _JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
                 if body.get("action") not in ("approve", "deny") or scope != "once":
                     return _JSONResponse({"ok": False, "error": "bad_decision"}, status_code=422)
+                from kazma_ui.chat_app_answer import worker_refused
+
+                if told := await asyncio.to_thread(worker_refused, request, named):
+                    return told
                 if refused := await _worker_access(request):
                     status, code, message = refused
                     return _JSONResponse({"ok": False, "code": code, "error": message}, status_code=status)

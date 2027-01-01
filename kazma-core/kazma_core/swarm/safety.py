@@ -618,7 +618,7 @@ class SafetyMiddleware:
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
             asker=_asking_account(), one_time=always_ask or not tid,
-            fallback_card=details,
+            fallback_card={**details, "thread": thread},
         )
         row: dict[str, Any] = {"status": "cancelled"}
         _lang = details["card_lang"]

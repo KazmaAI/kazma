@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 def app_of(thread_id: str, state: Any = None) -> str:
     """The chat app the turn *state* came from, by its own routing; with none, the one whose person owns *thread_id*;
-    "" for the web's. Raises when the owner cannot be read. Blocking."""
+    "" for the web's. A turn typed on the web is the web's in a chat app's chat too: its card is asked and answered
+    there. Raises when the owner cannot be read. Blocking."""
     from kazma_core.sessions.directory import thread_owner
 
     routing = (getattr(state, "values", None) or {}).get("_gateway") or {}
@@ -79,6 +80,33 @@ async def refused_mid_turn(request: Request, thread_id: str, graph: Any, card: d
     """:func:`refusal` for *card*, a question a running turn asks without a pause. Raises when its chat cannot be read."""
     app = await _app_now(thread_id, graph)
     return await asyncio.to_thread(refusal, request, thread_id, app, ("", card)) if app else None
+
+
+def worker_refused(request: Request, gate_id: str) -> JSONResponse | None:
+    """:func:`refusal` for a worker's card *gate_id* that a chat app's chat asked. None for one that belongs to no chat
+    app or is sent to none (Spaces: a member's stays in its space, for who asked), and for another space's, which its
+    road does not find. What cannot be read is a refusal. Blocking."""
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.safety.hitl_gates import gate_for, gate_registry_enabled
+    from kazma_core.spaces.identity import IdentityUnavailable
+    from kazma_core.swarm import shared_approvals
+    from kazma_core.swarm.single_operator import for_the_owner
+    from kazma_ui.i18n import current_language, t
+    from kazma_ui.swarm_panel.routes_approvals import _not_this_spaces
+
+    try:
+        asked = shared_approvals.get(gate_id) or {}
+        gate = gate_for(gate_id) if gate_registry_enabled() else None
+        thread_id = str(asked.get("thread") or getattr(gate, "thread_id", ""))
+        app = app_of(thread_id)
+        if (not app or _not_this_spaces(asked)
+                or not for_the_owner(str(asked.get("space") or ""), str(asked.get("asker") or "") or None)):
+            return None
+    except (*store_errors(), IdentityUnavailable):
+        logger.warning("[HITL] whose chat asked for %s could not be read", gate_id, exc_info=True)
+        return JSONResponse({"ok": False, "status": "refused", "reason": "unavailable",
+                             "error": t("chat.card_read_retry", current_language())}, status_code=503)
+    return refusal(request, thread_id, app, (gate_id, {"asker": asked.get("asker"), "tool": asked.get("tool")}))
 
 
 async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "/yolo") -> str:
