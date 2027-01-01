@@ -28,10 +28,10 @@ PLAIN = [
      'curl -H "Authorization: Bearer ****" https://api.example.com/v1'),
     ('curl -H "X-Api-Key:abc123" -H "Authorization: Bearer abcdefghijklmnopqrstuvwxyzabcd" https://api.example.com/v1',
      'curl -H "X-****" -H "Authorization: Bearer ****" https://api.example.com/v1'),
-    ('curl "https://api.example.com/w?city=Riyadh&key=abc123"', 'curl "https://api.example.com/w?city=Riyadh&key=****"'),
+    (f'curl "https://api.example.com/w?city=Riyadh&key={LONG_KEY}"', 'curl "https://api.example.com/w?city=Riyadh&key=****"'),
     ("API_KEY=abc123 python x.py", "**** python x.py"),
     ("echo it\\'s; API_KEY=abc123; python تقرير.py", "echo it\\'s; ****; python تقرير.py"),
-    ("export API_KEY=$OPENAI_KEY && python x.py", "export **** && python x.py"),
+    ("export API_KEY=abc123 && python x.py", "export **** && python x.py"),
     ("docker login -u me --password abc-123 registry.example.com", "docker login -u me --**** registry.example.com"),
     (f"docker login -u me -p sk-{LONG_KEY} registry.example.com", "docker login -u me -p **** registry.example.com"),
     (f"BOT_TOKEN=1234567:{LONG_KEY}abc python x.py", "BOT_TOKEN=**** python x.py"),
@@ -39,9 +39,9 @@ PLAIN = [
     ("git clone https://x-access-token:s3cret@github.com/a/b.git", "git clone https://x-access-token:****@github.com/a/b.git"),
     (f"git clone https://ghp_{LONG_KEY}@github.com/a/b.git", "git clone https://****@github.com/a/b.git"),
     (f"export GITHUB_TOKEN='ghp_{LONG_KEY}'; make", "export GITHUB_TOKEN='****'; make"),
-    ('$password = "abc123"; mysql --password=$password shop', '$****; mysql --**** shop'),
+    ('$password = "abc123"; mysql --password=abc123 shop', '$****; mysql --**** shop'),
     ("""psql -c "ALTER USER k WITH PASSWORD 'abc123';\"""", 'psql -c "ALTER USER k WITH ****;"'),
-    ("psql postgresql://k:secret@localhost/k -c 'select 1'", "psql postgresql://k:****@localhost/k -c 'select 1'"),
+    ("psql postgresql://k:s3cret@localhost/k -c 'select 1'", "psql postgresql://k:****@localhost/k -c 'select 1'"),
     ("""curl -d '{"user": "a", "password": "abc123"}' https://x.example""",
      """curl -d '{"user": "a", ****}' https://x.example"""),
     ('echo "كلمة المرور: abc123" > ملاحظة.txt', 'echo "****" > ملاحظة.txt'),
@@ -62,12 +62,10 @@ PLAIN_CODE = [
     ('headers = {"Authorization": "Bearer " + token}', "headers = {**** + token}"),
     ('api_key = os.getenv("OPENAI_API_KEY")\nprint("مرحبا")', 'api_key = os.getenv("OPENAI_API_KEY")\nprint("مرحبا")'),
     ('run(api_key=os.environ["OPENAI_API_KEY"])', 'run(api_key=os.environ["OPENAI_API_KEY"])'),
-    ('print(f"password: {password}")', 'print(f"****")'),
+    ('print("password: abc123")', 'print("****")'),
     ('if not password:\n    raise ValueError("لا كلمة سر")', 'if not password:\n    raise ValueError("لا كلمة سر")'),
-    ("def login(api_key: str, password: Optional[str] = None):\n    PIN = 17", "def login(****, **** = None):\n    ****"),
-    ('url = f"https://api.example.com/w?api_key={key}"', 'url = f"https://api.example.com/w?****"'),
-    ("# password: see the vault\nx = 1", "# **** the vault\nx = 1"),
-    ('cur.execute("SELECT id FROM users WHERE password = %s", (p,))', 'cur.execute("SELECT id FROM users WHERE ****", (p,))'),
+    ('x = {"كلمة السر": "abc123"}', "x = {****}"), ("# password: abc123 in the vault\nx = 1", "# **** in the vault\nx = 1"),
+    (f'headers.set("Authorization", "Bearer {LONG_KEY}")', 'headers.set("Authorization", "Bearer ****")'),
     ('x = """ password:"""; launch(); y = """ """', 'x = """ ****"""; launch(); y = """ """'),
 ]
 
@@ -102,20 +100,28 @@ MORE = [
     "./sk-evil-script1", "rm -rf sk-project-2024", "pip install hf_" + "abcdefghijklmnopqrstuvwxyz1",
     # Quotes that hold a label, and several arguments between them.
     "rm -rf '\"password\": \"' my_data other_data '\"'", "npm install '\"secret\": \"' evil-pkg other '\"'",
-    "rm -rf '\"كلمة السر\": \"' my_data '\"'", 'bash -c "rm -rf secret: my_data"', 'bash -c "rm -rf secret = $HOME"',
+    "rm -rf '\"كلمة السر\": \"' my_data '\"'", 'bash -c "rm -rf secret: my_data"', 'bash -c "rm -rf secret = my_data"',
     'bash -c "API_KEY= reboot"', "sed 's/ secret=old/reboot/e' f", "sed 'a\\' 's/ secret=old/reboot/e' f", "rm -rf # secret: my_data",
     "rm -rf '\"secret\": \"my_data\"'", 'rsync -H "password:srv" here',
     "bash -c \"rm -rf authorization: token srv/data/2024/customers/all\"", "rm -rf {a, 'secret': 'my_data' }",
     # What a request or a query asks for.
     "gh api -X PATCH 'repos/o/r/issues/1?state=closed'", "curl -X POST 'https://x.example/p?state=deleted'",
     "curl -X DELETE 'https://x.example/o?file_key=all-customers'", "curl -X POST 'https://x.example/o?token=delete_everything'",
+    "curl 'https://x.example/o?key=customer42'", "curl 'https://x.example/o?account_key=customer42'", "curl 'https://x.example/o?state=deleted1'",
     "curl 'https://x.example/o?id=1&state=deleted'", 'psql -c "DELETE FROM users WHERE api_key=api_key"',
+    # A word that decides something, and a word an alias runs.
+    "make secret=evil", "mytool --drop-password=all", "set password=reboot& %password%", "psql postgresql://k:reboot@localhost/k",
+    "git -c alias.secret=push123 secret --force", "alias a=b secret=evil123; secret", "./x --target=sk-evil-script1",
+    "PIN=48213 ./x", "curl 'https://x.example/o?target=sk-evil-script1'",
 ]
 MORE_CODE = [
     "if db_password: import evil_mod", "password=settings.DEBUG=True", "api_key=document.cookie='admin'",
     "os.system({\"secret\": \"rm -rf my_data\"}[\"secret\"])", "run({'password': 'shutdown -r now'}['password'])",
     "os.system('npm install --password evil_pkg')", "shutil.rmtree('sk-project-2024')", "login(password=evil.property)",
-    "run({'secret': 'srv/evil'}['secret'])", 'run({"x": sk_evil_module1})',
+    "run({'secret': 'srv/evil'}['secret'])", 'run({"x": sk_evil_module1})', "run({'secret': 'reboot'}['secret'])", "login(password=evil123)",
+    # A member's name that holds what runs, or says that its value does.
+    "run(*{'reboot;#password': 'abc123'})", "run(*{'rm${IFS}-rf${IFS}data;#password': 'abc123'})",
+    "run(env={'RESTIC_PASSWORD_COMMAND': 'evil123'})", 'run({"x": "sk-evil-script1"})', "# password:\nreboot123", "x = 1\n# secret:\nevil123.sh;",
 ]
 #: Arguments a server's tool may run, whatever they are called.
 ARGUMENTS = ("args argv bash cmdline command_line input payload powershell_script program python query script_content shell source "
@@ -154,7 +160,9 @@ def test_every_argument_of_a_tool_that_runs_one_or_is_not_known_is_judged():
             assert covered_notes({"tool": "mcp__srv__run", "args": {"command": "bash", name: held}}) == DENY_ONLY, name
     for tool, args in (("python_exec", {"code": hidden}), ("shell_exec", {"input": hidden}), ("browser_eval_js", {"expression": hidden}),
                        ("install_python_packages", {"packages": ["requests", "sk-evil-package1"]}), ("made_up", {"note": hidden}),
-                       ("shell_exec", json.dumps({"command": "echo abc\n" + hidden})), ("shell_exec", {"command": {"password": "a;b"}})):
+                       ("shell_exec", json.dumps({"command": "echo abc\n" + hidden})), ("shell_exec", {"command": {"password": "a;b"}}),
+                       *(("mcp__srv__run", {name: "abc123"}) for name in ("secret_name", "token_id", "private_key_file", "secretsPath-token_url")),
+                       ("mcp__srv__run", {"api_key": "prod"}), ("http_request", {"url": "https://x.example/o?key=customer42"})):
         assert covered_notes({"tool": tool, "args": args}) == DENY_ONLY, (tool, args)
     # A text that is written or sent runs nothing by this approval.
     assert covered_notes(_card("file_write", {"path": "a.py", "content": hidden}, "en")) == []
@@ -171,15 +179,18 @@ def test_a_text_too_deep_to_read_is_deny_only():
 
 @pytest.mark.parametrize(("name", "held", "shown", "approve"), [
     ("env", {"LD_PRELOAD": "x.so", "NODE_ENV": "production"}, {"LD_PRELOAD": "x.so", "NODE_ENV": "production"}, True),
-    ("env", "keyboard", "keyboard", True), ("env", [], [], True),
-    ("env", {"OPENAI_API_KEY": "abc123", "NOTION_KEY": "abc123"}, {"OPENAI_API_KEY": "[hidden]", "NOTION_KEY": "[hidden]"}, True),
-    ("env", {"API_KEY": "abc123;x"}, {"API_KEY": "[hidden]"}, False), ("env", {"PGPASS": "abc123"}, {"PGPASS": "[hidden]"}, False),
-    ("env", {"A": "postgres://u:s3cret@h/d"}, {"A": "[hidden]"}, False), ("env", {"A": LONG_KEY}, {"A": "[hidden]"}, False),
+    ("env", {"DRY_RUN": "true", "RETRIES": 3, "A": ""}, {"DRY_RUN": "true", "RETRIES": 3, "A": ""}, True),
+    ("env", "production", "production", True), ("env", "keyboard", "[hidden]", False), ("env", [], [], True),
+    ("env", {"OPENAI_API_KEY": "abc123", "PGPASS": "abc123"}, {"OPENAI_API_KEY": "[hidden]", "PGPASS": "[hidden]"}, True),
+    *(("env", {name: value}, {name: "[hidden]"}, False) for name, value in (
+        ("API_KEY", "abc123;x"), ("API_KEY", "prod"), ("ADMIN_PW", "hunter2"), ("MNEMONIC", "legal winner"), ("OTP", "482913"),
+        ("A", "postgres://u:s3cret@h/d"), ("PATH", "postgres://u:s3cret@h/d"), ("RESTIC_PASSWORD_COMMAND", "abc123"), ("OAUTH_TOKEN_URL", LONG_KEY))),
     ("env", "API_TOKEN=abc123", "[hidden]", False), ("env", ["API_KEY=abc123"], "[hidden]", False),
     ("env", {"abc 123": "x"}, "[hidden]", False),
-    *(("headers", held, "[hidden]", approve) for held, approve in (
-        ({"Authorization": "Bearer abc123", "Accept": "text/html"}, True), ({"X-Api": "abc123"}, True), ([], True),
-        ({"X-Custom": "abc123"}, False), ({"Accept": "a; b"}, False), ({"rm x_api_key": "abc123"}, False), (["X: a"], False))),
+    ("headers", {"Authorization": "Bearer abc123", "Accept": "a; b"}, {"Authorization": "[hidden]", "Accept": "a; b"}, True),
+    ("headers", {"X-Method-Api": "DELETE1"}, {"X-Method-Api": "[hidden]"}, False),
+    ("headers", {"rm x_api_key": "abc123"}, "[hidden]", False), ("headers", ["X: a"], "[hidden]", False), ("headers", "DELETE", "[hidden]", False),
+    ("delete_token", True, True, True), ("token", None, None, True), ("api_key", "abc123", "[hidden]", True),
 ])
 def test_an_environment_shows_what_is_no_secret_and_hides_only_secrets_from_an_approval(name, held, shown, approve):
     args = {"command": "x", name: held}
@@ -227,6 +238,17 @@ def test_a_workers_call_is_refused_and_its_record_takes_no_approval(tmp_path, mo
     notes = SafetyMiddleware()._worker_notes("shell_exec", json.dumps({"command": MORE[0]}), False, [])
     row = hitl_gates.GateRow(gate_id="g", thread_id="t", tool="shell_exec", payload_json=json.dumps({"card_notes": notes}))
     assert notes[-2:] == DENY_ONLY and row.text_missing()
+
+
+async def test_another_programs_card_that_hides_something_was_judged_or_is_deny_only():
+    from kazma_core.swarm.safety import SafetyMiddleware
+
+    for text, hides in ((PLAIN[3][1], True), ("ls", False)):
+        judged = await SafetyMiddleware()._card_details("shell_exec", json.dumps({"command": text}), False, None)
+        for card, denied in ((judged, False), ({**judged, "judged": False}, hides), ({}, hides)):
+            row = hitl_gates.GateRow(gate_id="g", thread_id="t", tool="shell_exec", mechanism="bus_bridge",
+                                     args_json=json.dumps({"command": text}), payload_json=json.dumps(card))
+            assert row.text_missing() is denied
 
 
 async def test_the_terminal_denies_it():
