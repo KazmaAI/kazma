@@ -835,6 +835,9 @@ class _Planner:
     def _opens(self, ref: str) -> bool:
         return bool(self.vault_has(ref[len("vault://"):]))
 
+    def _does_not_open(self, value: Any) -> bool:
+        return isinstance(value, str) and is_vault_ref(value) and self.vault_has(value.strip()[len("vault://"):]) is None
+
     def _held_elsewhere(self, name: str, place: str) -> bool:
         """The vault holds the key *name* for another address than *place*, also where it can't open the key now."""
         return self.vault_has(name) is not False and self.remembered(name) != place
@@ -1143,8 +1146,8 @@ class _Planner:
                 one, other = (str(rows.get(f"{parent}.api_key_env") or "KAZMA_EMBED_API_KEY").strip() for rows in (held, after))
                 same = place == group_place(settings, held.get)
                 known = [self.remembered(f"cfg:{prefix}{key}") == place for key in keys]
-                held_elsewhere = any(self._held_elsewhere(f"cfg:{prefix}{key}", place) or self._holds_key(held.get(key))
-                                     and not match for key, match in zip(keys, known))
+                held_elsewhere = any(not match and (self._holds_key(held.get(key)) or self._does_not_open(held.get(key)))
+                                     for key, match in zip(keys, known))
                 blocked = one != other or not (same or own) and (held_elsewhere or variables and not any(known))
                 if blocked:
                     said = _leads_elsewhere(leads if one == other else other)

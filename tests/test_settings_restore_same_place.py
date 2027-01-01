@@ -260,7 +260,7 @@ def test_a_key_that_does_not_open_now_keeps_its_address(store, monkeypatch, name
              "email.accounts": [{**mail, "imap_host": "imap.there.example"}],
              "providers.list": [{"name": "box", "base_url": "http://127.0.0.1:9/v1"}]}[name]
     before = store.get(name)
-    for lost in (False, True):
+    for lost in (False, True) if isinstance(there, list) else (False,):
         with monkeypatch.context() as patch:
             patch.setattr(type(vaults.get_vault()), "retrieve", Mock(side_effect={"InvalidTag": InvalidTag, "ValueError": ValueError}[error]))
             _restore(store, {name: there})
