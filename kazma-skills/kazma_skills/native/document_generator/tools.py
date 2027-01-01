@@ -118,12 +118,17 @@ async def _keep_with_research(result: Any, title: str, kind: str, markdown: Any)
     return "\n  Research page: kept as the finished paper of this turn's research run."
 
 
-def _output(result: Any, label: str, how: str = "finished") -> str:
+async def _note(result: Any, how: str = "finished", *inputs: Any) -> None:
+    """Note the document for the chat, and the files (or their digests) it was made from."""
+    path = result.data.export_path if result.data is not None else None
+    await asyncio.to_thread(note_made, path, how, *inputs)
+
+
+def _output(result: Any, label: str) -> str:
     if not result.ok:
         raise KnownEffectError(_not_produced(result, label))
     artifact = result.data
     path = artifact.export_path if artifact is not None else None
-    note_made(path, how)
     return (
         f"{label} generated successfully.\n"
         f"  Artifact: {result.artifact_id}\n"
@@ -378,7 +383,8 @@ async def generate_pdf(
             # file: a correctable error, not an unknown effect.
             raise KnownEffectError(f"{_err} (incomplete file: {_path})")
     _note_generated("pdf", payload, result, images.digests)
-    answer = await asyncio.to_thread(_output, result, "PDF")
+    answer = _output(result, "PDF")
+    await _note(result, "finished", source_md, *images.digests)
     return answer + await _keep_with_research(result, title, "pdf", source_md)
 
 
@@ -436,7 +442,8 @@ async def generate_docx(
         if not result.ok:
             result = dataclasses.replace(result, message=images.explain(result.message))
     _note_generated("docx", payload, result, images.digests)
-    answer = await asyncio.to_thread(_output, result, "DOCX")
+    answer = _output(result, "DOCX")
+    await _note(result, "finished", source_md, *images.digests)
     return answer + await _keep_with_research(result, title, "docx", source_md)
 
 
@@ -452,7 +459,9 @@ async def generate_xlsx(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await asyncio.to_thread(_output, result, "XLSX")
+    answer = _output(result, "XLSX")
+    await _note(result)
+    return answer
 
 
 async def generate_markdown_doc(
@@ -467,4 +476,6 @@ async def generate_markdown_doc(
         export_dir=_doc_dir(),
         **_scope(),
     )
-    return await asyncio.to_thread(_output, result, "Markdown", "written")
+    answer = _output(result, "Markdown")
+    await _note(result, "written")
+    return answer

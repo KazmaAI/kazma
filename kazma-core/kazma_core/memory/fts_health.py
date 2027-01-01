@@ -44,9 +44,11 @@ def condition(conn: sqlite3.Connection) -> str:
     kinds = [(row[1], row[2]) for row in conn.execute("PRAGMA table_list") if row[0] == "main"]
     if not kinds:
         raise sqlite3.NotSupportedError("this SQLite does not say which table is damaged")
+    if not (said := complaints(conn, "(100000)")):
+        raise sqlite3.OperationalError("the second look finds nothing wrong")  # a read failed for a moment
     # An index that shares a page with a real table is no INDEX: its rebuild would empty that table.
     twice = "SELECT 1 FROM sqlite_master WHERE rootpage > 0 GROUP BY rootpage HAVING COUNT(*) > 1"
-    shared = any(conn.execute(twice)) or any("reference to page" in said for said in complaints(conn, "(100000)"))
+    shared = any(conn.execute(twice)) or any("reference to page" in line for line in said)
     if shared or any(complaints(conn, f'("{name}")') for name, kind in kinds if kind == "table"):
         return DAMAGED
     index = [said for name, kind in kinds if kind in ("virtual", "shadow") for said in complaints(conn, f'("{name}")')]

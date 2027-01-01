@@ -398,14 +398,16 @@ async def email_analyze(
         subject = ""
         from_addr = ""
         body = raw_text or ""
-        mode = await asyncio.to_thread(resolve_provider, provider, account or None)
+        mode = "pasted text"
         if mail_id:
             backend = await asyncio.to_thread(get_backend, provider, account or None)
-            mode = getattr(backend, "name", mode)
+            mode = backend.name
             msg = await backend.get_message(mail_id)
             subject = msg.subject
             from_addr = msg.from_addr
             body = msg.body
+        elif (provider or "").strip().lower() not in ("", "auto") or (account or "").strip():
+            await asyncio.to_thread(resolve_provider, provider, account or None)
         if not body and not subject:
             return "Error: provide message_id or raw_text."
         data = await analyze_email_text(

@@ -55,7 +55,7 @@ Yes. `kazma ask "…"` runs the LangGraph supervisor in-process (no uvicorn). To
 
 ### How do I connect Gmail or Microsoft email?
 
-See [Email integration](email-integration). Sandbox works with no setup.
+See [Email integration](email-integration). With no mailbox connected Kazma says so; the practice sandbox answers only when you ask for it by name.
 
 **Settings → Email** (`/settings?tab=email`) has a mode switcher per provider: **OAuth | IMAP | POP**.
 

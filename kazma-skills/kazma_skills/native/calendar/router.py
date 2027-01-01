@@ -1,14 +1,13 @@
 """Calendar backend router — vault-backed credential resolution.
 
-Sandbox is the auto fallback when *no* real account is connected.
-An explicit ``provider=google`` / ``provider=outlook`` NEVER silently
-falls back to sandbox — that was the 2026-09-08 lie
-(``Calendar: sandbox, No events found`` after Gmail reconnect).
+Only a named or default sandbox selects the practice calendar.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 from kazma_skills.native.email_manager.credentials import account_env
 
@@ -18,9 +17,15 @@ logger = logging.getLogger(__name__)
 #: every space was one calendar every space read and wrote (Spaces S1-17).
 _sandbox_instances: dict[str, Any] = {}
 
+CALENDAR_NOT_CONNECTED = (
+    "No calendar is connected, so nothing was read or changed. Tell the person: "
+    "Settings → Email → Connect with Google or Microsoft and allow calendar access. "
+    "Use the practice calendar (provider=sandbox) only on request. Practice events "
+    "stay in this Kazma and nobody is invited."
+)
 GOOGLE_NOT_CONNECTED = (
     "Google Calendar is not connected. Settings → Email → Connect with Google "
-    "(Calendar scope is included) or Connect Google Calendar. Enable the Google "
+    "and allow calendar access or Connect Google Calendar. Enable the Google "
     "Calendar API in the Cloud project. Gmail-only tokens cannot list events."
 )
 OUTLOOK_NOT_CONNECTED = (
@@ -31,7 +36,7 @@ OUTLOOK_NOT_CONNECTED = (
 
 
 class CalendarNotConnectedError(RuntimeError):
-    """Raised when an explicit provider is requested but has no credentials."""
+    """Raised when no calendar is connected or the named provider lacks credentials."""
 
     def __init__(self, provider: str, hint: str) -> None:
         super().__init__(hint)
@@ -40,7 +45,7 @@ class CalendarNotConnectedError(RuntimeError):
 
 
 def detect_available_provider() -> str:
-    """Return first credentialed provider, else sandbox."""
+    """Return first credentialed provider, else empty string."""
     from kazma_skills.native.calendar.credentials import (
         google_connected,
         microsoft_connected,
@@ -50,7 +55,7 @@ def detect_available_provider() -> str:
         return "google"
     if microsoft_connected():
         return "outlook"
-    return "sandbox"
+    return ""
 
 
 _MICROSOFT_ALIASES = frozenset({"microsoft", "microsoft_graph", "ms", "graph"})
@@ -67,7 +72,10 @@ def _requested_provider(provider: str | None = None) -> str:
 
 def _resolve_requested(requested: str) -> str:
     if requested in ("", "auto"):
-        return detect_available_provider()
+        found = detect_available_provider()
+        if not found:
+            raise CalendarNotConnectedError("calendar", CALENDAR_NOT_CONNECTED)
+        return found
     if requested in _MICROSOFT_ALIASES:
         return "outlook"
     if requested in _KNOWN_PROVIDERS:
@@ -95,9 +103,9 @@ def _account_backend(account: str) -> Any:
     except LookupError as exc:
         raise CalendarNotConnectedError(account, str(exc)) from None
     if target == "gmail":
-        return get_backend("google")
+        return select_backend("google")
     if target == "microsoft":
-        return get_backend("outlook")
+        return select_backend("outlook")
     if not target.startswith("account:"):
         raise CalendarNotConnectedError(
             account, f"{account} is a mailbox with no calendar Kazma can use."
@@ -110,14 +118,14 @@ def _account_backend(account: str) -> Any:
     if cal["kind"] == "gmail":
         from kazma_skills.native.calendar.backends.google_calendar import GoogleCalendarBackend
 
-        return GoogleCalendarBackend(
+        return partial(GoogleCalendarBackend,
             cal["access"] or "pending_refresh", refresh_token=cal["refresh"], account_alias=alias
         )
 
     from kazma_skills.native.calendar.backends.outlook_calendar import OutlookCalendarBackend
     from kazma_skills.native.email_manager.credentials import cred
 
-    return OutlookCalendarBackend(
+    return partial(OutlookCalendarBackend,
         cal["access"] or "pending_refresh",
         refresh_token=cal["refresh"],
         client_id=cred("EMAIL_MS_CLIENT_ID", "email.microsoft.client_id"),
@@ -128,22 +136,14 @@ def _account_backend(account: str) -> Any:
 
 
 def get_backend(provider: str | None = None, account: str | None = None) -> Any:
-    """Return a calendar backend. Explicit providers fail closed.
+    return select_backend(provider, account)()
 
-    *account* (a mail account's name or address) picks that account's
-    calendar and wins over *provider*.
 
-    A provider named by ``KAZMA_CALENDAR_PROVIDER`` is as explicit as one
-    passed in: judged from the argument alone, ``KAZMA_CALENDAR_PROVIDER=google``
-    with no Google token quietly answered from the sandbox — the "Calendar:
-    sandbox, No events found" shape of the 2026-09-08 incident (AGENTS.md §34).
-    """
-
+def select_backend(provider: str | None = None, account: str | None = None) -> Callable[[], Any]:
+    """Validate the choice and defer construction until execution."""
     if account and str(account).strip():
         return _account_backend(str(account).strip())
-    requested = _requested_provider(provider)
-    explicit = requested not in ("", "auto")
-    name = _resolve_requested(requested)
+    name = resolve_provider(provider)
 
     if name == "google":
         from kazma_skills.native.calendar.credentials import (
@@ -158,13 +158,11 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
                 GoogleCalendarBackend,
             )
 
-            return GoogleCalendarBackend(
+            return partial(GoogleCalendarBackend,
                 token or "pending_refresh", refresh_token=refresh
             )
         logger.info("[calendar] google requested but no token")
-        if explicit:
-            raise CalendarNotConnectedError("google", GOOGLE_NOT_CONNECTED)
-        name = "sandbox"
+        raise CalendarNotConnectedError("google", GOOGLE_NOT_CONNECTED)
 
     if name == "outlook":
         from kazma_skills.native.calendar.credentials import (
@@ -180,7 +178,7 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
                 OutlookCalendarBackend,
             )
 
-            return OutlookCalendarBackend(
+            return partial(OutlookCalendarBackend,
                 token or "pending_refresh",
                 refresh_token=refresh,
                 client_id=cred("EMAIL_MS_CLIENT_ID", "email.microsoft.client_id"),
@@ -188,10 +186,12 @@ def get_backend(provider: str | None = None, account: str | None = None) -> Any:
                 tenant_id=cred("EMAIL_MS_TENANT_ID", "") or "common",
             )
         logger.info("[calendar] outlook requested but no token")
-        if explicit:
-            raise CalendarNotConnectedError("outlook", OUTLOOK_NOT_CONNECTED)
-        name = "sandbox"
+        raise CalendarNotConnectedError("outlook", OUTLOOK_NOT_CONNECTED)
 
+    return _practice_calendar
+
+
+def _practice_calendar() -> Any:
     from kazma_core.spaces.connected_accounts import connected_space
     from kazma_skills.native.calendar.backends.sandbox import SandboxBackend
 
