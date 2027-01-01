@@ -7529,7 +7529,7 @@
         if (res.status >= 400 && !(acceptedView && ['approved', 'denied'].includes(acceptedView.state))
             && !res.body.running && res.body.hitl_state !== 'inflight' && res.body.hitl_state !== 'approved') {
           var failure = window.kazmaT('chat.approval_failed', 'Approval failed');
-          if (['missing', 'unavailable', 'text_missing'].includes(res.body.reason)) failure = res.body.error;
+          if (['missing', 'unavailable', 'text_missing', 'not_run'].includes(res.body.reason)) failure = res.body.error;
           if (typeof window.showToast === 'function') window.showToast(failure, 'error', 8000);
           else setCardState('error', failure);
         }
@@ -7592,6 +7592,7 @@
           gate_id: data.gate_id || '',
         });
         if (res.body && res.body.yolo_workers) showYoloWorkers(res.body.yolo_workers);
+        if (res.body && res.body.note && KS.toast) KS.toast(res.body.note, 'warning', 8000);
         if (scope === 'yolo' && KS.toast) {
           KS.toast((ti('yolo_session_on', 'YOLO on for this session \u2014 danger tools auto-approved') + ' ' +
             (res.body && res.body.yolo_note || '')).trim(), 'warning', 4000);

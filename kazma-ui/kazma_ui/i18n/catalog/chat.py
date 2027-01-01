@@ -61,10 +61,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Asked in {app}. An answer here is for this one call, and the task goes on in {app}.",
     },
     "chat.answer_in_chat_app": {
-        "ar": "لم يُتخذ أي قرار. أجب عن هذا الطلب في {app}. "
-              "لا يجيب عنه هنا إلا مالك كاظمه بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة)، ولمحادثته هو في {app}.",
-        "en": "Nothing was decided. Answer this in {app}. Only Kazma's owner answers it here, signed in "
-              "(with the second step, if it is on), and only for their own {app} chat.",
+        "ar": "لم يُتخذ أي قرار. أجب عن هذا الطلب في {app}. لا يجيب عنه هنا إلا مالك كاظمه، ولمحادثته هو في {app}، "
+              "أو من اختير للموافقة عنه، بعد تسجيل الدخول (بالخطوة الثانية إن كانت مفعّلة).",
+        "en": "Nothing was decided. Answer this in {app}. Here only Kazma's owner answers it, for their own {app} chat, "
+              "or the person chosen to approve it, signed in (with the second step, if it is on).",
+    },
+    "chat.command_in_chat_app": {
+        "ar": "لم يتغيّر شيء. هذه محادثة في {app}، فأرسل هذا الأمر هناك. أما \u2068/yolo off\u2069 فيعمل هنا أيضًا.",
+        "en": "Nothing changed. This chat is in {app}: send this command there. /yolo off works here too.",
+    },
+    "chat.command_chat_unread": {
+        "ar": "لم يتغيّر شيء: تعذّرت معرفة صاحب هذه المحادثة. حاول مرة أخرى.",
+        "en": "Nothing changed: whose chat this is could not be read. Try again.",
+    },
+    "chat.chat_app_offline": {
+        "ar": "كاظمه غير متصل الآن بـ{app}، فتجد بقية هذا الطلب هنا على الويب.",
+        "en": "{app} is not connected now, so the rest of this task shows here on the web.",
     },
     # An answer to a card whose person can no longer act in its space
     # (/api/approve's 409 ``asker_left``, 2026-12): it would have resumed their

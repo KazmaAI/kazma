@@ -37,6 +37,7 @@ async def _cut_card(monkeypatch, world, lang: str = "en"):  # noqa: F811
     from kazma_gateway.gateway import GatewayManager, IncomingMessage
     from kazma_ui import auth, csrf, hitl_gate_bridge, hitl_timeout, session_manager, thread_locks, turn_runtime
     from kazma_ui.routes_direct import misc
+    from kazma_ui.sse_chat import create_sse_chat_router
 
     for name, value in (("SECRET", SECRET), ("GATEWAY_ADMINS", "telegram:4242")):
         monkeypatch.setenv(f"KAZMA_{name}", value)
@@ -68,12 +69,14 @@ async def _cut_card(monkeypatch, world, lang: str = "en"):  # noqa: F811
     lock = AsyncMock(side_effect=thread_locks.thread_mutation)
     monkeypatch.setattr(hitl_timeout, "_chat_app_resumer", (
         hitl.CHAT_APP_PLATFORMS, hitl.make_timeout_resumer(graph, manager, lock)))
+    monkeypatch.setattr(hitl_timeout, "_offline", hitl.offline_in(manager))
     rows = SimpleNamespace(get=AsyncMock(return_value={"sender_id": "telegram:4242"}))
     builder = SimpleNamespace(app=FastAPI(), _hitl_state={"graph": graph, "checkpointer": object()},
                               _graph_holder={"graph": graph}, session_store=rows)
     builder.app.middleware("http")(auth.create_auth_middleware())
     builder.app.middleware("http")(csrf.create_csrf_middleware())
     misc.register_misc_routes(builder)
+    builder.app.include_router(create_sse_chat_router(graph=graph))
     web = httpx.AsyncClient(transport=httpx.ASGITransport(app=builder.app), base_url="http://kazma.test")
 
     async def ask(method: str, path: str, session: Any = OWNER, headers: Any = None, **body: Any) -> Any:
@@ -95,6 +98,7 @@ async def _cut_card(monkeypatch, world, lang: str = "en"):  # noqa: F811
 
     async with web:
         yield SimpleNamespace(ask=ask, answer=answer, pressed=pressed, told=told, rows=rows, phone=(manager, adapter),
+                              thread=thread, graph=graph, config=config, gate=card["interrupt_id"],
                               row=lambda: gate_for(card["interrupt_id"]))
 
 

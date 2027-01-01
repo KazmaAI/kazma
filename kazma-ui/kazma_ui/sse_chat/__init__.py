@@ -929,6 +929,12 @@ def create_sse_chat_router(
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 
+        from kazma_ui.chat_app_answer import switching_refused
+
+        if _kept_asking := await switching_refused(request, thread_id, _get_graph(), raw_msg):
+            return StreamingResponse(iter([_refusal_frame({"content": _kept_asking})]), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
         # /long, /plan and /yolo write the chat's settings and its instant
         # row: off the loop (audit 2026-10-26 AUD-111).
         _cap_resp, _cap_rewrite = await asyncio.to_thread(

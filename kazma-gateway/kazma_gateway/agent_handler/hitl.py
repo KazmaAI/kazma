@@ -992,7 +992,7 @@ def _approval_prompt(
             "",
         ]
         chat_approve = not _forget_refused and not _draft_cut(proposal_lines)
-        why_multi = _forget_refused or ("" if chat_approve else say_key("gateway.hitl.command_cut", lang))
+        why_multi = _forget_refused or ("" if chat_approve else _command_cut_words(lang))
         for i, item in enumerate(tools, 1):
             if not isinstance(item, dict):
                 continue
@@ -1008,7 +1008,7 @@ def _approval_prompt(
             elif _command_card_cut(tname, tstr):
                 # A cut command is approved where it is read whole (2026-12).
                 chat_approve = False
-                why_multi = why_multi or say_key("gateway.hitl.command_cut", lang)
+                why_multi = why_multi or _command_cut_words(lang)
             if tname:
                 lines.append(f"{i}. {_tool_named(tname)}: {as_written(tstr)}")
             else:   # no name: the catalog's word, a line per language
@@ -1043,12 +1043,19 @@ def _approval_prompt(
     _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
-    _why = _forget_refused or (say_key("gateway.hitl.command_cut", lang) if _command_cut else "")
+    _why = _forget_refused or (_command_cut_words(lang) if _command_cut else "")
     text = _single_tool_card_text(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,
     )
     return _card_with_buttons(platform, request_id, text, payload, _labels, approve=chat_approve)
+
+
+def _command_cut_words(lang: str) -> str:
+    """Where a cut command is approved, with the page's address on its own line when Kazma knows one."""
+    from kazma_core.swarm.approval_card import public_page
+
+    return "\n".join(filter(None, (say_key("gateway.hitl.command_cut", lang), public_page("/dashboard"))))
 
 
 def _card_with_buttons(platform: str, request_id: str, text: str, payload: dict[str, Any], labels: dict[str, Any],
@@ -1238,7 +1245,7 @@ CHAT_APP_PLATFORMS = frozenset({"telegram", "discord", "slack"})
 async def _resume_into_chat(
     graph: Any, manager: Any, lock_getter: Any, *, resume_cmd: Any, resume_config: dict[str, Any],
     thread_id: str, platform: str, target_id: str, notice: str, notice_first: bool,
-    fallback_text: str, failed_text: str, label: str, card: str = "",
+    fallback_text: str, failed_text: str | Callable[[], str], label: str, card: str = "",
 ) -> None:
     """Resume a chat app's turn under its thread lock and deliver what it adds
     (and the card it pauses on next), with *notice* said before or after the
@@ -1247,7 +1254,8 @@ async def _resume_into_chat(
     a notice the platform did not take is a WARNING."""
     import contextlib
 
-    async def tell(text: str) -> None:
+    async def tell(said: str | Callable[[], str]) -> None:
+        text = said if isinstance(said, str) else await asyncio.to_thread(said)
         if not await manager.send(card_message(platform, target_id, {"card": text}, {})):
             logger.warning("[%s] a notice did not reach %s (thread=%s)", label, platform, thread_id[:12])
 
@@ -1286,6 +1294,11 @@ async def _write_on_card(manager: Any, platform: str, card: str, text: str) -> b
     return adapter is not None and bool(await adapter.plan_edit(target.partition(":")[2], message_id, text))
 
 
+def offline_in(manager: Any) -> Callable[[str], bool]:
+    """Whether *manager* has no connection to an app now: nothing it would say there arrives."""
+    return lambda app: (adapter := manager.adapter_named(app)) is None or adapter.connection_state()[0] == "down"
+
+
 def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
     """The watchdog's way to finish a chat app's expired approval.
 
@@ -1296,7 +1309,7 @@ def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
     its thread lock, and the outcome is delivered to the chat the turn's
     routing names (its ``delivery_target``, recorded in the checkpoint: a
     paused card outlives the session store's five minutes).
-    *approved*: the owner answered it on the web (``kazma_ui.chat_app_answer``).
+    *approved*: it was answered on the web (``kazma_ui.chat_app_answer``).
     """
 
     async def resume_after_timeout(
@@ -1313,13 +1326,19 @@ def make_timeout_resumer(graph: Any, manager: Any, lock_getter: Any):
         card: str = "",
     ) -> None:
         if approved is not None:
+            def failed() -> str:
+                from kazma_ui.chat_app_answer import left_approved
+
+                left = left_approved(card.partition("~")[2], failed=True)
+                return say(lang, left) if left else say_key("gateway.hitl.task_continue_failed", lang)
+
             said, rest = (("gateway.hitl.approved_on_web", "gateway.hitl.approved_continuing") if approved else
                           ("gateway.hitl.denied_on_web", "gateway.hitl.denied_done"))
             return await _resume_into_chat(
                 graph, manager, lock_getter, resume_cmd=resume_cmd, resume_config=resume_config,
                 thread_id=thread_id, platform=platform, target_id=target_id, card=card, label="HITL web answer",
                 notice=say_key(said, lang, tool=_tool_named(tool)), notice_first=True,
-                fallback_text=say_key(rest, lang), failed_text=say_key("gateway.hitl.resume_failed", lang))
+                fallback_text=say_key(rest, lang), failed_text=failed)
         # In the expired card's language (its ``card_lang``), both without one.
         def notice_in(each: str) -> str:
             return word("gateway.hitl.expired_after", each, tool=_tool_named(tool),
@@ -1678,6 +1697,19 @@ async def _answered_for_someone_else(manager: Any, msg: IncomingMessage, ctx: di
     return deliver
 
 
+async def _left_approved(thread_id: str, pending: Any, approved: bool) -> Callable[[str], str] | None:
+    """What a press on the live card *pending* is told when its call was approved before, nothing carries it out any
+    more, and this press cannot either: it did not run, or that is not known. The caller holds the thread's lock."""
+    from kazma_ui.chat_app_answer import left_approved
+    from kazma_ui.thread_locks import thread_busy
+
+    gate = await _tapped_gate(str(pending.get("interrupt_id") or "")) if isinstance(pending, dict) else None
+    if gate is None or thread_busy(thread_id) or not (
+            gate.state == "error" or approved and await asyncio.to_thread(_payload_command_cut, pending)):
+        return None
+    return await asyncio.to_thread(left_approved, gate.gate_id)
+
+
 def _named_thread(text: str, thread_id: str) -> str:
     """The thread a ``/hitl`` decision names (its third word, or the
     chat's own), without its gate. Pure."""
@@ -2022,6 +2054,10 @@ async def _handle_hitl_resume_here(
                 if refused:
                     return True
 
+            if left := await _left_approved(target_thread, pending, approved):
+                await manager.send(OutboundMessage(
+                    target_id=_build_target_id(msg.platform, ctx), text=say(lang, left), context_metadata=ctx))
+                return True
             if await _chat_approval_stopped(
                 msg, manager, ctx, target_thread, pending,
                 approved=approved, is_task_grant=is_task_grant, lang=lang,
