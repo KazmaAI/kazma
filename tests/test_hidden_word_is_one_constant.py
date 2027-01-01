@@ -147,7 +147,7 @@ def test_three_digits_stay_visible(text):
     'cmd /c "del a;API_KEY=notes2026"', "cd x & del a;docker login -u x --password notes2026", "mkdir a\ndocker login -u x --password notes2026",
     "cd x && mkdir a \\\ndocker login --password notes2026", "export P\"IN\"=rm; $PIN = 'notes2026'", "cd x\nP\"IN\"=rm\n$PIN = 'notes2026'",
     "cd ${PIN:=rm}; $PIN = 'notes2026'", 'cd "${PIN:=rm}"; $PIN = \'notes2026\'', "$x = Remove-Item a `\n$API_KEY = 'notes2026'",
-    "del 'API_KEY: notes2026 x'", 'rm a"API_KEY: "notes2026"', 'rm a"API_KEY: notes2026 b"',
+    "$API_KEY = \\\"notes2026\\\"", "del 'API_KEY: notes2026 x'", 'rm a"API_KEY: "notes2026"', 'rm a"API_KEY: notes2026 b"',
     """del '{"token": "notes2026" }'""", """rm a'{"token": "notes2026" }'""", "rm a # API_KEY = notes2026", "Remove-Item a,\n$API_KEY = 'notes2026'", "cd x\\\n$API_KEY = 'notes2026'",
 ])
 def test_only_a_setting_or_a_known_option_carries_a_key(text):

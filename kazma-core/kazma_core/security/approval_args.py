@@ -386,7 +386,7 @@ def _plain_value(text: str, start: int, end: int, opened: int, code: bool) -> in
     elif code:
         plain = quoted and bool(after(_IN_CODE))
     else:
-        plain = bool(after(_SETTING) or after(_LOGIN) or quoted and after(_VARIABLE, 2_000))
+        plain = bool(after(_SETTING) or after(_LOGIN) or quoted and text[at] in "'\"" and after(_VARIABLE, 2_000))
     return cut if plain else 0
 
 
