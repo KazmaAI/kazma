@@ -610,7 +610,8 @@ def _prepare_and_copy(src: Path, live: Path, needed: int) -> tuple[int, bool, bo
                 else:
                     return journal["applied"], _put_in_place(source, live, damaged=damaged), damaged
                 finally:
-                    conn.rollback()  # the reservation only holds off writers, even for a partly damaged file
+                    with suppress(sqlite3.Error):  # an answer already found is not lost to a damaged file
+                        conn.rollback()  # the reservation only holds off writers, even for a partly damaged file
         finally:
             _drop_private_copy(folder)
 

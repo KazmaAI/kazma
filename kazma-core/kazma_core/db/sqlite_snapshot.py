@@ -98,11 +98,15 @@ class PinnedSource:
         for file in (self.path, Path(f"{self.path}-wal")):
             if file == self.path or file.exists():
                 info = file.stat()
-                files.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+                files.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))  # opening it changes ctime on Linux
         return files
 
     def verify(self) -> None:
-        if not self._pages or not self._conn.in_transaction or self._files() != self._before:
+        try:
+            same = self._files() == self._before
+        except OSError:  # gone
+            same = False
+        if not self._pages or not self._conn.in_transaction or not same:
             raise SnapshotChanged
 
 
@@ -133,7 +137,7 @@ def snapshot_copy(
                     src.verify()  # opening the destination can take time
                 s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
                 d.commit()
-        except sqlite3.Error:
+        except (sqlite3.Error, SnapshotChanged):
             for left in ("", "-journal") if new else ():  # a full disk leaves a cut copy
                 Path(f"{dest}{left}").unlink(missing_ok=True)
             raise

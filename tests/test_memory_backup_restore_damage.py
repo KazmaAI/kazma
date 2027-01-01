@@ -114,6 +114,28 @@ def test_the_private_copy_must_still_be_the_checked_one(live, monkeypatch, chang
         assert live.kept.read_bytes() == before
 
 
+def test_a_private_copy_that_is_gone_is_a_changed_one(tmp_path):
+    made, dest = tmp_path / "made.db", tmp_path / "new.db"
+    with closing(sqlite3.connect(made)) as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.execute("BEGIN IMMEDIATE")
+        source = sqlite_snapshot.PinnedSource(made, conn)
+        source.path = tmp_path / "gone.db"
+        with pytest.raises(sqlite_snapshot.SnapshotChanged):
+            source.verify()
+        source.path, real, steps = made, source.verify, []
+
+        def changed_on_the_way():
+            steps.append(real())
+            if len(steps) == 2:
+                raise sqlite_snapshot.SnapshotChanged
+
+        source.verify = changed_on_the_way
+        with pytest.raises(sqlite_snapshot.SnapshotChanged):
+            sqlite_snapshot.snapshot_copy(source, dest)
+    assert len(steps) == 2 and not dest.exists()
+
+
 def test_a_copy_emptied_while_opening_the_destination_is_refused(live, monkeypatch):
     before, connect, emptied = live.path.read_bytes(), sqlite3.connect, []
 
