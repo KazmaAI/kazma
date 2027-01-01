@@ -617,10 +617,13 @@ def _is_follow_tool(tool: str) -> bool:
 _CLIP_MARK = chr(0x2060)  # WORD JOINER
 
 
-def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en") -> str:
-    """The card text, cut only when it does not fit, and the cut is said in *lang*."""
+def _clip_to_budget(tool: str, text: str, budget: int, lang: str = "en", above: str = "") -> str:
+    """The card text, cut only when it does not fit, and the cut is said in *lang*, or by *above*: the chat was shown all
+    of it (``whole_command``)."""
     if len(text) <= budget:
         return text
+    if above:
+        return f"{text[:budget]}\n\n{above}"
     hidden = len(text) - budget
     if tool in EXEC_TOOLS or deny_only_when_cut(tool):
         why = "gateway.hitl.clip_exec"
@@ -737,17 +740,17 @@ def _payload_follow_clipped(payload: dict[str, Any]) -> bool:
     return _is_follow_tool(name) and len(lines) > _ARGS_BUDGET
 
 
-def _call_text(name: str, call: dict[str, Any], lang: str, *, budget: int) -> str:
+def _call_text(name: str, call: dict[str, Any], lang: str, *, budget: int, above: str = "") -> str:
     """One call as its card shows it: the login list it came with, else its arguments, credentials masked."""
     supplied = call.get("login_lines")
     if isinstance(supplied, str) and supplied.strip():
-        return _clip_to_budget(name, supplied, budget, lang=lang)
+        return _clip_to_budget(name, supplied, budget, lang=lang, above=above)
     args = redact_arguments(name, call.get("args") or call.get("arguments") or {})
-    return _format_args_for_approval(name, args, budget=budget, lang=lang)
+    return _format_args_for_approval(name, args, budget=budget, lang=lang, above=above)
 
 
 def _format_args_for_approval(
-    tool: str, args: Any, *, budget: int = _ARGS_BUDGET, lang: str = "en"
+    tool: str, args: Any, *, budget: int = _ARGS_BUDGET, lang: str = "en", above: str = "",
 ) -> str:
     """Render args for a card that a human is about to authorise.
 
@@ -799,7 +802,7 @@ def _format_args_for_approval(
     except Exception:
         pass
 
-    return _clip_to_budget(tool, text, budget, lang=lang)
+    return _clip_to_budget(tool, text, budget, lang=lang, above=above)
 
 
 def _gate_request_id(thread_id: str, payload: dict[str, Any]) -> str:
@@ -900,7 +903,7 @@ def _build_approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram", cut_why: str = "",
+    platform: str = "telegram", above: str = "", cut_why: str = "",
 ) -> dict[str, Any]:
     """Build the approval prompt text + platform-specific interactive controls.
 
@@ -915,7 +918,7 @@ def _build_approval_prompt(
     both when it has none (``approval_words``). ``text`` is what a person reads,
     ``card`` the same with the call's own words marked (``adapters.markup.card_message``).
     """
-    out = _approval_prompt(payload, thread_id, platform=platform, cut_why=cut_why)
+    out = _approval_prompt(payload, thread_id, platform=platform, above=above, cut_why=cut_why)
     answerers = [str(a) for a in payload.get("answered_by") or () if a]
     asker = str(payload.get("asker") or "")
     if answerers and asker and asker not in answerers:
@@ -926,7 +929,7 @@ def _build_approval_prompt(
     return {**out, "text": plain_card(out["text"]), "card": out["text"], "id": _gate_request_id(thread_id, payload)}
 
 
-def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: int = 0) -> list[str]:
+def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: int = 0, above: str = "") -> list[str]:
     """S1-3: proposal-backed posts -- the STORED drafts this approval
     publishes, resolved server-side from the durable artifact store, their
     invisible characters shown as marks (2026-12). The user approves the
@@ -958,10 +961,10 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, *, budget: i
                     if counted:
                         shown.append(prefix + visible_marks(redact_arguments("x_post", text))[0])
             # The original length decides whether the draft was cut, even if a mask makes it fit.
-            clipped = _clip_to_budget("x_post", "\n".join(original), budget, lang=lang)
+            clipped = _clip_to_budget("x_post", "\n".join(original), budget, lang=lang, above=above)
             if counted:
                 masked = "\n".join(shown)
-                clipped = masked[:budget] + clipped[budget:] if _CLIP_MARK in clipped else masked
+                clipped = masked[:budget] + clipped[budget:] if len("\n".join(original)) > budget else masked
             lines.append(as_written(clipped))
         if lines:
             lines.append("")
@@ -994,7 +997,7 @@ def _approval_prompt(
     payload: dict[str, Any],
     thread_id: str,
     *,
-    platform: str = "telegram", cut_why: str = "",
+    platform: str = "telegram", above: str = "", cut_why: str = "",
 ) -> dict[str, Any]:
     """The card's text and controls, as everyone who may answer sees it."""
     request_id = _gate_request_id(thread_id, payload)
@@ -1005,7 +1008,7 @@ def _approval_prompt(
     # value): the one approval-card redactor, shared with the swarm bus's card
     # (audit 2026-11-10: this card's own exact-name list missed access_token,
     # client_secret, bot_token...).
-    args_str = _call_text(tool, payload, lang, budget=_ARGS_BUDGET)
+    args_str = _call_text(tool, payload, lang, budget=_ARGS_BUDGET, above=above)
     cut_why = cut_why and _command_cut_words(lang, cut_why)
     why_cut = cut_why or _command_cut_words(lang)
     tools = payload.get("tools") or []
@@ -1022,7 +1025,7 @@ def _approval_prompt(
     _forget_refused = _forget_card_refusal(payload, lang)
     # Said once, where the card says why it offers Deny alone.
     _note_lines = [line for line in _note_lines if line.removeprefix("⚠️ ") not in _forget_refused.splitlines()]
-    proposal_lines = _proposal_lines(payload, tools, lang)
+    proposal_lines = _proposal_lines(payload, tools, lang, above=above)
     if isinstance(tools, list) and len(tools) > 1:
         lines = [
             *say_key("gateway.hitl.approval_required", lang).splitlines(),
@@ -1035,7 +1038,7 @@ def _approval_prompt(
             if not isinstance(item, dict):
                 continue
             tname = str(item.get("name") or item.get("tool") or "")
-            tstr = _call_text(tname, item, lang, budget=_MULTI_BUDGET)
+            tstr = _call_text(tname, item, lang, budget=_MULTI_BUDGET, above=above)
             if _follow_card_clipped(tname, tstr):
                 chat_approve, why_multi = False, why_multi or cut_why
             elif _command_card_cut(tname, tstr):
@@ -1810,8 +1813,8 @@ async def _chat_approval_stopped(
 ) -> bool:
     """True when this chat press must not approve. Deny still answers the card.
 
-    A follow list cut at the card budget cannot be approved from chat: the
-    web UI shows the whole list. An always-ask tool (X writes) takes a
+    A command, code, a draft or a login list its card cut is approved only in
+    the chat that was shown all of it (``whole_command.was_shown``). An always-ask tool (X writes) takes a
     one-time approval only: "Approve for task" approved THIS call while
     reading as "allow the task, it will still ask me" -- the web route's
     "Allow tool" published a post that way on 2026-10-16. Both are refused
@@ -1829,28 +1832,25 @@ async def _chat_approval_stopped(
             target_id=_build_target_id(msg.platform, ctx), text=refusal,
             context_metadata=ctx))
         return True
-    if approved and isinstance(pending, dict) and _payload_follow_clipped(pending):
-        logger.warning(
-            "[HITL] clipped follow list refused from chat thread=%s",
-            target_thread,
-        )
-        await manager.send(OutboundMessage(
-            target_id=_build_target_id(msg.platform, ctx),
-            text=say_key("gateway.hitl.follow_cut_refused", lang),
-            context_metadata=ctx,
-        ))
-        return True
-    # A command or code its card cut: approved where it is read whole, never
-    # from the chat card -- judged on the live card, whatever the press
-    # carries (2026-12: the card said "Do NOT approve" and the button did).
-    if approved and isinstance(pending, dict) and await asyncio.to_thread(_payload_command_cut, pending):
-        logger.warning("[HITL] a cut command refused from chat thread=%s", target_thread)
-        await manager.send(OutboundMessage(
-            target_id=_build_target_id(msg.platform, ctx),
-            text=say_key("gateway.hitl.command_cut_refused", lang),
-            context_metadata=ctx,
-        ))
-        return True
+    from .whole_command import part_was_lost, was_shown
+
+    place = getattr(msg, "context_metadata", None) or {}
+    lost = approved and isinstance(pending, dict) and part_was_lost(manager, pending)
+    if approved and isinstance(pending, dict) and (lost or not await asyncio.to_thread(
+            was_shown, pending, _build_target_id(msg.platform, place), place)):
+        # Judged on the live card, whatever the press carries (2026-12: the
+        # card said "Do NOT approve" and the button did).
+        follow = _payload_follow_clipped(pending)
+        if follow or await asyncio.to_thread(_payload_command_cut, pending):
+            logger.warning("[HITL] a call its card cut refused from chat thread=%s", target_thread)
+            why = "gateway.hitl.follow_cut_refused" if follow else "gateway.hitl.command_cut_refused"
+            if lost:
+                why = "gateway.hitl.whole_not_confirmed"
+            elif await asyncio.to_thread(was_shown, pending, "", {}):
+                why = "gateway.hitl.whole_elsewhere"
+            await manager.send(OutboundMessage(
+                target_id=_build_target_id(msg.platform, ctx), text=say_key(why, lang), context_metadata=ctx))
+            return True
     if is_task_grant and isinstance(pending, dict) and isinstance(pending.get("effect_card"), dict):
         # A repeat card (effect_journal.repeat_of) is answered by its own
         # answers alone, as on the web (routes_direct.misc._repeat_answer): a

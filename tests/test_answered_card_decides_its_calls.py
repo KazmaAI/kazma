@@ -86,7 +86,7 @@ def world(monkeypatch):
         clear_grants(name)
 
 
-def _graph(script: _Script, ran: list[str]):
+def _graph(script: _Script, ran: list[str], **more: Any):
     from kazma_core.agent.graph_builder import build_supervisor_graph
     from kazma_core.agent.tool_registry import LocalToolRegistry
     from kazma_core.authority import create_authority
@@ -106,6 +106,8 @@ def _graph(script: _Script, ran: list[str]):
     registry = LocalToolRegistry(include_builtins=False)
     registry.register_function("wipe_probe", wipe_probe, description="Delete a folder")
     registry.register_function("send_probe", send_probe, description="Send a note")
+    for name, tool in more.items():
+        registry.register_function(name, tool, description=name)
     return build_supervisor_graph(
         llm=script, system_prompt="base", tool_definitions=registry.get_tool_definitions(),
         tool_executor=registry, cost_breaker=create_cost_breaker(),

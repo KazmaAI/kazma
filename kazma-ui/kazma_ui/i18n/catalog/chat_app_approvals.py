@@ -159,8 +159,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "gateway.hitl.whole_goes_on": {"en": "the same line goes on", "ar": "تتمة السطر نفسه"},
     "gateway.hitl.whole_file": {"en": "The whole text of the request below ({mark}):", "ar": "النص الكامل للطلب أدناه ({mark}):"},
     "gateway.hitl.whole_above": {
-        "en": "⬆️ The whole text ({mark}) stands above. Approve it in the web UI, or ask Kazma for smaller steps.",
-        "ar": "⬆️ النص الكامل ({mark}) في الأعلى. وافق عليه في واجهة الويب، أو اطلب من كاظمه خطوات أصغر."},
+        "en": "⬆️ Cut here. The whole text ({mark}) stands above: read it first.",
+        "ar": "⬆️ مقطوع هنا. النص الكامل ({mark}) في الأعلى: اقرأه أولًا."},
     "gateway.hitl.whole_not_confirmed": {
         "en": "It is not certain that the whole text arrived here. Ask Kazma for smaller steps, or use the web UI.",
         "ar": "ليس مؤكدًا أن النص وصل كاملًا إلى هنا. اطلب من كاظمه خطوات أصغر، أو استخدم واجهة الويب."},
@@ -313,6 +313,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: قائمة الحسابات مقطوعة. اطلب من كاظمه خطوات أصغر. افتح واجهة الويب للموافقة عليها.",
     },
     # A command, code or draft a chat card cut is approved where it is read whole.
+    "gateway.hitl.whole_elsewhere": {
+        "en": "Nothing was approved here. Approve it in the chat that showed the whole text, or in the web UI.",
+        "ar": "لم تتم الموافقة على شيء هنا. وافق عليه في المحادثة التي عرضت النص كاملًا، أو في واجهة الويب."},
     "gateway.hitl.command_cut": {
         "en": "The post or command is cut. Ask Kazma for smaller steps, or approve it in the web UI, which shows all.",
         "ar": "المنشور أو الأمر مقطوع. اطلب من كاظمه خطوات أصغر، أو وافق عليه في واجهة الويب، فهي تعرضه كاملًا.",

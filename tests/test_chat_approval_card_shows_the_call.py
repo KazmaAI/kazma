@@ -200,11 +200,11 @@ def test_a_person_reads_what_they_approve_and_nothing_of_it_is_live(chat, app, k
         assert not above or json.JSONDecoder().raw_decode(whole(app, above))[0] == payload["args"], "not the command, blank for blank"
         seen = read(app, bodies[len(above):])[0]
         card = hitl._build_approval_prompt(payload, ident.partition("~")[0], platform=app,
-                                           cut_why=say_key("gateway.hitl.whole_above", lang, mark="te-1"))["text"]
+                                           above=say_key("gateway.hitl.whole_above", lang, mark="te-1"))["text"]
         assert "".join(seen.split()).lstrip("❓") in "".join(card.split()), "words the card does not say"
         assert app == "slack" or "".join(seen.split()) == "".join(card.split()), "a part of the card is lost"
         assert pressed and all(b.endswith(ident) for b in pressed), "its buttons answer another card"
-        assert kind != "a cut command" or [b.split(":")[1] for b in pressed] == ["deny"], "approved here, read nowhere"
+        assert not above or "approve" in [b.split(":")[1] for b in pressed], "read here, approved nowhere"
 
 
 @pytest.mark.parametrize("app", arrive.PLATFORMS)

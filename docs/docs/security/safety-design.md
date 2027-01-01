@@ -58,8 +58,10 @@ app the turn came from, unless a standing approval covers the call. A tool with 
   never saw.
 - **The card shows what will happen.** Every argument is shown (secrets
   hidden, the arguments' digest kept); a long value is shortened on a chat
-  card, which says how much it hides, and a command or code too long for the
-  card cannot be approved there. An action that cannot run anyway --
+  card, which says how much it hides. A command or code too long for the card
+  is sent whole above it and approved in that chat only once every part
+  arrived; otherwise the card takes only Deny.
+  An action that cannot run anyway --
   a shell command the policy refuses, a browser the machine cannot start --
   is refused before a card is shown.
 - **Some things always ask.** Publishing to X and widening the folders a

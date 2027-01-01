@@ -54,6 +54,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable
 
@@ -182,6 +183,7 @@ class GateRow:
     #: The decision a person recorded stays in ``decision``; this says it was
     #: not carried out to its end (:func:`chat_gone_fate`).
     ended_reason: str = ""
+    shown_whole: str = ""  # the calls a chat was shown whole above their card, as one hash (whole_command.py)
     created_at: float = field(default_factory=time.time)
     claimed_at: float | None = None
     settled_at: float | None = None
@@ -301,6 +303,7 @@ CREATE TABLE IF NOT EXISTS hitl_gates (
   actor        TEXT NOT NULL DEFAULT '',
   supersedes   TEXT NOT NULL DEFAULT '',
   ended_reason TEXT NOT NULL DEFAULT '',
+  shown_whole  TEXT NOT NULL DEFAULT '',
   created_at   REAL NOT NULL,
   claimed_at   REAL,
   settled_at   REAL,
@@ -330,6 +333,7 @@ def ensure_gate_schema() -> None:
                 ("args_digest", "TEXT NOT NULL DEFAULT ''"),
                 ("asker", "TEXT NOT NULL DEFAULT ''"),
                 ("ended_reason", "TEXT NOT NULL DEFAULT ''"),
+                ("shown_whole", "TEXT NOT NULL DEFAULT ''"),
             ])
             conn.commit()
             _redact_stored_rows(conn)
@@ -549,6 +553,7 @@ def _row_to_gate(r: sqlite3.Row) -> GateRow:
         actor=r["actor"],
         supersedes=r["supersedes"],
         ended_reason=r["ended_reason"],
+        shown_whole=r["shown_whole"],
         created_at=r["created_at"],
         claimed_at=r["claimed_at"],
         settled_at=r["settled_at"],
@@ -879,6 +884,13 @@ def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool =
     _supersede_pending_twins(row)
     gate_events.publish("gate_claimed", row)
     return row
+
+
+def note_shown_whole(gate_id: str, note: str) -> bool:
+    """Keep *note* on a card's row (``GateRow.shown_whole``); whether it was kept."""
+    ensure_gate_schema()
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE hitl_gates SET shown_whole = ? WHERE gate_id = ?", (note, gate_id)).rowcount == 1
 
 
 def _supersede_pending_twins(claimed: GateRow) -> None:
