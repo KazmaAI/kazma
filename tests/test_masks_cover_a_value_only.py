@@ -244,7 +244,7 @@ async def test_another_programs_card_that_hides_something_was_judged_or_is_deny_
     from kazma_core.swarm.safety import SafetyMiddleware
 
     for text, hides in ((PLAIN[3][1], True), ("ls", False)):
-        judged = await SafetyMiddleware()._card_details("shell_exec", json.dumps({"command": text}), False, None)
+        judged = await SafetyMiddleware()._card_details("shell_exec", json.dumps({"command": text}), False, None, "t")
         for card, denied in ((judged, False), ({**judged, "judged": False}, hides), ({}, hides)):
             row = hitl_gates.GateRow(gate_id="g", thread_id="t", tool="shell_exec", mechanism="bus_bridge",
                                      args_json=json.dumps({"command": text}), payload_json=json.dumps(card))
