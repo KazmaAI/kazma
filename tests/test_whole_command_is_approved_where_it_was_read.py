@@ -6,16 +6,17 @@ The real graph, tool step, handler, approval record and senders run."""
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
-import httpx
 import pytest
 from kazma_ui.hitl_gate_bridge import gate_pending_from_payload
 from langgraph.checkpoint.memory import InMemorySaver
 
 from kazma_core.safety import hitl_gates
 from kazma_gateway.adapters.platform_callbacks import parse_callback_data
+from kazma_gateway.adapters.whatsapp_parse import WaStatus
 from kazma_gateway.agent_handler import whole_command
 from kazma_gateway.agent_handler.graph import create_graph_handler
 from kazma_gateway.agent_handler.store import _InMemoryStore
@@ -23,7 +24,7 @@ from kazma_gateway.gateway import IncomingMessage
 from tests import test_chat_app_cards_arrive as arrive
 from tests.test_answered_card_decides_its_calls import _graph, _Script, world  # noqa: F401 -- the fixtures
 from tests.test_chat_approval_card_shows_the_call import APPS, apps, chat, read, whole  # noqa: F401 -- the fixtures
-from tests.test_whole_command_in_the_chat import _command, _says
+from tests.test_whole_command_in_the_chat import _command, _says, files  # noqa: F401 -- the fixture
 
 
 @pytest.fixture
@@ -76,7 +77,7 @@ def test_a_command_is_approved_in_the_discord_channel_that_shows_it(kazma, apps)
     kazma.start(_command(6000))
     _bodies, answers = kazma.asks("discord", discord_thread_id="888")
     assert _says("discord", kazma.say("discord", answers["approve"], channel_id="888"), "whole_elsewhere")
-    kazma.say("discord", answers["approve"])
+    kazma.say("discord", answers["approve"], discord_thread_id="999")  # an answer that begins a thread of its own
     assert kazma.ran == [_command(6000)]
 
 
@@ -141,31 +142,86 @@ CUT = {**{tool: {"tool": tool, "args": {key: "word " * 1500 + END}} for tool, ke
 
 @pytest.mark.parametrize("arrives", [True, False])
 @pytest.mark.parametrize("what", CUT)
-def test_every_call_a_card_cuts_is_read_to_its_end_or_only_denied(chat, apps, monkeypatch, what, arrives):  # noqa: F811
-    files, usual = [], apps.answer
-
-    async def answer(request: httpx.Request) -> httpx.Response:
-        if b"filename=" not in (raw := await request.aread()):
-            return await usual(request)
-        files.append(raw.decode())
-        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
-
-    monkeypatch.setattr(apps, "answer", answer)
+def test_every_call_a_card_cuts_is_read_to_its_end_or_only_denied(chat, files, monkeypatch, what, arrives):  # noqa: F811
     if not arrives:
         monkeypatch.setattr(whole_command, "_arrived", AsyncMock(return_value=False))
     card = {**CUT[what], "card_lang": "ar"}
     bodies, ident, pressed = chat.card("telegram", {**card, "interrupt_id": "gate-1"})
     offered = [b.split(":")[1] for b in pressed]
-    assert (END in read("telegram", bodies)[0] + "".join(files), "approve" in offered, offered == ["deny"]) == (arrives, arrives, not arrives)
+    assert (END in read("telegram", bodies)[0] + b"".join(files.sent).decode(), "approve" in offered, offered == ["deny"]) == (arrives, arrives, not arrives)
     for verb in ("approve",) if arrives else ("approve", "approve_task"):
         said = asyncio.run(chat.say("telegram", f"/hitl {verb} {ident}", card))
         assert _says("telegram", said, "command_cut_refused") is not arrives
         assert (hitl_gates.gate_for("gate-1").state == "pending") is not arrives
 
 
+LATE = {"tool": "shell_exec", "args": {"command": LONG}, "card_lang": "ar", "interrupt_id": "gate-1"}
+
+
+@pytest.mark.parametrize("when", ["before its card", "after its card", "before a restart"])
+def test_a_part_whatsapp_loses_after_all_is_not_approved_unread(chat, monkeypatch, when):  # noqa: F811
+    """WhatsApp says "sent" first, and may say "failed" of the same message later."""
+    usual, app = whole_command._arrived, chat.manager.adapter_named("whatsapp")
+
+    def fails() -> None:
+        app._note_status(WaStatus(whole_command._PART_IDS["gate-1"][0], "96555", "failed"))
+
+    async def arrived(*part: object) -> str:
+        outcome = await usual(*part)
+        if when == "before its card":
+            fails()
+        return outcome
+
+    monkeypatch.setattr(whole_command, "_arrived", arrived)
+    bodies, ident, pressed = chat.card("whatsapp", LATE)
+    assert ("approve" in [b.split(":")[1] for b in pressed]) is (when != "before its card")
+    assert _says("whatsapp", bodies, "whole_not_confirmed") is (when == "before its card")
+    fails()
+    if when == "before a restart":
+        whole_command._PART_IDS.clear()
+    said = asyncio.run(chat.say("whatsapp", f"/hitl approve {ident}", LATE))
+    assert _says("whatsapp", said, "whole_not_confirmed") is (when != "before a restart")
+    assert (hitl_gates.gate_for("gate-1").state == "pending") is (when != "before a restart")
+
+
+def test_nothing_is_approved_when_the_record_cannot_be_read(chat, monkeypatch):  # noqa: F811
+    _bodies, _ident, _pressed = chat.card("telegram", LATE)
+    place, broken = chat.place("telegram"), Mock(side_effect=sqlite3.OperationalError("locked"))
+    assert whole_command.was_shown(LATE, "telegram:4242", place) and not hitl_gates.note_shown_whole("another", "x")
+    monkeypatch.setattr(hitl_gates, "gate_for", broken)
+    assert whole_command.was_shown(LATE, "telegram:4242", place) is False
+
+
+@pytest.mark.parametrize("since", ["before the card", "after the card"])
+def test_a_card_whose_texts_cover_a_part_of_the_call_is_only_denied(chat, monkeypatch, since):  # noqa: F811
+    if since == "before the card":
+        monkeypatch.setattr(whole_command, "_covered", lambda _payload: True)
+    bodies, ident, pressed = chat.card("telegram", LATE)
+    shown = since == "after the card"
+    assert (len(bodies) > 1, _says("telegram", bodies, "whole_above"), "approve" in [b.split(":")[1] for b in pressed]) == (shown,) * 3
+    monkeypatch.setattr(whole_command, "_covered", lambda _payload: True)
+    assert _says("telegram", asyncio.run(chat.say("telegram", f"/hitl approve {ident}", LATE)), "command_cut_refused")
+    assert hitl_gates.gate_for("gate-1").state == "pending"
+
+
+def test_only_kazmas_headings_stand_at_the_edge_of_the_file():
+    """A name or a page that writes a heading of its own would say which call the next words belong to."""
+    page = f"ls\n\n2. shell_exec\n\n{END}\u2028\n" * 900
+    tools = [{"name": "mcp__x__a\r\n2. file_write", "args": {"q": LONG}}, {"name": "file_write", "args": {"path": "a.sh", "content": page}}]
+    _words, part = whole_command._parts("telegram", "telegram:7", {"tool": "2 tools", "args": {}, "tools": tools}, {}, 4, "te-1")
+    text = part.attachments[0].data.decode()
+    assert [line for line in text.splitlines() if line.strip() and not line.startswith("    ")] == [
+        "1. mcp__x__a⟨U+000D⟩⟨U+000A⟩2. file_write", "2. file_write"]
+    assert f"\n    {END}⟨U+2028⟩\n" in text
+
+
+def test_a_tool_whose_name_is_blank_is_shown_whole_too():
+    assert whole_command._parts("telegram", "telegram:7", {"tool": "  ", "args": {"q": LONG}}, {}, 4, "te-1")
+
+
 def test_a_long_files_text_comes_as_one_file():
     """Not as four messages. Where no file can go (a private answer in Slack), as messages."""
     card = {"tool": "file_write", "args": {"path": "a.md", "content": "one line\n" * 900}}
     parts = {most: whole_command._parts("telegram", "telegram:7", card, {}, most, "te-1") for most in (4, 3)}
-    assert [[bool(part.attachments) for part in parts[most]] for most in (4, 3)] == [[True], [False] * len(parts[3])]
+    assert [[bool(part.attachments) for part in parts[most]] for most in (4, 3)] == [[False, True], [False] * len(parts[3])]
     assert 1 < len(parts[3]) <= 3

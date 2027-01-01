@@ -884,11 +884,10 @@ def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool =
 
 
 def note_shown_whole(gate_id: str, note: str) -> bool:
-    """Keep *note* on a waiting card's row (``GateRow.shown_whole``); whether it was kept."""
+    """Keep *note* on a card's row (``GateRow.shown_whole``); whether it was kept."""
     ensure_gate_schema()
     with closing(_connect()) as conn, conn:
-        return conn.execute("UPDATE hitl_gates SET shown_whole = ? WHERE state = 'pending' AND ? IN (gate_id, alias_id)",
-                            (note, gate_id)).rowcount == 1
+        return conn.execute("UPDATE hitl_gates SET shown_whole = ? WHERE gate_id = ?", (note, gate_id)).rowcount == 1
 
 
 def _supersede_pending_twins(claimed: GateRow) -> None:

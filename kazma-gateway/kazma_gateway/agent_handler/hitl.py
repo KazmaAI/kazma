@@ -1738,18 +1738,21 @@ async def _chat_approval_stopped(
             target_id=_build_target_id(msg.platform, ctx), text=refusal,
             context_metadata=ctx))
         return True
-    from .whole_command import was_shown
+    from .whole_command import part_was_lost, was_shown
 
     place = getattr(msg, "context_metadata", None) or {}
-    if approved and isinstance(pending, dict) and not await asyncio.to_thread(
-            was_shown, pending, _build_target_id(msg.platform, place), place):
+    lost = approved and isinstance(pending, dict) and part_was_lost(manager, pending)
+    if approved and isinstance(pending, dict) and (lost or not await asyncio.to_thread(
+            was_shown, pending, _build_target_id(msg.platform, place), place)):
         # Judged on the live card, whatever the press carries (2026-12: the
         # card said "Do NOT approve" and the button did).
         follow = _payload_follow_clipped(pending)
         if follow or await asyncio.to_thread(_payload_command_cut, pending):
             logger.warning("[HITL] a call its card cut refused from chat thread=%s", target_thread)
             why = "gateway.hitl.follow_cut_refused" if follow else "gateway.hitl.command_cut_refused"
-            if await asyncio.to_thread(was_shown, pending, "", {}):
+            if lost:
+                why = "gateway.hitl.whole_not_confirmed"
+            elif await asyncio.to_thread(was_shown, pending, "", {}):
                 why = "gateway.hitl.whole_elsewhere"
             await manager.send(OutboundMessage(
                 target_id=_build_target_id(msg.platform, ctx), text=say_key(why, lang), context_metadata=ctx))
