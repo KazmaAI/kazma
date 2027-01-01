@@ -136,9 +136,17 @@ def test_three_digits_stay_visible(text):
     "pip install secret=evilpkg1", "pip install secret=remove_everything", "pip install 'secret=evilpkg1'",
     "npm install --password=evilpkg1", "unknown export API_KEY=abc123", "rm -rf secret=abc123",
     "password=evilpkg1 ()", "export secret=remove_everything \\\n ()", "env secret=evilpkg1()",
+    "rm -f $PIN = 'notes2026'", "rm ($PIN = 'notes2026')", "rm `\n$PIN = 'notes2026'", "PIN=rm; $PIN = 'notes2026'",
+    "env='rm -f x'; $env:PIN = 'notes2026'", "cat x?token=notes2026", "echo https://x.example; cat x?token=notes2026",
 ])
 def test_only_a_setting_or_a_known_option_carries_a_key(text):
     assert covered_notes({"tool": "shell_exec", "args": {"command": text}}) == DENY
+
+
+@pytest.mark.parametrize("text", ["cd app\n$password = 'Xy12Zz34Qq56'", "if (1) { $env:PIN = 'Xy12Zz34Qq56' }; npm start",
+                                  "curl 'https://x.example/a?page=2&token=a1b2c3d4e5f6a7b8'"])
+def test_a_variable_or_an_address_of_its_own_keeps_approve(text):
+    assert not covered_notes({"tool": "shell_exec", "args": {"command": text}})
 
 
 @pytest.mark.parametrize("tool,field", [
