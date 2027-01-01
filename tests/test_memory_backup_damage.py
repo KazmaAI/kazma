@@ -154,3 +154,67 @@ def test_a_healthy_run_looks_once_and_again_when_it_cleans_up(nights):
     nights.mp.setattr(fts_health, "complaints", lambda conn, what: asked.append(what) or look(conn, what))
     assert nights.run(11) == "completed" and nights.told == [] and len(_copies()) == 10
     assert asked == ["(1)"] * 12
+
+
+@pytest.mark.parametrize("what", ["facts", "index page"])
+def test_a_copy_that_can_not_be_read_now_is_not_called_damaged(nights, what):
+    nights.run(3)
+    good, look = _copies(), sqlite_session.connect_read_only
+    _damage(nights.live, what)
+
+    def held(path, **kw):
+        if Path(path) in good:
+            raise sqlite3.OperationalError("unable to open database file")
+        return look(path, **kw)
+
+    with nights.mp.context() as patch:
+        patch.setattr(sqlite_session, "connect_read_only", held)
+        nights.run()
+    assert "not every copy could be read just now" in nights.told[0][1] and "تعذّرت الآن قراءة بعض النسخ" in nights.told[0][1]
+    assert "o copy here" not in nights.told[0][1] and {*good} <= {*_copies()}
+    nights.run(5)
+    assert len(nights.told) == 2 and nights.keys()[0] == nights.keys()[1] and _names_the_way(nights.told[1][1], good[0])
+
+
+def test_a_read_that_fails_for_a_moment_is_no_damage(nights):
+    look, asked = fts_health.complaints, []
+
+    def once(conn, what):
+        asked.append(what)
+        return ["unable to validate the inverted index: disk I/O error"] if len(asked) == 1 else look(conn, what)
+
+    nights.mp.setattr(fts_health, "complaints", once)
+    assert nights.run() == "pending" and nights.told == [] and len(_copies()) == 1
+    assert nights.run() == "completed" and len(_copies()) == 2
+
+
+def test_an_index_damaged_in_the_copy_alone_is_not_the_memorys(nights):
+    copy = backup._backup_one
+    nights.mp.setattr(backup, "_backup_one", lambda *at: copy(*at) and not (at[0] == nights.live and _damage(at[1], "index")))
+    assert nights.run() == "completed" and nights.told == [] and _count(_copies()[0]) == FACTS
+
+
+def test_the_live_memory_is_looked_at_while_others_write(mem, nights):  # noqa: F811
+    """Nobody has it open when the look begins: read without SQLite's locks, it would seem broken halfway."""
+    copy, look, seen = backup._backup_one, fts_health.complaints, []
+    mem.db.close()
+
+    def copy_and_damage(src, dest):
+        done = copy(src, dest)
+        if src == nights.live:
+            _damage(dest, "facts")
+            seen.append(Path(f"{src}-wal").exists())
+        return done
+
+    def another_writes_first(conn, what):
+        if len(seen) == 1 and Path(conn.execute("PRAGMA database_list").fetchone()[2]) == nights.live:
+            with closing(sqlite3.connect(nights.live)) as other:
+                other.execute("DELETE FROM beliefs WHERE rowid < 200")
+                other.commit()
+                other.execute("VACUUM")
+            seen.append(what)
+        return look(conn, what)
+
+    nights.mp.setattr(backup, "_backup_one", copy_and_damage)
+    nights.mp.setattr(fts_health, "complaints", another_writes_first)
+    assert nights.run() == "pending" and seen == [False, "(1)"] and nights.told == [] and _copies() == []

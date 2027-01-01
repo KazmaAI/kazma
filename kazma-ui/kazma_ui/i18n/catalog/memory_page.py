@@ -612,6 +612,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Memory's file is damaged, and no copy here is whole. An earlier full backup may be: see Settings, Backup.",
         "ar": "ملف الذاكرة تالف، ولا توجد هنا نسخة سليمة. قد تجد واحدة في نسخة احتياطية كاملة سابقة: انظر الإعدادات، ثم النسخ الاحتياطي.",
     },
+    "memory.page.backup_file_untold": {
+        "en": "Memory's file is damaged. Kazma found no whole copy here, but not every copy could be read just now. "
+              "It keeps them and looks again within 6 hours.",
+        "ar": "ملف الذاكرة تالف. لم تجد كاظمه هنا نسخة سليمة، لكن تعذّرت الآن قراءة بعض النسخ. "
+              "تحتفظ كاظمه بها وتنظر فيها مجددًا خلال 6 ساعات.",
+    },
+    "memory.page.backup_index_untold": {
+        "en": "Every memory is in the copy. Memory's search index is damaged and Kazma could not rebuild it: a search can miss "
+              "memories, and new memories may not be saved. Kazma found no copy with a whole index here, but not every copy "
+              "could be read just now. It keeps them and looks again within 6 hours.",
+        "ar": "كل الذكريات في النسخة. فهرس البحث في الذاكرة تالف وتعذّر على كاظمه إعادة بنائه، فقد يفوّت البحث بعض الذكريات، "
+              "وقد لا تُحفظ الذكريات الجديدة. لم تجد كاظمه هنا نسخة فهرسها سليم، لكن تعذّرت الآن قراءة بعض النسخ. "
+              "تحتفظ كاظمه بها وتنظر فيها مجددًا خلال 6 ساعات.",
+    },
     "memory.page.backup_damaged": {"en": "Damaged", "ar": "تالفة"},
     "memory.page.optimize_done": {"en": "Both databases were compacted.", "ar": "ضُغطت قاعدتا البيانات كلتاهما."},
     "memory.page.optimize_partial": {

@@ -78,6 +78,7 @@ class _BackupResult(list[Path]):
         self.found: str | None = None  # WHOLE, INDEX or DAMAGED: the live memory; None: it could not tell
         self.index_rebuilt: bool | None = False
         self.last_whole = ""  # when the copy was made that cures what is damaged
+        self.untold = False  # no such copy was found, and not every copy could be judged
 
     @property
     def outcome(self) -> str:
@@ -96,10 +97,14 @@ class _BackupResult(list[Path]):
     @property
     def message_key(self) -> str:
         if self.found == DAMAGED:
+            if self.untold:
+                return "memory.page.backup_file_untold"
             return "memory.page.backup_file_damaged" if self.last_whole else "memory.page.backup_none_whole"
         if self.found == INDEX:
             if self.index_rebuilt:
                 return "memory.page.backup_index_rebuilt"
+            if self.untold:
+                return "memory.page.backup_index_untold"
             return "memory.page.backup_index_damaged" if self.last_whole else "memory.page.backup_index_none_whole"
         if self.status == "success":
             return "memory.page.backup_made"
@@ -241,6 +246,8 @@ def perform_native_backups(*, retention: int = _DEFAULT_RETENTION, pending: list
         written.found = WHOLE  # the memory's own index is whole: only this copy's is damaged
     elif written.found == INDEX and not written.index_rebuilt:
         written.last_whole = _made(_keepers(_copies())[1])
+    if not written.last_whole:
+        written.untold = any(_found.get(copy.name) not in (INDEX, DAMAGED) for copy in _copies())
     return written
 
 

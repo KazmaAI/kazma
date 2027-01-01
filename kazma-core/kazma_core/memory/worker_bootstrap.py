@@ -2025,7 +2025,8 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                 if written.found:
                     from kazma_core.memory.quality_watch import memory_looked_at
 
-                    await asyncio.to_thread(memory_looked_at, written.found, words, rebuilt=written.index_rebuilt)
+                    await asyncio.to_thread(memory_looked_at, written.found, words, rebuilt=written.index_rebuilt,
+                                            untold=written.untold)
                 # A damaged memory has its own alert, and a second copy would be as damaged: no retry.
                 if written.status in ("partial", "failed") and (written.found, written.failed) != ("damaged", ["memory_state"]):
                     failed[part] = f"not copied: {', '.join(written.failed)}"
