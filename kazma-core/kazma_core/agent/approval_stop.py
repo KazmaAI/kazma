@@ -1,9 +1,7 @@
 """A request that used five approval cards without a result asks once.
 
 After :data:`LIMIT` approved cards without a result (``side_effects.leaves_result``)
-the turn ends with one question, and the person's next message starts anew.
-The count is the turn's state, not the approval registry: it says what the calls did,
-outlives a restart, and reads the same when the step runs again with an answer.
+the turn ends with one question, and the person's next message starts anew. The count is the turn's state.
 """
 
 from __future__ import annotations
@@ -64,12 +62,13 @@ def cards_after(state: dict[str, Any], approved: list[str], *, pressed: int, arg
 def _standing_button(card: dict[str, Any], used: list[str]) -> str:
     """The catalog key of the button that ends the repeated cards, when the
     *card* not shown has one and asks for a tool of the *used* cards again."""
+    from kazma_core.safety.card_notes import text_missing
     from kazma_core.safety.hitl_grants import one_time_only
     from kazma_core.safety.task_grants import card_scope
     from kazma_core.tools.send_message import get_current_platform
     tools = list(card.get("tools") or [])
     again = {str(tool.get("name")) for tool in tools} & set(", ".join(used).split(", "))
-    if not again or card.get("effect_card") or one_time_only(tools, card=card):
+    if not again or card.get("effect_card") or text_missing(card) or one_time_only(tools, card=card):
         return ""
     if (get_current_platform() or "web") == "web":
         return "chat.hitl_allow_tool" if len(tools) == 1 else ""
@@ -100,7 +99,7 @@ def stop_round(state: dict[str, Any], answered: list[Any], card: dict[str, Any],
     _expect_the_answer(str(state.get("thread_id") or ""))
     def words(lang: str) -> str:
         named = [t("task.approval_stop.button", lang, button=t(button, lang))] if button else []
-        return " ".join([t("task.approval_stop.missing", lang), *named, t("task.approval_stop.question", lang)])
+        return f"{t('task.approval_stop.missing', lang)}\n{' '.join([*named, t('task.approval_stop.question', lang)])}"
 
     said = in_their_language(user_text, words("en"), words("ar"))
     used = ", ".join(f"{name} ×{n}" for name, n in Counter(_used(state)).items())

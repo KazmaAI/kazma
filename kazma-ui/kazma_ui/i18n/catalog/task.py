@@ -390,8 +390,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "ملاحظة: تضمّنت المهمة {n} استدعاء بدون سعر مسجّل.",
     },
     # A request that used five approvals without a result (agent/approval_stop.py).
-    "task.approval_stop.missing": {"en": "You approved several steps, and what you asked for isn't there yet.",
-                                   "ar": "وافقت على عدة خطوات، ولم يكتمل ما طلبته بعد."},
+    "task.approval_stop.missing": {"en": "You approved several steps, and I can't confirm that what you asked for is done.",
+                                   "ar": "وافقت على عدة خطوات، ولا أستطيع تأكيد أن ما طلبته قد تم."},
     "task.approval_stop.button": {"en": "“{button}” on the next card stops repeated questions about these steps.",
                                   "ar": "زر «{button}» في البطاقة التالية يوقف تكرار السؤال عن هذه الخطوات."},
     "task.approval_stop.question": {"en": "Should I go on, try another way, or stop here?",

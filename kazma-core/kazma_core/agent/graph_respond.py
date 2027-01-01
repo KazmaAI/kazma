@@ -501,7 +501,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 saw_turn(route, _llm)
                 _resp = await invoke_llm_chat(
                     _llm, with_source_grounding(pruned_for_synth + [_wrap_msg]), tools=None,
-                    emit_deltas=not state.get("checked_answer"),
+                    emit_deltas=not (state.get("checked_answer") or state.get("approval_stop")),
                     thread_id=str(state.get("thread_id") or ""),
                     **(await chat_reasoning_kwargs(_llm)),
                 )
@@ -512,8 +512,9 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 if _content.strip() and not is_unusable_assistant_content(_content):
                     # Prefer synthesis as the terminal message; keep prior
                     # drafts in history but surface the complete answer last.
-                    if state.get("approval_stop") and not asks_at_the_end(_content):
-                        _content = f"{_content}\n\n{state['approval_stop']}"
+                    if state.get("approval_stop"):  # Kazma's own words lead: the model's are no proof
+                        _fact, _, _ask = state["approval_stop"].partition("\n")
+                        _content = f"{_fact}\n\n{_content}" + ("" if asks_at_the_end(_content) else f"\n\n{_ask}")
                     messages.append({"role": "assistant", "content": _content})
                     logger.info(
                         "[Respond] Synthesized final answer (%d chars, prior_draft=%d)",

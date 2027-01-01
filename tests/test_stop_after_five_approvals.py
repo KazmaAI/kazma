@@ -68,10 +68,11 @@ async def test_that_nights_calls_end_after_the_fifth_card_in_one_question(play, 
     night = await play(NIGHT, text=ASK[lang])
     assert (night.cards, night.ran) == (5, NIGHT[:10]), "a picture asks no card: the folder and the code used five"
     *_, told, said = [m["content"] for m in night.messages if m["role"] in ("tool", "assistant")]
-    assert said == f"{t('task.approval_stop.missing', lang)} {t(QUESTION, lang)}"
+    assert said == (fact := t("task.approval_stop.missing", lang)) + "\n" + t(QUESTION, lang)
     assert "'file_write' was NOT executed" in told and "python_exec ×4" in told
-    for last, ends in (("Shall I try a file?", "Shall I try a file?"), ("Wait.", t(QUESTION, lang))):
-        assert (await play(NIGHT, text=ASK[lang], last=last, thread=last)).messages[-1]["content"].endswith(ends)
+    for last, ends in ((claim := "I posted it to X. Shall I go on?", claim), ("Wait.", t(QUESTION, lang))):
+        said = (await play(NIGHT, text=ASK[lang], last=last, thread=last)).messages[-1]["content"]
+        assert said.startswith(fact) and said.endswith(ends), "what the model says is no proof"
 
 
 @pytest.mark.parametrize(("rounds", "answers", "cards", "ran"), [
@@ -87,12 +88,15 @@ async def test_that_nights_calls_end_after_the_fifth_card_in_one_question(play, 
 async def test_only_approved_cards_without_a_result_count(play, seeded, rounds, answers, cards, ran):  # noqa: F811
     done = await play(rounds, answers=answers, text="Run the scripts, then remind me in 2 days")
     assert (done.cards, len(done.ran)) == (cards, ran)
+    assert rounds[-1] != "schedule_task" or done.messages[-1]["content"].endswith(t(QUESTION, "en"))
 
 
 async def test_ten_commands_ask_once_and_go_on_means_five_more(play):
     first = await play(SHELL * 10)
     assert first.cards == 5 and t("chat.hitl_allow_tool", "en") in first.messages[-1]["content"]
     assert (await play(SHELL * 10, text="Go on")).cards == 5
+    unread = {"tools": [{"name": "shell_exec"}], "card_notes": [{"code": "text_missing"}]}  # it has Deny alone
+    assert approval_stop._standing_button(unread, SHELL) == ""
 
 
 async def test_a_long_task_or_an_unreadable_count_stops_nothing(play, monkeypatch, caplog):
@@ -118,7 +122,6 @@ async def test_a_plan_waits_for_the_answer_and_continue_opens_its_step(runtime):
 def test_every_tool_says_whether_it_leaves_a_result(monkeypatch):
     def unjudged():
         return [name for name in hitl.TOOL_TIERS if side_effects._result_by_register(name) is None]
-
     assert unjudged() == [] and side_effects.NO_RESULT <= set(hitl.TOOL_TIERS)
     monkeypatch.setitem(hitl.TOOL_TIERS, "made_up_tool", "danger")
     assert unjudged() == ["made_up_tool"]
@@ -139,21 +142,17 @@ async def test_the_web_chat_and_a_chat_app_ask_after_five_cards(kazma, monkeypat
     async with kazma(*[[word] for word in WORDS]) as app:
         send, web = AsyncMock(return_value=True), surface == "web"
         handler = create_graph_handler(graph=app.graph, manager=SimpleNamespace(send=send, adapters=[]))
-
         def says(text):
             return handler(IncomingMessage("telegram", "telegram:user", text, context_metadata={"thread_id": "t-app"}))
-
         async def until(read):
             for _ in range(500):
                 if found := read(await app.cards()):
                     return found
                 await asyncio.sleep(0.02)
-
         def questions(_cards):
             said = ([m["content"] for m in get_session_manager().get("s-shown").messages] if web
                     else [call.args[0].text for call in send.await_args_list])
             return [text for text in said if t(QUESTION, "en") in text]
-
         await (app.asks("clean up", [WORDS[0]]) if web else says("clean up"))
         for word in WORDS[:5]:
             gate = await until(lambda cards, w=word: [gate for gate, calls in cards if calls == [w]])
