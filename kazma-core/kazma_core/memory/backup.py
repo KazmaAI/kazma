@@ -346,10 +346,18 @@ def _drop_private_copy(folder: Path) -> None:
 
 
 def clear_unfinished_restore() -> None:
-    """Remove the private copy of a restore that was cut off; a running one keeps its own."""
+    """Remove the private copy and cut-off broken copy of an unfinished restore; a running one keeps its own."""
     if _restore_lock.acquire(blocking=False):
         try:
             _drop_private_copy(_private_folder())
+            from kazma_core.paths import backups_dir, primary_memory_db
+
+            part = backups_dir() / f"{Path(primary_memory_db()).name}.broken.part"
+            for left in (part, Path(f"{part}-wal")):
+                try:
+                    left.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("[memory] the cut-off broken copy stays until the next pass: %s", type(exc).__name__)
         finally:
             _restore_lock.release()
 
@@ -376,6 +384,7 @@ def _keep_broken(live: Path, stage: Path) -> bool:
                 continue
             private = create_private(target)
             data_files._raw(source, target)  # a child process where a plain close would drop SQLite's locks
+            os.chmod(target, 0o600)  # a write-protected one could not make room for the next
             if not (restrict_to_owner(target) and private):
                 logger.warning("[memory] could not restrict the broken memory file to this account")
         kept_log.unlink(missing_ok=True)  # an older file's log would mix with this one
@@ -384,8 +393,9 @@ def _keep_broken(live: Path, stage: Path) -> bool:
             os.replace(part_log, kept_log)
     except OSError as exc:
         logger.warning("[memory] the broken memory file could not be kept: %s", type(exc).__name__)
-        with suppress(OSError):
-            part.unlink(missing_ok=True)
+        for left in (part, Path(f"{part}-wal")):
+            with suppress(OSError):
+                left.unlink(missing_ok=True)
         return False
     return True
 
@@ -422,7 +432,9 @@ def _put_in_place(stage: Path, live: Path) -> bool:
     try:
         snapshot_copy(stage, live, broken=True)
     except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_BUSY) & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_BUSY) & 0xFF not in (
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_READONLY,
+        ):
             raise
         raise BrokenMemoryHeld from exc
     return True

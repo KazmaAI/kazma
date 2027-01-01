@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import closing
@@ -15,7 +16,7 @@ import pytest
 from kazma_core import data_folder
 from kazma_core.backup import data_files
 from kazma_core.db import sqlite_snapshot
-from kazma_core.memory import forget, rehydrate
+from kazma_core.memory import backup, forget, rehydrate
 from kazma_core.security.file_access import readable_by_others
 from kazma_ui import i18n
 from tests.test_memory_backups_page import _backups, _client, mem  # noqa: F401
@@ -74,7 +75,8 @@ def live(mem, monkeypatch):  # noqa: F811
 
 def _break(path, how="header") -> bytes:
     data = path.read_bytes()
-    path.write_bytes({"header": b"\xff" * 4096 + data[4096:], "few bytes": data[:10], "half": data[:len(data) // 8192 * 4096]}[how])
+    path.write_bytes({"header": b"\xff" * 4096 + data[4096:], "page 1": data[:100] + b"\xff" * 3996 + data[4096:],
+                      "few bytes": data[:10], "half": data[:len(data) // 8192 * 4096]}[how])
     return path.read_bytes()
 
 
@@ -181,3 +183,68 @@ def test_a_private_copy_that_fails_on_the_way_changes_nothing(live, monkeypatch,
     assert live.restore().status_code == (500 if CAN or state == "healthy" else 409)
     assert live.path.read_bytes() == before and live.kept.exists() == (CAN and state == "broken")
     assert steps == ([(False, "SQLITE_CORRUPT")] if state == "healthy" else [(False, "SQLITE_NOTADB"), (True, "SQLITE_CORRUPT")][:1 + CAN])
+
+
+def test_a_broken_files_log_is_kept(live):
+    good, ask = live.path.read_bytes()[:4096], live.other()
+    ask("UPDATE mark SET word = 'kept-in-wal'")
+    ask("BEGIN")
+    assert ask(SEEN) == [("since", "kept-in-wal")] and b"kept-in-wal" not in live.path.read_bytes()
+    broken, answer = _break(live.path), live.restore()
+    ask("END")
+    kept_log = live.kept.with_name(f"{live.kept.name}-wal")
+    assert kept_log.exists() and b"kept-in-wal" in kept_log.read_bytes()
+    if not CAN:
+        return _refused(answer, live, broken)
+    assert answer.status_code == 200 and live.seen() == COPIED
+    rescue = live.copy.parent / "rescue.db"
+    rescue.write_bytes(good + live.kept.read_bytes()[4096:])
+    rescue.with_name(f"{rescue.name}-wal").write_bytes(kept_log.read_bytes())
+    with closing(sqlite3.connect(rescue)) as conn:
+        assert conn.execute(SEEN).fetchall() == [("since", "kept-in-wal")]
+
+
+def test_page_1_after_the_header_is_kept(live):
+    broken = _break(live.path, "page 1")
+    answer = live.restore()
+    assert answer.status_code == 200 and live.seen() == COPIED and live.kept.name in answer.json()["note"]
+    assert live.kept.read_bytes() == broken
+
+
+def test_a_write_protected_broken_file_is_left_alone(live):
+    broken, mode = _break(live.path), live.path.stat().st_mode
+    os.chmod(live.path, stat.S_IREAD)
+    try:
+        answer = live.restore()
+    finally:
+        os.chmod(live.path, mode)
+    assert not live.kept.exists() or os.access(live.kept, os.W_OK)  # the next one can take its place
+    assert answer.status_code == 409 and answer.json()["detail"] in live.said("restore_held") and live.path.read_bytes() == broken
+
+
+def test_clear_unfinished_restore_drops_only_cut_off_copies(live):
+    kept_log, part = live.kept.with_name(f"{live.kept.name}-wal"), live.kept.with_name(f"{live.kept.name}.part")
+    part_log = part.with_name(f"{part.name}-wal")
+    for path in (live.kept, kept_log, part, part_log):
+        path.write_bytes(b"planted")
+    with backup._restore_lock:
+        backup.clear_unfinished_restore()
+    assert part.exists() and part_log.exists()
+    backup.clear_unfinished_restore()
+    assert not part.exists() and not part_log.exists() and live.kept.read_bytes() == kept_log.read_bytes() == b"planted"
+
+
+def test_another_reset_error_comes_out_as_it_is(live, monkeypatch):
+    broken, real = _break(live.path), sqlite_snapshot.snapshot_copy
+    if not CAN:
+        return _refused(live.restore(), live, broken)
+
+    def failing(src, dest, **how):
+        if how.get("broken"):
+            raise sqlite3.DatabaseError("reset failed")
+        return real(src, dest, **how)
+
+    monkeypatch.setattr(sqlite_snapshot, "snapshot_copy", failing)
+    with pytest.raises(sqlite3.DatabaseError, match="reset failed"):
+        backup._put_in_place(live.copy, live.path)
+    assert live.kept.read_bytes() == broken and live.path.read_bytes() == broken
