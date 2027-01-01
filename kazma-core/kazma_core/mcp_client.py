@@ -202,8 +202,6 @@ class MCPClient:
         self._tools: list[dict[str, Any]] = []
         self._process: subprocess.Popen[bytes] | None = None
         self._process_tree: Any = None
-        self._stdio = None
-        self._probe = manager.AsyncMCPManager()
         self._http: httpx.AsyncClient | None = None
         self._read_lock: asyncio.Lock = asyncio.Lock()
         self._stderr_tail = _StderrTail()
@@ -328,11 +326,6 @@ class MCPClient:
 
     async def disconnect(self) -> None:
         """Cleanly disconnect from the server."""
-        if self._stdio:
-            await self._probe._close_handle(self._stdio)
-            self._stdio = self._process = self._process_tree = None
-            if self._stderr_thread:
-                await asyncio.to_thread(self._stderr_thread.join, 0.5)
         if self._process is not None:
             if self._process_tree is not None:
                 self._process_tree.close()
@@ -404,11 +397,6 @@ class MCPClient:
         except OSError as exc:
             raise MCPConnectionError(f"Failed to start process: {exc}") from exc
 
-        if self._process_tree is not None:
-            pipes = manager._SyncProcessAdapter(self._process, self._process_tree, _STDIO_BYTES)
-            pipes.stderr = None  # The Test keeps its own tail.
-            self._stdio = manager.MCPServerHandle(cfg.name, "stdio", process=pipes, mask=self._mask, probe=True, timeout=cfg.timeout)
-
         # stderr is drained from the start, into a bounded tail (audit
         # 2026-10-26 AUD-038): read only at EOF, a server writing many
         # warnings filled the pipe and blocked before it answered.
@@ -475,8 +463,6 @@ class MCPClient:
         raw = json.dumps(msg) + "\n"
 
         if self._config.transport == "stdio":
-            if self._stdio:
-                return await self._send_stdio(raw)
             proc = self._process
             if proc is None or proc.stdin is None:
                 return
@@ -505,13 +491,6 @@ class MCPClient:
                 raise MCPConnectionError(f"SSE request timed out after {self._config.timeout:g}s") from exc
 
     async def _send_stdio(self, raw: str) -> Any:
-        if self._stdio:
-            try:
-                return await self._probe._send_stdio(self._stdio, raw)
-            except manager.MCPBridgeError as exc:
-                if self._stdio.process and self._stdio.process.returncode is not None:
-                    raise await self._closed_stdout_error() from exc
-                raise MCPConnectionError(str(exc)) from exc
         proc = self._process
         if proc is None or proc.stdin is None or proc.stdout is None:
             raise MCPConnectionError("stdio process not running")

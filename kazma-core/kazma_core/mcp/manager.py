@@ -593,7 +593,7 @@ def _jsonrpc_request(method: str, params: dict[str, Any] | None = None) -> dict[
 
 def _jsonrpc_parse(text: str | dict) -> dict[str, Any]:
     data = text if isinstance(text, dict) else json.loads(text)
-    if "error" in data:
+    if data.get("error") is not None:  # Some servers send "error": null beside their result.
         raise MCPBridgeError(data["error"].get("message", str(data["error"])))
     return data.get("result", {})
 
@@ -695,7 +695,6 @@ class MCPServerHandle:
     # in_flight also includes path checks that have yet to send anything.
     sending: int = 0
     drained: asyncio.Event = field(default_factory=asyncio.Event)
-    probe: bool = False
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -805,7 +804,7 @@ class _Stdio:
                 if not line:
                     raise EOFError("closed stdout (EOF)")
                 data = json.loads(line.decode())
-                if not isinstance(data, dict) or not isinstance(data.get("error", {}), dict):
+                if not isinstance(data, dict) or not isinstance(data.get("error"), dict | None):
                     raise ValueError("Expected a JSON-RPC object")
                 self.loop.call_soon_threadsafe(self.receive, data, ready)
                 ready.wait()  # Bound the number of lines queued on the loop.
@@ -1571,8 +1570,6 @@ class AsyncMCPManager:
         from kazma_core.mcp.spec_client import handle_mcp_server_request, jsonrpc_reply
 
         method = str(data.get("method") or "")
-        if handle.probe:
-            return jsonrpc_reply(data["id"], error=None if method == "ping" else "Method not found")
         params = data.get("params") if isinstance(data.get("params"), dict) else {}
         result, error = await handle_mcp_server_request(
             handle.mask.text(method), handle.mask(params), server_name=handle.name, approval=handle.process.channel.approval
@@ -1881,6 +1878,7 @@ class AsyncMCPManager:
             if (
                 "chunk exceed" in exc_s.lower()
                 or "separator is not found" in exc_s.lower()
+                or "line exceeds its byte budget" in exc_s
             ):
                 return {
                     "content": (
@@ -2456,8 +2454,12 @@ class AsyncMCPManager:
         async with handle.read_lock:
             handle.called_at = time.monotonic()  # The limit counts from this call's turn.
             if not isinstance(proc, _SyncProcessAdapter):
-                await self._write_stdin(proc, raw)
-                return _jsonrpc_parse(await proc.stdout.readline())
+                try:
+                    await self._write_stdin(proc, raw)
+                    return _jsonrpc_parse(await proc.stdout.readline())
+                except ValueError as exc:
+                    handle.connected = False
+                    raise MCPBridgeError(str(exc)) from exc
             if handle.process is not proc or (proc.channel and proc.channel.ended):
                 raise _NotSent("its connection ended, nothing was sent")
             pipe = proc.channel = proc.channel or _Stdio(self, handle)

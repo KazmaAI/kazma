@@ -45,11 +45,11 @@ for line in sys.stdin:
     elif method == "ping":
         send(method="ping", id="during")
         assert "result" in json.loads(sys.stdin.readline())
-        send(id=key, result=stops)
+        send(id=key, result=stops, error=None)
         send(method="ping", id="between")
     elif method == "bare":
         send(result=method)
-    elif method in ("initialize", "tools/list", "end", "pause", "family"):
+    elif method in ("initialize", "tools/list", "tools/call", "end", "pause", "family"):
         if method == "family":
             subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
         send(id=key, result={})
@@ -135,6 +135,13 @@ async def test_progress_and_stderr(server):
     with pytest.raises(MCPBridgeError, match="timed out\nstderr: working"):
         await m._send(h, "busy", timeout=.3)
     assert not h.connected
+
+
+async def test_an_answer_over_the_limit_names_the_other_tools(server):
+    m, h, proc, _ = server
+    proc.stdout._limit = 8
+    answer = await m.execute_mcp_tool("a", "tree", {})
+    assert answer["outcome"] == "policy" and "file_list" in answer["content"] and not h.connected
 
 
 @pytest.mark.parametrize("action", ["pause", "family", "stop", "close"])
