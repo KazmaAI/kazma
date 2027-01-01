@@ -463,3 +463,76 @@ def test_a_photo_reaches_the_model_as_parts_on_the_gateway() -> None:
     out = _gateway_rebuild([{"role": "user", "content": parts}])
     assert out[-1]["role"] == "user" and out[-1]["content"] == parts
     assert not any(isinstance(m.get("content"), str) and "base64" in m["content"] for m in out)
+
+
+def test_latest_turn_priority_note_counts_pictures() -> None:
+    from kazma_core.agent.turn_input import count_latest_user_pictures, latest_turn_priority_note
+
+    photo = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}
+    assert "to you directly" not in latest_turn_priority_note(pictures=0)
+    one = latest_turn_priority_note(pictures=1)
+    two = latest_turn_priority_note(pictures=2)
+    assert "1 picture to you directly" in one and "open it." in one
+    assert "2 pictures to you directly" in two and "open them." in two
+    assert "1 picture to you directly" in latest_turn_priority_note(pictures=1, topic_shift=True)
+    assert count_latest_user_pictures([]) == 0
+    assert count_latest_user_pictures([{"role": "user", "content": "plain text"}]) == 0
+    assert count_latest_user_pictures([{"role": "user", "content": [photo, {"type": "text", "text": "bill"}]}]) == 1
+    assert count_latest_user_pictures([{"role": "user", "content": [photo, photo]}]) == 2
+    assert count_latest_user_pictures([
+        {"role": "user", "content": [{"type": "text", "text": "old"}, photo]},
+        {"role": "assistant", "content": "seen"},
+        {"role": "user", "content": "follow-up with no image"},
+    ]) == 0
+    assert count_latest_user_pictures([
+        {"role": "user", "content": "[Attached: bill.jpg — use file_read]\nWhat does this bill say?"},
+    ]) == 0
+
+
+def test_supervisor_passes_picture_note_only_for_latest_image(monkeypatch) -> None:
+    from kazma_core.agent.graph_builder import build_supervisor_graph
+    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.authority import create_authority
+    from kazma_core.cost_breaker import create_cost_breaker
+    from kazma_core.llm_provider import LLMResponse
+    from kazma_core.runtime import live_llm
+    from kazma_core.tracing import KazmaTracer
+    from tests._no_models import keep_models_out
+
+    keep_models_out(monkeypatch, llm=False)
+    monkeypatch.setenv("KAZMA_COMMITMENT_ENABLED", "0")
+    seen: list[list[dict[str, Any]]] = []
+
+    class _Recorder:
+        async def chat(self, *, messages, tools=None, model=None, **kwargs):
+            seen.append([dict(m) for m in messages])
+            return LLMResponse(content="Done.", tool_calls=[], finish_reason="stop",
+                               model="stub", usage={"total_tokens": 1}, cost_usd=0.0)
+
+    llm = _Recorder()
+    monkeypatch.setattr(live_llm, "resolve_live_client", lambda fallback, **kw: (llm, None))
+    graph = build_supervisor_graph(
+        llm=llm, system_prompt="You are Kazma.", tool_definitions=[],
+        tool_executor=LocalToolRegistry(include_builtins=False),
+        cost_breaker=create_cost_breaker(), authority=create_authority(model="test", window=128000),
+        tracer=KazmaTracer(backend="console"),
+    )
+    photo = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}
+
+    def _run(msgs: list[dict[str, Any]], tid: str) -> str:
+        seen.clear()
+        asyncio.run(graph.ainvoke({"messages": msgs, "iteration": 0},
+                                  {"configurable": {"thread_id": tid}, "recursion_limit": 40}))
+        prio = [m["content"] for m in seen[0] if note_kind(m) == "latest_message_priority"]
+        assert len(prio) == 1
+        return str(prio[0])
+
+    assert "1 picture to you directly" in _run(
+        [{"role": "user", "content": [{"type": "text", "text": "What does this bill say?"}, photo]}], "pic-now")
+    assert "to you directly" not in _run([
+        {"role": "user", "content": [{"type": "text", "text": "old"}, photo]},
+        {"role": "assistant", "content": "seen"},
+        {"role": "user", "content": "What is the date today?"},
+    ], "pic-old")
+    assert "to you directly" not in _run(
+        [{"role": "user", "content": "[Attached: bill.jpg — use file_read]\nWhat does this bill say?"}], "pic-text")

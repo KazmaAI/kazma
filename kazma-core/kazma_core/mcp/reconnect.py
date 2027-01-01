@@ -41,6 +41,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from kazma_core import shutdown
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["MCPReconnector", "classify_failure", "start_mcp_reconnector"]
@@ -88,6 +90,9 @@ def classify_failure(message: str) -> str:
 
 @dataclass
 class _ServerState:
+    started_at: float | None = None
+    short_run: bool = False
+    revision: int | None = None
     attempts: int = 0
     next_attempt_at: float = 0.0
     last_error: str = ""
@@ -129,7 +134,7 @@ class MCPReconnector:
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         """Per-server retry state, for health checks and the daily digest."""
-        return {name: st.snapshot() for name, st in self._state.items()}
+        return {name: st.snapshot() for name, st in self._state.items() if st.started_at is None}
 
     def stop(self) -> None:
         self._stop = True
@@ -213,9 +218,16 @@ class MCPReconnector:
                 return set()
         return names
 
+    def _stopping(self) -> bool:
+        return self._stop or shutdown.is_shutting_down() or getattr(self._manager, "closed", False)
+
     async def sweep_once(self) -> int:
         """One pass. Returns how many servers came back. Never raises."""
         recovered = 0
+        revisions = getattr(self._manager, "revisions", {})
+        before = revisions.copy()
+        if self._stopping():
+            return 0
         try:
             # A settings read plus a YAML file: stall-20260920-221210 (49.7s)
             # and stall-20260923-171300 (28.5s) caught it here on the loop.
@@ -225,15 +237,17 @@ class MCPReconnector:
             return 0
 
         from kazma_core.mcp.command_key import pending
+        from kazma_core.mcp.oauth import oauth_status, sign_in_message
         from kazma_core.mcp_servers_store import server_enabled
 
         by_name = {
             str(c.get("name") or "unnamed"): c
             for c in configured
             if isinstance(c, dict) and server_enabled(c)
+            and str(c.get("name")) not in getattr(self._manager, "stopped", ())
         }
         errors = dict(getattr(self._manager, "connection_errors", {}) or {})
-        connected_names = self._connected_names()
+        connected_names = await asyncio.to_thread(self._connected_names)
 
         if self._owed is None:
             await self._load_owed()
@@ -241,64 +255,57 @@ class MCPReconnector:
 
         # Forget state for servers that are no longer configured or have been
         # disabled -- otherwise a removed server retries forever. A removed
-        # server is owed no "back" note.
-        for gone in [n for n in self._state if n not in by_name]:
+        # server is owed no "back" note. New settings never wait for the old ones' delay.
+        for gone in [n for n, s in self._state.items() if n not in by_name or s.revision != before.get(n)]:
             self._state.pop(gone, None)
         for gone in [n for n in owed if n not in by_name]:
             await self._mark(gone, owed=False)
 
         for name, cfg in by_name.items():
+            st = self._state.get(name)
             if name in connected_names:
-                st = self._state.pop(name, None)
-                if st is not None and st.attempts:
-                    st.recovered_count += 1
-                    logger.info(
-                        "[MCP-reconnect] '%s' recovered after %d attempt(s)",
-                        name, st.attempts,
-                    )
-                    self._alert(
-                        "mcp.server_recovered",
-                        f"MCP server '{name}' is back — its tools are available again.",
-                        f"Recovered after {st.attempts} retry attempt(s).",
-                        "info",
-                    )
-                    recovered += 1
-                elif name in owed:
-                    logger.info("[MCP-reconnect] '%s' is back (paged before a restart)", name)
-                    self._alert(
-                        "mcp.server_recovered",
-                        f"MCP server '{name}' is back — its tools are available again.",
-                        "It was still down when Kazma restarted.",
-                        "info",
-                    )
-                    recovered += 1
+                if st and st.started_at is not None and time.monotonic() - st.started_at < 60:
+                    continue
+                if self._state.pop(name, None):
+                    logger.info("[MCP-reconnect] '%s' is running", name)
                 if name in owed:
+                    await asyncio.to_thread(self._alert,
+                        "mcp.server_recovered",
+                        f"MCP server '{name}' is back — its tools are available again.",
+                        "The server is running again.",
+                        "info",
+                    )
+                    recovered += int(not st or st.started_at is None)
                     await self._mark(name, owed=False)
                 continue
 
             if name in owed and name not in self._state:
                 # Paged by an earlier process: keep retrying, never page twice.
-                self._state[name] = _ServerState(alerted=True)
+                self._state[name] = _ServerState(alerted=True, revision=before.get(name))
 
-            if name not in errors and name not in self._state:
-                # Not connected and not previously an error: it may simply
-                # not have been started yet. Let the boot path own that.
-                continue
-
-            if await asyncio.to_thread(pending, self._manager, cfg):
+            if st and st.started_at is not None:
+                st.short_run = True
+                st.last_error = "connection lost"
+                await self._failed(name, st, st.started_at)
+                st.started_at = None
+            url = cfg.get("url")
+            status = await asyncio.to_thread(oauth_status, name, resource_url=url) if url else "none"
+            if status == "pending" or await asyncio.to_thread(pending, self._manager, cfg):
                 self._state.pop(name, None)
+                continue
+            if self._stopping() or before.get(name) != revisions.get(name):
                 continue
             if not self._due(name):
                 continue
 
-            st = self._state.setdefault(name, _ServerState())
+            st = self._state.setdefault(name, _ServerState(revision=before.get(name)))
             st.attempts += 1
             st.last_error = str(errors.get(name, "") or st.last_error)
             st.kind = classify_failure(st.last_error)
 
             try:
                 await self._manager.connect_from_config([cfg])
-                ok = name in self._connected_names()
+                ok = name in await asyncio.to_thread(self._connected_names)
                 if not ok:
                     st.last_error = str(
                         dict(getattr(self._manager, "connection_errors", {}) or {})
@@ -310,29 +317,42 @@ class MCPReconnector:
                 st.kind = classify_failure(st.last_error)
                 ok = False
 
+            if self._stopping() or before.get(name) != revisions.get(name):
+                continue
             if ok:
+                st.started_at = time.monotonic()
+                st.kind = "transient"
+                recovered += 1
                 logger.info("[MCP-reconnect] '%s' reconnected", name)
-                self._alert(
+                if st.short_run or (name not in errors and name not in owed):
+                    continue
+                await asyncio.to_thread(self._alert,
                     "mcp.server_recovered",
                     f"MCP server '{name}' is back — its tools are available again.",
                     f"Recovered after {st.attempts} retry attempt(s).",
                     "info",
                 )
-                self._state.pop(name, None)
+                st.alerted = False  # down again is said again
                 if name in owed:
                     await self._mark(name, owed=False)
-                recovered += 1
                 continue
 
+            if sign_in_message(status):
+                st.kind = "hopeless"
+            await self._failed(name, st, time.monotonic())
+        return recovered
+
+    async def _failed(self, name: str, st: _ServerState, since: float) -> None:
+        if not self._stopping():
             delay = self._backoff_for(st)
-            st.next_attempt_at = time.monotonic() + delay
+            st.next_attempt_at = since + delay
             logger.info(
                 "[MCP-reconnect] '%s' still down (%s, attempt %d) — retrying in %ds",
                 name, st.kind, st.attempts, int(delay),
             )
             if st.attempts >= ALERT_AFTER_ATTEMPTS and not st.alerted:
                 st.alerted = True
-                self._alert(
+                await asyncio.to_thread(self._alert,
                     "mcp.reconnect_failing",
                     f"MCP server '{name}' has not come back after "
                     f"{st.attempts} retries.",
@@ -341,15 +361,13 @@ class MCPReconnector:
                     "warn",
                 )
                 await self._mark(name, owed=True, cause=st.last_error[:120])
-        return recovered
 
     async def run(self) -> None:
         """Sweep forever. Cancellation-safe; individual failures are absorbed."""
         logger.info("[MCP-reconnect] supervisor started (every %ds)", int(self._sweep))
-        while not self._stop:
+        while not self._stopping():
             try:
-                await asyncio.sleep(self._sweep)
-                if self._stop:
+                if await shutdown.sleep_or_shutdown(self._sweep) or self._stop:
                     break
                 from kazma_core.db import availability
 

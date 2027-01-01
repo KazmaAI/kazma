@@ -110,6 +110,27 @@ def test_graph_clear_takes_the_nodes_too(neo):
     assert queries[-1] == "MATCH (n:Entity {tenant_id: $tid}) WHERE NOT (n)--() DELETE n"
 
 
+@pytest.mark.parametrize(("asked", "limit"), [(1, 10), (200, 200), (10**9, 2000)])
+def test_the_map_reads_one_tenants_facts_and_not_all_there_are(neo, monkeypatch, asked, limit):
+    fact = {"subject": "user", "object": "الكويت", "predicate": "LIVES_IN", "pred_label": "lives_in",
+            "confidence": 0.9, "id": "b-1"}
+    record = _Session.run
+
+    def answers(self, query, **params):
+        record(self, query, **params)
+        return [fact]
+
+    monkeypatch.setattr(_Session, "run", answers)
+    drawn = neo.export_topology(tenant_id="t1", limit=asked)
+    (query, params), = neo._driver.log
+    assert query.startswith("MATCH (a:Entity {tenant_id: $tid})-[r]->(b:Entity {tenant_id: $tid}) RETURN")
+    assert query.endswith("LIMIT $lim") and params == {"tid": "t1", "lim": limit}
+    assert [(node["id"], node["type"], node["beliefCount"]) for node in drawn["nodes"]] == [
+        ("user", "person", 1), ("الكويت", "concept", 0)]
+    assert [(link["source"], link["label"], link["target"], link["id"]) for link in drawn["links"]] == [
+        ("user", "lives_in", "الكويت", "b-1")]
+
+
 def test_negative_control_the_old_delete_kept_the_value_node():
     old_by_id = "MATCH ()-[r]->() WHERE r.belief_id = $bid DELETE r"
     assert not _deletes_orphaned_ends(old_by_id)

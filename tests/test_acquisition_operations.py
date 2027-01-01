@@ -1,4 +1,6 @@
 """Cached operations must not turn health/status reads into live searches."""
+from __future__ import annotations
+
 import asyncio
 import json
 import os
@@ -56,6 +58,41 @@ def test_readiness_does_not_disclose_configured_search_url_credentials(settings)
     report = json.dumps(research_readiness.research_readiness(), ensure_ascii=False)
     assert 'private-password' not in report and 'private-token' not in report
     assert 'SearXNG URL configured' in report
+
+
+def test_readiness_reports_worker_limits(settings, monkeypatch):
+    from kazma_core.web_acquire import dns_worker, parser, resources, search_http
+
+    def messages():
+        return {c['id']: c['message'] for c in research_readiness.research_readiness()['checks']}
+
+    assert f'{parser._OUTPUT // 1024**2}MiB output' in messages()['acquisition_parsers']
+    monkeypatch.setattr(parser, '_OUTPUT', 12 * 1024**2)
+    monkeypatch.setattr(dns_worker, '_OUTPUT', 20 * 1024)
+    monkeypatch.setattr(search_http, '_BODY', 3 * 1024**2)
+    monkeypatch.setattr(resources.parser_capacity(), 'queue_limit', 11)
+    checks = messages()
+    assert '12MiB output' in checks['acquisition_parsers']
+    assert '11 queued' in checks['acquisition_parsers']
+    assert '20KiB output' in checks['acquisition_dns']
+    assert '3MiB response' in checks['acquisition_search']
+
+
+def test_readiness_uses_scheduler_and_pipeline_limits(settings, monkeypatch):
+    from kazma_core.web_acquire import origins, research_runtime, resources
+
+    snapshot = origins.origin_scheduler().snapshot()
+    snapshot.update(per_origin_active_limit=3, per_origin_queue_limit=17)
+    monkeypatch.setattr(origins.origin_scheduler(), 'snapshot', lambda: snapshot)
+    monkeypatch.setattr(resources.research_capacity(), 'capacity', 7)
+    monkeypatch.setattr(resources.research_session_capacity(), 'capacity', 9)
+    monkeypatch.setattr(research_runtime, '_DEADLINE_SECONDS', 1200)
+    checks = {c['id']: c['message'] for c in research_readiness.research_readiness()['checks']}
+    assert '3 requests and 17 waiters' in checks['origin_scheduler']
+    assert snapshot['scope'] in checks['origin_scheduler']
+    assert '/7 active pipelines' in checks['research_capacity']
+    assert '/9 background sessions' in checks['research_capacity']
+    assert '20 minutes' in checks['research_capacity']
 
 
 def test_readiness_reports_actual_crawl_job_limits(settings, monkeypatch):

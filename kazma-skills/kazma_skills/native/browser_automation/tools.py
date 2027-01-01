@@ -330,15 +330,13 @@ async def browser_navigate(url: str) -> str:
     """
     if not url or not url.strip():
         raise RefusedBeforeEffect("Error: No URL provided.")
-    url = url.strip()
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
+    from kazma_core.security.ssrf import validate_url, web_address
 
+    url = web_address(url)
     try:
-        from kazma_core.security.ssrf import validate_url
-
         from kazma_core.web_acquire.dns_worker import validate_public_url
-        await validate_public_url(url, validator=validate_url)
+        if url.lower() != "about:blank":  # the empty page: nothing is fetched
+            await validate_public_url(url, validator=validate_url)
     except Exception as exc:
         raise RefusedBeforeEffect(f"Error: URL blocked by security policy — {exc}") from exc
 

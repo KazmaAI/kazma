@@ -864,6 +864,14 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
                 or (draft and is_unusable_assistant_content(draft))):
             await append_effect_question(ledger, messages)
         return {**seen, "messages": messages, "next_node": NodeName.RESPOND, "task_check_nudge": False}
+    if state.get("approval_stop"):  # the turn ends with a question: the plan waits, "continue" opens the step
+        _block_declined_steps(ledger, state)
+        if (step := ledger.continuation_step()) is not None:
+            _accrue_active_time(ledger)
+            step.status, step.blocked_reason, step.pending_claim = "blocked", "the person was asked how to go on", {}
+            ledger.wait_for_the_person(step)
+            route = {"next_node": NodeName.RESPOND, "task_check_nudge": False, **seen}
+            return route if await _save_ledger(ledger) else {**_gone_meanwhile(ledger), **seen}
     return {**(await _check_live_task(ledger, state, thread_id, messages, exit_cause)), **seen}
 
 
