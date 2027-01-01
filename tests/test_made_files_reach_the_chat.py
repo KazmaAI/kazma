@@ -190,6 +190,13 @@ async def test_a_document_arrives_under_its_plain_name(sent, tmp_path):
     assert [s["filename"] for s in sent] == ["New-Year.pdf"]
 
 
+def test_the_model_hears_the_name_the_person_sees(sent, tmp_path):
+    def line(path):
+        return made_files.result_line(_state(_write(path)), [{"path": str(path), "how": "finished"}], "made", 0)
+    assert "It arrives as New-Year.pdf: call it that" in line(tmp_path / f"New-Year-{IDS}.pdf")
+    assert "no send_file" in (own := line(tmp_path / "plan.pdf")) and "arrives as" not in own
+
+
 @pytest.mark.parametrize("name, expected", [
     (f"New-Year-{IDS}.pdf", "New-Year.pdf"),
     (f"راس-السنة-{IDS}.pdf", "راس-السنة.pdf"),

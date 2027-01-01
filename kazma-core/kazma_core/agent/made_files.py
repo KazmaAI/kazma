@@ -109,7 +109,11 @@ def result_line(state: Any, notes: list[dict[str, Any]], content: str, step: int
     how, few = notes[-1]["how"], written(state) + step <= _MOST_WRITTEN
     if not (how == "finished" or (how == "written" and few)) or "/api/chat/files/" in content or not _chat(state):
         return ""
-    return "\nThis file goes into the chat with your answer when the answer names it: no send_file needed."
+    line = "\nThis file goes into the chat with your answer when the answer names it: no send_file needed."
+    path = Path(notes[-1]["path"])
+    if (plain := plain_name(path)) != path.name:
+        line += f" It arrives as {plain}: call it that, unless two files of this turn would have that name."
+    return line
 
 
 def _made_this_turn(state: Any) -> dict[str, dict[str, Any]]:
