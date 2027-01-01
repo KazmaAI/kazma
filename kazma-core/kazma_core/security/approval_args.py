@@ -219,7 +219,7 @@ _PHRASE = re.compile(r"(?:[\w-]{1,60}:|[\w-]{0,60}" + _LABEL_AND_SEPARATOR + r"(
 _CURL_HEADER = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+curl\s(?:[^\n;|&]*\s)?(?:-H|--header)[\s=]*[\"'][\w-]+:\Z")
 _SQL = re.compile(r'(?i:(?:alter|create) (?:user|role) ["\w]{1,60} with password) ')
 #: In a command outside quotes also after PowerShell's ``$name =``, and after the option that takes docker's password.
-_VARIABLE = re.compile(r"(?:\A|(?<![`\\])[{;]|[^\s`\\,|&(][ \t]*+\r?\n)\s*+\$(?P<name>\w+)[\w.:]*\s*=\s*\Z")
+_VARIABLE = re.compile(r"(?:\A|(?<![`\\])[{;]|[^\s`\\,|&(][ \t]*+\r?\n)\s*+\$(?P<name>\w++)[\w.:]*+\s*+=\s*+\Z")
 _ADDRESS = re.compile(r"""://[^\s'"`;|<>]*+\Z""")
 _LOGIN = re.compile(r"(?:\A|[;&|\n])[^\S\n]*+(?:docker|podman)\s+login\s[^\n;|&<>()`'\"]*(?<=\s)(?:-p|--password)[ \t]+\Z")
 #: What a label is followed by that is surely no secret, so the card shows it: a value read from the environment by
