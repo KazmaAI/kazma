@@ -24,6 +24,7 @@ from kazma_core.agent.state import (
     SupervisorState,
     ToolResult,
 )
+from kazma_core.agent.tool_hooks import pre_tool_hooks_for
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.observability.log_words import args_for_log, error_for_log, words_for_log
 from kazma_core.spaces.scope import require_space_id, space_of_state
@@ -176,6 +177,32 @@ def _show_refused_steps(state: dict[str, Any], refused: list[ToolResult]) -> Non
         emit_tool_activity("end", name, call_id=call_id, error=reason, thread_id=thread)
 
 
+def _refused(tc: PendingToolCall, content: str, *, correctable: bool = False) -> ToolResult:
+    """*correctable*: counted by the loop breaker, as the same refusal from the tool is (``state.ToolResult``)."""
+    return ToolResult(tool_call_id=str(tc.get("id") or ""), name=str(tc.get("name") or ""), content=content,
+                      is_error=True, duration_ms=0, refused=correctable, outcome="refused" if correctable else "policy")
+
+
+def _refuse_unstartable_calls(pending: list[PendingToolCall],
+                              tool_executor: Any) -> tuple[list[PendingToolCall], list[ToolResult]]:
+    """Take out the calls that name no tool or leave out an argument it needs.
+    Asked after the commitment gate, which fills some in (a proposal's text)."""
+    if not hasattr(type(tool_executor), "cannot_start"):
+        return pending, []
+    kept: list[PendingToolCall] = []
+    refused: list[ToolResult] = []
+    for tc in pending:
+        name = str(tc.get("name") or "")
+        why = tool_executor.cannot_start(name, tc.get("arguments") or {})
+        if why and any(pre_tool_hooks_for(name)):  # a hook may fill it in: only the name is judged
+            why = tool_executor.cannot_start(name, None)
+        if why:
+            refused.append(_refused(tc, f"{why} Nothing was run, and no approval was asked.", correctable=True))
+        else:
+            kept.append(tc)
+    return kept, refused
+
+
 async def _refuse_unrunnable_calls(
     pending: list[PendingToolCall],
     *,
@@ -194,37 +221,29 @@ async def _refuse_unrunnable_calls(
     2026-10-31 the owner was asked to approve ``file_write(raw="{\"path\":
     ...")``, half a JSON object, which the worker then skipped.
     """
-    from kazma_core.safety.call_preflight import call_refusal, needs_preflight
+    from kazma_core.safety.call_preflight import ArgumentRefusal, call_refusal, needs_preflight
 
     if not truncated and not any(needs_preflight(str(tc.get("name") or "")) for tc in pending):
         return pending, []
     kept: list[PendingToolCall] = []
     refused: list[ToolResult] = []
+    asks_grant = any(tc.get("name") == "request_path_access" for tc in pending)
     for tc in pending:
         name = str(tc.get("name") or "")
         if _severed_by_truncation(tc, truncated):
             logger.warning("[ToolWorker] %s refused before approval: arguments truncated by max_tokens", name)
-            refused.append(ToolResult(
-                tool_call_id=str(tc.get("id") or ""),
-                name=name,
-                content=_severed_call_message(name),
-                is_error=True,
-                duration_ms=0,
-                outcome="policy",
-            ))
+            refused.append(_refused(tc, _severed_call_message(name)))
             continue
         if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
+            correctable = isinstance(reason, ArgumentRefusal)
+            if correctable and (asks_grant and "request_path_access(" in reason
+                                or any(await asyncio.to_thread(pre_tool_hooks_for, name))):
+                reason = None  # the grant or the hook may put it right: the registry asks again after it
             if reason:
                 logger.info("[ToolWorker] %s refused before approval: %s", name, words_for_log(reason))
-                refused.append(ToolResult(
-                    tool_call_id=str(tc.get("id") or ""),
-                    name=name,
-                    content=f"Error: {reason} Nothing was run, and no approval was asked.",
-                    is_error=True,
-                    duration_ms=0,
-                    outcome="policy",
-                ))
+                refused.append(_refused(tc, f"Error: {reason} Nothing was run, and no approval was asked.",
+                                        correctable=correctable))
                 continue
         kept.append(tc)
     return kept, refused
@@ -1287,6 +1306,7 @@ async def tool_worker_node(
     if hitl_config and hitl_config.get("auto_deny"):
         allow_interrupt = False
 
+    called = pending
     try:
         from kazma_core.agent.turn_input import extract_latest_user_text
 
@@ -1319,7 +1339,8 @@ async def tool_worker_node(
             _commitment_resolve_gate, state, pending, allow_interrupt=allow_interrupt, asked=_asked,
             choice_words=choice_words, held=_held,
         )
-        semantic_blocked = [*preflight_refused, *semantic_blocked]
+        pending, unstartable = await asyncio.to_thread(_refuse_unstartable_calls, pending, tool_executor)
+        semantic_blocked = [*preflight_refused, *semantic_blocked, *unstartable]
 
         async def _ask_the_person(answered: list[ToolResult], card: dict[str, Any]) -> dict[str, Any]:
             answered = [*constraint_blocked_results, *semantic_blocked, *answered]
@@ -2435,7 +2456,7 @@ async def tool_worker_node(
             previous_refused_signatures=list(state.get("refused_signatures") or []),
             signatures_by_id={
                 str(tc.get("id") or ""): _breaker_sig(tc["name"], tc.get("arguments") or {})
-                for tc in safe_tools + danger_tools
+                for tc in [*called, *safe_tools, *danger_tools]
             },
         )
         consecutive_failures = breaker_state.consecutive_hard_rounds
