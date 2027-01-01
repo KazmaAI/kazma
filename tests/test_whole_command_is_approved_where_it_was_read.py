@@ -258,3 +258,13 @@ def test_a_call_no_file_may_hold_is_not_written_out(monkeypatch, calls):
     monkeypatch.setattr(whole_command.hitl, "_call_text", Mock(side_effect=AssertionError("a text that is then not sent")))
     card = {"tool": "shell_exec", "args": calls[0], "tools": [{"name": "shell_exec", "args": args} for args in calls]}
     assert whole_command._parts("telegram", "telegram:7", card, {}, 4, "te-1") == []
+
+
+@pytest.mark.parametrize("last, windows", [("\r\n", True), ("\n", False)])
+def test_the_text_above_a_card_says_how_its_lines_end(chat, files, last, windows):  # noqa: F811
+    content = "echo \\\r\necho a\r\n" + f"# a line{last}" * 2500
+    bodies, _ident, pressed = chat.card("telegram", {"tool": "file_write", "args": {"path": "run.sh", "content": content}, "card_lang": "ar"})
+    above = b"".join(files.sent).decode()
+    assert "echo \\⟨U+000D⟩\n" in above and _says("telegram", bodies, "whole_above") and "approve" in "".join(pressed)
+    said = whole_command.say_key("gateway.hitl.windows_line_ends", "ar")
+    assert (said in above, "echo a⟨U+000D⟩\n" in above) == (windows, not windows)
