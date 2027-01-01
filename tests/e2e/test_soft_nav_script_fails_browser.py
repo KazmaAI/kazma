@@ -24,6 +24,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -62,6 +63,10 @@ def _x_failure_detail(pg, said: list[str], failed: list[str]) -> str:
     requests = "\n".join(line[:300] for line in failed[-15:]) or "(none recorded)"
     console = "\n".join(line[:300] for line in said[-15:]) or "(none)"
     return f"page state: {state!r}\nfailed requests:\n{requests}\nconsole:\n{console}"
+
+
+def _missing_component(lines: list[str]) -> bool:
+    return any("replyToId is not defined" in text or "xStudioPage is not defined" in text for text in lines)
 
 
 def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], bool, str]:
@@ -131,7 +136,10 @@ def _arrive_at_x_with_its_script_failing(*, old_nav: bool) -> tuple[list[str], b
                     " && Alpine.$data(el)._composerLoaded; }", timeout=composer_timeout)
             except Exception:  # noqa: BLE001 - the page not working is the answer
                 works = False
-            pg.wait_for_timeout(300)  # an expression error is thrown on a timer
+            if old_nav:
+                eventually(pg, lambda _: said, _missing_component)
+            else:
+                pg.wait_for_timeout(300)  # an expression error is thrown on a timer
             detail = "" if works else _x_failure_detail(pg, said, failed)
             return [text for text in said if "is not defined" in text], works, detail
         finally:
@@ -147,5 +155,4 @@ def test_a_script_that_does_not_load_loads_the_page_in_full() -> None:
 def test_control_the_old_soft_navigation_binds_the_page_without_its_component() -> None:
     unbound, works, _detail = _arrive_at_x_with_its_script_failing(old_nav=True)
     assert not works
-    assert any("replyToId is not defined" in text or "xStudioPage is not defined" in text
-               for text in unbound), unbound
+    assert _missing_component(unbound), unbound
