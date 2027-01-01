@@ -41,6 +41,128 @@ def mem(tmp_path, monkeypatch):
     db.close()
 
 
+@pytest.mark.parametrize("job,later,covered", [
+    ("native_pg_offsite", "native_pg_backup", True),
+    ("native_pg_backup", "native_pg_offsite", False),
+    *((job, job, True) for job in ("native_pg_offsite", "native_pg_backup", "native_backup",
+                                  "restic_maintenance", "connector_health", "universal_backup",
+                                  "nightly_export", "macro_sleep", "global_reconsolidation")),
+    *((job, job, False) for job in ("post_turn_memory", "micro_consolidation", "turn_lesson",
+                                    "entity_merge", "topic_summaries", "topic_summary_rebuild")),
+])
+def test_later_run(mem, job, later, covered):
+    from kazma_core.memory import task_queue, v2_health
+
+    mem.mp.setattr("kazma_core.memory.config.memory_v2_enabled", lambda: True)
+    mem.mp.setattr("kazma_core.memory.consolidator.get_post_turn_metrics", lambda: {})
+
+    def add(at, kind, status, tenant="a"):
+        mem.ops.execute("INSERT INTO memory_task_queue(id,task_type,status,created_at,updated_at,payload_json) "
+                        "VALUES (?,?,?,0,?,?)", (str(at), kind, status, at,
+                                                json.dumps({"tenant_id": tenant, "turn_id": str(at)})))
+        mem.ops.commit()
+
+    add(1, later, "completed")
+    add(2, job, "failed")
+    add(3, later, "skipped")
+    add(4, later, "incomplete")
+    add(5, later, "completed", "b")
+    before = v2_health.build_v2_health()
+    assert (before["queue"]["failed"], before["page_state"], before["status"]) == (1, "attention", "DEGRADED")
+    assert before["queue"]["failed_job"] == job
+    add(6, later, "completed")
+    for _ in range(2):
+        h = v2_health.build_v2_health()
+        assert h["queue"]["failed"] == int(not covered)
+        assert h["page_state"] == ("working" if covered else "attention")
+        assert h["status"] == ("ACTIVE" if covered else "DEGRADED")
+        assert task_queue.queue_failures(mem.ops)["2"] == (job, covered)
+        task_queue.purge_completed_tasks()
+    assert task_queue.retry_failed_task("2")
+    mem.ops.execute("UPDATE memory_task_queue SET status='failed' WHERE id='2'")
+    assert task_queue.queue_failures(mem.ops)["2"] == (job, False)
+
+
+@pytest.mark.parametrize("cause", ["embedder_unavailable", "sweep_failing", "memory_incident",
+                                    "database_unavailable", "writes_failing", "post_turn_errors", "paused",
+                                    "not_started", "status_unknown_desc"])
+def test_memory_page_cause(mem, cause):
+    from kazma_core.memory import v2_health
+    from kazma_ui.i18n import TRANSLATIONS
+
+    mem.mp.setattr("kazma_core.memory.config.memory_v2_enabled", lambda: cause != "paused")
+    mem.mp.setattr("kazma_core.memory.embedder.embedder_health",
+                   lambda: {"state": "open" if cause == "embedder_unavailable" else "not_loaded"})
+    mem.mp.setattr("kazma_core.memory.worker_bootstrap.sweep_health",
+                   lambda: {"repair": {"consecutive_failures": 3 if cause == "sweep_failing" else 2}})
+    mem.mp.setattr("kazma_core.memory.quality_watch.open_incidents", lambda: ["slow"] if cause == "memory_incident" else [])
+    mem.mp.setattr("kazma_core.memory.consolidator.get_post_turn_metrics",
+                   lambda: {"mirror_fail": 3} if cause == "writes_failing" else {"last_error": "x"})
+    if cause == "database_unavailable":
+        mem.mp.setattr("kazma_core.memory.schema_v2.ensure_primary_schema", _locked)
+    if cause == "not_started":  # a new install, before its first conversation
+        mem.mp.setattr("kazma_core.paths.primary_memory_db", lambda: str(mem.dir / "absent"))
+    if cause == "status_unknown_desc":
+        mem.mp.setattr("kazma_core.memory.schema_v2.ensure_ops_schema", _locked)
+    h = v2_health.build_v2_health()
+    assert h["page_reason"] == cause
+    assert h["page_state"] == {"post_turn_errors": "attention", "status_unknown_desc": "attention",
+                               "not_started": "working"}.get(cause, "limited")
+    for key in (cause, "working", "attention", "limited", "dead_letters", "done_since"):
+        words = TRANSLATIONS[{"paused": "memory.console.v2_off_desc", "not_started": "memory.console.v2_no_db"}.get(
+            key, "memory.page." + key)]
+        assert words["en"] and any("\u0600" <= c <= "\u06ff" for c in words["ar"])
+
+
+def test_queue_retains_covered_rows_and_links_to_the_open_one(mem):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_core.runs.adapters.memory_queue import ADAPTER
+    from kazma_ui.routes_direct.memory import register_memory_routes
+
+    app = FastAPI()
+    register_memory_routes(SimpleNamespace(app=app))
+    client = TestClient(app)
+    mem.ops.executemany("INSERT INTO memory_task_queue(id,task_type,status,created_at,updated_at,payload_json) "
+                        "VALUES (?,?,?,0,?,'{}')", [("a", "native_pg_offsite", "failed", 10),
+                                                   ("b", "macro_sleep", "failed", 9),
+                                                   ("c", "native_pg_backup", "completed", 10)])
+    mem.ops.commit()
+    url = "/api/memory/v2/queue"
+    same_time = client.get(url + "?status=failed").json()["tasks"]
+    assert same_time[0]["id"] == "a" and not same_time[0]["done_since"]
+    mem.ops.execute("UPDATE memory_task_queue SET updated_at=11 WHERE id='c'")
+    mem.ops.commit()
+    tasks = client.get(url + "?status=failed").json()["tasks"]
+    assert [(r["id"], r["done_since"]) for r in tasks] == [("b", False), ("a", True)]
+    assert [r.native_id for r in ADAPTER._read(12, 12)] == ["b"]
+    assert client.post(url + "/clear-failed").json()["ok"]
+    assert not client.get(url + "?status=failed").json()["tasks"]
+
+
+def test_optional_copy_and_recovered_writes(mem):
+    from kazma_core.memory import graph_backend, graph_sync, task_queue, v2_health
+    from kazma_ui.i18n import TRANSLATIONS
+
+    mem.mp.setattr(graph_backend, "_neo4j_driver_installed", lambda: True)
+    cfg = {"graph": {"provider": "neo4j", "url": "bolt://unused"}}
+    for state, label in (("in_sync", "current"), ("behind", "waiting"), ("unreachable", "unreachable")):
+        mem.mp.setattr(graph_sync, "_STATE", {"status": state})
+        cap = graph_backend.graph_capability(cfg)
+        assert cap["copy_state"] == label and "primary" not in cap["detail"]
+    jobs = task_queue.INSTALL_TASKS | task_queue.TENANT_TASKS | task_queue.ROW_NAMED_TASKS.keys()
+    for key in (["memory.page.job." + job for job in jobs] +
+                ["settings.copy_current", "settings.copy_waiting", "settings.copy_unreachable", "settings.memory_neo4j_hint"]):
+        words = TRANSLATIONS[key]
+        assert words["en"] and any("\u0600" <= c <= "\u06ff" for c in words["ar"])
+    mem.mp.setattr("kazma_core.memory.config.memory_v2_enabled", lambda: True)
+    mem.mp.setattr("kazma_core.memory.worker_bootstrap.sweep_health",
+                   lambda: {"memory graph sync": {"consecutive_failures": 3}})
+    mem.mp.setattr("kazma_core.memory.consolidator.get_post_turn_metrics",
+                   lambda: {"mirror_fail": 4, "last_error": "old", "last_ok_at": 2, "last_error_at": 1})
+    assert v2_health.build_v2_health()["page_state"] == "working"
+
+
 def _locked(*a, **k):
     raise sqlite3.OperationalError("database is locked")
 

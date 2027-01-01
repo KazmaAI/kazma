@@ -2785,8 +2785,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Surface error",
     },
     "settings.memory_graph_neo4j": {
-        "ar": "Neo4j (bolt — كتابة مزدوجة + طوبولوجيا عند الاتصال)",
-        "en": "Neo4j (bolt — dual-write + primary topology when online)",
+        "ar": "نسخة اختيارية في Neo4j",
+        "en": "Optional copy in Neo4j",
     },
     "settings.memory_graph_provider": {
         "ar": "مخزن الرسم البياني",
@@ -2856,9 +2856,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "يتطلب حزمة Python في بيئة كاظمه: pip install neo4j (تثبيت خادم Neo4j وحده لا يكفي).",
         "en": "Requires Python package in Kazma venv: pip install neo4j (installing the Neo4j Desktop/server alone is not enough).",
     },
+    "settings.copy_current": {"en": "Up to date", "ar": "محدّثة"},
+    "settings.copy_waiting": {"en": "Waiting", "ar": "قيد الانتظار"},
+    "settings.copy_unreachable": {"en": "Not reachable", "ar": "يتعذّر الاتصال"},
     "settings.memory_neo4j_hint": {
-        "ar": "الافتراضي SQLite (طوبولوجيا معتقدات V2). اختر Neo4j لكتابة مزدوجة واستخدامه في لوحة الرسم عند الاتصال. المعتقدات تبقى في SQLite.",
-        "en": "Default is SQLite (V2 Belief Topology). Choose Neo4j to dual-write triples and use Neo4j for the Dashboard graph when online. Personal beliefs stay in SQLite.",
+        "ar": "نسخة من خريطة الذاكرة في Neo4j. لا تحتاج إليها كاظمه لتتذكّر أو لترسم الخريطة.",
+        "en": "Copy of the memory graph in Neo4j. Kazma doesn't need it to remember or to draw the map.",
     },
     "settings.memory_neo4j_password": {
         "ar": "كلمة مرور Neo4j",

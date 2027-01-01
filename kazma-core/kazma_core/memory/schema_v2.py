@@ -1197,7 +1197,7 @@ def ensure_ops_schema(conn: Any) -> None:
     # by; never a reading of whose data a task is (the space walk reads the
     # payload's tenant).
     add_missing_columns(conn, "memory_task_queue", (("lease_token", "TEXT"), ("next_attempt_at", "REAL"),
-                                                    ("claim_space", "TEXT")))
+                                                    ("claim_space", "TEXT"), ("done_since", "INTEGER")))
     _refuse_rows_with_no_tenant(conn)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.commit()
