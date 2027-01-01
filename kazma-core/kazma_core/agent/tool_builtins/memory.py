@@ -195,6 +195,7 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     refused when it reads as an instruction; it is the user's own only when
     their latest message asks to remember and holds the stored *value* (a
     fact's object; the text itself for a note), else ``agent_asserted``."""
+    from kazma_core.memory.clause_subject import fact_statement
     from kazma_core.memory.provenance import agent_write_source, screen_agent_text
 
     refusal = screen_agent_text(*texts)
@@ -205,8 +206,9 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
     latest = _turn_question()
     judged = value if value is not None else " ".join(t for t in texts if t)
     seen = current_outside()
+    subject, predicate = texts[:2] if value is not None else ("user", "")
     source = agent_write_source(judged, latest, read_outside=bool(seen and (seen.read or seen.memory)),
-                                names=_space_names(), predicate="".join(texts[1:2]))
+                                names=_space_names(), predicate=predicate, subject=subject)
     import re
     import unicodedata
 
@@ -230,7 +232,8 @@ def _agent_write(*texts: str, value: str | None = None) -> tuple[str | None, str
             if source in USER_SOURCES:
                 source = OUTSIDE_TEXT if (seen and (seen.read or seen.memory)) or holds_outside(latest) else AGENT_ASSERTED
         elif source == AGENT_ASSERTED and not content_terms(judged) and parts[0] in words and is_remember_request(mine):
-            source = USER_EXPLICIT
+            if value is None or not fact_statement(latest, judged, subject, predicate):
+                source = USER_EXPLICIT
     if _origin.get() and source in USER_SOURCES:
         source = AGENT_ASSERTED
     return None, source
@@ -248,11 +251,12 @@ def _check_home(people: Any, value: str) -> None:
     from kazma_core.memory.belief_extractor import _answers_where, supports_home
     from kazma_core.memory.consolidator import extract_turn_texts
     from kazma_core.memory.outside_source import _this_turn, users_words_hold
+    from kazma_core.memory.provenance import home_statement
     from kazma_core.tools.export_session import get_current_session_messages
 
     question = _turn_question()
     if users_words_hold(value, question, names=people.all_names()):
-        if supports_home("user", "lives_in", value, question, outside=True):
+        if supports_home("user", "lives_in", value, home_statement(question), outside=True):
             return
         messages = get_current_session_messages()
         previous = extract_turn_texts(messages[:len(messages) - len(_this_turn(messages))])
@@ -294,9 +298,10 @@ def _checked_fact(
 
     from kazma_core.documents.arabic import fold_keeping_word_ends
     from kazma_core.memory.belief_extractor import _about_a_person, is_users_home
+    from kazma_core.memory.clause_subject import fact_statement
     from kazma_core.memory.entity_resolution import canonical_entity_id, slug
     from kazma_core.memory.outside_source import _PREFIXES, OUTSIDE_TEXT, _name_words, text_holds, users_words_hold
-    from kazma_core.memory.provenance import USER_SOURCES
+    from kazma_core.memory.provenance import AGENT_ASSERTED, USER_SOURCES, home_context
     from kazma_core.memory.own_words import own_words
     from kazma_core.memory.query_terms import PREFIX_LEAVES, content_terms, fold_for_search
     from kazma_core.memory.speakers import is_member_entry
@@ -315,17 +320,23 @@ def _checked_fact(
         raise RefusedBeforeEffect(_NO_SPEAKER)
     sub, obj = filed
     check_home = False
-    if is_users_home("user", predicate) and _outside_turn():
+    if is_users_home("user", predicate):
         # Mutation follows merge redirects: check the person whose fact it
         # would be. The place is checked as the call names it, as the reader
         # does: a name the user joined to another is still theirs to say.
         owner = canonical_entity_id(primary, slug(sub), tenant_id=tenant)
         if owner == people.entry_for(asker):
-            check_home = True
-            _check_home(people, obj)
-            if method == OUTSIDE_TEXT:
+            question = _turn_question()
+            if _outside_turn():
+                check_home = True
+                _check_home(people, obj)
+                if method == OUTSIDE_TEXT:
+                    raise RefusedBeforeEffect(_HOME_NOT_STORED)
+                note_method = ""  # the user's own message says it, however the note words it
+            elif fact_statement(question, obj, "user", predicate) in {"denied", "other"}:
                 raise RefusedBeforeEffect(_HOME_NOT_STORED)
-            note_method = ""  # the user's own message says it, however the note words it
+            elif method in USER_SOURCES and not home_context(question, obj):
+                method = AGENT_ASSERTED
     if note_method:
         names = people.all_names()
         question = _turn_question()
@@ -1325,7 +1336,7 @@ def register_memory_tools(registry: Any) -> None:
                     reason = {_FROM_OUTSIDE: "outside text", _NO_SPEAKER: "member entry"}.get(str(exc), str(exc))
                     if reason == _HOME_NOT_STORED:
                         ask_home = True
-                        reason = "unconfirmed home with outside text"
+                        reason = "unconfirmed home with outside text" if _outside_turn() else "unconfirmed home"
                     if reason.startswith("Not stored"):
                         reason = "refused by screen"
                     label = "" if screen_agent_text(predicate.replace("_", " ")) else " " + predicate[:60]
