@@ -176,13 +176,13 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
     """Send the approval card of *payload*, after the whole text of what it cuts; whether the card was sent."""
     lang, gate = lang_of(payload), str(payload.get("interrupt_id") or "")
     mark = gate[-4:]  # the end of the id its answers carry
-    why, above, most = say_key("gateway.hitl.whole_not_confirmed", lang), "", _MAX_PARTS
+    why, above, most, ids = say_key("gateway.hitl.whole_not_confirmed", lang), "", _MAX_PARTS, []
     with ExitStack() as kept:
         try:
             if platform == "slack" and ctx.get("native_reply_id"):  # a private answer: no file, and one is the card's
                 most = min(_MAX_PARTS - 1, kept.enter_context(keeping_an_answer(manager.adapter_named("slack"), ctx)))
             if platform == "whatsapp":
-                _keep(_PART_IDS, gate, kept.enter_context(manager.adapter_named("whatsapp").collecting_ids()))
+                ids = kept.enter_context(manager.adapter_named("whatsapp").collecting_ids())
             parts = []
             if not await asyncio.to_thread(_covered, payload):
                 parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark)
@@ -190,13 +190,15 @@ async def send_card(manager: Any, platform: str, target_id: str, payload: dict[s
             async with asyncio.timeout(_PARTS_S):
                 outcome = await _all_arrived(manager, parts)
                 if outcome == "not_sent" and parts[-1].attachments:  # refused: as messages, when they are enough
-                    _PART_IDS.get(gate, []).clear()  # the file is no part of it any more
+                    ids.clear()  # the file is no part of it any more
                     parts = await asyncio.to_thread(_parts, platform, target_id, payload, ctx, most, mark, file=False)
                     why = why if parts else say_key("gateway.hitl.whole_file_refused", lang)
                     outcome = await _all_arrived(manager, parts) if parts else outcome
-            if (parts and outcome == "sent" and not part_was_lost(manager, payload)
-                    and await asyncio.to_thread(was_shown, payload, target_id, ctx, keep=True)):
-                above = say_key("gateway.hitl.whole_above", lang, mark=mark)
+            if parts and outcome == "sent":
+                _keep(_PART_IDS, gate, ids)  # with the note: of the last time the chat was shown all of it
+                if not part_was_lost(manager, payload) and await asyncio.to_thread(
+                        was_shown, payload, target_id, ctx, keep=True):
+                    above = say_key("gateway.hitl.whole_above", lang, mark=mark)
         except Exception as exc:  # noqa: BLE001 -- a card that does not come cannot be answered
             logger.warning("[HITL] the whole text of a long command was not sent: %s", type(exc).__name__)
         # The card reads the HITL settings and the gate registry (AUD-111): off the loop.

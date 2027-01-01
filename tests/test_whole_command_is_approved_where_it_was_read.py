@@ -160,25 +160,27 @@ def test_every_call_a_card_cuts_is_read_to_its_end_or_only_denied(chat, files, m
 LATE = {"tool": "shell_exec", "args": {"command": LONG}, "card_lang": "ar", "interrupt_id": "gate-1"}
 
 
-@pytest.mark.parametrize("when", ["before its card", "after its card", "before a restart"])
+@pytest.mark.parametrize("when", ["before its card", "after its card", "before the text is sent again in vain", "before a restart"])
 def test_a_part_whatsapp_loses_after_all_is_not_approved_unread(chat, monkeypatch, when):  # noqa: F811
     """WhatsApp says "sent" first, and may say "failed" of the same message later."""
     usual, app = whole_command._arrived, chat.manager.adapter_named("whatsapp")
 
-    def fails() -> None:
-        app._note_status(WaStatus(whole_command._PART_IDS["gate-1"][0], "96555", "failed"))
-
     async def arrived(*part: object) -> str:
-        outcome = await usual(*part)
+        with app.collecting_ids() as ids:
+            outcome = await usual(*part)
         if when == "before its card":
-            fails()
+            app._note_status(WaStatus(ids[0], "96555", "failed"))
         return outcome
 
     monkeypatch.setattr(whole_command, "_arrived", arrived)
     bodies, ident, pressed = chat.card("whatsapp", LATE)
     assert ("approve" in [b.split(":")[1] for b in pressed]) is (when != "before its card")
     assert _says("whatsapp", bodies, "whole_not_confirmed") is (when == "before its card")
-    fails()
+    if when != "before its card":
+        app._note_status(WaStatus(whole_command._PART_IDS["gate-1"][0], "96555", "failed"))
+    if "in vain" in when:
+        monkeypatch.setattr(whole_command, "_arrived", AsyncMock(return_value="unknown"))
+        assert _says("whatsapp", chat.card("whatsapp", LATE)[0], "whole_not_confirmed")
     if when == "before a restart":
         whole_command._PART_IDS.clear()
     said = asyncio.run(chat.say("whatsapp", f"/hitl approve {ident}", LATE))
