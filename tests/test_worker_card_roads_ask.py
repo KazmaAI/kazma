@@ -83,21 +83,19 @@ def _other_names(tree: ast.AST) -> dict[str, str]:
 
 def _unasked(sources: dict[str, str]) -> tuple[set[str], list[str]]:
     """Every function that settles a card, and those that are on no list or settle it before the question."""
-    uses: dict[str, dict[str, int]] = {}
+    uses: dict[str, list[dict[str, int]]] = {}  # two of one name are two
     for file, text in sources.items():
         tree = ast.parse(text)
         other = _other_names(tree)
         for node in [tree, *ast.walk(tree)]:
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
-                mine = uses.setdefault(f"{file}:{getattr(node, 'name', '')}", {})  # two of one name count as one
-                for name, line in _names(node, other).items():
-                    mine[name] = min(line, mine.get(name, line))
-    settling = {key for key, names in uses.items() if SETTLES & names.keys()}
+                uses.setdefault(f"{file}:{getattr(node, 'name', '')}", []).append(_names(node, other))
+    settling = {key for key, each in uses.items() if any(SETTLES & names.keys() for names in each)}
     bad = settling - ASKED.keys() - set().union(*NO_ANSWER.values())
     for key in settling & ASKED.keys():
         for place, question, step in ASKED[key]:
-            names = uses.get(place, {})
-            if not names.get(question, 10**9) < names.get(step, 0):
+            steps = [names for names in uses.get(place, ()) if step in names]
+            if not steps or any(names.get(question, 10**9) > names[step] for names in steps):
                 bad.add(key)
     return settling, sorted(bad)
 
@@ -128,8 +126,10 @@ def test_every_road_that_settles_a_workers_card_asks_who_answers() -> None:
     (UI + "new.py:by_switch", "def by_switch(thread):\n    misc.answer_yolo_workers(thread)"),
     (UI + "new.py:twice", "def twice(gate):\n    claim_gate(gate)\ndef twice(gate):\n    return gate"),
     (UI + "new.py:", "from kazma_core.swarm import shared_approvals\nshared_approvals.resolve('gate', True)"),
+    (PAGE, "def swarm_approval_decide(request, gate):\n    worker_refused(request, gate)\n    decide_from_web(gate)\n"
+     "def swarm_approval_decide(request, gate):\n    decide_from_web(gate, True)"),
 ], ids=["a new road", "the question after the answer", "imported by name", "under another name", "by the switch",
-        "two of one name", "outside every function"])
+        "two of one name", "outside every function", "asked in the other of one name"])
 def test_control_a_road_that_asks_nobody_is_named(road) -> None:
     key, text = road
     assert _unasked({key.partition(":")[0]: text}) == ({key}, [key])

@@ -86,6 +86,27 @@ def test_a_switch_that_is_on_leaves_another_chats_card(typed) -> None:
     assert asyncio.run(_while_a_worker_waits(_telegram_chat(), run, switched)) == (([], "pending"), False)
 
 
+def test_a_card_that_cannot_be_read_waits_for_a_person(typed) -> None:
+    """It no longer says whose chat asked."""
+    from dataclasses import replace
+
+    from kazma_ui.routes_direct.misc import worker_may_use_yolo
+
+    chat = f"web-{uuid4().hex}"
+
+    def judged(row: Any) -> tuple[bool, bool]:
+        return worker_may_use_yolo(row), worker_may_use_yolo(replace(row, payload_json='{"thread": "gw-tele'))
+
+    assert asyncio.run(_while_a_worker_waits(chat, chat, judged))[0] == (True, False)
+
+
+def test_a_message_with_no_words_switches_nothing(typed) -> None:
+    from kazma_ui.chat_app_answer import switching_refused
+
+    for thread in (_telegram_chat(), "cron-1"):
+        assert asyncio.run(switching_refused(None, thread, None, "")) == ""
+
+
 def test_a_command_typed_in_a_chat_app_names_its_chat(monkeypatch, web) -> None:  # noqa: F811
     """``/ide run`` asks as a worker does: the card is that chat's, so the install's owner answers it."""
     from kazma_core import ide

@@ -117,17 +117,17 @@ def worker_refused(request: Request, gate_id: str) -> JSONResponse | None:
                    worker=True)
 
 
-async def switching_refused(request: Request, thread_id: str, graph: Any, text: str = "") -> str:
+async def switching_refused(request: Request, thread_id: str, graph: Any, text: str | None = None) -> str:
     """Why this caller may not switch asking off in *thread_id*, or "": it is a chat app's chat, whoever wrote in it
-    last, or a scheduled task's own thread. *text*: what they typed, "" for a card's button; one that switches
+    last, or a scheduled task's own thread. *text*: what they typed, None for a card's button; one that switches
     nothing off is not refused."""
     from kazma_core.agent.capacity_commands import capacity_command_enables_yolo
     from kazma_core.db.pg_helpers import store_errors
     from kazma_ui.i18n import current_language, t
 
-    if text and text.lower() not in ("/yolo", "/yolo on") and not capacity_command_enables_yolo(text):
+    if text is not None and text.lower() not in ("/yolo", "/yolo on") and not capacity_command_enables_yolo(text):
         return ""
-    if text and thread_id.startswith("cron-"):  # cron.scheduler: each run of the task would stop asking, in no chat
+    if text is not None and thread_id.startswith("cron-"):  # cron.scheduler: each run of the task would stop asking, in no chat
         return t("chat.command_scheduled_task", current_language())
     try:
         app = await _app_now(thread_id, graph)
