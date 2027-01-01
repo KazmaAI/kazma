@@ -465,7 +465,8 @@ EXTERNAL_STORES: tuple[MemoryStore, ...] = (
                "the forget journal's replay after a restore) and deleting it remove all of the chat's. An "
                "unknown outcome no card answered -- started, or reported unknown by its tool -- stays as a "
                "tombstone with no words (tool, times, space, thread: effect_journal._tombstone): the same "
-               "tool still asks first",
+               "tool still asks first. So does the receipt of a file Kazma made and attached to its answer "
+               "(agent.made_files): a hash, the outcome, times, space and person, no chat, name or path",
         export="", excluded="what Kazma's actions returned, kept to never repeat one unasked",
         retention="receipts 90 days (effect_journal.COMPLETED_RETENTION_DAYS); an unanswered unknown "
                   "outcome after it as a tombstone",
