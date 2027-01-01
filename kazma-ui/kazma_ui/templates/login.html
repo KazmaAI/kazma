@@ -101,6 +101,9 @@
     <p id="came-through" data-code="{{ came_through.code }}">{% if came_through.email %}{{ t('access.login_through', email='\u2066' ~ came_through.email ~ '\u2069') }}{% elif came_through.code == 'pass_unavailable' %}{{ t('access.login_unavailable') }}{% else %}{{ t('access.login_owner_only') }}{% endif %}</p>
     {% endif %}
     <div id="err" class="login-error" role="alert"></div>
+    <div id="gate-reload" hidden>
+      <button type="button" class="btn btn-outline login-submit">{{ t('login.reload') }}</button>
+    </div>
 
     <div class="segmented login-tabs" id="tabs">
       <button type="button" class="active" data-mode="user">{{ t('login.tab_user') }}</button>
@@ -147,6 +150,8 @@
   <script>
     (function () {
       var err = document.getElementById('err');
+      var reload = document.getElementById('gate-reload');
+      reload.querySelector('button').addEventListener('click', function () { location.reload(); });
       var params = new URLSearchParams(location.search);
       // Only a path on this server (static/js/safe_next.js, audit AUD-019).
       var next = window.kazmaSafeNext(params.get('next'));
@@ -204,6 +209,7 @@
       }
 
       async function doLogin(body, btn) {
+        reload.hidden = true;
         err.classList.remove('show');
         err.textContent = '';
         if (!body.code) lastBody = body;
@@ -211,10 +217,19 @@
         try {
           var res = await fetch('/api/auth/login', {
             method: 'POST',
+            redirect: 'manual',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify(body),
           });
+          // Kazma answers this POST with JSON. Only the gate redirects it.
+          if (res.type === 'opaqueredirect') {
+            err.textContent = {{ t('auth.gate_expired') | tojson }};
+            err.classList.add('show');
+            reload.hidden = false;
+            if (btn) btn.disabled = false;
+            return;
+          }
           var data = {};
           try { data = await res.json(); } catch (_) {}
           if ((res.status === 401 || res.status === 429) && data.second_factor_required) {

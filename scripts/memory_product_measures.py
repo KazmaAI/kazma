@@ -67,6 +67,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from kazma_core.memory.benchmark import has_arabic_letter as _arabic
+
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "tests" / "fixtures" / "memory_bench"
 VECTORS = FIXTURES / "vectors.npz"
@@ -81,10 +83,6 @@ STORES = ("store", "scale", "long")
 #: The tiers recall reads (``vector_engine.RECALLABLE_TIERS``), counted in live's lengths.
 _LIVE_TIERS = ("working", "recall", "episodic", "archived")
 LANGS = ("en", "ar")
-
-
-def _arabic(text: str) -> bool:
-    return bool(re.search("[؀-ۿ]", text))
 
 
 def _questions(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -251,7 +249,7 @@ def evidence_summary(by_evidence: dict[str, list[int]]) -> dict[str, Any]:
     for group in EVIDENCE_GROUPS:
         values = by_evidence.get(group) or []
         out[group] = {"n": len(values), "p50": _pct(values, 0.5), "p95": _pct(values, 0.95),
-                      "max": max(values, default=0),
+                      "max": max(values, default=0), "sum": sum(values),
                       "mean": round(statistics.fmean(values), 1) if values else 0.0}
     return out
 
@@ -260,7 +258,7 @@ def token_summary(tokens: dict[str, list[int]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for lang, values in [*tokens.items(), ("all", [v for vs in tokens.values() for v in vs])]:
         out[lang] = {"n": len(values), "p50": _pct(values, 0.5), "p95": _pct(values, 0.95),
-                     "max": max(values, default=0),
+                     "max": max(values, default=0), "sum": sum(values),
                      "none": round(sum(1 for v in values if v == 0) / len(values), 4) if values else 0.0}
     return out
 
@@ -377,11 +375,13 @@ def changed_tokens(record: dict[str, Any], today: dict[str, Any]) -> list[str]:
     """Where today's block tokens differ from the record (deterministic: any
     difference is a change to the block, recorded with its commit)."""
     problems = []
-    for store in STORES:
-        for lang, row in (record.get("block_tokens", {}).get(store) or {}).items():
-            now = (today.get("block_tokens", {}).get(store) or {}).get(lang)
-            if now != row:
-                problems.append(f"{store}/{lang}: recorded {row}, today {now}")
+    for key in ("block_tokens", "block_tokens_by_evidence"):
+        for store in STORES:
+            before = record.get(key, {}).get(store, {})
+            after = today.get(key, {}).get(store, {})
+            for group in sorted(before.keys() | after.keys()):
+                if before.get(group) != after.get(group):
+                    problems.append(f"{key}/{store}/{group}: recorded {before.get(group)}, today {after.get(group)}")
     return problems
 
 

@@ -86,11 +86,7 @@ NOT_CALLED_BY_A_PAGE: dict[str, str] = {
     "/api/documents/{document_id}/fill-form": _DOCS_API,
     "/api/documents/{document_id}/artifacts": _DOCS_API,
     "/api/documents/{document_id}/versions": _DOCS_API,
-    "/api/documents/search": _DOCS_API,
     "/api/documents/ops/retention": _DOCS_API,
-    # The page archives with POST .../delete; the REST spelling of the same
-    # call (one implementation) is part of the documented API.
-    "DELETE /api/documents/{document_id}": _DOCS_API,
     # ── mail and calendar ────────────────────────────────────────────────
     "/api/email/presets": (
         "provider server presets for API clients (guide/email-integration.md)"
@@ -152,10 +148,6 @@ NOT_CALLED_BY_A_PAGE: dict[str, str] = {
         "a connected server's tools as JSON for API clients; the MCP page lists them "
         "from its own render (mcp.html, server.tools). Its one match was a selector in "
         "mcp.js's htmx workaround, not a call (gone 2026-12-14)"
-    ),
-    "GET /api/kb/libraries/{library_id}": (
-        "one library's record for API clients; the Knowledge page reads every "
-        "library from GET /api/kb/libraries and changes one with PATCH/DELETE here"
     ),
     "/api/settings/models/options": (
         "the model options as one document; the pages read /api/models, "

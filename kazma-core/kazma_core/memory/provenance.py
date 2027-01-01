@@ -43,6 +43,7 @@ user corrects their own facts. Agent writes are screened for injection first
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from kazma_core.memory.own_words import is_plain, own_words
@@ -115,10 +116,53 @@ def _holds(message: str, text: str) -> bool:
     return all(held(w) for w in wanted) and significant(text) <= significant(message)
 
 
+def _positive_value(value: str) -> str:
+    """The object after a negative qualifier, e.g. 'pork' in 'no pork'."""
+    from kazma_core.memory.clause_subject import _negates
+
+    parts = value.split(maxsplit=1)
+    return parts[1] if len(parts) == 2 and _negates(*parts) else value
+
+
+def home_statement(message: str) -> str:
+    """A request to remember can itself start with a negation."""
+    from kazma_core.memory.remember_request import _ENGLISH_RE, asks_to_remember
+
+    head = _ENGLISH_RE.search(message.lower().replace("’", "'"))
+    if head and head[0].endswith("forget") and asks_to_remember(message[:head.end()] + ":", heading=True):
+        return message[head.end():].lstrip()
+    return message
+
+
+_IT_IS_IN = re.compile(r"\s*(?:it(?:['’]s| is) (?:in|at)|و?ه[وي] في)\b", re.IGNORECASE)
+
+
+def home_context(message: str, value: str) -> bool:
+    """On a clean turn, keep labels and residence wording even in fragments."""
+    from kazma_core.memory.belief_extractor import _HOME_TERMS, supports_home
+    from kazma_core.memory.clause_subject import _TOKEN_RE, _fold, _plain_word
+    from kazma_core.memory.outside_source import _CLAUSE
+
+    if supports_home("user", "lives_in", value, home_statement(message), outside=True):
+        return True
+    place, context, living = _fold(value), [], False
+    for clause in _CLAUSE.findall(own_words(message)):
+        tokens = _TOKEN_RE.findall(clause)
+        # "I live in a small flat. It's in Doha."
+        living = (any(_plain_word(t, _HOME_TERMS) for t in tokens)
+                  or living and _IT_IS_IN.match(clause))
+        if living:
+            context.append(clause)
+        label, _, tail = clause.rpartition(":")
+        if label.strip() and _fold(tail.lstrip()).startswith(place):
+            return True
+    return _holds(" ".join(context), value)
+
+
 def agent_write_source(text: str, latest_user_message: str | None, *, read_outside: bool = False,
-                       names: Iterable[str] = (), predicate: str = "") -> str:
-    """``user_explicit`` when the user's latest message asks to remember and
-    holds the VALUE being stored; else ``agent_asserted``.
+                       names: Iterable[str] = (), predicate: str = "", subject: str = "user") -> str:
+    """A note needs the user's request and words. A fact also checks
+    for a denial or a different speaker.
 
     *text* is the value -- a fact's object, a note's text -- never the
     subject and predicate the model named it with (FA-228: the model names a
@@ -132,16 +176,23 @@ def agent_write_source(text: str, latest_user_message: str | None, *, read_outsi
     a chat, a page's note or someone's words is ``user_stated`` at most (the
     third review of F1, item 2). *names*: the space's people's names
     (``outside_source.users_words_hold``)."""
-    from kazma_core.memory.outside_source import holds_outside, users_words_hold
+    from kazma_core.memory.clause_subject import fact_statement
+    from kazma_core.memory.outside_source import _affirmed, holds_outside, users_words_hold
     from kazma_core.memory.remember_request import is_remember_request
 
     message = own_words(latest_user_message)
     outside = read_outside or holds_outside(latest_user_message)
     if is_remember_request(message):
-        if not _holds(message, text):
+        probe = text
+        if predicate and (core := _positive_value(text)) != text and not _holds(_affirmed(message), core):
+            probe = core  # "I don't eat pork" can be filed as "no pork"
+        if not _holds(message, probe):
             return OUTSIDE_TEXT if outside else AGENT_ASSERTED
-        if outside and not users_words_hold(text, latest_user_message, names=names, predicate=predicate):
+        relation = predicate if probe == text else "not " + predicate
+        if outside and not users_words_hold(probe, latest_user_message, names=names, predicate=relation):
             return OUTSIDE_TEXT
+        if predicate and fact_statement(latest_user_message, text, subject, predicate):
+            return AGENT_ASSERTED
         return USER_EXPLICIT if is_plain(latest_user_message) else USER_STATED
     if outside and not users_words_hold(text, latest_user_message, names=names, predicate=predicate):
         # The turn read outside text (*read_outside*: its state, by route;

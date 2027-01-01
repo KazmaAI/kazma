@@ -34,6 +34,33 @@ def _q(qid: str, category: str, text: str = "where") -> dict:
     return {"id": qid, "category": category, "text": text}
 
 
+def test_judge_checks_choice(sweep, tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    chosen, out = tmp_path / "chosen", tmp_path / "out"
+    data = {"version": 9, "questions": [_q("a", "single"), _q("b", "single", "وين")]}
+    monkeypatch.setattr(sweep, "_load", lambda: (data, {"version": 2, "questions": []}))
+    stores = Mock()
+    stores.return_value.ask.return_value = {"main": [{"id": "a", "hit": True}]}
+    monkeypatch.setattr(sweep, "Stores", stores)
+    monkeypatch.setattr(sweep, "STAGES", [])
+    assert sweep._cmd_sweep(chosen) == sweep._cmd_judge(chosen, out) == 0
+    saved = json.loads(chosen.read_text(encoding="utf-8"))
+    stores.reset_mock()
+    for field, other in (("split_by", "sets"), ("dataset_version", 8), ("speakers_version", 1),
+                         ("passages", True), ("rerank", "reference"), ("split", {})):
+        chosen.write_text(json.dumps({**saved, field: other}), encoding="utf-8")
+        with pytest.raises(SystemExit) as error:
+            sweep._cmd_judge(chosen, out)
+        named = ("other questions",) if field == "split" else (field, str(other), str(saved[field]))
+        assert all(word in str(error.value) for word in named)
+    chosen.write_text('{"chosen": {}}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="sweep"):
+        sweep._cmd_judge(chosen, out)
+    stores.assert_not_called()
+
+
 def test_the_split_is_fixed_balanced_and_disjoint(sweep):
     data = {"questions": [_q(f"q{i}", "single") for i in range(10)]
             + [_q(f"a{i}", "abstain") for i in range(5)]

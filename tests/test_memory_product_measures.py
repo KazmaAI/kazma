@@ -45,6 +45,34 @@ def store(measures):
         yield conn, measures._questions(data)
 
 
+@pytest.mark.parametrize("group", ["strong", "weak", "no_answer", "en", "ar"])
+def test_check_token_growth(measures, group, tmp_path, monkeypatch, capsys):
+    def sample(n):
+        if group in measures.LANGS:
+            # Only the sum changes, even at the maximum.
+            return {"block_tokens": {"scale": measures.token_summary({group: [100] * 17 + [n, 900, 900]})}}
+        return {"block_tokens_by_evidence": {"long": measures.evidence_summary({group: [n]})}}
+
+    path = tmp_path / "record.json"
+    path.write_text(json.dumps(sample(100)), encoding="utf-8")
+    monkeypatch.setattr(measures, "RECORD", path)
+    monkeypatch.setattr(measures, "measure", lambda **kw: sample(800))
+    assert measures._cmd_check() == 1
+    assert f"/{group}" in capsys.readouterr().out
+    if group in measures.LANGS:
+        assert sample(800)["block_tokens"]["scale"][group]["sum"] == 4300
+    else:
+        assert sample(800)["block_tokens_by_evidence"]["long"][group]["sum"] == 800
+
+
+def test_benchmark_arabic_letters(measures):
+    from scripts import embedder_compare, memory_threshold_sweep
+
+    assert not measures._arabic("Where ، ١٢ ؟ َ")
+    assert measures._arabic("وين؟") and measures._arabic("City چ")
+    assert measures._arabic is memory_threshold_sweep._arabic is embedder_compare._arabic
+
+
 def test_the_recall_block_adds_the_recorded_tokens(measures, store):
     conn, questions = store
     tokens, _seconds = measures.block_tokens(conn, questions)

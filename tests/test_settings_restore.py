@@ -179,7 +179,7 @@ def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
     backup = sr.backup_text(store)
     # Since the backup: deepseek lost its key, zai moved, and a new provider was added.
     store._write_db_value("providers.list", [
-        {"name": "deepseek", "base_url": "https://changed", "api_key": ""},
+        {"name": "deepseek", "base_url": "https://api.deepseek.com/", "api_key": ""},
         {"name": "zai", "base_url": "https://z.example", "api_key": "vault://cfg:providers.list.zai.api_key"},
         {"name": "local", "base_url": "http://127.0.0.1:1234", "api_key": ""},
     ], category="providers")
@@ -188,7 +188,7 @@ def test_named_lists_merge_by_name_and_keep_their_keys(store) -> None:
     by_name = {p["name"]: p for p in store._stored_raw("providers.list")}
     assert by_name["deepseek"]["base_url"] == "https://api.deepseek.com"
     assert by_name["deepseek"]["api_key"] == "vault://cfg:providers.list.deepseek.api_key"  # came back
-    assert by_name["zai"]["api_key"] == "vault://cfg:providers.list.zai.api_key"
+    assert "api_key" not in by_name["zai"]  # its key stays with the address it was saved for
     assert by_name["zai"]["base_url"] == "https://old.z.example"
     assert "local" in by_name, "a provider added since the backup stays"
 

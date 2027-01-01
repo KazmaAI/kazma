@@ -22,6 +22,7 @@ in the V1→V2 migration plan. The read counterparts use ``recall.search``.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -29,7 +30,9 @@ import sqlite3
 import time
 from typing import Any
 
+from kazma_core.background import spawn_background
 from kazma_core.memory.limits import episode_text
+from kazma_core.memory.local_model import fact_model
 from kazma_core.spaces.scope import space_named_or_bound
 
 logger = logging.getLogger(__name__)
@@ -170,6 +173,7 @@ def _insert_episode(
     from kazma_core.memory.forget import FORGOTTEN_TIER, chat_keys, refuses_write, turn_uid_of
 
     uid = turn_uid_of(metadata) if chat else ""
+    mark = metadata.get("local_model") or fact_model(conn, tenant_id, chat, metadata.get("chat_turn"), uid) or None
     worker_keys = chat_keys(session_id, tenant_id=tenant_id)
     origin_keys = chat_keys(chat, tenant_id=tenant_id) if chat else []
     # The `source` param is the authoritative V2 categorization — it must
@@ -219,8 +223,11 @@ def _insert_episode(
                 id, tenant_id, session_id, turn_number,
                 user_text, assistant_text, summary_text,
                 tier, structural_importance, created_at, metadata_json,
-                embedding_model_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'episodic', ?, ?, ?, ?)
+                embedding_model_version, local_model
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'episodic', ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET local_model=excluded.local_model
+            WHERE episodes.local_model IS NULL AND excluded.local_model IS NOT NULL
+              AND episodes.tenant_id=excluded.tenant_id AND episodes.tier!='forgotten'
             """,
             (
                 eid, tenant_id, session_id, turn_number,
@@ -230,7 +237,7 @@ def _insert_episode(
                 None,
                 episode_text(summary_text, field="summary") if summary_text else None,
                 importance, now, json.dumps(meta, ensure_ascii=False, default=str),
-                emb_version,
+                emb_version, mark,
             ),
         )
     # The row is committed BEFORE it is embedded: the embedding ran between
@@ -249,10 +256,10 @@ def _insert_episode(
 
         ep_text = embed_text(user_text, None, summary_text)
         needs = conn.execute(
-            "SELECT 1 FROM episodes WHERE id = ? AND embedding IS NULL AND tier != ?",
+            "SELECT local_model FROM episodes WHERE id = ? AND embedding IS NULL AND tier != ?",
             (eid, FORGOTTEN_TIER),
         ).fetchone()
-        vec = encode_vector(ep_text) if ep_text and needs is not None else None
+        vec = encode_vector(ep_text, local_model=needs[0]) if ep_text and needs is not None else None
         if vec:
             write_local_vector(conn, "episodes", eid, vec, still_sql="tier != ?",
                                still_params=(FORGOTTEN_TIER,))
@@ -330,6 +337,15 @@ def store_swarm_result(
         return None
 
 
+def _dispatch_evolution(write: Any) -> str | None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return write()
+    spawn_background(asyncio.to_thread(write), name="memory-evolution")
+    return None
+
+
 def log_evolution_v2(
     worker_name: str,
     task_id: str,
@@ -345,9 +361,9 @@ def log_evolution_v2(
     ``recall.search(f"{worker} evolution learning")`` in phonebook, which
     matches this episode via the ``source`` metadata.
 
-    Returns the V2 episode id, or None on failure. Never raises.
+    Returns the episode id, or None on failure or when queued from the event loop.
     """
-    try:
+    def write(tenant_id=tenant_id, timestamp=timestamp):
         tenant_id = tenant_id or _bound_space()
         if not timestamp:
             from datetime import datetime, UTC
@@ -383,7 +399,9 @@ def log_evolution_v2(
             )
         finally:
             conn.close()
+    try:
+        return _dispatch_evolution(write)
     except Exception:
-        logger.debug("[swarm_bridge] log_evolution_v2 failed", exc_info=True)
+        logger.warning("[swarm_bridge] log_evolution_v2 failed", exc_info=True)
         return None
 

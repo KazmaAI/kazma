@@ -38,6 +38,7 @@ ANSWER_CHARS_MANY = 1200
 OWN_CHARS_CLOSE = 1600
 GIST_CHARS = 160
 ME_CHARS = 1500
+SAY_MAX = 4000
 ME_MESSAGES = 10
 HISTORY_ROUNDS = 6
 POINT_LINE_CHARS = 60
@@ -515,7 +516,7 @@ def _record(state: dict[str, Any], summaries: list[dict[str, Any]], letter: str,
     parts: list[str] = []
     mine = [m for m in seen if m["kind"] == "me" and m["addressed_to"] == "all"][-ME_MESSAGES:]
     for m in mine:
-        parts.append(labels["me"] + "\n" + _cut(m["text"], ME_CHARS))
+        parts.append(labels["me"] + "\n" + _cut(m["text"], SAY_MAX if m is mine[-1] else ME_CHARS))
     if summaries:
         parts.append(labels["points"] + "\n" + _fence(_points_record(state, summaries, letter, full=True),
                                                       "council:points"))
@@ -566,7 +567,7 @@ def direct_messages(state: dict[str, Any], summaries: list[dict[str, Any]], lett
     n = len(state["seats"])
     body = [_LABELS[lang]["subject"] + "\n" + _cut(council["subject"], SUBJECT_CHARS)]
     body += _record(state, summaries, letter, read_up_to)
-    body.append(_LABELS[lang]["question"] + "\n" + _cut(question, ME_CHARS))
+    body.append(_LABELS[lang]["question"] + "\n" + _cut(question, SAY_MAX))
     return [
         {"role": "system", "content": _system(council, letter, n, positions=False, extra=_DIRECT[lang])},
         {"role": "user", "content": "\n\n".join(body)},

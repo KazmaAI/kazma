@@ -24,6 +24,7 @@ import os
 import re
 import threading
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -44,6 +45,7 @@ __all__ = [
     "list_stt_providers",
     "register_stt_provider",
     "sanitize_transcript",
+    "stt_key_present",
     "transcribe",
     "transcribe_preferring",
 ]
@@ -65,27 +67,56 @@ def _note_error(message: str) -> None:
 logger = logging.getLogger(__name__)
 
 
-def _get_provider_api_key_from_db(provider_name: str) -> str | None:
-    """The provider's saved key. Reads the settings: call it off the loop."""
+def _provider_rows(store: Any, *, fresh: bool = False) -> Any:
+    """A registry for one lookup. It gets no more than reading, so it doesn't
+    stay behind as a listener to every settings write. *fresh* asks the store
+    itself and raises when it can't be read; otherwise the last value counts."""
+    from kazma_core.model_registry import ModelRegistry
+
+    return ModelRegistry(store.snapshot("providers") if fresh else SimpleNamespace(get=store.get))
+
+
+def _get_provider_api_key_from_db(provider_name: str, *, strict: bool = False) -> str:
+    """The key speech uses: the environment's, else the provider's saved one.
+    Blocking. A provider goes on without a key when the settings can't be
+    read; with *strict* the failure is raised, so a status can say unknown."""
+    env = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY",
+           "cohere": "COHERE_API_KEY", "nvidia": "NVIDIA_API_KEY"}.get(provider_name)
+    if not env:
+        return ""
+    key = os.environ.get(env)
+    if provider_name == "nvidia" and not key:
+        key = os.environ.get("NGC_API_KEY")
+    if key:
+        return header_key(key)
     try:
         from kazma_core.config_store import get_config_store
-        from kazma_core.model_registry import ModelRegistry
-        registry = ModelRegistry(get_config_store())
-        entry = registry.get_provider(provider_name)
-        if entry and entry.get("api_key"):
-            return str(entry["api_key"])
-    except Exception:
-        pass
-    return None
+
+        entry = _provider_rows(get_config_store(), fresh=strict).get_provider(provider_name)
+        return header_key(entry.get("api_key") if entry else None)
+    except policy_read_failures():
+        if strict:
+            raise
+        return ""
+
+
+def stt_key_present(provider: str) -> bool:
+    """Check credentials only, without loading a model or contacting a server."""
+    provider = provider.strip().lower()
+    if provider == "faster-whisper":
+        return True
+    if provider == "nvidia" and (address := _nvidia_asr_base_url()) and not _is_llm_only_nvidia_url(address):
+        return True  # The Speech NIM accepts requests without Authorization.
+    key = saved_key(provider)
+    return bool(header_key(key) if key else _get_provider_api_key_from_db(provider, strict=True))
 
 
 def _get_provider_base_url_from_db(provider_name: str) -> str | None:
     """Fallback helper to fetch base URL from unified providers database."""
     try:
         from kazma_core.config_store import get_config_store
-        from kazma_core.model_registry import ModelRegistry
-        registry = ModelRegistry(get_config_store())
-        entry = registry.get_provider(provider_name)
+
+        entry = _provider_rows(get_config_store()).get_provider(provider_name)
         if entry and entry.get("base_url"):
             return str(entry["base_url"])
     except Exception:
@@ -400,10 +431,7 @@ def _openai_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(
-            api_key or os.environ.get("OPENAI_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "openai")
         if not key:
             _note_error("OpenAI API key not configured")
             logger.error("[STT/openai] No API key")
@@ -448,10 +476,7 @@ def _groq_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(
-            api_key or os.environ.get("GROQ_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "groq")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "groq")
         if not key:
             _note_error("Groq API key not configured")
             logger.error("[STT/groq] No API key")
@@ -502,10 +527,7 @@ def _cohere_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(
-            api_key or os.environ.get("COHERE_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "cohere")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "cohere")
         if not key:
             _note_error("Cohere API key not configured")
             logger.error("[STT/cohere] No API key")
@@ -630,12 +652,7 @@ def _nvidia_stt(address: str | None = None) -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = header_key(
-            api_key
-            or os.environ.get("NVIDIA_API_KEY")
-            or os.environ.get("NGC_API_KEY")
-            or await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
-        )
+        key = header_key(api_key) if api_key else await asyncio.to_thread(_get_provider_api_key_from_db, "nvidia")
         ext = audio_format or "ogg"
         mime = {
             "ogg": "audio/ogg",

@@ -187,7 +187,7 @@ def _write_vector(conn: sqlite3.Connection, row: Any, question: str, answer: str
     filled text and the vector it had (``vector_write``)."""
     from kazma_core.memory.vector_write import encode_vector, index_remotely, write_local_vector
 
-    vec = encode_vector(text)
+    vec = encode_vector(text, local_model=row["local_model"])
     if not vec:
         return  # no embedder now: the vector repair pass re-embeds it
     still = "user_text = ? AND assistant_text = ? AND tier != 'forgotten'"
@@ -225,7 +225,7 @@ def run_text_fill_pass(*, time_budget_s: float = 60.0) -> dict[str, int]:
         while time.monotonic() < deadline:
             rows = conn.execute(
                 "SELECT id, tenant_id, session_id, turn_number, user_text, assistant_text, summary_text, "
-                f"tier, embedding, metadata_json FROM episodes WHERE {CUT_SQL} AND {_UNMARKED_SQL} "
+                f"tier, embedding, metadata_json, local_model FROM episodes WHERE {CUT_SQL} AND {_UNMARKED_SQL} "
                 "AND id > ? ORDER BY id LIMIT ?",
                 (after, _PAGE),
             ).fetchall()

@@ -487,9 +487,10 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         "deleted) unless its tool RESULT is in the conversation "
                         "above. A plan or intention is NOT a result.\n"
                         "- Summarize what you DID find/complete from tool results.\n"
-                        "- Explicitly list what you did NOT finish and the next step "
-                        "the user can ask for.\n"
-                        "- Start with a one-line status (done / partial / blocked).\n"
+                        "- Start with the result or, in one sentence, say that it is "
+                        "not there and what is missing.\n"
+                        "- Then say what you did NOT finish and the next step the user "
+                        "can ask for: no table of failed tries, no list of tools.\n"
                         "- Match the user's language (Arabic if they wrote Arabic)."
                     ),
                 }
