@@ -4772,8 +4772,8 @@
       return ti('hitl_note_text_missing', "Part of this request's text is missing here, so it can only be denied.");
     },
     hidden_with_key: function () {
-      return ti('hitl_note_hidden_with_key', 'A secret in this command is hidden together with more than the secret itself, so this ca' +
-        'rd does not show all that would run. Ask for the command again with the secret written on its own.');
+      return ti('hitl_note_hidden_with_key', 'Kazma cannot tell that what is hidden here is only a key or a password, so this card may not ' +
+        'show all that would run. Ask for it again with the key read by its name from the environment.');
     },
     repeat_unread: function () {
       return ti('hitl_note_repeat_unread', 'Kazma could not check whether this repeats something done earlier ' +

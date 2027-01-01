@@ -521,7 +521,7 @@ class SafetyMiddleware:
         tracker = bound_tracker()
         lang = card_language(tracker.task_text if tracker else "")
         shown = await asyncio.to_thread(self._worker_notes, tool, raw, always_ask, notes)
-        return {"card_notes": shown, "card_lang": lang}
+        return {"card_notes": shown, "card_lang": lang, "judged": True}  # what is hidden (covered_notes)
 
     async def _ask_the_bus(
         self,

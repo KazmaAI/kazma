@@ -1602,8 +1602,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
     },
     "chat.hitl_note_hidden_with_key": {
-        "en": "A secret in this command is hidden together with more than the secret itself, so this card does not show all that would run. Ask for the command again with the secret written on its own.",
-        "ar": "في هذا الأمر سرٌّ أُخفي ومعه ما هو أكثر من السر نفسه، فلا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد والسر مكتوب وحده.",
+        "en": "Kazma cannot tell that what is hidden here is only a key or a password, so this card may not show all that would run. Ask for it again with the key read by its name from the environment.",
+        "ar": "لا تستطيع كاظمه التأكد من أن المخفي هنا مفتاح أو كلمة سر فقط، فقد لا تعرض هذه البطاقة كل ما سيُنفَّذ. اطلب الأمر من جديد على أن يُقرأ المفتاح باسمه من متغيرات البيئة.",
     },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",
